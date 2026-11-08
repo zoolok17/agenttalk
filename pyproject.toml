@@ -109,6 +109,7 @@ include = [
     "/docs/supervisor-tutorial.md",
     "/hatch_build.py",
     "/pyproject.toml",
+    "/scripts/changelog_tool.py",
     "/src",
     "/tests",
 ]

@@ -227,10 +227,18 @@ def test_document_reference_in_nested_test_folder_requires_full_checks(tmp_path)
     (["pyproject.toml"], False), (["CHANGELOG.md", "src/agenttalk/cli.py"], False),
     (["docs/../src/a.md"], False), (["docs/SKILL.md"], False),
     (["docs/skills/a.md"], False), (["docs/a.md\nsource.py"], False),
+    (["changelog.d/285-x.fixed.md"], True), (["changelog.d/285-x.fixed.md", "src/agenttalk/cli.py"], False),
+    (["changelog.d/285-x.fixed.py"], False),
 ])
 def test_docs_only_is_a_narrow_all_files_rule(paths, expected, tmp_path):
     (tmp_path / "tests").mkdir()
     assert _scope()["docs_only"](paths, tmp_path) is expected
+
+
+def test_an_entry_file_a_test_names_is_not_on_the_lighter_path(tmp_path):
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_reader.py").write_text('read("285-x.fixed.md")\n', encoding="utf-8")
+    assert not _scope()["docs_only"](["changelog.d/285-x.fixed.md"], tmp_path)
 
 
 def test_documents_used_by_tests_are_never_skippable():
