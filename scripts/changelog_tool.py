@@ -20,7 +20,9 @@ from pathlib import Path
 
 SECTIONS = ("Added", "Changed", "Fixed", "Removed")
 ENTRY = re.compile(r"(\d+)-([a-z0-9][a-z0-9-]*)\.(added|changed|fixed|removed)\.md")
-RELEASED = re.compile(rb"^## \[(?!Unreleased\])[^\r\n]*", re.M)
+RELEASED = re.compile(
+    rb"^## \[(?!Unreleased\])([^\]\r\n]*)\]", re.M
+)  # group 1 is the version: its identity, not its date
 README = "changelog.d/README.md"
 LABEL = "no changelog"
 RECOVER = "git restore --source=HEAD --staged --worktree -- CHANGELOG.md changelog.d"
@@ -54,11 +56,11 @@ def split(raw: bytes) -> tuple[bytes, bytes]:
 
 
 def history_problem(old: bytes, new: bytes) -> str | None:
-    """The released part is untouched: it is the exact tail of the new file, and no released heading repeats."""
+    """The released part is untouched: it is the exact tail of the new file, and no released version repeats."""
     found = RELEASED.findall(new)
     repeated = sorted({h for h in found if found.count(h) > 1})
     if repeated:
-        return f"a released heading occurs more than once: {repeated[0].decode(errors='replace')}"
+        return f"released version {repeated[0].decode(errors='replace')} occurs more than once (whatever its date)"
     if not new.endswith(split(old)[1]):
         return "the released part of CHANGELOG.md is not the same, byte for byte, as at the merge base"
     return None
@@ -161,7 +163,11 @@ def build(raw: bytes, version: str, date: str, good: dict[str, str]) -> bytes:
     parts = re.split(r"(?m)^### (.+)\n", rest)
     if not marker or parts[0].strip():
         raise Refusal("CHANGELOG.md needs '## [Unreleased]' followed by '###' headings: nothing is silently skipped")
-    sections = {h: b.strip("\n") for h, b in zip(parts[1::2], parts[2::2], strict=False)}  # existing entries come first
+    sections: dict[
+        str, str
+    ] = {}  # existing entries come first; a repeated subsection name is combined, never overwritten
+    for heading, text in zip(parts[1::2], parts[2::2], strict=False):
+        sections[heading] = "\n\n".join(filter(None, [sections.get(heading), text.strip("\n")]))
     for path in sorted(good, key=lambda p: (int(p.split("/")[1].split("-")[0]), p)):
         heading = ENTRY.fullmatch(path.split("/")[1]).group(3).capitalize()
         sections[heading] = "\n\n".join(filter(None, [sections.get(heading), good[path].strip("\n")]))
@@ -214,11 +220,15 @@ def gather(repo: Path, version: str, date: str, dry_run: bool) -> int:
         print(new[: len(new) - len(split(raw)[1])].decode("utf-8"))
         return 0
     tmp = path.with_name(path.name + ".tmp")
+    made = False
     try:
-        tmp.write_bytes(new)
+        with tmp.open("xb") as out:  # exclusive: a file that is already there is refused and never touched
+            made = True
+            out.write(new)
         os.replace(tmp, path)
     except OSError as error:
-        tmp.unlink(missing_ok=True)
+        if made:  # only the file this run created is removed
+            tmp.unlink(missing_ok=True)
         raise Refusal(f"CHANGELOG.md could not be replaced ({error}); nothing was changed", 1) from error
     left = list(good)
     for name in good:

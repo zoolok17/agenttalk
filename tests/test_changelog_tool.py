@@ -258,6 +258,33 @@ def test_a_failed_replace_leaves_everything_as_it_was(tmp_path, monkeypatch):
     assert snap(repo) == before and not (repo / "CHANGELOG.md.tmp").exists()
 
 
+@pytest.mark.parametrize("fail_replace", [False, True])
+def test_a_temporary_file_that_is_already_there_is_refused_and_never_touched(
+    tmp_path, monkeypatch, capsys, fail_replace
+):
+    repo = make(tmp_path, base({"changelog.d/3-a.fixed.md": body(3)}))
+    (repo / "CHANGELOG.md.tmp").write_bytes(b"someone else's text")
+    before = snap(repo)
+    if fail_replace:
+        monkeypatch.setattr(tool.os, "replace", lambda *args: (_ for _ in ()).throw(OSError("disk full")))
+    assert gather(repo) == 1
+    assert ".tmp" in capsys.readouterr().err and snap(repo) == before
+    assert (repo / "CHANGELOG.md.tmp").read_bytes() == b"someone else's text"
+
+
+def test_repeated_unreleased_subsections_keep_every_old_entry_in_order(tmp_path):
+    extra = "- **Old (#1).** old\n\n### Fixed\n\n- **Mid (#8).** mid\n\n### Added\n\n- **Again (#9).** again\n"
+    repo = make(
+        tmp_path,
+        base({"CHANGELOG.md": LOG.replace("- **Old (#1).** old\n", extra), "changelog.d/3-a.added.md": body(3)}),
+    )
+    assert gather(repo) == 0
+    log = (repo / "CHANGELOG.md").read_text()
+    texts = ["- **Old (#1).** old", "- **Again (#9).** again", body(3).strip(), "- **Mid (#8).** mid"]
+    assert all(log.count(text) == 1 for text in texts)
+    assert [log.index(text) for text in texts] == sorted(log.index(text) for text in texts)
+
+
 def _interrupted(tmp_path, monkeypatch, name="repo"):
     repo = make(tmp_path, base({"changelog.d/3-a.fixed.md": body(3), "changelog.d/4-b.fixed.md": body(4)}), name)
     real = Path.unlink
@@ -367,6 +394,10 @@ def test_a_valid_new_release_passes_without_an_entry(tmp_path):
     [
         (LOG.replace("## [1.0.0]", LOG[LOG.index("## [1.0.0]") :] + "\n## [1.0.0]", 1), "more than once"),
         (LOG.replace("shipped", "altered"), "released part"),
+        (
+            LOG.replace("## [1.0.0]", "## [1.0.0] - 2026-02-02\n\n- **Dup (#9).** dup\n\n## [1.0.0]", 1),
+            "more than once",
+        ),
     ],
 )
 def test_released_history_is_checked_even_with_the_label(tmp_path, capsys, log, word):
