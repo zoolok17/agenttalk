@@ -20,8 +20,9 @@ from pathlib import Path
 
 SECTIONS = ("Added", "Changed", "Fixed", "Removed")
 ENTRY = re.compile(r"(\d+)-([a-z0-9][a-z0-9-]*)\.(added|changed|fixed|removed)\.md")
-# Group 1 is the version: a released section's identity, whatever its date.
-RELEASED = re.compile(rb"^## \[(?!Unreleased\])([^\]\r\n]*)\]", re.M)
+# Group 1 is the version: a released section's identity, whatever its date or the heading's spacing (0 to 3 leading
+# spaces, then spaces or tabs after the hashes, as Markdown allows).
+RELEASED = re.compile(rb"^ {0,3}##[ \t]+\[(?!Unreleased\])([^\]\r\n]*)\]", re.M)
 README = "changelog.d/README.md"
 LABEL = "no changelog"
 RECOVER = "git restore --source=HEAD --staged --worktree -- CHANGELOG.md changelog.d"
@@ -199,7 +200,7 @@ def gather(repo: Path, version: str, date: str, dry_run: bool) -> int:
     folder = repo / "changelog.d"
     files = {f.relative_to(repo).as_posix(): f.read_bytes() for f in sorted(folder.rglob("*")) if f.is_file()}
     good, bad = parse_entries(files)
-    if f"\n## [{version}]" in norm(raw):
+    if version.encode() in RELEASED.findall(raw):
         raise Refusal(f"## [{version}] is already in CHANGELOG.md.{INTERRUPTED}")
     for name, body in good.items():
         if body in norm(raw):

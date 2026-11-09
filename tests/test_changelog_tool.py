@@ -169,8 +169,9 @@ def test_two_entries_for_one_issue_are_both_taken_and_readme_is_left_alone(tmp_p
     assert body(51).strip() in log and body(52).strip() in log and (repo / "changelog.d/README.md").exists()
 
 
-def test_a_version_that_is_already_in_the_changelog_is_refused_on_a_clean_fixture(tmp_path, capsys):
-    done = LOG.replace("## [1.0.0]", "## [2.0.0] - 2026-02-02\n\n### Fixed\n\n- **Done (#9).** done\n\n## [1.0.0]")
+@pytest.mark.parametrize("heading", ["## [2.0.0]", "##  [2.0.0]", "##\t[2.0.0]"])
+def test_a_version_that_is_already_in_the_changelog_is_refused_on_a_clean_fixture(tmp_path, capsys, heading):
+    done = LOG.replace("## [1.0.0]", heading + " - 2026-02-02\n\n### Fixed\n\n- **Done (#9).** done\n\n## [1.0.0]")
     repo = make(tmp_path, base({"CHANGELOG.md": done, "changelog.d/5-a.fixed.md": body(5)}))
     before = snap(repo)
     assert gather(repo, "2.0.0") == 2
@@ -404,6 +405,14 @@ def test_released_history_is_checked_even_with_the_label(tmp_path, capsys, log, 
     repo, merge_base, head = pr(tmp_path, {"CHANGELOG.md": log})
     assert check(repo, merge_base, head, *LABEL) == 1
     assert word in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("heading", ["##  [1.0.0]", "##\t[1.0.0]", "   ## [1.0.0]"])
+def test_a_repeated_version_is_found_whatever_the_heading_whitespace(tmp_path, capsys, heading):
+    # a genuine new release, plus an old version heading spaced differently above the intact original
+    new = f"## [2.0.0] - 2026-02-03\n\n- **N (#8).** n\n\n{heading} - 2026-02-02\n\n- **D (#9).** d\n\n## [1.0.0]"
+    repo, merge_base, head = pr(tmp_path, {"CHANGELOG.md": LOG.replace("## [1.0.0]", new, 1)})
+    assert check(repo, merge_base, head, *LABEL) == 1 and "more than once" in capsys.readouterr().err
 
 
 @EOLS
