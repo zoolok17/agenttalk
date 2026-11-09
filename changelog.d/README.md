@@ -40,6 +40,12 @@ when two entry files have **identical bodies, whatever their names or sections**
 **Bodies are compared as whole text, with CRLF and LF read the same and every other character counted.** Reworded text, a changed space or
 a missing final newline are different bodies; this is not a check of meaning.
 
+**Release headings.** A released section starts a line with exactly `## [X.Y.Z]`; its version, not its date, is its identity. Any other
+line that looks like a version heading (leading spaces, two spaces, a tab, or no space after the hashes) is refused, in both `check` and
+`gather`, with "release heading spacing not supported". An entry body may not contain any such line either, in any spacing, so an example
+cannot reach `CHANGELOG.md` as a fragment. One limit remains, because no Markdown is parsed: a column-0 `## [x]` written by hand inside a
+fenced example in `CHANGELOG.md` counts as a real heading, so do not write one.
+
 If the replacement fails the command exits 1 and nothing changed. If a deletion fails afterwards it exits 3 and prints the one recovery:
 `git restore --source=HEAD --staged --worktree -- CHANGELOG.md changelog.d`, then run the same command again. Do that before anything else
 is edited or committed in that checkout.

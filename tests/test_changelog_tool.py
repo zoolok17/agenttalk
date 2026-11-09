@@ -24,18 +24,11 @@ EOLS = pytest.mark.parametrize("eol", ["\n", "\r\n"])
 def _hermetic(tmp_path, monkeypatch):
     home = tmp_path / "home"
     home.mkdir()
-    for key, value in {
-        "HOME": home,
-        "USERPROFILE": home,
-        "XDG_CONFIG_HOME": home,
-        "GIT_CONFIG_GLOBAL": os.devnull,
-        "GIT_CONFIG_NOSYSTEM": "1",
-        "GIT_AUTHOR_NAME": "t",
-        "GIT_AUTHOR_EMAIL": "t@x",
-        "GIT_COMMITTER_NAME": "t",
-        "GIT_COMMITTER_EMAIL": "t@x",
-    }.items():
-        monkeypatch.setenv(key, str(value))
+    env = dict.fromkeys(["HOME", "USERPROFILE", "XDG_CONFIG_HOME"], str(home))
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="t", GIT_COMMITTER_NAME="t")
+    env.update(GIT_AUTHOR_EMAIL="t@x", GIT_COMMITTER_EMAIL="t@x")
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
 
 
 def sh(repo, *args):
@@ -92,7 +85,7 @@ def test_the_released_tail_stays_byte_identical_on_the_real_changelog(tmp_path, 
     files = {"CHANGELOG.md": raw, "changelog.d/10-b.fixed.md": body(10), "changelog.d/2-a.added.md": body(2)}
     repo = make(tmp_path, base(files))
     top, tail = tool.split(raw)
-    assert gather(repo, "9.9.9") == 0
+    assert tool.spacing_problem(raw) is None and gather(repo, "9.9.9") == 0  # the real changelog: nothing is refused
     new = (repo / "CHANGELOG.md").read_bytes()
     assert new.endswith(tail)
     assert b"## [Unreleased]" + eol * 2 + b"## [9.9.9] - 2026-11-09" in new
@@ -153,6 +146,10 @@ def test_a_candidate_that_changes_the_released_tail_is_refused_and_nothing_is_wr
         ("sub/285-x.fixed.md", body(1)),
         ("285-x.fixed.md", "no bullet\n"),
         ("285-x.fixed.md", "- **Entry.**\n# Heading\n"),
+        ("285-x.fixed.md", body(1) + "\n## [9.9.9]\n"),  # an example heading must not enter the changelog as a fragment
+        ("285-x.fixed.md", body(1) + "\n   ## [9.9.9]\n"),
+        ("285-x.fixed.md", body(1) + "\n##\t[9.9.9]\n"),
+        ("285-x.fixed.md", body(1) + "\n##[9.9.9]\n"),
     ],
 )
 def test_a_stray_or_misnamed_file_is_refused_never_skipped(tmp_path, capsys, name, text):
@@ -169,9 +166,8 @@ def test_two_entries_for_one_issue_are_both_taken_and_readme_is_left_alone(tmp_p
     assert body(51).strip() in log and body(52).strip() in log and (repo / "changelog.d/README.md").exists()
 
 
-@pytest.mark.parametrize("heading", ["## [2.0.0]", "##  [2.0.0]", "##\t[2.0.0]"])
-def test_a_version_that_is_already_in_the_changelog_is_refused_on_a_clean_fixture(tmp_path, capsys, heading):
-    done = LOG.replace("## [1.0.0]", heading + " - 2026-02-02\n\n### Fixed\n\n- **Done (#9).** done\n\n## [1.0.0]")
+def test_a_version_that_is_already_in_the_changelog_is_refused_on_a_clean_fixture(tmp_path, capsys):
+    done = LOG.replace("## [1.0.0]", "## [2.0.0] - 2026-02-02\n\n### Fixed\n\n- **Done (#9).** done\n\n## [1.0.0]")
     repo = make(tmp_path, base({"CHANGELOG.md": done, "changelog.d/5-a.fixed.md": body(5)}))
     before = snap(repo)
     assert gather(repo, "2.0.0") == 2
@@ -407,12 +403,19 @@ def test_released_history_is_checked_even_with_the_label(tmp_path, capsys, log, 
     assert word in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("heading", ["##  [1.0.0]", "##\t[1.0.0]", "   ## [1.0.0]"])
-def test_a_repeated_version_is_found_whatever_the_heading_whitespace(tmp_path, capsys, heading):
-    # a genuine new release, plus an old version heading spaced differently above the intact original
-    new = f"## [2.0.0] - 2026-02-03\n\n- **N (#8).** n\n\n{heading} - 2026-02-02\n\n- **D (#9).** d\n\n## [1.0.0]"
-    repo, merge_base, head = pr(tmp_path, {"CHANGELOG.md": LOG.replace("## [1.0.0]", new, 1)})
-    assert check(repo, merge_base, head, *LABEL) == 1 and "more than once" in capsys.readouterr().err
+ODD = ["##  [1.0.0]", "##\t[1.0.0]", "   ## [1.0.0]", "##[1.0.0]", "    ## [1.0.0]"]
+EXAMPLES = ["```markdown\n   ## [2.0.0]\n```", "~~~\n   ## [2.0.0]\n~~~", "<!--\n   ## [2.0.0]\n-->"]
+
+
+@pytest.mark.parametrize("snippet", ODD + EXAMPLES)
+def test_a_version_like_heading_with_other_spacing_is_refused_by_check_and_gather(tmp_path, capsys, snippet):
+    """Other spacing, and an example in a fence or a comment, are refused in both commands, never silently passed."""
+    log = LOG.replace("## [1.0.0]", snippet + "\n\n## [1.0.0]", 1)
+    repo, merge_base, head = pr(tmp_path, {"CHANGELOG.md": log})
+    assert check(repo, merge_base, head, *LABEL) == 1 and "spacing not supported" in capsys.readouterr().err
+    other = make(tmp_path, base({"CHANGELOG.md": log, "changelog.d/5-a.fixed.md": body(5)}), "gather")
+    before = snap(other)
+    assert gather(other, "2.0.0") == 2 and "spacing not supported" in capsys.readouterr().err and snap(other) == before
 
 
 @EOLS
@@ -460,9 +463,7 @@ READERS = {
 
 
 def stale(tmp_path, master, text=None, name="285-original.fixed.md", head_files=None):
-    files = base(
-        {"tests/test_x.py": "x = 1\n", "scripts/ci_scope.py": "scope = 1\n", "scripts/changelog_tool.py": "t = 1\n"}
-    )
+    files = base({"tests/test_x.py": "x\n", "scripts/ci_scope.py": "s\n", "scripts/changelog_tool.py": "t\n"})
     repo, merge_base, head = pr(tmp_path, head_files or {"changelog.d/" + name: text or body(285)}, files)
     sh(repo, "switch", "-q", "main")
     for rel, data in master.items():
@@ -482,9 +483,7 @@ def test_an_entry_only_head_left_behind_by_an_unrelated_release_has_no_interacti
 
 
 def test_a_head_that_changes_a_released_section_never_gets_the_exemption(tmp_path):
-    repo, merge_base, head = stale(
-        tmp_path, {"x.txt": "1"}, head_files={"CHANGELOG.md": LOG.replace("shipped", "altered")}
-    )
+    repo, merge_base, head = stale(tmp_path, {"x.txt": "1"}, head_files={"CHANGELOG.md": LOG.replace("shipped", "x")})
     assert check(repo, merge_base, head, "--against", "main") == 1
 
 

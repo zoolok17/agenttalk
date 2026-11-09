@@ -20,9 +20,10 @@ from pathlib import Path
 
 SECTIONS = ("Added", "Changed", "Fixed", "Removed")
 ENTRY = re.compile(r"(\d+)-([a-z0-9][a-z0-9-]*)\.(added|changed|fixed|removed)\.md")
-# Group 1 is the version: a released section's identity, whatever its date or the heading's spacing (0 to 3 leading
-# spaces, then spaces or tabs after the hashes, as Markdown allows).
-RELEASED = re.compile(rb"^ {0,3}##[ \t]+\[(?!Unreleased\])([^\]\r\n]*)\]", re.M)
+# A released heading starts the line with `## [`; group 1 is the version, its identity whatever its date. Anything else
+# that looks like one (LIKE) is refused by spacing_problem, never guessed at: fences and comments are not parsed.
+RELEASED = re.compile(rb"^## \[(?!Unreleased\])([^\]\r\n]*)\]", re.M)
+LIKE = re.compile(rb"^[ \t]*##[ \t]*\[(?!Unreleased\])[^\r\n]*", re.M)
 README = "changelog.d/README.md"
 LABEL = "no changelog"
 RECOVER = "git restore --source=HEAD --staged --worktree -- CHANGELOG.md changelog.d"
@@ -55,8 +56,16 @@ def split(raw: bytes) -> tuple[bytes, bytes]:
     return (raw[: first.start()], raw[first.start() :]) if first else (raw, b"")
 
 
+def spacing_problem(raw: bytes) -> str | None:
+    """A version-like heading with other spacing (leading spaces, two spaces, a tab, none) is refused, anywhere."""
+    odd = [m.group().decode(errors="replace") for m in LIKE.finditer(raw) if not m.group().startswith(b"## [")]
+    return f"release heading spacing not supported: {odd[0]!r}; write '## [X.Y.Z]' at line start" if odd else None
+
+
 def history_problem(old: bytes, new: bytes) -> str | None:
     """The released part is untouched: it is the exact tail of the new file, and no released version repeats."""
+    if problem := spacing_problem(new):
+        return problem
     found = RELEASED.findall(new)
     repeated = sorted({h for h in found if found.count(h) > 1})
     if repeated:
@@ -78,8 +87,8 @@ def parse_entries(files: dict[str, bytes]) -> tuple[dict[str, str], list[str]]:
             body = ""
         if path.count("/") != 1 or not ENTRY.fullmatch(path.split("/")[-1]):
             bad.append(f"{path}: the name must be <issue>-<slug>.<added|changed|fixed|removed>.md (issue 0 for none)")
-        elif not body.startswith("- **") or re.search(r"(?m)^#+ ", body):
-            bad.append(f"{path}: the body must start with '- **' and hold no '#' heading")
+        elif not body.startswith("- **") or re.search(r"(?m)^#+ |^[ \t]*##[ \t]*\[", body):
+            bad.append(f"{path}: the body must start with '- **' and hold no '#' heading or version-heading-like line")
         else:
             good[path] = body
     return good, bad
