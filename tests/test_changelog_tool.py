@@ -186,6 +186,16 @@ def test_an_entry_whose_text_is_already_recorded_is_refused_on_a_clean_fixture(t
     assert "already recorded" in capsys.readouterr().err and snap(repo) == before
 
 
+def test_a_repository_with_no_commit_is_refused_with_a_plain_reason(tmp_path, capsys):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    sh(repo, "init", "-q", "-b", "main")
+    put(repo, "CHANGELOG.md", LOG)
+    put(repo, "changelog.d/3-a.fixed.md", body(3))
+    assert gather(repo) == 2
+    assert "no committed starting point" in capsys.readouterr().err
+
+
 def _dirty(repo, kind):
     entry = "changelog.d/3-a.fixed.md"
     if kind == "changed":
