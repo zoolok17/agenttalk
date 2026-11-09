@@ -20,9 +20,8 @@ from pathlib import Path
 
 SECTIONS = ("Added", "Changed", "Fixed", "Removed")
 ENTRY = re.compile(r"(\d+)-([a-z0-9][a-z0-9-]*)\.(added|changed|fixed|removed)\.md")
-RELEASED = re.compile(
-    rb"^## \[(?!Unreleased\])([^\]\r\n]*)\]", re.M
-)  # group 1 is the version: its identity, not its date
+# Group 1 is the version: a released section's identity, whatever its date.
+RELEASED = re.compile(rb"^## \[(?!Unreleased\])([^\]\r\n]*)\]", re.M)
 README = "changelog.d/README.md"
 LABEL = "no changelog"
 RECOVER = "git restore --source=HEAD --staged --worktree -- CHANGELOG.md changelog.d"
