@@ -384,9 +384,11 @@ def keep_reason(root) -> str | None:
 
 
 def inspection_guidance(folder, *, uncertain=False) -> str:
+    label = "Checkout folder"
     try:
         folder = _checkout_root(folder)
     except (OSError, ValueError, UnicodeError, subprocess.TimeoutExpired):
+        label = "Folder checked"
         templates = ["git -C {folder} rev-parse --show-toplevel"]
         uncertain = True
     else:
@@ -404,7 +406,7 @@ def inspection_guidance(folder, *, uncertain=False) -> str:
         lookup="use the full checkout path from this operation; select a file only after inspection",
     )
     text = (
-        f"Checkout folder: {pc.line(str(folder))}. First save or inspect the work. "
+        f"{label}: {pc.line(str(folder))}. First save or inspect the work. "
         "List the files: lowercase tags mean assume-unchanged, "
         "and S means skip-worktree. "
     )
