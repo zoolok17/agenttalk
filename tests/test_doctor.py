@@ -712,22 +712,87 @@ def test_doctor_below_a_store_outside_the_store_fence_reports_it_without_opening
     assert len(init) == 1 and "does not let doctor open safely" in init[0]["details"]
 
 
+def test_parent_config_stat_permission_error_is_not_mistaken_for_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import genericpath
+    import os
+
+    Store(tmp_path).init(["claude-dev", "codex-rev"])
+    child = tmp_path / "sub"
+    child.mkdir()
+    parent_config = Store(tmp_path).config_path
+    child_store = Store(child)
+    real_stat = os.stat
+    real_exists = Path.exists
+    seen = []
+
+    def stat(path, *args, **kwargs):
+        if Path(path) == parent_config:
+            seen.append(True)
+            raise PermissionError("private system wording")
+        return real_stat(path, *args, **kwargs)
+
+    def exists(path, *args, **kwargs):
+        if path == parent_config:
+            return genericpath.exists(path)
+        return real_exists(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat)
+    monkeypatch.setattr(Path, "exists", exists)
+    check = doctor._check_init(child_store)
+
+    assert seen
+    assert "doctor could not look inside it" in check.details
+    assert "has no config.json" not in check.details
+    assert "private system wording" not in check.details + check.fix
+
+
+def test_parent_store_construction_error_does_not_claim_a_config_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    Store(tmp_path).init(["claude-dev", "codex-rev"])
+    child = tmp_path / "sub"
+    child.mkdir()
+    child_store = Store(child)
+
+    def refuse_parent(root):
+        assert root == tmp_path
+        raise OSError("private system wording")
+
+    monkeypatch.setattr(doctor, "Store", refuse_parent)
+    check = doctor._check_init(child_store)
+
+    assert "doctor could not look inside it" in check.details
+    assert "checked for its config.json" not in check.details
+    assert "private system wording" not in check.details + check.fix
+
+
 def _refuse_parent_config_exists_check(
     monkeypatch: pytest.MonkeyPatch, parent_config: Path, *, from_call: int, error: type[OSError] = PermissionError
 ) -> list[int]:
-    """Make the existence check of one file refuse, from its `from_call`-th check on. It replaces Path.exists
-    itself, which every Python version's Store code calls, so the fault is reached on each version (the
-    os.stat, pathlib and os.path.exists routes differ between versions). Returns the list of checks seen."""
+    """Refuse the first stat or a later existence check for one config, on every supported Python version."""
     real_exists = Path.exists
+    real_stat = Path.stat
     seen: list[int] = []
 
-    def exists(self: Path, *args, **kwargs):
+    def maybe_refuse(self: Path):
         if self == parent_config:
             seen.append(len(seen) + 1)
             if len(seen) >= from_call:
                 raise error(13, "refused for the test")
+
+    def stat(self: Path, *args, **kwargs):
+        maybe_refuse(self)
+        return real_stat(self, *args, **kwargs)
+
+    def exists(self: Path, *args, **kwargs):
+        if self == parent_config:
+            maybe_refuse(self)
+            return real_stat(self, *args, **kwargs) is not None
         return real_exists(self, *args, **kwargs)
 
+    monkeypatch.setattr(Path, "stat", stat)
     monkeypatch.setattr(Path, "exists", exists)
     return seen
 

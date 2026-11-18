@@ -2417,7 +2417,12 @@ def _check_init(store: Store) -> Check:
             state = "bare"  # a .agenttalk folder with no config.json
             try:
                 parent = Store(above[0])
-                has_config = parent.initialized()
+                try:
+                    parent.config_path.stat()
+                except (FileNotFoundError, NotADirectoryError):
+                    has_config = False
+                else:
+                    has_config = True
             except OSError:  # the reason is not repeated: it is the system's wording, and may carry a path
                 state = "not examined"
             else:
@@ -2432,7 +2437,7 @@ def _check_init(store: Store) -> Check:
             if state == "not examined":
                 found = (
                     f"a .agenttalk folder exists above it, at {pc.line(str(above[0]))}, but doctor could not look "
-                    "inside it: the system returned an error when doctor checked for its config.json"
+                    "inside it: the system returned an error while doctor tried to inspect that folder"
                 )
                 fix = (
                     "check that you are allowed to read that folder, then run `agenttalk doctor` with that folder as "
