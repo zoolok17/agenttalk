@@ -58,8 +58,9 @@ BROWSER_CHECK_TIMEOUT_S = 240
 # tests. It is the machine, not the page, so it alone earns one more try; any other problem never does.
 BUFFER_SPACE_PROBLEM = "log: Failed to load resource: net::ERR_NO_BUFFER_SPACE"
 
-# #944: the node check's words when the browser never answered a start-up step; it alone earns one retry.
-NO_ANSWER_MARK = "BROWSER_NO_ANSWER"
+# #944: the node check's own exit code when the browser never answered a start-up step. It alone earns one retry:
+# page text and child output can never produce an exit code (#955 read).
+NO_ANSWER_EXIT = 86
 
 
 def _only_buffer_space_problems(problems: list[str]) -> bool:
@@ -92,7 +93,7 @@ def run_browser_check(url: str, profile: Path, flags: list[str], *, browser: str
             ["node", str(CHECK), browser, url, str(attempt_profile), json.dumps(flags), *extra_args],
             capture_output=True, text=True, encoding="utf-8", timeout=BROWSER_CHECK_TIMEOUT_S, cwd=REPO_ROOT,
         )
-        if attempt == 1 and result.returncode != 0 and NO_ANSWER_MARK in result.stderr:
+        if attempt == 1 and result.returncode == NO_ANSWER_EXIT:
             print("console2 browser check: the browser never answered a start-up step; "
                   "retrying once in a fresh profile (#944)")
             if before_retry is not None:
@@ -687,14 +688,22 @@ def test_any_other_console_problem_fails_at_once_without_a_retry(problems, tmp_p
 
 # #944: a macOS run where the browser never answered ran the whole 240 s with no output at all.
 def test_a_browser_that_never_answered_is_retried_once_in_a_fresh_profile(tmp_path, capsys) -> None:
-    out, calls = _check_with(f"{NO_ANSWER_MARK}: opening the DevTools socket", [], tmp_path=tmp_path)
+    out, calls = _check_with(NO_ANSWER_EXIT, [], tmp_path=tmp_path)
     assert out["problems"] == [] and len(calls) == 2 and calls[1][4].endswith("profile-retry")
     assert "never answered" in capsys.readouterr().out
 
 
+def test_page_text_that_contains_the_marker_does_not_earn_the_retry(tmp_path) -> None:
+    # the reader's control (#955): a real page error that merely quotes the marker, with the check exiting 1
+    run, calls = _standin("the browser answered\nError: page exception: BROWSER_NO_ANSWER")
+    with pytest.raises(AssertionError, match="page exception"):
+        run_browser_check("http://x/v2", tmp_path / "profile", [], browser="browser", run=run)
+    assert len(calls) == 1
+
+
 def test_a_browser_that_never_answers_twice_fails_without_a_third_try(tmp_path) -> None:
-    run, calls = _standin(NO_ANSWER_MARK, NO_ANSWER_MARK)
-    with pytest.raises(AssertionError, match=NO_ANSWER_MARK):
+    run, calls = _standin(NO_ANSWER_EXIT, NO_ANSWER_EXIT)
+    with pytest.raises(AssertionError):
         run_browser_check("http://x/v2", tmp_path / "profile", [], browser="browser", run=run)
     assert len(calls) == 2
 

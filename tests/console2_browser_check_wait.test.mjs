@@ -8,7 +8,7 @@ import { createRunner } from './console2_harness.mjs';
 import {
   FatalExitError, makeDeadline, waitForDeadline, waitForPageTarget,
   parseDevToolsActivePort, browserLaunchArgs, assertOwnEndpoint, NotThisBrowserError,
-  startDevToolsSession, PER_REQUEST_CAP_MS, withNoAnswerLimit, NO_ANSWER_MARK,
+  startDevToolsSession, PER_REQUEST_CAP_MS, withNoAnswerLimit, NO_ANSWER_MARK, NO_ANSWER_EXIT,
 } from './console2_browser_check.mjs';
 
 const { test, run } = createRunner('console2 browser check: deadline/page-target waits');
@@ -423,7 +423,8 @@ test('withNoAnswerLimit: a step that never settles rejects with the marker; one 
   const timers = { setT: (fn) => { fire = fn; return 1; }, clearT: () => {} };
   const stuck = withNoAnswerLimit(new Promise(() => {}), 1000, 'opening the socket', timers);
   fire();
-  await assert.rejects(stuck, (e) => e.message.startsWith(NO_ANSWER_MARK) && e.message.includes('opening the socket'));
+  await assert.rejects(stuck, (e) => e.noAnswer === true && e.message.startsWith(NO_ANSWER_MARK) && e.message.includes('opening the socket'));
+  assert.equal(NO_ANSWER_EXIT, 86);
   assert.equal(await withNoAnswerLimit(Promise.resolve('up'), 1000, 'x', timers), 'up');
   await assert.rejects(withNoAnswerLimit(Promise.reject(new Error('boom')), 1000, 'x', timers), /boom/);
 });

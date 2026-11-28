@@ -27,14 +27,17 @@ export const PER_REQUEST_CAP_MS = 10000;
 // The overall startup budget (DevTools up AND a page target found) - ONE shared elapsed-time
 // clock, not two independent ones (see makeDeadline/F2 below).
 export const STARTUP_BUDGET_MS = 90000;
-// #944: a start-up step the browser never answers had no limit and once held a macOS run for all 240 s with no
-// output. This ends it with a named error; the test's retry looks for the marker and nothing else.
+// #944: one macOS run stood still for all 240 s with no output; which step it stopped at is not known. These start-up
+// steps had no time limit of their own. Now each ends with its own exit code, NO_ANSWER_EXIT, which nothing else uses
+// (page text can never produce it), so the test's retry looks at the exit code and not at any text.
 export const NO_ANSWER_MARK = 'BROWSER_NO_ANSWER';
+export const NO_ANSWER_EXIT = 86;
 export const NO_ANSWER_LIMIT_MS = 30000;
 export function withNoAnswerLimit(promise, ms, what, { setT = setTimeout, clearT = clearTimeout } = {}) {
   let timer;
   const limit = new Promise((_, reject) => {
-    timer = setT(() => reject(new Error(`${NO_ANSWER_MARK}: the browser did not answer within ${ms} ms (${what})`)), ms);
+    timer = setT(() => reject(Object.assign(
+      new Error(`${NO_ANSWER_MARK}: the browser did not answer within ${ms} ms (${what})`), { noAnswer: true })), ms);
   });
   return Promise.race([promise, limit]).finally(() => clearT(timer));
 }
@@ -383,8 +386,8 @@ try {
   };
   await withNoAnswerLimit(send('Runtime.enable'), NO_ANSWER_LIMIT_MS, 'the first DevTools command');
   process.stderr.write('console2 browser check: the browser answered\n');
-  await send('Log.enable');
-  await send('Page.enable');
+  await withNoAnswerLimit(send('Log.enable'), NO_ANSWER_LIMIT_MS, 'Log.enable');
+  await withNoAnswerLimit(send('Page.enable'), NO_ANSWER_LIMIT_MS, 'Page.enable');
   // B8/F6: a headless target starts backgrounded (document.hidden/visibilityState report hidden)
   // unless explicitly brought to the front - activating it here makes the page-visibility checks
   // below exercise the SAME "visible" branch a real, focused browser tab would.
@@ -712,5 +715,8 @@ process.exit(0);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
-  main();
+  main().catch((e) => {
+    process.stderr.write(`${(e && e.stack) || e}\n`);
+    process.exit(e && e.noAnswer ? NO_ANSWER_EXIT : 1);
+  });
 }
