@@ -1592,12 +1592,13 @@ def _fence_registrations(repo: Path) -> None:
     be looked at by Git itself. The one check for every caller (the sweep, the report, release and the janitor
     command's fence check).
 
-    Nothing outside the fence is looked at here, the Git files included: each path (the `.git` file or folder,
-    `commondir` and the folder it names, the `worktrees` folder, each entry folder and its `gitdir` file, and the
-    checkout each names with its `.git`) is fenced BEFORE anything looks at it or reads it. A path outside as written
-    is refused from its text alone; a path inside goes through the fence's own check, which follows a link before it
-    refuses one that leads out (#913), so a link or junction among Git's files that leads outside is refused, never
-    followed. A `gitdir` that names a relative path is refused as it is: Git versions read it from different folders.
+    No file outside the fence is read, written, removed or backed up here, the Git files included: each path (the
+    `.git` file or folder, `commondir` and the folder it names, the `worktrees` folder, each entry folder and its
+    `gitdir` file, and the checkout each names with its `.git`) is fenced BEFORE anything reads it. A path outside as
+    written is refused from its text alone; a path inside goes through the fence's own check, which follows a link
+    before it refuses one that leads out (#913; that reads folder metadata, never contents), so a link or junction
+    among Git's files that leads outside is refused, and what it leads to is never read.
+    A `gitdir` that names a relative path is refused as it is: Git versions read it from different folders.
     An entry Git drops without a look (no `gitdir` file, or an empty one) is passed over. A file that cannot be read
     or names a path with a NUL, keeps the list untrusted (`_UseCheckFailed`). Outside a fence nothing is done."""
     allowed = store_mod._fence()
