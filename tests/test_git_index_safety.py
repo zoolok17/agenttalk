@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import stat
+import sys
 import time
 from types import SimpleNamespace
 
@@ -437,3 +438,18 @@ def test_the_git_readers_start_no_git_while_an_override_is_present(monkeypatch, 
     assert [cli._git(tmp_path, ["status"], raw=raw) for raw in (False, True)] == [(-1, ""), (-1, b"")], started
     assert [janitor._run_git_checked(tmp_path, "status", raw=raw) for raw in (False, True)] == [
         (1, "", text), (1, b"", text)] and started == [], started
+
+
+def test_a_test_starts_without_the_git_repository_overrides(monkeypatch):
+    """#948: no test sees the six variables, even after it undoes its own patches."""
+    monkeypatch.undo()
+    assert [name for name in safety().GIT_REPOSITORY_OVERRIDES if name in os.environ] == []
+
+
+def test_the_overrides_set_around_the_test_run_do_not_reach_the_tests(tmp_path):
+    """#948: the test above passes in a child pytest started with every variable set."""
+    env = {**os.environ, **{name: str(tmp_path / "other") for name in safety().GIT_REPOSITORY_OVERRIDES}}
+    node = f"{__file__}::test_a_test_starts_without_the_git_repository_overrides"
+    command = [sys.executable, "-m", "pytest", node, "-q", "-p", "no:cacheprovider", "--basetemp", str(tmp_path / "c")]
+    child = subprocess.run(command, env=env, capture_output=True, text=True, timeout=120)
+    assert child.returncode == 0, child.stdout[-800:]
