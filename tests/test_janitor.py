@@ -1467,9 +1467,12 @@ def test_r3_link_inside_candidate_is_never_descended_into(tmp_path, monkeypatch)
     assert not any(p == candidate for p, _reason in access_errors)
 
     report = janitor.build_report(cfg)
-    janitor.apply(cfg, report)
-    assert not candidate.exists()  # the candidate itself IS removed
-    assert other_wt.exists()  # but the link's target was never entered
+    text = janitor.apply(cfg, report)
+    # Git cannot be run here, so nothing shows that the candidate holds no checkout at the delete: it is kept and
+    # reported as FAILED (#858), and the link's target was never entered.
+    assert candidate.exists() and report.apply_failed and "could not list the registered checkouts" in text
+    assert "Git could not list this repository's checkouts" in text and "then run the sweep again" in text
+    assert other_wt.exists()
     assert (other_wt / "precious.txt").exists()
 
 
@@ -1562,7 +1565,11 @@ def test_p7_own_worktree_with_missing_admin_entry_survives(tmp_path):
         repo_file_families=janitor.DEFAULT_REPO_FILE_FAMILIES, tmp_families=[],
         foreign=[], default_branches=["master", "main"],
     )
-    assert wt not in set(janitor.get_registered_worktrees(repo))  # git no longer lists it
+    listed = janitor.get_registered_worktrees(repo)
+    # The reader answers [] when it fails, so a bare "not in" would pass for a broken reader: the main checkout must
+    # be there, and only the pruned one gone.
+    assert any(janitor._same_worktree(path, repo) for path in listed), listed
+    assert wt not in set(listed)  # git no longer lists it
     candidates, access_errors = janitor.find_candidates(cfg)
     assert wt not in {c.path for c in candidates}
     assert any(p == wt for p, _reason in access_errors)
@@ -2340,10 +2347,10 @@ def test_410_unknown_ignored_files_keep_worktree(tmp_path, monkeypatch):
     (wt / "tracked.txt").write_text("unfinished", encoding="utf-8")
     run_git = janitor._run_git_checked
 
-    def unreadable_ignored(path, *args):
+    def unreadable_ignored(path, *args, **kwargs):
         if args[0] == "ls-files":
             return 1, "", "simulated ignored-file failure"
-        return run_git(path, *args)
+        return run_git(path, *args, **kwargs)
 
     monkeypatch.setattr(janitor, "_run_git_checked", unreadable_ignored)
     text = janitor.apply(t["cfg"], janitor.build_report(t["cfg"]))
@@ -2513,3 +2520,24 @@ def test_410_r2_absent_root_is_recorded(tmp_path, appears):
     assert t["task"].exists() == appears
     if appears:
         assert "changed identity" in text
+
+
+def test_janitor_apply_refuses_a_git_repository_override(tmp_path, monkeypatch, capsys):
+    """#942: with GIT_DIR naming another repository, `janitor --apply` pruned THAT repository's registrations. Now it
+    stops with exit 2 before any read; the other repository's stale registration (its folder gone) is still there."""
+    from agenttalk.cli import main
+
+    repo, other = tmp_path / "repo", tmp_path / "other"
+    _init_repo(repo)
+    _init_repo(other)
+    (repo / ".agenttalk").mkdir()  # the scan roots inside this test's folder, which the test run's own fence allows
+    (repo / ".agenttalk" / "config.json").write_text(json.dumps({"scratch": {"root": str(tmp_path / "scratch"),
+                                                                           "tmp_root": str(tmp_path / "temp")}}))
+    _git(other, "worktree", "add", "-q", "-b", "gone", str(tmp_path / "gone"), "master")
+    shutil.rmtree(tmp_path / "gone")  # a stale registration: `git worktree prune` would delete it
+    with monkeypatch.context() as patched:
+        patched.setenv("GIT_DIR", str(other / ".git"))
+        code = main(["--root", str(repo), "janitor", "--apply"])
+    err = capsys.readouterr().err
+    assert code == 2 and "agenttalk janitor: GIT_DIR is set" in err and "nothing was read or changed" in err, err
+    assert (other / ".git" / "worktrees" / "gone").is_dir()
