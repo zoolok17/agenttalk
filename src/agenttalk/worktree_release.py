@@ -120,7 +120,8 @@ def _registered(repo: Path) -> dict[Path, set[str]]:
         raise Refused("git did not identify any registered worktrees")
     # Fenced at the source, like the sweep's strict reader: every reading (the main-repository check, the list of
     # paths to report or release, and each checkout's own check) refuses a path outside the store fence before anything
-    # looks at it.
+    # reads it or runs Git on it. The check itself follows the path's links, which reads folder metadata, never
+    # contents.
     for path in paths:
         store_mod.check_folder_fence(path)
     return paths

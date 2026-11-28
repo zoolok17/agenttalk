@@ -646,8 +646,9 @@ def test_the_report_exits_1_when_a_scan_root_cannot_be_read(estate, monkeypatch,
 
 
 def test_the_report_exits_2_when_the_fence_refuses_the_unknown_list(estate, tmp_path, monkeypatch, capsys):
-    """Under AGENTTALK_STORE_FENCE nothing is listed, read or asked of Git outside the fence, and a list that cannot be
-    had cannot be fenced: the command refuses (exit 2) instead of printing a partial report."""
+    """Under AGENTTALK_STORE_FENCE no file outside the fence is read and Git is not asked about one (the fence's own
+    check follows links, which reads folder metadata only), and a list that cannot be had cannot be fenced: the
+    command refuses (exit 2) instead of printing a partial report."""
     repo, wt, cfg = estate
     monkeypatch.setenv("AGENTTALK_STORE_FENCE_REPORT", str(tmp_path / "own-report.txt"))  # this test probes on purpose
     stand_in(monkeypatch, lambda n, args, st: (1, b"", b"fatal: the list failed (test)"))
