@@ -1,6 +1,6 @@
 """#872: a per-seat state file nested too deeply is damaged, exactly like a malformed one.
 
-Every reader of a per-seat state file must give the same answer for a file nested too deeply as it gives for
+Every reader in the table below must give the same answer for a file nested too deeply as it gives for
 plain damaged text, and every caller must carry on. The expected value is never written down twice: each test
 runs the same call over ``MALFORMED`` and over the deep file in the same store and compares.
 """
@@ -412,7 +412,8 @@ NOT_COVERED = {
     'folder "codex-home"': "the seat's own Codex home folder, not agenttalk state",
     'folder "drafts"': "the wrapper's own reply drafts and ledger, with their own rebuild path",
     'folder "reply-drafts"': "reply drafts are Markdown, not JSON",
-    "folder _te.default_turn_events_root(store.root)": "turn events: every read already catches RecursionError",
+    "folder _te.default_turn_events_root(store.root)": "turn events: left out; _previous_stream misses RecursionError, "
+    "so a deep streams.jsonl line switches the optional journal off instead of being skipped (follow-up, #959)",
     "folder resolve_scratch_root(project_root)": "scratch folders, not state",
     "folder self.dead_letter_dir": "dead letters, their notes and requeue records: message records, not seat state",
     "folder store.dead_letter_dir": "dead letters, their notes and requeue records: message records, not seat state",

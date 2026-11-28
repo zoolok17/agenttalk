@@ -34,7 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   seat's small state files holding JSON nested so deeply that Python cannot read it made `agenttalk status`,
   `status --json`, `doctor`, `threads`, `send`, the dashboard, the supervisor report, checkpoints, and the
   lead loop's wait and lease steps stop with an error, so one damaged file for one seat hid the whole team.
-  Every reader of a per-seat state file now treats such a file exactly like a damaged one: the waiting
+  The readers of these per-seat state files now treat such a file exactly like a damaged one: the waiting
   marker, health marker, thread state, lead-loop lease, exit and cadence files, stand-down record, wrapper
   session file, composing marker, gateway-held marker, work-heartbeat record, config-blocked hold, dead-letter
   attempt ledger, wait-supersede and await records, prepared-operation records, the wrapper's runtime
