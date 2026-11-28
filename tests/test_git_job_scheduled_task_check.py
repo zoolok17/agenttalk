@@ -78,7 +78,7 @@ def run_script(shell, *args):
     )
 
 
-@pytest.mark.parametrize("shell", SHELLS, ids=lambda path: Path(path).stem.lower())
+@pytest.mark.parametrize("shell", SHELLS, ids=lambda path: Path(path).stem.lower(), scope="module")
 @pytest.mark.parametrize("name, lines, code, words", CASES, ids=[case[0] for case in CASES])
 def test_the_verifier_judges_a_made_up_log(judged_logs, shell, name, lines, code, words):
     done = judged_logs[shell]["Verify", name]
@@ -165,7 +165,7 @@ DECIDE_CASES = [
 
 
 @pytest.fixture(scope="module")
-def judged_logs(tmp_path_factory):
+def judged_logs(tmp_path_factory, shell):
     """Keep each row's assertions separate, but pay for one PowerShell start per edition for these made-up inputs."""
     folder = tmp_path_factory.mktemp("judged-logs")
     cases = [("Verify", name, lines, {}) for name, lines, _, _ in CASES] + [
@@ -201,8 +201,8 @@ exit 0
 """,
         encoding="utf-8",
     )
-    judged = {}
-    for shell in SHELLS:
+
+    def run_batch():
         result = folder / f"{Path(shell).stem}.json"
         done = subprocess.run(  # noqa: S603
             [
@@ -223,14 +223,15 @@ exit 0
             check=False,
         )
         assert done.returncode == 0, done.stdout + done.stderr
-        judged[shell] = {
+        return {
             (item["mode"], item["name"]): subprocess.CompletedProcess([], item["code"], item["stdout"], done.stderr)
             for item in json.loads(result.read_text(encoding="utf-8-sig"))
         }
-    return judged
+
+    return {shell: run_batch()}
 
 
-@pytest.mark.parametrize("shell", SHELLS, ids=lambda path: Path(path).stem.lower())
+@pytest.mark.parametrize("shell", SHELLS, ids=lambda path: Path(path).stem.lower(), scope="module")
 @pytest.mark.parametrize(
     "name, lines, exists, state, code, words", DECIDE_CASES, ids=[case[0] for case in DECIDE_CASES]
 )
