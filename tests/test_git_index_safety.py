@@ -453,3 +453,19 @@ def test_the_overrides_set_around_the_test_run_do_not_reach_the_tests(tmp_path):
     command = [sys.executable, "-m", "pytest", node, "-q", "-p", "no:cacheprovider", "--basetemp", str(tmp_path / "c")]
     child = subprocess.run(command, env=env, capture_output=True, text=True, timeout=120)
     assert child.returncode == 0, child.stdout[-800:]
+
+
+def test_a_session_fixture_does_not_touch_the_outer_repository(tmp_path):
+    """#948: the acceptance template (a session fixture, set up before any test body) leaves the outer one alone."""
+    outer = tmp_path / "outer"
+    subprocess.run(["git", "init", "-q", str(outer)], check=True)
+
+    def snapshot():
+        return {str(f.relative_to(outer)): f.read_bytes() for f in outer.rglob("*") if f.is_file()}
+
+    before = snapshot()
+    node = f"{Path(__file__).with_name('test_acceptance.py')}::test_acceptance_acks_without_bundle_hold"
+    command = [sys.executable, "-m", "pytest", node, "-q", "-p", "no:cacheprovider", "--basetemp", str(tmp_path / "c")]
+    subprocess.run(command, env={**os.environ, "GIT_DIR": str(outer / ".git")}, capture_output=True, timeout=300)
+    assert snapshot() == before
+
