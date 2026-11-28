@@ -183,7 +183,7 @@ $env:AGENTTALK_PY = (Resolve-Path .\agenttalk-env\Scripts\python.exe).Path
 ```
 
 If Windows refuses to start `agenttalk.exe` or `pip.exe` (a security policy such as Device Guard can do
-this, with exit code 4551), keep using the `& $env:AGENTTALK_PY -m pip` and `& $env:AGENTTALK_PY -m agenttalk` forms shown here.
+this, with exit code 4551), keep using the `& $env:AGENTTALK_PY -m pip` and `& $env:AGENTTALK_PY -I -m agenttalk` forms shown here.
 Ask your assistant to use them too, instead of a plain `agenttalk`. If Python itself is refused, ask the machine's administrator.
 
 Linux and macOS (sh):
