@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one line explaining the installed choice and how to select source mode. Isolated
   Python ignores PYTHON* environment variables, the current folder and the user site, so an agenttalk
   installed with pip --user is not visible; install it in the selected environment.
+  Pin a dedicated virtual environment for the installed copy, and do not rely on pip --user next to
+  an older shared copy, which Python 3.10 with -I can run instead: the wrapper then refuses to start
+  the seat, but the generated supervisor only checks that `-I -m agenttalk --version` runs.
   If the runtime check cannot run, it reports the cause rather than assuming
   the package is missing.
 
