@@ -85,7 +85,7 @@ def test_a_path_with_a_parenthesis_gets_the_written_out_form_and_its_exact_rule(
     invocation = prompt.strict_reply_invocation("claude", STRICT, py)
     assert invocation == _written(py) and folder in invocation
     rule = f"Bash({invocation} *)"                                   # what the wrapper prints for the team to allow
-    assert rule == 'Bash("' + (py.replace(chr(92), "/") if os.name == "nt" else py) + '" -m agenttalk *)'
+    assert rule == 'Bash("' + (py.replace(chr(92), "/") if os.name == "nt" else py) + '" -I -m agenttalk *)'
     assert rule.count("*") == 1
 
     text = prompt.assemble_turn_prompt(TASK, reply_shell="bash", reply_invocation=invocation, seat="beta")
