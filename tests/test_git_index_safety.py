@@ -466,6 +466,7 @@ def test_a_session_fixture_does_not_touch_the_outer_repository(tmp_path):
     before = snapshot()
     node = f"{Path(__file__).with_name('test_acceptance.py')}::test_acceptance_acks_without_bundle_hold"
     command = [sys.executable, "-m", "pytest", node, "-q", "-p", "no:cacheprovider", "--basetemp", str(tmp_path / "c")]
-    subprocess.run(command, env={**os.environ, "GIT_DIR": str(outer / ".git")}, capture_output=True, timeout=300)
+    env = {**os.environ, "GIT_DIR": str(outer / ".git")}
+    child = subprocess.run(command, env=env, capture_output=True, text=True, timeout=300)
+    assert child.returncode == 0 and "1 passed" in child.stdout, child.stdout[-800:] + child.stderr[-400:]
     assert snapshot() == before
-
