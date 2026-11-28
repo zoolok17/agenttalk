@@ -80,6 +80,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A capacity reading nested too deeply no longer crashes status or capacity (#871).** A damaged
+  capacity reading file holding JSON nested so deeply that Python cannot read it made `agenttalk
+  status`, `status --json` and `agenttalk capacity` stop with an error, and made the dashboard fail the
+  same way. That file is now skipped like any other damaged one, and the other seats' readings still
+  show. A damaged capacity file, one that cannot be opened or one that is not valid text is now
+  reported instead of skipped silently: `status` (as one more string in its `warnings`) and `capacity`
+  say in one line which seat's reading could not be read and how it can publish a new one. A missing
+  or empty file stays silent. Two other files on the same commands no longer crash either: a seat's
+  wrapper session file nested too deeply is treated as damaged (the seat starts a fresh session, as
+  for any damaged one), and a `supervisor.json` nested too deeply makes `status` print the same one
+  line as for a damaged one (`supervisor config is unreadable or invalid`) and stop.
+  The same supervisor reader also loads and saves the supervisor's own state file, so a state file nested
+  too deeply is now treated like a damaged one there as well: the supervisor uses the saved backup copy
+  when it is good and otherwise stops with the same one-line error (these crashes existed before #871; this change
+  only makes them match a damaged file). A capacity file whose size and type cannot even be checked (for example no access) is now
+  reported as unreadable instead of making the command stop or being skipped without a word, depending on
+  the Python version.
+
+- **A per-seat state file nested too deeply no longer crashes agenttalk (#872).** Before this, one of a
+  seat's small state files holding JSON nested so deeply that Python cannot read it made `agenttalk status`,
+  `status --json`, `doctor`, `threads`, `send`, the dashboard, the supervisor report, checkpoints, and the
+  lead loop's wait and lease steps stop with an error, so one damaged file for one seat hid the whole team.
+  Every reader of a per-seat state file now treats such a file exactly like a damaged one: the waiting
+  marker, health marker, thread state, lead-loop lease, exit and cadence files, stand-down record, wrapper
+  session file, composing marker, gateway-held marker, work-heartbeat record, config-blocked hold, dead-letter
+  attempt ledger, wait-supersede and await records, prepared-operation records, the wrapper's runtime
+  record, the supervisor's restart-barrier and availability observations, lead routine record, reply
+  refusals, and each seat's saved checkpoint (`checkpoints/<seat>.json`, read by `agenttalk checkpoint save`,
+  `resume` and `show`). A restart or
+  start-fresh request that is too deep reads as the unusable marker, never as absent. Nothing new is shown
+  and no message changes; what a damaged file means for each is unchanged (for example, a damaged lease
+  still means no lease).
+
+
 - **A wrapped Claude seat in a strict permission mode can now send its replies by command (#828).** In a Claude
   Code mode other than `bypassPermissions` (`dontAsk` was measured), a command that starts with a
   variable is refused even when an allow rule matches it, and the wrapper told every Claude seat to run
