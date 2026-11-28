@@ -50,8 +50,11 @@ PROJECT = "proj-browser"
 #   misc small fixed sleeps and CDP round-trips (keyboard/overlay steps, etc.) ...  5.0s
 #                                                                              ----------
 #   worst case, one full scenario ............................................ 223.5s
-# 240s leaves ~16s of headroom above that computed worst case. (A second attempt after a
-# network-buffer error, see run_browser_check, is a separate subprocess with its own timeout.)
+# 240s leaves ~16s of headroom above that computed worst case of a scenario that RUNS. (A second attempt after a
+# network-buffer error or an exit-86 start, see run_browser_check, is a separate subprocess with its own timeout.)
+# #944: the start-up steps also have their own limits now (30 s each; 120 s for the session start). A step that
+# never answers ends the check with exit 86 after its own limit; this sum is not changed by them, and slow-but-
+# answering steps could in theory add up to more than any one limit (120 + 4 x 30 s), which this note does not bound.
 BROWSER_CHECK_TIMEOUT_S = 240
 
 # #315: the one console line a Windows runner prints when it runs out of network buffers after hours of
@@ -74,8 +77,9 @@ def run_browser_check(url: str, profile: Path, flags: list[str], *, browser: str
     If the check finished and its ONLY console problems are the network-buffer line above, it runs once
     more, in a fresh browser process (a fresh debugging port the browser picks) with a fresh profile
     folder, and says so in the test output. A second buffer error is returned as it is, so the test fails as before. A
-    check that exits with an error, or any other console problem, is never retried: the first result
-    is the result.
+    check that exits with an error (except exit 86, below), or any other console problem, is never retried:
+    the first result is the result. Exit 86 (NO_ANSWER_EXIT: one of the check's own start-up limits fired) is the
+    only exit that earns one retry, in a fresh profile; text in stderr never does.
 
     The retry forgives only the machine's network error, never a page that misbehaved. So before the
     retry is granted, `behaviour` (the test's own assertions on every other measurement) runs on the
@@ -686,7 +690,8 @@ def test_any_other_console_problem_fails_at_once_without_a_retry(problems, tmp_p
     assert "retrying" not in capsys.readouterr().out
 
 
-# #944: a macOS run where the browser never answered ran the whole 240 s with no output at all.
+# #944: one macOS run took the whole 240 s with no output; which step it was waiting in is not known.
+# Exit 86 (a start-up limit fired) is retried once; see the control after these two tests.
 def test_a_browser_that_never_answered_is_retried_once_in_a_fresh_profile(tmp_path, capsys) -> None:
     out, calls = _check_with(NO_ANSWER_EXIT, [], tmp_path=tmp_path)
     assert out["problems"] == [] and len(calls) == 2 and calls[1][4].endswith("profile-retry")
