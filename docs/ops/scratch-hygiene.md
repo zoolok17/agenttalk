@@ -93,7 +93,8 @@ directory under it belongs to nobody just because it isn't yours.
 For the lead: after merging and running `agenttalk board verify-merges`, confirm
 that nobody is still using the worktree. From the main repository, first read
 `agenttalk janitor --release-report`. It shows `WOULD RELEASE` with a size in bytes
-for eligible checkouts, and `KEPT` with a reason for the others. Then run
+for eligible checkouts, and `KEPT` with a reason for the others (`KEPT ... could not check`
+means the check itself broke, and the report then exits 1). Then run
 `agenttalk janitor --release <worktree-path>` for the one checkout you have finished
 with (replace the placeholder with its path). Read the report again on the daily tick.
 The report is a list to read, not a to-do list: a newly created checkout at the
@@ -126,7 +127,10 @@ still holds the token, runs, even when the new generation has no worktree; it do
 not wait. Remembered checkout links do not expire, so an old folder remains protected
 while any newer session of the same lane holds the token. Older lanes can have relative worktree paths: release
 checks those against both the main repository and the calling folder, and checks
-any saved canonical worktree path too. A path relative to a different historical
+any saved canonical worktree path too. Only `worktree_path` has these legacy
+relative-path semantics: a stored `worktree_toplevel_canonical` must be absolute, and a relative one is
+refused (by release and by `lane abandon --acknowledge-missing-worktree` alike), so repair it in
+`lanes.json` first. A path relative to a different historical
 starting folder cannot be inferred; record its absolute or canonical path before
 release. An unrelated lane does not block release;
 a refusal names the lane and its record. Both `.agenttalk/supervisor-state.json` and the alternate
@@ -199,8 +203,8 @@ including those created with `core.ignoreStat=true`, cause HOLD without a dirty
 artifact until inspected and their flags cleared, or a truthful dirty artifact is
 recorded. Changed status reads show submodule changes even when project ignore
 settings hide them; an untracked build file in a submodule can therefore cause
-HOLD. Clean that submodule or record a truthful dirty artifact. Close does not
-recursively inspect hidden files inside submodules (follow-up #796). Lane and
+HOLD. Clean that submodule or record a truthful dirty artifact. Close inspects
+nested submodules, using about five Git calls per initialized submodule with no overall limit. Lane and
 acceptance attestation parity (#797) and old malformed close records (#798) remain
 separate work. The stricter `janitor --release` flag and full-content checks above
 retain their existing sparse-checkout limits.
@@ -210,6 +214,26 @@ agenttalk janitor                          # report only (default)
 agenttalk janitor --apply                  # clean up
 agenttalk janitor --apply --keep-days 7    # override the scratch-root staleness window
 ```
+
+Both the report and `--apply` keep a registered checkout that a lane, a launch or a
+supervisor record still names, and a checkout whose lane session is running. They apply the
+same activity rules as `janitor --release` (the eligibility rules differ: `--release` also
+needs a merged branch). The line reads `REFUSED (kept) <path>: <reason>`. A kept checkout is
+not a failure and does not change the exit code; a record that cannot be read is also kept,
+and the reason says it could not be checked. A folder that holds several checkouts is kept
+whole when any one is in use, and no work-in-progress commit is made on any of them. The
+report is a preview: `--apply` reads the records again, takes the lanes' non-waiting
+occupancy claims, and, just before the delete, compares the checkouts under the folder with the
+ones it checked (a folder that held none is compared too, so a checkout registered after the
+report keeps it). From then to the end of that folder's delete it holds the lock that every lane
+writer takes, and makes its last read of the records, with a claim on any lane that names a
+checkout only now. A lane command run during a large delete therefore waits for it (it gives up
+after 10 seconds). The preview lists every kept checkout, even past the 15 it lists by age. Each `REFUSED (kept)` line for a checkout in use ends with what to do next: leave it until what uses it has finished (or the record that names it is retired), then run the sweep again. The list of checkouts compared at the delete is read as bytes with NUL boundaries, so non-ASCII names are handled; a list that cannot be read reliably keeps the candidate as FAILED (not checked). When Git cannot list the registered checkouts at the delete, the candidate is kept and reported as FAILED (a failed listing is never read as "none registered"), so when Git cannot list them at all the sweep keeps every candidate that is not a link, each reported as FAILED with what to do: fix Git for that repository, then run the sweep again. Such candidates are listed under their own heading, which says not to remove them by hand: a folder whose checkout status could not be established may hold a live checkout. The same holds when the report's own strict listing failed: its list then comes from the older reader, which cannot be trusted for names with an accent or a line-separator character, so the sweep keeps every candidate that is not a link, as not checked, in whichever direction a checkout and a candidate contain each other, and the preview says so. Limits: a record is evidence that something may be using the checkout, not
+proof that a process is; a checkout registered in the instant after the last comparison is not
+seen; `janitor --release` takes its lock only when a lane named the checkout at the first look,
+so a lane record written after its last read is not seen there (follow-up); a checkout that Git does not list is not looked up; and a folder that
+is renamed by another program in the instant between the last look and the delete cannot be
+stopped by any check made by path.
 
 In order:
 
@@ -391,6 +415,38 @@ allow-listed name family.
 `agenttalk doctor` warns when registered worktrees or scratch-family
 candidates exist outside the scratch root, so this doesn't need to be
 checked by hand.
+
+**A list of checkouts that Git could not give is unknown, never zero (#901).**
+The report, the sweep and doctor read one list of the registered checkouts,
+`git worktree list --porcelain -z`, which needs Git 2.36 or newer. If it
+cannot be had or read in full (Git missing or not runnable, a non-zero exit
+whatever it printed, output cut short or not valid text, no checkout named)
+the report prints `registered worktrees: unknown (<reason>)` and an unknown
+dirty count, still lists the candidates it can safely find, and says what to do
+(fix the Git problem for that repository, review `safe.directory` for a
+repository you trust, or upgrade Git). `--apply` then fails and keeps every
+folder, links included, with no commit and no prune, even when there is
+nothing to remove; a count after the prune that cannot be read prints
+`registered worktrees after prune: unknown (<reason>)` and fails the sweep.
+Doctor warns that the checkouts could not be checked, and its JSON reports
+`outside_worktrees` as `null` (not `0`); its other keys do not change. Nothing
+retries the list or falls back to the plain text form. A Git that fails to run in any way counts as a list that
+could not be had: the same "unknown", never an error message of its own. The janitor sets no time limit on Git, so a
+Git that hangs still makes it wait (#931).
+
+**The exit codes of the report.** The report (`agenttalk janitor` without `--apply`) exits 0 when it could give a
+useful report and no scan root had an access error: a partial report with an unknown list of checkouts is still a
+report, and says so. It exits 1 when a scan root or one of its parents could not be read (an access error), and
+`--apply` exits 1 when any item FAILED. Under `AGENTTALK_STORE_FENCE` a list that cannot be had cannot be fenced, and
+a path the fence refuses before the work starts ends the command with exit 2, with no partial report. A refusal during
+`--apply` is different: at the sweep's later checks it stops the sweep before the prune, and at the count after the prune it
+makes the count unknown; both fail the sweep with exit 1, after the report and its summary are printed.
+
+Two limits remain, because the check made at the delete looks only at the
+checkouts *under* a candidate: a checkout registered after the first list
+whose path *contains* the candidate is not seen, and neither is a
+registration made during the delete itself. Both need someone to register a
+checkout in the middle of a sweep.
 
 **Cost.** The ownership check (the `.git`-in-tree walk above) runs for
 every directory candidate, including every registered worktree under

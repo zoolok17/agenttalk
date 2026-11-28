@@ -2,7 +2,7 @@
 
 For the person who installs agenttalk, keeps a team running, pays for model
 service and recovers the machine when something fails. This is a collection of
-operating procedures for agenttalk 0.105.0, primarily on Windows.
+operating procedures for agenttalk 0.106.0, primarily on Windows.
 
 ## In plain words
 
@@ -19,7 +19,7 @@ If agenttalk is already installed, start with this check in your operator shell:
 agenttalk --version
 ```
 
-For this guide's release, the expected output is `agenttalk 0.105.0`. If the command is
+For this guide's release, the expected output is `agenttalk 0.106.0`. If the command is
 missing or reports another version, use the explicit Python path below; do not
 assume the first command found on `PATH` is the team's runtime.
 
@@ -87,7 +87,7 @@ tool interpreter; they are not model-service credentials:
 
 ```powershell
 $Project = '<checkout>'
-$ToolPy = '<runtime-root>\v0.105.0\Scripts\python.exe'
+$ToolPy = '<runtime-root>\v0.106.0\Scripts\python.exe'
 ```
 
 In this guide, the full form of an operating command is:
@@ -118,7 +118,7 @@ Windows check that it supplies both `python.exe` and `pythonw.exe`.
    restrictions. These example values select this guide's release:
 
    ```powershell
-   $Version = '0.105.0'
+   $Version = '0.106.0'
    $Source = '<source-checkout>'
    $BuildTree = '<scratch>\agenttalk-release-source'
    $Builder = '<scratch>\agenttalk-wheel-builder'
@@ -1166,6 +1166,15 @@ background “free space” job.
    branch. Default-branch and detached dirty worktrees are refused; commit failures
    keep the work. Protected bus/secret contents and unknown ignored files cause
    keeps. Known cache directories are disposable, so never store evidence there.
+   A registered checkout that an active or pending lane, a launch or supervisor record,
+   or a held lane session still names is kept too, by the same activity rules as
+   `janitor --release` (#858); the report says `KEPT` with the reason (the sweep says
+   `REFUSED (kept)`), and a record that cannot be read or placed keeps the checkout as well.
+   A check that breaks says `could not check (<type>): ...`, is counted in `could not check: N`,
+   keeps its candidate in the sweep too, and makes the run exit 1 (#909). A folder holding
+   several checkouts is kept whole when any one of them is in use. This reads records
+   only: it does not prove that no process is running, and it does not protect a checkout
+   that Git does not list. Stopping other writers first (step 3) is still the rule.
 5. Inspect every result. Failed removals are retained, not force-deleted by changing
    ownership or permissions. A failed removal can be partial: files removed before
    the failure stay removed, so check the work-in-progress commit or your backup
