@@ -42,8 +42,9 @@ STORE_WITHOUT_REPOSITORY = (
     "folder its own repository (git init in it), or move the store to the top of its repository, then try again "
     "(lane assign, deliver and abandon still work in such a store)")
 STORE_REPOSITORY_UNKNOWN = (
-    "could not check whether the store folder has a Git repository of its own (Git did not answer); nothing was read "
-    "or changed; try again")
+    "could not establish that the store folder has a Git repository of its own: Git gave no usable top level for it "
+    "(a bare repository above it, or Git did not answer); nothing was read or changed. Give the store folder its own "
+    "repository (git init in it), then try again")
 
 
 STATUS_ARGS = [
@@ -78,15 +79,26 @@ def _checkout_root(root, *, env=None):
     return checkout
 
 
+def _git_says_no_repository(root) -> bool:
+    """True only for Git's own answer "not a git repository" (asked in English, so the words are the same)."""
+    env = {**os.environ, "LC_ALL": "C", "LANGUAGE": "C"}
+    command = ["git", "-C", str(root), "rev-parse", "--git-dir"]
+    # Fixed read-only Git command, with no shell or user-selected operation.
+    result = subprocess.run(command, capture_output=True, timeout=15, env=env)  # noqa: S603  # nosec B603
+    return result.returncode == 128 and b"not a git repository" in result.stderr.lower()
+
+
 def store_repository_text(root) -> str | None:
     """Why the repository Git finds from the store folder `root` is not the store's own (#946), or None: its top
-    level is the store folder, or Git answers that there is no repository here (nothing to confuse). A linked
-    worktree passes: its `.git` is a file, but Git's top level is still the folder. Git that cannot be started or
-    does not answer in time is never taken as "the store owns it": that gives the second text."""
+    level is the store folder, or Git itself answers "not a git repository" (nothing to confuse). A linked worktree
+    passes: its `.git` is a file, but Git's top level is still the folder. Every other failure gives the second text,
+    never "the store owns it": a bare repository above (Git finds it but has no work tree), Git that cannot be
+    started or does not answer in time, an answer that cannot be read."""
     try:
-        return None if os.path.samefile(_checkout_root(root), root) else STORE_WITHOUT_REPOSITORY
-    except ValueError:  # Git ran and printed no usable top level: no repository to confuse
-        return None
+        try:
+            return None if os.path.samefile(_checkout_root(root), root) else STORE_WITHOUT_REPOSITORY
+        except ValueError:  # no usable top level: only Git's own "not a git repository" means no repository here
+            return None if _git_says_no_repository(root) else STORE_REPOSITORY_UNKNOWN
     except (OSError, subprocess.SubprocessError):
         return STORE_REPOSITORY_UNKNOWN
 

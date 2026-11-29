@@ -9,6 +9,7 @@ lanes agenttalk made), and an ordinary repository and a linked worktree are the 
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -87,7 +88,8 @@ def _stale_registration(outer: Path, tmp_path: Path) -> Path:
     gone = tmp_path / "gone"
     _git(outer, "worktree", "add", "-q", "-b", "gone", str(gone), "main")
     shutil.rmtree(gone)
-    return outer / ".git" / "worktrees" / "gone"
+    common = _git(outer, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
+    return Path(common) / "worktrees" / "gone"
 
 
 def test_lanes_keep_working_in_a_nested_store(nested, capsys):
@@ -131,6 +133,33 @@ def test_janitor_release_refuses_a_nested_store(nested, tmp_path, capsys):
     assert _outer_state(outer) == before
 
 
+@pytest.fixture
+def bare_nested(tmp_path):
+    """A BARE outer repository with a store inside it (`outer.git/team`): Git finds no work tree there, yet the
+    repository's checkout registrations are still reachable from the store folder."""
+    src = tmp_path / "src"
+    base = _init_repo(src)
+    outer = tmp_path / "outer.git"
+    subprocess.run(["git", "clone", "-q", "--bare", str(src), str(outer)], check=True)
+    team = outer / "team"
+    team.mkdir()
+    _store(team)
+    return outer, team, base
+
+
+@pytest.mark.parametrize("argv", [("janitor",), ("janitor", "--apply"), ("lane", "gc")],
+                         ids=["janitor-report", "janitor-apply", "lane-gc"])
+def test_a_store_inside_a_bare_repository_is_refused(bare_nested, tmp_path, capsys, argv):
+    """Git's answer there is "must be run in a work tree", not "not a git repository": it is not "no repository"."""
+    outer, team, _base = bare_nested
+    stale = _stale_registration(outer, tmp_path)
+    before = _outer_state(outer)
+    code = _run(team, *argv)
+    err = capsys.readouterr().err
+    assert code == 2 and "could not establish" in err, (code, err)
+    assert stale.is_dir() and _outer_state(outer) == before
+
+
 # --- the controls: a store with a repository of its own keeps working ------------------------------------------------
 
 def test_an_ordinary_repository_store_keeps_working(tmp_path, capsys):
@@ -140,6 +169,15 @@ def test_an_ordinary_repository_store_keeps_working(tmp_path, capsys):
     assert _assign(repo, base, "c1", "--worktrees-root", ".worktrees") == 0, capsys.readouterr().err
     assert "lane/c1" in _git(repo, "branch", "--list", "lane/c1")
     assert _run(repo, "janitor") == 0
+
+
+def test_a_store_with_no_repository_at_all_keeps_working(tmp_path, capsys):
+    """Only Git's own "not a git repository" answer means there is nothing to confuse."""
+    folder = tmp_path / "plain"
+    folder.mkdir()
+    _store(folder)
+    assert safety.store_repository_text(folder) is None
+    assert cli._store_repository_refusal("janitor", folder) is None and capsys.readouterr().err == ""
 
 
 def test_a_linked_worktree_store_keeps_working(tmp_path, capsys):
@@ -177,3 +215,20 @@ def test_the_check_never_takes_a_silent_git_as_the_store_owning_the_repository(n
     monkeypatch.setattr(subprocess, "run", no_git)
     assert safety.store_repository_text(team) == safety.STORE_REPOSITORY_UNKNOWN
     assert _run(team, "janitor") == 2
+
+
+def _git_answers(returncode, stdout=b"", stderr=b""):
+    return lambda command, **kwargs: subprocess.CompletedProcess(command, returncode, stdout, stderr)
+
+
+@pytest.mark.parametrize("answer, owns_nothing", [
+    (_git_answers(128, stderr=b"fatal: not a git repository (or any of the parent directories): .git"), True),
+    (_git_answers(128, stderr=b"fatal: detected dubious ownership in repository at 'x'"), False),
+    (_git_answers(128, stderr=b"fatal: this operation must be run in a work tree"), False),
+    (_git_answers(1, stderr=b"fatal: something else"), False),
+    (_git_answers(0, stdout=b"not-a-folder" + os.linesep.encode()), False),
+], ids=["not-a-repository", "dubious-ownership", "bare", "other-failure", "unusable-answer"])
+def test_only_gits_own_not_a_repository_answer_means_no_repository(tmp_path, monkeypatch, answer, owns_nothing):
+    """Every other failure to find the top level refuses (fail closed): the bot's P2 on #965."""
+    monkeypatch.setattr(subprocess, "run", answer)
+    assert (safety.store_repository_text(tmp_path) is None) is owns_nothing
