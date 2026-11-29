@@ -78,13 +78,10 @@ def run_script(shell, *args):
     )
 
 
-@pytest.mark.parametrize("shell", SHELLS, ids=lambda path: Path(path).stem.lower())
+@pytest.mark.parametrize("shell", SHELLS, ids=lambda path: Path(path).stem.lower(), scope="module")
 @pytest.mark.parametrize("name, lines, code, words", CASES, ids=[case[0] for case in CASES])
-def test_the_verifier_judges_a_made_up_log(tmp_path, shell, name, lines, code, words):
-    log = tmp_path / "run.log"
-    if lines is not None:
-        log.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    done = run_script(shell, "-Mode", "Verify", "-Log", str(log), "-RunId", RUN_ID)
+def test_the_verifier_judges_a_made_up_log(judged_logs, shell, name, lines, code, words):
+    done = judged_logs[shell]["Verify", name]
     assert done.returncode == code, done.stdout + done.stderr
     assert words in done.stdout, done.stdout
 
@@ -167,21 +164,84 @@ DECIDE_CASES = [
 ]
 
 
-@pytest.mark.parametrize("shell", SHELLS, ids=lambda path: Path(path).stem.lower())
+@pytest.fixture(scope="module")
+def judged_logs(tmp_path_factory, shell):
+    """Keep each row's assertions separate, but pay for one PowerShell start per edition for these made-up inputs."""
+    folder = tmp_path_factory.mktemp("judged-logs")
+    cases = [("Verify", name, lines, {}) for name, lines, _, _ in CASES] + [
+        ("Decide", name, lines, {"TaskExists": exists, "TaskState": state})
+        for name, lines, exists, state, _, _ in DECIDE_CASES
+    ]
+    requests = []
+    for mode, name, lines, extra in cases:
+        log = folder / f"{mode}-{name}.log"
+        if lines is not None:
+            log.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        requests.append({"name": name, "parameters": {"Mode": mode, "Log": str(log), "RunId": RUN_ID, **extra}})
+    manifest = folder / "cases.json"
+    manifest.write_text(json.dumps(requests), encoding="utf-8")
+    wrapper = folder / "judge-logs.ps1"
+    wrapper.write_text(
+        """
+param([string]$ScriptPath, [string]$CasesPath, [string]$ResultPath)
+$results = foreach ($case in (Get-Content -LiteralPath $CasesPath -Raw -Encoding UTF8 | ConvertFrom-Json)) {
+    $parameters = @{}
+    foreach ($property in $case.parameters.PSObject.Properties) {
+        $parameters[$property.Name] = $property.Value
+    }
+    $LASTEXITCODE = 0
+    $output = & $ScriptPath @parameters
+    [pscustomobject]@{
+        mode = $parameters.Mode; name = $case.name
+        code = $LASTEXITCODE; stdout = ($output | Out-String)
+    }
+}
+$results | ConvertTo-Json | Set-Content -LiteralPath $ResultPath -Encoding UTF8
+exit 0
+""",
+        encoding="utf-8",
+    )
+
+    def run_batch():
+        result = folder / f"{Path(shell).stem}.json"
+        done = subprocess.run(  # noqa: S603
+            [
+                shell,
+                "-NoProfile",
+                "-File",
+                str(wrapper),
+                "-ScriptPath",
+                str(SCRIPT),
+                "-CasesPath",
+                str(manifest),
+                "-ResultPath",
+                str(result),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        assert done.returncode == 0, done.stdout + done.stderr
+        return {
+            (item["mode"], item["name"]): subprocess.CompletedProcess([], item["code"], item["stdout"], done.stderr)
+            for item in json.loads(result.read_text(encoding="utf-8-sig"))
+        }
+
+    return {shell: run_batch()}
+
+
+@pytest.mark.parametrize("shell", SHELLS, ids=lambda path: Path(path).stem.lower(), scope="module")
 @pytest.mark.parametrize(
     "name, lines, exists, state, code, words", DECIDE_CASES, ids=[case[0] for case in DECIDE_CASES]
 )
 def test_a_run_is_complete_only_when_the_log_is_finished_and_the_task_is_ready(
-    tmp_path, shell, name, lines, exists, state, code, words
+    judged_logs, shell, name, lines, exists, state, code, words
 ):
     """A finished log alone is never enough: the wait of `-Mode Run` can end at its time limit with a finished log while
     the scheduler still shows the task as Running or Queued, or cannot show it at all. That must not be accepted. Only
     the state Ready counts as finished; Disabled, Unknown, an empty state and anything else do not."""
-    log = tmp_path / "run.log"
-    log.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    done = run_script(
-        shell, "-Mode", "Decide", "-Log", str(log), "-RunId", RUN_ID, "-TaskExists", exists, "-TaskState", state
-    )
+    done = judged_logs[shell]["Decide", name]
     assert done.returncode == code, done.stdout + done.stderr
     assert words in done.stdout, done.stdout
 
@@ -274,6 +334,14 @@ def test_task_mode_finds_its_repository_when_the_folder_name_has_an_accent(tmp_p
 
 STUB_SCHEDULER = """
 $script:stub = @{ exists = $false; deleted = $false }
+# These fixed answers cannot change while sleeping. Advance time by the requested sleep so both polling loops
+# take their normal paths, without waiting seconds for each made-up state.
+$script:clock = [datetime]'2000-01-01'
+function Get-Date { return $script:clock }
+function Start-Sleep {
+    param([int]$Seconds)
+    $script:clock = $script:clock.AddSeconds($Seconds)
+}
 function Get-TaskFacts {
     # STUB_QUERY: "ok" answers truthfully; "always" and "after-delete" make the scheduler unreadable (an error, not a
     # "no such task") from the start, or from the first delete on.

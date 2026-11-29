@@ -101,6 +101,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   second run, when it cannot confirm that a task was stopped, and it makes a relative `-Repo` absolute; the planted-fault
   runner reads relative paths from where it was started, fails when no fault ran any test, and keeps only counts in its
   results file, so no test name or failure text is written there. The source package now ships the scheduled-task check.
+- **The manual no longer promises more than the store fence does (#960).** It said that nothing is listed, read or written before the fence refuses. Now it says that the refusal comes before any file is read, written, removed or backed up, and names two things the check can still do: it follows a path's links, which reads folder metadata (never contents) wherever they lead, and on Windows a path that points at a network share can contact that host before the refusal. Nothing in agenttalk's behaviour changes. The decision is recorded in #913.
 
 ## [0.106.0] - 2026-11-27
 

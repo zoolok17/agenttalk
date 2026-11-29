@@ -13739,7 +13739,8 @@ def cmd_janitor(args: argparse.Namespace) -> int:
     origin = "origin"
     listing = None
     if os.environ.get(store_mod.STORE_FENCE_ENV):
-        # In every mode, nothing is listed, read, removed or asked of git outside the fence.
+        # In every mode, the refusal comes before any file outside the fence is read, written, removed or asked of git.
+        # Checking a path follows its links, which reads folder metadata (never contents) wherever they lead.
         # The checkouts fenced are the EXACT paths the probes below use, read the way the probes read them (#858):
         # the report and the sweep probe the strict list (bytes, NUL boundaries) and are handed this very reading; a
         # release probes its own NUL-framed list, so that one is fenced too. The older text reader cuts a name with
