@@ -126,6 +126,8 @@ def test_privacy_refuses_without_claiming_git_absent(
             privacy._check_ignore_one(root, ".agenttalk/comprehension/probe")
     assert caught.value.vcs_kind == "git"
     assert str(repositories[1][0]) not in str(caught.value)
+    assert "clear it and run again" in str(caught.value)
+    assert "--acknowledge-unignored-private-store" not in str(caught.value)
 
 
 @pytest.mark.parametrize("root_verified", [False, True])

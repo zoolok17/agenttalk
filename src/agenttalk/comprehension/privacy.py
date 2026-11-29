@@ -195,7 +195,8 @@ class PrivacyPreflightResult:
 def _run_git(root: Path, *args: str) -> subprocess.CompletedProcess | None:
     override = git_repository_override()
     if override is not None:
-        raise VcsPrivacyRefused(f"{override} is set; clear it before checking repository privacy", vcs_kind="git")
+        raise VcsPrivacyRefused(
+            f"{override} is set; clear it and run again", vcs_kind="git", acknowledge_allowed=False)
     try:
         return subprocess.run(  # noqa: S603,S607  # nosec B603 B607
             ["git", "-C", str(root), *args],
@@ -223,7 +224,8 @@ def _run_git_with_stdin(
     needs to feed git anything over stdin at all."""
     override = git_repository_override()
     if override is not None:
-        raise VcsPrivacyRefused(f"{override} is set; clear it before checking repository privacy", vcs_kind="git")
+        raise VcsPrivacyRefused(
+            f"{override} is set; clear it and run again", vcs_kind="git", acknowledge_allowed=False)
     try:
         return subprocess.run(  # noqa: S603,S607  # nosec B603 B607
             ["git", "-C", str(root), *args],
