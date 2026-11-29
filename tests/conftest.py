@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 import warnings
+from collections.abc import Iterator
 from pathlib import Path
 
 import experiment_record
@@ -22,6 +23,7 @@ import _store_fence as store_fence
 from _store_fence import _no_store_outside_the_test_folder, _store_fence  # noqa: F401
 
 from agenttalk.comprehension.privacy import VcsPrivacyRefused, run_privacy_preflight
+from agenttalk.git_index_safety import GIT_REPOSITORY_OVERRIDES
 from agenttalk.store import Store
 
 
@@ -423,6 +425,17 @@ def _clear_agenttalk_env(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(var, raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _clear_git_repository_overrides() -> Iterator[None]:
+    """#948: a run started from a Git hook inherits GIT_DIR and its relatives; agenttalk refuses Git work with them
+    set (#942) and a test's own Git call would hit the outer repository. A patcher of its own, so that a test's
+    `monkeypatch.undo()` cannot bring them back; a test of the refusal sets what it needs."""
+    with pytest.MonkeyPatch.context() as patcher:
+        for var in GIT_REPOSITORY_OVERRIDES:
+            patcher.delenv(var, raising=False)
+        yield
+
+
 class _NoJobNative:
     """The native layer of `agenttalk.git_job` with job creation refused: a write then runs as it did before #907."""
 
@@ -498,6 +511,8 @@ def _running_against_installed_wheel() -> bool:
 
 @pytest.hookimpl(trylast=True)   # after the tmp_path plugin, which the store fence needs
 def pytest_configure(config: pytest.Config) -> None:
+    for var in GIT_REPOSITORY_OVERRIDES:   # #948: before any fixture, session ones too, and for their teardown
+        os.environ.pop(var, None)
     store_fence.configure(config)   # before any test module is collected
     experiment_record.configure(config)  # registers nothing unless --experiment-record or a nested handoff asks
     gateway_port_guard.configure(config, _GATEWAY_PORT_TEST_NAMES)  # the one port decision, handed to workers

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import stat
+import sys
 import time
 from types import SimpleNamespace
 
@@ -437,3 +438,35 @@ def test_the_git_readers_start_no_git_while_an_override_is_present(monkeypatch, 
     assert [cli._git(tmp_path, ["status"], raw=raw) for raw in (False, True)] == [(-1, ""), (-1, b"")], started
     assert [janitor._run_git_checked(tmp_path, "status", raw=raw) for raw in (False, True)] == [
         (1, "", text), (1, b"", text)] and started == [], started
+
+
+def test_a_test_starts_without_the_git_repository_overrides(monkeypatch):
+    """#948: no test sees the six variables, even after it undoes its own patches."""
+    monkeypatch.undo()
+    assert [name for name in safety().GIT_REPOSITORY_OVERRIDES if name in os.environ] == []
+
+
+def test_the_overrides_set_around_the_test_run_do_not_reach_the_tests(tmp_path):
+    """#948: the test above passes in a child pytest started with every variable set."""
+    env = {**os.environ, **{name: str(tmp_path / "other") for name in safety().GIT_REPOSITORY_OVERRIDES}}
+    node = f"{__file__}::test_a_test_starts_without_the_git_repository_overrides"
+    command = [sys.executable, "-m", "pytest", node, "-q", "-p", "no:cacheprovider", "--basetemp", str(tmp_path / "c")]
+    child = subprocess.run(command, env=env, capture_output=True, text=True, timeout=120)
+    assert child.returncode == 0, child.stdout[-800:]
+
+
+def test_a_session_fixture_does_not_touch_the_outer_repository(tmp_path):
+    """#948: the acceptance template (a session fixture, set up before any test body) leaves the outer one alone."""
+    outer = tmp_path / "outer"
+    subprocess.run(["git", "init", "-q", str(outer)], check=True)
+
+    def snapshot():
+        return {str(f.relative_to(outer)): f.read_bytes() for f in outer.rglob("*") if f.is_file()}
+
+    before = snapshot()
+    node = f"{Path(__file__).with_name('test_acceptance.py')}::test_acceptance_acks_without_bundle_hold"
+    command = [sys.executable, "-m", "pytest", node, "-q", "-p", "no:cacheprovider", "--basetemp", str(tmp_path / "c")]
+    env = {**os.environ, "GIT_DIR": str(outer / ".git")}
+    child = subprocess.run(command, env=env, capture_output=True, text=True, timeout=300)
+    assert child.returncode == 0 and "1 passed" in child.stdout, child.stdout[-800:] + child.stderr[-400:]
+    assert snapshot() == before
