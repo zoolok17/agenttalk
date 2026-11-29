@@ -269,8 +269,8 @@ agenttalk's own commands refuse:
 While the fence is set, `agenttalk backup` copies the store's files instead of
 hard-linking them, so the store stays usable after a backup.
 
-Nothing is listed, read or written before the refusal. The fence guards against
-reaching a real store by accident, through agenttalk's own tests, probes and
+The refusal comes before any file is read, written, removed or backed up. The
+fence guards against reaching a real store by accident, through agenttalk's own tests, probes and
 commands. It is a check inside agenttalk's own commands, not an
 operating-system sandbox against a deliberate attacker. Its named limits:
 
@@ -280,9 +280,13 @@ operating-system sandbox against a deliberate attacker. Its named limits:
 - it assumes what it checked stays as it is until it has been used: a link,
   junction or hard link made after a command has checked is not seen, and
   neither is a remote or a git setting changed in that time;
-- a command can still check whether a path outside exists, reading nothing
+- a command can still check whether a path outside exists, reading no contents
   from it: `janitor` for the extra paths named in its own settings, and any
   command while it looks for the store in the folders above the current one;
+- checking a path follows its links, which reads folder metadata (never
+  contents) wherever they lead;
+- on Windows, a path that points at a network share can contact that host
+  before the refusal;
 - a process started with an environment that has no fence, outside the test
   suite, is not fenced;
 - git reads its own settings files (yours, the system's and any they include)
