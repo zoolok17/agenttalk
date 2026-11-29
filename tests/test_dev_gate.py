@@ -1873,7 +1873,7 @@ def test_committed_pytest_time_limits_are_pinned_per_os() -> None:
                      "+17.5%", "retain 9000 seconds", "330-minute", "360 minutes", "44264760386",
                      "no failing test", "four jobs", "165-minute", "37 master runs", "sample maximum", "6449 s",
                      "4566 s", "1.95 times", "214 minutes", "44956093100", "116.4 minutes", "119.75 minutes",
-                     "six jobs", "8636 s", "46253439182", "5219 s"):
+                     "six jobs", "8636 s", "46253439182", "5219 s", "1.92 times", "8625 s"):
         assert observed in reason, observed
 
 
