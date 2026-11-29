@@ -55,6 +55,9 @@ class Inspection:
 
 
 def _checkout_root(root, *, env=None):
+    override = git_repository_override(os.environ if env is None else env)
+    if override is not None:
+        raise ValueError(git_override_text(override))
     command = ["git", "-C", str(root), "rev-parse", "--show-toplevel"]
     # Fixed read-only Git command, with no shell or user-selected operation.
     result = subprocess.run(command, capture_output=True, timeout=15, env=env)  # noqa: S603  # nosec B603
@@ -69,6 +72,9 @@ def _checkout_root(root, *, env=None):
 
 
 def _records(root, option, *, env=None):
+    override = git_repository_override(os.environ if env is None else env)
+    if override is not None:
+        raise ValueError(git_override_text(override))
     command = ["git", "-C", str(root), "ls-files", "--cached", option, "-z", "--full-name"]
     # Fixed read-only Git command, with no shell or user-selected operation.
     result = subprocess.run(  # noqa: S603  # nosec B603
