@@ -16,7 +16,7 @@ from agenttalk import dev_gate
 
 
 @pytest.mark.parametrize(
-    "state", ["complete", "missing", "no-field", "one-mode", "five-values", "null", "string", "boolean", "part"]
+    "state", ["complete", "missing", "no-field", "one-mode", "seven-values", "null", "string", "boolean", "part"]
 )
 def test_681_group_report_handles_missing_evidence_and_reports_collection_total(tmp_path, state):
     workflow = Path(".github/workflows/tests.yml").read_text()
@@ -32,8 +32,8 @@ def test_681_group_report_handles_missing_evidence_and_reports_collection_total(
                             "ci_leg": "windows/3.10",
                             "pytest_group_times_ms": {},
                             "pytest_collection_times_ms": {
-                                "pytest-source-py310": {"full": 100, "A": 20, "B": 30},
-                                "pytest-wheel-py310": {"full": 200, "A": 40, "B": 50},
+                                "pytest-source-py310": {"full": 100, "A": 20, "B": 30, "C": 10},
+                                "pytest-wheel-py310": {"full": 200, "A": 40, "B": 50, "C": 20},
                             },
                         }
                     ]
@@ -55,7 +55,7 @@ def test_681_group_report_handles_missing_evidence_and_reports_collection_total(
             leg.pop("pytest_collection_times_ms")
         elif state == "one-mode":
             phases.pop("pytest-wheel-py310")
-        elif state == "five-values":
+        elif state == "seven-values":
             phases["pytest-source-py310"].pop("A")
         else:
             phases["pytest-source-py310"]["A"] = {"null": None, "string": "20", "boolean": True}[state]
@@ -77,7 +77,7 @@ def test_681_group_report_handles_missing_evidence_and_reports_collection_total(
     elif state != "complete":
         assert "| windows/3.10 | unavailable |" in report
     else:
-        assert "| windows/3.10 | 0.440 |" in report
+        assert "| windows/3.10 | 0.470 |" in report
 
 
 def test_ci_voting_jobs_invoke_only_the_committed_gate_plan() -> None:
@@ -141,7 +141,7 @@ def test_windows_ci_job_ceiling_matches_the_windows_capacity_stopgap() -> None:
     for part in parts:
         assert f"          - id: windows\n            part: {part}\n            runner: windows-latest\n" \
             f"            {ceiling}\n" in matrix
-    assert matrix.count("- id: windows") == len(parts) == 4
+    assert matrix.count("- id: windows") == len(parts) == 6
     assert matrix.count(ceiling) == len(parts)
     # Linux keeps 90 minutes; macOS has 120 (#378: 8 macOS stops at 90 on 23 November 2026, passing
     # jobs 81 to 89 minutes). Both are pinned exactly, so neither drifts silently.
