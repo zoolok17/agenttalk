@@ -36,6 +36,16 @@ def git_override_text(name: str) -> str:  # why nothing was done; it names the v
             f"{name}, then try again")
 
 
+STORE_WITHOUT_REPOSITORY = (
+    "the store folder has no Git repository of its own: Git finds another one above it, and this command would prune "
+    "and count that repository's checkout registrations as the store's; nothing was read or changed. Give the store "
+    "folder its own repository (git init in it), or move the store to the top of its repository, then try again "
+    "(lane assign, deliver and abandon still work in such a store)")
+STORE_REPOSITORY_UNKNOWN = (
+    "could not check whether the store folder has a Git repository of its own (Git did not answer); nothing was read "
+    "or changed; try again")
+
+
 STATUS_ARGS = [
     "-c",
     "core.fsmonitor=false",
@@ -66,6 +76,19 @@ def _checkout_root(root, *, env=None):
     if not raw or b"\0" in raw or os.fsencode(name) != raw or not checkout.is_absolute():
         raise ValueError("invalid checkout root")
     return checkout
+
+
+def store_repository_text(root) -> str | None:
+    """Why the repository Git finds from the store folder `root` is not the store's own (#946), or None: its top
+    level is the store folder, or Git answers that there is no repository here (nothing to confuse). A linked
+    worktree passes: its `.git` is a file, but Git's top level is still the folder. Git that cannot be started or
+    does not answer in time is never taken as "the store owns it": that gives the second text."""
+    try:
+        return None if os.path.samefile(_checkout_root(root), root) else STORE_WITHOUT_REPOSITORY
+    except ValueError:  # Git ran and printed no usable top level: no repository to confuse
+        return None
+    except (OSError, subprocess.SubprocessError):
+        return STORE_REPOSITORY_UNKNOWN
 
 
 def _records(root, option, *, env=None):
