@@ -50,13 +50,20 @@ PROJECT = "proj-browser"
 #   misc small fixed sleeps and CDP round-trips (keyboard/overlay steps, etc.) ...  5.0s
 #                                                                              ----------
 #   worst case, one full scenario ............................................ 223.5s
-# 240s leaves ~16s of headroom above that computed worst case. (A second attempt after a
-# network-buffer error, see run_browser_check, is a separate subprocess with its own timeout.)
+# 240s leaves ~16s of headroom above that computed worst case of a scenario that RUNS. (A second attempt after a
+# network-buffer error or an exit-86 start, see run_browser_check, is a separate subprocess with its own timeout.)
+# #944: the start-up steps also have their own limits now (30 s each; 120 s for the session start). A step that
+# never answers ends the check with exit 86 after its own limit; this sum is not changed by them, and slow-but-
+# answering steps could in theory add up to more than any one limit (120 + 4 x 30 s), which this note does not bound.
 BROWSER_CHECK_TIMEOUT_S = 240
 
 # #315: the one console line a Windows runner prints when it runs out of network buffers after hours of
 # tests. It is the machine, not the page, so it alone earns one more try; any other problem never does.
 BUFFER_SPACE_PROBLEM = "log: Failed to load resource: net::ERR_NO_BUFFER_SPACE"
+
+# #944: the node check's own exit code when the browser never answered a start-up step. It alone earns one retry:
+# page text and child output can never produce an exit code (#955 read).
+NO_ANSWER_EXIT = 86
 
 
 def _only_buffer_space_problems(problems: list[str]) -> bool:
@@ -70,8 +77,9 @@ def run_browser_check(url: str, profile: Path, flags: list[str], *, browser: str
     If the check finished and its ONLY console problems are the network-buffer line above, it runs once
     more, in a fresh browser process (a fresh debugging port the browser picks) with a fresh profile
     folder, and says so in the test output. A second buffer error is returned as it is, so the test fails as before. A
-    check that exits with an error, or any other console problem, is never retried: the first result
-    is the result.
+    check that exits with an error (except exit 86, below), or any other console problem, is never retried:
+    the first result is the result. Exit 86 (NO_ANSWER_EXIT: one of the check's own start-up limits fired) is the
+    only exit that earns one retry, in a fresh profile; text in stderr never does.
 
     The retry forgives only the machine's network error, never a page that misbehaved. So before the
     retry is granted, `behaviour` (the test's own assertions on every other measurement) runs on the
@@ -89,6 +97,12 @@ def run_browser_check(url: str, profile: Path, flags: list[str], *, browser: str
             ["node", str(CHECK), browser, url, str(attempt_profile), json.dumps(flags), *extra_args],
             capture_output=True, text=True, encoding="utf-8", timeout=BROWSER_CHECK_TIMEOUT_S, cwd=REPO_ROOT,
         )
+        if attempt == 1 and result.returncode == NO_ANSWER_EXIT:
+            print("console2 browser check: the browser never answered a start-up step; "
+                  "retrying once in a fresh profile (#944)")
+            if before_retry is not None:
+                before_retry()
+            continue
         # A browser binary that exists but fails to start is a hard FAILURE, never a skip -
         # result.stderr carries the launched process's own stderr on that path (see the .mjs).
         assert result.returncode == 0, result.stderr
@@ -634,6 +648,8 @@ def _standin(*answers):
         answer = answers[len(calls) - 1]
         if isinstance(answer, int):  # a check that exits with an error
             return subprocess.CompletedProcess(command, answer, stdout="", stderr="the check broke")
+        if isinstance(answer, str):  # a check that exits with an error and says this
+            return subprocess.CompletedProcess(command, 1, stdout="", stderr=answer)
         measured = answer if isinstance(answer, dict) else {"problems": answer}
         return subprocess.CompletedProcess(command, 0, stdout=json.dumps(measured), stderr="")
 
@@ -672,6 +688,29 @@ def test_any_other_console_problem_fails_at_once_without_a_retry(problems, tmp_p
     out, calls = _check_with(problems, [], tmp_path=tmp_path)
     assert len(calls) == 1 and out["problems"] == problems
     assert "retrying" not in capsys.readouterr().out
+
+
+# #944: one macOS run took the whole 240 s with no output; which step it was waiting in is not known.
+# Exit 86 (a start-up limit fired) is retried once; see the control after these two tests.
+def test_a_browser_that_never_answered_is_retried_once_in_a_fresh_profile(tmp_path, capsys) -> None:
+    out, calls = _check_with(NO_ANSWER_EXIT, [], tmp_path=tmp_path)
+    assert out["problems"] == [] and len(calls) == 2 and calls[1][4].endswith("profile-retry")
+    assert "never answered" in capsys.readouterr().out
+
+
+def test_page_text_that_contains_the_marker_does_not_earn_the_retry(tmp_path) -> None:
+    # the reader's control (#955): a real page error that merely quotes the marker, with the check exiting 1
+    run, calls = _standin("the browser answered\nError: page exception: BROWSER_NO_ANSWER")
+    with pytest.raises(AssertionError, match="page exception"):
+        run_browser_check("http://x/v2", tmp_path / "profile", [], browser="browser", run=run)
+    assert len(calls) == 1
+
+
+def test_a_browser_that_never_answers_twice_fails_without_a_third_try(tmp_path) -> None:
+    run, calls = _standin(NO_ANSWER_EXIT, NO_ANSWER_EXIT)
+    with pytest.raises(AssertionError):
+        run_browser_check("http://x/v2", tmp_path / "profile", [], browser="browser", run=run)
+    assert len(calls) == 2
 
 
 def test_a_check_that_exits_with_an_error_is_never_retried(tmp_path) -> None:

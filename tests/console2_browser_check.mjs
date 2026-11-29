@@ -27,6 +27,20 @@ export const PER_REQUEST_CAP_MS = 10000;
 // The overall startup budget (DevTools up AND a page target found) - ONE shared elapsed-time
 // clock, not two independent ones (see makeDeadline/F2 below).
 export const STARTUP_BUDGET_MS = 90000;
+// #944: one macOS run stood still for all 240 s with no output; which step it stopped at is not known. These start-up
+// steps had no time limit of their own. Now each ends with its own exit code, NO_ANSWER_EXIT, which nothing else uses
+// (page text can never produce it), so the test's retry looks at the exit code and not at any text.
+export const NO_ANSWER_MARK = 'BROWSER_NO_ANSWER';
+export const NO_ANSWER_EXIT = 86;
+export const NO_ANSWER_LIMIT_MS = 30000;
+export function withNoAnswerLimit(promise, ms, what, { setT = setTimeout, clearT = clearTimeout } = {}) {
+  let timer;
+  const limit = new Promise((_, reject) => {
+    timer = setT(() => reject(Object.assign(
+      new Error(`${NO_ANSWER_MARK}: the browser did not answer within ${ms} ms (${what})`), { noAnswer: true })), ms);
+  });
+  return Promise.race([promise, limit]).finally(() => clearT(timer));
+}
 // #315: how long to wait for the page's first draw (thread and watched label) after the fixed settle sleep.
 export const FIRST_DRAW_BUDGET_MS = 20000;
 
@@ -349,15 +363,16 @@ try {
     return `DevToolsActivePort: ${activePort}; stderr:\n${childStderr}`;
   };
   // File discovery, version and page readiness all draw from this one budget.
-  session = await startDevToolsSession({
+  session = await withNoAnswerLimit(startDevToolsSession({
     readActivePort: makeReadActivePort(fs.promises, profile), fetchJson: makeFetchJson(fetch),
     fetchText: makeFetchText(fetch), checkExited: checkChildExited,
     deadline: makeDeadline(STARTUP_BUDGET_MS), sleep, getDiagnostics,
-  });
+  }), STARTUP_BUDGET_MS + NO_ANSWER_LIMIT_MS, 'finding the DevTools endpoint');
   const { page } = session;
   keepAliveTargetId = page.id;
   ws = new WebSocket(page.webSocketDebuggerUrl);
-  await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
+  await withNoAnswerLimit(new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; }),
+    NO_ANSWER_LIMIT_MS, 'opening the DevTools socket');
   ws.onmessage = (ev) => {
     const msg = JSON.parse(ev.data);
     if (msg.id && pending.has(msg.id)) {
@@ -369,9 +384,10 @@ try {
       problems.push('log: ' + msg.params.entry.text);
     }
   };
-  await send('Runtime.enable');
-  await send('Log.enable');
-  await send('Page.enable');
+  await withNoAnswerLimit(send('Runtime.enable'), NO_ANSWER_LIMIT_MS, 'the first DevTools command');
+  process.stderr.write('console2 browser check: the browser answered\n');
+  await withNoAnswerLimit(send('Log.enable'), NO_ANSWER_LIMIT_MS, 'Log.enable');
+  await withNoAnswerLimit(send('Page.enable'), NO_ANSWER_LIMIT_MS, 'Page.enable');
   // B8/F6: a headless target starts backgrounded (document.hidden/visibilityState report hidden)
   // unless explicitly brought to the front - activating it here makes the page-visibility checks
   // below exercise the SAME "visible" branch a real, focused browser tab would.
@@ -699,5 +715,8 @@ process.exit(0);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
-  main();
+  main().catch((e) => {
+    process.stderr.write(`${(e && e.stack) || e}\n`);
+    process.exit(e && e.noAnswer ? NO_ANSWER_EXIT : 1);
+  });
 }
