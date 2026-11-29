@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from agenttalk import __version__, gates
-from agenttalk.git_index_safety import git_override_text, git_repository_override
+from agenttalk.git_index_safety import git_repository_override
 from agenttalk.store import StoreFenceError, check_folder_fence, check_store_fence
 from agenttalk.coverage_contract import ASSURANCE_PROFILES, coverage_gate_name
 from agenttalk.coverage_parse import parse_coverage_percent
@@ -3437,7 +3437,7 @@ def _sha256_file(path: Path) -> str | None:
 def _refuse_git_override() -> None:
     override = git_repository_override()
     if override is not None:
-        raise AssuranceUsageError(git_override_text(override))
+        raise AssuranceUsageError(f"{override} is set; clear it before collecting repository evidence")
 
 
 def _git_available(root: Path) -> bool:

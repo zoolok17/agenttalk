@@ -60,7 +60,7 @@ import subprocess  # nosec B404 - invokes the real git binary for the VCS ignore
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from agenttalk.git_index_safety import git_override_text, git_repository_override
+from agenttalk.git_index_safety import git_repository_override
 
 from .digests import root_binding_digest
 from .envelope import path_is_reparse_point_or_symlink
@@ -195,7 +195,7 @@ class PrivacyPreflightResult:
 def _run_git(root: Path, *args: str) -> subprocess.CompletedProcess | None:
     override = git_repository_override()
     if override is not None:
-        raise VcsPrivacyRefused(git_override_text(override), vcs_kind="git")
+        raise VcsPrivacyRefused(f"{override} is set; clear it before checking repository privacy", vcs_kind="git")
     try:
         return subprocess.run(  # noqa: S603,S607  # nosec B603 B607
             ["git", "-C", str(root), *args],
@@ -223,7 +223,7 @@ def _run_git_with_stdin(
     needs to feed git anything over stdin at all."""
     override = git_repository_override()
     if override is not None:
-        raise VcsPrivacyRefused(git_override_text(override), vcs_kind="git")
+        raise VcsPrivacyRefused(f"{override} is set; clear it before checking repository privacy", vcs_kind="git")
     try:
         return subprocess.run(  # noqa: S603,S607  # nosec B603 B607
             ["git", "-C", str(root), *args],
