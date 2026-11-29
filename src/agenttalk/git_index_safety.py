@@ -80,12 +80,14 @@ def _checkout_root(root, *, env=None):
 
 
 def _git_says_no_repository(root) -> bool:
-    """True only for Git's own answer "not a git repository" (asked in English, so the words are the same)."""
+    """True only for Git's own discovery diagnostic: the FIRST line of its answer (asked in English) is "fatal: not a
+    git repository (or any ...)". Other errors quote paths, which can say anything: words elsewhere do not count."""
     env = {**os.environ, "LC_ALL": "C", "LANGUAGE": "C"}
     command = ["git", "-C", str(root), "rev-parse", "--git-dir"]
     # Fixed read-only Git command, with no shell or user-selected operation.
     result = subprocess.run(command, capture_output=True, timeout=15, env=env)  # noqa: S603  # nosec B603
-    return result.returncode == 128 and b"not a git repository" in result.stderr.lower()
+    first = (result.stderr.splitlines() or [b""])[0].lower()
+    return result.returncode == 128 and first.startswith(b"fatal: not a git repository (or any")
 
 
 def store_repository_text(root) -> str | None:

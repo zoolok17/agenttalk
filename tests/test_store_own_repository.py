@@ -232,3 +232,40 @@ def test_only_gits_own_not_a_repository_answer_means_no_repository(tmp_path, mon
     """Every other failure to find the top level refuses (fail closed): the bot's P2 on #965."""
     monkeypatch.setattr(subprocess, "run", answer)
     assert (safety.store_repository_text(tmp_path) is None) is owns_nothing
+
+
+def test_words_in_a_path_cannot_turn_another_git_failure_into_no_repository(tmp_path, capsys):
+    """Git quotes paths in other errors. In a repository under a folder named "not a git repository", an invalid `.git`
+    file says "invalid gitfile format: <path>": the repository exists, so the store is not "without a repository"."""
+    outer = tmp_path / "not a git repository"
+    _init_repo(outer)
+    team = outer / "team"
+    team.mkdir()
+    (team / ".git").write_text("not a gitfile", encoding="utf-8")
+    _store(team)
+    assert safety.store_repository_text(team) == safety.STORE_REPOSITORY_UNKNOWN
+    assert _run(team, "janitor") == 2 and "could not establish" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("name", ["not a git repository", "an ordinary name"])
+def test_a_missing_folder_is_not_no_repository_whatever_its_name_says(tmp_path, name):
+    """Git: "cannot change to '<path>'": a folder that is not there is a failure Git cannot answer, not a verdict."""
+    assert safety.store_repository_text(tmp_path / name / "team") == safety.STORE_REPOSITORY_UNKNOWN
+
+
+@pytest.mark.parametrize("flags", [[], ["--delete"]], ids=["discover", "delete"])
+def test_lane_gc_refuses_before_it_reads_the_configuration(nested, monkeypatch, capsys, flags):
+    _outer, team, _base = nested
+    reads = []
+    real = Store.load_config
+    monkeypatch.setattr(Store, "load_config", lambda self, *a, **k: (reads.append(1), real(self, *a, **k))[1])
+    assert _run(team, "lane", "gc", *flags) == 2
+    assert WHY in capsys.readouterr().err and reads == []
+
+
+def test_lane_gc_shows_the_repository_refusal_even_when_the_configuration_is_malformed(nested, capsys):
+    _outer, team, _base = nested
+    (team / ".agenttalk" / "config.json").write_text("{not json", encoding="utf-8")
+    code = _run(team, "lane", "gc")
+    err = capsys.readouterr().err
+    assert code == 2 and WHY in err, err

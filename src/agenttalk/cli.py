@@ -7544,6 +7544,8 @@ def _cmd_lane(args: argparse.Namespace) -> int:
             "the acknowledgement never deletes a branch. Nothing was changed.\n")
         return 2
     store = _get_store(args)
+    if action == "gc" and (code := _store_repository_refusal("lane gc", store.root)) is not None:
+        return code  # it prunes and counts the registrations of the whole repository Git finds (#946); before any read
     roster = (store.load_config().get("agents") or []) if action != "restamp" else []
 
     if action == "assign":
@@ -7826,8 +7828,6 @@ def _cmd_lane(args: argparse.Namespace) -> int:
             _print_lane_verdict(args.id, verdict, ctx)
         return 0 if verdict["verdict"] == lane_mod.VERDICT_GO else 3
 
-    if action == "gc" and (code := _store_repository_refusal("lane gc", store.root)) is not None:
-        return code  # it prunes and counts the registrations of the whole repository Git finds (#946)
     if action == "deliver":
         actor = _resolve_self(getattr(args, "actor", None), roster=roster)
         try:
