@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Repository evidence now stays tied to the checkout being checked (#963).** Before, inherited Git settings could make checkpoints, outside lesson packs, assurance scans, index checks and comprehension privacy checks use another repository's evidence. Now those reads refuse or report unknown; a blocked read cannot count as clean or mean that Git is absent. Clear the named setting or run outside the Git hook before retrying. Readers that already discard inherited Git settings keep working, including callers that pass a cleaned environment.
+
 - **Lane and janitor commands no longer act on another repository when a Git variable points elsewhere (#942).** With `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY` or `GIT_ALTERNATE_OBJECT_DIRECTORIES` set (even empty), `lane abandon --delete-branch` could delete a branch there and `janitor --apply` could prune there. Now every `lane` and `janitor` command stops first with exit 2, names the variable and changes nothing.
   Git sets `GIT_DIR` for commands run from its hooks, so these commands now refuse inside a Git hook: run them outside the hook, or clear the variable. Commands that do not run Git (`send`, `reply` and the like) still work in hooks; release and the missing-checkout acknowledgement now refuse such a variable when it is empty too.
 - **A janitor check that breaks is now shown as a failure, not as an ordinary kept checkout (#909).** When the
