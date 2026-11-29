@@ -7513,6 +7513,15 @@ def _lane_deliver_cleanup(store, lane_id: str, pending: dict, cleanup_lane: dict
     return artifact, False, delivered_head
 
 
+def _store_repository_refusal(command: str, root) -> int | None:
+    """Exit code 2 after saying why, when the repository Git finds from the store folder is not the store's own (#946);
+    None otherwise. Run before any read, lock or save of a command that changes branches or checkout registrations."""
+    if (text := index_safety.store_repository_text(root)) is None:
+        return None
+    sys.stderr.write(f"agenttalk {command}: {text}\n")
+    return 2
+
+
 def cmd_lane(args: argparse.Namespace) -> int:
     """Lane deliver-gate (advisory, point-in-time coordination; see lanes.py)."""
     args._lane_claims = contextlib.ExitStack()  # occupancy claims a cleanup takes; released when the command ends
@@ -7535,6 +7544,8 @@ def _cmd_lane(args: argparse.Namespace) -> int:
             "the acknowledgement never deletes a branch. Nothing was changed.\n")
         return 2
     store = _get_store(args)
+    if action == "gc" and (code := _store_repository_refusal("lane gc", store.root)) is not None:
+        return code  # it prunes and counts the registrations of the whole repository Git finds (#946); before any read
     roster = (store.load_config().get("agents") or []) if action != "restamp" else []
 
     if action == "assign":
@@ -13717,6 +13728,8 @@ def cmd_janitor(args: argparse.Namespace) -> int:
         return 2
     root = Path(args.root).absolute() if getattr(args, "root", None) else find_root(resolve_links=False)
     store_mod.check_store_fence(root)          # before its config is read
+    if (code := _store_repository_refusal("janitor", root)) is not None:  # the store's own repository (#946)
+        return code
     cfg = janitormod.JanitorConfig.load(root)
     releasing = getattr(args, "release", None) is not None or getattr(args, "release_report", False)
     origin = "origin"
