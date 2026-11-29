@@ -36,6 +36,34 @@ def git_override_text(name: str) -> str:  # why nothing was done; it names the v
             f"{name}, then try again")
 
 
+EXCLUDES_FROM_ENVIRONMENT = (
+    "Git's core.excludesFile comes from the environment (GIT_CONFIG_PARAMETERS or GIT_CONFIG_COUNT), so the file it "
+    "names could hide new files from this check; the checkout is not reported clean. Clear that setting, then try "
+    "again")
+EXCLUDES_UNKNOWN = (
+    "could not check where Git's core.excludesFile comes from, so new files might be hidden from this check; the "
+    "checkout is not reported clean")
+
+
+def excludes_file_reason(folder) -> str | None:
+    """Why a status read of `folder` cannot be trusted to show new files (#962), or None. Git itself says where
+    core.excludesFile comes from: the environment (GIT_CONFIG_PARAMETERS, GIT_CONFIG_COUNT pairs) shows as
+    `command line:` and could name a file holding `*`; a global or system file shows as `file:` and is the user's own,
+    so it passes; set nowhere is exit 1 with no output. A read that fails or cannot be told is never "fine". Nothing is
+    parsed here."""
+    command = ["git", "-C", str(folder), "config", "--show-origin", "--get", "core.excludesFile"]
+    try:
+        # Fixed read-only Git command, with no shell or user-selected operation.
+        result = subprocess.run(command, capture_output=True, timeout=15)  # noqa: S603,S607  # nosec B603 B607
+    except (OSError, subprocess.SubprocessError):
+        return EXCLUDES_UNKNOWN
+    if result.returncode == 1 and not result.stdout and not result.stderr:
+        return None
+    if result.returncode != 0 or not isinstance(result.stdout, bytes):
+        return EXCLUDES_UNKNOWN
+    return EXCLUDES_FROM_ENVIRONMENT if result.stdout.startswith(b"command line:") else None
+
+
 STORE_WITHOUT_REPOSITORY = (
     "the store folder has no Git repository of its own: Git finds another one above it, and this command would prune "
     "and count that repository's checkout registrations as the store's; nothing was read or changed. Give the store "
