@@ -8903,6 +8903,8 @@ def bootstrap_check(store: Store, *, now_epoch: float,
                     agent=name,
                 )
             else:
+                from agenttalk.ovh_gateway import MODEL_ALIAS
+
                 trust_class = cfg_agent.get("trust_class")
                 roster_trust = (cfg.get("trust_classes") or {}).get(name)
                 errors = []
@@ -8910,8 +8912,8 @@ def bootstrap_check(store: Store, *, now_epoch: float,
                     errors.append("cli must be claude")
                 if cfg_agent.get("wrapped") is not True:
                     errors.append("wrapped must be true")
-                if cfg_agent.get("model") != "Qwen3.8-27B":
-                    errors.append("model must be Qwen3.8-27B")
+                if cfg_agent.get("model") != MODEL_ALIAS:
+                    errors.append(f"model must be {MODEL_ALIAS}")
                 if trust_class != "external-worker" or roster_trust != "external-worker":
                     errors.append("supervisor and roster trust_class must be external-worker")
                 if cfg_agent.get("env"):
