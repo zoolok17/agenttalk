@@ -7,6 +7,7 @@ can run and no port is probed."""
 from __future__ import annotations
 
 import ast
+import contextlib
 import json
 import os
 import re
@@ -3679,6 +3680,42 @@ def test_a_wildcard_listener_is_undecided_when_another_sockets_read_fails(projec
         result, journals = run_inner(project, monkeypatch, workers=workers), None
 
     _assert_undecided(result, journals, workers, evidence, passed=2)
+
+
+@contextlib.contextmanager
+def _port_taken_in_between(monkeypatch, kind="wildcard4"):
+    """#789: the race these tests lost on CI, made certain. `_free_port()` checks only 127.0.0.1, and its port can be
+    taken before a child binds it on a wider address: here it hands out a port another socket already holds on the
+    address the child will bind (the IPv4 wildcard, or a dual-stack `::`), as another process could have taken it."""
+    if kind == "dualstack":
+        hold = socket.socket(socket.AF_INET6)
+        hold.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        hold.bind(("::", 0))
+    else:
+        hold = socket.socket()
+        hold.bind((guard.ANY_ADDRESS, 0))  # the wildcard is the point; the socket lives only for this test
+    with hold:
+        hold.listen(1)
+        port = hold.getsockname()[1]
+        monkeypatch.setattr(sys.modules[__name__], "_free_port", lambda: port)
+        yield port
+
+
+@pytest.mark.parametrize("workers", [0, 2], ids=["serial", "parallel"])
+@pytest.mark.parametrize("kind", ["wildcard4", "dualstack"])
+def test_789_the_leftover_listener_test_does_not_depend_on_a_port_chosen_ahead(project, monkeypatch, kind, workers):
+    if kind == "dualstack" and not _ipv6_works():
+        pytest.skip("no IPv6 here")
+    with _port_taken_in_between(monkeypatch, kind):
+        test_a_leftover_listener_of_the_test_is_found_even_when_the_bind_probe_says_free(
+            project, monkeypatch, kind, workers
+        )
+
+
+@pytest.mark.parametrize("workers", [0, 2], ids=["serial", "parallel"])
+def test_789_the_wildcard_undecided_test_does_not_depend_on_a_port_chosen_ahead(project, monkeypatch, workers):
+    with _port_taken_in_between(monkeypatch):
+        test_a_wildcard_listener_is_undecided_when_another_sockets_read_fails(project, monkeypatch, workers, False)
 
 
 def test_a_windows_table_claim_for_this_process_is_kept_beside_an_outsider(monkeypatch):
