@@ -31,6 +31,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Refused repository reads now name the setting that stopped them (#966).**
+  Checkpoint JSON and the three Git index checks previously reported missing
+  information without its cause. They now name the refusing repository override,
+  without exposing its value. Checkpoints also keep the reason when an ignore-file
+  setting prevents a reliable file count. Clear the named setting and try again.
+  Technical details: checkpoints add optional `git.reason`; index checks retain
+  their existing result shape. An uncertain `core.excludesFile` origin is also
+  recorded, and unavailable Git fields remain null.
+
 - **Repository evidence now stays tied to the checkout being checked (#963).** Before, inherited Git settings could make checkpoints, outside lesson packs, assurance scans, index checks and comprehension privacy checks use another repository's evidence. Now those reads refuse or report unknown; a blocked read cannot count as clean or mean that Git is absent. Clear the named setting or run outside the Git hook before retrying. Readers that already discard inherited Git settings keep working, including callers that pass a cleaned environment.
 
 - **A capacity reading nested too deeply no longer crashes status or capacity (#871).** A damaged

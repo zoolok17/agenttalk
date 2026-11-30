@@ -20,7 +20,11 @@ def test_other_inherited_status_reads_do_not_claim_clean(checkout, monkeypatch, 
     if reader == 'assurance':
         assert assurance._git_worktree_dirty(repo) is not False
     else:
-        assert checkpoint.collect_git_state(repo)['dirty_files'] != 0
+        state = checkpoint.collect_git_state(repo)
+        assert state['dirty_files'] is None
+        assert state['head'] and state['branch']
+        assert state['reason'] == safety.EXCLUDES_FROM_ENVIRONMENT
+        assert str(hide) not in state['reason'] and hide.as_posix() not in state['reason']
 
 
 def test_assurance_cannot_attest_hidden_new_work(checkout, monkeypatch):
@@ -37,7 +41,7 @@ def test_assurance_cannot_attest_hidden_new_work(checkout, monkeypatch):
 
 
 @pytest.mark.parametrize('answer', [b'', b'unknown-origin\tignored\n'])
-@pytest.mark.parametrize('reader', ['helper', 'janitor', 'cli'])
+@pytest.mark.parametrize('reader', ['helper', 'janitor', 'cli', 'checkpoint'])
 def test_unverifiable_success_is_not_clean(checkout, monkeypatch, answer, reader):
     repo, hide = checkout
     _carry_excludes_file(monkeypatch, 'count-pair', hide)
@@ -51,6 +55,10 @@ def test_unverifiable_success_is_not_clean(checkout, monkeypatch, answer, reader
         assert safety.excludes_file_reason(repo) == safety.EXCLUDES_UNKNOWN
     elif reader == 'janitor':
         assert janitor.is_dirty_worktree(repo) is True
+    elif reader == 'checkpoint':
+        state = checkpoint.collect_git_state(repo)
+        assert state['dirty_files'] is None
+        assert state['reason'] == safety.EXCLUDES_UNKNOWN
     else:
         assert cli._worktree_clean(repo) is not True
 

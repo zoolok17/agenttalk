@@ -712,6 +712,14 @@ up to ten prior snapshots under
 `.agenttalk/checkpoints/history/<agent>/`. `agenttalk reset` deletes checkpoint
 state; `agenttalk reset --archive` moves it with the prior session.
 
+If an environment setting prevents a Git read, `checkpoint show --json` includes
+`git.reason`, naming the setting without its value. Repository overrides such as
+`GIT_DIR` leave all three Git fields null; an environment-supplied
+`core.excludesFile`, or an unverifiable origin for it, leaves `dirty_files` null
+while keeping the available revision and branch. The optional reason is absent
+for an ordinary read or when no Git checkout is found. Resume text still shows
+unavailable Git fields as `unknown`.
+
 If the bounded bus scan is incomplete, the saved `bus.truncated: true` means
 every bus list may be incomplete or out of date, and `bus.unread` is null (unknown).
 Empty lists do not mean there is no work; a listed question may already have

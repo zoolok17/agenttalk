@@ -95,10 +95,14 @@ class Inspection:
     reason: str | None = None
 
 
+class _RepositoryReadRefused(ValueError):
+    """A refusal whose message contains only a known setting name, never its value."""
+
+
 def _checkout_root(root, *, env=None):
     override = git_repository_override(os.environ if env is None else env)
     if override is not None:
-        raise ValueError(git_override_text(override))
+        raise _RepositoryReadRefused(git_override_text(override))
     command = ["git", "-C", str(root), "rev-parse", "--show-toplevel"]
     # Fixed read-only Git command, with no shell or user-selected operation.
     result = subprocess.run(command, capture_output=True, timeout=15, env=env)  # noqa: S603  # nosec B603
@@ -141,7 +145,7 @@ def store_repository_text(root) -> str | None:
 def _records(root, option, *, env=None):
     override = git_repository_override(os.environ if env is None else env)
     if override is not None:
-        raise ValueError(git_override_text(override))
+        raise _RepositoryReadRefused(git_override_text(override))
     command = ["git", "-C", str(root), "ls-files", "--cached", option, "-z", "--full-name"]
     # Fixed read-only Git command, with no shell or user-selected operation.
     result = subprocess.run(  # noqa: S603  # nosec B603
@@ -218,6 +222,8 @@ def check_hidden_index(root, *, env=None, _root_verified=False) -> Inspection:
             elif tag == b"S" and _entry(root, path) is not None:
                 hidden = True
         return Inspection("hidden", HIDDEN) if hidden else Inspection("safe")
+    except _RepositoryReadRefused as exc:
+        return Inspection("unverifiable", str(exc))
     except (OSError, ValueError, UnicodeError, subprocess.TimeoutExpired):
         return Inspection("unverifiable", UNKNOWN)
 
@@ -245,6 +251,8 @@ def check_materialized_submodules(root) -> Inspection:
                     if next(entries, None) is not None:
                         hidden = True
         return Inspection("hidden", SUBMODULE) if hidden else Inspection("safe")
+    except _RepositoryReadRefused as exc:
+        return Inspection("unverifiable", str(exc))
     except (OSError, ValueError, UnicodeError, subprocess.TimeoutExpired):
         return Inspection("unverifiable", SUBMODULE_UNKNOWN)
 
@@ -297,6 +305,8 @@ def check_close_submodules(root, *, env=None, _root_verified=False) -> Inspectio
                     return Inspection("hidden", SUBMODULE_NOT_CLEAN)
                 pending.append(folder)
         return Inspection("safe")
+    except _RepositoryReadRefused as exc:
+        return Inspection("unverifiable", str(exc))
     except (OSError, ValueError, UnicodeError, subprocess.TimeoutExpired):
         return Inspection("unverifiable", SUBMODULE_NOT_CLEAN)
 
