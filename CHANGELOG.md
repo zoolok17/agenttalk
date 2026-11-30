@@ -12,6 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Source-mode supervisor setup now checks the source checkout (#976).**
+  `supervise --init --source-checkout` refuses when its Python cannot resolve
+  `src/agenttalk`, rather than recording source mode while using an installed copy.
+  Doctor also reports an error when older source-mode scripts resolve another copy.
+  Use a source checkout or omit `--source-checkout` to use the installed package.
+
 - **Doctor now reports a damaged supervisor script instead of stopping (#974).** If its recorded source mode is missing, duplicated or malformed, or the script is unreadable or not UTF-8, doctor shows the problem and how to regenerate the scripts.
 
 - **Installed wrapper and supervisor commands use isolated Python** so a local

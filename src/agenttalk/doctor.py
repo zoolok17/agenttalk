@@ -145,7 +145,11 @@ def run(project_root: Path | None = None) -> Report:
         report.checks.append(artifact_check)
     if (store.dir / "supervisor.ps1").exists():
         try:
-            mode = "source" if sup.recorded_source_mode(store) else "installed"
+            source_mode = sup.recorded_source_mode(store)
+            if source_mode:
+                python_exe = _read_supervisor_ps1_pin(store) or _read_agenttalk_cmd_pin(store) or sys.executable
+                sup._require_source_checkout(store, python_exe)
+            mode = "source" if source_mode else "installed"
             report.checks.append(Check(name="supervisor_runtime_mode", status="ok", details=(
                 f"supervisor runtime mode: {mode} (recorded in supervisor.ps1)"
             )))
@@ -2978,6 +2982,13 @@ def _check_supervised_codex(store: Store, *, runner=None, runtime_checker=None) 
         module_args = ([] if source_mode else ["-I"]) + ["-m", "agenttalk", "--version"]
         cwd = Path(agent_cfg.get("cwd") if isinstance(agent_cfg.get("cwd"), str) else store.root)
         env, env_warnings = _probe_env(store, rec, agent_cfg)
+        if source_mode:
+            try:
+                sup._require_source_checkout(store, env.get("AGENTTALK_PY") or rec["agenttalk_py"],
+                                             launch_env=env, cwd=cwd)
+            except sup.ArtifactValidationError as exc:
+                return Check(name="supervised_codex", status="error", details=str(exc),
+                             fix="Restore the source checkout or regenerate supervisor scripts in installed mode.")
         if env_warnings and rec["env_mirror"] == "full":
             rec = {**rec, "env_mirror": "partial"}
         warnings = list(rec["warnings"])
