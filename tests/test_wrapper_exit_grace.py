@@ -33,6 +33,8 @@ from agenttalk.store import Store
 from agenttalk.wrapper import run, session
 from agenttalk.wrapper.events import EventType
 from agenttalk.wrapper.turn_watchdog import TurnWatchdogConfig
+from process_test_helpers import LEAVE_WAIT, ask_wait_report
+from process_test_helpers import state as _state
 
 pytestmark = pytest.mark.subprocess
 
@@ -291,44 +293,6 @@ def _pids(pidfile: Path) -> list[int]:
     return [int(line) for line in pidfile.read_text(encoding="utf-8").split()] if pidfile.exists() else []
 
 
-def _state(pid: int) -> str:
-    """ "alive", "ended" or "unknown". A process counts as ended only on positive evidence; a probe that could not
-    look (access denied, a failed query) says "unknown", and the clean-up never takes that for stopped."""
-    if os.name == "nt":
-        import ctypes
-
-        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
-        kernel.OpenProcess.restype = ctypes.c_void_p
-        kernel.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
-        kernel.CloseHandle.argtypes = [ctypes.c_void_p]
-        handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-        if not handle:
-            # ERROR_INVALID_PARAMETER (87) is Windows saying that no process has this id: it has ended (unless the id
-            # was handed to a new process, which the handle-based check below then reports as alive).
-            return "ended" if ctypes.get_last_error() == 87 else "unknown"
-        try:
-            code = ctypes.c_ulong()
-            if not kernel.GetExitCodeProcess(handle, ctypes.byref(code)):
-                return "unknown"
-            return "alive" if code.value == 259 else "ended"  # 259 = STILL_ACTIVE
-        finally:
-            kernel.CloseHandle(handle)
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return "ended"
-    except PermissionError:  # the process exists; it is only not ours to signal
-        return "alive"
-    except OSError:
-        return "unknown"
-    try:  # a zombie has ended: a container's PID 1 may never reap the helpers it adopts
-        with open(f"/proc/{pid}/stat", encoding="ascii", errors="replace") as stat:
-            return "ended" if stat.read().rsplit(")", 1)[1].split()[0] == "Z" else "alive"
-    except (OSError, IndexError):
-        return "alive"
-
-
 def _alive(pid: int) -> bool:
     return _state(pid) == "alive"
 
@@ -401,39 +365,22 @@ def _proven_unused_pid(candidates=range(4_000_000, 4_000_040, 4)) -> int | None:
     return next((pid for pid in candidates if _listed_as_running(pid) is False), None)
 
 
-LEAVE_WAIT = 20.0  # one shared deadline for every helper of a test to show that it has ended
-
-
 def _end_all(pidfile: Path) -> None:
     """Ask every helper the stand-in started to leave, wait for each one to show that it has ended, and fail the test
-    for any that has not (#749). Nothing is ever stopped: a number read from a file may belong to another program by
-    now, so it is only looked at (`_state`, which says "ended" only on positive evidence). A helper that has not left
-    is reported with its number; it is not stopped, and it still ends by itself within its fixed lifetime."""
-    problems = []
-    try:
-        pidfile.with_name(pidfile.name + ".leave").write_text("leave\n", encoding="utf-8")
-    except OSError as exc:
-        problems.append(f"the 'please leave' file could not be written ({exc})")
-    pids = []
+    for any that has not (#749; the shared `ask_wait_report`, #859). Nothing is ever stopped: a number read from a file
+    may belong to another program by now, so it is only looked at (`_state`, which says "ended" only on positive
+    evidence). A helper that has not left is reported with its number; it still ends by itself within its lifetime."""
+    pids, problems = [], []
     if pidfile.exists():
         for row in pidfile.read_text(encoding="utf-8").split():
             try:
                 pids.append(int(row))
             except ValueError:
                 problems.append(f"a row of the process number file cannot be read: {row!r}")
-    waiting = set(pids)
-    deadline = time.monotonic() + LEAVE_WAIT
-    while waiting:
-        waiting = {pid for pid in waiting if _state(pid) != "ended"}
-        if not waiting or time.monotonic() >= deadline:
-            break
-        time.sleep(0.05)
-    problems += [
-        f"process {pid} started by the test has not left within {LEAVE_WAIT:.0f} s (it looks {_state(pid)}); "
-        "it was not stopped, and it ends by itself within its fixed lifetime"
-        for pid in sorted(waiting)
-    ]
-    assert not problems, "; ".join(problems)
+    # The probe and the clock are looked up here, at call time, so a test can stand in for either of them.
+    ask_wait_report(
+        pids, pidfile.with_name(pidfile.name + ".leave"), problems=problems, look=lambda pid: _state(pid), clock=time
+    )
 
 
 def _fast_clock(monkeypatch):
