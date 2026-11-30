@@ -10,6 +10,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Each Windows test leg in CI now runs as six jobs instead of four, so no job gets near its time limit
+  (#378).** On Windows, CI runs the whole test suite twice for each Python version, once from the source and
+  once from the built package, and each run was split into two groups of test files, one job each. One group
+  kept growing: in scheduled run 46253439182 it took 8,636 seconds (about 144 minutes) against a limit of
+  150 minutes, and no other way of dividing the files into two groups could keep both under the 120-minute
+  target, because together they took 14,423 seconds in that run. Now each run is split into three groups:
+  two fixed lists of files, and a third holding every other file, which is where new test files land.
+  Measured against five recent runs, the slowest group would take at most 5,219 seconds (about 87 minutes).
+  The required `dev-gate aggregate` check now expects all six jobs of every Windows leg. As before, it fails
+  when a job is missing, doubled or from another commit, when a run's three groups do not add up to the
+  whole suite, or when the three package jobs tested different packages. Linux and macOS are unchanged.
+  Nothing to do; `agenttalk dev-gate --ci-leg windows/<python> --part <part>` accepts the two new parts.
+  Technical details: the new parts are `source-c` and `wheel-c` (`checks.pytest.windows_parts`); group C is
+  `checks.pytest.windows_group_c` in `dev-gate.json`, and `tests/test_lane_checkout_paths.py` moved there
+  from group A; group B is still every file not listed in A or C; group C's log is `logs/<check-id>-C.log`.
+  The run IDs and the projection are recorded in `windows_timeout_reason`; see `docs/DEV-GATE.md`.
+
 ### Fixed
 
 - **A capacity reading nested too deeply no longer crashes status or capacity (#871).** A damaged
