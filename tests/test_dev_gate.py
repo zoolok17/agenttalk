@@ -198,7 +198,8 @@ def _check(check_id: str, manifest: dict, minor: str, *, status: str = "pass", o
 def group_proof(check, manifest):
     """Turn a synthetic full-run check into a grouped mode, without calling the validator."""
     spec = manifest["checks"]["pytest"]
-    full = [f"{path}::test_one" for path in dev_gate.WINDOWS_GROUP_A] + ["tests/test_new.py::test_new"]
+    full = [f"{path}::test_one" for path in [*dev_gate.WINDOWS_GROUP_A, *dev_gate.WINDOWS_GROUP_C]]
+    full.append("tests/test_new.py::test_new")
     original = check["argv"]
     launcher = original.index("pytest")
     argv = original[:]
@@ -207,7 +208,7 @@ def group_proof(check, manifest):
     prefix = argv[: -len(spec["paths"])]
     check["argv"] = [*prefix, "--collect-only", *spec["paths"]]
     check["selection"] = full
-    check["duration_ms"] = 30
+    check["duration_ms"] = 45
     check["collection_duration_ms"] = 5
     check["group_runs"] = [
         {
@@ -216,13 +217,15 @@ def group_proof(check, manifest):
             "status": "pass",
             "exit_code": 0,
             "duration_ms": duration,
-            "collection_duration_ms": 3 if group == "A" else 4,
-            "selection": full[:-1] if group == "A" else full[-1:],
+            "collection_duration_ms": {"A": 3, "B": 4, "C": 2}[group],
+            "selection": [node for node in full if dev_gate.windows_group_of(spec, node) == group],
             "log": {"path": str(Path(f"{check['id']}-{group}.log").resolve()), "sha256": "a" * 64},
         }
         for group, selectors, duration in [
             ("A", dev_gate.WINDOWS_GROUP_A, 10),
-            ("B", ["tests", *[f"--ignore={path}" for path in dev_gate.WINDOWS_GROUP_A]], 15),
+            ("B", ["tests", *[f"--ignore={path}" for path in [*dev_gate.WINDOWS_GROUP_A, *dev_gate.WINDOWS_GROUP_C]]],
+             15),
+            ("C", dev_gate.WINDOWS_GROUP_C, 12),
         ]
     ]
     return check
@@ -891,7 +894,7 @@ def test_aggregate_requires_exact_unique_matrix_and_common_binding(tmp_path: Pat
     aggregate = dev_gate.aggregate_leg_artifacts(manifest, "release", artifacts, binding)
     assert aggregate["complete"] is True
     assert aggregate["verdict"] == "pass"
-    assert len(aggregate["legs"]) == 24  # 8 legs, and 4 parts for each Windows leg (#378)
+    assert len(aggregate["legs"]) == 32  # 8 legs, and 6 parts for each Windows leg (#378)
 
     with pytest.raises(dev_gate.GateBlock, match="missing"):
         dev_gate.aggregate_leg_artifacts(manifest, "release", artifacts[:-1], binding)
@@ -1869,7 +1872,8 @@ def test_committed_pytest_time_limits_are_pinned_per_os() -> None:
                      "234", "240", "five recent ungrouped runs", "41-65 s", "42306971465", "42419154846",
                      "+17.5%", "retain 9000 seconds", "330-minute", "360 minutes", "44264760386",
                      "no failing test", "four jobs", "165-minute", "37 master runs", "sample maximum", "6449 s",
-                     "4566 s", "1.95 times", "214 minutes", "44956093100", "116.4 minutes", "119.75 minutes"):
+                     "4566 s", "1.95 times", "214 minutes", "44956093100", "116.4 minutes", "119.75 minutes",
+                     "six jobs", "8636 s", "46253439182", "5219 s", "1.92 times", "8625 s"):
         assert observed in reason, observed
 
 

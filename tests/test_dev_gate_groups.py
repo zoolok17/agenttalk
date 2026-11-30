@@ -18,30 +18,49 @@ GROUP_A = [
     "tests/test_web.py",
     "tests/test_cli.py",
     "tests/test_owed_action_detection.py",
+]
+GROUP_C = [
     "tests/test_lane_checkout_paths.py",
+    "tests/test_git_job_scheduled_task_check.py",
+    "tests/test_worktree_release.py",
+    "tests/test_dev_gate_experiment.py",
+    "tests/test_store_fence.py",
+    "tests/test_dead_letter.py",
+    "tests/test_git_job_fault_runner.py",
+    "tests/test_acceptance_staging.py",
+    "tests/test_experiment_record.py",
 ]
 
 
 def test_378_group_definition_and_new_files_default_to_b():
     manifest = gate.validate_manifest(_manifest())
     spec = manifest["checks"]["pytest"]
-    assert spec["windows_group_a"] == GROUP_A
+    assert spec["windows_group_a"] == GROUP_A and spec["windows_group_c"] == GROUP_C
     assert gate.pytest_group_selectors(spec, "A") == GROUP_A
-    assert gate.pytest_group_selectors(spec, "B") == ["tests", *[f"--ignore={path}" for path in GROUP_A]]
-    assert all(Path(path).is_file() for path in GROUP_A)
+    assert gate.pytest_group_selectors(spec, "C") == GROUP_C
+    assert gate.pytest_group_selectors(spec, "B") == ["tests", *[f"--ignore={path}" for path in [*GROUP_A, *GROUP_C]]]
+    assert all(Path(path).is_file() for path in [*GROUP_A, *GROUP_C])
+    assert not set(GROUP_A) & set(GROUP_C)
+    assert gate.windows_group_of(spec, "tests/test_new.py::test_one") == "B"
 
 
-@pytest.mark.parametrize("mutation", ["missing", "changed", "duplicate"])
-def test_378_manifest_refuses_group_definition_drift(mutation):
+@pytest.mark.parametrize("field", ["windows_group_a", "windows_group_c"])
+@pytest.mark.parametrize("mutation", ["missing", "changed", "duplicate", "absent"])
+def test_378_manifest_refuses_group_definition_drift(mutation, field):
     manifest = _manifest()
-    files = manifest["checks"]["pytest"]["windows_group_a"]
+    if mutation == "absent":
+        manifest["checks"]["pytest"].pop(field)
+        with pytest.raises(gate.GateBlock, match=field):
+            gate.validate_manifest(manifest)
+        return
+    files = manifest["checks"]["pytest"][field]
     if mutation == "missing":
         files.pop()
     elif mutation == "changed":
         files[0] = "tests/renamed.py"
     else:
         files.append(files[0])
-    with pytest.raises(gate.GateBlock, match="windows_group_a"):
+    with pytest.raises(gate.GateBlock, match=field):
         gate.validate_manifest(manifest)
 
 
@@ -118,15 +137,20 @@ def test_378_aggregate_reports_each_group_time(tmp_path):
     assert {part: row["pytest_group_times_ms"] for part, row in parts.items()} == {
         "source-a": {"pytest-source-py310": {"A": 10}},
         "source-b": {"pytest-source-py310": {"B": 15}},
+        "source-c": {"pytest-source-py310": {"C": 12}},
         "wheel-a": {"pytest-wheel-py310": {"A": 10}},
         "wheel-b": {"pytest-wheel-py310": {"B": 15}},
+        "wheel-c": {"pytest-wheel-py310": {"C": 12}},
     }
     gate.validate_aggregate_artifact(aggregate, manifest)
 
 
+@pytest.mark.parametrize("group", ["A", "C"])
 @pytest.mark.parametrize("missing", [False, True], ids=["deleted", "renamed"])
-def test_378_missing_or_renamed_group_a_file_blocks_before_execution(tmp_path, monkeypatch, missing):
-    for path in GROUP_A[1:]:
+def test_378_missing_or_renamed_listed_group_file_blocks_before_execution(tmp_path, monkeypatch, missing, group):
+    listed = {"A": GROUP_A, "C": GROUP_C}
+    absent = listed[group][0]
+    for path in [p for p in [*GROUP_A, *GROUP_C] if p != absent]:
         target = tmp_path / path
         target.parent.mkdir(exist_ok=True)
         target.write_text("def test_ok(): pass\n")
@@ -134,7 +158,7 @@ def test_378_missing_or_renamed_group_a_file_blocks_before_execution(tmp_path, m
         (tmp_path / "tests/test_renamed.py").write_text("def test_ok(): pass\n")
     monkeypatch.setattr(gate, "_probe_python_module", lambda *a: "pytest")
     monkeypatch.setattr(gate, "import_probe", lambda **kw: {})
-    monkeypatch.setattr(gate, "run_command", lambda **kw: pytest.fail("missing A file must block before pytest"))
+    monkeypatch.setattr(gate, "run_command", lambda **kw: pytest.fail("missing listed file must block before pytest"))
     result = gate._run_pytest_mode(
         mode="source",
         interpreter=gate.InterpreterInfo("3.14", Path(sys.executable), "CPython", "3.14.0"),
@@ -148,7 +172,7 @@ def test_378_missing_or_renamed_group_a_file_blocks_before_execution(tmp_path, m
         windows_groups=True,
     )
     assert result["status"] != "pass"
-    assert "test_acceptance.py" in result["diagnostic"]
+    assert f"pytest group {group} file missing: {absent}" in result["diagnostic"]
 
 
 @pytest.mark.parametrize("fault", [None, "group-failure", "selection-gap"])
@@ -157,7 +181,7 @@ def test_378_real_group_runs_record_exact_collections_and_new_file(tmp_path, mon
     (root / "tests").mkdir(parents=True)
     (root / "src").mkdir()
     (root / "src/pytest.py").write_text("raise RuntimeError('candidate pytest shadow ran')\n")
-    for path in [*GROUP_A, "tests/test_new.py"]:
+    for path in [*GROUP_A, *GROUP_C, "tests/test_new.py"]:
         (root / path).write_text("def test_one(): pass\n")
     if fault == "group-failure":
         (root / "tests/test_new.py").write_text("def test_one(): assert False\n")
@@ -185,18 +209,20 @@ def test_378_real_group_runs_record_exact_collections_and_new_file(tmp_path, mon
     )
     if fault:
         assert result["status"] != "pass"
-        assert len(result["group_runs"]) == 2
+        assert len(result["group_runs"]) == 3
         assert all(Path(group["log"]["path"]).is_file() for group in result["group_runs"])
         return
     assert result["status"] == "pass", result["diagnostic"]
-    a, b = result["group_runs"]
+    a, b, c = result["group_runs"]
+    assert [g["group"] for g in (a, b, c)] == ["A", "B", "C"]
     assert a["selection"] == sorted(f"{path}::test_one" for path in GROUP_A)
     assert b["selection"] == ["tests/test_new.py::test_one"]
-    assert set(a["selection"]) | set(b["selection"]) == set(result["selection"])
-    assert result["duration_ms"] >= sum(g["duration_ms"] for g in (a, b))
-    assert all("--durations=0" in g["argv"] and g["duration_ms"] > 0 for g in (a, b))
+    assert c["selection"] == sorted(f"{path}::test_one" for path in GROUP_C)
+    assert set(a["selection"]) | set(b["selection"]) | set(c["selection"]) == set(result["selection"])
+    assert result["duration_ms"] >= sum(g["duration_ms"] for g in (a, b, c))
+    assert all("--durations=0" in g["argv"] and g["duration_ms"] > 0 for g in (a, b, c))
     assert 0 <= result["collection_duration_ms"] <= result["duration_ms"]
-    assert all(0 <= g["collection_duration_ms"] <= g["duration_ms"] for g in (a, b))
+    assert all(0 <= g["collection_duration_ms"] <= g["duration_ms"] for g in (a, b, c))
 
 
 def test_378_group_logs_are_collected_and_verified(tmp_path):
@@ -236,7 +262,9 @@ def two_tests_in_a_file():
     "fault,reason",
     [
         ("overlap", "overlap"),
-        ("b-in-a", "B contains a test from an A file"),
+        ("overlap-b-c", "pytest groups overlap"),
+        ("b-in-a", "group B contains a test from another group's file"),
+        ("c-in-b", "group C contains a test from another group's file"),
         ("empty-full", "full pytest collection is empty"),
         ("short-mode", "mode time is shorter"),
         ("different-command", "differs from the committed selection"),
@@ -244,18 +272,52 @@ def two_tests_in_a_file():
 )
 def test_681_each_group_guard_reports_its_own_violation(two_tests_in_a_file, fault, reason):
     manifest, artifact, check, second = two_tests_in_a_file
-    a, b = check["group_runs"]
+    a, b, c = check["group_runs"]
     if fault == "overlap":
         b["selection"].append(second)
+    elif fault == "overlap-b-c":
+        c["selection"].append(b["selection"][0])
     elif fault == "b-in-a":
         a["selection"].remove(second)
         b["selection"].append(second)
+    elif fault == "c-in-b":
+        moved = b["selection"].pop()
+        c["selection"].append(moved)
     elif fault == "empty-full":
         check["selection"].clear()
     elif fault == "short-mode":
-        check["duration_ms"] = sum(group["duration_ms"] for group in (a, b)) - 1
+        check["duration_ms"] = sum(group["duration_ms"] for group in (a, b, c)) - 1
     else:
         b["argv"][-1] = "--ignore=tests/renamed.py"
+    with pytest.raises(gate.GateBlock, match=reason):
+        gate.validate_run_artifact(artifact, manifest)
+
+
+@pytest.mark.parametrize(
+    "fault,reason",
+    [
+        ("two-groups", "every pytest group A, B and C is required"),
+        ("reordered", "pytest group order must be A, B, C"),
+        ("silent-c-file", "pytest groups do not partition the full collection"),
+        ("silent-c-file-in-part", "pytest group C is not its share of the full collection"),
+    ],
+)
+def test_378_a_mode_needs_all_three_groups_in_order_and_every_c_file(fault, reason):
+    """#378 step 3: a record with only groups A and B (the earlier layout), groups out of order, or a listed C file
+    that contributed no test is refused."""
+    manifest = _manifest()
+    part = "source-c" if fault == "silent-c-file-in-part" else None
+    artifact = _leg_artifact(manifest, "windows/3.10", part=part)
+    check = next(c for c in artifact["checks"] if c["id"].startswith("pytest-source-"))
+    gate.validate_run_artifact(artifact, manifest)
+    if fault == "two-groups":
+        check["group_runs"].pop()
+    elif fault == "reordered":
+        check["group_runs"][1:] = check["group_runs"][:0:-1]
+    else:
+        silent = f"{GROUP_C[0]}::test_one"
+        check["selection"].remove(silent)
+        check["group_runs"][-1]["selection"].remove(silent)
     with pytest.raises(gate.GateBlock, match=reason):
         gate.validate_run_artifact(artifact, manifest)
 
@@ -270,8 +332,10 @@ def test_681_aggregate_reports_full_and_group_collection_times(tmp_path):
     assert {part: row["pytest_collection_times_ms"] for part, row in parts.items()} == {
         "source-a": {"pytest-source-py310": {"full": 5, "A": 3}},
         "source-b": {"pytest-source-py310": {"full": 5, "B": 4}},
+        "source-c": {"pytest-source-py310": {"full": 5, "C": 2}},
         "wheel-a": {"pytest-wheel-py310": {"full": 5, "A": 3}},
         "wheel-b": {"pytest-wheel-py310": {"full": 5, "B": 4}},
+        "wheel-c": {"pytest-wheel-py310": {"full": 5, "C": 2}},
     }
     gate.validate_aggregate_artifact(aggregate, manifest)
 
@@ -427,13 +491,13 @@ def test_681_execute_aggregate_keeps_collection_times_when_another_leg_is_missin
     assert result.artifact["verdict"] == "block"
     assert len(result.artifact["legs"]) == 1
     assert result.artifact["legs"][0]["pytest_collection_times_ms"] == {
-        "pytest-source-py310": {"full": 5, "A": 3, "B": 4},
-        "pytest-wheel-py310": {"full": 5, "A": 3, "B": 4},
+        "pytest-source-py310": {"full": 5, "A": 3, "B": 4, "C": 2},
+        "pytest-wheel-py310": {"full": 5, "A": 3, "B": 4, "C": 2},
     }
     assert json.loads(result.evidence_path.read_text())["legs"] == result.artifact["legs"]
 
 
-@pytest.mark.parametrize("group_name", ["A", "B"])
+@pytest.mark.parametrize("group_name", ["A", "B", "C"])
 @pytest.mark.parametrize("damage", ["intact", "missing", "corrupt"])
 def test_681_collected_group_logs_require_bundle_reference(tmp_path, monkeypatch, group_name, damage):
     from test_dev_gate import _write_check_logs
