@@ -33,6 +33,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Lane and acceptance checks no longer pass a checkout whose work Git hides (#797).** Three ways of hiding
+  work still got through. (1) A file-system monitor named in a checkout's own Git settings (`core.fsmonitor`) can
+  tell `git status` that nothing changed when a file was edited, and Git runs that program while it reads: the
+  acceptance check of a project checkout and the lane check now read status with the monitor and the untracked cache
+  turned off, and the index listings these checks use no longer start it either. (2) The lane check (used by
+  `lane deliver`, `lane check`, the candidate search and `lane gc`) used a plain `git status`, so an edit hidden
+  behind assume-unchanged or skip-worktree passed it, and a lane could be delivered with that work left behind in
+  its checkout. It now runs the same hidden-index check as close and acceptance, refuses, and prints how to inspect
+  and clear the flags. (3) `lane assign` now refuses a repository with `core.ignoreStat` on, or a value Git cannot
+  read: Git would mark every file of the new checkout assume-unchanged, hiding edits there from the start; nothing
+  is created. Turn it off (`git config core.ignoreStat false`) and assign again. Also, on Linux and macOS a file
+  whose name looks like a Windows drive (`C:x`) or starts with a backslash is a legal name, and no longer makes the
+  hidden-index check give up; Windows still refuses both. The removal itself was already guarded and is unchanged.
+  Technical: `git_index_safety.status_args`, `_records` and `_path`; `acceptance.verify_project`;
+  `cli._verify_lane_worktree` and `_lane_refuse_ignore_stat`.
+
 - **Repository evidence now stays tied to the checkout being checked (#963).** Before, inherited Git settings could make checkpoints, outside lesson packs, assurance scans, index checks and comprehension privacy checks use another repository's evidence. Now those reads refuse or report unknown; a blocked read cannot count as clean or mean that Git is absent. Clear the named setting or run outside the Git hook before retrying. Readers that already discard inherited Git settings keep working, including callers that pass a cleaned environment.
 
 - **A capacity reading nested too deeply no longer crashes status or capacity (#871).** A damaged

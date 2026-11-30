@@ -55,16 +55,26 @@ STORE_REPOSITORY_UNKNOWN = (
     "repository (git init in it), then try again")
 
 
-STATUS_ARGS = [
-    "-c",
-    "core.fsmonitor=false",
-    "-c",
-    "core.untrackedCache=false",
-    "status",
-    "--porcelain",
-    "--untracked-files=normal",
-    "--ignore-submodules=none",
-]
+def status_args(untracked: str = "normal") -> list[str]:
+    """The one `git status` for a cleanliness decision. A file-system monitor named in the checkout's own settings
+    (`core.fsmonitor`) can answer "nothing changed" for a real edit, and Git starts that program while it reads, so
+    it is turned off, and so is the untracked cache (#797). `untracked` is the policy: "no" (tracked work only: a lane
+    checkout, where a submodule's untracked files are left out too), "normal" or "all"."""
+    if untracked not in {"no", "normal", "all"}:
+        raise ValueError("unsupported untracked policy")
+    return [
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.untrackedCache=false",
+        "status",
+        "--porcelain",
+        f"--untracked-files={untracked}",
+        "--ignore-submodules=untracked" if untracked == "no" else "--ignore-submodules=none",
+    ]
+
+
+STATUS_ARGS = status_args("normal")
 
 
 @dataclass(frozen=True)
@@ -136,6 +146,9 @@ def _records(root, option, *, env=None):
         "--no-replace-objects",
         "-c",
         "core.useReplaceRefs=false",
+        # #797: `ls-files` would start a file-system monitor the checkout's settings name; its flags do not need one.
+        "-c",
+        "core.fsmonitor=false",
         "ls-files",
         "--cached",
         option,
@@ -160,13 +173,15 @@ def _records(root, option, *, env=None):
 
 
 def _path(raw):
+    """A path from Git's index, relative to the checkout. On Windows a drive (`C:x`), a leading backslash or any `:`
+    cannot be a plain relative name; on Linux and macOS `C:x` and `\\x` are legal file names (#797)."""
     name = os.fsdecode(raw)
+    windows = os.name == "nt"
     if (
         os.fsencode(name) != raw
         or not name
-        or ntpath.splitdrive(name)[0]
-        or name.startswith(("/", "\\"))
-        or (os.name == "nt" and ":" in name)
+        or name.startswith("/")
+        or (windows and (ntpath.splitdrive(name)[0] or name.startswith("\\") or ":" in name))
     ):
         raise ValueError("invalid index path")
     parts = re.split(r"[\\/]" if os.name == "nt" else "/", name)

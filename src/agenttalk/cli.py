@@ -5959,11 +5959,18 @@ def _verify_lane_worktree(
             "claims) is not a full path and cannot be placed, so it is not known that this checkout is not that "
             f"lane's: put the real absolute folder in that lane's record in lanes.json (or remove the entry if it "
             "has none) before anything is removed")
-    rc, status = _git(wt, ["status", "--porcelain", "--untracked-files=no"])
+    # #797: tracked work only (untracked files are a lane's own business here), but never answered by a file-system
+    # monitor or cache the checkout's settings name, and never with an edit hidden behind assume-unchanged or
+    # skip-worktree: the same status settings and hidden-index check as close and acceptance.
+    rc, status = _git(wt, index_safety.status_args("no"))
     if rc != 0:
         raise lane_mod.LaneError(f"could not verify worktree tracked status (git rc={rc})")
     if status.strip():
         raise lane_mod.LaneError("worktree has staged/unstaged tracked changes")
+    inspection = index_safety.check_hidden_index(toplevel, _root_verified=True)  # Git's own toplevel, matched above
+    if inspection.state != "safe":
+        _print_index_recovery(toplevel, inspection.reason)
+        raise lane_mod.LaneError(f"worktree tracked state is not verified clean: {inspection.reason}")
     if store_owned and not terminal and not for_removal:  # a fresh delivery evaluation: ownership was just proven
         _lane_record_proof(store, lane_id, lane, wt, toplevel_c, wt_git_dir, scanned)
     return {
@@ -5973,6 +5980,23 @@ def _verify_lane_worktree(
         "tracked_tree_clean": True,
         "detached_at_lane_tip": detached_at_lane_tip,
     }
+
+
+def _lane_refuse_ignore_stat(store) -> None:
+    """#797: refuse a new lane checkout in a repository with `core.ignoreStat` on. Git then marks every file it writes
+    assume-unchanged, so an edit in the new checkout would be hidden from `git status` from the start, and every later
+    check would have to refuse the lane. A value Git cannot read is refused too: nothing is known."""
+    rc, value = _git(store.root, ["config", "--bool", "--get", "core.ignoreStat"])
+    if rc == 1 or (rc == 0 and value.strip() == "false"):  # not set, or off
+        return
+    if rc == 0 and value.strip() == "true":
+        raise lane_mod.LaneError(
+            "core.ignoreStat is on in this repository: Git would mark every file of the new lane checkout "
+            "assume-unchanged, which hides edits there from every check; nothing was created. Turn it off "
+            "(git config core.ignoreStat false), then assign again")
+    raise lane_mod.LaneError(
+        f"the setting core.ignoreStat could not be read (git rc={rc}: a value that is not true or false, or Git did "
+        "not answer); nothing was created. Fix or remove that setting, then assign again")
 
 
 def _release_class_lane(lane: dict) -> bool:
@@ -7598,6 +7622,8 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                 f"(known: {sorted((reg.data.get('domains') or {}))}).\n")
             return 2
         try:
+            if provision_worktree:
+                _lane_refuse_ignore_stat(store)  # #797: before anything is resolved or created
             base = _lane_resolve(store, args.base)
             target_head = _lane_resolve(store, args.target)
             prefixes = lane_mod.normalize_prefixes(args.path, casefold=False)
