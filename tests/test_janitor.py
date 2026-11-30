@@ -596,7 +596,7 @@ def test_simulated_permission_failure_reported_as_failed_not_skipped(tree, monke
     target = tree["repo"] / ".review-abc123"
     assert target.exists()
     result, reason = janitor.remove_plainly(target)
-    assert result == "FAILED"
+    assert result == "stopped"
     assert reason == "simulated permission denied"
     assert target.exists()
 
@@ -664,7 +664,7 @@ def test_p6b_failed_junction_removal_never_escalates_into_the_target(tmp_path, m
     monkeypatch.setattr(janitor, "_rmtree", _always_fail_rmtree)
     monkeypatch.setattr(janitor.subprocess, "run", _spy_run)
     result, _reason = janitor.remove_plainly(link)
-    assert result == "FAILED"
+    assert result == "stopped"
     assert (real_target / "precious.txt").exists()
     # No escalation tool (takeown/icacls/robocopy) was ever invoked for a link.
     escalation_tools = {"takeown", "icacls", "robocopy"}
@@ -960,7 +960,7 @@ def test_n2_dangling_link_removal_failure_reported_via_lexists_not_exists(tmp_pa
 
     monkeypatch.setattr(janitor, "_rmtree", _always_fail)
     result, _reason = janitor.remove_plainly(link)
-    assert result == "FAILED"
+    assert result == "stopped"
     assert os.path.lexists(link)  # the link itself is still there
 
 
@@ -1881,7 +1881,7 @@ def test_342_ordinary_delete_removes_a_nested_link_as_a_link_never_entering_it(
 
 
 def test_342_remove_plainly_reports_failure_with_its_reason_and_runs_nothing(tmp_path, monkeypatch):
-    """The removal itself: a failed ordinary delete is ('FAILED', reason) with the path
+    """The removal itself: a stopped ordinary delete is ('stopped', reason) with the path
     left in place, and no process is started at all."""
     target = tmp_path / "old"
     (target / "inner").mkdir(parents=True)
@@ -1892,7 +1892,7 @@ def test_342_remove_plainly_reports_failure_with_its_reason_and_runs_nothing(tmp
 
     monkeypatch.setattr(janitor, "_rmtree", _always_fail)
     outcome, reason = janitor.remove_plainly(target)
-    assert outcome == "FAILED"
+    assert outcome == "stopped"
     assert reason == "simulated access denied (at inner)"
     assert target.is_dir()
     assert calls == []
@@ -2090,13 +2090,13 @@ def test_342_final_existence_check_failing_is_failed_not_removed(tmp_path, monke
 
     monkeypatch.setattr(janitor, "_rmtree", failing_delete)
     outcome, reason = janitor.remove_plainly(target)
-    assert outcome == "FAILED"
+    assert outcome == "stopped"
     assert reason == "simulated access denied (at inner)"
     assert target.is_dir()
 
 
 def test_342_successful_delete_with_an_unconfirmable_result_is_failed(tmp_path, monkeypatch):
-    """The delete raised nothing, but whether the path is gone cannot be read: FAILED."""
+    """The delete raised nothing, but whether the path is gone cannot be read: stopped."""
     target = tmp_path / "old"
     target.mkdir()
     state = _denied_lstat_for(target, monkeypatch, start_denied=False)
@@ -2106,7 +2106,7 @@ def test_342_successful_delete_with_an_unconfirmable_result_is_failed(tmp_path, 
 
     monkeypatch.setattr(janitor, "_rmtree", silent_delete)
     assert janitor.remove_plainly(target) == (
-        "FAILED", "could not confirm it is gone: simulated metadata denied")
+        "stopped", "could not confirm it is gone: simulated metadata denied")
 
 
 def test_342_listing_failures_are_relative_and_carry_no_filename(tree, monkeypatch):
@@ -2573,3 +2573,149 @@ def test_418_a_linked_system_temp_folder_is_scanned_at_its_real_place(tmp_path, 
     assert "ancestor" not in text
     assert not (stale / "old.txt").exists(), text
     assert (t["outside"] / "task" / "sentinel.bin").read_bytes() == t["data"]
+
+
+@pytest.mark.parametrize("mode", ["native", "seam"])
+def test_943_partial_removal_reports_started(tmp_path, monkeypatch, capsys, mode):
+    from agenttalk.cli import main
+
+    t = _stale_scratch_task(tmp_path)
+    task = t["task"]
+    first, held, last = (task / name for name in ("a-first", "b-held", "c-last"))
+    for file in (first, held, last):
+        file.write_text("keep", encoding="utf-8")
+    _backdate_tree(task, 10)
+    handle = None
+    if mode == "native" and platform.system() != "Windows":
+        pytest.skip("Windows file sharing behavior")
+    if mode == "native":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                      wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+        kernel.CreateFileW.restype = wintypes.HANDLE
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = kernel.CreateFileW(str(held), 0x80000000, 3, None, 3, 0x80, None)
+        assert handle != ctypes.c_void_p(-1).value
+    else:
+        real_unlink = os.unlink
+
+        def refuse_held(path, *args, **kwargs):
+            if Path(path).name == held.name:
+                raise PermissionError(13, "blocked file", str(held))
+            return real_unlink(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "unlink", refuse_held)
+    monkeypatch.delenv("AGENTTALK_ROOT", raising=False)
+    monkeypatch.setattr(janitor.JanitorConfig, "load", classmethod(lambda cls, root: t["cfg"]))
+    try:
+        assert main(["--root", str(t["cfg"].repo), "janitor", "--apply"]) != 0
+        text = capsys.readouterr().out
+        assert "removal started and stopped" in text
+        assert "(at b-held)" in text
+        assert "remove it yourself" not in text
+        assert not first.exists() and held.exists()
+    finally:
+        if handle is not None:
+            kernel.CloseHandle(handle)
+
+
+def test_943_unconfirmable_delete_reports_started_without_reason_guess(tmp_path, monkeypatch, capsys):
+    from agenttalk.cli import main
+
+    t = _stale_scratch_task(tmp_path)
+    target = t["task"]
+    report = janitor.build_report(t["cfg"])
+    state = _denied_lstat_for(target, monkeypatch, start_denied=False)
+
+    def silent_delete(path):
+        state["denied"] = True
+
+    monkeypatch.setattr(janitor, "_rmtree", silent_delete)
+    monkeypatch.delenv("AGENTTALK_ROOT", raising=False)
+    monkeypatch.setattr(janitor.JanitorConfig, "load", classmethod(lambda cls, root: t["cfg"]))
+    monkeypatch.setattr(janitor, "build_report", lambda cfg, listing=None: report)
+    assert main(["--root", str(t["cfg"].repo), "janitor", "--apply"]) != 0
+    text = capsys.readouterr().out
+    assert report.apply_failed
+    assert "removal started and stopped" in text
+    assert "could not confirm it is gone" in text
+    assert "remove it yourself" not in text
+
+
+@pytest.mark.parametrize("failure", ["os", "value", "type", "fence", "refused"])
+@pytest.mark.parametrize("partial", [False, True])
+def test_943_window_error_preserves_removal_outcome(tmp_path, monkeypatch, capsys, failure, partial):
+    import contextlib
+    from agenttalk import worktree_release
+    from agenttalk.cli import main
+
+    t = _stale_scratch_task(tmp_path)
+    cfg = t["cfg"]
+    wt = cfg.repo / ".worktrees" / "finished"
+    _git(cfg.repo, "worktree", "add", "-qb", "finished", str(wt))
+    (wt / "unfinished.txt").write_text("work", encoding="utf-8")
+    _backdate_tree(wt, 10)
+    report = janitor.build_report(cfg)
+    selected = [c for c in report.candidates if c.path == wt]
+    assert selected
+    if failure == "fence":
+        later = [c for c in report.candidates if c.path == t["task"]]
+        assert later
+        selected.extend(later)
+    report.candidates = selected
+    real_window = worktree_release.RemovalGuard.final_window
+    errors = {"os": OSError, "value": ValueError, "type": TypeError,
+              "fence": worktree_release.FenceRefused, "refused": worktree_release.Refused}
+
+    @contextlib.contextmanager
+    def failing_window(self):
+        with real_window(self):
+            yield
+        raise errors[failure]("release broke")
+
+    monkeypatch.setattr(worktree_release.RemovalGuard, "final_window", failing_window)
+    if partial:
+        def fail_delete(path):
+            raise PermissionError(13, "delete broke", str(path / "unfinished.txt"))
+        monkeypatch.setattr(janitor, "_rmtree", fail_delete)
+    monkeypatch.delenv("AGENTTALK_ROOT", raising=False)
+    monkeypatch.setattr(janitor.JanitorConfig, "load", classmethod(lambda cls, root: cfg))
+    monkeypatch.setattr(janitor, "build_report", lambda cfg, listing=None: report)
+    assert main(["--root", str(cfg.repo), "janitor", "--apply"]) != 0
+    text = capsys.readouterr().out
+    assert report.apply_failed
+    assert "release broke" in text
+    assert "REFUSED (kept)" not in text
+    if failure != "fence":
+        assert "kept, not removed, and not checked" not in text
+    if partial:
+        assert wt.exists()
+        assert "removal started and stopped" in text
+        assert "delete broke" in text
+        assert "git worktree list" in text
+        assert "work" in janitor._run_git(wt, "show", "HEAD:unfinished.txt")
+    else:
+        assert not wt.exists()
+        assert "  removed: 1" in text
+        assert "FAILED:" in text
+    if failure == "fence":
+        assert "sweep stopped" in text
+        assert (t["task"] / "old.txt").exists()
+        assert "not looked at: the sweep stopped" in text
+
+
+def test_943_readonly_file_is_removed(tmp_path):
+    import stat
+
+    t = _stale_scratch_task(tmp_path)
+    file = t["task"] / "readonly"
+    file.write_text("old", encoding="utf-8")
+    file.chmod(stat.S_IREAD)
+    _backdate_tree(t["task"], 10)
+    report = janitor.build_report(t["cfg"])
+    text = janitor.apply(t["cfg"], report)
+    assert not t["task"].exists()
+    assert "  removed: 1" in text
