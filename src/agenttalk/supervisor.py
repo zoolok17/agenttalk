@@ -15826,8 +15826,14 @@ def inspect_artifact_bundle(
         return {"ok": False, "errors": errors, "markers": {}}
     try:
         source_checkout = recorded_source_mode(store)
-    except ArtifactValidationError as exc:
-        errors.append(str(exc))
+    except (ArtifactValidationError, OSError, UnicodeError) as exc:
+        if isinstance(exc, ArtifactValidationError):
+            errors.append(str(exc))
+        else:
+            errors.append(
+                f"supervisor.ps1 source mode could not be read ({exc}); "
+                "run `agenttalk supervise --init --force` and add --source-checkout if source mode is intended"
+            )
         return {"ok": False, "errors": errors, "markers": {}}
     expected = render_artifact_bundle(store, python_exe=python_exe, source_checkout=source_checkout)
     for relative in required:
