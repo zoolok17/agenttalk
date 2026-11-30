@@ -522,9 +522,9 @@ def test_source_init_refuses_when_selected_runtime_cannot_resolve_checkout(store
     (store.dir / "supervisor.json").write_text(json.dumps({"agents": {"alice": {"cli": "claude"}}}))
     report = doctor.run(store.root)
     assert not any("supervisor runtime mode: source" in check.details for check in report.checks)
-    (store.dir / "supervisor.json").write_text(json.dumps({"agents": {
-        "alice": {"cli": "codex", "launch": {"windows_file": sys.executable}}
-    }}))
+    (store.dir / "supervisor.json").write_text(
+        json.dumps({"agents": {"alice": {"cli": "codex", "launch": {"windows_file": sys.executable}}}})
+    )
     check = doctor._check_supervised_codex(store, runner=lambda *args: (0, "installed"))
     assert check.data["codex"][0]["runtime_mode"] == "installed"
 
@@ -534,8 +534,11 @@ def test_source_init_refuses_unusable_selected_python(store, tmp_path):
     package.mkdir(parents=True)
     (package / "__init__.py").touch()
     (package / "__main__.py").touch()
-    with pytest.raises(supervisor.ArtifactValidationError, match="source-checkout"):
-        supervisor.init(store, python_exe=str(tmp_path / "missing-python.exe"), source_checkout=True)
+    python = str(tmp_path / "missing-python.exe")
+    with pytest.raises(supervisor.ArtifactValidationError) as error:
+        supervisor.init(store, python_exe=python, source_checkout=True)
+    assert python in str(error.value) and "--python" in str(error.value)
+    assert "omit --source-checkout" not in str(error.value)
     assert not (store.dir / "supervisor.ps1").exists()
 
 
@@ -555,11 +558,25 @@ def test_source_init_rejects_runtime_shadowed_by_startup_hook(store):
 
 def test_doctor_does_not_claim_source_for_old_bad_source_marker(store):
     supervisor.refresh_artifacts(store, python_exe=sys.executable, source_checkout=True)
-    (store.dir / "supervisor.json").write_text(json.dumps({"agents": {
-        "alice": {"cli": "codex", "launch": {"windows_file": sys.executable}}
-    }}))
+    (store.dir / "supervisor.json").write_text(
+        json.dumps({"agents": {"alice": {"cli": "codex", "launch": {"windows_file": sys.executable}}}})
+    )
     check = doctor._check_supervised_codex(store, runner=lambda *args: (0, "installed"))
     assert not check.data or all(entry["runtime_mode"] != "source" for entry in check.data.get("codex", []))
+
+
+def test_doctor_reports_missing_pinned_python_in_source_mode(store, tmp_path, monkeypatch):
+    _source_files(store)
+    python = str(tmp_path / "missing-python.exe")
+    supervisor.refresh_artifacts(store, python_exe=sys.executable, source_checkout=True)
+    monkeypatch.setattr(doctor, "_read_supervisor_ps1_pin", lambda store: python)
+    report = doctor.run(store.root)
+    mode = next(item for item in report.checks if item.name == "supervisor_runtime_mode")
+    assert mode.status == "error"
+    assert "source mode is recorded, but" in mode.details.lower()
+    assert python in mode.details and "--python" in mode.details
+    assert "omit --source-checkout" not in mode.details
+    assert mode.fix
 
 
 def test_doctor_refuses_old_source_marker_when_startup_hook_selects_other_package(store):
@@ -572,12 +589,15 @@ def test_doctor_refuses_old_source_marker_when_startup_hook_selects_other_packag
         "import sys\nsys.path.insert(0, " + repr(str(installed)) + ")\n", encoding="utf-8"
     )
     supervisor.refresh_artifacts(store, python_exe=sys.executable, source_checkout=True)
-    (store.dir / "supervisor.json").write_text(json.dumps({"agents": {
-        "alice": {"cli": "codex", "launch": {"windows_file": sys.executable}}
-    }}))
+    (store.dir / "supervisor.json").write_text(
+        json.dumps({"agents": {"alice": {"cli": "codex", "launch": {"windows_file": sys.executable}}}})
+    )
     check = doctor._check_supervised_codex(store, runner=lambda *args: (0, "installed"))
     assert check.status == "error"
+    assert "Python" in check.fix and "source checkout" in check.fix
     assert not check.data or all(entry["runtime_mode"] != "source" for entry in check.data.get("codex", []))
     report = doctor.run(store.root)
     mode = next(item for item in report.checks if item.name == "supervisor_runtime_mode")
     assert mode.status == "error"
+    assert "source mode is recorded, but" in mode.details.lower()
+    assert "Cannot read the supervisor runtime mode" not in mode.details
