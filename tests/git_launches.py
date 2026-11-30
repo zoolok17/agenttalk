@@ -30,10 +30,16 @@ def read_after_root(args):
     """(the arguments after `git -C <path>` with the replace-ref pair taken off, whether the pair was there). For the
     reads the index-safety helpers make, which write `git -C <path> --no-replace-objects -c core.useReplaceRefs=false
     <subcommand> ...`: a test that pins the subcommand must not pin the position of the pair, and a test that wants the
-    protection says so with the second value."""
+    protection says so with the second value. The index listing also turns the checkout's file-system monitor off
+    (#797: `ls-files` would start it); that setting, between the pair and `ls-files`, is taken off too."""
     rest = list(args[3:])
     pair = ["--no-replace-objects", "-c", CONFIG_PAIR]
-    return (rest[3:], True) if rest[:3] == pair else (rest, False)
+    protected = rest[:3] == pair
+    if protected:
+        rest = rest[3:]
+    if rest[:3] == ["-c", "core.fsmonitor=false", "ls-files"]:
+        rest = rest[2:]
+    return rest, protected
 
 
 def ignores_replace_refs(args, env=None):
