@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import signal
 import subprocess
 import sys
 import tempfile
@@ -19,6 +18,7 @@ from agenttalk import cli, lead_loop_cadence as cad
 from agenttalk.store import PROC_ALIVE, Store
 from agenttalk.wrapper import run, session
 from agenttalk.wrapper.health import WrapperHealthWriter
+from process_test_helpers import ask_wait_report_for_pid_file
 
 SLOW_START = 8.0  # longer than the old 5-second limit: a cold start on a slow or busy machine
 
@@ -50,14 +50,14 @@ def _hanging_agenttalk(tmp_path: Path) -> Path:
 
 def _agenttalk_starting_a_lingering_process(tmp_path: Path) -> tuple[Path, Path]:
     """An `agenttalk` package that starts a long-lived process sharing its output, then hangs. The process writes its
-    id to the returned file, so the test can stop exactly that process."""
+    id (with its line ending) to the returned file and looks for that file's name plus ".leave", so the test can ask
+    exactly that process to leave (#859); it ends by itself after about 60 s at the latest."""
     package = tmp_path / "linger" / "agenttalk"
     package.mkdir(parents=True)
     pid_file = tmp_path / "lingering.pid"
     (package / "__init__.py").write_text(
         "import subprocess, sys, time\n"
-        "subprocess.Popen([sys.executable, '-c', 'import os, sys, time; "
-        "open(sys.argv[1], \"w\").write(str(os.getpid())); time.sleep(60)', "
+        f"subprocess.Popen([sys.executable, '-c', {LINGERING_CODE!r}, "
         f"{str(pid_file)!r}], stdout=sys.stdout, stderr=sys.stderr)\n"
         "time.sleep(120)\n",
         encoding="utf-8",
@@ -65,15 +65,20 @@ def _agenttalk_starting_a_lingering_process(tmp_path: Path) -> tuple[Path, Path]
     return package.parent, pid_file
 
 
+LINGERING_CODE = """\
+import os, sys, time
+open(sys.argv[1], 'w').write(str(os.getpid()) + '\\n')
+for _ in range(600):
+    if os.path.exists(sys.argv[1] + '.leave'):
+        break
+    time.sleep(0.1)
+"""
+
+
 def _stop_lingering(pid_file: Path) -> None:
-    deadline = time.monotonic() + 10
-    while not pid_file.exists() and time.monotonic() < deadline:
-        time.sleep(0.1)
-    if pid_file.exists():
-        try:
-            os.kill(int(pid_file.read_text(encoding="utf-8")), signal.SIGTERM)
-        except (OSError, ValueError):
-            pass  # already gone
+    """Ask the lingering process to leave, wait for it, and report it if it has not (#859): it is known only by the
+    number in its file, so it is never stopped."""
+    ask_wait_report_for_pid_file(pid_file, pid_file.with_name(pid_file.name + ".leave"))
 
 
 def _plain_timeout_wording(text: str, seconds: str) -> None:

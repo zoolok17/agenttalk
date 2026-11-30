@@ -15,7 +15,6 @@ import os
 import re
 import shlex
 import shutil
-import signal
 import subprocess
 import sys
 import time
@@ -37,6 +36,7 @@ from agenttalk import (
     wrapper_runtime as wrt,
 )
 from agenttalk.store import Store, _process_alive
+from process_test_helpers import ask_wait_report, ask_wait_report_for_pid_file
 
 
 def _run(argv: list[str], root: Path) -> int:
@@ -5794,7 +5794,8 @@ def test_spawned_launch_is_not_acknowledged_when_record_launch_cannot_commit(
         "  }",
         "} finally {",
         "  $lock.Dispose()",
-        "  Stop-Process -Id $child.Id -Force -ErrorAction SilentlyContinue",
+        # #859: through the process object Start-Process returned, never by its number.
+        "  if ($child -and -not $child.HasExited) { $child.Kill() }",
         "}",
         "@{ recorded = [bool]$recorded; marker_present = (Test-Path $MarkerPath) } | "
         "ConvertTo-Json | Set-Content $ResultPath -Encoding utf8",
@@ -6054,17 +6055,9 @@ def test_generated_ps1_two_polls_do_not_duplicate_launch_after_postspawn_content
                 for line in launch_log.read_text(encoding="utf-8").splitlines()
                 if line.strip()
             ]
-        for pid in set(launched_pids):
-            subprocess.run(
-                [
-                    shell, "-NoProfile", "-Command",
-                    f"Wait-Process -Id {pid} -Timeout 5 -ErrorAction SilentlyContinue; "
-                    f"Stop-Process -Id {pid} -Force -ErrorAction SilentlyContinue",
-                ],
-                capture_output=True,
-                text=True,
-                timeout=15,
-            )
+        # #859: the launched agents are known only by the numbers in the launch log, so they are asked to leave (the
+        # stop file above) and waited for, never stopped; one that has not left is reported.
+        ask_wait_report(set(launched_pids), stop_path)
 
 
 def test_ps_state_helpers_recover_backup_and_refuse_two_corrupt_copies(tmp_path: Path) -> None:
@@ -8381,7 +8374,7 @@ def test_ps_wrapper_redirect_closes_supervisor_capture_pipes_before_child_exit(
         "import sys",
         "import time",
         "from pathlib import Path",
-        f"Path({str(pid_path)!r}).write_text(str(os.getpid()), encoding='utf-8')",
+        f"Path({str(pid_path)!r}).write_text(str(os.getpid()) + chr(10), encoding='utf-8')",
         "print('PIPE-CLOSURE-STDOUT', flush=True)",
         "print('PIPE-CLOSURE-STDERR', file=sys.stderr, flush=True)",
         f"stop = Path({str(stop_path)!r})",
@@ -8483,15 +8476,9 @@ def test_ps_wrapper_redirect_closes_supervisor_capture_pipes_before_child_exit(
         assert "PIPE-CLOSURE-STDERR" in captured_stderr
     finally:
         stop_path.write_text("stop", encoding="utf-8")
-        # Best-effort teardown only: kill in-process (no auxiliary PowerShell
-        # spawn to add its own timeout risk) and never let cleanup fail a
-        # test that already passed its actual assertions.
-        if pid_path.exists():
-            try:
-                child_pid = int(pid_path.read_text(encoding="utf-8"))
-                os.kill(child_pid, signal.SIGTERM)
-            except (OSError, ValueError):
-                pass
+        # #859: the child is known only by the number in its file, so it is asked to leave (the stop file) and waited
+        # for, never stopped; one that has not left is reported.
+        ask_wait_report_for_pid_file(pid_path, stop_path)
 
 
 def test_manual_restart_marker_clears_only_after_readiness(tmp_path: Path) -> None:

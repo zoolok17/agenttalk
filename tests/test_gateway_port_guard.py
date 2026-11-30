@@ -7,12 +7,10 @@ can run and no port is probed."""
 from __future__ import annotations
 
 import ast
-import contextlib
 import json
 import os
 import re
 import shutil
-import signal
 import socket
 import struct
 import subprocess
@@ -25,6 +23,7 @@ from xml.etree import ElementTree
 import experiment_record
 import gateway_port_guard as guard
 import pytest
+from process_test_helpers import ask_wait_report_for_pid_file
 
 pytest_plugins = ["pytester"]
 
@@ -2013,9 +2012,13 @@ LAUNCHER_TESTS = (
 import subprocess
 import sys
 
-LISTENER = (
+LISTENER = (  # #859: it looks for its number file's name plus ".leave" and ends when asked, or after about 120 s
     "import os, socket, sys, time; s = socket.socket(); s.bind(('127.0.0.1', int(sys.argv[1]))); s.listen(1); "
-    "open(sys.argv[2], 'w').write(str(os.getpid())); time.sleep(120)"
+    "open(sys.argv[2], 'w').write(str(os.getpid()) + '\\\\n')\\n"
+    "for _ in range(1200):\\n"
+    "    if os.path.exists(sys.argv[2] + '.leave'):\\n"
+    "        break\\n"
+    "    time.sleep(0.1)\\n"
 )
 # The launcher starts the listener and ends at once (the shape of a runner that starts the provider and exits).
 LAUNCHER = "import subprocess, sys; subprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2], sys.argv[3]])"
@@ -2032,9 +2035,9 @@ def test_guarded_a():
 
 
 def _stop_listener(pid_file):
-    if pid_file.exists():
-        with contextlib.suppress(OSError, ValueError):
-            os.kill(int(pid_file.read_text(encoding="utf-8")), signal.SIGTERM)
+    """Ask the listener to leave, wait for it, and report it if it has not (#859): it is known only by the number in
+    its file, so it is never stopped. On Windows the guard itself may already have ended it."""
+    ask_wait_report_for_pid_file(pid_file, pid_file.with_name(pid_file.name + ".leave"))
 
 
 def _port_is_listened_on(port):

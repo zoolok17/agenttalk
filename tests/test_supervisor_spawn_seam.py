@@ -13,6 +13,7 @@ import pytest
 
 from agenttalk import cli, lifecycle_lock, supervisor, wrapper_runtime
 from agenttalk.store import Store
+from process_test_helpers import ask_wait_report
 
 
 STUB_CLI = Path(__file__).parent / "support" / "stub_cli.py"
@@ -173,25 +174,34 @@ def _wait_identity_gone(pid: int, *, timeout: float = 15.0) -> bool:
     return lifecycle_lock.process_identity(pid) is None
 
 
-def _stop_exact_process_tree(
+def _wait_for_wrapper_to_leave(
     pid: int | None,
     identity: lifecycle_lock.ProcessIdentity | None,
 ) -> None:
+    """The wrapper is known to the test only by its number and identity, so it is never stopped (#859): it is asked to
+    leave with the release message, and this waits until no process with that number and that identity is left, and
+    reports one that has not left. A number now held by another process (another identity) is not the wrapper."""
     if not pid or identity is None:
         return
-    if lifecycle_lock.process_identity(pid) != identity:
-        return
-    taskkill = shutil.which("taskkill") or str(
-        Path(os.environ.get("SystemRoot", r"C:\Windows"))
-        / "System32"
-        / "taskkill.exe"
+    ask_wait_report(
+        [pid],
+        None,
+        look=lambda number: "ended" if lifecycle_lock.process_identity(number) != identity else "alive",
+        what="(the wrapper the test launched)",
     )
-    subprocess.run(
-        [taskkill, "/PID", str(pid), "/T", "/F"],
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=False,
+
+
+def _release_worker(store: Store) -> None:
+    store.send(
+        sender="lead",
+        recipient="worker",
+        kind="release",
+        body="increment-1 spawn-seam test complete",
+        meta={
+            "release_authority": "human",
+            "operator_decision": "true",
+            "authority_reason": "targeted spawn-seam cleanup",
+        },
     )
 
 
@@ -636,6 +646,7 @@ def test_spawn_seam_real_wrapper_reaches_readiness_with_one_exact_identity(
     target_pid: int | None = None
     target_identity: lifecycle_lock.ProcessIdentity | None = None
     guard_identity: lifecycle_lock.ProcessIdentity | None = None
+    released = False
     try:
         _wait_until(guard_ready.exists)
         guard_identity = lifecycle_lock.process_identity(guard.pid)
@@ -673,21 +684,14 @@ def test_spawn_seam_real_wrapper_reaches_readiness_with_one_exact_identity(
         assert rows == [str(target_pid)]
         assert lifecycle_lock.process_identity(guard.pid) == guard_identity
 
-        store.send(
-            sender="lead",
-            recipient="worker",
-            kind="release",
-            body="increment-1 spawn-seam test complete",
-            meta={
-                "release_authority": "human",
-                "operator_decision": "true",
-                "authority_reason": "targeted spawn-seam cleanup",
-            },
-        )
+        _release_worker(store)
+        released = True
         assert _wait_identity_gone(target_pid, timeout=120)
         assert lifecycle_lock.process_identity(guard.pid) == guard_identity
     finally:
-        _stop_exact_process_tree(target_pid, target_identity)
+        if target_pid and target_identity is not None and not released:
+            _release_worker(store)  # ask the wrapper to leave, as the test does once its checks are done
+        _wait_for_wrapper_to_leave(target_pid, target_identity)
         guard_release.write_text("release", encoding="utf-8")
         try:
             guard.wait(timeout=10)
