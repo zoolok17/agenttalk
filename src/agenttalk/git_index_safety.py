@@ -49,8 +49,8 @@ def excludes_file_reason(folder) -> str | None:
     """Why a status read of `folder` cannot be trusted to show new files (#962), or None. Git itself says where
     core.excludesFile comes from: the environment (GIT_CONFIG_PARAMETERS, GIT_CONFIG_COUNT pairs) shows as
     `command line:` and could name a file holding `*`; a global or system file shows as `file:` and is the user's own,
-    so it passes; set nowhere is exit 1 with no output. A read that fails or cannot be told is never "fine". Nothing is
-    parsed here."""
+    so it passes; set nowhere is exit 1 with no output. Only those two answers pass: an empty success, an origin that
+    is not recognised and a failed read are never "fine". Nothing is parsed here."""
     command = ["git", "-C", str(folder), "config", "--show-origin", "--get", "core.excludesFile"]
     try:
         # Fixed read-only Git command, with no shell or user-selected operation.
@@ -61,7 +61,9 @@ def excludes_file_reason(folder) -> str | None:
         return None
     if result.returncode != 0 or not isinstance(result.stdout, bytes):
         return EXCLUDES_UNKNOWN
-    return EXCLUDES_FROM_ENVIRONMENT if result.stdout.startswith(b"command line:") else None
+    if result.stdout.startswith(b"file:"):
+        return None
+    return EXCLUDES_FROM_ENVIRONMENT if result.stdout.startswith(b"command line:") else EXCLUDES_UNKNOWN
 
 
 STORE_WITHOUT_REPOSITORY = (

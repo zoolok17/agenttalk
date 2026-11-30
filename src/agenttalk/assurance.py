@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from agenttalk import __version__, gates
+from agenttalk.git_index_safety import excludes_file_reason
 from agenttalk.store import StoreFenceError, check_folder_fence, check_store_fence
 from agenttalk.coverage_contract import ASSURANCE_PROFILES, coverage_gate_name
 from agenttalk.coverage_parse import parse_coverage_percent
@@ -3489,7 +3490,7 @@ def _git_worktree_dirty(
     remain supported.
     """
     git = shutil.which("git")
-    if git is None:
+    if git is None or excludes_file_reason(root):  # an ignore file from the environment could hide new files (#962)
         return None
     try:
         repository_result = subprocess.run(  # nosec B603 - resolved executable, argv list
