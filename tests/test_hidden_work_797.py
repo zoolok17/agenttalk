@@ -155,8 +155,12 @@ def test_797_lane_assign_refuses_a_repository_with_core_ignorestat_on_or_unreada
     assert "core.ignoreStat" in err
     assert "stat" not in (lanes.load_lanes(Store(root)).get("lanes") or {})
     assert not (root / ".worktrees").exists() or not any((root / ".worktrees").glob("stat-*"))
-    assert subprocess.run(["git", "-C", str(root), "rev-parse", "--verify", "refs/heads/lane/stat"],
-                          capture_output=True).returncode != 0
+    assert (
+        subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--verify", "refs/heads/lane/stat"], capture_output=True
+        ).returncode
+        != 0
+    )
 
 
 def test_797_lane_assign_works_with_core_ignorestat_off(tmp_path):
