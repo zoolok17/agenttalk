@@ -174,6 +174,18 @@ def _wait_identity_gone(pid: int, *, timeout: float = 15.0) -> bool:
     return lifecycle_lock.process_identity(pid) is None
 
 
+def _wrapper_state(pid: int, identity: lifecycle_lock.ProcessIdentity) -> str:
+    """ "ended" only on positive evidence: the number is confirmed dead, or a live process with a positively observed
+    different identity now holds it. The same identity is "alive"; a process that could not be inspected is "unknown",
+    which keeps it in the wait and is reported, never taken for gone (`process_identity` would say None for both)."""
+    status, seen = lifecycle_lock.process_observation(pid)
+    if status == "dead":
+        return "ended"
+    if status == "alive" and seen is not None:
+        return "alive" if seen == identity else "ended"
+    return "unknown"
+
+
 def _wait_for_wrapper_to_leave(
     pid: int | None,
     identity: lifecycle_lock.ProcessIdentity | None,
@@ -190,7 +202,7 @@ def _wait_for_wrapper_to_leave(
         [pid],
         None,
         problems=problems or (),
-        look=lambda number: "ended" if lifecycle_lock.process_identity(number) != identity else "alive",
+        look=lambda number: _wrapper_state(number, identity),
         what="(the wrapper the test launched)",
         then="it stays until it handles its release message",
     )
