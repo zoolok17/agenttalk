@@ -4,7 +4,7 @@ import subprocess
 import pytest
 from agenttalk import assurance, checkpoint, cli, janitor
 from agenttalk import git_index_safety as safety
-from test_env_excludes_file import _carry_excludes_file, _isolated_git, checkout  # noqa: F401 - fixtures
+from test_env_excludes_file import _carry_excludes_file, _isolated_git, checkout, users_own_global  # noqa: F401
 from test_worktree_release import estate, run  # noqa: F401 - fixtures
 
 
@@ -68,17 +68,13 @@ def test_release_refuses_unverifiable_success(estate, monkeypatch, answer):
     assert code != 0 and wt.exists(), text
 
 
-@pytest.mark.parametrize('kind', ['global', 'system', 'harmless', 'failed'])
+@pytest.mark.parametrize('kind', ['global', 'harmless', 'failed'])
 def test_release_remaining_paired_cases(estate, monkeypatch, tmp_path, kind):
     repo, wt, cfg = estate
-    if kind in ('global', 'system'):
+    if kind == 'global':
         ignore = tmp_path / 'ignore'
         ignore.write_text('*.pyc\n')
-        config = tmp_path / 'settings'
-        config.write_text('[core]\nexcludesFile = ' + ignore.as_posix() + '\n')
-        monkeypatch.setenv('GIT_CONFIG_' + kind.upper(), str(config))
-        if kind == 'system':
-            monkeypatch.delenv('GIT_CONFIG_NOSYSTEM')
+        users_own_global(monkeypatch, tmp_path, '[core]\nexcludesFile = ' + ignore.as_posix() + '\n')
         (wt / '__pycache__').mkdir()
         (wt / '__pycache__' / 'generated.pyc').write_text('disposable cache')
     elif kind == 'harmless':
@@ -99,9 +95,7 @@ def test_a_global_ignore_file_and_a_harmless_setting_leave_both_readers_unchange
     (repo / "new.txt").unlink()
     ignore = tmp_path / "my-ignores"
     ignore.write_text("*.log\n", encoding="utf-8")
-    config = tmp_path / "global.gitconfig"
-    config.write_text(f"[core]\n\texcludesFile = {ignore.as_posix()}\n", encoding="utf-8")
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    users_own_global(monkeypatch, tmp_path, f"[core]\n\texcludesFile = {ignore.as_posix()}\n")
     (repo / "editor.log").write_text("noise", encoding="utf-8")
     assert assurance._git_worktree_dirty(repo) is False and checkpoint.collect_git_state(repo)["dirty_files"] == 0
     (repo / "real-work.txt").write_text("unsaved", encoding="utf-8")

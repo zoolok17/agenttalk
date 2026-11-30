@@ -25,9 +25,8 @@ from agenttalk import capacity as capmod
 from agenttalk import conversation_size as convsize
 from agenttalk import signing as signing_mod
 from agenttalk import threads as th
-from agenttalk.git_index_safety import excludes_file_reason
 from agenttalk._atomic import write_text as _atomic_write_text
-from agenttalk.git_index_safety import git_repository_override
+from agenttalk.git_index_safety import excludes_file_reason, git_repository_override
 from agenttalk.store import (
     Message,
     Store,

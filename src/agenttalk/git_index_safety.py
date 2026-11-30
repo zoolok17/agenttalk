@@ -37,21 +37,29 @@ def git_override_text(name: str) -> str:  # why nothing was done; it names the v
 
 
 EXCLUDES_FROM_ENVIRONMENT = (
-    "Git's core.excludesFile comes from the environment (GIT_CONFIG_PARAMETERS or GIT_CONFIG_COUNT), so the file it "
-    "names could hide new files from this check; the checkout is not reported clean. Clear that setting, then try "
+    "Git's core.excludesFile comes from the environment (GIT_CONFIG_PARAMETERS or GIT_CONFIG_COUNT, set directly or "
+    "through an include.path they carry), so the file it names could hide new files from this check; the checkout is "
+    "not reported clean. Unset those variables, then try again")
+EXCLUDES_FROM_CONFIG_VARIABLE = (
+    "Git's core.excludesFile comes from the file that {name} points at, so it could hide new files from this check; "
+    "the checkout is not reported clean. Unset {name}, or put the setting in your normal global Git config, then try "
     "again")
 EXCLUDES_UNKNOWN = (
     "could not check where Git's core.excludesFile comes from, so new files might be hidden from this check; the "
     "checkout is not reported clean")
+# A scope Git reports for a config file that a variable redirects: the variable that does it.
+_REDIRECTING_VARIABLE = {b"global": "GIT_CONFIG_GLOBAL", b"system": "GIT_CONFIG_SYSTEM"}
 
 
-def excludes_file_reason(folder) -> str | None:
+def excludes_file_reason(folder, environ=os.environ) -> str | None:
     """Why a status read of `folder` cannot be trusted to show new files (#962), or None. Git itself says where
-    core.excludesFile comes from: the environment (GIT_CONFIG_PARAMETERS, GIT_CONFIG_COUNT pairs) shows as
-    `command line:` and could name a file holding `*`; a global or system file shows as `file:` and is the user's own,
-    so it passes; set nowhere is exit 1 with no output. Only those two answers pass: an empty success, an origin that
-    is not recognised and a failed read are never "fine". Nothing is parsed here."""
-    command = ["git", "-C", str(folder), "config", "--show-origin", "--get", "core.excludesFile"]
+    core.excludesFile comes from, as a scope and an origin: scope `command` is the environment (GIT_CONFIG_PARAMETERS,
+    GIT_CONFIG_COUNT pairs, and any include.path they carry) and could name a file holding `*`; scope `global` or
+    `system` while GIT_CONFIG_GLOBAL or GIT_CONFIG_SYSTEM is set is a file a variable chose, so it refuses too;
+    a repository's own config, and the user's own global or system files, pass; set nowhere is exit 1 with no output.
+    Only those answers pass: an empty success, a scope that is not recognised, a failed read and a Git older than 2.26
+    (which has no --show-scope) are never "fine". Nothing about the setting's value is parsed here."""
+    command = ["git", "-C", str(folder), "config", "--show-scope", "--show-origin", "--get", "core.excludesFile"]
     try:
         # Fixed read-only Git command, with no shell or user-selected operation.
         result = subprocess.run(command, capture_output=True, timeout=15)  # noqa: S603,S607  # nosec B603 B607
@@ -61,9 +69,15 @@ def excludes_file_reason(folder) -> str | None:
         return None
     if result.returncode != 0 or not isinstance(result.stdout, bytes):
         return EXCLUDES_UNKNOWN
-    if result.stdout.startswith(b"file:"):
+    scope = result.stdout.split(b"	", 1)[0]
+    if scope == b"command":
+        return EXCLUDES_FROM_ENVIRONMENT
+    if scope in (b"local", b"worktree"):
         return None
-    return EXCLUDES_FROM_ENVIRONMENT if result.stdout.startswith(b"command line:") else EXCLUDES_UNKNOWN
+    if scope in _REDIRECTING_VARIABLE:
+        name = _REDIRECTING_VARIABLE[scope]
+        return EXCLUDES_FROM_CONFIG_VARIABLE.format(name=name) if name in environ else None
+    return EXCLUDES_UNKNOWN
 
 
 STORE_WITHOUT_REPOSITORY = (
