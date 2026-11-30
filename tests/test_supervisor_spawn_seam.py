@@ -230,6 +230,7 @@ def test_the_wrapper_counts_as_gone_only_on_positive_evidence(monkeypatch, obser
 
     ticks = iter(range(100_000))
     fast = types.SimpleNamespace(monotonic=lambda: next(ticks), sleep=lambda seconds: None)
+
     def fast_wait(*args, **kwargs):
         return helpers.ask_wait_report(*args, clock=fast, **kwargs)
 

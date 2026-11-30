@@ -298,7 +298,7 @@ def test_plain():
 @pytest.fixture
 def project(pytester, monkeypatch, tmp_path):
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
-    monkeypatch.setenv("PYTHONPATH", str(TESTS_DIR))
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, [str(TESTS_DIR), os.environ.get("PYTHONPATH")])))
     monkeypatch.setenv(guard.OPT_IN_VAR, "1")
     monkeypatch.setenv("P1_PROBE_LOG", str(tmp_path / "probes.log"))
     monkeypatch.setenv("P1_DECISION_LOG", str(tmp_path / "decisions.log"))
