@@ -51,11 +51,24 @@ WINDOWS_GROUP_A = [
     "tests/test_web.py",
     "tests/test_cli.py",
     "tests/test_owed_action_detection.py",
-    "tests/test_lane_checkout_paths.py",
 ]
+# #378 step 3: the heaviest files that would otherwise be in B, so every group stays under 120 minutes.
+WINDOWS_GROUP_C = [
+    "tests/test_lane_checkout_paths.py",
+    "tests/test_git_job_scheduled_task_check.py",
+    "tests/test_worktree_release.py",
+    "tests/test_dev_gate_experiment.py",
+    "tests/test_store_fence.py",
+    "tests/test_dead_letter.py",
+    "tests/test_git_job_fault_runner.py",
+    "tests/test_acceptance_staging.py",
+    "tests/test_experiment_record.py",
+]
+# A and C are explicit lists; B is every other test file, so a new test file lands in B.
+WINDOWS_GROUPS = ("A", "B", "C")
 # #378: each Windows CI leg runs as these jobs, one package mode and one test group each, so no job comes near the
 # hosted six-hour limit. The aggregate expects every part of every Windows leg.
-WINDOWS_PARTS = ["source-a", "source-b", "wheel-a", "wheel-b"]
+WINDOWS_PARTS = ["source-a", "source-b", "source-c", "wheel-a", "wheel-b", "wheel-c"]
 REQUIRED_CHECK_KINDS = {
     "pytest",
     "ruff",
@@ -347,6 +360,7 @@ def validate_manifest(data: Any) -> dict[str, Any]:
         "test_requirement",
         "xdist_requirement",
         "windows_group_a",
+        "windows_group_c",
         "windows_parts",
     }
     for check_id, expected_kind in REQUIRED_CONFIGURED_CHECKS.items():
@@ -367,6 +381,7 @@ def validate_manifest(data: Any) -> dict[str, Any]:
         "pytest": {
             "paths": ["tests"],
             "windows_group_a": WINDOWS_GROUP_A,
+            "windows_group_c": WINDOWS_GROUP_C,
             "windows_parts": WINDOWS_PARTS,
             # -rs: every skipped test and its reason in the log, so a test that
             # silently never runs on a leg is visible (#320). --durations: the
@@ -915,12 +930,23 @@ def _validate_runtime_environment(
 MAX_CHECK_LOG_BYTES = 16 * 1024 * 1024
 
 
+def _listed_windows_groups(spec: dict[str, Any]) -> dict[str, list[str]]:
+    return {"A": spec["windows_group_a"], "C": spec["windows_group_c"]}
+
+
+def windows_group_of(spec: dict[str, Any], node: str) -> str:
+    """The group a test ID belongs to: its file's listed group, or B for every other file."""
+    path = node.split("::", 1)[0]
+    return next((name for name, files in _listed_windows_groups(spec).items() if path in files), "B")
+
+
 def pytest_group_selectors(spec: dict[str, Any], group: str) -> list[str]:
-    """Keep new files in B without maintaining a second file list."""
-    if group == "A":
-        return list(spec["windows_group_a"])
+    """Keep new files in B without maintaining a list for B."""
+    listed = _listed_windows_groups(spec)
+    if group in listed:
+        return list(listed[group])
     if group == "B":
-        return [*spec["paths"], *[f"--ignore={path}" for path in spec["windows_group_a"]]]
+        return [*spec["paths"], *[f"--ignore={path}" for files in listed.values() for path in files]]
     raise GateBlock("pytest_group_invalid", f"unknown pytest group {group!r}")
 
 
@@ -947,16 +973,16 @@ def _validate_pytest_groups(
     collecting_logs: bool = False,
     only_group: str | None = None,
 ) -> None:
-    """Both groups of a whole Windows mode, or the one group of a part (``only_group``), each exactly its share of
+    """Every group of a whole Windows mode, or the one group of a part (``only_group``), each exactly its share of
     the full collection."""
     full = _selection_ids(item["selection"])
     _validate_collection_time(item)
     groups = _require_list(item["group_runs"], "pytest group_runs")
-    names = ("A", "B") if only_group is None else (only_group,)
+    names = WINDOWS_GROUPS if only_group is None else (only_group,)
     if len(groups) != len(names):
         raise GateBlock(
             "pytest_selection_invalid",
-            "both pytest groups A and B are required" if only_group is None
+            "every pytest group A, B and C is required" if only_group is None
             else f"a part runs exactly its pytest group {only_group}",
         )
     selected = {}
@@ -970,7 +996,7 @@ def _validate_pytest_groups(
         name = names[index]
         if row["group"] != name:
             if only_group is None:
-                raise GateBlock("pytest_selection_invalid", "pytest group order must be A, B")
+                raise GateBlock("pytest_selection_invalid", "pytest group order must be A, B, C")
             raise GateBlock("pytest_selection_invalid", f"a part runs exactly its pytest group {name}")
         selected[name] = _selection_ids(row["selection"])
         if (
@@ -1022,28 +1048,31 @@ def _validate_pytest_groups(
                 raise GateBlock("evidence_log_invalid", f"cannot read pytest group log: {exc}") from exc
     if item["duration_ms"] < sum(row["duration_ms"] for row in groups):
         raise GateBlock("pytest_selection_invalid", "mode time is shorter than its group runs")
-    if item["status"] == "pass" and only_group is not None:
-        a_files = set(spec["windows_group_a"])
-        if not full:
-            raise GateBlock("pytest_selection_invalid", "full pytest collection is empty")
-        share = {node for node in full if (node.split("::", 1)[0] in a_files) == (only_group == "A")}
-        if selected[only_group] != share or (
-            only_group == "A" and {node.split("::", 1)[0] for node in share} != a_files
-        ):
+    if item["status"] != "pass":
+        return
+    if not full:
+        raise GateBlock("pytest_selection_invalid", "full pytest collection is empty")
+    listed = _listed_windows_groups(spec)
+
+    def lists_its_files(name: str) -> bool:  # every file a listed group names must contribute test IDs
+        return name not in listed or {node.split("::", 1)[0] for node in selected[name]} == set(listed[name])
+
+    if only_group is not None:
+        share = {node for node in full if windows_group_of(spec, node) == only_group}
+        if selected[only_group] != share or not lists_its_files(only_group):
             raise GateBlock(
                 "pytest_selection_invalid", f"pytest group {only_group} is not its share of the full collection"
             )
-    elif item["status"] == "pass":
-        a, b = selected["A"], selected["B"]
-        a_files = set(spec["windows_group_a"])
-        if not full:
-            raise GateBlock("pytest_selection_invalid", "full pytest collection is empty")
-        if a & b:
-            raise GateBlock("pytest_selection_invalid", "pytest groups overlap")
-        if any(node.split("::", 1)[0] in a_files for node in b):
-            raise GateBlock("pytest_selection_invalid", "group B contains a test from an A file")
-        if a | b != full or {node.split("::", 1)[0] for node in a} != a_files:
-            raise GateBlock("pytest_selection_invalid", "pytest groups do not partition the full collection")
+        return
+    # The two properties for three groups: no two groups overlap, and together they are the full collection; and
+    # each test ID sits in the group its file belongs to.
+    if any(selected[x] & selected[y] for i, x in enumerate(names) for y in names[i + 1:]):
+        raise GateBlock("pytest_selection_invalid", "pytest groups overlap")
+    for name in names:
+        if any(windows_group_of(spec, node) != name for node in selected[name]):
+            raise GateBlock("pytest_selection_invalid", f"group {name} contains a test from another group's file")
+    if set().union(*selected.values()) != full or not all(lists_its_files(name) for name in names):
+        raise GateBlock("pytest_selection_invalid", "pytest groups do not partition the full collection")
 
 
 def _read_check_log(path: Path) -> bytes:
@@ -1798,7 +1827,7 @@ def _aggregate_row(artifact: dict[str, Any], artifact_sha256: str) -> dict[str, 
 
 def _check_windows_parts(by_label: dict[str, dict[str, Any]], manifest: dict[str, Any], profile: str) -> None:
     """The parts of one Windows leg must add up to the whole leg: per mode, the groups do not overlap and together
-    equal the one full collection both parts made, and the wheel parts tested the same wheel."""
+    equal the one full collection every part made, and the wheel parts tested the same wheel."""
     parts = manifest["checks"]["pytest"]["windows_parts"]
     for leg in expected_ci_legs(manifest, profile):
         if not leg.startswith("windows/"):
@@ -1807,18 +1836,17 @@ def _check_windows_parts(by_label: dict[str, dict[str, Any]], manifest: dict[str
         for mode in REQUIRED_MODES:
             check_id = f"pytest-{mode}-{suffix}"
             runs = []
-            for part in parts:
-                if parse_ci_part(part, manifest, leg)[0] != mode:
-                    continue
+            mode_parts = [part for part in parts if parse_ci_part(part, manifest, leg)[0] == mode]
+            for part in mode_parts:
                 check = next(c for c in by_label[ci_input_label(leg, part)]["checks"] if c["id"] == check_id)
                 if check["status"] == "pass":
                     runs.append((set(check["selection"]), set(check["group_runs"][0]["selection"])))
-            if len(runs) < 2:
+            if len(runs) < len(mode_parts):
                 continue  # a failed part already blocks the leg
             groups = [group for _full, group in runs]
             if any(groups[i] & groups[j] for i in range(len(groups)) for j in range(i + 1, len(groups))):
                 raise GateBlock("aggregate_part_mismatch", f"{leg} {mode} parts ran the same test twice")
-            # Each part checked its own group against its own full collection; only here do the halves meet.
+            # Each part checked its own group against its own full collection; only here do the groups meet.
             union = set().union(*groups)
             if any(full != union for full, _group in runs):
                 raise GateBlock("aggregate_part_mismatch", f"{leg} {mode} parts do not add up to the collected tests")
@@ -2929,9 +2957,10 @@ def _run_pytest_groups(
 ) -> dict[str, Any]:
     check_id = f"pytest-{mode}-{_python_suffix(interpreter.requested)}"
     spec = manifest["checks"]["pytest"]
-    for filename in spec["windows_group_a"]:
-        if not (source_root / filename).is_file():
-            return _blocked_record(check_id, f"pytest group A file missing: {filename}", logs_dir)
+    for name, files in _listed_windows_groups(spec).items():
+        for filename in files:
+            if not (source_root / filename).is_file():
+                return _blocked_record(check_id, f"pytest group {name} file missing: {filename}", logs_dir)
 
     def collect_or_run(label: str, selectors: list[str], *, collect_only: bool = False):
         report = basetemp.parent / f"{check_id}-{label}-selection.json"
@@ -2998,7 +3027,7 @@ def _run_pytest_groups(
     record["selection"] = full
     record["group_runs"] = []
     try:
-        for group in ("A", "B") if only_group is None else (only_group,):
+        for group in WINDOWS_GROUPS if only_group is None else (only_group,):
             outcome, ids, collection_ms = collect_or_run(group, pytest_group_selectors(spec, group))
             record["group_runs"].append(
                 {
@@ -4303,7 +4332,7 @@ def validate_aggregate_artifact(
             else {f"pytest-{mode}-{suffix}" for mode in REQUIRED_MODES} if windows
             else set()
         )
-        expected_groups = {part_group} if part is not None else {"A", "B"}
+        expected_groups = {part_group} if part is not None else set(WINDOWS_GROUPS)
         times = _require_object(item["pytest_group_times_ms"], "aggregate pytest group times")
         if not set(times).issubset(expected_modes) or (item["verdict"] == "pass" and set(times) != expected_modes):
             raise GateBlock("evidence_schema_invalid", "aggregate pytest group times are incomplete")

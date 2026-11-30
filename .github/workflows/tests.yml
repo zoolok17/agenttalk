@@ -154,12 +154,11 @@ jobs:
       # so tests/test_lead_docs.py's wheel check must run in source mode, not skip
       # (dev_gate.py forwards only the value "1").
       AGENTTALK_TEST_BUILD_TOOLS: '1'
-    # #378: each Windows leg runs as four jobs, one package mode and one test
-    # group each: source-a, source-b, wheel-a and wheel-b, the parts declared
-    # in checks.pytest.windows_parts in dev-gate.json. A leg in one job took up
-    # to 6 hours (the hosted maximum). The longest group was 107.5 minutes in a
-    # sample of 37 master runs (12 to 21 November 2026) and 116.4 minutes in
-    # this layout's first run (windows_timeout_reason in dev-gate.json). Each group
+    # #378: each Windows leg runs as six jobs, one package mode and one of three
+    # test groups each: source-a, source-b, source-c, wheel-a, wheel-b and
+    # wheel-c, the parts declared in checks.pytest.windows_parts in dev-gate.json.
+    # A leg in one job took up to 6 hours (the hosted maximum); with two groups,
+    # group B reached 8636 s (windows_timeout_reason in dev-gate.json). Each group
     # keeps its 9000s run limit, and a part's 165-minute ceiling is that limit
     # plus setup and the evidence upload. The aggregate requires every part.
     # Linux/macOS keep one run per mode. Linux keeps the 90-minute job ceiling; macOS has 120 minutes
@@ -182,11 +181,19 @@ jobs:
             runner: windows-latest
             timeout_minutes: 165  # #378: the 9000s group limit plus 15 minutes for setup and upload
           - id: windows
+            part: source-c
+            runner: windows-latest
+            timeout_minutes: 165  # #378: the 9000s group limit plus 15 minutes for setup and upload
+          - id: windows
             part: wheel-a
             runner: windows-latest
             timeout_minutes: 165  # #378: the 9000s group limit plus 15 minutes for setup and upload
           - id: windows
             part: wheel-b
+            runner: windows-latest
+            timeout_minutes: 165  # #378: the 9000s group limit plus 15 minutes for setup and upload
+          - id: windows
+            part: wheel-c
             runner: windows-latest
             timeout_minutes: 165  # #378: the 9000s group limit plus 15 minutes for setup and upload
           - id: macos
@@ -396,7 +403,7 @@ jobs:
                       continue
                   phases = leg.get("pytest_collection_times_ms", {})
                   values = [value for mode in phases.values() for value in mode.values()]
-                  expected = 2 if leg.get("part") else 6
+                  expected = 2 if leg.get("part") else 8  # a whole leg: per mode, the full collection and 3 groups
                   seconds = f"{sum(values) / 1000:.3f}" if len(values) == expected and all(type(v) is int for v in values) else "unavailable"
                   summary.write(f"| {label(leg)} | {seconds} |\n")
           PY
