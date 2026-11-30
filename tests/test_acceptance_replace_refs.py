@@ -18,7 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agenttalk import acceptance, acceptance_audit
+from agenttalk import acceptance, acceptance_audit, worktree_release
 from git_launches import ignores_replace_refs, protected_project_read, split_launch
 
 
@@ -63,6 +63,22 @@ def substitute(history, content=b"substituted content\n"):
     commit = run_git(project, "commit-tree", tree, "-p", history.base, "-m", "substitute")
     run_git(project, "replace", sha, commit)
     return commit
+
+
+@pytest.mark.parametrize("reader", ["acceptance", "audit", "release"])
+def test_legacy_grafts_do_not_change_acceptance_or_history_readers(history, reader):
+    grafts = history.project / ".git" / "info" / "grafts"
+    grafts.write_text(history.sha + "\n", encoding="ascii")
+    assert run_git(history.project, "rev-list", "--count", history.sha) == "1"
+    if reader == "acceptance":
+        after = acceptance.verify_project(history.project, history.sha, live=False)
+        assert after["roots"] == history.fresh["roots"]
+        assert acceptance.project_id(after) == acceptance.project_id(history.fresh)
+    elif reader == "audit":
+        project = {"locator": str(history.project)}
+        assert acceptance_audit._git(project, "rev-list", "--count", history.sha).stdout.strip() == b"2"
+    else:
+        assert worktree_release._read_git(history.project, "rev-list", "--count", history.sha) == "2"
 
 
 def test_a_substitute_tree_is_not_what_acceptance_verifies(history):
