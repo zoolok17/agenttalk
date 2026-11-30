@@ -197,7 +197,8 @@ def test_tail_from_start_replays_existing_messages(
     out = capsys.readouterr().out
     assert "first" in out
     assert "second" in out
-    assert "TAIL" in out  # uses the TAIL header per the implementation
+    assert "AGENTTALK :: TAIL  alpha -> beta" in out.split("\n")
+    assert "AGENTTALK :: TAIL  beta -> alpha" in out.split("\n")
 
 
 def test_tail_does_not_advance_cursors(
