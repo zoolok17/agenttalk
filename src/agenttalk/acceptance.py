@@ -283,6 +283,7 @@ def validate_registry(registry):
 def _project_git(repo, *args, env=None):
     if env is None:
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+    env = git_index_safety.original_objects_env(env)
     try:
         result = subprocess.run(  # noqa: S603,S607  # nosec B603 B607
             ["git", "--no-replace-objects", "-C", str(repo), "-c", "core.useReplaceRefs=false", *args],

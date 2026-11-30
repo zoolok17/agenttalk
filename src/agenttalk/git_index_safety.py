@@ -25,6 +25,14 @@ GIT_REPOSITORY_OVERRIDES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_I
                             "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES")
 
 
+def original_objects_env(env=None):
+    """Keep Git from reading grafts, including in child Git processes."""
+    result = dict(os.environ if env is None else env)
+    # The null device is not a directory, so no graft file can exist beneath it.
+    result["GIT_GRAFT_FILE"] = os.path.join(os.devnull, "agenttalk-grafts")
+    return result
+
+
 def git_repository_override(environ=os.environ) -> str | None:
     """The first of them that is present (even when empty: Git then fails or reads another place), or None."""
     return next((name for name in GIT_REPOSITORY_OVERRIDES if name in environ), None)
@@ -80,7 +88,7 @@ def _checkout_root(root, *, env=None):
         "--show-toplevel",
     ]
     # Fixed read-only Git command, with no shell or user-selected operation.
-    result = subprocess.run(command, capture_output=True, timeout=15, env=env)  # noqa: S603  # nosec B603
+    result = subprocess.run(command, capture_output=True, timeout=15, env=original_objects_env(env))  # noqa: S603  # nosec B603
     if result.returncode != 0 or not isinstance(result.stdout, bytes) or not result.stdout.endswith(b"\n"):
         raise ValueError("checkout root read failed")
     raw = result.stdout[:-1]
@@ -139,7 +147,7 @@ def _records(root, option, *, env=None):
         command,
         capture_output=True,
         timeout=15,
-        env=env,
+        env=original_objects_env(env),
     )
     if result.returncode != 0 or not isinstance(result.stdout, bytes):
         raise ValueError("index read failed")
@@ -283,7 +291,7 @@ def check_close_submodules(root, *, env=None, _root_verified=False) -> Inspectio
                     ["git", "-C", str(folder), "--no-replace-objects", "-c", "core.useReplaceRefs=false", *STATUS_ARGS],
                     capture_output=True,
                     timeout=15,
-                    env=env,
+                    env=original_objects_env(env),
                 )
                 if result.returncode != 0 or not isinstance(result.stdout, bytes):
                     raise ValueError("submodule status failed")
