@@ -85,21 +85,33 @@
       "xdist_requirement": "pytest-xdist>=3.8.0",
       "timeout_seconds": 7200,
       "windows_timeout_seconds": 9000,
-      "windows_timeout_reason": "#378: retain 9000 seconds per Windows group and the 330-minute job ceiling. Two hosted runs (42306971465, 42419154846): longest group 3962 s (44%); longest leg 4 h 18 min (78%), with 72 minutes spare. A and B balanced on every leg. Windows leg medians about 234 minutes grouped versus 240 minutes over five recent ungrouped runs: neutral. Six collections take 41-65 s per leg. The same 3.12 group moved +17.5% between runs, so retain both limits. 2026-11-18: the 330-minute job ceiling was raised to 360 minutes, the hosted runner maximum, after 18 ceiling stops between 2026-11-16 and 2026-11-18 with no failing test, for example run 44264760386 (windows/3.12 and windows/3.13 stopped at 330 minutes while windows/3.11 passed in 4 h 54 min and windows/3.10 in 5 h 10 min). The 9000-second group limit is unchanged. 2026-11-21: each Windows leg now runs as four jobs, one package mode and one group each (windows_parts), with a 165-minute job ceiling: the 150-minute group limit plus a 15-minute allowance for setup, collection and saving evidence, not a guarantee that evidence is saved. In run 44956093100 the largest time outside a group was 3 minutes 40 seconds. In the historical sample of 37 master runs from 2026-11-12 to 2026-11-21 the longest group took 6449 s (107.5 minutes, the sample maximum, group B; group A at most 4566 s), and the same group's time varied up to 1.95 times between runs. Two jobs per leg (each group in source and then wheel mode) would have needed up to 214 minutes. In this layout's first run (44956093100) the longest group took 116.4 minutes and the longest job 119.75 minutes.",
+      "windows_timeout_reason": "#378: retain 9000 seconds per Windows group and the 330-minute job ceiling. Two hosted runs (42306971465, 42419154846): longest group 3962 s (44%); longest leg 4 h 18 min (78%), with 72 minutes spare. A and B balanced on every leg. Windows leg medians about 234 minutes grouped versus 240 minutes over five recent ungrouped runs: neutral. Six collections take 41-65 s per leg. The same 3.12 group moved +17.5% between runs, so retain both limits. 2026-11-18: the 330-minute job ceiling was raised to 360 minutes, the hosted runner maximum, after 18 ceiling stops between 2026-11-16 and 2026-11-18 with no failing test, for example run 44264760386 (windows/3.12 and windows/3.13 stopped at 330 minutes while windows/3.11 passed in 4 h 54 min and windows/3.10 in 5 h 10 min). The 9000-second group limit is unchanged. 2026-11-21: each Windows leg now runs as four jobs, one package mode and one group each (windows_parts), with a 165-minute job ceiling: the 150-minute group limit plus a 15-minute allowance for setup, collection and saving evidence, not a guarantee that evidence is saved. In run 44956093100 the largest time outside a group was 3 minutes 40 seconds. In the historical sample of 37 master runs from 2026-11-12 to 2026-11-21 the longest group took 6449 s (107.5 minutes, the sample maximum, group B; group A at most 4566 s), and the same group's time varied up to 1.95 times between runs. Two jobs per leg (each group in source and then wheel mode) would have needed up to 214 minutes. In this layout's first run (44956093100) the longest group took 116.4 minutes and the longest job 119.75 minutes. 2026-11-29: each Windows leg now runs as six jobs, one package mode and one of three groups each (A and C are listed files, B is every other file), because group B reached 8636 s (3.10 wheel, scheduled run 46253439182) and two groups could not both stay under 7200 s there: A plus B was 14423 s. Projected from each test file's worst time in five runs that include #958 (46172689628, 46253439182, 46271351069, 46278409260, 46279915998; 2 to 5 runs behind each group and part), the worst group is 5219 s (C, 3.10 wheel), A at most 4967 s and B at most 4990 s. One file's time varied 1.92 times between runs. Assuming a slowest-to-fastest ratio of 2, twice the fastest historical projection of a group is at most 8625 s (A, 3.12 source), under the 9000-second limit in every part and over 7200 s in 11 of the 24; this is a chosen scenario, not a measured bound.",
       "windows_group_a": [
         "tests/test_acceptance.py",
         "tests/test_lanes.py",
         "tests/test_supervisor.py",
         "tests/test_web.py",
         "tests/test_cli.py",
-        "tests/test_owed_action_detection.py",
-        "tests/test_lane_checkout_paths.py"
+        "tests/test_owed_action_detection.py"
+      ],
+      "windows_group_c": [
+        "tests/test_lane_checkout_paths.py",
+        "tests/test_git_job_scheduled_task_check.py",
+        "tests/test_worktree_release.py",
+        "tests/test_dev_gate_experiment.py",
+        "tests/test_store_fence.py",
+        "tests/test_dead_letter.py",
+        "tests/test_git_job_fault_runner.py",
+        "tests/test_acceptance_staging.py",
+        "tests/test_experiment_record.py"
       ],
       "windows_parts": [
         "source-a",
         "source-b",
+        "source-c",
         "wheel-a",
-        "wheel-b"
+        "wheel-b",
+        "wheel-c"
       ]
     },
     "ruff": {
