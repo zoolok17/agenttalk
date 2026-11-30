@@ -6,7 +6,9 @@ anchored there: a `/` chain that starts at `__file__`, or at a name bound from i
 level (`REPO / "scripts" / "x.py"`), followed by string constants; and a string given to open(), Path(), run_path()
 or a subprocess argument list whose first part is a top-level repository folder (scripts/, docs/, .github/ ...). A bare
 file name, or a chain that starts at tmp_path or any other name, is data the test generates, not an input, even when
-the repository has a file of that name. A name bound to the repository in one function is not a root in another.
+the repository has a file of that name. A name bound to the repository in one function is not a root in another,
+and a name bound anywhere in a function (assignment, parameter, loop or with target) hides an outer root of that name
+there. Not handled: global and nonlocal declarations, comprehension scopes, and other scoping edge cases.
 Not detected: names built at run time (f-strings, variables, os.path.join), absolute paths, folders (a name like
 "design" is often a folder a test makes for itself; tests/_repo_only.py lists the few folder inputs by hand), imports
 through sys.path, a repository file read through a bare name, and helper modules not named test_*.py (conftest.py
@@ -79,7 +81,11 @@ def _references(tree: ast.AST, folders: set[str]) -> set[str]:
         return text.replace("\\", "/").removeprefix("./").split("/")[0] in folders
 
     def scan(scope: ast.AST, inherited: set[str]) -> None:
-        nodes, roots = _own(scope), set(inherited)
+        nodes = _own(scope)
+        local = {n.id for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+        if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            local |= {a.arg for a in ast.walk(scope.args) if isinstance(a, ast.arg)}
+        roots = set(inherited) - local  # a name bound anywhere in the function is local, so it hides an outer root
         grown = True
         while grown:  # a name bound from __file__ (or from another root) is a root; repeat until nothing is new
             grown = False
@@ -235,6 +241,12 @@ GENERATED = {
     "the same name bound to the repository in one function and to tmp_path in another": (
         'from pathlib import Path\n\n\ndef helper():\n    root = Path(__file__).parents[1]\n    return root\n\n\n'
         'def test_g(tmp_path):\n    root = tmp_path\n    (root / "dev-gate-experiment.json").write_text("{}")\n'),
+    "a local name that hides a module-level repository root": (
+        'from pathlib import Path\n\nroot = Path(__file__).parents[1]\n\n\n'
+        'def test_g(tmp_path):\n    root = tmp_path\n    (root / "dev-gate-experiment.json").write_text("{}")\n'),
+    "a parameter that hides a module-level repository root": (
+        'from pathlib import Path\n\nroot = Path(__file__).parents[1]\n\n\n'
+        'def test_g(root):\n    (root / "dev-gate-experiment.json").write_text("{}")\n'),
 }
 
 
