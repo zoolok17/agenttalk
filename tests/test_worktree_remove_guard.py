@@ -21,6 +21,7 @@ STATUS = [
     "--ignore-submodules=none",
 ]
 INDEX_READS = [["ls-files", "--cached", option, "-z", "--full-name"] for option in ("-v", "--stage")]
+ORIGIN = ["config", "--show-scope", "--show-origin", "--get", "core.excludesFile"]  # #962: asked before each status
 
 
 @pytest.mark.parametrize("state", ["untracked", "tracked", "unavailable", "clean"])
@@ -38,6 +39,8 @@ def test_removal_requires_a_confirmed_clean_worktree(tmp_path, monkeypatch, stat
             return subprocess.CompletedProcess(cmd, 0, output, "")
         if cmd[3:] in INDEX_READS:
             return subprocess.CompletedProcess(cmd, 0, b"", b"")
+        if cmd[3:] == ORIGIN:
+            return subprocess.CompletedProcess(cmd, 1, b"", b"")
         assert cmd[3:] == STATUS
         if state == "unavailable":
             raise FileNotFoundError("Git could not be started")
@@ -87,6 +90,8 @@ def _executor(monkeypatch, worktree, *, root_result=None, status_result=(0, ""),
             response = root_result
         elif cmd[3:] in INDEX_READS:
             return subprocess.CompletedProcess(cmd, 0, b"", b"")
+        elif cmd[3:] == ORIGIN:
+            return subprocess.CompletedProcess(cmd, 1, b"", b"")
         else:
             assert cmd[3:] == STATUS
             response = status_result
@@ -114,6 +119,7 @@ def test_782_present_target_keeps_exact_status_results_and_fixed_execution(tmp_p
     answer = cli._git_write(tmp_path, argv)
     assert reads == [
         (target, ["rev-parse", "--show-toplevel"]),
+        (target, ORIGIN),
         (target, STATUS),
     ] + (
         [(target, command) for index_read in INDEX_READS for command in (["rev-parse", "--show-toplevel"], index_read)]
@@ -195,7 +201,7 @@ def test_782_present_relative_target_is_inspected_relative_to_git_root(tmp_path,
     reads, writes = _executor(monkeypatch, target)
     argv = ["worktree", "remove", "--", "checkout"]
     assert cli._git_write(root, argv) == (0, "", "")
-    assert len(reads) == 6 and all(path == target for path, _command in reads)
+    assert len(reads) == 7 and all(path == target for path, _command in reads)
     assert writes[0][5:7] == SETTING
     assert writes[0][-4:] == [*argv[:3], str(target)]
     assert argv == ["worktree", "remove", "--", "checkout"]
