@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `src/agenttalk`, rather than recording source mode while using an installed copy.
   Doctor also reports an error when older source-mode scripts resolve another copy.
   Use a source checkout or omit `--source-checkout` to use the installed package.
+  If the selected Python cannot run, pass a working `--python` instead. Script
+  refresh preserves the recorded source mode without repeating this check; run
+  doctor after refreshing if the checkout may have changed.
 
 - **Doctor now reports a damaged supervisor script instead of stopping (#974).** If its recorded source mode is missing, duplicated or malformed, or the script is unreadable or not UTF-8, doctor shows the problem and how to regenerate the scripts.
 

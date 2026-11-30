@@ -148,11 +148,19 @@ def run(project_root: Path | None = None) -> Report:
             source_mode = sup.recorded_source_mode(store)
             if source_mode:
                 python_exe = _read_supervisor_ps1_pin(store) or _read_agenttalk_cmd_pin(store) or sys.executable
-                sup._require_source_checkout(store, python_exe)
-            mode = "source" if source_mode else "installed"
-            report.checks.append(Check(name="supervisor_runtime_mode", status="ok", details=(
-                f"supervisor runtime mode: {mode} (recorded in supervisor.ps1)"
-            )))
+                try:
+                    sup._require_source_checkout(store, python_exe)
+                except sup.ArtifactValidationError as exc:
+                    report.checks.append(Check(name="supervisor_runtime_mode", status="error",
+                                               details=f"Source mode is recorded, but {exc}",
+                                               fix="Regenerate supervisor scripts with a working Python "
+                                                   "and source checkout."))
+                else:
+                    report.checks.append(Check(name="supervisor_runtime_mode", status="ok",
+                                               details="supervisor runtime mode: source (recorded in supervisor.ps1)"))
+            else:
+                report.checks.append(Check(name="supervisor_runtime_mode", status="ok",
+                                           details="supervisor runtime mode: installed (recorded in supervisor.ps1)"))
         except (sup.ArtifactValidationError, OSError, UnicodeError) as exc:
             report.checks.append(Check(name="supervisor_runtime_mode", status="error",
                                        details=f"Cannot read the supervisor runtime mode: {exc}"))
@@ -2988,7 +2996,7 @@ def _check_supervised_codex(store: Store, *, runner=None, runtime_checker=None) 
                                              launch_env=env, cwd=cwd)
             except sup.ArtifactValidationError as exc:
                 return Check(name="supervised_codex", status="error", details=str(exc),
-                             fix="Restore the source checkout or regenerate supervisor scripts in installed mode.")
+                             fix="Fix the reported Python or source checkout, then regenerate scripts if needed.")
         if env_warnings and rec["env_mirror"] == "full":
             rec = {**rec, "env_mirror": "partial"}
         warnings = list(rec["warnings"])

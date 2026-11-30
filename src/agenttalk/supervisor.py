@@ -15958,16 +15958,22 @@ def _require_source_checkout(
     env = os.environ.copy() if launch_env is None else launch_env.copy()
     if launch_env is None:
         env["PYTHONPATH"] = str(src) + os.pathsep + env.get("PYTHONPATH", "")
+    python_remedy = f"Cannot run Python {pc.line(python_exe)}; pass a working --python or regenerate scripts with one"
     try:
         result = subprocess.run(  # noqa: S603  # nosec B603
             [python_exe, "-c", probe], cwd=cwd or store.root, env=env,
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=10, check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        origin = json.loads(result.stdout.splitlines()[-1]) if result.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ArtifactValidationError(python_remedy) from exc
+    if result.returncode != 0:
+        raise ArtifactValidationError(python_remedy)
+    try:
+        origin = json.loads(result.stdout.splitlines()[-1])
         if not isinstance(origin, str) or not os.path.samefile(origin, package / "__init__.py"):
             raise ArtifactValidationError(remedy)
-    except (OSError, ValueError, IndexError, subprocess.SubprocessError) as exc:
+    except (OSError, ValueError, IndexError) as exc:
         raise ArtifactValidationError(remedy) from exc
 
 
