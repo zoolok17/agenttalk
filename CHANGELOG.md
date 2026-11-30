@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Repository evidence now stays tied to the checkout being checked (#963).** Before, inherited Git settings could make checkpoints, outside lesson packs, assurance scans, index checks and comprehension privacy checks use another repository's evidence. Now those reads refuse or report unknown; a blocked read cannot count as clean or mean that Git is absent. Clear the named setting or run outside the Git hook before retrying. Readers that already discard inherited Git settings keep working, including callers that pass a cleaned environment.
+
 - **A capacity reading nested too deeply no longer crashes status or capacity (#871).** A damaged
   capacity reading file holding JSON nested so deeply that Python cannot read it made `agenttalk
   status`, `status --json` and `agenttalk capacity` stop with an error, and made the dashboard fail the

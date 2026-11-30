@@ -2965,7 +2965,7 @@ def cmd_comprehension(args: argparse.Namespace) -> int:
             # right question to ask.
             outcome = scan_pipeline.run_scan(root)
         except VcsPrivacyRefused as exc:
-            if not args.acknowledge_unignored_private_store:
+            if not exc.acknowledge_allowed or not args.acknowledge_unignored_private_store:
                 sys.stderr.write(f"agenttalk: {exc}\n")
                 return 2
             # --work-id is already guaranteed present here - the upfront
