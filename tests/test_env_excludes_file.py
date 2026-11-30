@@ -50,6 +50,17 @@ def _carry_excludes_file(monkeypatch, form: str, path: Path) -> None:
         monkeypatch.setenv("GIT_CONFIG_PARAMETERS", f"'core.excludesfile'='{path.as_posix()}'")
 
 
+def users_own_global(monkeypatch, tmp_path: Path, text: str) -> None:
+    """The user's own global config, found the normal way (under HOME), not through GIT_CONFIG_GLOBAL."""
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".gitconfig").write_text(text, encoding="utf-8")
+    monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+
+
 @pytest.fixture
 def checkout(tmp_path):
     """A committed checkout with one UNSAVED NEW file, and a file that holds `*`."""
@@ -83,9 +94,7 @@ def test_a_users_global_ignore_file_keeps_hiding_what_it_names(checkout, tmp_pat
     (repo / "new.txt").unlink()
     ignore = tmp_path / "my-ignores"
     ignore.write_text("*.log\n", encoding="utf-8")
-    config = tmp_path / "global.gitconfig"
-    config.write_text(f"[core]\n\texcludesFile = {ignore.as_posix()}\n", encoding="utf-8")
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    users_own_global(monkeypatch, tmp_path, f"[core]\n\texcludesFile = {ignore.as_posix()}\n")
     (repo / "editor.log").write_text("noise", encoding="utf-8")
     assert janitor.is_dirty_worktree(repo) is False and cli._worktree_clean(repo) is True
     (repo / "real-work.txt").write_text("unsaved", encoding="utf-8")
@@ -139,11 +148,9 @@ def test_the_check_names_a_setting_carried_by_the_environment_and_nothing_else(c
     assert safety.excludes_file_reason(repo) is None                          # set nowhere
     _carry_excludes_file(monkeypatch, form, hide)
     assert safety.excludes_file_reason(repo) == safety.EXCLUDES_FROM_ENVIRONMENT
-    config = tmp_path / "global.gitconfig"                                     # a global FILE says "file:", not this
-    config.write_text(f"[core]\n\texcludesFile = {hide.as_posix()}\n", encoding="utf-8")
-    for name in ("GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"):
+    for name in ("GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"):  # own global file is not "command"
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    users_own_global(monkeypatch, tmp_path, f"[core]\n\texcludesFile = {hide.as_posix()}\n")
     assert safety.excludes_file_reason(repo) is None
 
 

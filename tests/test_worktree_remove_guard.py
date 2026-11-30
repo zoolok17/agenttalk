@@ -21,7 +21,7 @@ STATUS = [
     "--ignore-submodules=none",
 ]
 INDEX_READS = [["ls-files", "--cached", option, "-z", "--full-name"] for option in ("-v", "--stage")]
-ORIGIN = ["config", "--show-origin", "--get", "core.excludesFile"]  # #962: asked before each status; set nowhere here
+ORIGIN = ["config", "--show-scope", "--show-origin", "--get", "core.excludesFile"]  # #962: asked before each status
 
 
 @pytest.mark.parametrize("state", ["untracked", "tracked", "unavailable", "clean"])
