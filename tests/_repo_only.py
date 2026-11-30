@@ -1,9 +1,10 @@
 """Repository files that shipped tests read, import or run but the source package (sdist) does not ship (#925).
 
 Each entry names the file or folder, why it stays out of the package, and the test modules that need it. A module in
-`modules` is not imported when the file is absent (an unpacked sdist): it is replaced by one skipped test that states
-the reason, so a collection-time import or read cannot fail. A module in `in_test` skips inside its own test, which
-`tests/test_sdist_inputs.py` checks it does. In a checkout every file exists, so nothing is skipped.
+`modules` is not imported when the file is absent AND the tree is an unpacked sdist (it has the PKG-INFO file the
+build adds, which a checkout never has): it is replaced by one skipped test that states the reason, so a collection-time
+import or read cannot fail. In a checkout a missing file stays a visible error. A module in `in_test` skips inside its
+own test, which `tests/test_sdist_inputs.py` checks it does.
 
 An input that is missing from the package and not listed here fails `tests/test_sdist_inputs.py`: either ship it
 (`[tool.hatch.build.targets.sdist] include` in pyproject.toml) or, if it must stay out, list it here with a reason."""
@@ -16,7 +17,8 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 
-# Files that must never be in the package, whatever REPO_ONLY says (checked in tests/test_sdist_inputs.py).
+# Files that must never be in the package, whatever REPO_ONLY says (checked in tests/test_sdist_inputs.py). Tests that
+# only generate a file of this name are not listed in REPO_ONLY: they do not need the repository copy.
 FORBIDDEN_IN_SDIST = ("scripts/client-reference-denylist.json",)
 
 REPO_ONLY: dict[str, dict] = {
@@ -38,11 +40,6 @@ REPO_ONLY: dict[str, dict] = {
     },
     "scripts/githooks/pre-commit": {
         "reason": "the client-reference check ships only in the repository",
-        "modules": ("test_client_reference_tripwire",),
-        "in_test": (),
-    },
-    "scripts/client-reference-denylist.json": {
-        "reason": "the list of forbidden words must never ship (it names the client)",
         "modules": ("test_client_reference_tripwire",),
         "in_test": (),
     },
@@ -68,8 +65,15 @@ def _covers(entry: str, path: str) -> bool:
     return path == entry or path.startswith(entry + "/")
 
 
+def in_unpacked_package(repo: Path = REPO) -> bool:
+    """True only for a tree unpacked from the source package: the build writes PKG-INFO there, a checkout has none."""
+    return (repo / "PKG-INFO").is_file()
+
+
 def missing_reason(module: str, repo: Path = REPO, table: dict[str, dict] | None = None) -> str | None:
-    """Why this test module cannot run here (a listed input is absent), or None when it can."""
+    """Why this test module cannot run here (an unpacked package lacks a listed input), or None when it can."""
+    if not in_unpacked_package(repo):
+        return None
     for path, entry in (REPO_ONLY if table is None else table).items():
         if module in entry["modules"] and not (repo / path).exists():
             return f"{path} is not in this tree: {entry['reason']}"
