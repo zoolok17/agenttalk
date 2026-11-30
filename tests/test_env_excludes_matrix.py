@@ -22,7 +22,8 @@ def _carry(kind, monkeypatch, tmp_path, hide) -> None:
     if kind in ("count", "parameters"):
         _carry_excludes_file(monkeypatch, "count-pair" if kind == "count" else "parameters", hide)
     elif kind in ("include-count", "include-parameters"):
-        _carry_include(monkeypatch, "count-include" if kind == "include-count" else "parameters-include", tmp_path, hide)
+        route = "count-include" if kind == "include-count" else "parameters-include"
+        _carry_include(monkeypatch, route, tmp_path, hide)
     elif kind in ("global-file", "system-file"):
         config = tmp_path / "carrier.gitconfig"
         config.write_text(f"[core]\n\texcludesFile = {hide.as_posix()}\n", encoding="utf-8")

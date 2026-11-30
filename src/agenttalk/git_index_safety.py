@@ -66,7 +66,8 @@ def excludes_file_reason(folder, environ=os.environ) -> str | None:
     try:
         # Fixed read-only Git command, with no shell or user-selected operation.
         result = subprocess.run(  # noqa: S603,S607  # nosec B603 B607
-            command, capture_output=True, timeout=15, env={k: v for k, v in environ.items() if k.upper() != "GIT_CONFIG"})
+            command, capture_output=True, timeout=15,
+            env={k: v for k, v in environ.items() if k.upper() != "GIT_CONFIG"})
     except (OSError, subprocess.SubprocessError):
         return EXCLUDES_UNKNOWN
     if result.returncode == 1 and not result.stdout and not result.stderr:
