@@ -25,5 +25,6 @@ def test_python_probe_failure_names_interpreter_and_working_python(store, monkey
     with pytest.raises(supervisor.ArtifactValidationError) as error:
         supervisor._require_source_checkout(store, python)
     message = str(error.value)
-    assert python in message and "--python" in message and "working" in message
+    assert python in message and "python -m agenttalk supervise --init --force --source-checkout" in message
+    assert "working Python" in message and "--python" not in message
     assert "omit --source-checkout" not in message

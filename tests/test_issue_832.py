@@ -537,7 +537,9 @@ def test_source_init_refuses_unusable_selected_python(store, tmp_path):
     python = str(tmp_path / "missing-python.exe")
     with pytest.raises(supervisor.ArtifactValidationError) as error:
         supervisor.init(store, python_exe=python, source_checkout=True)
-    assert python in str(error.value) and "--python" in str(error.value)
+    assert python in str(error.value)
+    assert "python -m agenttalk supervise --init --force --source-checkout" in str(error.value)
+    assert "--python" not in str(error.value)
     assert "omit --source-checkout" not in str(error.value)
     assert not (store.dir / "supervisor.ps1").exists()
 
@@ -573,8 +575,10 @@ def test_doctor_reports_missing_pinned_python_in_source_mode(store, tmp_path, mo
     report = doctor.run(store.root)
     mode = next(item for item in report.checks if item.name == "supervisor_runtime_mode")
     assert mode.status == "error"
-    assert "source mode is recorded, but" in mode.details.lower()
-    assert python in mode.details and "--python" in mode.details
+    assert "Source mode is recorded, but cannot run Python" in mode.details
+    assert python in mode.details
+    assert "python -m agenttalk supervise --init --force --source-checkout" in mode.details
+    assert "--python" not in mode.details
     assert "omit --source-checkout" not in mode.details
     assert mode.fix
 

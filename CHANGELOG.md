@@ -17,7 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `src/agenttalk`, rather than recording source mode while using an installed copy.
   Doctor also reports an error when older source-mode scripts resolve another copy.
   Use a source checkout or omit `--source-checkout` to use the installed package.
-  If the selected Python cannot run, pass a working `--python` instead. Script
+  If the selected Python cannot run, use a working Python to run
+  `python -m agenttalk supervise --init --force --source-checkout`. Script
   refresh preserves the recorded source mode without repeating this check; run
   doctor after refreshing if the checkout may have changed.
 

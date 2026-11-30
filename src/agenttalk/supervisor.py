@@ -15958,7 +15958,10 @@ def _require_source_checkout(
     env = os.environ.copy() if launch_env is None else launch_env.copy()
     if launch_env is None:
         env["PYTHONPATH"] = str(src) + os.pathsep + env.get("PYTHONPATH", "")
-    python_remedy = f"Cannot run Python {pc.line(python_exe)}; pass a working --python or regenerate scripts with one"
+    python_remedy = (
+        f"cannot run Python {pc.line(python_exe)}; run "
+        "`python -m agenttalk supervise --init --force --source-checkout` using a working Python"
+    )
     try:
         result = subprocess.run(  # noqa: S603  # nosec B603
             [python_exe, "-c", probe], cwd=cwd or store.root, env=env,
