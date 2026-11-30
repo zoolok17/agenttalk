@@ -196,6 +196,40 @@ def _wait_for_wrapper_to_leave(
     )
 
 
+_RECORDED = lifecycle_lock.ProcessIdentity("test-scheme", "the-recorded-wrapper")
+
+
+@pytest.mark.parametrize(
+    ("observed", "gone"),
+    [
+        (("dead", None), True),  # confirmed dead
+        (("alive", lifecycle_lock.ProcessIdentity("test-scheme", "another-process")), True),  # the number is reused
+        (("alive", _RECORDED), False),  # still the wrapper
+        (("unknown", None), False),  # could not be inspected: never taken for gone
+    ],
+    ids=["dead", "different", "same", "unknown"],
+)
+def test_the_wrapper_counts_as_gone_only_on_positive_evidence(monkeypatch, observed, gone) -> None:
+    # The maintainers' reader: process_identity says None both for a dead process and for one it could not inspect,
+    # so an uninspectable live wrapper was taken for gone. Only "dead" or a positively observed different identity is.
+    import types
+
+    import process_test_helpers as helpers
+
+    ticks = iter(range(100_000))
+    fast = types.SimpleNamespace(monotonic=lambda: next(ticks), sleep=lambda seconds: None)
+    def fast_wait(*args, **kwargs):
+        return helpers.ask_wait_report(*args, clock=fast, **kwargs)
+
+    monkeypatch.setattr(sys.modules[__name__], "ask_wait_report", fast_wait)
+    monkeypatch.setattr(lifecycle_lock, "process_observation", lambda pid: observed)
+    if gone:
+        _wait_for_wrapper_to_leave(4242, _RECORDED)
+    else:
+        with pytest.raises(AssertionError, match="4242.*has not left.*it stays until it handles its release message"):
+            _wait_for_wrapper_to_leave(4242, _RECORDED)
+
+
 def _release_worker(store: Store) -> None:
     store.send(
         sender="lead",
