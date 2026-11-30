@@ -15824,7 +15824,12 @@ def inspect_artifact_bundle(
             errors.append(str(exc))
     if python_exe is None:
         return {"ok": False, "errors": errors, "markers": {}}
-    expected = render_artifact_bundle(store, python_exe=python_exe, source_checkout=recorded_source_mode(store))
+    try:
+        source_checkout = recorded_source_mode(store)
+    except ArtifactValidationError as exc:
+        errors.append(str(exc))
+        return {"ok": False, "errors": errors, "markers": {}}
+    expected = render_artifact_bundle(store, python_exe=python_exe, source_checkout=source_checkout)
     for relative in required:
         path = store.dir / Path(relative)
         try:
