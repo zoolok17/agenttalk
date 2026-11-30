@@ -12,6 +12,7 @@ record without its line ending, while a leftover process holds the pipe, still w
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import gc
 import os
@@ -628,6 +629,172 @@ def test_the_posix_probe_reads_a_permission_error_as_alive_and_any_other_error_a
     _kill_raises(monkeypatch, error)
 
     assert _state(1) == expected
+
+
+# --- #749: the clean-up asks the helpers to leave, waits, and reports; it never stops a process by its number ---------
+
+
+@pytest.fixture
+def no_stops(monkeypatch):
+    """Every call that could stop a process is recorded instead of made, for the whole test. `os.kill` with signal 0
+    only looks (the POSIX probe in `_state`) and goes through."""
+    stops: list = []
+    real_kill = os.kill
+
+    def kill(pid, sig):
+        if sig == 0:
+            return real_kill(pid, sig)
+        stops.append(("os.kill", pid, sig))
+
+    monkeypatch.setattr(os, "kill", kill)
+    if hasattr(os, "killpg"):
+        monkeypatch.setattr(os, "killpg", lambda group, sig: stops.append(("os.killpg", group, sig)))
+    if hasattr(signal, "pidfd_send_signal"):
+        monkeypatch.setattr(signal, "pidfd_send_signal", lambda fd, sig, *rest: stops.append(("pidfd", fd, sig)))
+    for name in ("terminate", "kill", "send_signal"):
+        monkeypatch.setattr(subprocess.Popen, name, lambda self, *rest, _name=name: stops.append((_name, self.pid)))
+    return stops
+
+
+def _leave_file(pidfile: Path) -> Path:
+    return pidfile.with_name(pidfile.name + ".leave")
+
+
+def _states_by_pid(monkeypatch, states: dict) -> list:
+    seen: list = []
+
+    def state(pid):
+        seen.append(pid)
+        return states[pid]
+
+    monkeypatch.setattr(sys.modules[__name__], "_state", state)
+    return seen
+
+
+def test_749_a_recorded_process_still_in_use_is_reported_and_never_stopped(tmp_path, monkeypatch, no_stops):
+    # The number in the file may belong to an unrelated program by now: the clean-up asks and waits, and a number that
+    # is still in use is reported, never stopped.
+    pidfile = tmp_path / "pids"
+    pidfile.write_text("4242\n", encoding="utf-8")
+    _states_by_pid(monkeypatch, {4242: "alive"})
+    _fast_clock(monkeypatch)
+
+    with pytest.raises(AssertionError, match=r"4242 .*has not left.*it was not stopped"):
+        _end_all(pidfile)
+
+    assert no_stops == []
+    assert _leave_file(pidfile).is_file()
+
+
+def test_749_only_the_processes_that_have_not_left_are_reported(tmp_path, monkeypatch, no_stops):
+    pidfile = tmp_path / "pids"
+    pidfile.write_text("1111\n2222\n", encoding="utf-8")
+    _states_by_pid(monkeypatch, {1111: "ended", 2222: "unknown"})  # "could not look" is never taken for ended
+    _fast_clock(monkeypatch)
+
+    with pytest.raises(AssertionError) as failed:
+        _end_all(pidfile)
+
+    assert "2222" in str(failed.value) and "1111" not in str(failed.value)
+    assert no_stops == []
+
+
+def test_749_a_leave_file_that_cannot_be_written_is_reported_after_the_wait(tmp_path, monkeypatch, no_stops):
+    pidfile = tmp_path / "pids"
+    pidfile.write_text("4242\n", encoding="utf-8")
+    seen = _states_by_pid(monkeypatch, {4242: "ended"})
+    real_write = Path.write_text
+
+    def refused(self, *args, **kwargs):
+        if self == _leave_file(pidfile):
+            raise PermissionError(13, "injected: the leave file cannot be written")
+        return real_write(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", refused)
+
+    with pytest.raises(AssertionError, match="could not be written"):
+        _end_all(pidfile)
+
+    assert 4242 in seen and no_stops == []  # it still waited for the helper
+
+
+def test_749_a_bad_row_in_the_number_file_is_reported_and_the_others_are_still_waited_for(
+    tmp_path, monkeypatch, no_stops
+):
+    pidfile = tmp_path / "pids"
+    pidfile.write_text("not-a-number\n4242\n", encoding="utf-8")
+    seen = _states_by_pid(monkeypatch, {4242: "ended"})
+
+    with pytest.raises(AssertionError, match="not-a-number"):
+        _end_all(pidfile)
+
+    assert 4242 in seen and no_stops == []
+
+
+@pytest.mark.parametrize("mode", ["survivor-default-null", "writing"])
+def test_749_a_real_helper_leaves_when_asked(model: Path, tmp_path: Path, no_stops, mode) -> None:
+    # A real helper started by the stand-in, which has ended: only the leave file can end the helper early here.
+    pidfile = tmp_path / "pids"
+    subprocess.run(_argv(model, mode, pidfile), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+    [pid] = _pids(pidfile)
+    assert _state(pid) == "alive"
+
+    _end_all(pidfile)
+
+    assert _state(pid) == "ended" and no_stops == []
+
+
+def _writer_argv(leave: Path) -> list[str]:
+    """The stand-in's writer helper, taken from MODEL itself, with the leave file as its argument."""
+    import ast
+
+    tree = ast.parse(MODEL)
+    values = {
+        node.targets[0].id: node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+    }
+    code = values["WRITER"].elts[2]
+    if isinstance(code, ast.Name):  # the code is kept in a constant of its own
+        code = values[code.id]
+    return [sys.executable, "-c", ast.literal_eval(code), str(leave)]
+
+
+def test_749_a_writer_stuck_on_a_full_pipe_still_leaves_when_asked(tmp_path: Path) -> None:
+    # Condition 1 of the maintainers' read: a writer whose output pipe is full (the reading side is open, nobody reads)
+    # is stuck in a write. It must still see the leave file and end within the clean-up's wait.
+    leave = tmp_path / "leave"
+    read_end, write_end = os.pipe()
+
+    def fill() -> None:  # more than any pipe holds: this write blocks with the pipe full until the reader closes
+        with contextlib.suppress(OSError):
+            os.write(write_end, b"x" * (1 << 20))
+
+    filler = threading.Thread(target=fill, daemon=True)
+    filler.start()
+    time.sleep(0.5)
+    writer = subprocess.Popen(
+        _writer_argv(leave), stdin=subprocess.DEVNULL, stdout=write_end, stderr=subprocess.DEVNULL
+    )
+    try:
+        time.sleep(1.0)  # the writer has started and its first line is waiting behind the full pipe
+        assert writer.poll() is None
+        leave.write_text("leave\n", encoding="utf-8")
+        deadline = time.monotonic() + 20.0
+
+        def ended() -> bool:  # Windows: the look-only probe; POSIX: our own child is collected
+            return _state(writer.pid) == "ended" if os.name == "nt" else writer.poll() is not None
+
+        while not ended() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert ended(), "the writer stuck on a full pipe did not leave when asked"
+    finally:
+        if writer.poll() is None:
+            writer.kill()  # the test's own process object: allowed (#749's rule), and only after a failure
+        writer.wait(timeout=30)
+        os.close(read_end)
+        os.close(write_end)
+        filler.join(timeout=10)
 
 
 class _Attempt(NamedTuple):
