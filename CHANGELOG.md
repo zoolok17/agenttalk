@@ -14,6 +14,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Repository evidence now stays tied to the checkout being checked (#963).** Before, inherited Git settings could make checkpoints, outside lesson packs, assurance scans, index checks and comprehension privacy checks use another repository's evidence. Now those reads refuse or report unknown; a blocked read cannot count as clean or mean that Git is absent. Clear the named setting or run outside the Git hook before retrying. Readers that already discard inherited Git settings keep working, including callers that pass a cleaned environment.
 
+- **A capacity reading nested too deeply no longer crashes status or capacity (#871).** A damaged
+  capacity reading file holding JSON nested so deeply that Python cannot read it made `agenttalk
+  status`, `status --json` and `agenttalk capacity` stop with an error, and made the dashboard fail the
+  same way. That file is now skipped like any other damaged one, and the other seats' readings still
+  show. A damaged capacity file, one that cannot be opened or one that is not valid text is now
+  reported instead of skipped silently: `status` (as one more string in its `warnings`) and `capacity`
+  say in one line which seat's reading could not be read and how it can publish a new one. A missing
+  or empty file stays silent. Two other files on the same commands no longer crash either: a seat's
+  wrapper session file nested too deeply is treated as damaged (the seat starts a fresh session, as
+  for any damaged one), and a `supervisor.json` nested too deeply makes `status` print the same one
+  line as for a damaged one (`supervisor config is unreadable or invalid`) and stop.
+  The same supervisor reader also loads and saves the supervisor's own state file, so a state file nested
+  too deeply is now treated like a damaged one there as well: the supervisor uses the saved backup copy
+  when it is good and otherwise stops with the same one-line error (these crashes existed before #871; this change
+  only makes them match a damaged file). A capacity file whose size and type cannot even be checked (for example no access) is now
+  reported as unreadable instead of making the command stop or being skipped without a word, depending on
+  the Python version.
+
+- **A per-seat state file nested too deeply no longer crashes agenttalk (#872).** Before this, one of a
+  seat's small state files holding JSON nested so deeply that Python cannot read it made `agenttalk status`,
+  `status --json`, `doctor`, `threads`, `send`, the dashboard, the supervisor report, checkpoints, and the
+  lead loop's wait and lease steps stop with an error, so one damaged file for one seat hid the whole team.
+  The readers of these per-seat state files now treat such a file exactly like a damaged one: the waiting
+  marker, health marker, thread state, lead-loop lease, exit and cadence files, stand-down record, wrapper
+  session file, composing marker, gateway-held marker, work-heartbeat record, config-blocked hold, dead-letter
+  attempt ledger, wait-supersede and await records, prepared-operation records, the wrapper's runtime
+  record, the supervisor's restart-barrier and availability observations, lead routine record, reply
+  refusals, and each seat's saved checkpoint (`checkpoints/<seat>.json`, read by `agenttalk checkpoint save`,
+  `resume` and `show`). A restart or
+  start-fresh request that is too deep reads as the unusable marker, never as absent. Nothing new is shown
+  and no message changes; what a damaged file means for each is unchanged (for example, a damaged lease
+  still means no lease).
+
+- **A deeply nested lock owner record no longer stops lock recovery (#875).** It is handled like a damaged record, preserving the existing checks for live owners and the waiting period for ownerless locks.
+
+- **A comprehension record nested too deeply no longer stops the scan with a Python error (#876).** The
+  comprehension scan keeps a small lock record, and every comprehension file (the lock, the owner record of
+  a staging folder, `index.json` and the files of a run) is read by one shared reader that only expected
+  plainly damaged text. A file holding JSON nested so deeply that Python cannot read it used to stop
+  `comprehension scan` and `scan --recover-stale-lock`, and the other commands that read these files, with a
+  traceback. Now such a file is reported as malformed, exactly as damaged text is: the same error, the same
+  exit code and the same advice from every command. A lock record like that is still never taken over by an
+  ordinary scan; only the confirmed, attended `--recover-stale-lock` clears it, and records that the record
+  could not be read, as for any damaged record. The error says `malformed JSON: nested too deeply`. No size
+  limit, schema or stored file changes.
+
 - **Lane and janitor commands no longer act on another repository when a Git variable points elsewhere (#942).** With `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY` or `GIT_ALTERNATE_OBJECT_DIRECTORIES` set (even empty), `lane abandon --delete-branch` could delete a branch there and `janitor --apply` could prune there. Now every `lane` and `janitor` command stops first with exit 2, names the variable and changes nothing.
   Git sets `GIT_DIR` for commands run from its hooks, so these commands now refuse inside a Git hook: run them outside the hook, or clear the variable. Commands that do not run Git (`send`, `reply` and the like) still work in hooks; release and the missing-checkout acknowledgement now refuse such a variable when it is empty too.
 - **A janitor check that breaks is now shown as a failure, not as an ordinary kept checkout (#909).** When the
@@ -57,6 +103,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   second run, when it cannot confirm that a task was stopped, and it makes a relative `-Repo` absolute; the planted-fault
   runner reads relative paths from where it was started, fails when no fault ran any test, and keeps only counts in its
   results file, so no test name or failure text is written there. The source package now ships the scheduled-task check.
+- **The manual no longer promises more than the store fence does (#960).** It said that nothing is listed, read or written before the fence refuses. Now it says that the refusal comes before any file is read, written, removed or backed up, and names two things the check can still do: it follows a path's links, which reads folder metadata (never contents) wherever they lead, and on Windows a path that points at a network share can contact that host before the refusal. Nothing in agenttalk's behaviour changes. The decision is recorded in #913.
+- **`janitor` and `lane gc` now refuse a store folder that has no Git repository of its own (#965).** If the folder with `.agenttalk` sat inside another repository without its own `.git`, Git found the outer repository from there, and these two commands pruned its checkout registrations and counted them as the store's. Now they stop with exit code 2 and one message, before reading or changing anything: run `git init` in the store folder, or move the store to the top of its repository. They also stop, and say so, when Git cannot be started, does not answer, or finds a repository above the store folder but gives no top level for it (a bare repository), instead of assuming the store owns its repository; only Git's own "not a git repository" counts as no repository. Lanes are unchanged: `lane assign`, `deliver` and `abandon` keep working in such a store, as before, and so does a store that is its own repository, a linked worktree, or a folder with no repository at all. Reported as #946.
 
 ## [0.106.0] - 2026-11-27
 

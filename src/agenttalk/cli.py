@@ -837,7 +837,7 @@ def _gather_status(store: Store) -> dict:
         store, now.timestamp(), sup_cfg)
     agents = []
     conv_settings = convsize.load_settings(store.dir)
-    capacities = store.read_all_capacities()
+    capacities, unreadable_capacities = store.read_capacities_checked()
     for a in cfg.get("agents", []):
         hb = store.read_heartbeat(a)
         if hb is None:
@@ -991,6 +991,7 @@ def _gather_status(store: Store) -> dict:
         _status_warnings(agents, no_sign)
         + _thread_warnings(store, cfg, valid_msgs=valid, operator_questions=operator_questions)
         + supervisor_warnings
+        + _unreadable_capacity_warnings(unreadable_capacities)
     )
     for item in coordination_items:
         reason = item.get("reason") if isinstance(item, dict) else None
@@ -1101,6 +1102,17 @@ def _drain_advice(name: str) -> str:
         f"`{pc.cmd('agenttalk drain --for {n}', n=name)}` reads and consumes the messages for whoever runs it, "
         f"so only {name} itself, or someone who will hand the messages on, should run it."
     )
+
+
+def _unreadable_capacity_warnings(names: list[str]) -> list[str]:
+    """One plain line per capacity reading that is there but cannot be read (#871), so a skipped file is
+    a stated fact and not a silent gap. The name comes from a file name, so it is shown escaped."""
+    return [
+        f"the capacity reading for {pc.line(name)} could not be read (damaged or nested too deeply) and was "
+        f"skipped; the seat can publish a new one with "
+        f"`{pc.cmd('agenttalk capacity refresh --for {n}', n=name)}`"
+        for name in names
+    ]
 
 
 def _status_warnings(agents: list[dict], no_sign: frozenset[str] | set[str] = frozenset()) -> list[str]:
@@ -7513,6 +7525,15 @@ def _lane_deliver_cleanup(store, lane_id: str, pending: dict, cleanup_lane: dict
     return artifact, False, delivered_head
 
 
+def _store_repository_refusal(command: str, root) -> int | None:
+    """Exit code 2 after saying why, when the repository Git finds from the store folder is not the store's own (#946);
+    None otherwise. Run before any read, lock or save of a command that changes branches or checkout registrations."""
+    if (text := index_safety.store_repository_text(root)) is None:
+        return None
+    sys.stderr.write(f"agenttalk {command}: {text}\n")
+    return 2
+
+
 def cmd_lane(args: argparse.Namespace) -> int:
     """Lane deliver-gate (advisory, point-in-time coordination; see lanes.py)."""
     args._lane_claims = contextlib.ExitStack()  # occupancy claims a cleanup takes; released when the command ends
@@ -7535,6 +7556,8 @@ def _cmd_lane(args: argparse.Namespace) -> int:
             "the acknowledgement never deletes a branch. Nothing was changed.\n")
         return 2
     store = _get_store(args)
+    if action == "gc" and (code := _store_repository_refusal("lane gc", store.root)) is not None:
+        return code  # it prunes and counts the registrations of the whole repository Git finds (#946); before any read
     roster = (store.load_config().get("agents") or []) if action != "restamp" else []
 
     if action == "assign":
@@ -10919,7 +10942,7 @@ def _recipients_behind_kind(store: Store, recipients: list[str], *,
                            if _never_started(store, agent) else "no health record")
                 raw = None
                 break
-            except (OSError, ValueError) as exc:
+            except (OSError, ValueError, RecursionError) as exc:
                 problem = f"could not read its health record: {type(exc).__name__}; try again"
                 if attempt < 2:
                     time.sleep(0.05)
@@ -13606,13 +13629,16 @@ def cmd_capacity(args: argparse.Namespace) -> int:
     # show: the published reading, with any newer window the seat's wrapper kept since (#596)
     from .wrapper import session as wsession
 
+    readings, unreadable = store.read_capacities_checked()
     caps = {
         agent: capmod.with_saved_reading(snap, wsession.load_session(store, agent, "claude").claude_rate_limit)
-        for agent, snap in store.read_all_capacities().items()
+        for agent, snap in readings.items()
     }
     if not caps:
         print("agenttalk capacity: no budgets published yet — each agent runs "
               "`agenttalk capacity refresh` (advisory; lead reads this to plan work).")
+        for w in _unreadable_capacity_warnings(unreadable):
+            print(f"WARN: {w}")
         return 0
     print(f"team budget (advisory; flag ≥{args.threshold:.0f}% used, reset within "
           f"{args.reset_soon_min}m, or context ≥{args.context_threshold:.0f}%):")
@@ -13641,6 +13667,8 @@ def cmd_capacity(args: argparse.Namespace) -> int:
         ages = {a: capmod.age_seconds(str(capmod.newest_observed_at(caps[a]) or "")) for a in agents}
         for agent in sorted(agents, key=lambda a: float("inf") if ages[a] is None else ages[a]):
             print(f"{indent}{agent:<14} {_capacity_text(caps[agent], **kw)}")
+    for w in _unreadable_capacity_warnings(unreadable):
+        print(f"WARN: {w}")
     return 0
 
 
@@ -13717,12 +13745,15 @@ def cmd_janitor(args: argparse.Namespace) -> int:
         return 2
     root = Path(args.root).absolute() if getattr(args, "root", None) else find_root(resolve_links=False)
     store_mod.check_store_fence(root)          # before its config is read
+    if (code := _store_repository_refusal("janitor", root)) is not None:  # the store's own repository (#946)
+        return code
     cfg = janitormod.JanitorConfig.load(root)
     releasing = getattr(args, "release", None) is not None or getattr(args, "release_report", False)
     origin = "origin"
     listing = None
     if os.environ.get(store_mod.STORE_FENCE_ENV):
-        # In every mode, nothing is listed, read, removed or asked of git outside the fence.
+        # In every mode, the refusal comes before any file outside the fence is read, written, removed or asked of git.
+        # Checking a path follows its links, which reads folder metadata (never contents) wherever they lead.
         # The checkouts fenced are the EXACT paths the probes below use, read the way the probes read them (#858):
         # the report and the sweep probe the strict list (bytes, NUL boundaries) and are handed this very reading; a
         # release probes its own NUL-framed list, so that one is fenced too. The older text reader cuts a name with
