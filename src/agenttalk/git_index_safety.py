@@ -57,12 +57,16 @@ def excludes_file_reason(folder, environ=os.environ) -> str | None:
     GIT_CONFIG_COUNT pairs, and any include.path they carry) and could name a file holding `*`; scope `global` or
     `system` while GIT_CONFIG_GLOBAL or GIT_CONFIG_SYSTEM is set is a file a variable chose, so it refuses too;
     a repository's own config, and the user's own global or system files, pass; set nowhere is exit 1 with no output.
+    The question is put with GIT_CONFIG removed from its own environment only: that variable makes `git config` read
+    one file instead of the usual ones but is ignored by `git status`, so keeping it would answer for a configuration
+    status does not read. Every carrier the question must find stays.
     Only those answers pass: an empty success, a scope that is not recognised, a failed read and a Git older than 2.26
     (which has no --show-scope) are never "fine". Nothing about the setting's value is parsed here."""
     command = ["git", "-C", str(folder), "config", "--show-scope", "--show-origin", "--get", "core.excludesFile"]
     try:
         # Fixed read-only Git command, with no shell or user-selected operation.
-        result = subprocess.run(command, capture_output=True, timeout=15)  # noqa: S603,S607  # nosec B603 B607
+        result = subprocess.run(  # noqa: S603,S607  # nosec B603 B607
+            command, capture_output=True, timeout=15, env={k: v for k, v in environ.items() if k.upper() != "GIT_CONFIG"})
     except (OSError, subprocess.SubprocessError):
         return EXCLUDES_UNKNOWN
     if result.returncode == 1 and not result.stdout and not result.stderr:
