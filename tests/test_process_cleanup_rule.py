@@ -25,16 +25,21 @@ FILES = [
     "test_supervisor_spawn_seam.py",
     "test_ovh_gateway_lifecycle_integration.py",
     "test_ovh_gateway_service.py",
+    "process_test_helpers.py",  # the module every clean-up now goes through
+    "test_process_test_helpers.py",
 ]
 # Each way of stopping a process by its number. `os.kill(pid, 0)` only looks and is not one of them; a fake named
-# `TerminateProcess` (a method definition) is not a call.
+# `TerminateProcess` (a method definition) is not a call, and neither is a stand-in `function Stop-Process`.
 STOP_BY_NUMBER = [
     ("os.kill with a real signal", re.compile(r"\bos\.kill\((?![^)]*,\s*0\s*\))")),
     ("os.killpg", re.compile(r"\bos\.killpg\(")),
     ("a pidfd signal", re.compile(r"\bpidfd_send_signal\(")),
     ("taskkill", re.compile(r"\btaskkill\b", re.IGNORECASE)),
-    ("Stop-Process by id", re.compile(r"Stop-Process\s+-Id\b", re.IGNORECASE)),
+    ("Stop-Process", re.compile(r"(?<!function )\bStop-Process\b", re.IGNORECASE)),
     ("TerminateProcess", re.compile(r"(?<!def )\bTerminateProcess\(")),
+    ("psutil.Process", re.compile(r"\bpsutil\.Process\(")),
+    ("GetProcessById", re.compile(r"\bGetProcessById\(", re.IGNORECASE)),
+    ("a kill command", re.compile(r"""\[\s*["'](?:/bin/)?kill["']""")),
 ]
 
 
@@ -48,6 +53,41 @@ def test_no_test_stops_a_process_by_a_number(name):
         if pattern.search(line)
     ]
     assert not hits, "a process known only by its number is stopped:\n" + "\n".join(hits)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "os.kill(pid, signal.SIGTERM)",
+        "os.killpg(group, 9)",
+        "signal.pidfd_send_signal(fd, 15)",
+        'subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"])',
+        '"Stop-Process -Id $child.Id -Force"',
+        '"Stop-Process 4242"',
+        '"Stop-Process -InputObject (Get-Process -Id 4242)"',
+        "kernel.TerminateProcess(handle, 1)",
+        "psutil.Process(pid).kill()",
+        '"[System.Diagnostics.Process]::GetProcessById(4242).Kill()"',
+        'subprocess.run(["kill", "-9", str(pid)])',
+    ],
+)
+def test_each_way_of_stopping_by_number_is_caught(line):
+    assert any(pattern.search(line) for _what, pattern in STOP_BY_NUMBER), line
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "os.kill(pid, 0)",  # only looks
+        "child.kill()",  # the test's own process object
+        '"  if ($child -and -not $child.HasExited) { $child.Kill() }",',
+        '"function Stop-Process { param($Id, $InputObject, [switch]$Force) }"',  # a stand-in in a test
+        "    def TerminateProcess(self, handle, code):  # noqa: N802",  # a fake
+        "kernel.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]",
+    ],
+)
+def test_a_held_object_a_look_and_a_stand_in_are_not_stops_by_number(line):
+    assert not any(pattern.search(line) for _what, pattern in STOP_BY_NUMBER), line
 
 
 @pytest.fixture

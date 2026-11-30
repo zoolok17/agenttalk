@@ -15,6 +15,20 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 
 LEAVE_WAIT = 20.0  # one shared deadline for every process of a clean-up to show that it has ended
+HELPER_LIFETIME = 120.0  # a helper that is asked to leave also ends by itself after at most this long
+ENDS_BY_ITSELF = "it ends by itself within its fixed lifetime"
+
+
+def wait_for_leave_lines(leave: str, *, lifetime: float = HELPER_LIFETIME, step: float = 0.02) -> list[str]:
+    """Python lines for a test helper's main loop. `leave` is the name of a `Path` in the helper's own code: the loop
+    looks for that file every `step` seconds and ends when it appears, or after `lifetime` seconds at the latest, so a
+    helper that misses its signal still ends by itself (#749, #859)."""
+    return [
+        f"for _ in range({max(1, round(lifetime / step))}):",
+        f"    if {leave}.exists():",
+        "        break",
+        f"    time.sleep({step})",
+    ]
 
 
 def state(pid: int) -> str:
@@ -84,11 +98,13 @@ def ask_wait_report(
     look: Callable[[int], str] = state,
     clock=time,
     what: str = "started by the test",
+    then: str = ENDS_BY_ITSELF,
 ) -> None:
     """Ask the processes to leave (by writing `leave_file`, which each of them looks for), wait until each one shows
     that it has ended, and fail the test for any that has not, with its number. Nothing is ever stopped: a process that
-    has not left is reported, and it ends by itself within its fixed lifetime. `problems` found earlier (an unreadable
-    row of a number file, for example) are reported with it."""
+    has not left is reported, together with `then`, what becomes of it (by default it ends by itself within its fixed
+    lifetime; a caller whose process has no such cap says what is true for it instead). `problems` found earlier (an
+    unreadable row of a number file, for example) are reported with it."""
     found = list(problems)
     _ask(leave_file, found)
     waiting = set(pids)
@@ -99,8 +115,7 @@ def ask_wait_report(
             break
         clock.sleep(0.05)
     found += [
-        f"process {pid} {what} has not left within {wait:.0f} s (it looks {look(pid)}); it was not stopped, and it "
-        "ends by itself within its fixed lifetime"
+        f"process {pid} {what} has not left within {wait:.0f} s (it looks {look(pid)}); it was not stopped, and {then}"
         for pid in sorted(waiting)
     ]
     assert not found, "; ".join(found)

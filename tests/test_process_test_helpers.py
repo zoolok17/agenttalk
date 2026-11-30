@@ -136,6 +136,45 @@ def test_the_leave_file_is_written_before_the_number_is_waited_for(tmp_path, sto
     assert seen and all(seen) and stops_by_number == []
 
 
+def test_the_report_says_what_becomes_of_a_process_without_a_cap(tmp_path, stops_by_number):  # noqa: F811
+    # Review round 1: the default "ends by itself within its fixed lifetime" is only true for a helper that has a cap.
+    with pytest.raises(AssertionError) as failed:
+        helpers.ask_wait_report(
+            [4242], None, look=lambda pid: "alive", clock=_fast_clock(), then="it stays until it handles its release"
+        )
+
+    assert "it stays until it handles its release" in str(failed.value)
+    assert "fixed lifetime" not in str(failed.value) and stops_by_number == []
+
+
+@pytest.mark.parametrize("asked", [False, True], ids=["never-asked", "asked"])
+def test_a_helper_loop_ends_within_its_cap_even_when_it_is_never_asked(tmp_path, asked):
+    leave = tmp_path / "leave"
+    if asked:
+        leave.write_text("leave\n", encoding="utf-8")
+    code = "\n".join(
+        ["import time", "from pathlib import Path", f"leave = Path({str(leave)!r})"]
+        + helpers.wait_for_leave_lines("leave", lifetime=0.5)
+    )
+    import subprocess
+    import sys
+
+    started = time.monotonic()
+    child = subprocess.Popen([sys.executable, "-c", code])
+    try:
+        assert child.wait(timeout=30) == 0
+    finally:
+        if child.poll() is None:
+            child.kill()  # this test's own process object, which the rule allows, and only after a failure
+            child.wait(timeout=30)
+    assert time.monotonic() - started < 25
+
+
+def test_the_full_helper_loop_lasts_about_two_minutes():
+    lines = helpers.wait_for_leave_lines("leave")
+    assert lines[0] == f"for _ in range({round(helpers.HELPER_LIFETIME / 0.02)}):" and helpers.HELPER_LIFETIME == 120
+
+
 def test_the_probe_says_ended_only_for_a_process_that_has_ended():
     import subprocess
     import sys

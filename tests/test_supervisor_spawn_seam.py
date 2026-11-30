@@ -177,17 +177,22 @@ def _wait_identity_gone(pid: int, *, timeout: float = 15.0) -> bool:
 def _wait_for_wrapper_to_leave(
     pid: int | None,
     identity: lifecycle_lock.ProcessIdentity | None,
+    problems: list[str] | None = None,
 ) -> None:
     """The wrapper is known to the test only by its number and identity, so it is never stopped (#859): it is asked to
     leave with the release message, and this waits until no process with that number and that identity is left, and
-    reports one that has not left. A number now held by another process (another identity) is not the wrapper."""
+    reports one that has not left. A number now held by another process (another identity) is not the wrapper. The
+    wrapper has no lifetime cap of its own (it is the real product), so the report says what is true for it."""
     if not pid or identity is None:
+        assert not problems, "; ".join(problems or [])
         return
     ask_wait_report(
         [pid],
         None,
+        problems=problems or (),
         look=lambda number: "ended" if lifecycle_lock.process_identity(number) != identity else "alive",
         what="(the wrapper the test launched)",
+        then="it stays until it handles its release message",
     )
 
 
@@ -689,13 +694,19 @@ def test_spawn_seam_real_wrapper_reaches_readiness_with_one_exact_identity(
         assert _wait_identity_gone(target_pid, timeout=120)
         assert lifecycle_lock.process_identity(guard.pid) == guard_identity
     finally:
+        problems: list[str] = []
         if target_pid and target_identity is not None and not released:
-            _release_worker(store)  # ask the wrapper to leave, as the test does once its checks are done
-        _wait_for_wrapper_to_leave(target_pid, target_identity)
-        guard_release.write_text("release", encoding="utf-8")
+            try:  # ask the wrapper to leave, as the test does once its checks are done
+                _release_worker(store)
+            except Exception as exc:  # noqa: BLE001 - recorded, so the rest of the clean-up still runs
+                problems.append(f"the release message could not be sent ({exc!r})")
         try:
-            guard.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            if lifecycle_lock.process_identity(guard.pid) == guard_identity:
-                guard.terminate()
-            guard.wait(timeout=10)
+            _wait_for_wrapper_to_leave(target_pid, target_identity, problems)
+        finally:
+            guard_release.write_text("release", encoding="utf-8")
+            try:
+                guard.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                if lifecycle_lock.process_identity(guard.pid) == guard_identity:
+                    guard.terminate()  # the test's own process object
+                guard.wait(timeout=10)
