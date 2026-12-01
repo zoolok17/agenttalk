@@ -21,7 +21,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from agenttalk import capacity as capmod
-from agenttalk import checkpoint, cli
+from agenttalk import checkpoint, cli, git_index_safety
 from agenttalk.store import Store
 
 
@@ -230,6 +230,33 @@ def test_checkpoint_save_without_git_or_sidecar_is_null_not_failure(
         "branch": None,
         "dirty_files": None,
     }
+
+
+def test_refused_git_reason_survives_save_show_history_and_resume(tmp_path, monkeypatch, capsys):
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    monkeypatch.setenv("GIT_DIR", "private-repository-value")
+
+    assert _run(tmp_path, "save", "--for", "alpha") == 0
+    capsys.readouterr()
+    saved = checkpoint.read_checkpoint(store, "alpha")
+    assert saved["git"] == {
+        "head": None, "branch": None, "dirty_files": None,
+        "reason": git_index_safety.git_override_text("GIT_DIR"),
+    }
+    assert _run(tmp_path, "show", "--for", "alpha", "--json") == 0
+    shown = capsys.readouterr().out
+    assert json.loads(shown) == saved
+    assert "private-repository-value" not in shown
+    assert _run(tmp_path, "resume", "--for", "alpha") == 0
+    assert "dirty_files=unknown" in capsys.readouterr().out
+    hook = json.loads(checkpoint.session_start_output(saved))
+    assert "dirty_files=unknown" in hook["hookSpecificOutput"]["additionalContext"]
+
+    assert _run(tmp_path, "save", "--for", "alpha") == 0
+    history = list((store.dir / "checkpoints" / "history" / "alpha").glob("*.json"))
+    assert len(history) == 1
+    assert json.loads(history[0].read_text(encoding="utf-8")) == saved
 
 
 def test_claude_context_sidecar_reader_rejects_bad_identity_and_values(

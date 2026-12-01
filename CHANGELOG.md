@@ -33,6 +33,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Doctor now reports a damaged supervisor script instead of stopping (#974).** If its recorded source mode is missing, duplicated or malformed, or the script is unreadable or not UTF-8, doctor shows the problem and how to regenerate the scripts.
 
+- **Refused repository reads now name the setting that stopped them (#966).**
+  Checkpoint JSON and the three Git index checks previously reported missing
+  information without its cause. They now name the refusing repository override,
+  without exposing its value. Checkpoints also keep the reason when an ignore-file
+  setting prevents a reliable file count. Clear the named setting and try again.
+  Technical details: checkpoints add optional `git.reason`; index checks retain
+  their existing result shape. An uncertain `core.excludesFile` origin is also
+  recorded, and unavailable Git fields remain null.
+
 - **Installed wrapper and supervisor commands use isolated Python** so a local
   `agenttalk` file or package does not replace the installed package. Choose
   `supervise --init --source-checkout --force` for a deliberate source launch. Existing
