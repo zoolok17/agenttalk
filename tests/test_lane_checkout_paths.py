@@ -1821,6 +1821,8 @@ def test_an_empty_registry_key_gets_the_placeholder_not_another_lanes_id():
 # ======================================================================================================================
 
 BAD, OTHER = "bad", "other"
+# #834: the advice for a row copied from another lane
+COPIED_ROW_ADVICE = "restore this lane's own record or remove the lane and provision it again"
 RELATIVE_CANONICALS = ["absent-relative-canonical", "./dot/relative", "sub/dir/checkout"]
 if os.name == "nt":
     RELATIVE_CANONICALS += ["C:drive-relative", "\\rooted-without-drive"]
@@ -1979,7 +1981,7 @@ def test_lane_check_names_the_selected_registry_key(keyed, capsys, embedded):
     assert _run(store, "lane", "check", "--id", BAD) == 2
     err = capsys.readouterr().err
     # #834: a record whose inside id is not its key is refused for that first, naming the key.
-    assert f"lane row {BAD} holds" in err and "repair lane_id in that row of lanes.json" in err, err
+    assert f"lane row {BAD} holds" in err and COPIED_ROW_ADVICE in err, err
     assert f"lane abandon --id {OTHER}" not in err
     assert lanes.lanes_path(store).read_bytes() == before
 
@@ -2016,7 +2018,7 @@ def test_the_verifier_refuses_a_row_whose_own_lane_id_is_another_lanes_before_an
     with pytest.raises(lanes.LaneError) as caught:
         cli._verify_lane_worktree(store, row, lane_id=BAD)
     assert f"lane row {BAD} holds the lane id {OTHER}" in str(caught.value)
-    assert "repair lane_id in that row of lanes.json" in str(caught.value)
+    assert COPIED_ROW_ADVICE in str(caught.value)
     assert folder.is_dir()
 
 
@@ -2719,7 +2721,7 @@ def test_a_row_saved_with_a_relative_canonical_gets_exit_2_and_a_repair_that_nam
         _assert_old_row_refusal(err)
     else:
         found = "holds no lane id" if embedded is _MISSING else f"holds the lane id {OTHER}"
-        assert f"lane row {BAD} {found}" in err and "repair lane_id in that row of lanes.json" in err, err
+        assert f"lane row {BAD} {found}" in err and COPIED_ROW_ADVICE in err, err
         assert "lane abandon --id" not in err
     assert lanes.lanes_path(store).read_bytes() == before
 

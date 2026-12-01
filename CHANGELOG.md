@@ -38,7 +38,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   delivered under the other id (no delivery file is written for the wrong lane), and `lane recover`, `restamp`,
   `workspace` and `approve-shared` refuse it too. `wrap --lane-id` refuses to start a session on it, before it takes
   the lane's token: a record copied from another lane used to start the session in that lane's checkout. Nothing
-  repairs it silently: correct `lane_id` in that row of lanes.json. `lane status` lists it under its own name with a
+  repairs it silently. If only the id is wrong, correct `lane_id` in that row of lanes.json; if the row was copied
+  from another lane, restore this lane's own record or remove the lane and provision it again, because changing only
+  `lane_id` would point this lane at the other lane's checkout. `lane status` lists it under its own name with a
   DAMAGED line, so two lines no longer carry the same lane name, and its `--json` output is unchanged. The overlap
   check no longer skips a record whose inside id names the lane being checked, so a real overlap is not hidden.
   Healthy lanes behave as before. Technical: `lanes.row_identity_reason` (shared with the checkout check from #771);

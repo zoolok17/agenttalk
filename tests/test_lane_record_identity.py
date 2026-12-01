@@ -22,6 +22,8 @@ from test_lanes import _branch, _branch_tips, _commit, _git, _repo, _run_raw
 
 MISMATCH = "lane row l1 holds the lane id l2; the two must match"
 MISSING = "lane row l1 holds no lane id"
+# the advice for a row copied from another lane
+COPIED_ROW_ADVICE = "restore this lane's own record or remove the lane and provision it again"
 
 
 def _assign(root: Path, base: str, lane_id: str, path: str, *, worktree: bool = True) -> None:
@@ -122,7 +124,7 @@ def test_834_abandon_refuses_a_damaged_record_and_marks_nothing(estate, capsys, 
 
     err = capsys.readouterr().err
     assert code == 2, err
-    assert _reason(kind) in err and "repair lane_id in that row of lanes.json" in err, err
+    assert _reason(kind) in err and COPIED_ROW_ADVICE in err, err
     assert _snapshot(root, store, l1, l2) == before
 
 
@@ -367,7 +369,7 @@ def test_834_r1_a_record_damaged_between_publication_and_clean_up_is_refused_and
     err = capsys.readouterr().err
     assert damaged, "the injected step never ran"
     assert code != 0, err
-    assert _reason(kind) in err and "repair lane_id in that row of lanes.json" in err, err
+    assert _reason(kind) in err and COPIED_ROW_ADVICE in err, err
     assert lanes.lanes_path(store).read_bytes() == damaged["bytes"]  # no cleanup_failed, no error saved
     assert not matched_after_damage, "the damaged record reached the clean-up's launch matching"
     row = _rows(store)["lanes"]["l1"]
@@ -413,7 +415,7 @@ def test_834_r1_the_clean_up_checkpoint_does_not_write_into_a_record_damaged_dur
     err = capsys.readouterr().err
     assert damaged, "the injected step never ran"
     assert code != 0, err
-    assert _reason(kind) in err and "repair lane_id in that row of lanes.json" in err, err
+    assert _reason(kind) in err and COPIED_ROW_ADVICE in err, err
     assert lanes.lanes_path(store).read_bytes() == damaged["bytes"]
     row = _rows(store)["lanes"]["l1"]
     assert row.get("worktree_state") != lanes.STATUS_CLEANUP_FAILED and "worktree_cleanup_error" not in row
@@ -473,7 +475,7 @@ def test_834_r2_wrap_on_a_lane_refuses_a_damaged_record_and_starts_no_child(esta
 
     assert not (l1 / "child-was-here.txt").exists() and not (l2 / "child-was-here.txt").exists(), "a child started"
     assert result.returncode != 0, result.stderr
-    assert MISMATCH in result.stderr and "repair lane_id in that row of lanes.json" in result.stderr, result.stderr
+    assert MISMATCH in result.stderr and COPIED_ROW_ADVICE in result.stderr, result.stderr
     assert _snapshot(root, store, l1, l2) == before
     assert lanes.lanes_path(store).read_bytes() == before[0]
     from agenttalk import lane_occupancy
@@ -529,7 +531,7 @@ def test_834_r2_wrap_refuses_a_record_damaged_after_the_lane_token_is_taken(esta
     assert damaged, "the injected step never ran"
     assert not (l1 / "child-was-here.txt").exists() and not (l2 / "child-was-here.txt").exists(), "a child started"
     assert code != 0, err
-    assert MISMATCH in err and "repair lane_id in that row of lanes.json" in err, err
+    assert MISMATCH in err and COPIED_ROW_ADVICE in err, err
     assert lanes.lanes_path(store).read_bytes() == damaged["bytes"]
 
 
