@@ -419,3 +419,63 @@ def test_834_r1_the_clean_up_checkpoint_does_not_write_into_a_record_damaged_dur
     assert row.get("worktree_state") != lanes.STATUS_CLEANUP_FAILED and "worktree_cleanup_error" not in row
     assert l1.is_dir() and (l1 / "src" / "core" / "one" / "y.py").exists()
     assert _snapshot(root, store, l2)[1:] == l2_before
+
+
+# 12 ------------------------------------------------------------------- fix round 2: wrap --lane-id starts a session
+_CHILD = """import os, sys
+open(os.path.join(os.getcwd(), "child-was-here.txt"), "w").write(os.getcwd())
+"""
+
+
+@pytest.mark.parametrize("kind", ["copy", "inside-id"], ids=["whole-copied-row", "id-only"])
+def test_834_r2_wrap_on_a_lane_refuses_a_damaged_record_and_starts_no_child(estate, tmp_path, kind):
+    """The maintainers' reader (P1): B's whole saved row copied under key A, then a real `wrap --lane-id a` with a
+    harmless child: the child started in B's checkout. The id-only control keeps A's paths, so it did not show it. Now
+    both are refused with the identity reason before the lane token is taken: no child starts, nothing is written in
+    either checkout, lanes.json is unchanged and no token is left."""
+    import os
+    import subprocess
+    import sys
+
+    root, store, l1, l2 = estate
+    _damage(store, kind)
+    before = _snapshot(root, store, l1, l2)
+    child = tmp_path / "child.py"
+    child.write_text(_CHILD, encoding="utf-8")
+    src = Path(__file__).resolve().parents[1] / "src"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("AGENTTALK_")}
+    env.update(PYTHONPATH=str(src), AGENTTALK_PY=sys.executable, PYTHONDONTWRITEBYTECODE="1")
+
+    result = subprocess.run(  # noqa: S603 - test-only, fixed argv
+        [
+            sys.executable,
+            "-m",
+            "agenttalk",
+            "--root",
+            str(root),
+            "wrap",
+            "--for",
+            "dev",
+            "--cli",
+            "claude",
+            "--lane-id",
+            "l1",
+            "--",
+            getattr(sys, "_base_executable", sys.executable),
+            str(child),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        cwd=str(root),
+        timeout=180,
+    )
+
+    assert not (l1 / "child-was-here.txt").exists() and not (l2 / "child-was-here.txt").exists(), "a child started"
+    assert result.returncode != 0, result.stderr
+    assert MISMATCH in result.stderr and "repair lane_id in that row of lanes.json" in result.stderr, result.stderr
+    assert _snapshot(root, store, l1, l2) == before
+    assert lanes.lanes_path(store).read_bytes() == before[0]
+    from agenttalk import lane_occupancy
+
+    assert lane_occupancy.peek(store, "l1") is None, "an occupancy token was left on the lane"
