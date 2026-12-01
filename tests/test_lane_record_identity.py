@@ -252,7 +252,7 @@ def test_834_recover_refuses_a_damaged_record_and_changes_nothing(estate, capsys
 @pytest.mark.parametrize(
     "command",
     [
-        ["lane", "restamp", "--id", "l1", "--reason", "identity test"],
+        ["lane", "restamp", "--id", "l1", "--from", "lead", "--reason", "identity test"],
         ["lane", "workspace", "--id", "l1"],
     ],
     ids=["restamp", "workspace"],
