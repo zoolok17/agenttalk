@@ -531,3 +531,56 @@ def test_834_r2_wrap_refuses_a_record_damaged_after_the_lane_token_is_taken(esta
     assert code != 0, err
     assert MISMATCH in err and "repair lane_id in that row of lanes.json" in err, err
     assert lanes.lanes_path(store).read_bytes() == damaged["bytes"]
+
+
+@pytest.mark.parametrize("kind", ["copy", "inside-id"], ids=["whole-copied-row", "id-only"])
+def test_834_r2_wrap_refuses_a_damaged_record_before_it_takes_the_lane_token(
+    estate, tmp_path, monkeypatch, capsys, kind
+):
+    """The first read: a record already damaged when wrap starts is refused before the lane token is taken, so no
+    claim is made on the lane in its name (the lead's ruling: the preflight row, before `lane_occupancy.hold`)."""
+    import sys
+
+    from agenttalk import cli, lane_occupancy
+
+    root, store, l1, l2 = estate
+    _damage(store, kind)
+    before = lanes.lanes_path(store).read_bytes()
+    child = tmp_path / "child.py"
+    child.write_text(_CHILD, encoding="utf-8")
+    real_hold = lane_occupancy.hold
+    held = []
+
+    def hold(store_, lane_id):
+        held.append(lane_id)
+        return real_hold(store_, lane_id)
+
+    monkeypatch.setattr(lane_occupancy, "hold", hold)
+    capsys.readouterr()
+    try:
+        code = cli.main(
+            [
+                "--root",
+                str(root),
+                "wrap",
+                "--for",
+                "dev",
+                "--cli",
+                "claude",
+                "--lane-id",
+                "l1",
+                "--",
+                getattr(sys, "_base_executable", sys.executable),
+                str(child),
+            ]
+        )
+    finally:
+        token = lane_occupancy._HELD.pop("l1", None)
+        if token is not None:
+            lane_occupancy._close(token)
+    err = capsys.readouterr().err
+
+    assert held == [], "the lane token was taken for a damaged record"
+    assert code != 0 and MISMATCH in err, err
+    assert not (l1 / "child-was-here.txt").exists() and not (l2 / "child-was-here.txt").exists()
+    assert lanes.lanes_path(store).read_bytes() == before
