@@ -67,7 +67,7 @@ def test_the_reference_is_stamped_listed_and_pinned_with_the_skill_text() -> Non
     assert "_shared/references/project-profile.md" in pinning and "profile-ref <blob>" in pinning
 
 
-# ---- agenttalk's own profile -------------------------------------------------------------------------------------------
+# ---- agenttalk's own profile -------------------------------------------------------------------------------------
 
 def _table_rows(prefix: str) -> list[list[str]]:
     rows = []
@@ -99,8 +99,11 @@ def _modules() -> set[str]:
 
 def _patterns() -> dict[str, list[str]]:
     # `__init__` in a row names the root package `agenttalk` itself.
-    return {row[0]: ["agenttalk" if name == "__init__" else "agenttalk." + name for name in re.findall(r"`([^`]+)`", row[3])]
-            for row in _table_rows("A")}
+    patterns = {}
+    for row in _table_rows("A"):
+        names = re.findall(r"`([^`]+)`", row[3])
+        patterns[row[0]] = ["agenttalk" if name == "__init__" else "agenttalk." + name for name in names]
+    return patterns
 
 
 def _owners(module: str, patterns: dict[str, list[str]]) -> list[str]:
@@ -128,7 +131,8 @@ def test_every_module_belongs_to_exactly_one_area_and_every_pattern_matches_some
     for area, names in patterns.items():
         for name in names:
             base = name[:-2] if name.endswith(".*") else name
-            assert any(m == base or (name.endswith(".*") and m.startswith(base + ".")) for m in modules), f"{area}: {name}"
+            matches = any(m == base or (name.endswith(".*") and m.startswith(base + ".")) for m in modules)
+            assert matches, f"{area}: {name}"
 
 
 def test_the_root_package_has_an_exact_area_and_the_profile_counts_every_module() -> None:
