@@ -6878,6 +6878,7 @@ def _lane_checkpoint_cleanup(store, lane_id: str, pending: dict, *,
         lane = (data.get("lanes") or {}).get(lane_id)
         if not isinstance(lane, dict) or not _lane_transaction_matches(lane, pending):
             raise lane_mod.LaneError("lane instance changed before cleanup checkpoint")
+        lane_mod.require_row_identity(lane_id, lane)  # #834: never written into once damaged
         lane["cleanup_pending"] = not success
         lane["worktree_state"] = (
             lane_mod.STATUS_DELIVERED if success else lane_mod.STATUS_CLEANUP_FAILED
