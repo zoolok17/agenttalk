@@ -31,6 +31,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A seat that asked a question is now told to read the answer before it carries on or reports (#988, in
+  part).** A seat that asked the lead a question in the middle of a task could keep working and report that
+  no answer came, while the answer sat unread in its inbox. agenttalk already showed the answer in `status`,
+  `threads` and `wait`, but nothing told the seat to look. The send and listen skills now say: do not continue
+  the work that depends on the answer, and do not send your task-response, until you have read it. A seat
+  that is not wrapped waits for it with `wait --to-request <q-id>`, or at the latest reads the REPLY-WAITING
+  row in `threads`; a wrapped seat sends the question with `--await-reply` and ends its turn. Nothing to do.
+  A warning from `reply` when such an answer is still unread is tracked separately.
+  Technical details: the rule is in `agenttalk.send.md` and `agenttalk.listen.md` and their Codex versions,
+  and `tests/test_skill_own_question_answer.py` keeps the four copies the same. A wait scoped to the question
+  shows the answer but leaves it unread for `status` and `threads` until `drain`. The four skills keep their
+  0.105 review stamp, because only this rule was added; the stamp records a full review.
+
 - **Doctor now reports a damaged supervisor script instead of stopping (#974).** If its recorded source mode is missing, duplicated or malformed, or the script is unreadable or not UTF-8, doctor shows the problem and how to regenerate the scripts.
 
 - **Refused repository reads now name the setting that stopped them (#966).**

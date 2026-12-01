@@ -71,6 +71,19 @@ when the recipient(s) really owe an answer, and tell the user the
 question is now pending. If the answer is needed before you continue,
 use `agenttalk-handoff` instead.
 
+**If you asked a question whose answer you need**, do not continue the work
+that depends on it, and do not send your task-response, until you have read
+the answer:
+
+- Not wrapped: wait for it with `python -I -m agenttalk wait --for "$SELF" --to-request <q-id>`.
+  At the latest, before your task-response, run `python -I -m agenttalk threads --for "$SELF"`
+  and read any `REPLY-WAITING` row, then drain it once you have acted on it
+  (`python -I -m agenttalk drain --for "$SELF"`). A scoped wait shows the answer but leaves it
+  unread: `status` and `threads` keep reporting it until you drain.
+- Wrapped (the turn runs under `python -I -m agenttalk wrap`): send the question with
+  `--await-reply` and end your turn; the wrapper brings the answer as your next
+  turn. Never run `threads`, `wait` or `drain` inside a wrapped turn.
+
 For request/response (e.g. "ask claude-rev to review X then wait"),
 use `agenttalk-handoff`. To act as a passive listener, use
 `agenttalk-listen`.
