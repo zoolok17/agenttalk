@@ -113,6 +113,8 @@ def test_wip_rechecks_after_successful_commit(tmp_path, monkeypatch, late):
             mutations.append(argv)
             committed |= "commit" in argv
             return subprocess.CompletedProcess(argv, 0, "", "")
+        if "--show-origin" in argv:  # #962: core.excludesFile is set nowhere
+            return subprocess.CompletedProcess(argv, 1, b"", b"")
         assert "status" in argv
         status_checked = True
         return subprocess.CompletedProcess(argv, 0, "", "")

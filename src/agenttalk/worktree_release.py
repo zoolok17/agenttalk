@@ -972,6 +972,8 @@ def _check_worktree(cfg: janitor.JanitorConfig, target: Path, default: str) -> t
     entries = _read_git(target, "ls-files", "-v", "-z").split("\0")
     if any(entry and (entry[0].islower() or entry[0] == "S") for entry in entries):
         raise Refused("index has assume-unchanged or skip-worktree entries; clear the flags and inspect the files")
+    if why := janitor.index_safety.excludes_file_reason(target):  # new files could be hidden from the status (#962)
+        raise Refused(why)
     status = _read_git(target, "status", "--porcelain", "--untracked-files=all")
     if status:
         raise Refused("worktree has uncommitted changes or untracked files")

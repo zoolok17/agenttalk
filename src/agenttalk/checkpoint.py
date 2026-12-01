@@ -26,6 +26,7 @@ from agenttalk import conversation_size as convsize
 from agenttalk import signing as signing_mod
 from agenttalk import threads as th
 from agenttalk._atomic import write_text as _atomic_write_text
+from agenttalk.git_index_safety import excludes_file_reason, git_repository_override
 from agenttalk.store import (
     Message,
     Store,
@@ -518,6 +519,8 @@ def collect_bus_state(store: Store, agent: str) -> dict:
 
 
 def _git_output(root: Path, *args: str) -> str | None:
+    if git_repository_override() is not None:
+        return None
     try:
         completed = subprocess.run(  # noqa: S603,S607  # nosec B603 B607
             ["git", "-C", str(root), *args],
@@ -542,7 +545,7 @@ def collect_git_state(root: Path) -> dict:
     if not head:
         return {"head": None, "branch": None, "dirty_files": None}
     branch = _git_output(root, "rev-parse", "--abbrev-ref", "HEAD")
-    status = _git_output(
+    status = None if excludes_file_reason(root) else _git_output(  # a hidden new file must not read as zero (#962)
         root,
         "status",
         "--porcelain",

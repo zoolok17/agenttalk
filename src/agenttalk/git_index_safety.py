@@ -36,6 +36,55 @@ def git_override_text(name: str) -> str:  # why nothing was done; it names the v
             f"{name}, then try again")
 
 
+EXCLUDES_FROM_ENVIRONMENT = (
+    "Git's core.excludesFile comes from the environment (GIT_CONFIG_PARAMETERS or GIT_CONFIG_COUNT, set directly or "
+    "through an include.path they carry), so the file it names could hide new files from this check; the checkout is "
+    "not reported clean. Unset those variables, then try again")
+EXCLUDES_FROM_CONFIG_VARIABLE = (
+    "Git's core.excludesFile comes from the file that {name} points at, so it could hide new files from this check; "
+    "the checkout is not reported clean. Unset {name}, or put the setting in your normal global Git config, then try "
+    "again")
+EXCLUDES_UNKNOWN = (
+    "could not check where Git's core.excludesFile comes from, so new files might be hidden from this check; the "
+    "checkout is not reported clean")
+# A scope Git reports for a config file that a variable redirects: the variable that does it.
+_REDIRECTING_VARIABLE = {b"global": "GIT_CONFIG_GLOBAL", b"system": "GIT_CONFIG_SYSTEM"}
+
+
+def excludes_file_reason(folder, environ=os.environ) -> str | None:
+    """Why a status read of `folder` cannot be trusted to show new files (#962), or None. Git itself says where
+    core.excludesFile comes from, as a scope and an origin: scope `command` is the environment (GIT_CONFIG_PARAMETERS,
+    GIT_CONFIG_COUNT pairs, and any include.path they carry) and could name a file holding `*`; scope `global` or
+    `system` while GIT_CONFIG_GLOBAL or GIT_CONFIG_SYSTEM is set is a file a variable chose, so it refuses too;
+    a repository's own config, and the user's own global or system files, pass; set nowhere is exit 1 with no output.
+    The question is put with GIT_CONFIG removed from its own environment only: that variable makes `git config` read
+    one file instead of the usual ones but is ignored by `git status`, so keeping it would answer for a configuration
+    status does not read. Every carrier the question must find stays.
+    Only those answers pass: an empty success, a scope that is not recognised, a failed read and a Git older than 2.26
+    (which has no --show-scope) are never "fine". Nothing about the setting's value is parsed here."""
+    command = ["git", "-C", str(folder), "config", "--show-scope", "--show-origin", "--get", "core.excludesFile"]
+    try:
+        # Fixed read-only Git command, with no shell or user-selected operation.
+        result = subprocess.run(  # noqa: S603,S607  # nosec B603 B607
+            command, capture_output=True, timeout=15,
+            env={k: v for k, v in environ.items() if k.upper() != "GIT_CONFIG"})
+    except (OSError, subprocess.SubprocessError):
+        return EXCLUDES_UNKNOWN
+    if result.returncode == 1 and not result.stdout and not result.stderr:
+        return None
+    if result.returncode != 0 or not isinstance(result.stdout, bytes):
+        return EXCLUDES_UNKNOWN
+    scope = result.stdout.split(b"	", 1)[0]
+    if scope == b"command":
+        return EXCLUDES_FROM_ENVIRONMENT
+    if scope in (b"local", b"worktree"):
+        return None
+    if scope in _REDIRECTING_VARIABLE:
+        name = _REDIRECTING_VARIABLE[scope]
+        return EXCLUDES_FROM_CONFIG_VARIABLE.format(name=name) if name in environ else None
+    return EXCLUDES_UNKNOWN
+
+
 STORE_WITHOUT_REPOSITORY = (
     "the store folder has no Git repository of its own: Git finds another one above it, and this command would prune "
     "and count that repository's checkout registrations as the store's; nothing was read or changed. Give the store "
@@ -66,6 +115,9 @@ class Inspection:
 
 
 def _checkout_root(root, *, env=None):
+    override = git_repository_override(os.environ if env is None else env)
+    if override is not None:
+        raise ValueError(git_override_text(override))
     command = ["git", "-C", str(root), "rev-parse", "--show-toplevel"]
     # Fixed read-only Git command, with no shell or user-selected operation.
     result = subprocess.run(command, capture_output=True, timeout=15, env=env)  # noqa: S603  # nosec B603
@@ -106,6 +158,9 @@ def store_repository_text(root) -> str | None:
 
 
 def _records(root, option, *, env=None):
+    override = git_repository_override(os.environ if env is None else env)
+    if override is not None:
+        raise ValueError(git_override_text(override))
     command = ["git", "-C", str(root), "ls-files", "--cached", option, "-z", "--full-name"]
     # Fixed read-only Git command, with no shell or user-selected operation.
     result = subprocess.run(  # noqa: S603  # nosec B603

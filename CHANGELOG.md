@@ -10,6 +10,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Each Windows test leg in CI now runs as six jobs instead of four, so no job gets near its time limit
+  (#378).** On Windows, CI runs the whole test suite twice for each Python version, once from the source and
+  once from the built package, and each run was split into two groups of test files, one job each. One group
+  kept growing: in scheduled run 46253439182 it took 8,636 seconds (about 144 minutes) against a limit of
+  150 minutes, and no other way of dividing the files into two groups could keep both under the 120-minute
+  target, because together they took 14,423 seconds in that run. Now each run is split into three groups:
+  two fixed lists of files, and a third holding every other file, which is where new test files land.
+  Measured against five recent runs, the slowest group would take at most 5,219 seconds (about 87 minutes).
+  The required `dev-gate aggregate` check now expects all six jobs of every Windows leg. As before, it fails
+  when a job is missing, doubled or from another commit, when a run's three groups do not add up to the
+  whole suite, or when the three package jobs tested different packages. Linux and macOS are unchanged.
+  Nothing to do; `agenttalk dev-gate --ci-leg windows/<python> --part <part>` accepts the two new parts.
+  Technical details: the new parts are `source-c` and `wheel-c` (`checks.pytest.windows_parts`); group C is
+  `checks.pytest.windows_group_c` in `dev-gate.json`, and `tests/test_lane_checkout_paths.py` moved there
+  from group A; group B is still every file not listed in A or C; group C's log is `logs/<check-id>-C.log`.
+  The run IDs and the projection are recorded in `windows_timeout_reason`; see `docs/DEV-GATE.md`.
+
 ### Fixed
 
 - **Source-mode supervisor setup now checks the source checkout (#976).**
@@ -40,6 +59,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the seat, but the generated supervisor only checks that `-I -m agenttalk --version` runs.
   If the runtime check cannot run, it reports the cause rather than assuming
   the package is missing.
+
+- **Repository evidence now stays tied to the checkout being checked (#963).** Before, inherited Git settings could make checkpoints, outside lesson packs, assurance scans, index checks and comprehension privacy checks use another repository's evidence. Now those reads refuse or report unknown; a blocked read cannot count as clean or mean that Git is absent. Clear the named setting or run outside the Git hook before retrying. Readers that already discard inherited Git settings keep working, including callers that pass a cleaned environment.
+
 - **A capacity reading nested too deeply no longer crashes status or capacity (#871).** A damaged
   capacity reading file holding JSON nested so deeply that Python cannot read it made `agenttalk
   status`, `status --json` and `agenttalk capacity` stop with an error, and made the dashboard fail the
@@ -131,6 +153,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   results file, so no test name or failure text is written there. The source package now ships the scheduled-task check.
 - **The manual no longer promises more than the store fence does (#960).** It said that nothing is listed, read or written before the fence refuses. Now it says that the refusal comes before any file is read, written, removed or backed up, and names two things the check can still do: it follows a path's links, which reads folder metadata (never contents) wherever they lead, and on Windows a path that points at a network share can contact that host before the refusal. Nothing in agenttalk's behaviour changes. The decision is recorded in #913.
 - **`janitor` and `lane gc` now refuse a store folder that has no Git repository of its own (#965).** If the folder with `.agenttalk` sat inside another repository without its own `.git`, Git found the outer repository from there, and these two commands pruned its checkout registrations and counted them as the store's. Now they stop with exit code 2 and one message, before reading or changing anything: run `git init` in the store folder, or move the store to the top of its repository. They also stop, and say so, when Git cannot be started, does not answer, or finds a repository above the store folder but gives no top level for it (a bare repository), instead of assuming the store owns its repository; only Git's own "not a git repository" counts as no repository. Lanes are unchanged: `lane assign`, `deliver` and `abandon` keep working in such a store, as before, and so does a store that is its own repository, a linked worktree, or a folder with no repository at all. Reported as #946.
+- **A Git setting carried by the environment can no longer make a checkout with new work look clean (#971).** `core.excludesFile` set through `GIT_CONFIG_PARAMETERS` or a numbered `GIT_CONFIG_COUNT` pair (directly, or through an `include.path` they carry), or in a config file that `GIT_CONFIG_GLOBAL` or `GIT_CONFIG_SYSTEM` points at, even when `GIT_CONFIG` points the check at some other file, naming a file that holds `*`, hides an unsaved new file from `git status`, so the janitor, the command line's clean check and the release status line could call the checkout clean (nothing was deleted: the removal path keeps ignored content). Now they ask Git where `core.excludesFile` comes from: if it comes from the environment, or Git cannot say, the checkout is not reported clean (an answer Git gives that cannot be told from a normal one counts as "cannot be verified"). The assurance record's clean flag and a saved checkpoint's changed-file count follow the same rule: they say "unknown" instead of clean or zero. The release refusal, and the janitor's refusal after it saves tracked work, name the setting (and the variable, never its value) and say to unset it. Git tells the environment apart from your own files by the scope it reports, which needs Git 2.26 or newer; with an older Git these checks cannot say where the setting comes from, so they report "cannot be verified" and do not call a checkout clean. Limit: `HOME` and `XDG_CONFIG_HOME` say where your own Git files are, including Git's default ignore file, so a setting found there counts as yours and passes. Some other checks (the command line's clean check, worktree removal and the janitor's other reads) report only that cleanliness is unknown, without the reason. A global or system ignore file of your own, and other environment settings, work as before; nothing that writes changed. Reported as #962.
 
 ## [0.106.0] - 2026-11-27
 

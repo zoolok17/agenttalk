@@ -46,7 +46,7 @@ def test_dev_gate_reference_tracks_the_committed_authority_split() -> None:
     assert "Python 3.10 and 3.14" in reference
     assert "Python 3.10 through 3.13" in reference
     flat = " ".join(reference.split())
-    assert "one for each part of each Windows leg, 24 in all" in flat
+    assert "one for each part of each Windows leg, 32 in all" in flat
     assert "`linux/3.12`" in reference
 
 
@@ -64,11 +64,12 @@ def test_dev_gate_reference_and_manifest_are_shipped_in_the_sdist() -> None:
 def test_378_reference_describes_groups_selection_proof_times_and_retained_limits():
     reference = Path("docs/DEV-GATE.md").read_text(encoding="utf-8")
     spec = json.loads(Path("dev-gate.json").read_text())["checks"]["pytest"]
-    assert all(f"`{path}`" in reference for path in spec["windows_group_a"])
+    assert all(f"`{path}`" in reference for path in [*spec["windows_group_a"], *spec["windows_group_c"]])
     for phrase in (
-        "`source-a`, `source-b`, `wheel-a` and `wheel-b`",
+        "`source-a`, `source-b`, `source-c`, `wheel-a`, `wheel-b` and `wheel-c`",
         "`checks.pytest.windows_parts`",
-        "a missing half never passes",
+        "`checks.pytest.windows_group_c`",
+        "a missing part never passes",
         "the same SHA-256",
         "New test files land",
         "with no overlap",

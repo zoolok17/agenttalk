@@ -2965,7 +2965,7 @@ def cmd_comprehension(args: argparse.Namespace) -> int:
             # right question to ask.
             outcome = scan_pipeline.run_scan(root)
         except VcsPrivacyRefused as exc:
-            if not args.acknowledge_unignored_private_store:
+            if not exc.acknowledge_allowed or not args.acknowledge_unignored_private_store:
                 sys.stderr.write(f"agenttalk: {exc}\n")
                 return 2
             # --work-id is already guaranteed present here - the upfront
@@ -3260,6 +3260,8 @@ def _git(root, argv: list[str], *, raw=False) -> tuple[int, str | bytes]:
     """Run a read-only git command in ``root``; (rc, stdout) or (-1, "") on any
     failure. argv is a fixed list (never shell); git is the only tool invoked."""
     if index_safety.git_repository_override():  # the store's own repository or nothing: "could not run" (#942)
+        return -1, b"" if raw else ""
+    if argv == index_safety.STATUS_ARGS and index_safety.excludes_file_reason(root):  # new files could be hidden (#962)
         return -1, b"" if raw else ""
     import subprocess  # nosec B404  # local import keeps the dependency optional
     try:
