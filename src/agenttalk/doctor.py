@@ -2716,7 +2716,7 @@ def _check_supervisor_script_guard(store: Store) -> Check | None:
         return None
     try:
         text = p.read_text(encoding="utf-8-sig")
-    except OSError as e:
+    except (OSError, UnicodeError) as e:
         return Check(
             name="supervisor_script",
             status="warn",

@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Doctor now reports a damaged supervisor script instead of stopping (#974).** If its recorded source mode is missing, duplicated or malformed, or the script is unreadable or not UTF-8, doctor shows the problem and how to regenerate the scripts.
+
 - **Refused repository reads now name the setting that stopped them (#966).**
   Checkpoint JSON and the three Git index checks previously reported missing
   information without its cause. They now name the refusing repository override,

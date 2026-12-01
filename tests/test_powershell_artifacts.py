@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
 import pytest
 
+from agenttalk import cli
 from agenttalk import supervisor as sup
 from agenttalk import supervisor_lifecycle
 from agenttalk.store import Store, _process_start_token
@@ -207,3 +209,89 @@ def test_invalid_marker_requires_explicit_repair_before_refresh(tmp_path: Path) 
     assert quarantined is not None and quarantined.exists()
     assert not marker.exists()
     sup.refresh_artifacts(store, python_exe=r"C:\PythonB\python.exe")
+
+
+@pytest.mark.parametrize("damage", ["missing", "duplicate", "malformed"])
+@pytest.mark.parametrize("json_output", [False, True], ids=["human", "json"])
+def test_doctor_reports_damaged_supervisor_source_mode(tmp_path, capsys, damage, json_output):
+    store = _store(tmp_path)
+    sup.init(store)
+    script = store.dir / "supervisor.ps1"
+    data = script.read_bytes()
+    original = b"$SrcOnPyPath = $false"
+    assert data.count(original) == 1
+    replacement = {
+        "missing": b"",
+        "duplicate": original + b"\n" + original,
+        "malformed": b"$SrcOnPyPath = $maybe",
+    }[damage]
+    script.write_bytes(data.replace(original, replacement))
+    capsys.readouterr()
+
+    args = ["--root", str(tmp_path), "doctor"]
+    if json_output:
+        args.append("--json")
+    assert cli.main(args) == 2
+    output = capsys.readouterr().out
+    if json_output:
+        report = json.loads(output)
+        artifact = next(check for check in report["checks"] if check["name"] == "powershell_artifacts")
+        assert artifact["status"] == "error"
+        text = artifact["details"] + " " + artifact["fix"]
+    else:
+        text = output
+    assert "supervisor.ps1" in text
+    assert "source mode" in text
+    assert "--init --force" in text
+    assert "--source-checkout" in text
+
+
+def test_damaged_source_mode_can_be_refreshed(tmp_path):
+    store = _store(tmp_path)
+    sup.init(store)
+    script = store.dir / "supervisor.ps1"
+    script.write_bytes(script.read_bytes().replace(b"$SrcOnPyPath = $false", b"$SrcOnPyPath = $maybe"))
+
+    with pytest.raises(sup.ArtifactValidationError, match="stale or mixed"):
+        sup.validate_artifact_bundle(store)
+    sup.init(store, force=True)
+    assert sup.inspect_artifact_bundle(store)["ok"]
+
+
+@pytest.mark.parametrize("damage", ["non-utf8", "unreadable"])
+@pytest.mark.parametrize("json_output", [False, True], ids=["human", "json"])
+def test_doctor_reports_unreadable_supervisor_source_mode(tmp_path, capsys, monkeypatch, damage, json_output):
+    store = _store(tmp_path)
+    sup.init(store)
+    script = store.dir / "supervisor.ps1"
+    if damage == "non-utf8":
+        script.write_bytes(script.read_bytes() + b"\xff")
+    else:
+        real_read = Path.read_text
+
+        def read_text(path, *args, **kwargs):
+            if path == script:
+                raise OSError("simulated unreadable supervisor")
+            return real_read(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", read_text)
+    capsys.readouterr()
+
+    args = ["--root", str(tmp_path), "doctor"]
+    if json_output:
+        args.append("--json")
+    assert cli.main(args) == 2
+    output = capsys.readouterr().out
+    if json_output:
+        report = json.loads(output)
+        artifact = next(check for check in report["checks"] if check["name"] == "powershell_artifacts")
+        assert artifact["status"] == "error"
+        guard = next(check for check in report["checks"] if check["name"] == "supervisor_script")
+        assert guard["status"] == "warn"
+        text = artifact["details"] + " " + artifact["fix"]
+    else:
+        text = output
+    assert "supervisor.ps1" in text
+    assert "source mode" in text
+    assert "--init --force" in text
+    assert "--source-checkout" in text
