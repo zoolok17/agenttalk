@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `supervise --init --source-checkout` refuses when its Python cannot resolve
   `src/agenttalk`, rather than recording source mode while using an installed copy.
   Doctor also reports an error when older source-mode scripts resolve another copy.
+  It checks the wrapper's Python options and reports invalid probe settings.
   Use a source checkout or omit `--source-checkout` to use the installed package.
   If the selected Python cannot run, use a working Python to run
   `python -m agenttalk supervise --init --force --source-checkout`. Script

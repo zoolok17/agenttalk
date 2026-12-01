@@ -2991,9 +2991,16 @@ def _check_supervised_codex(store: Store, *, runner=None, runtime_checker=None) 
         cwd = Path(agent_cfg.get("cwd") if isinstance(agent_cfg.get("cwd"), str) else store.root)
         env, env_warnings = _probe_env(store, rec, agent_cfg)
         if source_mode:
+            prefix = ()
+            if rec["wrapped"]:
+                candidate, _ = sup._effective_launch_candidate(
+                    agent_cfg, population="regular", agent=name, root=store.root, source_checkout=True,
+                )
+                if candidate is not None and candidate.module_args_from is not None:
+                    prefix = candidate.argv[:candidate.module_args_from]
             try:
                 sup._require_source_checkout(store, env.get("AGENTTALK_PY") or rec["agenttalk_py"],
-                                             launch_env=env, cwd=cwd)
+                                             launch_env=env, cwd=cwd, prefix=prefix)
             except sup.ArtifactValidationError as exc:
                 return Check(name="supervised_codex", status="error", details=str(exc),
                              fix="Fix the reported Python or source checkout, then regenerate scripts if needed.")

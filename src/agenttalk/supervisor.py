@@ -15940,6 +15940,7 @@ def refresh_artifacts(
 
 def _require_source_checkout(
     store: Store, python_exe: str, *, launch_env: dict[str, str] | None = None, cwd: Path | None = None,
+    prefix: Sequence[str] = (),
 ) -> None:
     """Check the chosen interpreter resolves the explicitly requested checkout."""
     src = store.root / "src"
@@ -15964,10 +15965,12 @@ def _require_source_checkout(
     )
     try:
         result = subprocess.run(  # noqa: S603  # nosec B603
-            [python_exe, "-c", probe], cwd=cwd or store.root, env=env,
+            [python_exe, *prefix, "-c", probe], cwd=cwd or store.root, env=env,
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=10, check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
+    except ValueError as exc:
+        raise ArtifactValidationError("invalid Python path or launch environment") from exc
     except (OSError, subprocess.SubprocessError) as exc:
         raise ArtifactValidationError(python_remedy) from exc
     if result.returncode != 0:
