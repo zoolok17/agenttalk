@@ -2804,7 +2804,7 @@ def _probe_env(store: Store, launch: dict, agent_cfg: dict,
         "AGENTTALK_ROOT": str(store.root),
         "AGENTTALK_PY": str(launch["agenttalk_py"]),
     }
-    if launch.get("wrapped") and sup.resolve_window_style(supervisor_config or {}, agent_cfg)[0] == "Hidden":
+    if sup.resolve_window_style(supervisor_config or {}, agent_cfg)[0] == "Hidden":
         managed[sup._NO_CHILD_WINDOW_ENV] = "1"
     from agenttalk.supervisor import recorded_source_mode
     src = _source_checkout_src(store.root) if recorded_source_mode(store) else None
