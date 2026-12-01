@@ -358,6 +358,9 @@ def check_close_submodules(root, *, env=None, _root_verified=False) -> Inspectio
                     raise ValueError("submodule is not its own checkout")
                 if check_hidden_index(folder, env=env).state != "safe":
                     return Inspection("hidden", SUBMODULE_NOT_CLEAN)
+                reason = excludes_file_reason(folder, environ=env if env is not None else os.environ)
+                if reason:
+                    return Inspection("unverifiable", reason)
                 # Fixed read-only Git command, with no shell or user-selected operation.
                 result = subprocess.run(  # noqa: S603,S607  # nosec B603 B607
                     ["git", "-C", str(folder), "--no-replace-objects", "-c", "core.useReplaceRefs=false", *STATUS_ARGS],
