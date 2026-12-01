@@ -479,3 +479,55 @@ def test_834_r2_wrap_on_a_lane_refuses_a_damaged_record_and_starts_no_child(esta
     from agenttalk import lane_occupancy
 
     assert lane_occupancy.peek(store, "l1") is None, "an occupancy token was left on the lane"
+
+
+def test_834_r2_wrap_refuses_a_record_damaged_after_the_lane_token_is_taken(estate, tmp_path, monkeypatch, capsys):
+    """The second read: wrap reads the record again under the lane token, and that row gives the launch folder. A row
+    copied from lane l2 after the first read (here right after the token is taken) must be refused too: no child
+    starts in either checkout and lanes.json keeps the bytes the damage left."""
+    import sys
+
+    from agenttalk import cli, lane_occupancy
+
+    root, store, l1, l2 = estate
+    child = tmp_path / "child.py"
+    child.write_text(_CHILD, encoding="utf-8")
+    real_hold = lane_occupancy.hold
+    damaged = {}
+
+    def hold_then_damage(store_, lane_id):
+        result = real_hold(store_, lane_id)
+        _damage(store, "copy")
+        damaged["bytes"] = lanes.lanes_path(store).read_bytes()
+        return result
+
+    monkeypatch.setattr(lane_occupancy, "hold", hold_then_damage)
+    capsys.readouterr()
+    try:
+        code = cli.main(
+            [
+                "--root",
+                str(root),
+                "wrap",
+                "--for",
+                "dev",
+                "--cli",
+                "claude",
+                "--lane-id",
+                "l1",
+                "--",
+                getattr(sys, "_base_executable", sys.executable),
+                str(child),
+            ]
+        )
+    finally:
+        held = lane_occupancy._HELD.pop("l1", None)
+        if held is not None:
+            lane_occupancy._close(held)
+    err = capsys.readouterr().err
+
+    assert damaged, "the injected step never ran"
+    assert not (l1 / "child-was-here.txt").exists() and not (l2 / "child-was-here.txt").exists(), "a child started"
+    assert code != 0, err
+    assert MISMATCH in err and "repair lane_id in that row of lanes.json" in err, err
+    assert lanes.lanes_path(store).read_bytes() == damaged["bytes"]
