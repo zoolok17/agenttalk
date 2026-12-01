@@ -146,6 +146,76 @@ def _committed_unpublished_delivery(
     return store, lane_id, worktree, head, finals[0]
 
 
+def _issue_852_pending(tmp_path, monkeypatch, placeholder=True, relative_worktree=True):
+    root = tmp_path / "store"
+    root.mkdir()
+    monkeypatch.chdir(root)
+    real_canonical = lanes.canonical_host_path
+    with monkeypatch.context() as older:
+        older.setattr(lanes, "canonical_host_path", lambda value: real_canonical(
+            os.fspath(value).replace("{ROOT}", str(root))))
+        canonical = (lambda wt: "{ROOT}/" + wt.relative_to(root).as_posix()) if placeholder else None
+        return _committed_unpublished_delivery(root, older, canonical=canonical, relative_worktree=relative_worktree)
+
+
+@pytest.mark.parametrize("placeholder", [True, False], ids=["root-placeholder", "absolute-control"])
+def test_852_committed_retry_uses_store_root_not_current_folder(tmp_path, monkeypatch, capsys, placeholder):
+    store, lane_id, _checkout, head, artifact = _issue_852_pending(tmp_path, monkeypatch, placeholder)
+    before = artifact.read_bytes()
+    pending = lanes.load_lanes(store)["lanes"][lane_id]["publish_pending"]
+    snapshot = pending["lane_snapshot"]
+    assert not os.path.isabs(snapshot["worktree_path"])
+    if placeholder:
+        assert snapshot["worktree_toplevel_canonical"].startswith("{ROOT}/")
+    sibling = tmp_path / "sibling"
+    sibling.mkdir()
+    monkeypatch.chdir(sibling)
+    capsys.readouterr()
+    assert cli.main(["--root", str(store.root), "lane", "deliver", "--id", lane_id, "--from", "dev"]) == 0
+    row = lanes.load_lanes(store)["lanes"][lane_id]
+    assert row["status"] == lanes.STATUS_DELIVERED and row["publish_pending"] is False
+    assert artifact.read_bytes() == before
+    lanes.validate_delivery_artifact(artifact, lane_id=lane_id, head_sha=head, store=store)
+    assert not list((store.dir / "lane-deliveries").rglob(".recovery-quarantine*"))
+
+
+@pytest.mark.parametrize("relative_worktree", [True, False], ids=["relative", "absolute"])
+@pytest.mark.parametrize("active_changed", [True, False], ids=["changed-active-set", "unchanged-active-set"])
+def test_852_unresolvable_store_root_keeps_committed_evidence(
+    tmp_path, monkeypatch, capsys, relative_worktree, active_changed
+):
+    store, lane_id, _checkout, _head, artifact = _issue_852_pending(
+        tmp_path, monkeypatch, relative_worktree=relative_worktree)
+    before = artifact.read_bytes()
+    before_row = lanes.lanes_path(store).read_bytes()
+    real_strict = cli._strict_real
+
+    def cannot_resolve(path, **kwargs):
+        if Path(path) == store.root:
+            raise OSError("injected root resolution failure")
+        return real_strict(path, **kwargs)
+
+    monkeypatch.setattr(cli, "_strict_real", cannot_resolve)
+    if active_changed:
+        monkeypatch.setattr(lanes, "active_lane_fingerprints", lambda *args, **kwargs: ["changed"])
+    capsys.readouterr()
+    assert cli.main(["--root", str(store.root), "lane", "deliver", "--id", lane_id, "--from", "dev"]) != 0
+    assert "evidence is kept" in capsys.readouterr().err
+    assert artifact.read_bytes() == before
+    assert lanes.lanes_path(store).read_bytes() == before_row
+    assert not list((store.dir / "lane-deliveries").rglob(".recovery-quarantine*"))
+
+
+def test_852_different_canonical_still_refuses(tmp_path):
+    from test_lanes import _assign_worktree, _repo
+
+    root, base = _repo(tmp_path)
+    row = _assign_worktree(root, base, "mismatch")
+    row["worktree_toplevel_canonical"] = str(root / "other")
+    with pytest.raises(lanes.LaneError, match="stored worktree canonical path no longer matches"):
+        cli._verify_lane_worktree(Store(root), row, lane_id="mismatch", check_paths=False)
+
+
 @pytest.mark.parametrize("field", ["worktree_path", "worktree_toplevel_canonical"])
 @pytest.mark.parametrize("damage", ["", 7])
 def test_the_cleanup_warning_after_a_successful_committed_delivery_names_a_next_step_that_runs(
