@@ -328,7 +328,8 @@ def test_834_r1_a_record_damaged_between_publication_and_clean_up_is_refused_and
     """The maintainers' reader: delivery re-reads the record for its clean-up after publication. If the inside id is
     changed or removed in between (here by a step injected right after the publication is recorded), the clean-up
     used to go on, exit 0, and save `cleanup_failed` and an error into the damaged record. Now it refuses with the
-    identity reason and a non-zero exit, and leaves the record exactly as the damage left it."""
+    identity reason and a non-zero exit before the clean-up matches launches against it, and leaves the
+    record exactly as the damage left it."""
     from agenttalk import cli
 
     root, store, l1, l2 = estate
@@ -349,6 +350,15 @@ def test_834_r1_a_record_damaged_between_publication_and_clean_up_is_refused_and
         return result
 
     monkeypatch.setattr(cli, "_lane_checkpoint_publication", publish_then_damage)
+    real_launch_use = cli._lane_worktree_launch_use
+    matched_after_damage = []
+
+    def launch_use(*args, **kwargs):
+        if damaged:  # the clean-up matched launches against the damaged record
+            matched_after_damage.append(1)
+        return real_launch_use(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "_lane_worktree_launch_use", launch_use)
     l2_before = _snapshot(root, store, l2)[1:]
     capsys.readouterr()
 
@@ -359,6 +369,7 @@ def test_834_r1_a_record_damaged_between_publication_and_clean_up_is_refused_and
     assert code != 0, err
     assert _reason(kind) in err and "repair lane_id in that row of lanes.json" in err, err
     assert lanes.lanes_path(store).read_bytes() == damaged["bytes"]  # no cleanup_failed, no error saved
+    assert not matched_after_damage, "the damaged record reached the clean-up's launch matching"
     row = _rows(store)["lanes"]["l1"]
     assert row.get("worktree_state") != lanes.STATUS_CLEANUP_FAILED and "worktree_cleanup_error" not in row
     assert l1.is_dir() and (l1 / "src" / "core" / "one" / "y.py").exists()
