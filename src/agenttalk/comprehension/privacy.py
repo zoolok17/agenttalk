@@ -304,6 +304,13 @@ def _check_ignore_one(root: Path, relative_path: str) -> tuple[bool, str | None]
     ``--stdin``, itself requiring the query path over NUL-terminated
     stdin rather than a command-line argument) - unambiguous regardless
     of what characters ``<source>`` itself contains."""
+    override = git_repository_override()
+    if override is not None:
+        raise VcsPrivacyRefused(
+            f"{override} is set; clear it and run again", vcs_kind="git", acknowledge_allowed=False)
+    reason = excludes_file_reason(root)
+    if reason:
+        raise VcsPrivacyRefused(reason, vcs_kind="git", acknowledge_allowed=False)
     result = _run_git_with_stdin(
         root, "check-ignore", "--no-index", "-v", "-z", "--stdin",
         input_text=relative_path + "\0",
@@ -475,6 +482,10 @@ def verify_store_ignored(
                     "location; refusing rather than trusting git's answer about a path "
                     "that does not denote where the content actually is", vcs_kind="git",
                 )
+    override = git_repository_override()
+    if override is not None:
+        raise VcsPrivacyRefused(
+            f"{override} is set; clear it and run again", vcs_kind="git", acknowledge_allowed=False)
     reason = excludes_file_reason(root)
     if reason:
         raise VcsPrivacyRefused(reason, vcs_kind="git", acknowledge_allowed=False)
