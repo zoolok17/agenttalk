@@ -208,3 +208,96 @@ def test_797_real_posix_files_named_like_windows_paths_are_safe(tmp_path):
     assert git_index_safety.check_hidden_index(root).state == "safe"
     _git(root, "update-index", "--skip-worktree", "--", "C:x")
     assert git_index_safety.check_hidden_index(root).state == "hidden"
+
+
+# ------------------------------------------------------------------------- fix round 1: what `worktree add` reads
+
+
+def _lane_traces(root: Path, lane_id: str) -> tuple[bool, str, list[str]]:
+    """What a lane assignment leaves in Git and on disk: the lane branch, the registered checkouts, the folders."""
+    branch = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "--verify", "--quiet", f"refs/heads/lane/{lane_id}"], capture_output=True
+    ).returncode == 0
+    registered = subprocess.run(
+        ["git", "-C", str(root), "worktree", "list", "--porcelain"], capture_output=True, text=True
+    ).stdout
+    folders = sorted(p.name for p in (root / ".worktrees").iterdir()) if (root / ".worktrees").exists() else []
+    return branch, registered, folders
+
+
+def _assign_leaves_nothing(root: Path, base: str, capsys) -> str:
+    """Runs the real `lane assign` and checks it refused and left nothing behind: no lane row, no lane branch, no new
+    registered checkout, no new folder."""
+    before = _lane_traces(root, "stat")
+    assert before[0] is False
+    capsys.readouterr()
+    code = _run_raw(_786_assign_args(root, base, "stat"), root)
+    err = capsys.readouterr().err
+    assert code == 2, err
+    assert _lane_traces(root, "stat") == before
+    assert "stat" not in (lanes.load_lanes(Store(root)).get("lanes") or {})
+    return err
+
+
+def test_797r1_lane_assign_reads_core_ignorestat_as_worktree_add_does_when_git_config_points_elsewhere(
+    tmp_path, capsys, monkeypatch
+):
+    """Witness (a): the repository has core.ignoreStat on, and GIT_CONFIG names a file that turns it off. GIT_CONFIG
+    redirects `git config` alone; `git worktree add` still reads the repository's setting. The check now asks Git
+    without GIT_CONFIG, so it sees what the checkout will get, and refuses before anything is created."""
+    root, base = _fresh_repo(tmp_path / "store")
+    _git(root, "config", "core.ignoreStat", "true")
+    elsewhere = tmp_path / "ignorestat-off.gitconfig"
+    elsewhere.write_text("[core]\n\tignoreStat = false\n", encoding="utf-8")
+    with monkeypatch.context() as env:
+        env.setenv("GIT_CONFIG", str(elsewhere))
+        err = _assign_leaves_nothing(root, base, capsys)
+
+    assert "core.ignoreStat is on" in err
+
+
+@pytest.mark.parametrize("pattern", ["lane/**", "release/**"], ids=["lane-branches", "another-branch"])
+def test_797r1_lane_assign_refuses_an_onbranch_include_before_creating_anything(tmp_path, capsys, pattern):
+    """Witness (b), with no environment at all: an includeIf "onbranch:" section includes a file with core.ignoreStat
+    on. The primary branch reads it unset, but the new lane branch would turn it on. What a branch that does not exist
+    yet will read cannot be known, so any onbranch section is refused before anything is created."""
+    root, base = _fresh_repo(tmp_path / "store")
+    included = tmp_path / "ignorestat-on.gitconfig"
+    included.write_text("[core]\n\tignoreStat = true\n", encoding="utf-8")
+    _git(root, "config", f"includeIf.onbranch:{pattern}.path", included.as_posix())
+    assert subprocess.run(
+        ["git", "-C", str(root), "config", "--get", "core.ignoreStat"], capture_output=True
+    ).returncode == 1  # the primary branch reads it unset
+
+    err = _assign_leaves_nothing(root, base, capsys)
+
+    assert 'includeIf "onbranch:"' in err and f"onbranch:{pattern}" in err
+    assert "cannot be known before" in err and "nothing was created" in err
+
+
+def test_797r1_lane_assign_refuses_when_git_cannot_say_whether_an_onbranch_include_exists(
+    tmp_path, capsys, monkeypatch
+):
+    """Fail closed: a configuration Git cannot read (here a global file the command is pointed at) gives no answer to
+    the onbranch question, and the assignment is refused for that reason, before anything is created."""
+    root, base = _fresh_repo(tmp_path / "store")
+    broken = tmp_path / "broken.gitconfig"
+    broken.write_text("[core\n\tignoreStat = false\n", encoding="utf-8")
+
+    with monkeypatch.context() as env:
+        env.setenv("GIT_CONFIG_GLOBAL", str(broken))
+        err = _assign_leaves_nothing(root, base, capsys)
+
+    assert 'includeIf "onbranch:"' in err and "could not be checked" in err
+
+
+def test_797r1_a_git_config_file_that_worktree_add_never_reads_does_not_refuse_the_assignment(tmp_path, monkeypatch):
+    """The other side of witness (a): GIT_CONFIG names a file with core.ignoreStat on, the repository has it unset.
+    `git worktree add` does not read that file, so the checkout gets no assume-unchanged marks: assigned."""
+    root, base = _fresh_repo(tmp_path / "store")
+    elsewhere = tmp_path / "ignorestat-on.gitconfig"
+    elsewhere.write_text("[core]\n\tignoreStat = true\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG", str(elsewhere))
+
+    assert _run_raw(_786_assign_args(root, base, "stat"), root) == 0
+    assert _lane_traces(root, "stat")[0] is True
