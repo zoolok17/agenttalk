@@ -1007,7 +1007,11 @@ def release(cfg: janitor.JanitorConfig, target: Path | None, origin: str = "orig
                 _unchanged(ids)
                 size, head = _check_worktree(cfg, path, default)
                 if target is None:
-                    check_unused(cfg, [path])
+                    # #895: the release's own second look at the names its records named but that were missing, so
+                    # the preview does not promise a release that would refuse. It only reads: no lock, no claim.
+                    with _watching_absent() as seen:
+                        check_unused(cfg, [path])
+                    _still_absent(seen)
                     _unchanged(candidate_ids)
                     lines.append(f"WOULD RELEASE {path}: {size} bytes")
                     continue

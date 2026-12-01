@@ -65,6 +65,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their existing result shape. An uncertain `core.excludesFile` origin is also
   recorded, and unavailable Git fields remain null.
 
+- **The release preview no longer promises a release that would refuse (#895).** `agenttalk janitor --release-report`
+  said `WOULD RELEASE` without the release's last look at paths that a record names but that were missing when the
+  records were read; such a path can appear right after, even as a link to the checkout, and the release then keeps
+  the checkout. The preview now makes the same second look and says `KEPT` with the release's own reason ("exists
+  now", or that the path could not be looked at again); like any ordinary refusal in the preview, that exits 0. It
+  still only reads: no lane lock, no claim kept, nothing removed, and nothing written beyond its existing fetch of the
+  default branch. The preview stays an estimate at the time it checks; the release repeats every check. Technical:
+  `worktree_release.release` (the preview branch uses `_watching_absent` and `_still_absent`).
 - **Installed wrapper and supervisor commands use isolated Python** so a local
   `agenttalk` file or package does not replace the installed package. Choose
   `supervise --init --source-checkout --force` for a deliberate source launch. Existing
