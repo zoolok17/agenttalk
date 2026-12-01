@@ -4040,7 +4040,7 @@ def _changed_files(root: Path, *, changed_from: str | None, changed_to: str | No
     reason = excludes_file_reason(root)
     if reason == EXCLUDES_UNKNOWN:
         raise AssuranceUsageError(
-            "could not check Git configuration scope; Git older than 2.26 cannot report it. "
+            "could not check Git configuration scope (for example Git older than 2.26). "
             "Upgrade Git or check that its configuration can be read, then try again")
     if reason:
         raise AssuranceUsageError(reason)

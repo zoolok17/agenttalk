@@ -52,7 +52,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Technical: `git_index_safety.status_args`, `_records` and `_path`; `acceptance.verify_project`;
   `cli._verify_lane_worktree` and `_lane_refuse_ignore_stat`.
 
-- Assurance scans, submodule checks and comprehension privacy checks refuse when an environment-carried Git ignore setting could hide new files (#977). Assurance scans still run without Git; if Git cannot report the ignore setting origin, such as with Git older than 2.26, they explain why the changed files cannot be checked.
+- Assurance scans, submodule checks and comprehension privacy checks refuse when an environment-carried Git ignore setting could hide new files (#977). Assurance scans still run without Git; if Git cannot report the ignore setting origin (for example Git older than 2.26), they explain why the changed files cannot be checked.
 
 - **Doctor now reports a damaged supervisor script instead of stopping (#974).** If its recorded source mode is missing, duplicated or malformed, or the script is unreadable or not UTF-8, doctor shows the problem and how to regenerate the scripts.
 

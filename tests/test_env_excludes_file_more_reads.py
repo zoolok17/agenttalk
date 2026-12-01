@@ -143,7 +143,7 @@ def test_unverifiable_config_fails_closed(checkout, monkeypatch):
         return real_run(command, *args, **kwargs)
 
     monkeypatch.setattr(subprocess, "run", fail_origin)
-    with pytest.raises(assurance.AssuranceUsageError, match="older than 2.26"):
+    with pytest.raises(assurance.AssuranceUsageError, match=r"\(for example Git older than 2\.26\)"):
         assurance._changed_files(repo, changed_from=None, changed_to=None)
     with pytest.raises(VcsPrivacyRefused, match="could not check") as error:
         privacy.verify_store_ignored(repo, "private")
