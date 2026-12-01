@@ -60,7 +60,7 @@ import subprocess  # nosec B404 - invokes the real git binary for the VCS ignore
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from agenttalk.git_index_safety import git_repository_override
+from agenttalk.git_index_safety import excludes_file_reason, git_repository_override
 
 from .digests import root_binding_digest
 from .envelope import path_is_reparse_point_or_symlink
@@ -475,6 +475,9 @@ def verify_store_ignored(
                     "location; refusing rather than trusting git's answer about a path "
                     "that does not denote where the content actually is", vcs_kind="git",
                 )
+    reason = excludes_file_reason(root)
+    if reason:
+        raise VcsPrivacyRefused(reason, vcs_kind="git", acknowledge_allowed=False)
     result = _run_git(root, "ls-files", "--others", "--exclude-standard", "--", relative_store_dir)
     if result is None or result.returncode != 0:
         raise VcsPrivacyRefused(

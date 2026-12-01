@@ -327,6 +327,7 @@ def verify_project(repo, revision, *, live=True):
         _fail("project locator must name the checkout root", "acceptance_project_unverified")
     if live and (head if head is not None else git("rev-parse", "HEAD")) != project["revision"]:
         _fail("project HEAD must equal the verified SHA", "acceptance_project_unverified")
+    # This Git environment removes all GIT_ variables, including carried ignore settings.
     dirty = git("status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none") if live else ""
     if dirty:
         lines = dirty.splitlines()

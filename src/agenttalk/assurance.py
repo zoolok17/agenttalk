@@ -4034,6 +4034,9 @@ def _is_agenttalk_created_untracked_path(root: Path, relative: str) -> bool:
 
 def _changed_files(root: Path, *, changed_from: str | None, changed_to: str | None) -> list[str]:
     _refuse_git_override()
+    reason = excludes_file_reason(root)
+    if reason:
+        raise AssuranceUsageError(reason)
     git = shutil.which("git")
     if git is None:
         return []
