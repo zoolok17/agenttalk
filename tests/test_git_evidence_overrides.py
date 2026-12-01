@@ -64,6 +64,7 @@ def test_checkpoint_returns_unknown(repositories, override, empty, monkeypatch, 
         monkeypatch.setenv(override, "")
     assert checkpoint.collect_git_state(repositories[0][0]) == {
         "head": None, "branch": None, "dirty_files": None,
+        "reason": safety.git_override_text(override),
     }
 
 
@@ -84,7 +85,8 @@ def test_default_index_reads_are_unknown(repositories, override, reader, empty, 
         monkeypatch.setenv(override, "")
     result = reader(repositories[0][0])
     assert result.state == "unverifiable"
-    assert result.reason
+    assert result.reason == safety.git_override_text(override)
+    assert str(repositories[1][0]) not in result.reason
 
 
 @pytest.mark.parametrize("reader", [
@@ -138,13 +140,18 @@ def test_explicit_clean_environment_still_checks_requested_index(repositories, o
     assert safety.check_close_submodules(root, env=env, _root_verified=root_verified).state == "safe"
 
 
-def test_explicit_override_environment_is_unknown(repositories, monkeypatch, no_git):
-    monkeypatch.delenv("GIT_DIR", raising=False)
-    env = dict(os.environ, GIT_DIR=str(repositories[1][0] / ".git"))
+@pytest.mark.parametrize("name", safety.GIT_REPOSITORY_OVERRIDES)
+@pytest.mark.parametrize("empty", [False, True])
+def test_explicit_override_environment_is_unknown(repositories, monkeypatch, no_git, name, empty):
+    monkeypatch.delenv(name, raising=False)
+    env = {**os.environ, name: "" if empty else str(repositories[1][0] / ".git")}
     root = repositories[0][0]
     for root_verified in (False, True):
-        assert safety.check_hidden_index(root, env=env, _root_verified=root_verified).state == "unverifiable"
-        assert safety.check_close_submodules(root, env=env, _root_verified=root_verified).state == "unverifiable"
+        for reader in (safety.check_hidden_index, safety.check_close_submodules):
+            result = reader(root, env=env, _root_verified=root_verified)
+            assert result.state == "unverifiable"
+            assert result.reason == safety.git_override_text(name)
+            assert str(repositories[1][0]) not in result.reason
 
 
 def test_cleaned_runners_keep_reading_requested_repository(repositories, override):
