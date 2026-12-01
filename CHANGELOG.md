@@ -32,6 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Source-mode supervisor setup now checks the source checkout (#976).**
+  Doctor also checks wrapped Claude profiles and identifies inaccessible launch folders.
+  Its probe does not reproduce launch-time values such as the nonce, per-launch log paths or `AGENTTALK_SCRATCH`.
   `supervise --init --source-checkout` refuses when its Python cannot resolve
   `src/agenttalk`, rather than recording source mode while using an installed copy.
   Doctor also reports an error when older source-mode scripts resolve another copy.
