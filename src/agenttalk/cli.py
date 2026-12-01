@@ -16401,12 +16401,14 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
             # refuses this launch; one that arrives later finds a session on it. Held until this process ends.
             preflight = (lane_mod.load_lanes(store).get("lanes") or {}).get(lane_id)
             if isinstance(preflight, dict):
+                lane_mod.require_row_identity(lane_id, preflight)  # #834: before the token is taken
                 lane_mod.require_checkout_paths(preflight, lane_id=lane_id, root=store.root)
             lane_occupancy.hold(store, lane_id)
             data = lane_mod.load_lanes(store)
             lane = (data.get("lanes") or {}).get(lane_id)
             if not isinstance(lane, dict):
                 raise lane_mod.LaneError(f"lane {lane_id!r} has no active provisioned worktree")
+            lane_mod.require_row_identity(lane_id, lane)  # #834: the row the launch folder comes from
             lane_mod.require_checkout_paths(lane, lane_id=lane_id, root=store.root)
             if lane.get("status") != lane_mod.STATUS_ACTIVE:
                 raise lane_mod.LaneError(f"lane {lane_id!r} is not active for launch")
