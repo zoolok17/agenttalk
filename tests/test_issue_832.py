@@ -711,6 +711,84 @@ def test_984_doctor_reports_bad_profile_cwd(store, tmp_path, capsys, monkeypatch
     assert "made-up-secret-folder-details" not in output
 
 
+@pytest.mark.parametrize("json_output", [False, True])
+def test_991_omitted_cli_checks_claude_source(store, tmp_path, capsys, json_output):
+    _source_files(store)
+    runtime = tmp_path / "runtime"
+    venv.EnvBuilder(with_pip=False).create(runtime)
+    python = runtime / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    site = (runtime / "Lib/site-packages" if os.name == "nt" else
+            runtime / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages")
+    package = site / "agenttalk"
+    package.mkdir(parents=True)
+    (package / "__init__.py").touch()
+    supervisor.refresh_artifacts(store, python_exe=sys.executable, source_checkout=True)
+    args = ["-I", "-m", "agenttalk", "wrap", "--for", "alice", "--cli", "claude", "--loop", "--", "claude.exe"]
+    profile = {"wrapped": True, "launch": {"windows_file": str(python), "windows_args": args, "module_args_from": 1}}
+    (store.dir / "supervisor.json").write_text(json.dumps({"agents": {"alice": profile}}), encoding="utf-8")
+    cli.main(["--root", str(store.root), "doctor", *(["--json"] if json_output else [])])
+    output = capsys.readouterr().out
+    if json_output:
+        json.loads(output)
+    assert "needs a runnable agenttalk source tree" in output
+
+
+@pytest.mark.parametrize("prefix", [[], ["-I"]], ids=["source", "installed"])
+@pytest.mark.parametrize("json_output", [False, True])
+def test_991_wrapped_claude_session_args_are_probed(store, tmp_path, capsys, prefix, json_output):
+    _source_files(store)
+    runtime = tmp_path / "runtime-session"
+    venv.EnvBuilder(with_pip=False).create(runtime)
+    python = runtime / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    site = (runtime / "Lib/site-packages" if os.name == "nt" else
+            runtime / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages")
+    package = site / "agenttalk"
+    package.mkdir(parents=True)
+    (package / "__init__.py").touch()
+    supervisor.refresh_artifacts(store, python_exe=sys.executable, source_checkout=True)
+    args = [*prefix, "-m", "agenttalk", "wrap", "--for", "alice", "--cli", "claude", "--loop",
+            "--", "claude.exe", "{SESSION_ARGS}"]
+    profile = {"cli": "claude", "wrapped": True, "launch": {
+        "windows_file": str(python), "windows_args": args, "module_args_from": len(prefix)}}
+    (store.dir / "supervisor.json").write_text(json.dumps({"agents": {"alice": profile}}), encoding="utf-8")
+    cli.main(["--root", str(store.root), "doctor", *(["--json"] if json_output else [])])
+    output = capsys.readouterr().out
+    if json_output:
+        json.loads(output)
+    assert "session arguments are unavailable" not in output
+    assert ("needs a runnable agenttalk source tree" in output) is bool(prefix)
+
+
+@pytest.mark.parametrize("json_output", [False, True])
+def test_991_console_launcher_reports_probe_limit(store, capsys, json_output):
+    _source_files(store)
+    supervisor.refresh_artifacts(store, python_exe=sys.executable, source_checkout=True)
+    args = ["wrap", "--for", "alice", "--cli", "claude", "--loop", "--", "claude.exe"]
+    profile = {"cli": "claude", "wrapped": True, "launch": {"windows_file": "agenttalk.cmd", "windows_args": args}}
+    (store.dir / "supervisor.json").write_text(json.dumps({"agents": {"alice": profile}}), encoding="utf-8")
+    cli.main(["--root", str(store.root), "doctor", *(["--json"] if json_output else [])])
+    output = capsys.readouterr().out
+    if json_output:
+        json.loads(output)
+    assert "console launcher" in output.lower() and "not checked" in output.lower()
+    assert "cannot run python" not in output.lower()
+
+
+@pytest.mark.parametrize("json_output", [False, True])
+def test_991_invalid_cwd_reports_setting_without_value(store, capsys, json_output):
+    _source_files(store)
+    supervisor.refresh_artifacts(store, python_exe=sys.executable, source_checkout=True)
+    profile = {"cli": "codex", "cwd": "private-nul-\x00-value", "launch": {"windows_file": sys.executable}}
+    (store.dir / "supervisor.json").write_text(json.dumps({"agents": {"alice": profile}}), encoding="utf-8")
+    cli.main(["--root", str(store.root), "doctor", *(["--json"] if json_output else [])])
+    captured = capsys.readouterr()
+    if json_output:
+        json.loads(captured.out)
+    assert "cwd" in captured.out.lower() and "invalid" in captured.out.lower()
+    assert "private-nul" not in captured.out + captured.err
+    assert "traceback" not in (captured.out + captured.err).lower()
+
+
 @pytest.mark.parametrize("cli_name,wrapped", [("claude", True), ("codex", True), ("codex", False)])
 @pytest.mark.parametrize("style,override", [("hidden", None), ("normal", None), ("hidden", "0"), ("default", None)])
 def test_984_doctor_matches_hidden_claude_launch_environment(
