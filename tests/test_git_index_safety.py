@@ -72,7 +72,8 @@ def test_valid_listings(tmp_path, monkeypatch, listing):
         b"H \0",
         b"H /absolute\0",
         b"S ../escape\0",
-        b"S C:/outside\0",
+        # #797: a drive is unsafe only on Windows; on Linux and macOS "C:" is a legal folder name.
+        pytest.param(b"S C:/outside\0", marks=pytest.mark.skipif(os.name != "nt", reason="legal on POSIX")),
         b"H file\0\0",
         b"HH file\0",
     ],
