@@ -711,10 +711,10 @@ def test_984_doctor_reports_bad_profile_cwd(store, tmp_path, capsys, monkeypatch
     assert "made-up-secret-folder-details" not in output
 
 
-@pytest.mark.parametrize("cli_name", ["claude", "codex"])
-@pytest.mark.parametrize("style,override", [("hidden", None), ("normal", None), ("hidden", "0")])
+@pytest.mark.parametrize("cli_name,wrapped", [("claude", True), ("codex", True), ("codex", False)])
+@pytest.mark.parametrize("style,override", [("hidden", None), ("normal", None), ("hidden", "0"), ("default", None)])
 def test_984_doctor_matches_hidden_claude_launch_environment(
-    store, tmp_path, capsys, monkeypatch, cli_name, style, override,
+    store, tmp_path, capsys, monkeypatch, cli_name, wrapped, style, override,
 ):
     _source_files(store)
     shadow = tmp_path / "installed"
@@ -728,14 +728,17 @@ def test_984_doctor_matches_hidden_claude_launch_environment(
     monkeypatch.delenv("AGENTTALK_NO_CHILD_WINDOW", raising=False)
     supervisor.refresh_artifacts(store, python_exe=sys.executable, source_checkout=True)
     args = ["-m", "agenttalk", "wrap", "--for", "alice", "--cli", cli_name, "--loop", "--", "child.exe"]
-    profile = {"cli": cli_name, "wrapped": True, "window_style": style, "launch": {
-        "windows_file": sys.executable, "windows_args": args}}
+    profile = {"cli": cli_name, "wrapped": wrapped, "launch": {"windows_file": sys.executable}}
+    if wrapped:
+        profile["launch"]["windows_args"] = args
+    if style != "default":
+        profile["window_style"] = style
     if override is not None:
         profile["env"] = {"AGENTTALK_NO_CHILD_WINDOW": override}
     (store.dir / "supervisor.json").write_text(json.dumps({"agents": {"alice": profile}}), encoding="utf-8")
     env = os.environ.copy()
     env["PYTHONPATH"] = str(store.root / "src")
-    if style == "hidden":
+    if style in ("hidden", "default"):
         env["AGENTTALK_NO_CHILD_WINDOW"] = "1"
     if override is not None:
         env["AGENTTALK_NO_CHILD_WINDOW"] = override
@@ -743,8 +746,8 @@ def test_984_doctor_matches_hidden_claude_launch_environment(
         [sys.executable, "-c", "import agenttalk; print(agenttalk.__file__)"],
         cwd=store.root, env=env, capture_output=True, text=True, check=True,
     )
-    expected = package if style == "hidden" and override is None else store.root / "src" / "agenttalk"
+    expected = package if style in ("hidden", "default") and override is None else store.root / "src" / "agenttalk"
     assert Path(actual.stdout.strip()).samefile(expected / "__init__.py")
     cli.main(["--root", str(store.root), "doctor"])
     output = capsys.readouterr().out
-    assert ("needs a runnable agenttalk source tree" in output) is (style == "hidden" and override is None)
+    assert ("needs a runnable agenttalk source tree" in output) is (style in ("hidden", "default") and override is None)
