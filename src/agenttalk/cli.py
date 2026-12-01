@@ -3256,9 +3256,10 @@ def _iso_now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def _git(root, argv: list[str], *, raw=False) -> tuple[int, str | bytes]:
+def _git(root, argv: list[str], *, raw=False, env=None) -> tuple[int, str | bytes]:
     """Run a read-only git command in ``root``; (rc, stdout) or (-1, "") on any
-    failure. argv is a fixed list (never shell); git is the only tool invoked."""
+    failure. argv is a fixed list (never shell); git is the only tool invoked.
+    ``env`` replaces the inherited environment when given."""
     if index_safety.git_repository_override():  # the store's own repository or nothing: "could not run" (#942)
         return -1, b"" if raw else ""
     import subprocess  # nosec B404  # local import keeps the dependency optional
@@ -3269,7 +3270,7 @@ def _git(root, argv: list[str], *, raw=False) -> tuple[int, str | bytes]:
         p = subprocess.run(  # noqa: S603,S607  # nosec B603 B607
             ["git", "-C", str(root), *argv],
             capture_output=True, text=not raw, timeout=15,
-            encoding=None if raw else "utf-8", errors=None if raw else "replace",
+            encoding=None if raw else "utf-8", errors=None if raw else "replace", env=env,
         )
         return p.returncode, (p.stdout or (b"" if raw else ""))
     except (OSError, ValueError, subprocess.TimeoutExpired):
@@ -5985,8 +5986,26 @@ def _verify_lane_worktree(
 def _lane_refuse_ignore_stat(store) -> None:
     """#797: refuse a new lane checkout in a repository with `core.ignoreStat` on. Git then marks every file it writes
     assume-unchanged, so an edit in the new checkout would be hidden from `git status` from the start, and every later
-    check would have to refuse the lane. A value Git cannot read is refused too: nothing is known."""
-    rc, value = _git(store.root, ["config", "--bool", "--get", "core.ignoreStat"])
+    check would have to refuse the lane. A value Git cannot read is refused too: nothing is known.
+
+    Git is asked what `git worktree add` will read: GIT_CONFIG is removed from these reads' own environment only
+    (it makes `git config` read one file instead of the usual ones, and every other Git command ignores it); every
+    other carrier stays. An includeIf "onbranch:" section is refused first: it switches settings by branch, and what
+    the new lane branch will read cannot be known before that branch exists. Git that cannot answer refuses."""
+    env = {k: v for k, v in os.environ.items() if k.upper() != "GIT_CONFIG"}
+    rc, found = _git(store.root, ["config", "--show-origin", "--get-regexp", r"^includeif\.onbranch:"], env=env)
+    if rc == 0 and found.strip():
+        origin, _, entry = found.splitlines()[0].partition("\t")
+        raise lane_mod.LaneError(
+            f'the Git configuration holds an includeIf "onbranch:" section ({pc.line(entry.split(" ", 1)[0])} in '
+            f"{pc.line(origin)}): it switches settings by branch, so the settings of the new lane branch "
+            "(core.ignoreStat among them) cannot be known before that branch exists; nothing was created. Remove "
+            "that section, or move its settings out of it, then assign again")
+    if rc != 1 or found.strip():
+        raise lane_mod.LaneError(
+            f'whether the Git configuration holds an includeIf "onbranch:" section could not be checked (git '
+            f"rc={rc}); nothing was created. Fix the configuration so Git can read it, then assign again")
+    rc, value = _git(store.root, ["config", "--bool", "--get", "core.ignoreStat"], env=env)
     if rc == 1 or (rc == 0 and value.strip() == "false"):  # not set, or off
         return
     if rc == 0 and value.strip() == "true":

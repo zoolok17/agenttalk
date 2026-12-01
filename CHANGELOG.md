@@ -33,19 +33,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Lane and acceptance checks no longer pass a checkout whose work Git hides (#797).** Three ways of hiding
-  work still got through. (1) A file-system monitor named in a checkout's own Git settings (`core.fsmonitor`) can
-  tell `git status` that nothing changed when a file was edited, and Git runs that program while it reads: the
-  acceptance check of a project checkout and the lane check now read status with the monitor and the untracked cache
-  turned off, and the index listings these checks use no longer start it either. (2) The lane check (used by
-  `lane deliver`, `lane check`, the candidate search and `lane gc`) used a plain `git status`, so an edit hidden
-  behind assume-unchanged or skip-worktree passed it, and a lane could be delivered with that work left behind in
-  its checkout. It now runs the same hidden-index check as close and acceptance, refuses, and prints how to inspect
-  and clear the flags. (3) `lane assign` now refuses a repository with `core.ignoreStat` on, or a value Git cannot
-  read: Git would mark every file of the new checkout assume-unchanged, hiding edits there from the start; nothing
-  is created. Turn it off (`git config core.ignoreStat false`) and assign again. Also, on Linux and macOS a file
-  whose name looks like a Windows drive (`C:x`) or starts with a backslash is a legal name, and no longer makes the
-  hidden-index check give up; Windows still refuses both. The removal itself was already guarded and is unchanged.
+- **Lane and acceptance checks no longer pass a checkout whose work Git hides (#797).** Three ways of hiding work
+  still got through. (1) A file-system monitor named in a checkout's own Git settings (`core.fsmonitor`) can tell
+  `git status` that nothing changed when a file was edited, and Git runs that program while it reads: the acceptance
+  check of a project checkout and the lane check now read status with the monitor and the untracked cache turned off,
+  and the index listings these checks use no longer start it either. (2) The lane check (used by `lane deliver`,
+  `lane check`, the candidate search and `lane gc`) used a plain `git status`, so an edit hidden behind
+  assume-unchanged or skip-worktree passed it, and a lane could be delivered with that work left behind in its
+  checkout. It now runs the same hidden-index check as close and acceptance, refuses, and prints how to inspect and
+  clear the flags. (3) `lane assign` now refuses a repository with `core.ignoreStat` on, or a value Git cannot read:
+  Git would mark every file of the new checkout assume-unchanged, hiding edits there from the start; nothing is
+  created. Turn it off (`git config core.ignoreStat false`) and assign again. It reads the setting the new checkout
+  will get: a `GIT_CONFIG` variable, which only `git config` follows, no longer hides it. A configuration with an
+  `includeIf "onbranch:"` section is refused too, before anything is created: it switches settings by branch, and what
+  the new lane branch will read cannot be known before that branch exists. Also, on Linux and macOS a file whose name
+  looks like a Windows drive (`C:x`) or starts with a backslash is a legal name, and no longer makes the hidden-index
+  check give up; Windows still refuses both. The removal itself was already guarded and is unchanged.
   Technical: `git_index_safety.status_args`, `_records` and `_path`; `acceptance.verify_project`;
   `cli._verify_lane_worktree` and `_lane_refuse_ignore_stat`.
 
