@@ -6529,3 +6529,31 @@ def test_lane_status_json_names_the_key_of_a_record_stored_under_the_wrong_name(
     assert (
         rows and reason and all(row["record_key"] == lane_id and row["identity_problem"] == reason for row in rows)
     ), rows
+
+
+def _root_spelling(root: Path, folder: Path) -> str:
+    """`folder` written the way release writes a canonical path: `{ROOT}/` and the part below the store's folder."""
+    return "{ROOT}/" + Path(os.path.relpath(folder, root)).as_posix()
+
+
+def test_852_a_fresh_delivery_whose_row_names_its_own_checkout_with_root_is_published(tmp_path, capsys):
+    """The same rule on the fresh path: a row whose canonical path is a `{ROOT}/...` spelling of its own checkout is
+    read from the store's folder, so the delivery goes through with all its usual checks and its clean-up runs (it
+    was refused as a mismatch before). The checkout is inside the store, so the ownership proof holds."""
+    from test_lanes import _assign_worktree, _commit, _repo
+
+    root, base = _repo(tmp_path)
+    checkout = Path(_assign_worktree(root, base, "lane852")["worktree_path"])
+    _commit(checkout, "src/core/a.py", "base\nwork\n")
+    store = Store(root)
+    _update_row(store, "lane852", worktree_toplevel_canonical=_root_spelling(root, checkout))
+    capsys.readouterr()
+
+    rc = cli.main(["--root", str(root), "lane", "deliver", "--id", "lane852", "--from", "dev"])
+
+    out = capsys.readouterr()
+    assert rc == 0, out.err
+    assert "delivered lane lane852" in out.out
+    row = lanes.load_lanes(store)["lanes"]["lane852"]
+    assert row["status"] == lanes.STATUS_DELIVERED and row["publish_pending"] is False
+    assert not checkout.exists()
