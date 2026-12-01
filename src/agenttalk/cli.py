@@ -21693,7 +21693,9 @@ def build_parser() -> argparse.ArgumentParser:
                                      "is on origin's fetched default branch. Keeps the branch; never forces removal.")
     janitor_action.add_argument("--release-report", action="store_true",
                                 help="Fetch origin and list registered worktrees eligible for release, with sizes; "
-                                     "remove nothing. Exits 1 when a check of a worktree broke.")
+                                     "remove nothing. Exits 1 when a check of a worktree broke. An estimate at the "
+                                     "time it checks: `--release` repeats every check, and anything can change right "
+                                     "after either look. Its fetch updates Git's tracking ref for origin.")
     janitor_action.add_argument("--apply", action="store_true",
                           help="WIP-commit dirty registered worktrees on their own "
                                "branch (never the default branch), remove allow-listed "

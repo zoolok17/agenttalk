@@ -100,6 +100,16 @@ with (replace the placeholder with its path). Read the report again on the daily
 The report is a list to read, not a to-do list: a newly created checkout at the
 remote tip also qualifies. Confirm its author has finished before naming a path.
 
+The report is an estimate at the moment it checks, and it holds nothing for later.
+Like the release, it looks once more at any path that a record names and that was
+missing when the records were read, and keeps the checkout when that path exists
+now. The release then repeats every check, so it can still keep a checkout the
+report listed: a name, a link, a session, a record, the checkout or the remote can
+change right after either look, and even the release's last look cannot close that
+window entirely. The report takes no lane lock and keeps no claim; apart from its
+fetch of the default branch, which updates Git's tracking ref for `origin`, it
+writes nothing.
+
 Both commands fetch `origin` and use its advertised default branch. Release requires
 the checkout's exact HEAD to be an ancestor of that fetched branch; a squash merge
 is refused even if its files match. The branch and commits survive. The checkout must
