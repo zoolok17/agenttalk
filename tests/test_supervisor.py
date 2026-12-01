@@ -19,6 +19,7 @@ import signal
 import subprocess
 import sys
 import time
+import venv
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -869,6 +870,7 @@ def test_supervise_init_generates_and_is_idempotent(tmp_path: Path, capsys) -> N
     # the REAL exe via -FilePath/-ArgumentList (NOT Invoke-Expression), applies
     # + restores env, the dry-run hook, and preserves state on a failed launch.
     ps = (s.dir / "supervisor.ps1").read_text(encoding="utf-8")
+    assert "$AgenttalkModuleFlags = @(if ($SrcOnPyPath) { } else { '-I' })" in ps
     assert "supervise --plan --state-file" in ps
     assert "--record-events" in ps
     assert "--json" not in ps                       # blocker regression guard
@@ -905,6 +907,24 @@ def test_supervise_init_generates_and_is_idempotent(tmp_path: Path, capsys) -> N
     # idempotent: a second --init overwrites nothing
     assert _run(["supervise", "--init"], tmp_path) == 0
     assert "all files already exist" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("missing", [False, True], ids=["damaged", "deleted"])
+@pytest.mark.parametrize("action", ["--plan", "--refresh-scripts"])
+def test_bad_recorded_mode_requires_explicit_regeneration(tmp_path: Path, capsys, missing, action) -> None:
+    store = _team(tmp_path)
+    assert _run(["supervise", "--init", "--source-checkout"], tmp_path) == 0
+    capsys.readouterr()
+    script = store.dir / "supervisor.ps1"
+    if missing:
+        script.unlink()
+    else:
+        data = script.read_text(encoding="utf-8")
+        script.write_text(data.replace("$SrcOnPyPath = $true", "$SrcOnPyPath = broken"), encoding="utf-8")
+    assert _run(["supervise", action], tmp_path) == 3
+    captured = capsys.readouterr()
+    assert "--init --force" in captured.err
+    assert "Traceback" not in captured.err
 
 
 def test_supervisor_report_surfaces_kill_switch_and_mutations_refuse(
@@ -2416,8 +2436,11 @@ def test_agenttalk_shim_resolves_both_install_modes() -> None:
     shim = sup.agenttalk_shim(r"C:\py\python.exe")
     assert "-m agenttalk %*" in shim                       # pip-install path
     assert 'AGENTTALK_PYTHON=C:\\py\\python.exe' in shim    # known python baked
-    assert "src\\agenttalk\\__init__.py" in shim           # source-checkout guard
-    assert "PYTHONPATH" in shim
+    assert " -I -m agenttalk %*" in shim
+    assert "pip --user" in shim
+    assert "PYTHONPATH" not in shim
+    source = sup.agenttalk_shim(r"C:\py\python.exe", source_checkout=True)
+    assert "PYTHONPATH" in source and " -I -m agenttalk" not in source
     assert "AGENTTALK_SHIM_PARENT" not in shim
 
 
@@ -3554,7 +3577,7 @@ def test_ps_template_seeds_preflights_and_drops_baked_python_for_agent() -> None
     # the sandbox flags drift across Codex CLI releases and a hard-coded probe
     # false-fail-closed on valid agents.
     assert "$env:CODEX_HOME = $codexHome" in codex_branch    # still under the codex home
-    assert "& $AgenttalkPython -m agenttalk --version" in codex_branch
+    assert "& $AgenttalkPython @AgenttalkModuleFlags -m agenttalk --version" in codex_branch
     assert "& $file sandbox" not in codex_branch             # no codex sandbox probe
     assert "-P :workspace" not in codex_branch               # the drift-prone flag is gone
     # Phase C: a WRAPPED agent is preflighted before the codex branch using the
@@ -5035,6 +5058,17 @@ def _checkout_runtime_env(base: dict[str, str] | None = None) -> dict[str, str]:
     return env
 
 
+def _init_checkout_supervisor(root: Path) -> int:
+    return _run(["supervise", "--init", "--source-checkout"], root)
+
+
+def test_checkout_generated_supervisor_uses_source_mode(tmp_path: Path) -> None:
+    store = _team(tmp_path)
+    assert _init_checkout_supervisor(tmp_path) == 0
+    assert sup.recorded_source_mode(store)
+    assert sup.validate_artifact_bundle(store)["ok"]
+
+
 def _live_supervisor_config(*agents: str) -> dict:
     return {
         "agents": {
@@ -5129,7 +5163,7 @@ def _start_live_generated_supervisor(
         json.dumps(_live_supervisor_config("lead")),
         encoding="utf-8",
     )
-    assert _run(["supervise", "--init"], tmp_path) == 0
+    assert _init_checkout_supervisor(tmp_path) == 0
     _select_test_powershell(tmp_path, shell)
     log_path = tmp_path / "live-supervisor.log"
     log_handle = log_path.open("w", encoding="utf-8")
@@ -5260,7 +5294,7 @@ def test_generated_ps1_holds_poll_when_preplan_state_save_is_contended(
         json.dumps(config),
         encoding="utf-8",
     )
-    assert _run(["supervise", "--init"], tmp_path) == 0
+    assert _init_checkout_supervisor(tmp_path) == 0
     _select_test_powershell(tmp_path, shell)
     state_path = store.dir / "supervisor-state.json"
     initial = {"agents": {"worker": _ready(backoff_next_epoch=0)}}
@@ -5660,7 +5694,7 @@ def test_spawned_launch_is_not_acknowledged_when_record_launch_cannot_commit(
         }),
         encoding="utf-8",
     )
-    assert _run(["supervise", "--init"], tmp_path) == 0
+    assert _init_checkout_supervisor(tmp_path) == 0
     state_path = store.dir / "supervisor-state.json"
     state_path.write_text(
         json.dumps({
@@ -5808,7 +5842,7 @@ def test_generated_ps1_two_polls_do_not_duplicate_launch_after_postspawn_content
         "poll_seconds": 1,
     }
     (store.dir / "supervisor.json").write_text(json.dumps(config), encoding="utf-8")
-    assert _run(["supervise", "--init"], tmp_path) == 0
+    assert _init_checkout_supervisor(tmp_path) == 0
     _select_test_powershell(tmp_path, shell)
     state_path.write_text(
         json.dumps({
@@ -6104,7 +6138,7 @@ def test_generated_ps1_runs_bus_calls_without_console_script_on_path(tmp_path: P
     # A real supervisor.json (the shipped template uses an AGENT_NAME placeholder);
     # write it BEFORE --init so init leaves it intact and only emits the .ps1 + shim.
     (s.dir / "supervisor.json").write_text(json.dumps(_CONFIG), encoding="utf-8")
-    assert _run(["supervise", "--init"], tmp_path) == 0
+    assert _init_checkout_supervisor(tmp_path) == 0
     _select_test_powershell(tmp_path, shell)
     ps1 = s.dir / "supervisor.ps1"
     assert ps1.exists() and (s.dir / "bin" / "agenttalk.cmd").exists()
@@ -6123,6 +6157,476 @@ def test_generated_ps1_runs_bus_calls_without_console_script_on_path(tmp_path: P
     assert "is not recognized" not in combined and "CommandNotFound" not in combined, combined
     # the DryRun plan line for the dead worker actually printed (the bus call ran)
     assert "worker:" in res.stdout, f"no plan emitted; stdout={res.stdout!r} stderr={res.stderr!r}"
+
+
+_PY_NAME = r"(?:\w+:)?AgenttalkPython"
+# PowerShell names are not case sensitive, a variable can be braced or carry a scope (`$script:`), and the
+# operand of `&` can be the bare variable, the variable in quotes, or either in parentheses.
+_PY_VARIABLE = r"\$(?:\{" + _PY_NAME + r"\}|" + _PY_NAME + r"(?!\w))"
+_PY_OPERAND = r'(?:"' + _PY_VARIABLE + r'"|\(\s*(?:\[\w+\]\s*)?"?' + _PY_VARIABLE + r'"?\s*\)|' + _PY_VARIABLE + r")"
+_PY_RUNS_IT = r"(?:&\s*|(?:^|(?<=[\s;{(|]))\.\s+)" + _PY_OPERAND  # call operator or dot-source
+_PY_COMMAND = re.compile(_PY_RUNS_IT, re.IGNORECASE | re.MULTILINE)
+_PY_FLAGS_FOLLOW = re.compile(r"(?:\s|`)+@AgenttalkModuleFlags(?!\w)", re.IGNORECASE)
+_PY_ANY_USE = re.compile(r"(?<!\w)AgenttalkPython(?!\w)", re.IGNORECASE)
+_PY_COMMENT_LINE = re.compile(r"(?m)^[ \t]*#[^\r\n]*")
+_PY_DEFINITION_LINE = re.compile(r"(?m)^\$AgenttalkPython = '(?:''|[^'\r\n])*'[ \t]*$")
+# The two places the path is handed on as a value, not run. Each counts only as a whole statement in exactly this
+# shape, never as part of a longer expression (`& ($applied['AGENTTALK_PY'] = $AgenttalkPython) ...` runs it):
+# the line that puts it in the environment the agents get, and the argument line of the launch-request command,
+# which must be an argument of a call of the team's command shim.
+_PY_ENV_ASSIGNMENT_LINE = re.compile(r"(?m)^[ \t]*\$applied\['AGENTTALK_PY'\] = (\$AgenttalkPython)[ \t]*\r?$")
+_PY_LAUNCH_ARGUMENT_LINE = re.compile(r"(?m)^[ \t]*--launch-agenttalk-python (\$AgenttalkPython) `[ \t]*\r?$")
+_PY_SHIM_CALL = re.compile(r"&\s+\$AgenttalkCmd\s")
+# The value can be reached again later without the variable's name: through the hash table it was put in, or through
+# the environment the table is applied to.
+_PY_OTHER_NAMES = re.compile(
+    r"\$applied\[\s*['\"]AGENTTALK_PY['\"]\s*\]|\$env:AGENTTALK_PY\b|\bEnv:AGENTTALK_PY\b", re.IGNORECASE
+)
+# What `&` (or a dot at the start of a statement) may run besides the team Python with its flags. A target that is a
+# plain word (`git`) or a quoted text without a variable in it is a fixed program and passes; every other target can
+# hold the Python path, so it is reported unless its exact text is listed here, each with the reason it is safe.
+_PY_OTHER_TARGETS = {
+    "$AgenttalkCmd": "the team's own command shim, bin/agenttalk.cmd, which bakes the Python and the flags itself",
+    "$file": "the executable of the CLI an agent is launched with, run for its version in the launch preflight",
+    "$chmod.Source": "the chmod program Get-Command found, on a POSIX host",
+}
+_PY_CALL = re.compile(r"(?<![\w$&>])&(?!&)[ \t]*|(?:^|(?<=[;{(|]))[ \t]*\.[ \t]+(?=[$(\[\"'{])", re.MULTILINE)
+
+
+def _call_target(script: str, start: int) -> str:
+    """The text of what a call operator runs, from `start`: a variable with its members and indexes, a parenthesised
+    expression, a script block, a type call, a quoted text, or a plain word."""
+    index = start
+    if index >= len(script):
+        return ""
+    first = script[index]
+    if first in "([{":
+        closing = {"(": ")", "[": "]", "{": "}"}[first]
+        depth = 0
+        while index < len(script):
+            depth += script[index] == first
+            depth -= script[index] == closing
+            index += 1
+            if depth == 0:
+                break
+    elif first == "$":
+        found = re.compile(r"\$(?:\{[^}\r\n]*\}|[\w:?]+)").match(script, index)
+        index = found.end() if found else index + 1
+    elif first in "\"'":
+        end = script.find(first, index + 1)
+        index = len(script) if end == -1 else end + 1
+        return script[start:index]
+    else:
+        found = re.compile(r"[^\s|;)]+").match(script, index)
+        return found.group(0) if found else ""
+    while index < len(script):  # members, indexes and calls hanging off it
+        step = re.compile(r"\.\w+|::\w+|\[[^\]\r\n]*\]|\([^)\r\n]*\)").match(script, index)
+        if not step:
+            break
+        index = step.end()
+    return script[start:index]
+
+
+def _fixed_program(target: str) -> bool:
+    if not target:
+        return False
+    if target[0] == "'":
+        return target.endswith("'") and len(target) > 1
+    if target[0] == '"':
+        return target.endswith('"') and "$" not in target and "`" not in target
+    return target[0] not in "$([{" and "$" not in target
+
+
+def _statement_start_line(script: str, position: int) -> str:
+    """The first line of the statement `position` is on: statements go on over lines that end in a backtick."""
+    start = script.rfind("\n", 0, position) + 1
+    while start > 0:
+        before = script.rfind("\n", 0, start - 1) + 1
+        if not script[before:start].rstrip().endswith("`"):
+            break
+        start = before
+    end = script.find("\n", start)
+    return script[start : len(script) if end == -1 else end]
+
+
+def _python_variable_problems(script: str) -> list[str]:
+    """Every use of the team Python in a supervisor script that is not safe, as the lines they are on.
+
+    Safe is: the one line that sets the variable, a comment, the two whole-statement value uses above, running the
+    variable with the module flags (`& $AgenttalkPython @AgenttalkModuleFlags ...`, in any spelling of the name and
+    the call), and a call whose target is a fixed program or one of `_PY_OTHER_TARGETS`. Reported: a run without the
+    flags; every other mention of the variable (Start-Process, Invoke-Expression, a copy in another variable, a table
+    of arguments, a value use inside a longer expression); a later use of the value through the hash table or the
+    environment; and a call whose target can hold the path (`& $applied['AGENTTALK_PY']`, `& (...)`, `& $anything`)."""
+    safe: list[tuple[int, int]] = []
+    problems: list[int] = []
+    for pattern in (_PY_COMMENT_LINE, _PY_DEFINITION_LINE):
+        safe.extend(m.span() for m in pattern.finditer(script))
+    safe.extend(m.span() for m in _PY_ENV_ASSIGNMENT_LINE.finditer(script))  # the whole line, nothing around it
+    for m in _PY_LAUNCH_ARGUMENT_LINE.finditer(script):
+        if _PY_SHIM_CALL.search(_statement_start_line(script, m.start())):
+            safe.append((m.start(1), m.end(1)))
+    python_calls = set()
+    for m in _PY_COMMAND.finditer(script):
+        python_calls.add(m.start())
+        if _PY_FLAGS_FOLLOW.match(script, m.end()):
+            safe.append(m.span())
+        else:
+            problems.append(m.start())
+    for m in _PY_CALL.finditer(script):
+        operator_start = m.start() + (len(m.group(0)) - len(m.group(0).lstrip(" \t")))
+        if m.start() in python_calls or operator_start in python_calls:
+            continue
+        if _comment_covers(safe, m.start()):
+            continue
+        target = _call_target(script, m.end())
+        if target in _PY_OTHER_TARGETS or _fixed_program(target):
+            continue
+        problems.append(m.start())
+    covered = bytearray(len(script))
+    for start, end in safe:
+        covered[start:end] = b"\x01" * (end - start)
+    for pattern in (_PY_ANY_USE, _PY_OTHER_NAMES):
+        for m in pattern.finditer(script):
+            if not covered[m.start()]:
+                problems.append(m.start())
+    lines: list[str] = []
+    for position in sorted(problems):
+        line = script[script.rfind("\n", 0, position) + 1 :]
+        line = line.split("\n", 1)[0].strip()
+        if line not in lines:
+            lines.append(line)
+    return lines
+
+
+def _comment_covers(spans: list[tuple[int, int]], position: int) -> bool:
+    """True when `position` lies inside one of `spans` (used for whole-line comments)."""
+    return any(start <= position < end for start, end in spans)
+
+
+def _installed_supervisor_script(tmp_path: Path) -> str:
+    """The generated supervisor.ps1 of an installed (not source) team, read as text. Nothing is run."""
+    store = _team(tmp_path)
+    (store.dir / "supervisor.json").write_text(json.dumps(_CONFIG), encoding="utf-8")
+    sup.init(store, python_exe=str(tmp_path / "python.exe"), source_checkout=False)
+    return (store.dir / "supervisor.ps1").read_text(encoding="utf-8-sig")
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        "$AgenttalkPython",
+        '"$AgenttalkPython"',
+        "${AgenttalkPython}",
+        '"${AgenttalkPython}"',
+        "$script:AgenttalkPython",
+        "${script:AgenttalkPython}",
+        '"$script:AgenttalkPython"',
+        "$global:AgenttalkPython",
+        "$SCRIPT:agenttalkpython",
+        "($AgenttalkPython)",
+        "([string]$AgenttalkPython)",
+    ],
+)
+@pytest.mark.parametrize("operator", ["& ", "&", ". "])
+def test_python_call_scan_flags_every_spelling_without_the_flags_and_accepts_it_with_them(operator, spelling) -> None:
+    """#880: the team Python is run with `-I` (the module flags) or not at all, however the call is spelled."""
+    call = f"{operator}{spelling}"
+    unflagged = f"  $out = {call} -m agenttalk --version\n"
+    flagged = f"  $out = {call} @AgenttalkModuleFlags -m agenttalk --version\n"
+    continued = f"  $out = {call} `\n    @AgenttalkModuleFlags -m agenttalk --version\n"
+
+    assert _python_variable_problems(unflagged), call
+    assert _python_variable_problems(flagged) == [], call
+    assert _python_variable_problems(continued) == [], call
+    assert _python_variable_problems(flagged.replace("@AgenttalkModuleFlags", "@agenttalkmoduleflags")) == [], call
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Start-Process -FilePath $AgenttalkPython -ArgumentList $args",
+        "Start-Process $AgenttalkPython @AgenttalkModuleFlags",
+        '$startArgs = @{ FilePath = $AgenttalkPython; ArgumentList = @("-m", "agenttalk") }',
+        'Invoke-Expression "$AgenttalkPython -m agenttalk --version"',
+        'iex "${AgenttalkPython} -m agenttalk --version"',
+        "$py = $AgenttalkPython; & $py -m agenttalk --version",
+        "[System.Diagnostics.Process]::Start($AgenttalkPython, '-m agenttalk')",
+        "Invoke-Command -ScriptBlock { & $script:AgenttalkPython -m agenttalk }",
+        "& (Get-Command $AgenttalkPython) -m agenttalk",
+    ],
+)
+def test_python_call_scan_flags_the_other_ways_powershell_can_run_a_command_from_a_variable(line) -> None:
+    assert _python_variable_problems(f"  {line}\n"), line
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "$AgenttalkPython = 'C:\\Python\\python.exe'",
+        "  $applied['AGENTTALK_PY'] = $AgenttalkPython",
+        "  $prepText = & $AgenttalkCmd --root $Root supervise --prepare-launch-request `\n"
+        "    --request-id $rid --state-file $StatePath --now $now `\n"
+        "    --launch-agenttalk-python $AgenttalkPython `\n"
+        "    --launch-src-on-pythonpath ([string]$SrcOnPyPath).ToLowerInvariant()",
+        "  & $AgenttalkCmd @validateArgs | Out-Null",
+        "  & $file --version | Out-Null",
+        "  & $chmod.Source '700' $path",
+        "  & git status 2>&1 | Out-Null",
+        "  & 'C:\\tools\\x.exe' --version",
+        "  if ($a -and $b) { $c = 'x && y' }",
+        "  # the $AgenttalkPython probes use the same flags",
+        "  & $AgenttalkCmd --root $Root supervise --status",
+        "  $AgenttalkPythonOther = 'x'; Write-Host $AgenttalkPythonOther",
+    ],
+)
+def test_python_call_scan_leaves_alone_what_is_not_a_command(line) -> None:
+    assert _python_variable_problems(f"{line}\n") == [], line
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # codex-rev's two probes: the allowed assignment inside a call, and a later call of the stored value
+        "  & ($applied['AGENTTALK_PY'] = $AgenttalkPython) -m agenttalk --version",
+        "  $applied['AGENTTALK_PY'] = $AgenttalkPython\n  & $applied['AGENTTALK_PY'] -m agenttalk --version",
+        # the same, made less obvious
+        "  $applied['AGENTTALK_PY'] = $AgenttalkPython; & $applied['AGENTTALK_PY'] -m agenttalk",
+        "  $x = ($applied['AGENTTALK_PY'] = $AgenttalkPython)",
+        "  $applied['AGENTTALK_PY'] = $AgenttalkPython | Out-Null",
+        "  & $env:AGENTTALK_PY -m agenttalk --version",
+        "  . $applied['AGENTTALK_PY'] -m agenttalk",
+        "  Start-Process -FilePath $applied['AGENTTALK_PY']",
+        "  $applied[\"AGENTTALK_PY\"] = 'x'",
+        # a call whose target can hold the path
+        "  & $anything -m agenttalk --version",
+        "  & ($x) -m agenttalk --version",
+        "  & $x.y -m agenttalk --version",
+        "  & $x[0] -m agenttalk --version",
+        '  & "$x" -m agenttalk --version',
+        "  & { $x } -m agenttalk --version",
+        "  & [scriptblock]::Create($x)",
+        "  . $anything -m agenttalk",
+        # the launch-request argument counts only inside a call of the command shim, as a line of its own
+        "  Write-Output `\n    --launch-agenttalk-python $AgenttalkPython `\n    x",
+        "  $y = & $AgenttalkCmd --prepare `\n    --launch-agenttalk-python $AgenttalkPython | Invoke-Expression",
+        "  & $AgenttalkCmd --launch-agenttalk-python $AgenttalkPython",
+    ],
+)
+def test_python_call_scan_reports_a_value_use_inside_a_call_and_a_call_of_a_stored_value(text) -> None:
+    assert _python_variable_problems(text + "\n"), text
+
+
+def test_python_call_scan_names_the_line_of_a_later_call_of_the_stored_value() -> None:
+    text = "  $applied['AGENTTALK_PY'] = $AgenttalkPython\n  & $applied['AGENTTALK_PY'] -m agenttalk --version\n"
+    assert _python_variable_problems(text) == ["& $applied['AGENTTALK_PY'] -m agenttalk --version"]
+
+
+@pytest.mark.parametrize("function", ["Launch", "Launch-Spec"])
+@pytest.mark.parametrize(
+    "planted",
+    [
+        "$null = & $applied['AGENTTALK_PY'] -m agenttalk --version",
+        "$null = & ($applied['AGENTTALK_PY'] = $AgenttalkPython) -m agenttalk --version",
+        "$null = & $env:AGENTTALK_PY -m agenttalk --version",
+    ],
+)
+def test_a_stored_value_called_inside_a_launch_function_of_the_real_script_is_found(
+    tmp_path: Path, function: str, planted: str
+) -> None:
+    script = _installed_supervisor_script(tmp_path)
+    head = re.search(rf"(?m)^function {re.escape(function)}\(.*\{{\r?\n", script)
+    assert head, function
+    with_call = script[: head.end()] + f"  {planted}\n" + script[head.end() :]
+
+    assert _python_variable_problems(script) == []
+    assert _python_variable_problems(with_call) == [planted]
+
+
+def test_the_generated_installed_script_has_no_unflagged_python_use(tmp_path: Path) -> None:
+    script = _installed_supervisor_script(tmp_path)
+
+    assert _python_variable_problems(script) == []
+    # not a vacuous pass: the scan sees the real flagged calls
+    assert len(re.findall(r"&\s+\$AgenttalkPython @AgenttalkModuleFlags", script)) >= 4
+
+
+@pytest.mark.parametrize("function", ["Launch", "Launch-Spec"])
+@pytest.mark.parametrize("spelling", ["$AgenttalkPython", '"$AgenttalkPython"', "${script:AgenttalkPython}"])
+def test_a_python_call_planted_inside_a_launch_function_of_the_real_script_is_found(
+    tmp_path: Path, function: str, spelling: str
+) -> None:
+    """A call in a function no test runs slips past a decoy that is only exercised at run time."""
+    script = _installed_supervisor_script(tmp_path)
+    head = re.search(rf"(?m)^function {re.escape(function)}\(.*\{{\r?\n", script)
+    assert head, function
+    planted = f"  $null = & {spelling} -m agenttalk --version\n"
+    with_call = script[: head.end()] + planted + script[head.end() :]
+
+    assert _python_variable_problems(script) == []
+    assert _python_variable_problems(with_call) == [planted.strip()]
+    flagged = with_call.replace(planted, planted.replace("-m agenttalk", "@AgenttalkModuleFlags -m agenttalk"))
+    assert _python_variable_problems(flagged) == []
+
+
+def test_a_machine_without_powershell_skips_before_the_runtime_is_built(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built: list[object] = []
+
+    class _Builder:
+        def __init__(self, *args, **kwargs) -> None:
+            built.append((args, kwargs))
+
+        def create(self, *args, **kwargs) -> None:
+            built.append(("create", args))
+
+    monkeypatch.setattr(sys.modules[__name__], "_pick_powershell", lambda: None)
+    monkeypatch.setattr(venv, "EnvBuilder", _Builder)
+
+    with pytest.raises(pytest.skip.Exception, match="PowerShell"):
+        request.getfixturevalue("installed_runtime_with_decoy")
+
+    assert built == []
+
+
+@pytest.fixture
+def installed_runtime_with_decoy(tmp_path: Path):
+    if not _pick_powershell():  # the tests that use this need PowerShell: skip before paying for the venv
+        pytest.skip("PowerShell is unavailable")
+    import agenttalk
+
+    runtime = tmp_path / "runtime"
+    venv.EnvBuilder(with_pip=False).create(runtime)
+    python = runtime / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    site = (runtime / "Lib/site-packages" if os.name == "nt" else
+            runtime / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages")
+    shutil.copytree(Path(agenttalk.__file__).parent, site / "agenttalk", ignore=shutil.ignore_patterns("__pycache__"))
+    shadow = tmp_path / "agenttalk"
+    shadow.mkdir()
+    marker = tmp_path / "shadow-imported"
+    (shadow / "__init__.py").write_text(
+        f"from pathlib import Path\nPath({str(marker)!r}).touch()\n", encoding="utf-8"
+    )
+    (shadow / "__main__.py").write_text("raise SystemExit(42)\n", encoding="utf-8")
+    return python, marker
+
+
+@pytest.mark.source_layout
+def test_generated_ps1_installed_mode_runs_bus_calls_without_console_script_on_path(
+    tmp_path: Path, installed_runtime_with_decoy
+) -> None:
+    """Run the default installed bundle against this checkout installed in an isolated venv."""
+    shell = _pick_powershell()
+    if not shell:
+        pytest.skip("PowerShell is unavailable")
+    python, marker = installed_runtime_with_decoy
+    store = _team(tmp_path)
+    (store.dir / "supervisor.json").write_text(json.dumps(_CONFIG), encoding="utf-8")
+    sup.init(store, python_exe=str(python), source_checkout=False)
+    assert not sup.recorded_source_mode(store)
+    assert sup.validate_artifact_bundle(store)["ok"]
+    _select_test_powershell(tmp_path, shell)
+    windir = os.environ.get("WINDIR", r"C:\Windows")
+    # PATHEXT and ComSpec let PowerShell run the generated .cmd launcher as a program, not a document.
+    keep = ("SystemRoot", "WINDIR", "USERPROFILE", "LOCALAPPDATA", "TEMP", "TMP", "PATHEXT", "ComSpec")
+    env = {k: os.environ[k] for k in keep
+           if k in os.environ}
+    env["PATH"] = os.pathsep.join([os.path.join(windir, "System32"), windir])
+    env["AGENTTALK_PYTHON"] = str(python)
+    env["PYTHONPATH"] = str(tmp_path)
+    result = subprocess.run(
+        [shell, "-NoProfile", "-File", str(store.dir / "supervisor.ps1"), "-Once", "-DryRun"],
+        capture_output=True, text=True, timeout=120, env=env, cwd=tmp_path,
+    )
+    combined = result.stdout + result.stderr
+    assert result.returncode == 0, combined
+    assert "is not recognized" not in combined and "CommandNotFound" not in combined
+    assert "worker:" in result.stdout, combined
+    # A same-named local package must not be imported by the installed shim.
+    assert not marker.exists()
+
+
+@pytest.mark.source_layout
+def test_generated_ps1_installed_mode_direct_calls_ignore_local_package(
+    tmp_path: Path, installed_runtime_with_decoy
+) -> None:
+    """Exercise each direct installed-mode Python call with a local import decoy."""
+    shell = _pick_powershell()
+    if not shell:
+        pytest.skip("PowerShell is unavailable")
+    python, marker = installed_runtime_with_decoy
+    store = _team(tmp_path)
+    (store.dir / "supervisor.json").write_text(json.dumps(_CONFIG), encoding="utf-8")
+    sup.init(store, python_exe=str(python), source_checkout=False)
+    script = (store.dir / "supervisor.ps1").read_text(encoding="utf-8-sig")
+    problems = _python_variable_problems(script)
+    assert not problems, f"the team Python is used without @AgenttalkModuleFlags: {problems}"
+    lines = []
+    for name in ("AgenttalkPython", "SrcOnPyPath", "AgenttalkModuleFlags"):
+        matches = re.findall(rf"(?m)^\${name} = [^\r\n]*", script)
+        assert len(matches) == 1
+        lines.append(matches[0])
+    helpers = script[script.index("# region exec-helpers"):script.index("# endregion exec-helpers")]
+    admission_helpers = script[script.index("# region launch-admission-helpers"):
+                               script.index("# endregion launch-admission-helpers")]
+
+    stub = tmp_path / "python.cmd"
+    _stub_cmd(stub, tmp_path / "wrapper.log")
+    child = tmp_path / "codex.exe"
+    child.touch()
+    plan = {"agents": {"wrapped-codex": {"action": sup.RELAUNCH, "launch_mode": "wrap", "session_args": []}}}
+    sup.attach_regular_launch_admissions(
+        plan,
+        {"agents": {"wrapped-codex": {
+            "cli": "codex", "wrapped": True, "cwd": str(tmp_path),
+            "launch": {"windows_file": str(stub), "windows_args": [
+                "-m", "agenttalk", "wrap", "--for", "wrapped-codex", "--loop", "--", str(child),
+            ]},
+        }}},
+        root=tmp_path,
+    )
+    admission = plan["agents"]["wrapped-codex"]["launch_admission"]
+    assert admission["status"] == "accepted"
+    out = tmp_path / "preflight.json"
+    harness = "\n".join([
+        "$ErrorActionPreference = 'Stop'",
+        *lines,
+        "function Join-ModuleFlags { $args -join ' ' }",
+        "$flagText = Join-ModuleFlags @AgenttalkModuleFlags",
+        "Write-Output ('module-flags=' + $flagText)",
+        "if ($flagText -cne '-I') { throw 'incorrect module flags' }",
+        f"$Root = {_pslit(str(tmp_path))}",
+        helpers,
+        admission_helpers,
+        f"$admission = ({_pslit(json.dumps(admission))} | ConvertFrom-Json)",
+        "$prefixTokens = Get-LaunchAdmissionPrefixTokens $admission",
+        "$null = Resolve-AgenttalkScratchRoot 'worker'",
+        "$claude = Preflight 'claude' ([pscustomobject]@{ cli='claude'; launch_mode='resume' }) "
+        f"{_pslit(str(stub))} $null",
+        "$codex = Preflight 'codex' ([pscustomobject]@{ cli='codex'; launch_mode='resume' }) "
+        f"{_pslit(str(stub))} $null",
+        f"$wrapped = Preflight 'wrapped-codex' ([pscustomobject]@{{ cli='codex'; launch_mode='wrap' }}) "
+        f"{_pslit(str(stub))} $null $prefixTokens $admission",
+        "@{ claude=$claude; codex=$codex; wrapped=$wrapped } | ConvertTo-Json | "
+        f"Set-Content {_pslit(str(out))} -Encoding utf8",
+    ])
+    harness_path = tmp_path / "direct-calls.ps1"
+    harness_path.write_text(harness, encoding="utf-8-sig")
+    windir = os.environ.get("WINDIR", r"C:\Windows")
+    keep = ("SystemRoot", "WINDIR", "USERPROFILE", "LOCALAPPDATA", "TEMP", "TMP", "PATHEXT", "ComSpec")
+    env = {k: os.environ[k] for k in keep if k in os.environ}
+    env["PATH"] = os.pathsep.join([os.path.join(windir, "System32"), windir])
+    env["AGENTTALK_PYTHON"] = str(python)
+    env["PYTHONPATH"] = str(tmp_path)
+    result = subprocess.run([shell, "-NoProfile", "-File", str(harness_path)], cwd=tmp_path,
+                            env=env, capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "module-flags=-I" in result.stdout.splitlines()
+    assert not marker.exists()
+    assert json.loads(out.read_text(encoding="utf-8-sig")) == {"claude": True, "codex": True, "wrapped": True}, (
+        result.stdout + result.stderr
+    )
 
 
 def test_proc_start_falls_back_to_get_process_when_cim_denied(tmp_path: Path) -> None:
@@ -6339,7 +6843,7 @@ def test_generated_ps1_tamper_refuses_before_claim(tmp_path: Path) -> None:
         return
     s = _team(tmp_path)
     (s.dir / "supervisor.json").write_text(json.dumps(_CONFIG), encoding="utf-8")
-    assert _run(["supervise", "--init"], tmp_path) == 0
+    assert _init_checkout_supervisor(tmp_path) == 0
     _select_test_powershell(tmp_path, shell)
     ps1 = s.dir / "supervisor.ps1"
     _replace_proc_start(ps1, "  return $null")
@@ -6377,7 +6881,7 @@ def test_generated_ps1_quiet_suppresses_warning_path(tmp_path: Path) -> None:
                           "reset_after_seconds": 180},
               "suspect_warn_interval_seconds": 300, "launch_grace_seconds": 120}
     (s.dir / "supervisor.json").write_text(json.dumps(config), encoding="utf-8")
-    assert _run(["supervise", "--init"], tmp_path) == 0
+    assert _init_checkout_supervisor(tmp_path) == 0
     _select_test_powershell(tmp_path, shell)
     ps1 = s.dir / "supervisor.ps1"
     # readiness state (past initial launch grace) + NO heartbeat written => stale.
@@ -6420,7 +6924,7 @@ def test_generated_ps1_quiet_suppresses_relaunch_helper_warnings(tmp_path: Path)
                           "reset_after_seconds": 180},
               "suspect_warn_interval_seconds": 300, "launch_grace_seconds": 120}
     (s.dir / "supervisor.json").write_text(json.dumps(config), encoding="utf-8")
-    assert _run(["supervise", "--init"], tmp_path) == 0
+    assert _init_checkout_supervisor(tmp_path) == 0
     _select_test_powershell(tmp_path, shell)
     ps1 = s.dir / "supervisor.ps1"
     state_file = s.dir / "supervisor-state.json"
@@ -6463,7 +6967,7 @@ def test_generated_ps1_quotes_args_with_spaces_as_single_arg(tmp_path: Path) -> 
         return
     s = _team(tmp_path)
     (s.dir / "supervisor.json").write_text(json.dumps(_CONFIG), encoding="utf-8")
-    assert _run(["supervise", "--init"], tmp_path) == 0
+    assert _init_checkout_supervisor(tmp_path) == 0
     ps1_text = (s.dir / "supervisor.ps1").read_text(encoding="utf-8-sig")
     start = ps1_text.index("# region quote-arg")
     end = ps1_text.index("# endregion quote-arg")
@@ -7964,13 +8468,14 @@ def test_manual_restart_marker_clears_only_after_readiness(tmp_path: Path) -> No
     assert s.read_restart_request("worker") is None
 
 
-def _exec_helpers(tmp_path: Path) -> str:
+def _exec_helpers(tmp_path: Path, *, source_checkout: bool = False) -> str:
     """Extract the verbatim exec-helpers (Proc-Start/Get-ProcSnapshot/Stop-Tree/
     Seed-CodexHome) from a freshly generated supervisor.ps1, so the runtime tests
     drive the EXACT shipped PowerShell."""
     s = _team(tmp_path)
     (s.dir / "supervisor.json").write_text(json.dumps(_CONFIG), encoding="utf-8")
-    assert _run(["supervise", "--init"], tmp_path) == 0
+    args = ["supervise", "--init"] + (["--source-checkout"] if source_checkout else [])
+    assert _run(args, tmp_path) == 0
     text = (s.dir / "supervisor.ps1").read_text(encoding="utf-8-sig")
     block = text[text.index("# region exec-helpers"):text.index("# endregion exec-helpers")]
     admission = text[
@@ -9501,10 +10006,12 @@ def _launch_admission_runtime_blocks(tmp_path: Path) -> tuple[str, str, str]:
     ids=lambda value: Path(value).stem if value else "unavailable",
 )
 @pytest.mark.parametrize("loop_option", ["--lo", "--loo"])
+@pytest.mark.parametrize("source_mode", [False, True])
 def test_launchers_consume_accepted_admission_argv_without_dropping_empty_argument(
     tmp_path: Path,
     shell: str | None,
     loop_option: str,
+    source_mode: bool,
 ) -> None:
     """The typed artifact, not a second reconstruction, is executed.
 
@@ -9516,7 +10023,20 @@ def test_launchers_consume_accepted_admission_argv_without_dropping_empty_argume
         pytest.skip("Windows PowerShell hosts are unavailable")
     helpers, quote_arg, launchers = _launch_admission_runtime_blocks(tmp_path)
     cwd = str(tmp_path)
-    launch_root = "R"
+    launch_root = str(tmp_path)
+    if source_mode:
+        source_package = tmp_path / "src" / "agenttalk"
+        source_package.mkdir(parents=True)
+        (source_package / "__init__.py").write_text("", encoding="utf-8")
+        (source_package / "__main__.py").write_text(
+            "import os\nfrom pathlib import Path\n"
+            "Path(os.environ['AGENTTALK_ROOT'], 'source-ran').write_text('source')\n",
+            encoding="utf-8",
+        )
+    sup.init(Store(tmp_path), force=True, source_checkout=source_mode)
+    recorded_source = sup.recorded_source_mode(Store(tmp_path))
+    assert recorded_source is source_mode
+    python_file = sys.executable if source_mode else "python.exe"
     regular_argv = [
         "-m", "agenttalk", "--root", launch_root, "wrap", "--for", "worker",
         "--cli", "codex", loop_option, "--", "codex.exe", "alpha", "", "omega",
@@ -9534,7 +10054,7 @@ def test_launchers_consume_accepted_admission_argv_without_dropping_empty_argume
                 "wrapped": True,
                 "cwd": cwd,
                 "launch": {
-                    "windows_file": "python.exe",
+                    "windows_file": python_file,
                     "windows_args": regular_argv,
                     "module_args_from": 0,
                 },
@@ -9554,6 +10074,7 @@ def test_launchers_consume_accepted_admission_argv_without_dropping_empty_argume
         regular_plan,
         regular_config,
         root=launch_root,
+        source_checkout=recorded_source,
     )
     regular_artifact = regular_plan["agents"]["worker"]["launch_admission"]
     assert regular_artifact["status"] == "accepted"
@@ -9562,7 +10083,7 @@ def test_launchers_consume_accepted_admission_argv_without_dropping_empty_argume
         "wrapped": True,
         "cwd": cwd,
         "launch": {
-            "windows_file": "python.exe",
+            "windows_file": python_file,
             "windows_args": ephemeral_argv,
             "module_args_from": 0,
         },
@@ -9573,6 +10094,7 @@ def test_launchers_consume_accepted_admission_argv_without_dropping_empty_argume
         agent="reviewer",
         root=launch_root,
         request_id="R1",
+        source_checkout=recorded_source,
     )
     assert ephemeral_problem is None
     assert ephemeral_candidate is not None
@@ -9617,7 +10139,7 @@ def test_launchers_consume_accepted_admission_argv_without_dropping_empty_argume
         "$ErrorActionPreference = 'Stop'",
         f"$Root = {_pslit(launch_root)}",
         "$AgenttalkPython = 'python.exe'",
-        "$SrcOnPyPath = $false",
+        f"$SrcOnPyPath = ${str(recorded_source).lower()}",
         "$WrapperLogMaxBytes = 1024",
         "$WrapperLogSegments = 2",
         "$WrapperLogEnvKeys = @()",
@@ -9630,11 +10152,17 @@ def test_launchers_consume_accepted_admission_argv_without_dropping_empty_argume
         "function Discard-PendingWrapperLogTargets($targets) {}",
         "function Proc-Start($id) { return '1' }",
         "function Start-WrapperProcess($startArgs) {",
+        "  if ($SrcOnPyPath -and $script:caseName -ne 'manual') {",
+        "    $child = Start-Process -FilePath $startArgs.FilePath -ArgumentList $startArgs.ArgumentList `",
+        "      -WorkingDirectory $startArgs.WorkingDirectory -WindowStyle Hidden -Wait -PassThru",
+        "    if ($child.ExitCode -ne 0) { throw 'source child failed' }",
+        "  }",
         "  $script:rows += [pscustomobject]@{",
         "    name = $script:caseName",
         "    file = [string]$startArgs.FilePath",
         "    cwd = [string]$startArgs.WorkingDirectory",
         "    argument_line = [string]$startArgs.ArgumentList",
+        "    pythonpath = [string]$env:PYTHONPATH",
         "  }",
         "  return [pscustomobject]@{",
         "    Process = [pscustomobject]@{ Id = 4242 }",
@@ -9700,19 +10228,26 @@ def test_launchers_consume_accepted_admission_argv_without_dropping_empty_argume
         ("ephemeral", ephemeral_argv),
     ):
         row = rows[name]
-        assert row["file"] == "python.exe", row
+        assert row["file"] == python_file, row
         assert row["cwd"] == cwd, row
         serialized = row["argument_line"].split(" ")
+        prefix = [] if source_mode else ["-I"]
+        assert serialized[:len(prefix)] == prefix
+        serialized = serialized[len(prefix):]
         assert serialized[:3] == [
             "-m", "agenttalk", "--supervisor-launch-nonce",
         ], row
         assert re.fullmatch(r"[0-9a-f]{32}", serialized[3]), row
         expected = [token if token else '\"\"' for token in admitted_argv]
         assert serialized[4:] == expected[2:], row
+        if source_mode:
+            assert row["pythonpath"].split(";")[0] == str(tmp_path / "src")
     manual_row = rows["manual"]
     assert manual_row["file"] == "configured.exe"
     assert manual_row["cwd"] == cwd
     assert manual_row["argument_line"].split(" ") == ["alpha", '\"\"', "omega"]
+    if source_mode:
+        assert (tmp_path / "source-ran").read_text(encoding="utf-8") == "source"
 
 
 @pytest.mark.parametrize(
@@ -10672,6 +11207,7 @@ def test_stop_tree_kills_real_two_level_tree_start_guarded(tmp_path: Path) -> No
             pass
 
 
+@pytest.mark.source_layout
 def test_seed_codex_home_provisions_and_fails_closed(tmp_path: Path) -> None:
     """liveness redesign (RUNTIME): Seed-CodexHome provisions a per-agent isolated
     CODEX_HOME (auth.json + config.toml + skills/agenttalk-listen), NEVER shares
@@ -10679,7 +11215,7 @@ def test_seed_codex_home_provisions_and_fails_closed(tmp_path: Path) -> None:
     shell = _pick_powershell()
     if not shell:
         return
-    helpers = _exec_helpers(tmp_path)
+    helpers = _exec_helpers(tmp_path, source_checkout=True)
     # a fake source CODEX_HOME with the required bits + a sessions/ that must NOT leak
     src = tmp_path / "src-codex"
     (src / "skills" / "agenttalk-listen").mkdir(parents=True)
@@ -10710,7 +11246,7 @@ def test_seed_codex_home_provisions_and_fails_closed(tmp_path: Path) -> None:
     hp = tmp_path / "seed_harness.ps1"
     hp.write_text(harness, encoding="utf-8-sig")
     res = subprocess.run([shell, "-NoProfile", "-File", str(hp)],
-                         capture_output=True, text=True, timeout=120)
+                         capture_output=True, text=True, timeout=120, env=_checkout_runtime_env())
     assert res.returncode == 0, f"{res.stdout}{res.stderr}"
     data = json.loads(out.read_text(encoding="utf-8-sig"))
     assert data["home"], "seeding returned no home"
@@ -10730,7 +11266,7 @@ def test_seed_codex_home_provisions_and_fails_closed(tmp_path: Path) -> None:
     hp2 = tmp_path / "seed_harness2.ps1"
     hp2.write_text(harness2, encoding="utf-8-sig")
     r2 = subprocess.run([shell, "-NoProfile", "-File", str(hp2)],
-                        capture_output=True, text=True, timeout=120)
+                        capture_output=True, text=True, timeout=120, env=_checkout_runtime_env())
     assert r2.returncode == 0, f"{r2.stdout}{r2.stderr}"
     d2 = json.loads(out2.read_text(encoding="utf-8-sig"))
     assert not d2["home"], "missing auth must FAIL CLOSED (no home)"

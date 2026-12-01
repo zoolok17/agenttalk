@@ -294,6 +294,8 @@ def _run_git_checked(repo: Path, *args: str, raw: bool = False) -> tuple[int | N
     newline translation) for a caller that must keep paths exactly as Git wrote them."""
     if name := index_safety.git_repository_override():  # never another repository: Git is not started (#942)
         return 1, b"" if raw else "", index_safety.git_override_text(name)
+    if list(args) == index_safety.STATUS_ARGS and (why := index_safety.excludes_file_reason(repo)):  # #962
+        return 1, b"" if raw else "", why  # a status that new files could hide from is not a clean one
     git = shutil.which("git")
     if git is None:
         return None, "", "git is not resolvable"

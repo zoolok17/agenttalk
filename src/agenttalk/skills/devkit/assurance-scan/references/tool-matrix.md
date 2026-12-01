@@ -1,6 +1,6 @@
 # assurance-scan tool matrix
 
-Audience: agents and reviewers invoking `python -m agenttalk.assurance`.
+Audience: agents and reviewers invoking `python -I -m agenttalk.assurance`.
 
 The scanner does not mutate project source or take custody of coverage report
 paths. It does write explicit AgentTalk lock/generation and gate state plus

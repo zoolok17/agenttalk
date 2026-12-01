@@ -60,7 +60,7 @@ _UP_TO_FALLBACK_WITHOUT_NEGATION = rf"(?:(?!{_FALLBACK}|{_NEGATION})[\s\S]){{0,6
 _RULE_RE = re.compile(
     r"\b(?:if|when)\b[^.]{0,60}?(?<![\w])AGENTTALK_PY(?![\w])`?\s+is\s+set"
     + _UP_TO_FALLBACK_WITHOUT_NEGATION
-    + r'(?:"\$AGENTTALK_PY"|&\s+(?:"\$env:AGENTTALK_PY"|\$env:AGENTTALK_PY))\s+-m\s+agenttalk(?![\w-])'
+    + r'(?:"\$AGENTTALK_PY"|&\s+(?:"\$env:AGENTTALK_PY"|\$env:AGENTTALK_PY))\s+(?:(?-i:-I)\s+)?-m\s+agenttalk(?![\w-])'
     + r"(?P<after>[\s\S]{0,600}?)"
     + rf"(?:{_FALLBACK})",
     re.IGNORECASE,

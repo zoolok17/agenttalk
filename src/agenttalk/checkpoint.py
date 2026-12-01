@@ -26,7 +26,7 @@ from agenttalk import conversation_size as convsize
 from agenttalk import signing as signing_mod
 from agenttalk import threads as th
 from agenttalk._atomic import write_text as _atomic_write_text
-from agenttalk.git_index_safety import git_repository_override
+from agenttalk.git_index_safety import excludes_file_reason, git_override_text, git_repository_override
 from agenttalk.store import (
     Message,
     Store,
@@ -541,21 +541,28 @@ def _git_output(root: Path, *args: str) -> str | None:
 
 def collect_git_state(root: Path) -> dict:
     """Read cheap Git plumbing, degrading every unavailable field to null."""
+    override = git_repository_override()
+    if override is not None:
+        return {"head": None, "branch": None, "dirty_files": None, "reason": git_override_text(override)}
     head = _git_output(root, "rev-parse", "--verify", "HEAD")
     if not head:
         return {"head": None, "branch": None, "dirty_files": None}
     branch = _git_output(root, "rev-parse", "--abbrev-ref", "HEAD")
-    status = _git_output(
+    reason = excludes_file_reason(root)
+    status = None if reason else _git_output(  # a hidden new file must not read as zero (#962)
         root,
         "status",
         "--porcelain",
         "--untracked-files=normal",
     )
-    return {
+    state = {
         "head": head,
         "branch": branch or None,
         "dirty_files": len(status.splitlines()) if status is not None else None,
     }
+    if reason:
+        state["reason"] = reason
+    return state
 
 
 def _safe_hook_text(value: object, *, limit: int = 512) -> str | None:

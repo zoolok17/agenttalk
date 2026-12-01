@@ -34,6 +34,8 @@ def git_reads(monkeypatch, listing=b"", *, rc=0, status="", stage=b""):
             return subprocess.CompletedProcess(argv, rc, data, b"")
         if "status" in argv:
             return subprocess.CompletedProcess(argv, 0, status, "")
+        if "--show-origin" in argv:  # #962: where core.excludesFile comes from; here it is set nowhere
+            return subprocess.CompletedProcess(argv, 1, b"", b"")
         raise AssertionError(argv)
 
     monkeypatch.setattr(subprocess, "run", run)
@@ -402,6 +404,8 @@ def test_status_bypasses_a_plausible_cached_clean_answer(tmp_path, monkeypatch, 
         if "status" in argv:
             output = " M tracked\n" if required in argv else ""
             return subprocess.CompletedProcess(argv, 0, output, "")
+        if "--show-origin" in argv:  # #962: core.excludesFile is set nowhere
+            return subprocess.CompletedProcess(argv, 1, b"", b"")
         assert "add" in argv or "commit" in argv
         return subprocess.CompletedProcess(argv, 0, "", "")
 
