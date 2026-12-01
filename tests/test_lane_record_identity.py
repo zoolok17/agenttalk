@@ -1,0 +1,320 @@
+"""#834: a lane is known by its registry key (the name its record is stored under in lanes.json), never by the id
+written inside its record. A record whose inside id differs from its key, or is missing, is damaged: every lane command
+refuses it with a plain reason before it changes anything, nothing repairs it silently, `lane status` shows it under
+its key, marked damaged, and the overlap check no longer skips a record by its inside id.
+
+Real lane commands and real Git in a throwaway repository: two lanes, l1 and l2, each with its own checkout and
+branch; l2 has one commit. The record stored under l1 is then damaged by hand, three ways: only its inside id says
+"l2" (`inside-id`), the whole record is a copy of l2's (`copy`), or its inside id is removed (`missing`). Every test
+also checks that l2's checkout, l2's branch and the stored records are exactly as they were."""
+
+from __future__ import annotations
+
+import copy
+import json
+from pathlib import Path
+
+import pytest
+
+from agenttalk import lanes
+from agenttalk.store import Store
+from test_lanes import _branch, _branch_tips, _commit, _git, _repo, _run_raw
+
+MISMATCH = "lane row l1 holds the lane id l2; the two must match"
+MISSING = "lane row l1 holds no lane id"
+
+
+def _assign(root: Path, base: str, lane_id: str, path: str, *, worktree: bool = True) -> None:
+    argv = [
+        "lane",
+        "assign",
+        "--id",
+        lane_id,
+        "--from",
+        "lead",
+        "--assignee",
+        "dev",
+        "--domain",
+        "core",
+        "--base",
+        base,
+        "--target",
+        _branch(root),
+        "--path",
+        path,
+    ]
+    if worktree:
+        argv += ["--worktrees-root", str(root / ".worktrees")]
+    else:
+        argv += ["--advisory", "--no-worktree", "--worktree-waiver-reason", "identity test"]
+    assert _run_raw(argv, root) == 0
+
+
+@pytest.fixture
+def estate(tmp_path):
+    """Lanes l1 and l2, each with a checkout and branch; l2 has one commit. Returns (root, store, l1, l2 checkouts)."""
+    root, base = _repo(tmp_path)
+    _assign(root, base, "l1", "src/core/one")
+    _assign(root, base, "l2", "src/core/two")
+    store = Store(root)
+    rows = lanes.load_lanes(store)["lanes"]
+    l1, l2 = Path(rows["l1"]["worktree_path"]), Path(rows["l2"]["worktree_path"])
+    (l2 / "src" / "core" / "two").mkdir(parents=True)
+    _commit(l2, "src/core/two/x.py", "l2 work\n")
+    return root, store, l1, l2
+
+
+def _rows(store: Store) -> dict:
+    return json.loads(lanes.lanes_path(store).read_text(encoding="utf-8"))
+
+
+def _write_rows(store: Store, data: dict) -> None:
+    lanes.lanes_path(store).write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
+
+
+def _damage(store: Store, kind: str, **fields) -> None:
+    """Damage the record stored under l1 (then apply `fields` to it), written straight to lanes.json."""
+    data = _rows(store)
+    if kind == "copy":
+        data["lanes"]["l1"] = copy.deepcopy(data["lanes"]["l2"])
+    elif kind == "inside-id":
+        data["lanes"]["l1"]["lane_id"] = "l2"
+    else:
+        del data["lanes"]["l1"]["lane_id"]
+    data["lanes"]["l1"].update(fields)
+    _write_rows(store, data)
+
+
+def _reason(kind: str) -> str:
+    return MISSING if kind == "missing" else MISMATCH
+
+
+def _snapshot(root: Path, store: Store, *checkouts: Path) -> tuple:
+    """What must not change: the stored records (bytes), every branch tip, each checkout and its files."""
+    return (
+        lanes.lanes_path(store).read_bytes(),
+        _branch_tips(root),
+        [
+            (c.is_dir(), sorted(p.relative_to(c).as_posix() for p in c.rglob("*") if ".git" not in p.parts))
+            for c in checkouts
+        ],
+    )
+
+
+def _deliveries(store: Store) -> list[str]:
+    folder = store.dir / lanes.DELIVERIES_DIRNAME
+    return sorted(p.name for p in folder.rglob("*") if p.is_file()) if folder.exists() else []
+
+
+DAMAGE = ["inside-id", "copy", "missing"]
+
+
+# 1 -------------------------------------------------------------------------------------------------------- abandon
+@pytest.mark.parametrize("kind", DAMAGE)
+def test_834_abandon_refuses_a_damaged_record_and_marks_nothing(estate, capsys, kind):
+    """On master the record became "abandoned" (exit 0) and only the clean-up was refused."""
+    root, store, l1, l2 = estate
+    _damage(store, kind)
+    before = _snapshot(root, store, l1, l2)
+    capsys.readouterr()
+
+    code = _run_raw(["lane", "abandon", "--id", "l1"], root)
+
+    err = capsys.readouterr().err
+    assert code == 2, err
+    assert _reason(kind) in err and "repair lane_id in that row of lanes.json" in err, err
+    assert _snapshot(root, store, l1, l2) == before
+
+
+# 2 --------------------------------------------------------------------------------------------------------- gc
+@pytest.mark.parametrize("kind", DAMAGE)
+def test_834_gc_delete_keeps_a_damaged_records_checkout_and_branch_and_says_why(estate, capsys, kind):
+    """On master gc removed l1's checkout and branch for an abandoned record whose inside id was l2, without a word;
+    for a copied record it printed advice about another field. Every other lane is still handled in the same run."""
+    root, store, l1, l2 = estate
+    _damage(store, kind, status=lanes.STATUS_ABANDONED)
+    before = _snapshot(root, store, l1, l2)
+    capsys.readouterr()
+
+    code = _run_raw(["lane", "gc", "--delete"], root)
+
+    out, err = capsys.readouterr()
+    assert code == 0, err
+    assert _snapshot(root, store, l1, l2) == before
+    assert f"agenttalk lane gc: l1: worktree kept: {_reason(kind)}" in err, err
+    assert "worktree_toplevel_canonical" not in err, err
+    assert "  l1: " in out and "  l2: " in out, out  # l2 is still judged, in the same run
+
+
+# 3 --------------------------------------------------------------------------------- deliver with a checkout (control)
+@pytest.mark.parametrize("kind", DAMAGE)
+def test_834_deliver_with_a_checkout_refuses_at_the_start(estate, capsys, kind):
+    root, store, l1, l2 = estate
+    _damage(store, kind)
+    before = _snapshot(root, store, l1, l2)
+    capsys.readouterr()
+
+    code = _run_raw(["lane", "deliver", "--id", "l1", "--from", "dev"], root)
+
+    err = capsys.readouterr().err
+    assert code != 0 and _reason(kind) in err, err
+    assert _snapshot(root, store, l1, l2) == before and _deliveries(store) == []
+
+
+# 4 ------------------------------------------------------------------------------------- a lane without a checkout
+def test_834_a_lane_without_a_checkout_is_neither_checked_nor_delivered_under_another_id(estate, capsys):
+    """On master `lane check` said GO, and `lane deliver` wrote a prepared delivery named for l2, marked l3 delivered,
+    and `lane status` then listed l2 as the lane needing recovery."""
+    root, store, l1, l2 = estate
+    base = lanes.load_lanes(store)["lanes"]["l1"]["base_sha"]
+    _assign(root, base, "l3", "src/core/three", worktree=False)
+    data = _rows(store)
+    data["lanes"]["l3"]["lane_id"] = "l2"
+    _write_rows(store, data)
+    before = _snapshot(root, store, l1, l2)
+    capsys.readouterr()
+
+    assert _run_raw(["lane", "check", "--id", "l3"], root) == 2
+    assert "lane row l3 holds the lane id l2" in capsys.readouterr().err
+    assert _run_raw(["lane", "deliver", "--id", "l3", "--from", "dev"], root) == 2
+    assert "lane row l3 holds the lane id l2" in capsys.readouterr().err
+    assert _snapshot(root, store, l1, l2) == before and _deliveries(store) == []
+    assert lanes.load_lanes(store)["lanes"]["l3"]["status"] == lanes.STATUS_ACTIVE
+    assert _run_raw(["lane", "status"], root) == 0
+    assert "recovery lanes" not in capsys.readouterr().out
+
+
+# 5 -------------------------------------------------------------------------------------------------------- overlap
+def test_834_a_damaged_record_that_names_the_checked_lane_still_counts_as_an_overlap(estate, capsys):
+    """l1's record says it is l2 and claims l2's path. On master `lane check --id l2` skipped it (the inside ids match)
+    and said GO; the overlap is real, so it is a HOLD naming the record by its key."""
+    root, store, l1, l2 = estate
+    _damage(store, "inside-id", path_subset=["src/core/two"])
+    before = _snapshot(root, store, l1, l2)
+    capsys.readouterr()
+
+    code = _run_raw(["lane", "check", "--id", "l2"], root)
+
+    out = capsys.readouterr().out
+    assert code == 3, out
+    assert f"HOLD[{lanes.HOLD_ACTIVE_LANE_OVERLAP}]" in out and "also falls in active lane 'l1'" in out, out
+    assert _snapshot(root, store, l1, l2) == before
+
+
+def test_834_compute_verdict_skips_only_the_checked_lanes_own_key():
+    from test_lanes import _changed, _cls, _ev, _lane
+
+    damaged = _lane(lane_id="l2", path_subset=["src/core/sub"])  # stored under l1, says it is l2
+    checked = _lane(lane_id="l2", path_subset=["src/core/sub"])
+    verdict = _ev(
+        checked, _changed("src/core/sub/x.py"), {"src/core/sub/x.py": _cls(["core"])}, active_lanes=[("l1", damaged)]
+    )
+    holds = [h for h in verdict["holds"] if h["code"] == lanes.HOLD_ACTIVE_LANE_OVERLAP]
+    assert holds and "active lane 'l1'" in holds[0]["detail"]
+    own = _ev(
+        checked, _changed("src/core/sub/x.py"), {"src/core/sub/x.py": _cls(["core"])}, active_lanes=[("l2", checked)]
+    )
+    assert lanes.HOLD_ACTIVE_LANE_OVERLAP not in {h["code"] for h in own["holds"]}
+
+
+# 6 ------------------------------------------------------------------------------- identity before the running check
+def test_834_abandon_gives_the_identity_reason_before_looking_for_a_running_session(estate, capsys):
+    root, store, l1, l2 = estate
+    (store.dir / "supervisor-state.json").write_text(
+        json.dumps({"agents": {"claude-dev": {"phase": "launched", "cwd": str(l1)}}}), encoding="utf-8"
+    )
+    _damage(store, "inside-id")
+    before = _snapshot(root, store, l1, l2)
+    capsys.readouterr()
+
+    code = _run_raw(["lane", "abandon", "--id", "l1"], root)
+
+    err = capsys.readouterr().err
+    assert code == 2 and MISMATCH in err and "active or pending launch" not in err, err
+    assert _snapshot(root, store, l1, l2) == before
+
+
+# 7 ---------------------------------------------------------------------------------------------- recover, restamp
+def test_834_recover_refuses_a_damaged_record_and_changes_nothing(estate, capsys):
+    """On master `lane recover` put the damaged record back to active, its inside id still wrong."""
+    root, store, l1, l2 = estate
+    _damage(store, "inside-id", status=lanes.STATUS_DELIVERED, publish_pending={"transaction_id": "t" * 32})
+    before = _snapshot(root, store, l1, l2)
+    capsys.readouterr()
+
+    code = _run_raw(["lane", "recover", "--id", "l1", "--reason", "identity test"], root)
+
+    err = capsys.readouterr().err
+    assert code == 2 and MISMATCH in err, err
+    assert _snapshot(root, store, l1, l2) == before
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["lane", "restamp", "--id", "l1", "--reason", "identity test"],
+        ["lane", "workspace", "--id", "l1"],
+    ],
+    ids=["restamp", "workspace"],
+)
+def test_834_restamp_and_workspace_refuse_a_damaged_record(estate, capsys, command):
+    root, store, l1, l2 = estate
+    _damage(store, "inside-id")
+    before = _snapshot(root, store, l1, l2)
+    capsys.readouterr()
+
+    code = _run_raw(command, root)
+
+    captured = capsys.readouterr()
+    assert code != 0 and MISMATCH in captured.err, captured
+    assert _snapshot(root, store, l1, l2) == before
+
+
+# 8 ------------------------------------------------------------------------------------------------------- status
+@pytest.mark.parametrize("kind", DAMAGE)
+def test_834_status_shows_a_damaged_record_under_its_key_marked_damaged(estate, capsys, kind):
+    """On master the inside-id record was listed as "l2", so two lines carried that name. JSON is unchanged: the stored
+    records, as they are."""
+    root, store, l1, l2 = estate
+    _damage(store, kind)
+    before = _snapshot(root, store, l1, l2)
+    capsys.readouterr()
+
+    assert _run_raw(["lane", "status"], root) == 0
+    out = capsys.readouterr().out
+    lines = out.splitlines()
+    assert sum(line.startswith("  l1: ") for line in lines) == 1, out
+    assert sum(line.startswith("  l2: ") for line in lines) == 1, out
+    damaged = lines[[i for i, line in enumerate(lines) if line.startswith("  l1: ")][0] + 1]
+    assert damaged.startswith("    DAMAGED: ") and _reason(kind) in damaged, out
+
+    assert _run_raw(["lane", "status", "--json"], root) == 0
+    shown = json.loads(capsys.readouterr().out)
+    stored = _rows(store)["lanes"]
+    assert sorted(json.dumps(row, sort_keys=True) for row in shown) == sorted(
+        json.dumps(stored[key], sort_keys=True) for key in ("l1", "l2")
+    )
+    assert _snapshot(root, store, l1, l2) == before
+
+
+# 10 ----------------------------------------------------------------------------------------------------- controls
+def test_834_healthy_records_behave_as_before(estate, capsys):
+    """Abandon removes l1's checkout; gc --delete then deletes its branch; an advisory lane delivers; status lists each
+    lane once with no DAMAGED line; l2 is untouched throughout."""
+    root, store, l1, l2 = estate
+    l2_before = _snapshot(root, store, l2)[2]
+    l2_tip = _branch_tips(root)["refs/heads/lane/l2"]
+    assert _run_raw(["lane", "status"], root) == 0
+    assert "DAMAGED" not in capsys.readouterr().out
+
+    assert _run_raw(["lane", "abandon", "--id", "l1"], root) == 0
+    assert not l1.exists()
+    assert _run_raw(["lane", "gc", "--delete"], root) == 0
+    assert "refs/heads/lane/l1" not in _branch_tips(root)
+
+    base = lanes.load_lanes(store)["lanes"]["l2"]["base_sha"]
+    _assign(root, base, "l3", "src/core/three", worktree=False)
+    assert _run_raw(["lane", "deliver", "--id", "l3", "--from", "dev"], root) == 0
+    assert lanes.load_lanes(store)["lanes"]["l3"]["status"] == lanes.STATUS_DELIVERED
+    assert _snapshot(root, store, l2)[2] == l2_before and _branch_tips(root)["refs/heads/lane/l2"] == l2_tip
+    assert _git(root, "rev-parse", "--verify", "refs/heads/lane/l2")
