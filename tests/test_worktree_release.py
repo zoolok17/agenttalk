@@ -3037,7 +3037,12 @@ def _can_link(kind, where):
 
 def _unlink(link):
     if os.path.lexists(link):
-        link.rmdir() if os.name == "nt" else link.unlink()
+        if os.name == "nt":
+            link.rmdir()
+        elif link.is_dir() and not link.is_symlink():  # a real folder (the "folder" cases): unlink refuses it
+            link.rmdir()
+        else:
+            link.unlink()
 
 
 @pytest.mark.parametrize("link_kind", ["junction", "symlink"])
