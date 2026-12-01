@@ -215,9 +215,13 @@ def test_797_real_posix_files_named_like_windows_paths_are_safe(tmp_path):
 
 def _lane_traces(root: Path, lane_id: str) -> tuple[bool, str, list[str]]:
     """What a lane assignment leaves in Git and on disk: the lane branch, the registered checkouts, the folders."""
-    branch = subprocess.run(
-        ["git", "-C", str(root), "rev-parse", "--verify", "--quiet", f"refs/heads/lane/{lane_id}"], capture_output=True
-    ).returncode == 0
+    branch = (
+        subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--verify", "--quiet", f"refs/heads/lane/{lane_id}"],
+            capture_output=True,
+        ).returncode
+        == 0
+    )
     registered = subprocess.run(
         ["git", "-C", str(root), "worktree", "list", "--porcelain"], capture_output=True, text=True
     ).stdout
@@ -265,9 +269,10 @@ def test_797r1_lane_assign_refuses_an_onbranch_include_before_creating_anything(
     included = tmp_path / "ignorestat-on.gitconfig"
     included.write_text("[core]\n\tignoreStat = true\n", encoding="utf-8")
     _git(root, "config", f"includeIf.onbranch:{pattern}.path", included.as_posix())
-    assert subprocess.run(
-        ["git", "-C", str(root), "config", "--get", "core.ignoreStat"], capture_output=True
-    ).returncode == 1  # the primary branch reads it unset
+    assert (
+        subprocess.run(["git", "-C", str(root), "config", "--get", "core.ignoreStat"], capture_output=True).returncode
+        == 1
+    )  # the primary branch reads it unset
 
     err = _assign_leaves_nothing(root, base, capsys)
 
