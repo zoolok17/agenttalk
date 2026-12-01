@@ -913,6 +913,7 @@ def test_supervise_init_generates_and_is_idempotent(tmp_path: Path, capsys) -> N
 @pytest.mark.parametrize("action", ["--plan", "--refresh-scripts"])
 def test_bad_recorded_mode_requires_explicit_regeneration(tmp_path: Path, capsys, missing, action) -> None:
     store = _team(tmp_path)
+    _copy_source_checkout(tmp_path)
     assert _run(["supervise", "--init", "--source-checkout"], tmp_path) == 0
     capsys.readouterr()
     script = store.dir / "supervisor.ps1"
@@ -5058,7 +5059,14 @@ def _checkout_runtime_env(base: dict[str, str] | None = None) -> dict[str, str]:
     return env
 
 
+def _copy_source_checkout(root: Path) -> None:
+    source = Path(__file__).resolve().parents[1] / "src" / "agenttalk"
+    shutil.copytree(source, root / "src" / "agenttalk", dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+
+
 def _init_checkout_supervisor(root: Path) -> int:
+    _copy_source_checkout(root)
     return _run(["supervise", "--init", "--source-checkout"], root)
 
 
@@ -8474,6 +8482,8 @@ def _exec_helpers(tmp_path: Path, *, source_checkout: bool = False) -> str:
     drive the EXACT shipped PowerShell."""
     s = _team(tmp_path)
     (s.dir / "supervisor.json").write_text(json.dumps(_CONFIG), encoding="utf-8")
+    if source_checkout:
+        _copy_source_checkout(tmp_path)
     args = ["supervise", "--init"] + (["--source-checkout"] if source_checkout else [])
     assert _run(args, tmp_path) == 0
     text = (s.dir / "supervisor.ps1").read_text(encoding="utf-8-sig")

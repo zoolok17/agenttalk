@@ -145,10 +145,22 @@ def run(project_root: Path | None = None) -> Report:
         report.checks.append(artifact_check)
     if (store.dir / "supervisor.ps1").exists():
         try:
-            mode = "source" if sup.recorded_source_mode(store) else "installed"
-            report.checks.append(Check(name="supervisor_runtime_mode", status="ok", details=(
-                f"supervisor runtime mode: {mode} (recorded in supervisor.ps1)"
-            )))
+            source_mode = sup.recorded_source_mode(store)
+            if source_mode:
+                python_exe = _read_supervisor_ps1_pin(store) or _read_agenttalk_cmd_pin(store) or sys.executable
+                try:
+                    sup._require_source_checkout(store, python_exe)
+                except sup.ArtifactValidationError as exc:
+                    report.checks.append(Check(name="supervisor_runtime_mode", status="error",
+                                               details=f"Source mode is recorded, but {exc}",
+                                               fix="Regenerate supervisor scripts with a working Python "
+                                                   "and source checkout."))
+                else:
+                    report.checks.append(Check(name="supervisor_runtime_mode", status="ok",
+                                               details="supervisor runtime mode: source (recorded in supervisor.ps1)"))
+            else:
+                report.checks.append(Check(name="supervisor_runtime_mode", status="ok",
+                                           details="supervisor runtime mode: installed (recorded in supervisor.ps1)"))
         except (sup.ArtifactValidationError, OSError, UnicodeError) as exc:
             report.checks.append(Check(name="supervisor_runtime_mode", status="error",
                                        details=f"Cannot read the supervisor runtime mode: {exc}"))
@@ -2978,6 +2990,20 @@ def _check_supervised_codex(store: Store, *, runner=None, runtime_checker=None) 
         module_args = ([] if source_mode else ["-I"]) + ["-m", "agenttalk", "--version"]
         cwd = Path(agent_cfg.get("cwd") if isinstance(agent_cfg.get("cwd"), str) else store.root)
         env, env_warnings = _probe_env(store, rec, agent_cfg)
+        if source_mode:
+            prefix = ()
+            if rec["wrapped"]:
+                candidate, _ = sup._effective_launch_candidate(
+                    agent_cfg, population="regular", agent=name, root=store.root, source_checkout=True,
+                )
+                if candidate is not None and candidate.module_args_from is not None:
+                    prefix = candidate.argv[:candidate.module_args_from]
+            try:
+                sup._require_source_checkout(store, env.get("AGENTTALK_PY") or rec["agenttalk_py"],
+                                             launch_env=env, cwd=cwd, prefix=prefix)
+            except sup.ArtifactValidationError as exc:
+                return Check(name="supervised_codex", status="error", details=str(exc),
+                             fix="Fix the reported Python or source checkout, then regenerate scripts if needed.")
         if env_warnings and rec["env_mirror"] == "full":
             rec = {**rec, "env_mirror": "partial"}
         warnings = list(rec["warnings"])
