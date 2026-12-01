@@ -56,14 +56,18 @@ use `/agenttalk.handoff` instead.
 that depends on it, and do not send your task-response, until you have read
 the answer:
 
-- Not wrapped: wait for it with `agenttalk wait --for $SELF --to-request <q-id>`.
-  At the latest, before your task-response, run `agenttalk threads --for $SELF`
-  and read any `REPLY-WAITING` row, then drain it once you have acted on it
-  (`agenttalk drain --for $SELF`). A scoped wait shows the answer but leaves it
-  unread: `status` and `threads` keep reporting it until you drain.
-- Wrapped (the turn runs under `agenttalk wrap`): send the question with
-  `--await-reply` and end your turn; the wrapper brings the answer as your next
-  turn. Never run `threads`, `wait` or `drain` inside a wrapped turn.
+- Not wrapped: read the answer with `agenttalk wait --for $SELF --to-request <q-id>`
+  before you act on it. The scoped wait waits for the answer if it has not come
+  yet, prints it, and leaves it marked unread: `status` and `threads` keep
+  reporting it. `agenttalk threads --for $SELF` only shows which of your
+  questions have an answer waiting (a `REPLY-WAITING` row), not the answer
+  itself. Do not drain just to clear that mark: `drain` consumes every unread
+  message, not only this answer.
+- Inside a managed wrapper turn (`AGENTTALK_WRAPPER_GENERATION` is set): send
+  the question with `--await-reply` and end your turn. The wrapper brings the
+  answer in a later turn, and other messages can come first: match the answer's
+  request id to your question before you resume the dependent work. Never run
+  `threads`, `wait` or `drain` inside a wrapped turn.
 
 **Do NOT use this skill to coordinate splitting implementation work**
 (e.g., "I'll do the frontend, you do the backend") without first
@@ -121,7 +125,8 @@ cross-reviewed via `/agenttalk.handoff`.
    one message per recipient, excluding the sender, and prints a
    shared `broadcast_id` / `request_id`.
 7. The CLI prints the rendered message - do not repeat it.
-8. Do not wait for a reply. Return control to the user, mentioning the
+8. Do not wait for a reply, except to read the answer to a question you
+   need (see above). Return control to the user, mentioning the
    message id or broadcast id in one short line. If you sent
    `kind=question`, also mention that it is tracked by
    `agenttalk threads` until answered.

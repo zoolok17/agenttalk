@@ -579,17 +579,21 @@ single-voice rule above instead of the generic question flow.
 that depends on it, and do not send your task-response, until you have read
 the answer:
 
-- Not wrapped: wait for it with `agenttalk wait --for $SELF --to-request <q-id>`.
-  At the latest, before your task-response, run `agenttalk threads --for $SELF`
-  and read any `REPLY-WAITING` row, then drain it once you have acted on it
-  (`agenttalk drain --for $SELF`). A scoped wait shows the answer but leaves it
-  unread: `status` and `threads` keep reporting it until you drain.
-- Wrapped (the turn runs under `agenttalk wrap`): send the question with
-  `--await-reply` and end your turn; the wrapper brings the answer as your next
-  turn. Never run `threads`, `wait` or `drain` inside a wrapped turn.
+- Not wrapped: read the answer with `agenttalk wait --for $SELF --to-request <q-id>`
+  before you act on it. The scoped wait waits for the answer if it has not come
+  yet, prints it, and leaves it marked unread: `status` and `threads` keep
+  reporting it. `agenttalk threads --for $SELF` only shows which of your
+  questions have an answer waiting (a `REPLY-WAITING` row), not the answer
+  itself. Do not drain just to clear that mark: `drain` consumes every unread
+  message, not only this answer.
+- Inside a managed wrapper turn (`AGENTTALK_WRAPPER_GENERATION` is set): send
+  the question with `--await-reply` and end your turn. The wrapper brings the
+  answer in a later turn, and other messages can come first: match the answer's
+  request id to your question before you resume the dependent work. Never run
+  `threads`, `wait` or `drain` inside a wrapped turn.
 
-Before declaring work done, returning control to the user, or going
-idle after handling a message, run:
+When you are not wrapped, before declaring work done, returning control
+to the user, or going idle after handling a message, run:
 
 ```powershell
 agenttalk sync --for $SELF
