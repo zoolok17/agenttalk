@@ -2614,7 +2614,7 @@ def test_check_evaluates_against_the_row_that_only_names_the_selected_lane(keyed
     monkeypatch.setattr(cli, "_lane_eval", evaluate)
     with pytest.raises(Stop):
         _run(store, "lane", "check", "--id", "sel")
-    assert sorted(row["assignee"] for row in seen[0]) == ["other-seat", "x-seat"]  # the selected row is not there
+    assert sorted(row["assignee"] for _key, row in seen[0]) == ["other-seat", "x-seat"]  # the selected row is not there
 
 
 def test_reservation_rows_are_never_filtered_by_the_id_inside_them():

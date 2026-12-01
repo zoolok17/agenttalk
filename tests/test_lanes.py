@@ -394,7 +394,7 @@ def test_shared_overlap_unauthorized_against_matching_entry_is_wrong() -> None:
 def test_hold_active_lane_overlap() -> None:
     other = _lane(lane_id="l2", path_subset=["src/core/sub"])
     v = _ev(_lane(), _changed("src/core/sub/x.py"), {"src/core/sub/x.py": _cls(["core"])},
-            active_lanes=[other])
+            active_lanes=[("l2", other)])
     assert lanes.HOLD_ACTIVE_LANE_OVERLAP in _codes(v)
 
 
@@ -403,13 +403,13 @@ def test_active_lane_overlap_is_domain_aware() -> None:
     # (path_in_subset([]) is "all paths", so without the domain filter it would).
     other = _lane(lane_id="l2", domain_id="other", path_subset=[])  # whole 'other' domain
     v = _ev(_lane(), _changed("src/core/a.py"), {"src/core/a.py": _cls(["core"])},
-            active_lanes=[other])
+            active_lanes=[("l2", other)])
     assert lanes.HOLD_ACTIVE_LANE_OVERLAP not in _codes(v)
     assert v["verdict"] == lanes.VERDICT_GO
     # a SAME-domain whole-domain lane still overlaps
     same = _lane(lane_id="l3", domain_id="core", path_subset=[])
     v2 = _ev(_lane(), _changed("src/core/a.py"), {"src/core/a.py": _cls(["core"])},
-             active_lanes=[same])
+             active_lanes=[("l3", same)])
     assert lanes.HOLD_ACTIVE_LANE_OVERLAP in _codes(v2)
 
 
