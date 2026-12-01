@@ -283,7 +283,7 @@ def test_valid_lane_id_still_takes_an_occupancy_token(tmp_path):
         assert (store.dir / "lane-occupancy" / "lane-valid-1.token").is_file()
 
 
-UNSAFE_IDS = ["..", "x/../../escaped", "nested/id", "..\escaped", "C:escaped", "tail.", "tail "]
+UNSAFE_IDS = ["..", "x/../../escaped", "nested/id", "..\\escaped", "C:escaped", "tail.", "tail "]
 
 
 @pytest.mark.parametrize("folder", ["absent", "present"])
