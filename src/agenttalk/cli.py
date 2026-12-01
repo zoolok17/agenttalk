@@ -7434,6 +7434,8 @@ def _lane_finalize_delivery(store, lane_id: str) -> tuple[Path, bool, str]:
     # person to `lane recover`, which refuses a lane whose delivery is complete.
     with store._config_lock():
         saved = (lane_mod.load_lanes(store).get("lanes") or {}).get(lane_id)
+    if isinstance(saved, dict):  # #834: a record damaged since publication is refused, never written to
+        lane_mod.require_row_identity(lane_id, saved)
     try:
         lane_mod.require_checkout_paths(
             saved if isinstance(saved, dict) else lane_snapshot, lane_id=lane_id, root=store.root,
@@ -7451,6 +7453,8 @@ def _lane_finalize_delivery(store, lane_id: str) -> tuple[Path, bool, str]:
             if (not isinstance(current, dict)
                     or not _lane_transaction_matches(current, pending)):
                 raise lane_mod.LaneError("lane instance changed before teardown")
+            # #834: the record the clean-up acts on, re-read now: refused before any launch match or checkpoint.
+            lane_mod.require_row_identity(lane_id, current)
             cleanup_pending = bool(current.get("cleanup_pending"))
             cleanup_lane = dict(current)
         if not cleanup_pending:
