@@ -16,6 +16,13 @@ from agenttalk.wrapper import prompt, run
 from agenttalk.store import Store
 
 
+def _source_files(store):
+    package = store.root / "src" / "agenttalk"
+    package.mkdir(parents=True, exist_ok=True)
+    (package / "__init__.py").touch()
+    (package / "__main__.py").touch()
+
+
 @pytest.mark.skipif(os.name != "nt", reason="the generated command shim runs on Windows")
 @pytest.mark.parametrize("installed", [True, False], ids=["installed-nonzero", "missing"])
 def test_installed_shim_only_suggests_install_for_missing_package(tmp_path, installed):
@@ -49,6 +56,8 @@ def test_generated_module_flags_splat_as_whole_arguments(store, source):
     shell = shutil.which("pwsh")
     if shell is None:
         pytest.skip("PowerShell is unavailable")
+    if source:
+        _source_files(store)
     supervisor.init(store, python_exe=sys.executable, source_checkout=source)
     script = (store.dir / "supervisor.ps1").read_text(encoding="utf-8-sig")
     lines = []
@@ -77,6 +86,7 @@ def test_generated_module_flags_splat_as_whole_arguments(store, source):
 def test_init_and_validation_use_same_recorded_mode(store, source):
     args = ["--root", str(store.root), "supervise", "--init"]
     if source:
+        _source_files(store)
         args.append("--source-checkout")
     assert cli.main(args) == 0
     assert supervisor.recorded_source_mode(store) is source
@@ -121,6 +131,8 @@ def test_init_validates_in_selected_runtime_process(store, tmp_path, source):
 
 @pytest.mark.parametrize("source", [False, True])
 def test_doctor_reports_runtime_mode_for_claude_only_supervisor(store, source):
+    if source:
+        _source_files(store)
     supervisor.init(store, source_checkout=source)
     (store.dir / "supervisor.json").write_text(json.dumps({"agents": {"alice": {"cli": "claude"}}}))
     report = doctor.run(store.root)
@@ -188,6 +200,7 @@ def test_init_notices_checkout_and_keeps_installed_mode(store, capsys):
 
 
 def test_source_supervisor_records_and_uses_source(store):
+    _source_files(store)
     supervisor.init(store, source_checkout=True)
     assert supervisor.recorded_source_mode(store)
     shim = (store.dir / "bin" / "agenttalk.cmd").read_text()
@@ -489,3 +502,157 @@ def test_installed_agenttalk_wins_and_respects_store_selection(tmp_path, kind):
     assert implicit_result.returncode == 0 and "implicit-agent" in implicit_result.stdout
     assert explicit_result.returncode == 0 and "explicit-agent" in explicit_result.stdout
     assert not marker.exists()
+
+
+@pytest.mark.parametrize("incomplete", [False, True], ids=["missing", "namespace-only"])
+def test_source_init_refuses_when_selected_runtime_cannot_resolve_checkout(store, capsys, incomplete):
+    supervisor.init(store, python_exe=sys.executable)
+    before = {name: (store.dir / name).read_bytes() for name in supervisor.ARTIFACT_RELATIVE_PATHS}
+    if incomplete:
+        package = store.root / "src" / "agenttalk"
+        package.mkdir(parents=True)
+        (package / "__main__.py").write_text("", encoding="utf-8")
+    result = cli.main(["--root", str(store.root), "supervise", "--init", "--force", "--source-checkout"])
+    captured = capsys.readouterr()
+    assert result != 0
+    assert len(captured.err.strip().splitlines()) == 1
+    assert "src/agenttalk" in captured.err and "--source-checkout" in captured.err
+    assert {name: (store.dir / name).read_bytes() for name in supervisor.ARTIFACT_RELATIVE_PATHS} == before
+    assert not supervisor.recorded_source_mode(store)
+    (store.dir / "supervisor.json").write_text(json.dumps({"agents": {"alice": {"cli": "claude"}}}))
+    report = doctor.run(store.root)
+    assert not any("supervisor runtime mode: source" in check.details for check in report.checks)
+    (store.dir / "supervisor.json").write_text(
+        json.dumps({"agents": {"alice": {"cli": "codex", "launch": {"windows_file": sys.executable}}}})
+    )
+    check = doctor._check_supervised_codex(store, runner=lambda *args: (0, "installed"))
+    assert check.data["codex"][0]["runtime_mode"] == "installed"
+
+
+def test_source_init_refuses_unusable_selected_python(store, tmp_path):
+    package = store.root / "src" / "agenttalk"
+    package.mkdir(parents=True)
+    (package / "__init__.py").touch()
+    (package / "__main__.py").touch()
+    python = str(tmp_path / "missing-python.exe")
+    with pytest.raises(supervisor.ArtifactValidationError) as error:
+        supervisor.init(store, python_exe=python, source_checkout=True)
+    assert python in str(error.value)
+    assert "python -m agenttalk supervise --init --force --source-checkout" in str(error.value)
+    assert "--python" not in str(error.value)
+    assert "omit --source-checkout" not in str(error.value)
+    assert not (store.dir / "supervisor.ps1").exists()
+
+
+def test_source_init_rejects_runtime_shadowed_by_startup_hook(store):
+    _source_files(store)
+    installed = store.root / "installed"
+    package = installed / "agenttalk"
+    package.mkdir(parents=True)
+    (package / "__init__.py").touch()
+    (store.root / "src" / "sitecustomize.py").write_text(
+        "import sys\nsys.path.insert(0, " + repr(str(installed)) + ")\n", encoding="utf-8"
+    )
+    with pytest.raises(supervisor.ArtifactValidationError, match="source-checkout"):
+        supervisor.init(store, python_exe=sys.executable, source_checkout=True)
+    assert not (store.dir / "supervisor.ps1").exists()
+
+
+def test_doctor_does_not_claim_source_for_old_bad_source_marker(store):
+    supervisor.refresh_artifacts(store, python_exe=sys.executable, source_checkout=True)
+    (store.dir / "supervisor.json").write_text(
+        json.dumps({"agents": {"alice": {"cli": "codex", "launch": {"windows_file": sys.executable}}}})
+    )
+    check = doctor._check_supervised_codex(store, runner=lambda *args: (0, "installed"))
+    assert not check.data or all(entry["runtime_mode"] != "source" for entry in check.data.get("codex", []))
+
+
+def test_doctor_reports_missing_pinned_python_in_source_mode(store, tmp_path, monkeypatch):
+    _source_files(store)
+    python = str(tmp_path / "missing-python.exe")
+    supervisor.refresh_artifacts(store, python_exe=sys.executable, source_checkout=True)
+    monkeypatch.setattr(doctor, "_read_supervisor_ps1_pin", lambda store: python)
+    report = doctor.run(store.root)
+    mode = next(item for item in report.checks if item.name == "supervisor_runtime_mode")
+    assert mode.status == "error"
+    assert "Source mode is recorded, but cannot run Python" in mode.details
+    assert python in mode.details
+    assert "python -m agenttalk supervise --init --force --source-checkout" in mode.details
+    assert "--python" not in mode.details
+    assert "omit --source-checkout" not in mode.details
+    assert mode.fix
+
+
+def test_doctor_refuses_old_source_marker_when_startup_hook_selects_other_package(store):
+    _source_files(store)
+    installed = store.root / "installed"
+    package = installed / "agenttalk"
+    package.mkdir(parents=True)
+    (package / "__init__.py").touch()
+    (store.root / "src" / "sitecustomize.py").write_text(
+        "import sys\nsys.path.insert(0, " + repr(str(installed)) + ")\n", encoding="utf-8"
+    )
+    supervisor.refresh_artifacts(store, python_exe=sys.executable, source_checkout=True)
+    (store.dir / "supervisor.json").write_text(
+        json.dumps({"agents": {"alice": {"cli": "codex", "launch": {"windows_file": sys.executable}}}})
+    )
+    check = doctor._check_supervised_codex(store, runner=lambda *args: (0, "installed"))
+    assert check.status == "error"
+    assert "Python" in check.fix and "source checkout" in check.fix
+    assert not check.data or all(entry["runtime_mode"] != "source" for entry in check.data.get("codex", []))
+    report = doctor.run(store.root)
+    mode = next(item for item in report.checks if item.name == "supervisor_runtime_mode")
+    assert mode.status == "error"
+    assert "source mode is recorded, but" in mode.details.lower()
+    assert "Cannot read the supervisor runtime mode" not in mode.details
+
+
+@pytest.mark.parametrize("prefix,shadow,expected", [
+    ([], False, "ok"),
+    (["-I"], False, "error"),
+    (["-S"], True, "ok"),
+])
+def test_doctor_source_probe_matches_wrapped_interpreter_prefix(store, tmp_path, prefix, shadow, expected):
+    _source_files(store)
+    venv_root = tmp_path / "python-env"
+    venv.EnvBuilder(with_pip=False).create(venv_root)
+    python = venv_root / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    site = (venv_root / "Lib/site-packages" if os.name == "nt" else
+            venv_root / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages")
+    installed = site / "agenttalk"
+    installed.mkdir(parents=True)
+    (installed / "__init__.py").touch()
+    if shadow:
+        (store.root / "src" / "sitecustomize.py").write_text(
+            "import sys\nsys.path.insert(0, " + repr(str(site)) + ")\n", encoding="utf-8"
+        )
+    supervisor.refresh_artifacts(store, python_exe=str(python), source_checkout=True)
+    args = [*prefix, "-m", "agenttalk", "wrap", "--for", "alice", "--cli", "codex", "--loop", "--", "codex.exe"]
+    profile = {"cli": "codex", "wrapped": True, "launch": {
+        "windows_file": str(python), "windows_args": args, "module_args_from": len(prefix)}}
+    (store.dir / "supervisor.json").write_text(json.dumps({"agents": {"alice": profile}}))
+    check = doctor._check_supervised_codex(store, runner=lambda *args: (0, "version"),
+                                            runtime_checker=lambda *args: None)
+    assert ("error" if check.status == "error" else "ok") == expected
+
+
+@pytest.mark.parametrize("kind", ["env", "pin"])
+@pytest.mark.parametrize("json_output", [False, True])
+def test_doctor_reports_invalid_source_probe_inputs(store, capsys, kind, json_output):
+    _source_files(store)
+    supervisor.refresh_artifacts(store, python_exe=sys.executable, source_checkout=True)
+    profile = {"cli": "codex", "launch": {"windows_file": sys.executable}}
+    if kind == "env":
+        profile["env"] = {"BAD=NAME": "do-not-print-this-value"}
+    else:
+        script = store.dir / "supervisor.ps1"
+        script.write_text(script.read_text(encoding="utf-8").replace(
+            "$AgenttalkPython = '" + sys.executable.replace("'", "''") + "'",
+            "$AgenttalkPython = 'broken\x00pin'"), encoding="utf-8")
+    (store.dir / "supervisor.json").write_text(json.dumps({"agents": {"alice": profile}}))
+    cli.main(["--root", str(store.root), "doctor", *(["--json"] if json_output else [])])
+    captured = capsys.readouterr()
+    output = captured.out
+    assert output, captured.err
+    assert "invalid" in output.lower()
+    assert "do-not-print-this-value" not in output and "broken\\u0000pin" not in output

@@ -31,6 +31,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Source-mode supervisor setup now checks the source checkout (#976).**
+  `supervise --init --source-checkout` refuses when its Python cannot resolve
+  `src/agenttalk`, rather than recording source mode while using an installed copy.
+  Doctor also reports an error when older source-mode scripts resolve another copy.
+  It checks the wrapper's Python options and reports invalid probe settings.
+  Use a source checkout or omit `--source-checkout` to use the installed package.
+  If the selected Python cannot run, use a working Python to run
+  `python -m agenttalk supervise --init --force --source-checkout`. Script
+  refresh preserves the recorded source mode without repeating this check; run
+  doctor after refreshing if the checkout may have changed.
+
 - **An agent that asked a question is now told to read the answer before it carries on or reports (#988).**
   An agent that asked the lead a question in the middle of a task could keep working and report that no
   answer came, while the answer sat unread in its inbox. agenttalk already showed the answer in `status`,

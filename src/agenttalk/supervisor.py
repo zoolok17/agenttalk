@@ -31,7 +31,7 @@ import os
 import re
 import shlex
 import shutil
-import subprocess  # nosec B404 - list2cmdline formats argv; no process is launched
+import subprocess  # nosec B404 - executable probes use argument lists
 import sys
 import tempfile
 import time
@@ -15938,6 +15938,51 @@ def refresh_artifacts(
     return {str(store.dir / Path(relative)): "written" for relative in ARTIFACT_RELATIVE_PATHS}
 
 
+def _require_source_checkout(
+    store: Store, python_exe: str, *, launch_env: dict[str, str] | None = None, cwd: Path | None = None,
+    prefix: Sequence[str] = (),
+) -> None:
+    """Check the chosen interpreter resolves the explicitly requested checkout."""
+    src = store.root / "src"
+    package = src / "agenttalk"
+    remedy = (
+        "--source-checkout needs a runnable agenttalk source tree in src/agenttalk; "
+        "use a source checkout or omit --source-checkout for the installed package"
+    )
+    if not (package / "__init__.py").is_file() or not (package / "__main__.py").is_file():
+        raise ArtifactValidationError(remedy)
+    probe = (
+        "import importlib.util, json; "
+        "spec = importlib.util.find_spec('agenttalk'); "
+        "print(json.dumps(spec.origin if spec else None))"
+    )
+    env = os.environ.copy() if launch_env is None else launch_env.copy()
+    if launch_env is None:
+        env["PYTHONPATH"] = str(src) + os.pathsep + env.get("PYTHONPATH", "")
+    python_remedy = (
+        f"cannot run Python {pc.line(python_exe)}; run "
+        "`python -m agenttalk supervise --init --force --source-checkout` using a working Python"
+    )
+    try:
+        result = subprocess.run(  # noqa: S603  # nosec B603
+            [python_exe, *prefix, "-c", probe], cwd=cwd or store.root, env=env,
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=10, check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except ValueError as exc:
+        raise ArtifactValidationError("invalid Python path or launch environment") from exc
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ArtifactValidationError(python_remedy) from exc
+    if result.returncode != 0:
+        raise ArtifactValidationError(python_remedy)
+    try:
+        origin = json.loads(result.stdout.splitlines()[-1])
+        if not isinstance(origin, str) or not os.path.samefile(origin, package / "__init__.py"):
+            raise ArtifactValidationError(remedy)
+    except (OSError, ValueError, IndexError) as exc:
+        raise ArtifactValidationError(remedy) from exc
+
+
 def init(store: Store, *, force: bool = False, python_exe: str | None = None,
          source_checkout: bool = False) -> dict:
     """Create config once and render the four detectable generated artifacts.
@@ -15945,6 +15990,11 @@ def init(store: Store, *, force: bool = False, python_exe: str | None = None,
     ``force`` refreshes only generated scripts/shim.  An existing
     ``supervisor.json`` is never opened for write and runtime state is untouched.
     """
+    paths = [store.dir / Path(relative) for relative in ARTIFACT_RELATIVE_PATHS]
+    if source_checkout and not force and any(path.exists() for path in paths):
+        raise ArtifactValidationError("--source-checkout requires --force to replace existing scripts")
+    if source_checkout:
+        _require_source_checkout(store, python_exe or sys.executable)
     out: dict[str, str] = {}
     config_path = store.dir / "supervisor.json"
     if config_path.exists():
@@ -15954,9 +16004,6 @@ def init(store: Store, *, force: bool = False, python_exe: str | None = None,
         _atomic_write_text(config_path, CONFIG_TEMPLATE)
         out[str(config_path)] = "written"
 
-    paths = [store.dir / Path(relative) for relative in ARTIFACT_RELATIVE_PATHS]
-    if source_checkout and not force and any(path.exists() for path in paths):
-        raise ArtifactValidationError("--source-checkout requires --force to replace existing scripts")
     if force or not any(path.exists() for path in paths):
         out.update(refresh_artifacts(store, python_exe=python_exe, source_checkout=source_checkout))
     else:
