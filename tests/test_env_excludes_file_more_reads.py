@@ -143,7 +143,7 @@ def test_unverifiable_config_fails_closed(checkout, monkeypatch):
         return real_run(command, *args, **kwargs)
 
     monkeypatch.setattr(subprocess, "run", fail_origin)
-    with pytest.raises(assurance.AssuranceUsageError, match="could not check"):
+    with pytest.raises(assurance.AssuranceUsageError, match="older than 2.26"):
         assurance._changed_files(repo, changed_from=None, changed_to=None)
     with pytest.raises(VcsPrivacyRefused, match="could not check") as error:
         privacy.verify_store_ignored(repo, "private")
@@ -203,10 +203,19 @@ def test_submodule_respects_user_global_excludes(checkout, monkeypatch, tmp_path
     assert safety.check_close_submodules(parent).state == "safe"
 
 
-def test_assurance_refuses_when_git_cannot_check_excludes(checkout, monkeypatch, tmp_path):
+def test_assurance_without_git_preserves_prior_behavior(checkout, monkeypatch, tmp_path):
     repo, _ = checkout
     empty = tmp_path / "empty-path"
     empty.mkdir()
     monkeypatch.setenv("PATH", str(empty))
-    with pytest.raises(assurance.AssuranceUsageError, match="could not check"):
-        assurance._changed_files(repo, changed_from=None, changed_to=None)
+    assert assurance._changed_files(repo, changed_from=None, changed_to=None) == []
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_privacy_preflight_refuses_environment_ignores(checkout, monkeypatch, tmp_path, route):
+    repo, hide = checkout
+    carry(route, monkeypatch, tmp_path, hide)
+    with pytest.raises(VcsPrivacyRefused, match="core.excludesFile") as error:
+        privacy.run_privacy_preflight(repo)
+    assert not error.value.acknowledge_allowed
+    assert str(tmp_path) not in str(error.value) and tmp_path.as_posix() not in str(error.value)

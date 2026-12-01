@@ -234,8 +234,6 @@ def test_missing_optional_required_network_and_timeout_statuses(
     empty_path = tmp_path / "empty-path"
     empty_path.mkdir()
     monkeypatch.setenv("PATH", str(empty_path))
-    # This test isolates scanner availability; Git visibility is covered separately.
-    monkeypatch.setattr(assurance, "excludes_file_reason", lambda root: None)
 
     _manifest(tmp_path, {"profiles": {"change": {"required_tools": ["bandit", "osv-scanner"]}}})
     result = _run_scan(tmp_path)
@@ -529,8 +527,6 @@ def test_baseline_finding_is_not_fixed_when_tool_did_not_run(tmp_path: Path, mon
     empty_path = tmp_path / "empty-path"
     empty_path.mkdir()
     monkeypatch.setenv("PATH", str(empty_path))
-    # This test isolates scanner availability; Git visibility is covered separately.
-    monkeypatch.setattr(assurance, "excludes_file_reason", lambda root: None)
     fp = assurance.finding_fingerprint("gitleaks", "generic-api-key", "secret.txt", "secret")
     _manifest(tmp_path)
     _baseline(
@@ -788,8 +784,6 @@ def test_secure_requires_security_deps_and_secrets_evidence(tmp_path: Path, monk
     empty_path = tmp_path / "empty-path"
     empty_path.mkdir()
     monkeypatch.setenv("PATH", str(empty_path))
-    # This test isolates scanner availability; Git visibility is covered separately.
-    monkeypatch.setattr(assurance, "excludes_file_reason", lambda root: None)
     bandit = _fake_tool(tmp_path / "fake_bandit.py", "import sys\nsys.exit(0)\n")
     _manifest(tmp_path, {"tools": {"bandit": {"command": [sys.executable, str(bandit)]}}})
     _baseline(tmp_path)
@@ -807,8 +801,6 @@ def test_robust_is_not_good_from_vacuous_generated_artifacts(tmp_path: Path, mon
     empty_path = tmp_path / "empty-path"
     empty_path.mkdir()
     monkeypatch.setenv("PATH", str(empty_path))
-    # This test isolates scanner availability; Git visibility is covered separately.
-    monkeypatch.setattr(assurance, "excludes_file_reason", lambda root: None)
     _manifest(tmp_path)
     _baseline(tmp_path)
 
@@ -826,8 +818,6 @@ def test_optional_network_disabled_scanners_are_not_required_skips(
     empty_path = tmp_path / "empty-path"
     empty_path.mkdir()
     monkeypatch.setenv("PATH", str(empty_path))
-    # This test isolates scanner availability; Git visibility is covered separately.
-    monkeypatch.setattr(assurance, "excludes_file_reason", lambda root: None)
 
     result = _run_scan(tmp_path)
 
@@ -949,8 +939,6 @@ def test_main_produces_artifact_when_optional_tools_are_absent(tmp_path: Path, m
     empty_path = tmp_path / "empty-path"
     empty_path.mkdir()
     monkeypatch.setenv("PATH", str(empty_path))
-    # This test isolates scanner availability; Git visibility is covered separately.
-    monkeypatch.setattr(assurance, "excludes_file_reason", lambda root: None)
     rc = assurance.main(
         ["--root", str(tmp_path), "--out", str(tmp_path / ".agenttalk" / "assurance" / "runs"), "--json-only"]
     )
