@@ -4969,6 +4969,10 @@ def _valid_launch_token(value: object, *, allow_empty: bool) -> str | None:
     return value
 
 
+def _launch_cli(row: dict, population: str) -> object:
+    return row.get("cli", "codex" if population == "ephemeral" else "claude")
+
+
 def _effective_launch_candidate(
     row: object,
     *,
@@ -4996,8 +5000,7 @@ def _effective_launch_candidate(
         validated_agent = validate_agent_name(agent)
     except (TypeError, ValueError):
         return None, "the configured launch agent is invalid"
-    default_cli = "codex" if population == "ephemeral" else "claude"
-    cli = row.get("cli", default_cli)
+    cli = _launch_cli(row, population)
     if not isinstance(cli, str) or cli not in {"claude", "codex"}:
         return None, "the configured launch cli is invalid"
     # Ephemeral launch specs are intrinsically supervised one-shot wrappers;
@@ -15959,6 +15962,8 @@ def _require_source_checkout(
         try:
             with os.scandir(cwd):
                 pass
+        except ValueError as exc:
+            raise ArtifactValidationError("invalid launch cwd setting") from exc
         except OSError as exc:
             raise ArtifactValidationError("the configured cwd folder cannot be opened; check the cwd setting") from exc
     probe = (

@@ -2977,7 +2977,7 @@ def _check_supervised_codex(store: Store, *, runner=None, runtime_checker=None) 
     ]
     claude_agents = [
         (name, a) for name, a in agents.items()
-        if isinstance(a, dict) and a.get("cli") == "claude" and a.get("wrapped")
+        if isinstance(a, dict) and sup._launch_cli(a, "regular") == "claude" and a.get("wrapped")
     ]
     if not codex_agents and not claude_agents:
         return None
@@ -2989,14 +2989,20 @@ def _check_supervised_codex(store: Store, *, runner=None, runtime_checker=None) 
                      details=f"Cannot read the supervisor source mode: {exc}",
                      fix="Regenerate the supervisor scripts with the intended mode.")
 
+    console_warnings = []
     if source_mode:
         for name, agent_cfg in claude_agents:
             candidate, problem = sup._effective_launch_candidate(
-                agent_cfg, population="regular", agent=name, root=store.root, source_checkout=True,
+                agent_cfg, population="regular", agent=name, root=store.root, source_checkout=True, session_args=(),
             )
             if candidate is None:
                 return Check(name="supervised_codex", status="error",
                              details=f"wrapped Claude profile could not be checked: {problem}")
+            if candidate.module_args_from is None:
+                console_warnings.append(
+                    "wrapped Claude console launcher source origin not checked: its Python interpreter is unknown"
+                )
+                continue
             pin, _, _ = _resolve_agenttalk_pin(store, wrapped=False, wrapper_python=None)
             env, _ = _probe_env(store, {"agenttalk_py": pin, "wrapped": True}, agent_cfg, cfg)
             prefix = candidate.argv[:candidate.module_args_from] if candidate.module_args_from is not None else ()
@@ -3007,10 +3013,12 @@ def _check_supervised_codex(store: Store, *, runner=None, runtime_checker=None) 
                 return Check(name="supervised_codex", status="error", details=f"wrapped Claude profile: {exc}",
                              fix="Fix the reported Python, cwd or source checkout, then regenerate scripts if needed.")
     if not codex_agents:
+        if console_warnings:
+            return Check(name="supervised_codex", status="warn", details="; ".join(console_warnings))
         return None
 
     entries: list[dict] = []
-    any_warn = False
+    any_warn = bool(console_warnings)
     for name, agent_cfg in codex_agents:
         rec = resolve_supervised_codex_launch(name, agent_cfg, store)
         rec["runtime_mode"] = "source" if source_mode else "installed"
@@ -3078,7 +3086,7 @@ def _check_supervised_codex(store: Store, *, runner=None, runtime_checker=None) 
             any_warn = True
         entries.append(entry)
 
-    lines = []
+    lines = list(console_warnings)
     for e in entries:
         version = e["version"] or "UNVERSIONED"
         target = e["base_cli"] or "UNRESOLVED"
