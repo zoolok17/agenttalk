@@ -318,3 +318,48 @@ def test_834_healthy_records_behave_as_before(estate, capsys):
     assert lanes.load_lanes(store)["lanes"]["l3"]["status"] == lanes.STATUS_DELIVERED
     assert _snapshot(root, store, l2)[2] == l2_before and _branch_tips(root)["refs/heads/lane/l2"] == l2_tip
     assert _git(root, "rev-parse", "--verify", "refs/heads/lane/l2")
+
+
+# 11 ------------------------------------------------------------- fix round 1: damaged between publication and clean-up
+@pytest.mark.parametrize("kind", ["inside-id", "missing"])
+def test_834_r1_a_record_damaged_between_publication_and_clean_up_is_refused_and_not_rewritten(
+    estate, monkeypatch, capsys, kind
+):
+    """The maintainers' reader: delivery re-reads the record for its clean-up after publication. If the inside id is
+    changed or removed in between (here by a step injected right after the publication is recorded), the clean-up
+    used to go on, exit 0, and save `cleanup_failed` and an error into the damaged record. Now it refuses with the
+    identity reason and a non-zero exit, and leaves the record exactly as the damage left it."""
+    from agenttalk import cli
+
+    root, store, l1, l2 = estate
+    (l1 / "src" / "core" / "one").mkdir(parents=True)
+    _commit(l1, "src/core/one/y.py", "l1 work\n")
+    real_checkpoint = cli._lane_checkpoint_publication
+    damaged = {}
+
+    def publish_then_damage(*args, **kwargs):
+        result = real_checkpoint(*args, **kwargs)
+        data = _rows(store)
+        if kind == "inside-id":
+            data["lanes"]["l1"]["lane_id"] = "l2"
+        else:
+            del data["lanes"]["l1"]["lane_id"]
+        _write_rows(store, data)
+        damaged["bytes"] = lanes.lanes_path(store).read_bytes()
+        return result
+
+    monkeypatch.setattr(cli, "_lane_checkpoint_publication", publish_then_damage)
+    l2_before = _snapshot(root, store, l2)[1:]
+    capsys.readouterr()
+
+    code = _run_raw(["lane", "deliver", "--id", "l1", "--from", "dev"], root)
+
+    err = capsys.readouterr().err
+    assert damaged, "the injected step never ran"
+    assert code != 0, err
+    assert _reason(kind) in err and "repair lane_id in that row of lanes.json" in err, err
+    assert lanes.lanes_path(store).read_bytes() == damaged["bytes"]  # no cleanup_failed, no error saved
+    row = _rows(store)["lanes"]["l1"]
+    assert row.get("worktree_state") != lanes.STATUS_CLEANUP_FAILED and "worktree_cleanup_error" not in row
+    assert l1.is_dir() and (l1 / "src" / "core" / "one" / "y.py").exists()
+    assert _snapshot(root, store, l2)[1:] == l2_before
