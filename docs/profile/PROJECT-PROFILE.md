@@ -22,12 +22,12 @@ Readership here covers code only, not documentation and not messages. Python onl
 ## Areas
 | Id | Area | Owns | Modules | Status | Source |
 |---|---|---|---|---|---|
-| A1 | Primitives and shared helpers | atomic writes, JSON-lines, signing, lock order and lifecycle lock, redaction, printed-command rule, interpreter path, Git index safety (used by three areas) | `_atomic` `_jsonl` `signing` `lock_order` `lifecycle_lock` `redaction` `printed_commands` `interpreter_path` `git_index_safety` | inferred | document (DESIGN 4.7, 7; OVERVIEW appendix F), docstring |
+| A1 | Primitives and shared helpers | atomic writes, JSON-lines, signing, lock order and lifecycle lock, redaction, printed-command rule, interpreter path, Git index safety (used by several areas) | `_atomic` `_jsonl` `signing` `lock_order` `lifecycle_lock` `redaction` `printed_commands` `interpreter_path` `git_index_safety` | inferred | document (DESIGN 4.7, 7; OVERVIEW appendix F), docstring |
 | A2 | The bus | mailbox, cursors, config, locking, validation, authority; views derived from messages | `store` `threads` `correlation` `display` `transcript` `reply_transport` `reply_refusals` `avatars` | inferred | document (DESIGN 7), docstring |
 | A3 | Assurance | typed evidence, gates, milestone closes, ephemeral reviewers, scan producer, acceptance records | `gates` `close` `ephemeral` `assurance` `coverage_contract` `coverage_parse` `acceptance` `acceptance_audit` `acceptance_cold` `acceptance_coverage` `acceptance_git` `acceptance_history` `acceptance_hygiene` `acceptance_live` `acceptance_obligations` `acceptance_preflight` `acceptance_registry` `acceptance_schema` `acceptance_staging` | inferred | document (DESIGN 4.4, 7), docstring |
 | A4 | Middle tier | ownership registry, lanes, knowledge, operator attention, onboarding ledger | `domains` `lanes` `knowledge` `knowledge_pack` `lesson_context` `attention` `onboarding` `lane_occupancy` | inferred | document (DESIGN 4.5, 7), docstring |
 | A5 | Operations | supervisor and its lifecycle, PowerShell host, launch admission, wrapper, lead loop, health and mail-age alarms, stall detection | `supervisor` `supervisor_lifecycle` `powershell_host` `launch_admission` `wrapper.*` `wrapper_runtime` `wrapper_logs` `lead_loop_runtime` `lead_loop_cadence` `lead_routine` `lead_relay` `health` `deadman` `turn_events` `capacity` `checkpoint` `conversation_size` `git_job` `coordination_stall` | inferred | document (DESIGN 4.6, 7; OVERVIEW 5), docstring; `coordination_stall` none |
-| A6 | Surfaces | command-line verbs, console server, dashboard intents, overview screen, read-only reports, diagnostics, skill install | `__main__` `cli` `web` `intents` `overview` `drift` `doctor` `install_skills` `skill_currency` `codex_config` | inferred | document (DESIGN 7); `drift` none |
+| A6 | Surfaces | command-line verbs, console server, dashboard intents, overview screen, read-only reports, diagnostics, skill install | `__init__` `__main__` `cli` `web` `intents` `overview` `drift` `doctor` `install_skills` `skill_currency` `codex_config` | inferred | document (DESIGN 7); `drift` none |
 | A7 | Work board | reducer, facts, feed, publication tags | `work_board` `work_board_facts` `work_board_feed` `work_tags` `envelope_snapshot` | inferred | document (OVERVIEW appendix F), docstring |
 | A8 | Gateway | paid gateway, its front and service, reasoning handling, spend ledger, budget feed | `ovh_gateway` `ovh_gateway_front` `ovh_gateway_reasoning` `ovh_gateway_service` `budget` `gateway_run_log` | inferred | document (OVERVIEW 8, appendix F) |
 | A9 | Comprehension | code-map scan of a repository, local, own locks | `comprehension.*` | inferred | document (DESIGN-55, README) |
@@ -36,13 +36,14 @@ Readership here covers code only, not documentation and not messages. Python onl
 | A12 | Shared pure rules | rules that two or more areas use and that must not live in one of them | `wrapper.usage_park` | inferred | docstring, observed (bus, supervisor and attention use it) |
 
 Files that are not Python modules and belong to no area pattern: `skills/` (bundled skill text), `web_static/` (console
-pages), `knowledge_packs/` (lesson packs). `__init__` is the package itself.
+pages), `knowledge_packs/` (lesson packs). `__init__` in the A6 row is the root package `agenttalk` itself (it holds only `__version__`); it sits with the entry point
+`__main__`, and has its own exact pattern, not a catch-all.
 
 ## Where a new thing goes (placement rows)
 | Id | A new... | goes in | Status | Source |
 |---|---|---|---|---|
 | P1 | command-line verb | its argument parser and a thin handler in `cli`; the logic in the module of the area that owns the concern, never in `cli` | inferred | document (DESIGN 7) for the verbs; none for "logic stays out" |
-| P2 | field in a stored record | the module that owns the record: message and config fields in `store`, a close record field in `close`, a lane field in `lanes`, a note field in `knowledge`; written through `_atomic` | inferred | document (DESIGN 7, principle 3) |
+| P2 | field in a stored record | the module that owns the record: message and config fields in `store`, a close record field in `close`, a lane field in `lanes`, a note field in `knowledge`; written by the owner's existing serialized, durable writer, in one of two supported forms: whole-file replace through `_atomic`, or an append-only log through `_jsonl` (knowledge notes and other event lists are appended, never replaced) | inferred | document (DESIGN 7, principle 3) |
 | P3 | supervisor behaviour | `supervisor` (policy), `supervisor_lifecycle` (orchestration) or `powershell_host` (host rules); what the wrapper must report goes through the health record `wrapper_runtime`, never by importing the wrapper | inferred | document (DESIGN 4.6, OVERVIEW 5); the last clause none |
 | P4 | wrapper behaviour | `wrapper/`: loop in `loop`, per-CLI behaviour in that CLI's adapter, prompt text in `prompt`, a watchdog or heartbeat in its own module there | inferred | document (DESIGN 7) |
 | P5 | check or gate | an evidence rule in `gates`; a verdict rule in `close` as a pure function; a delivery rule in `lanes`; nothing that decides GO or HOLD in `assurance` (it only produces evidence) | inferred | document (DESIGN 4.4, 7) |
@@ -52,7 +53,7 @@ pages), `knowledge_packs/` (lesson packs). `__init__` is the package itself.
 | P9 | clean-up routine | `janitor` for the sweep; `worktree_release` for releasing one checkout | inferred | docstring |
 | P10 | developer-gate or CI rule | `dev_gate*` and `.github/`; nothing the product imports | inferred | docstring |
 | P11 | project policy (domains, gates, roster entries) | the project's own files, never agenttalk's code | inferred | document (DESIGN principle 5) |
-| P12 | helper that two or more areas need | not inside one of them: in A1 when it only uses primitives, in A12 when it is a pure rule. (The decided silent case: a Git-safety helper used by three areas, pull request 963.) | inferred | observed |
+| P12 | helper that two or more areas need | not inside one of them: in A1 when it only uses primitives, in A12 when it is a pure rule. (The decided silent case: a Git-safety helper used by several areas, pull request 963.) | inferred | observed |
 | P13 | reader of a capacity or rate-limit file | `capacity`, not `store`; `store` keeps mailbox, cursor and config files. (The decided silent case: capacity-file readers were added to `store`, pull request 967.) | inferred | observed, docstring of `capacity` |
 
 What the rows cannot judge: the order of the `acceptance_*` modules among themselves (no document says); whether a surface

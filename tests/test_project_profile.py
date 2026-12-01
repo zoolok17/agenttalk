@@ -93,13 +93,14 @@ def _modules() -> set[str]:
     for path in PACKAGE.rglob("*.py"):
         relative = path.relative_to(PACKAGE).with_suffix("")
         parts = relative.parts[:-1] if relative.name == "__init__" else relative.parts
-        if parts:
-            found.add("agenttalk." + ".".join(parts))
+        found.add(".".join(("agenttalk", *parts)))  # the root package itself is a module too
     return found
 
 
 def _patterns() -> dict[str, list[str]]:
-    return {row[0]: ["agenttalk." + name for name in re.findall(r"`([^`]+)`", row[3])] for row in _table_rows("A")}
+    # `__init__` in a row names the root package `agenttalk` itself.
+    return {row[0]: ["agenttalk" if name == "__init__" else "agenttalk." + name for name in re.findall(r"`([^`]+)`", row[3])]
+            for row in _table_rows("A")}
 
 
 def _owners(module: str, patterns: dict[str, list[str]]) -> list[str]:
@@ -128,6 +129,13 @@ def test_every_module_belongs_to_exactly_one_area_and_every_pattern_matches_some
         for name in names:
             base = name[:-2] if name.endswith(".*") else name
             assert any(m == base or (name.endswith(".*") and m.startswith(base + ".")) for m in modules), f"{area}: {name}"
+
+
+def test_the_root_package_has_an_exact_area_and_the_profile_counts_every_module() -> None:
+    assert "agenttalk" in _modules()
+    assert _owners("agenttalk", _patterns()) == ["A6"]
+    stated = re.search(r"checked against the (\d+) modules", _read(PROFILE))
+    assert stated and int(stated.group(1)) == len(_modules())
 
 
 def test_the_most_specific_pattern_wins_for_the_shared_rules_module() -> None:
