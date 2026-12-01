@@ -6818,7 +6818,9 @@ def _verify_lane_worktree(
         not isinstance(stored_c, str) or not stored_c.strip()
         or lane_mod.canonical_checkout_problem({"worktree_toplevel_canonical": stored_c}, root=store.root) is not None
     )
-    if stored_c and not ambiguous and lane_mod.canonical_host_path(stored_c) != toplevel_c:
+    absolute_c = (_lane_absolute_canonical(store, lane) if check_paths
+                  else _lane_verified_absolute_canonical(store, lane)) if stored_c and not ambiguous else None
+    if absolute_c and lane_mod.canonical_host_path(absolute_c) != toplevel_c:
         raise lane_mod.LaneError(f"stored worktree canonical path no longer matches git in lane {lane_id!r}; "
                                  f"{lane_mod._CANONICAL_ADVICE.removeprefix('it must be an absolute path. ')}")
     repo_common = _common_git_dir(store.root)
@@ -7733,6 +7735,20 @@ _LANE_CANNOT_COMPLETE_REPORT = "this version cannot complete this delivery; the 
 _LANE_FINDING_FIELDS = ("checkout_path_error", "record_key", "identity_problem")
 
 
+def _lane_verified_absolute_canonical(store, lane: dict) -> str | None:
+    """Expand a committed snapshot's store root only when that root can be examined."""
+    absolute = _lane_absolute_canonical(store, lane)
+    stored = lane.get("worktree_toplevel_canonical")
+    if absolute is not None and "{ROOT}" in stored:
+        try:
+            root = _strict_real(store.root)
+        except (OSError, ValueError) as exc:
+            raise _LaneRetryFromDeliveryFolder(
+                f"the store root could not be examined ({pc.line(str(exc))}); {_LANE_CANNOT_COMPLETE_REPORT}") from exc
+        return stored.replace("{ROOT}", root)
+    return absolute
+
+
 def _lane_row_delivery_unlocatable(store, row) -> bool:
     """True when the row's pending delivery has a saved copy whose checkout cannot be located: a worktree path that is
     not a full absolute path and no absolute canonical path. The one rule `lane deliver`, `lane recover` and
@@ -7755,7 +7771,7 @@ def _lane_committed_checkout_folder(store, lane: dict, lane_id: str) -> str:
     nothing can be located from any folder, the original one included: the delivery is kept whole and the message says
     so. It makes no promise that a repair finishes the delivery: the signed saved copy of the lane inside the pending
     delivery is what is checked, so putting the real folder into the lane row changes nothing."""
-    folder = _lane_absolute_canonical(store, lane)
+    folder = _lane_verified_absolute_canonical(store, lane)
     if folder is not None:
         return folder
     raise _LaneRetryFromDeliveryFolder(
@@ -8033,9 +8049,11 @@ def _lane_rebind_pending_delivery(
         vouched = transaction_evidence.get("evaluation_snapshot")
         if (isinstance(vouched, dict)
                 and lane_mod.fingerprint(vouched) == pending.get("evaluation_fingerprint")
-                and lane_mod.fingerprint(lane_snapshot) == vouched.get("lane_fingerprint")
-                and _lane_worktree_path_is_relative(lane_snapshot)):
-            _lane_committed_checkout_folder(store, lane_snapshot, lane_id)  # raises when no absolute path is saved
+                and lane_mod.fingerprint(lane_snapshot) == vouched.get("lane_fingerprint")):
+            if _lane_worktree_path_is_relative(lane_snapshot):
+                _lane_committed_checkout_folder(store, lane_snapshot, lane_id)  # raises when no absolute path is saved
+            else:
+                _lane_verified_absolute_canonical(store, lane_snapshot)  # a placeholder root must be examinable
     if active_changed:
         return pending, "active-lane set changed across the delivery state save", committed
     expected_snapshot = transaction_evidence.get("evaluation_snapshot")
