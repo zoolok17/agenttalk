@@ -50,7 +50,10 @@ def test_every_guarded_reader_refuses_to_call_the_checkout_clean_through_an_incl
     assert cli._worktree_clean(repo) is None
     assert cli._git(repo, safety.STATUS_ARGS)[0] == -1
     assert assurance._git_worktree_dirty(repo) is not False
-    assert checkpoint.collect_git_state(repo)["dirty_files"] != 0
+    state = checkpoint.collect_git_state(repo)
+    assert state["dirty_files"] is None
+    assert state["reason"] == safety.EXCLUDES_FROM_ENVIRONMENT
+    assert str(hide) not in state["reason"] and hide.as_posix() not in state["reason"]
 
 
 @pytest.mark.parametrize("route", ROUTES)
@@ -79,6 +82,12 @@ def test_a_config_file_a_variable_redirects_is_refused_and_the_variable_is_named
     assert str(config) not in reason and config.name not in reason  # the name, never the value
     assert "clear" not in reason.lower()
     assert janitor.is_dirty_worktree(repo) is True and cli._worktree_clean(repo) is None
+    state = checkpoint.collect_git_state(repo)
+    assert state["head"] and state["branch"]
+    assert state["dirty_files"] is None
+    assert state["reason"] == reason == safety.EXCLUDES_FROM_CONFIG_VARIABLE.format(name=variable)
+    assert str(config) not in state["reason"] and config.name not in state["reason"]
+    assert str(hide) not in state["reason"] and hide.as_posix() not in state["reason"]
 
 
 def test_the_users_own_global_file_still_passes_and_so_does_the_repositorys_own_setting(checkout, tmp_path,
