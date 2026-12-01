@@ -605,3 +605,54 @@ def test_doctor_refuses_old_source_marker_when_startup_hook_selects_other_packag
     assert mode.status == "error"
     assert "source mode is recorded, but" in mode.details.lower()
     assert "Cannot read the supervisor runtime mode" not in mode.details
+
+
+@pytest.mark.parametrize("prefix,shadow,expected", [
+    ([], False, "ok"),
+    (["-I"], False, "error"),
+    (["-S"], True, "ok"),
+])
+def test_doctor_source_probe_matches_wrapped_interpreter_prefix(store, tmp_path, prefix, shadow, expected):
+    _source_files(store)
+    venv_root = tmp_path / "python-env"
+    venv.EnvBuilder(with_pip=False).create(venv_root)
+    python = venv_root / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    site = (venv_root / "Lib/site-packages" if os.name == "nt" else
+            venv_root / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages")
+    installed = site / "agenttalk"
+    installed.mkdir(parents=True)
+    (installed / "__init__.py").touch()
+    if shadow:
+        (store.root / "src" / "sitecustomize.py").write_text(
+            "import sys\nsys.path.insert(0, " + repr(str(site)) + ")\n", encoding="utf-8"
+        )
+    supervisor.refresh_artifacts(store, python_exe=str(python), source_checkout=True)
+    args = [*prefix, "-m", "agenttalk", "wrap", "--for", "alice", "--cli", "codex", "--loop", "--", "codex.exe"]
+    profile = {"cli": "codex", "wrapped": True, "launch": {
+        "windows_file": str(python), "windows_args": args, "module_args_from": len(prefix)}}
+    (store.dir / "supervisor.json").write_text(json.dumps({"agents": {"alice": profile}}))
+    check = doctor._check_supervised_codex(store, runner=lambda *args: (0, "version"),
+                                            runtime_checker=lambda *args: None)
+    assert ("error" if check.status == "error" else "ok") == expected
+
+
+@pytest.mark.parametrize("kind", ["env", "pin"])
+@pytest.mark.parametrize("json_output", [False, True])
+def test_doctor_reports_invalid_source_probe_inputs(store, capsys, kind, json_output):
+    _source_files(store)
+    supervisor.refresh_artifacts(store, python_exe=sys.executable, source_checkout=True)
+    profile = {"cli": "codex", "launch": {"windows_file": sys.executable}}
+    if kind == "env":
+        profile["env"] = {"BAD=NAME": "do-not-print-this-value"}
+    else:
+        script = store.dir / "supervisor.ps1"
+        script.write_text(script.read_text(encoding="utf-8").replace(
+            "$AgenttalkPython = '" + sys.executable.replace("'", "''") + "'",
+            "$AgenttalkPython = 'broken\x00pin'"), encoding="utf-8")
+    (store.dir / "supervisor.json").write_text(json.dumps({"agents": {"alice": profile}}))
+    cli.main(["--root", str(store.root), "doctor", *(["--json"] if json_output else [])])
+    captured = capsys.readouterr()
+    output = captured.out
+    assert output, captured.err
+    assert "invalid" in output.lower()
+    assert "do-not-print-this-value" not in output and "broken\\u0000pin" not in output
