@@ -1203,7 +1203,10 @@ def row_identity_reason(key: str, row: dict) -> str | None:
     """#834: the one rule for which lane a record is. The registry key (the name it is stored under in lanes.json) is
     the lane's identity; a record whose inside `lane_id` is missing, is not text, or differs from its key is damaged.
     None for a healthy record, else the plain reason every lane command refuses it with, before it changes anything.
-    Nothing repairs it: the person corrects `lane_id` in that row."""
+    Nothing repairs it: the person corrects `lane_id` in that row. A row that is not an object has no inside id to
+    judge: each caller's own shape check refuses it, as before."""
+    if not isinstance(row, dict):
+        return None
     inside = row.get("lane_id")
     if inside == key and isinstance(inside, str):
         return None
