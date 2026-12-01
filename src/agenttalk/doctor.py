@@ -2706,7 +2706,7 @@ def _read_agenttalk_cmd_pin(store: Store) -> str | None:
     p = store.dir / "bin" / "agenttalk.cmd"
     try:
         text = p.read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, UnicodeError):
         return None
     m = _AGENTTALK_CMD_PIN_RE.search(text)
     return m.group(1).strip() if m else None
@@ -2716,7 +2716,7 @@ def _read_supervisor_ps1_pin(store: Store) -> str | None:
     p = store.dir / "supervisor.ps1"
     try:
         text = p.read_text(encoding="utf-8-sig")
-    except OSError:
+    except (OSError, UnicodeError):
         return None
     m = _SUPERVISOR_PS1_PIN_RE.search(text)
     return m.group(1).replace("''", "'").strip() if m else None

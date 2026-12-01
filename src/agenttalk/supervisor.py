@@ -31,6 +31,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess  # nosec B404 - executable probes use argument lists
 import sys
 import tempfile
@@ -15945,6 +15946,11 @@ def refresh_artifacts(
     return {str(store.dir / Path(relative)): "written" for relative in ARTIFACT_RELATIVE_PATHS}
 
 
+def _check_launch_cwd(cwd: Path) -> None:
+    if not stat.S_ISDIR(os.stat(os.path.join(cwd, os.curdir)).st_mode):
+        raise NotADirectoryError
+
+
 def _require_source_checkout(
     store: Store, python_exe: str, *, launch_env: dict[str, str] | None = None, cwd: Path | None = None,
     prefix: Sequence[str] = (),
@@ -15960,8 +15966,7 @@ def _require_source_checkout(
         raise ArtifactValidationError(remedy)
     if cwd is not None:
         try:
-            with os.scandir(cwd):
-                pass
+            _check_launch_cwd(cwd)
         except ValueError as exc:
             raise ArtifactValidationError("invalid launch cwd setting") from exc
         except OSError as exc:

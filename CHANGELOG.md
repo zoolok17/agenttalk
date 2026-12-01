@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Doctor reports damaged generated scripts and checks whether a working folder can be entered.
+
 - **Source-mode supervisor setup now checks the source checkout (#976).**
   Doctor also checks wrapped Claude profiles and identifies inaccessible launch folders.
   Its probe does not reproduce launch-time values such as the nonce, per-launch log paths or `AGENTTALK_SCRATCH`.
