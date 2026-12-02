@@ -44,6 +44,38 @@ _LOCAL_LOCKS_GUARD = threading.Lock()
 _LOCAL_LOCKS: dict[str, threading.Lock] = {}
 
 
+# Only fixed diagnostics belong in messages; exception text may contain private paths.
+_SAFE_UNKNOWN_DETAILS = frozenset({
+    "lock metadata is not an object",
+    "lock metadata schema is corrupt",
+    "lock metadata authority is corrupt",
+    "released lock metadata is corrupt",
+    "held lock metadata is corrupt",
+    "lock generation is corrupt",
+    "lock holder pid is corrupt",
+    "lock holder process identity is corrupt",
+    "lock operation is corrupt",
+    "lock acquisition time is corrupt",
+    "lock metadata length is corrupt",
+    "lock metadata padding is corrupt",
+    "lock metadata terminator is corrupt",
+    "lock metadata contains a duplicate key",
+    "lock metadata JSON is corrupt",
+    "lock metadata exceeds its fixed bound",
+    "lock parent must be a plain directory",
+    "lock artifact must be a plain single-link regular file",
+    "lock artifact pathname changed during open",
+    "lock artifact pathname changed while held",
+    "lock artifact length is corrupt",
+    "lock artifact changed during observation",
+    "the caller process identity could not be observed exactly",
+    "the kernel lock was free while its exact recorded holder was alive",
+    "the abandoned holder identity could not be observed exactly",
+    "lock authority changed before its holder could release it",
+    "another lifecycle operation may be starting or finishing, or the lock information may be unreadable",
+})
+
+
 @dataclass(frozen=True)
 class ProcessIdentity:
     """One exact OS process-start identity."""
@@ -82,13 +114,15 @@ class LifecycleLockUnknown(LifecycleLockError):
 
     reason_code = "lifecycle_lock_unknown"
 
-    def __init__(self, path: Path, detail: str) -> None:
+    def __init__(self, path: Path, detail: str, *, recovery: bool = False) -> None:
         self.path = path
         self.detail = detail
-        super().__init__(
-            f"{self.reason_code}: {detail}; confirm no lifecycle operation is "
-            f"running, then remove {path} and retry"
+        advice = (
+            "confirm no lifecycle operation is running, then remove the lock file and retry"
+            if recovery else "wait for any lifecycle operation to finish, then retry"
         )
+        shown = detail if detail in _SAFE_UNKNOWN_DETAILS else "the lifecycle lock could not be checked"
+        super().__init__(f"{self.reason_code}: {shown}; {advice}")
 
 
 def _utc_now() -> str:
@@ -523,8 +557,8 @@ class CrossProcessLifecycleLock:
         self.timeout_seconds = float(timeout_seconds)
         self.poll_seconds = float(poll_seconds)
 
-    def _unknown(self, detail: str) -> LifecycleLockUnknown:
-        return LifecycleLockUnknown(self.path, detail)
+    def _unknown(self, detail: str, *, recovery: bool = False) -> LifecycleLockUnknown:
+        return LifecycleLockUnknown(self.path, detail, recovery=recovery)
 
     def _open_artifact(self) -> tuple[int, bool, os.stat_result]:
         try:
@@ -661,17 +695,11 @@ class CrossProcessLifecycleLock:
 
     def _raise_wait_outcome(self, record: dict | None, problem: str | None) -> None:
         if record is not None and record.get("state") == "held":
-            classification = self._classify_recorded_owner(record)
-            if classification == "same":
+            if self._classify_recorded_owner(record) == "same":
                 raise LifecycleLockContended(record)
-            if classification in {"gone", "reused"}:
-                raise self._unknown(
-                    "the OS lock remained occupied after its recorded exact holder was gone"
-                )
-            raise self._unknown("the recorded holder identity could not be observed exactly")
-        if problem:
-            raise self._unknown(problem)
-        raise self._unknown("the OS lock is held without valid held-owner metadata")
+        raise self._unknown(
+            "another lifecycle operation may be starting or finishing, or the lock information may be unreadable"
+        )
 
     @contextlib.contextmanager
     def hold(self, operation: str) -> Iterator[dict]:
@@ -723,7 +751,7 @@ class CrossProcessLifecycleLock:
                             ) from unlock_exc
                         os_locked = False
                         if time.monotonic() >= deadline:
-                            raise self._unknown(last_problem) from exc
+                            raise self._unknown(last_problem, recovery=True) from exc
                         time.sleep(
                             min(self.poll_seconds, max(0.0, deadline - time.monotonic()))
                         )
@@ -736,7 +764,7 @@ class CrossProcessLifecycleLock:
                             )
                         if classification == "unknown":
                             raise self._unknown(
-                                "the abandoned holder identity could not be observed exactly"
+                                "the abandoned holder identity could not be observed exactly", recovery=True
                             )
                     claim = self._held_record(operation, self_identity)
                     self._write_record_fd(fd, opened, claim)
