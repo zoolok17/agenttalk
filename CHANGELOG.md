@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Acceptance reads original Git objects (#887).** Project verification ignores replacement refs and legacy graft files when reading files and history. Shallow clones still work; identity mismatch guidance now notes shallow history. Plans prepared with replacement refs or grafts must be prepared again.
+
 - **Each Windows test leg in CI now runs as six jobs instead of four, so no job gets near its time limit
   (#378).** On Windows, CI runs the whole test suite twice for each Python version, once from the source and
   once from the built package, and each run was split into two groups of test files, one job each. One group
@@ -31,6 +33,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `reply` now reminds you when an answer to your own question is still marked unread, naming the question on stderr; the reply still goes through, and wrapped agents leave delivery to their wrapper (#990).
+
+- **Source-mode supervisor setup now checks the source checkout (#976).**
+  Doctor also checks wrapped Claude profiles and identifies inaccessible launch folders.
+  Its probe does not reproduce launch-time values such as the nonce, per-launch log paths or `AGENTTALK_SCRATCH`.
+  `supervise --init --source-checkout` refuses when its Python cannot resolve
+  `src/agenttalk`, rather than recording source mode while using an installed copy.
+  Doctor also reports an error when older source-mode scripts resolve another copy.
+  For a console launcher, doctor reports that its Python source origin was not checked.
+  It checks the wrapper's Python options and reports invalid probe settings.
+  Use a source checkout or omit `--source-checkout` to use the installed package.
+  If the selected Python cannot run, use a working Python to run
+  `python -m agenttalk supervise --init --force --source-checkout`. Script
+  refresh preserves the recorded source mode without repeating this check; run
+  doctor after refreshing if the checkout may have changed.
+
+- **An agent that asked a question is now told to read the answer before it carries on or reports (#988).**
+  An agent that asked the lead a question in the middle of a task could keep working and report that no
+  answer came, while the answer sat unread in its inbox. `status` and `threads` already showed that an
+  answer was waiting, and `wait` printed its text, but nothing told the agent to look. The send and listen skills now say: do not
+  continue the work that depends on the answer, and do not send your task-response, until you have read it.
+  An agent that is not wrapped reads the answer with `wait --to-request <q-id>`, which prints it; `threads`
+  only shows which questions have an answer waiting, not the answer. A wrapped agent sends the question with
+  `--await-reply`, ends its turn, and matches the answer's request id when it arrives in a later turn.
+  Nothing to do. A reminder from `reply` when such an answer is still unread is tracked separately (#990).
+  Technical details: the rule is in `agenttalk.send.md` and `agenttalk.listen.md` and their Codex versions.
+  `tests/test_skill_own_question_answer.py` checks that the four copies match and runs the documented steps
+  in a throwaway store. A scoped wait leaves the answer marked unread for `status` and `threads`. The four
+  skills keep their 0.105 review stamp, because only this rule was added; the stamp records a full review.
+
+- **Lane and acceptance checks no longer pass a checkout whose work Git hides (#797).** Three ways of hiding work
+  still got through. (1) A file-system monitor named in a checkout's own Git settings (`core.fsmonitor`) can tell
+  `git status` that nothing changed when a file was edited, and Git runs that program while it reads: the acceptance
+  check of a project checkout and the lane check now read status with the monitor and the untracked cache turned off,
+  and the index listings these checks use no longer start it either. (2) The lane check (used by `lane deliver`,
+  `lane check`, the candidate search and `lane gc`) used a plain `git status`, so an edit hidden behind
+  assume-unchanged or skip-worktree passed it, and a lane could be delivered with that work left behind in its
+  checkout. It now runs the same hidden-index check as close and acceptance, refuses, and prints how to inspect and
+  clear the flags. (3) `lane assign` now refuses a repository with `core.ignoreStat` on, or a value Git cannot read:
+  Git would mark every file of the new checkout assume-unchanged, hiding edits there from the start; nothing is
+  created. Turn it off (`git config core.ignoreStat false`) and assign again. It reads the setting the new checkout
+  will get: a `GIT_CONFIG` variable, which only `git config` follows, no longer hides it. A configuration with an
+  `includeIf "onbranch:"` section is refused too, before anything is created: it switches settings by branch, and what
+  the new lane branch will read cannot be known before that branch exists. Also, on Linux and macOS a file whose name
+  looks like a Windows drive (`C:x`) or starts with a backslash is a legal name, and no longer makes the hidden-index
+  check give up; Windows still refuses both. The removal itself was already guarded and is unchanged.
+  Technical: `git_index_safety.status_args`, `_records` and `_path`; `acceptance.verify_project`;
+  `cli._verify_lane_worktree` and `_lane_refuse_ignore_stat`.
+
+- Assurance scans, submodule checks and comprehension privacy checks refuse when an environment-carried Git ignore setting could hide new files (#977). Assurance scans still run without Git; if Git cannot report the ignore setting origin (for example Git older than 2.26), they explain why the changed files cannot be checked.
+
 - **A lane is known by the name its record is filed under, never by the id written inside it (#834).** A record in
   lanes.json whose inside `lane_id` differs from the name it is filed under, or is missing, is damaged, and every lane
   command now refuses it with the reason before it changes anything: `lane abandon` no longer marks it abandoned,
@@ -47,6 +100,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `compute_verdict` takes the other lanes as (key, record) pairs.
 - **Doctor now reports a damaged supervisor script instead of stopping (#974).** If its recorded source mode is missing, duplicated or malformed, or the script is unreadable or not UTF-8, doctor shows the problem and how to regenerate the scripts.
 
+- **Refused repository reads now name the setting that stopped them (#966).**
+  Checkpoint JSON and the three Git index checks previously reported missing
+  information without its cause. They now name the refusing repository override,
+  without exposing its value. Checkpoints also keep the reason when an ignore-file
+  setting prevents a reliable file count. Clear the named setting and try again.
+  Technical details: checkpoints add optional `git.reason`; index checks retain
+  their existing result shape. An uncertain `core.excludesFile` origin is also
+  recorded, and unavailable Git fields remain null.
+
+- **The release preview no longer promises a release that would refuse (#895).** `agenttalk janitor --release-report`
+  said `WOULD RELEASE` without the release's last look at paths that a record names but that were missing when the
+  records were read; such a path can appear right after, even as a link to the checkout, and the release then keeps
+  the checkout. The preview now makes the same second look and says `KEPT` with the release's own reason ("exists
+  now", or that the path could not be looked at again); like any ordinary refusal in the preview, that exits 0. It
+  still only reads: no lane lock, no claim kept, nothing removed, and nothing written beyond its existing fetch of the
+  default branch. The preview stays an estimate at the time it checks; the release repeats every check. Technical:
+  `worktree_release.release` (the preview branch uses `_watching_absent` and `_still_absent`).
 - **Installed wrapper and supervisor commands use isolated Python** so a local
   `agenttalk` file or package does not replace the installed package. Choose
   `supervise --init --source-checkout --force` for a deliberate source launch. Existing
@@ -158,6 +228,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The manual no longer promises more than the store fence does (#960).** It said that nothing is listed, read or written before the fence refuses. Now it says that the refusal comes before any file is read, written, removed or backed up, and names two things the check can still do: it follows a path's links, which reads folder metadata (never contents) wherever they lead, and on Windows a path that points at a network share can contact that host before the refusal. Nothing in agenttalk's behaviour changes. The decision is recorded in #913.
 - **`janitor` and `lane gc` now refuse a store folder that has no Git repository of its own (#965).** If the folder with `.agenttalk` sat inside another repository without its own `.git`, Git found the outer repository from there, and these two commands pruned its checkout registrations and counted them as the store's. Now they stop with exit code 2 and one message, before reading or changing anything: run `git init` in the store folder, or move the store to the top of its repository. They also stop, and say so, when Git cannot be started, does not answer, or finds a repository above the store folder but gives no top level for it (a bare repository), instead of assuming the store owns its repository; only Git's own "not a git repository" counts as no repository. Lanes are unchanged: `lane assign`, `deliver` and `abandon` keep working in such a store, as before, and so does a store that is its own repository, a linked worktree, or a folder with no repository at all. Reported as #946.
 - **A Git setting carried by the environment can no longer make a checkout with new work look clean (#971).** `core.excludesFile` set through `GIT_CONFIG_PARAMETERS` or a numbered `GIT_CONFIG_COUNT` pair (directly, or through an `include.path` they carry), or in a config file that `GIT_CONFIG_GLOBAL` or `GIT_CONFIG_SYSTEM` points at, even when `GIT_CONFIG` points the check at some other file, naming a file that holds `*`, hides an unsaved new file from `git status`, so the janitor, the command line's clean check and the release status line could call the checkout clean (nothing was deleted by the janitor or the worktree release, which keep ignored content apart from known disposable cache folders; lane removal does not have that protection yet, see #842). Now they ask Git where `core.excludesFile` comes from: if it comes from the environment, or Git cannot say, the checkout is not reported clean (an answer Git gives that cannot be told from a normal one counts as "cannot be verified"). The assurance record's clean flag and a saved checkpoint's changed-file count follow the same rule: they say "unknown" instead of clean or zero. The release refusal, and the janitor's refusal after it saves tracked work, name the setting (and the variable, never its value) and say to unset it. Git tells the environment apart from your own files by the scope it reports, which needs Git 2.26 or newer; with an older Git these checks cannot say where the setting comes from, so they report "cannot be verified" and do not call a checkout clean. Limit: `HOME` and `XDG_CONFIG_HOME` say where your own Git files are, including Git's default ignore file, so a setting found there counts as yours and passes. Some other checks (the command line's clean check, worktree removal and the janitor's other reads) report only that cleanliness is unknown, without the reason. A global or system ignore file of your own, and other environment settings, work as before; nothing that writes changed. Reported as #962.
+- **A lane id that is not a safe name can no longer shape where a lane's occupancy token is made (#927).** The place a lane's occupancy token lives was built from whatever id it was given, so an id holding `..` or a separator could make or open a file outside the `lane-occupancy` folder. It now refuses any id that the lane id rules reject, before touching a folder. Nothing you run today could reach it: `wrap`, `lane restamp`, `lane abandon`, `lane gc`, delivery and worktree release already check the id first; this guards direct callers too. Reproduced by the contributor team.
 
 ## [0.106.0] - 2026-11-27
 

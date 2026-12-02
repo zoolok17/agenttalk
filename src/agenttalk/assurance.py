@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from agenttalk import __version__, gates
-from agenttalk.git_index_safety import excludes_file_reason, git_repository_override
+from agenttalk.git_index_safety import EXCLUDES_UNKNOWN, excludes_file_reason, git_repository_override
 from agenttalk.store import StoreFenceError, check_folder_fence, check_store_fence
 from agenttalk.coverage_contract import ASSURANCE_PROFILES, coverage_gate_name
 from agenttalk.coverage_parse import parse_coverage_percent
@@ -4037,6 +4037,13 @@ def _changed_files(root: Path, *, changed_from: str | None, changed_to: str | No
     git = shutil.which("git")
     if git is None:
         return []
+    reason = excludes_file_reason(root)
+    if reason == EXCLUDES_UNKNOWN:
+        raise AssuranceUsageError(
+            "could not check Git configuration scope (for example Git older than 2.26). "
+            "Upgrade Git or check that its configuration can be read, then try again")
+    if reason:
+        raise AssuranceUsageError(reason)
     files: set[str] = set()
     args = [git, "diff", "--name-only"]
     if changed_from:

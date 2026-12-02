@@ -12,6 +12,7 @@ import pytest
 
 from agenttalk import janitor, lane_occupancy, worktree_release
 from agenttalk.store import Store
+from git_launches import read_after_root
 
 
 def git(repo, *args):
@@ -2224,9 +2225,9 @@ def test_walk_every_report_line_kind_through_one_helper(tmp_path, monkeypatch):
         def index_read(argv, **kwargs):
             if "--show-toplevel" in argv:
                 return subprocess.CompletedProcess(argv, 0, os.fsencode(argv[2]) + b"\n", b"")
-            assert argv[3:] in [
-                ["ls-files", "--cached", option, "-z", "--full-name"] for option in ("-v", "--stage")
-            ]
+            rest, protected = read_after_root(argv)
+            assert protected, argv  # the index listing ignores replace refs (#887)
+            assert rest in [["ls-files", "--cached", option, "-z", "--full-name"] for option in ("-v", "--stage")]
             return subprocess.CompletedProcess(argv, 0, b"", b"")
 
         patch.setattr(janitor.subprocess, "run", index_read)
@@ -3036,7 +3037,12 @@ def _can_link(kind, where):
 
 def _unlink(link):
     if os.path.lexists(link):
-        link.rmdir() if os.name == "nt" else link.unlink()
+        if os.name == "nt":
+            link.rmdir()
+        elif link.is_dir() and not link.is_symlink():  # a real folder (the "folder" cases): unlink refuses it
+            link.rmdir()
+        else:
+            link.unlink()
 
 
 @pytest.mark.parametrize("link_kind", ["junction", "symlink"])
@@ -3190,3 +3196,212 @@ def test_release_of_one_checkout_keeps_its_old_wording_when_a_check_breaks(estat
 
     assert code == 1 and f"KEPT {wt}: " in text and "denied" in text, text
     assert "could not check" not in text and (wt / "source.txt").exists(), text
+
+
+# --- #895: the preview looks again at the names it read as missing, as the release does -----------------------------
+
+
+def _no_removal(monkeypatch):
+    """Any `git worktree remove` fails the test before Git runs: a refusal that did not hold cannot delete anything."""
+    real = worktree_release._read_git
+
+    def read_git(where, *args, **kwargs):
+        if args[:2] == ("worktree", "remove"):
+            raise AssertionError("unexpected attempt to remove the checkout")
+        return real(where, *args, **kwargs)
+
+    monkeypatch.setattr(worktree_release, "_read_git", read_git)
+
+
+def _after_the_previews_record_scan(monkeypatch, wt, act):
+    """Runs `act()` once, right after the preview's record scan (`check_unused`) for `wt` has answered."""
+    real = worktree_release.check_unused
+    fired = []
+
+    def check(cfg_, targets):
+        real(cfg_, targets)
+        if not fired and any(janitor._same_worktree(Path(target), wt) for target in targets):
+            fired.append(1)
+            act()
+
+    monkeypatch.setattr(worktree_release, "check_unused", check)
+    return fired
+
+
+def _at_the_releases_second_look(monkeypatch, act):
+    """Runs `act()` once, as the release's second look at the names read as absent begins."""
+    real = worktree_release._still_absent
+    fired = []
+
+    def recheck(seen):
+        if not fired and seen:
+            fired.append(1)
+            act()
+        return real(seen)
+
+    monkeypatch.setattr(worktree_release, "_still_absent", recheck)
+    return fired
+
+
+def _appear(how, gone, wt):
+    if how == "folder":
+        gone.mkdir()
+    else:
+        _link_or_skip(how, gone, wt)
+
+
+@pytest.mark.parametrize("how", ["folder", "junction", "symlink"])
+@pytest.mark.parametrize("field", ["worktree_path", "occupancy_worktrees"])
+def test_895_the_preview_keeps_a_checkout_when_a_name_read_as_missing_appears_before_its_answer(
+    estate, monkeypatch, field, how
+):
+    """An ended lane names a path that is missing. Right after the preview's record scan, that name appears (a folder,
+    or a link to the checkout). The release would refuse here ("exists now"), so the preview must not promise it: it
+    says KEPT with the release's own reason, and exits 0 as for any ordinary refusal. The release, with the same name
+    appearing at its own second look, refuses and keeps the checkout as before."""
+    repo, wt, cfg = estate
+    if how != "folder":
+        _can_link(how, repo.parent)
+    gone = repo.parent / "gone895"
+    _ended_lane_naming(repo, field, gone)
+    _no_removal(monkeypatch)
+    try:
+        fired = _after_the_previews_record_scan(monkeypatch, wt, lambda: _appear(how, gone, wt))
+        code, text = run(cfg, None)
+        assert fired, "the preview seam never ran"
+        assert code == 0, text
+        assert f"KEPT {wt}: " in text and "exists now" in text and "run the release again" in text, text
+        assert f"WOULD RELEASE {wt}" not in text, text
+        _unlink(gone)
+
+        fired = _at_the_releases_second_look(monkeypatch, lambda: _appear(how, gone, wt))
+        code, text = run(cfg, wt)
+        assert fired, "the release seam never ran"
+        assert code == 1 and f"KEPT {wt}: " in text and "exists now" in text, text
+        assert wt.is_dir() and (wt / "source.txt").exists()
+    finally:
+        _unlink(gone)
+
+
+@pytest.mark.parametrize("depth", [1, 3], ids=["one-missing-part", "several-missing-parts"])
+def test_895_a_name_that_stays_missing_lets_the_preview_and_the_release_go_on(estate, monkeypatch, depth):
+    """The control: the same ended lane, nothing appears. The preview says WOULD RELEASE and the release removes the
+    checkout, with one or several missing parts in the recorded path."""
+    repo, wt, cfg = estate
+    gone = repo.parent / "gone895"
+    recorded = gone.joinpath(*["deeper"] * (depth - 1))
+    _ended_lane_naming(repo, "worktree_path", recorded)
+    fired = _after_the_previews_record_scan(monkeypatch, wt, lambda: None)
+
+    code, text = run(cfg, None)
+
+    assert fired and code == 0 and f"WOULD RELEASE {wt}" in text, text
+    code, text = run(cfg, wt)
+    assert code == 0 and f"REMOVED {wt}" in text, text
+
+
+def test_895_several_missing_parts_are_looked_at_again_from_the_first_missing_one(estate, monkeypatch):
+    """A recorded path with three missing parts: the first of them appearing is enough to keep the checkout."""
+    repo, wt, cfg = estate
+    gone = repo.parent / "gone895"
+    _ended_lane_naming(repo, "worktree_path", gone / "deeper" / "deepest")
+    _no_removal(monkeypatch)
+    try:
+        fired = _after_the_previews_record_scan(monkeypatch, wt, gone.mkdir)
+        code, text = run(cfg, None)
+        assert fired and code == 0, text
+        assert f"KEPT {wt}: " in text and "exists now" in text and "WOULD RELEASE" not in text, text
+    finally:
+        _unlink(gone)
+
+
+def test_895_a_name_that_cannot_be_looked_at_again_keeps_the_checkout_in_the_preview(estate, monkeypatch):
+    """The second look itself fails for that name (access denied): the preview keeps the checkout with the release's
+    own reason. It is an ordinary refusal (exit 0), not a broken check."""
+    repo, wt, cfg = estate
+    gone = repo.parent / "gone895"
+    _ended_lane_naming(repo, "worktree_path", gone)
+    real_lstat = os.lstat
+    armed = []
+
+    def lstat(path, *args, **kwargs):
+        if armed and os.path.normcase(os.fspath(path)) == os.path.normcase(str(gone)):
+            raise PermissionError(13, "injected: access denied", os.fspath(path))
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(worktree_release.os, "lstat", lstat)
+    fired = _after_the_previews_record_scan(monkeypatch, wt, lambda: armed.append(1))
+
+    code, text = run(cfg, None)
+
+    assert fired and code == 0, text
+    assert f"KEPT {wt}: " in text and "could not be looked at again" in text, text
+    assert "WOULD RELEASE" not in text and "could not check" not in text, text
+
+
+def test_895_a_name_that_already_names_a_checkout_in_use_keeps_it_in_both(estate, monkeypatch):
+    """The control the other way: the ended lane's path already leads to the checkout, and its session holds the
+    token. The preview and the release both keep the checkout, for the same reason, as before."""
+    repo, wt, cfg = estate
+    link = repo.parent / "gone895"
+    _ended_lane_naming(repo, "worktree_path", link)
+    directory_link(link, wt)
+    _no_removal(monkeypatch)
+    try:
+        with _session_on_lane(repo):
+            preview_code, preview = run(cfg, None)
+            release_code, release = run(cfg, wt)
+        refusal = lane_occupancy.refusal("one", lane_occupancy.IN_USE)
+        assert preview_code == 0 and f"KEPT {wt}: " in preview and refusal in preview, preview
+        assert "WOULD RELEASE" not in preview, preview
+        assert release_code == 1 and refusal in release, release
+        assert wt.is_dir() and (wt / "source.txt").exists()
+    finally:
+        _unlink(link)
+
+
+def _tree(base: Path, skip: set[Path]) -> dict:
+    """Every entry under `base` (but inside `skip`), with what a change would alter."""
+    found = {}
+    for folder, dirs, files in os.walk(base):
+        dirs[:] = [name for name in dirs if Path(folder, name) not in skip]
+        for name in dirs + files:
+            entry = Path(folder, name)
+            info = os.lstat(entry)
+            found[str(entry.relative_to(base))] = (info.st_mode, info.st_size, info.st_mtime_ns)
+    return found
+
+
+def test_895_the_preview_takes_no_writer_lock_or_claim_and_changes_nothing_but_its_fetch(estate, monkeypatch):
+    """The second look only reads: the preview takes no lane-writer lock, builds no removal guard (whose claims last
+    through a removal), never asks Git to remove a checkout, and leaves every file as it was, apart from what its
+    existing fetch of the default branch writes inside the repository's own Git folder."""
+    from agenttalk import store as store_mod
+
+    repo, wt, cfg = estate
+    _ended_lane_naming(repo, "worktree_path", repo.parent / "gone895" / "deeper")
+    _no_removal(monkeypatch)
+    locks = []
+    real_lock = store_mod.Store._config_lock
+
+    def config_lock(self, *args, **kwargs):
+        locks.append(1)
+        return real_lock(self, *args, **kwargs)
+
+    monkeypatch.setattr(store_mod.Store, "_config_lock", config_lock)
+
+    class NoGuard:
+        def __init__(self, *args, **kwargs):
+            raise AssertionError("the preview built a removal guard")
+
+    monkeypatch.setattr(worktree_release, "RemovalGuard", NoGuard)
+    fired = _after_the_previews_record_scan(monkeypatch, wt, lambda: None)
+    base = repo.parent
+    before = _tree(base, {repo / ".git", base / "remote.git"})
+
+    code, text = run(cfg, None)
+
+    assert fired and code == 0 and f"WOULD RELEASE {wt}" in text, text
+    assert not locks, "the preview took the lane-writer lock"
+    assert _tree(base, {repo / ".git", base / "remote.git"}) == before
+    assert lane_occupancy.peek(Store(repo), "one") != lane_occupancy.IN_USE

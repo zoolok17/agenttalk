@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -869,17 +870,39 @@ def test_only_consult_handoff_challenge_and_propose_skills_adopt_wrapped_await_r
     # consult, they branch on AGENTTALK_WRAPPER_GENERATION and send WITHOUT the flag
     # unwrapped, where it is refused (tests/test_challenge_skill.py executes both
     # branches). The propose twins also branch on AGENTTALK_WRAPPER_GENERATION because
-    # their answer arrives in a later wrapped turn. Every other skill must keep staying off it.
+    # their answer arrives in a later wrapped turn. The send and listen twins (#988) tell an
+    # agent that needs the answer to its own question to send it with the flag inside a
+    # managed wrapper turn only (the check below). Every other skill must keep staying off it.
     assert adopters == {
         "claude/agenttalk.challenge.md",
         "claude/agenttalk.consult.md",
         "claude/agenttalk.handoff.md",
+        "claude/agenttalk.listen.md",
         "claude/agenttalk.propose.md",
+        "claude/agenttalk.send.md",
         "codex/agenttalk-challenge/SKILL.md",
         "codex/agenttalk-consult/SKILL.md",
         "codex/agenttalk-handoff/SKILL.md",
+        "codex/agenttalk-listen/SKILL.md",
         "codex/agenttalk-propose/SKILL.md",
+        "codex/agenttalk-send/SKILL.md",
     }
+
+
+@pytest.mark.parametrize("relative", [
+    "claude/agenttalk.send.md",
+    "claude/agenttalk.listen.md",
+    "codex/agenttalk-send/SKILL.md",
+    "codex/agenttalk-listen/SKILL.md",
+])
+def test_send_and_listen_skills_use_await_reply_only_inside_a_managed_wrapper_turn(relative: str) -> None:
+    # Outside a wrapper turn --await-reply is refused; the unwrapped branch reads the answer with a scoped wait.
+    text = (Path(__file__).parents[1] / "src" / "agenttalk" / "skills" / relative).read_text(encoding="utf-8")
+    items = [chunk for chunk in re.split(r"\n\s*\n|\n(?=- )", text) if "--await-reply" in chunk]
+    assert items, relative
+    for item in items:
+        assert "AGENTTALK_WRAPPER_GENERATION" in item, item
+        assert "Not wrapped" not in item, item
 
 
 @pytest.mark.parametrize("relative", ["claude/agenttalk.propose.md", "codex/agenttalk-propose/SKILL.md"])

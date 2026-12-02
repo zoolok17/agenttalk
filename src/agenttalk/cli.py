@@ -3256,9 +3256,10 @@ def _iso_now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def _git(root, argv: list[str], *, raw=False) -> tuple[int, str | bytes]:
+def _git(root, argv: list[str], *, raw=False, env=None) -> tuple[int, str | bytes]:
     """Run a read-only git command in ``root``; (rc, stdout) or (-1, "") on any
-    failure. argv is a fixed list (never shell); git is the only tool invoked."""
+    failure. argv is a fixed list (never shell); git is the only tool invoked.
+    ``env`` replaces the inherited environment when given."""
     if index_safety.git_repository_override():  # the store's own repository or nothing: "could not run" (#942)
         return -1, b"" if raw else ""
     if argv == index_safety.STATUS_ARGS and index_safety.excludes_file_reason(root):  # new files could be hidden (#962)
@@ -3271,7 +3272,7 @@ def _git(root, argv: list[str], *, raw=False) -> tuple[int, str | bytes]:
         p = subprocess.run(  # noqa: S603,S607  # nosec B603 B607
             ["git", "-C", str(root), *argv],
             capture_output=True, text=not raw, timeout=15,
-            encoding=None if raw else "utf-8", errors=None if raw else "replace",
+            encoding=None if raw else "utf-8", errors=None if raw else "replace", env=env,
         )
         return p.returncode, (p.stdout or (b"" if raw else ""))
     except (OSError, ValueError, subprocess.TimeoutExpired):
@@ -5958,11 +5959,18 @@ def _verify_lane_worktree(
             "claims) is not a full path and cannot be placed, so it is not known that this checkout is not that "
             f"lane's: put the real absolute folder in that lane's record in lanes.json (or remove the entry if it "
             "has none) before anything is removed")
-    rc, status = _git(wt, ["status", "--porcelain", "--untracked-files=no"])
+    # #797: tracked work only (untracked files are a lane's own business here), but never answered by a file-system
+    # monitor or cache the checkout's settings name, and never with an edit hidden behind assume-unchanged or
+    # skip-worktree: the same status settings and hidden-index check as close and acceptance.
+    rc, status = _git(wt, index_safety.status_args("no"))
     if rc != 0:
         raise lane_mod.LaneError(f"could not verify worktree tracked status (git rc={rc})")
     if status.strip():
         raise lane_mod.LaneError("worktree has staged/unstaged tracked changes")
+    inspection = index_safety.check_hidden_index(toplevel, _root_verified=True)  # Git's own toplevel, matched above
+    if inspection.state != "safe":
+        _print_index_recovery(toplevel, inspection.reason)
+        raise lane_mod.LaneError(f"worktree tracked state is not verified clean: {inspection.reason}")
     if store_owned and not terminal and not for_removal:  # a fresh delivery evaluation: ownership was just proven
         _lane_record_proof(store, lane_id, lane, wt, toplevel_c, wt_git_dir, scanned)
     return {
@@ -5972,6 +5980,41 @@ def _verify_lane_worktree(
         "tracked_tree_clean": True,
         "detached_at_lane_tip": detached_at_lane_tip,
     }
+
+
+def _lane_refuse_ignore_stat(store) -> None:
+    """#797: refuse a new lane checkout in a repository with `core.ignoreStat` on. Git then marks every file it writes
+    assume-unchanged, so an edit in the new checkout would be hidden from `git status` from the start, and every later
+    check would have to refuse the lane. A value Git cannot read is refused too: nothing is known.
+
+    Git is asked what `git worktree add` will read: GIT_CONFIG is removed from these reads' own environment only
+    (it makes `git config` read one file instead of the usual ones, and every other Git command ignores it); every
+    other carrier stays. An includeIf "onbranch:" section is refused first: it switches settings by branch, and what
+    the new lane branch will read cannot be known before that branch exists. Git that cannot answer refuses."""
+    env = {k: v for k, v in os.environ.items() if k.upper() != "GIT_CONFIG"}
+    rc, found = _git(store.root, ["config", "--show-origin", "--get-regexp", r"^includeif\.onbranch:"], env=env)
+    if rc == 0 and found.strip():
+        origin, _, entry = found.splitlines()[0].partition("\t")
+        raise lane_mod.LaneError(
+            f'the Git configuration holds an includeIf "onbranch:" section ({pc.line(entry.split(" ", 1)[0])} in '
+            f"{pc.line(origin)}): it switches settings by branch, so the settings of the new lane branch "
+            "(core.ignoreStat among them) cannot be known before that branch exists; nothing was created. Remove "
+            "that section, or move its settings out of it, then assign again")
+    if rc != 1 or found.strip():
+        raise lane_mod.LaneError(
+            f'whether the Git configuration holds an includeIf "onbranch:" section could not be checked (git '
+            f"rc={rc}); nothing was created. Fix the configuration so Git can read it, then assign again")
+    rc, value = _git(store.root, ["config", "--bool", "--get", "core.ignoreStat"], env=env)
+    if rc == 1 or (rc == 0 and value.strip() == "false"):  # not set, or off
+        return
+    if rc == 0 and value.strip() == "true":
+        raise lane_mod.LaneError(
+            "core.ignoreStat is on in this repository: Git would mark every file of the new lane checkout "
+            "assume-unchanged, which hides edits there from every check; nothing was created. Turn it off "
+            "(git config core.ignoreStat false), then assign again")
+    raise lane_mod.LaneError(
+        f"the setting core.ignoreStat could not be read (git rc={rc}: a value that is not true or false, or Git did "
+        "not answer); nothing was created. Fix or remove that setting, then assign again")
 
 
 def _release_class_lane(lane: dict) -> bool:
@@ -7608,6 +7651,8 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                 f"(known: {sorted((reg.data.get('domains') or {}))}).\n")
             return 2
         try:
+            if provision_worktree:
+                _lane_refuse_ignore_stat(store)  # #797: before anything is resolved or created
             base = _lane_resolve(store, args.base)
             target_head = _lane_resolve(store, args.target)
             prefixes = lane_mod.normalize_prefixes(args.path, casefold=False)
@@ -13956,7 +14001,7 @@ def cmd_codex_config(args: argparse.Namespace) -> int:
 
 
 def _resolve_reply_anchor(
-    store: Store, sender: str, args: argparse.Namespace,
+    inbox: list[Message], sender: str, args: argparse.Namespace,
 ) -> tuple[object | None, str | None]:
     """Pick the message a `reply` is anchored to.
 
@@ -13974,7 +14019,6 @@ def _resolve_reply_anchor(
     Returns ``(message, None)`` on success or ``(None, reason)`` so the
     caller can emit a precise error.
     """
-    inbox = store.messages_for(sender)  # validated + addressed to me
     to_id = getattr(args, "to_id", None)
     to_request = getattr(args, "to_request", None)
     if to_id:
@@ -13997,7 +14041,7 @@ def _resolve_reply_anchor(
             f"--to-request {pc.meta_text(to_request)}: no validated message addressed to "
             f"{sender} carries that request_id."
         )
-    last = store.last_received_for(sender)
+    last = next((m for m in reversed(inbox) if m.kind not in CONTROL_KINDS), None)
     if last is None:
         return None, (
             f"no messages in {sender}'s inbox to reply to. Use `agenttalk "
@@ -14019,7 +14063,10 @@ def cmd_reply(args: argparse.Namespace) -> int:
     cfg = store.load_config()
     roster = cfg.get("agents") or []
     sender = _resolve_self(args.sender, roster=roster)
-    anchor, err = _resolve_reply_anchor(store, sender, args)
+    # Share the validated history with the reminder; do not scan it again.
+    messages = store.valid_messages()
+    inbox = [m for m in messages if m.recipient == sender]
+    anchor, err = _resolve_reply_anchor(inbox, sender, args)
     if anchor is None:
         sys.stderr.write(f"agenttalk reply: {err}\n")
         return 2
@@ -14185,6 +14232,17 @@ def cmd_reply(args: argparse.Namespace) -> int:
             print(f"(reply operation already recorded: id={msg.id})")
         _print_autogen_request_id(kind, minted_id, quiet=args.quiet)
         return 0
+    rows = th.derive_threads(
+        messages, agent=sender, cursor=store.cursor(sender),
+        closed_rids=_closed_rids(store, sender), retired=set(store.retired_agents()),
+    )
+    for row in rows:
+        if row.role == "opener" and row.opener_kind == "question" and row.state == "reply-waiting":
+            sys.stderr.write(
+                f"agenttalk reply: the answer to your question {pc.meta_text(row.request_id)} "
+                "is still marked unread; if wrapped, let the wrapper deliver it.\n"
+            )
+            break
     if kind == "task-response" and "status" not in meta and not str(meta.get("verdict") or "").strip():
         sys.stderr.write(
             "agenttalk reply: warning: this task will stay open; close it with --meta status=done.\n"
@@ -21729,7 +21787,9 @@ def build_parser() -> argparse.ArgumentParser:
                                      "is on origin's fetched default branch. Keeps the branch; never forces removal.")
     janitor_action.add_argument("--release-report", action="store_true",
                                 help="Fetch origin and list registered worktrees eligible for release, with sizes; "
-                                     "remove nothing. Exits 1 when a check of a worktree broke.")
+                                     "remove nothing. Exits 1 when a check of a worktree broke. An estimate at the "
+                                     "time it checks: `--release` repeats every check, and anything can change right "
+                                     "after either look. Its fetch updates Git's tracking ref for origin.")
     janitor_action.add_argument("--apply", action="store_true",
                           help="WIP-commit dirty registered worktrees on their own "
                                "branch (never the default branch), remove allow-listed "
