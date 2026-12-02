@@ -60,6 +60,7 @@ from agenttalk import printed_commands as pc
 from agenttalk import supervisor_lifecycle as lifecycle
 from agenttalk import wrapper_runtime as runtime_obs
 from agenttalk import wrapper_logs as wrapper_log
+from agenttalk.wrapper.run import _NO_CHILD_WINDOW_ENV
 
 WRAPPER_LOG_GENERATIONS = wrapper_log.WRAPPER_LOG_GENERATIONS
 WRAPPER_LOG_MAX_BYTES = wrapper_log.WRAPPER_LOG_MAX_BYTES
@@ -4968,6 +4969,10 @@ def _valid_launch_token(value: object, *, allow_empty: bool) -> str | None:
     return value
 
 
+def _launch_cli(row: dict, population: str) -> object:
+    return row.get("cli", "codex" if population == "ephemeral" else "claude")
+
+
 def _effective_launch_candidate(
     row: object,
     *,
@@ -4995,8 +5000,7 @@ def _effective_launch_candidate(
         validated_agent = validate_agent_name(agent)
     except (TypeError, ValueError):
         return None, "the configured launch agent is invalid"
-    default_cli = "codex" if population == "ephemeral" else "claude"
-    cli = row.get("cli", default_cli)
+    cli = _launch_cli(row, population)
     if not isinstance(cli, str) or cli not in {"claude", "codex"}:
         return None, "the configured launch cli is invalid"
     # Ephemeral launch specs are intrinsically supervised one-shot wrappers;
@@ -5355,7 +5359,7 @@ def _ephemeral_recovery_environment(
         "AGENTTALK_PY": agenttalk_python,
         "PYTHONPATH_prepend": str(src_path) if src_on_pythonpath else None,
         "CODEX_HOME": codex_home,
-        "AGENTTALK_NO_CHILD_WINDOW": (
+        _NO_CHILD_WINDOW_ENV: (
             "1"
             if str(spec.get("window_style", "Hidden")).casefold() == "hidden"
             else None
@@ -14806,7 +14810,7 @@ function Launch($name, $plan, $codexHome, $acceptedAdmission = $null) {
   # Deliberately case-insensitive - see Start-WrapperProcess's own $window
   # switch: this value feeds the same -WindowStyle enum parameter, whose
   # .NET binding is inherently case-insensitive on the fallback path.
-  if ($windowStyle -eq 'Hidden') { $applied['AGENTTALK_NO_CHILD_WINDOW'] = '1' }
+  if ($windowStyle -eq 'Hidden') { $applied['__NO_CHILD_WINDOW_ENV__'] = '1' }
   if ($a.env) {
     foreach ($k in $a.env.PSObject.Properties.Name) {
       Set-AgenttalkEnvironmentMapEntry $applied $k $a.env.$k
@@ -14935,7 +14939,7 @@ function Launch-Spec($name, $spec, $codexHome, $acceptedAdmission = $null) {
   # Deliberately case-insensitive - see Start-WrapperProcess's own $window
   # switch: this value feeds the same -WindowStyle enum parameter, whose
   # .NET binding is inherently case-insensitive on the fallback path.
-  if ($windowStyle -eq 'Hidden') { $applied['AGENTTALK_NO_CHILD_WINDOW'] = '1' }
+  if ($windowStyle -eq 'Hidden') { $applied['__NO_CHILD_WINDOW_ENV__'] = '1' }
   if ($spec.env) {
     foreach ($k in $spec.env.PSObject.Properties.Name) {
       Set-AgenttalkEnvironmentMapEntry $applied $k $spec.env.$k
@@ -15477,6 +15481,9 @@ $pollNum = 0
 }
 """
 
+PS_TEMPLATE = PS_TEMPLATE.replace("__NO_CHILD_WINDOW_ENV__", _NO_CHILD_WINDOW_ENV)
+
+
 def agenttalk_shim(
     python_exe: str,
     checkout_id: str = "__AGENTTALK_CHECKOUT_ID__",
@@ -15951,6 +15958,14 @@ def _require_source_checkout(
     )
     if not (package / "__init__.py").is_file() or not (package / "__main__.py").is_file():
         raise ArtifactValidationError(remedy)
+    if cwd is not None:
+        try:
+            with os.scandir(cwd):
+                pass
+        except ValueError as exc:
+            raise ArtifactValidationError("invalid launch cwd setting") from exc
+        except OSError as exc:
+            raise ArtifactValidationError("the configured cwd folder cannot be opened; check the cwd setting") from exc
     probe = (
         "import importlib.util, json; "
         "spec = importlib.util.find_spec('agenttalk'); "
