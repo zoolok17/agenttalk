@@ -9,6 +9,7 @@ import subprocess
 import pytest
 
 from agenttalk import acceptance, cli, close, janitor, lanes
+from git_launches import ignores_replace_refs, protected_project_read, split_launch
 from test_git_index_safety import safety as _safety
 from agenttalk.store import Store
 from test_lanes import (
@@ -69,7 +70,17 @@ def test_hidden_work_survives_all_lane_cleanup_routes(tmp_path, capsys, monkeypa
             _commit(wt, "src/core/a.py", "base\ndelivered\n")
         if action == "gc":
             _abandon_with_the_worktree_kept(root, lane_id)
-        file, data = _flagged(wt, flag)
+        # #797: the checks before the removal now refuse hidden work themselves (tested in test_hidden_work_797.py).
+        # This test is about the last line, the removal guard: the work is hidden just before the removal runs.
+        planted = []
+        real_write = cli._git_write
+
+        def write(git_root, argv, **kwargs):
+            if argv[:2] == ["worktree", "remove"]:
+                planted.append(_flagged(wt, flag))
+            return real_write(git_root, argv, **kwargs)
+
+        monkeypatch.setattr(cli, "_git_write", write)
         if action == "gc":
             item = _gc_item(capsys, root, lane_id)
             assert item["worktree_removed"] is False and not item.get("branch_deleted")
@@ -85,6 +96,8 @@ def test_hidden_work_survives_all_lane_cleanup_routes(tmp_path, capsys, monkeypa
                 assert saved["status"] == lanes.STATUS_DELIVERED and saved["cleanup_pending"] is True
             else:
                 assert saved["status"] == lanes.STATUS_ABANDONED
+        assert len(planted) == 1, "the final removal guard must be reached"
+        file, data = planted[0]
     assert wt.is_dir() and file.read_bytes() == data
     assert _lane_branch_present(root, lane_id)
     assert _safety().check_hidden_index(wt).state == "hidden"
@@ -366,7 +379,11 @@ def test_submodule_status_failure_is_not_clean(tmp_path, monkeypatch):
     calls = []
 
     def fail_child_status(argv, **kwargs):
-        if argv[:3] == ["git", "-C", str(root / "module")] and argv[3:] == _safety().STATUS_ARGS:
+        options, rest = split_launch(argv) if argv[0] == "git" else (None, [])
+        if options and options.path == str(root / "module") and rest == _safety().STATUS_ARGS[4:]:
+            # The submodule status (STATUS_ARGS begins with two `-c` pairs, which are options of the launch).
+            assert set(_safety().STATUS_ARGS[1::2][:2]) <= set(options.config)
+            assert ignores_replace_refs(argv) and protected_project_read(argv)  # and it is protected like the rest
             calls.append(True)
             return subprocess.CompletedProcess(argv, 1, b"", b"")
         return original(argv, **kwargs)

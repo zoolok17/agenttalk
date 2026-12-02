@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Acceptance reads original Git objects (#887).** Project verification ignores replacement refs and legacy graft files when reading files and history. Shallow clones still work; identity mismatch guidance now notes shallow history. Plans prepared with replacement refs or grafts must be prepared again.
+
 - **Each Windows test leg in CI now runs as six jobs instead of four, so no job gets near its time limit
   (#378).** On Windows, CI runs the whole test suite twice for each Python version, once from the source and
   once from the built package, and each run was split into two groups of test files, one job each. One group
@@ -61,6 +63,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in a throwaway store. A scoped wait leaves the answer marked unread for `status` and `threads`. The four
   skills keep their 0.105 review stamp, because only this rule was added; the stamp records a full review.
 
+- **Lane and acceptance checks no longer pass a checkout whose work Git hides (#797).** Three ways of hiding work
+  still got through. (1) A file-system monitor named in a checkout's own Git settings (`core.fsmonitor`) can tell
+  `git status` that nothing changed when a file was edited, and Git runs that program while it reads: the acceptance
+  check of a project checkout and the lane check now read status with the monitor and the untracked cache turned off,
+  and the index listings these checks use no longer start it either. (2) The lane check (used by `lane deliver`,
+  `lane check`, the candidate search and `lane gc`) used a plain `git status`, so an edit hidden behind
+  assume-unchanged or skip-worktree passed it, and a lane could be delivered with that work left behind in its
+  checkout. It now runs the same hidden-index check as close and acceptance, refuses, and prints how to inspect and
+  clear the flags. (3) `lane assign` now refuses a repository with `core.ignoreStat` on, or a value Git cannot read:
+  Git would mark every file of the new checkout assume-unchanged, hiding edits there from the start; nothing is
+  created. Turn it off (`git config core.ignoreStat false`) and assign again. It reads the setting the new checkout
+  will get: a `GIT_CONFIG` variable, which only `git config` follows, no longer hides it. A configuration with an
+  `includeIf "onbranch:"` section is refused too, before anything is created: it switches settings by branch, and what
+  the new lane branch will read cannot be known before that branch exists. Also, on Linux and macOS a file whose name
+  looks like a Windows drive (`C:x`) or starts with a backslash is a legal name, and no longer makes the hidden-index
+  check give up; Windows still refuses both. The removal itself was already guarded and is unchanged.
+  Technical: `git_index_safety.status_args`, `_records` and `_path`; `acceptance.verify_project`;
+  `cli._verify_lane_worktree` and `_lane_refuse_ignore_stat`.
+
+- Assurance scans, submodule checks and comprehension privacy checks refuse when an environment-carried Git ignore setting could hide new files (#977). Assurance scans still run without Git; if Git cannot report the ignore setting origin (for example Git older than 2.26), they explain why the changed files cannot be checked.
+
 - **Doctor now reports a damaged supervisor script instead of stopping (#974).** If its recorded source mode is missing, duplicated or malformed, or the script is unreadable or not UTF-8, doctor shows the problem and how to regenerate the scripts.
 
 - **Refused repository reads now name the setting that stopped them (#966).**
@@ -72,6 +95,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their existing result shape. An uncertain `core.excludesFile` origin is also
   recorded, and unavailable Git fields remain null.
 
+- **The release preview no longer promises a release that would refuse (#895).** `agenttalk janitor --release-report`
+  said `WOULD RELEASE` without the release's last look at paths that a record names but that were missing when the
+  records were read; such a path can appear right after, even as a link to the checkout, and the release then keeps
+  the checkout. The preview now makes the same second look and says `KEPT` with the release's own reason ("exists
+  now", or that the path could not be looked at again); like any ordinary refusal in the preview, that exits 0. It
+  still only reads: no lane lock, no claim kept, nothing removed, and nothing written beyond its existing fetch of the
+  default branch. The preview stays an estimate at the time it checks; the release repeats every check. Technical:
+  `worktree_release.release` (the preview branch uses `_watching_absent` and `_still_absent`).
 - **Installed wrapper and supervisor commands use isolated Python** so a local
   `agenttalk` file or package does not replace the installed package. Choose
   `supervise --init --source-checkout --force` for a deliberate source launch. Existing

@@ -7871,12 +7871,12 @@ def test_786_failed_setup_keeps_worktree_file_and_branch_then_allows_operator_re
             created.append(wt)
             raise lanes.LaneError("injected provisioning failure")
 
-        def read(path, argv):
+        def read(path, argv, **options):
             if (failure == "unreadable-status" and created and Path(path) == created[0]
                     and argv == cli.index_safety.STATUS_ARGS):
                 status_failures.append(Path(path))
                 return 128, ""
-            return real_read(path, argv)
+            return real_read(path, argv, **options)
 
         fault.setattr(cli, "_verify_lane_worktree", fail_after_add)
         fault.setattr(cli, "_git", read)

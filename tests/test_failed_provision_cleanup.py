@@ -739,12 +739,16 @@ def test_assignment_add_timeout_keeps_checkout_and_branch(tmp_path, monkeypatch,
     saved = []
     monkeypatch.setattr(cli.lane_mod, "save_lanes", lambda *args: saved.append(args))
 
-    def read(root, argv):
+    def read(root, argv, **_options):
         if argv == ["worktree", "list", "--porcelain", "-z"]:
             listing = f"worktree {tmp_path.as_posix()}\0HEAD {'a' * 40}\0\0"
             if state["registered"]:
                 listing += f"worktree {target.as_posix()}\0branch refs/heads/lane/slow\0\0"
             return 0, listing
+        if argv == ["config", "--show-origin", "--get-regexp", r"^includeif\.onbranch:"]:  # #797: none
+            return 1, ""
+        if argv == ["config", "--bool", "--get", "core.ignoreStat"]:  # #797: read before anything is created
+            return 1, ""  # not set
         assert argv == ["rev-parse", "--verify", "refs/heads/lane/slow^{commit}"]
         return (0, "a" * 40) if state["branch"] else (1, "")
 
