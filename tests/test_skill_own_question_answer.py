@@ -1,8 +1,8 @@
 """#988: an agent that asked a question it needs reads the answer before it continues or reports.
 
 An agent asked the lead a question in the middle of a task, kept working, and sent its task-response
-saying there was no answer while the answer sat unread in its inbox. The tool showed the answer
-everywhere (`status`, `threads`, `wait`); nothing told the agent to look.
+saying there was no answer while the answer sat unread in its inbox. `status` and `threads` showed
+that an answer was waiting, and `wait` printed its text; nothing told the agent to look.
 
 The send and listen skills (Claude and Codex) carry one rule with two branches: not wrapped (read the
 answer with a wait scoped to the question; `threads` only shows that an answer is waiting) and inside a

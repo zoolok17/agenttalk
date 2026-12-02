@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `reply` now reminds you when an answer to your own question is still marked unread, naming the question on stderr; the reply still goes through, and wrapped agents leave delivery to their wrapper (#990).
+
 - **Source-mode supervisor setup now checks the source checkout (#976).**
   Doctor also checks wrapped Claude profiles and identifies inaccessible launch folders.
   Its probe does not reproduce launch-time values such as the nonce, per-launch log paths or `AGENTTALK_SCRATCH`.
@@ -47,8 +49,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **An agent that asked a question is now told to read the answer before it carries on or reports (#988).**
   An agent that asked the lead a question in the middle of a task could keep working and report that no
-  answer came, while the answer sat unread in its inbox. agenttalk already showed the answer in `status`,
-  `threads` and `wait`, but nothing told the agent to look. The send and listen skills now say: do not
+  answer came, while the answer sat unread in its inbox. `status` and `threads` already showed that an
+  answer was waiting, and `wait` printed its text, but nothing told the agent to look. The send and listen skills now say: do not
   continue the work that depends on the answer, and do not send your task-response, until you have read it.
   An agent that is not wrapped reads the answer with `wait --to-request <q-id>`, which prints it; `threads`
   only shows which questions have an answer waiting, not the answer. A wrapped agent sends the question with

@@ -13922,7 +13922,7 @@ def cmd_codex_config(args: argparse.Namespace) -> int:
 
 
 def _resolve_reply_anchor(
-    store: Store, sender: str, args: argparse.Namespace,
+    inbox: list[Message], sender: str, args: argparse.Namespace,
 ) -> tuple[object | None, str | None]:
     """Pick the message a `reply` is anchored to.
 
@@ -13940,7 +13940,6 @@ def _resolve_reply_anchor(
     Returns ``(message, None)`` on success or ``(None, reason)`` so the
     caller can emit a precise error.
     """
-    inbox = store.messages_for(sender)  # validated + addressed to me
     to_id = getattr(args, "to_id", None)
     to_request = getattr(args, "to_request", None)
     if to_id:
@@ -13963,7 +13962,7 @@ def _resolve_reply_anchor(
             f"--to-request {pc.meta_text(to_request)}: no validated message addressed to "
             f"{sender} carries that request_id."
         )
-    last = store.last_received_for(sender)
+    last = next((m for m in reversed(inbox) if m.kind not in CONTROL_KINDS), None)
     if last is None:
         return None, (
             f"no messages in {sender}'s inbox to reply to. Use `agenttalk "
@@ -13985,7 +13984,10 @@ def cmd_reply(args: argparse.Namespace) -> int:
     cfg = store.load_config()
     roster = cfg.get("agents") or []
     sender = _resolve_self(args.sender, roster=roster)
-    anchor, err = _resolve_reply_anchor(store, sender, args)
+    # Share the validated history with the reminder; do not scan it again.
+    messages = store.valid_messages()
+    inbox = [m for m in messages if m.recipient == sender]
+    anchor, err = _resolve_reply_anchor(inbox, sender, args)
     if anchor is None:
         sys.stderr.write(f"agenttalk reply: {err}\n")
         return 2
@@ -14151,6 +14153,17 @@ def cmd_reply(args: argparse.Namespace) -> int:
             print(f"(reply operation already recorded: id={msg.id})")
         _print_autogen_request_id(kind, minted_id, quiet=args.quiet)
         return 0
+    rows = th.derive_threads(
+        messages, agent=sender, cursor=store.cursor(sender),
+        closed_rids=_closed_rids(store, sender), retired=set(store.retired_agents()),
+    )
+    for row in rows:
+        if row.role == "opener" and row.opener_kind == "question" and row.state == "reply-waiting":
+            sys.stderr.write(
+                f"agenttalk reply: the answer to your question {pc.meta_text(row.request_id)} "
+                "is still marked unread; if wrapped, let the wrapper deliver it.\n"
+            )
+            break
     if kind == "task-response" and "status" not in meta and not str(meta.get("verdict") or "").strip():
         sys.stderr.write(
             "agenttalk reply: warning: this task will stay open; close it with --meta status=done.\n"
