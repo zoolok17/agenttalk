@@ -42,6 +42,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refresh preserves the recorded source mode without repeating this check; run
   doctor after refreshing if the checkout may have changed.
 
+- **An agent that asked a question is now told to read the answer before it carries on or reports (#988).**
+  An agent that asked the lead a question in the middle of a task could keep working and report that no
+  answer came, while the answer sat unread in its inbox. agenttalk already showed the answer in `status`,
+  `threads` and `wait`, but nothing told the agent to look. The send and listen skills now say: do not
+  continue the work that depends on the answer, and do not send your task-response, until you have read it.
+  An agent that is not wrapped reads the answer with `wait --to-request <q-id>`, which prints it; `threads`
+  only shows which questions have an answer waiting, not the answer. A wrapped agent sends the question with
+  `--await-reply`, ends its turn, and matches the answer's request id when it arrives in a later turn.
+  Nothing to do. A reminder from `reply` when such an answer is still unread is tracked separately (#990).
+  Technical details: the rule is in `agenttalk.send.md` and `agenttalk.listen.md` and their Codex versions.
+  `tests/test_skill_own_question_answer.py` checks that the four copies match and runs the documented steps
+  in a throwaway store. A scoped wait leaves the answer marked unread for `status` and `threads`. The four
+  skills keep their 0.105 review stamp, because only this rule was added; the stamp records a full review.
+
 - **Doctor now reports a damaged supervisor script instead of stopping (#974).** If its recorded source mode is missing, duplicated or malformed, or the script is unreadable or not UTF-8, doctor shows the problem and how to regenerate the scripts.
 
 - **Refused repository reads now name the setting that stopped them (#966).**
