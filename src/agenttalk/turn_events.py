@@ -1001,7 +1001,7 @@ class TurnEventSink:
         for line in reversed(data[: cut + 1].split(b"\n") if cut >= 0 else []):
             try:
                 obj = json.loads(line.decode("ascii"))
-            except (UnicodeDecodeError, ValueError):
+            except (UnicodeDecodeError, ValueError, RecursionError):
                 continue
             if isinstance(obj, dict) and _name_ok(obj.get("stream")):
                 return obj["stream"]
