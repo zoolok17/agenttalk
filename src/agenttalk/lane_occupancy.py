@@ -28,6 +28,8 @@ import sys
 from collections.abc import Iterator
 from pathlib import Path
 
+from agenttalk import lanes
+
 IN_USE = "in use"
 UNKNOWN = "could not be established"
 _HELD: dict[str, int] = {}  # lane id -> the open file, kept until this process ends (closing is the only release)
@@ -100,7 +102,9 @@ else:
 
 
 def token_path(store, lane_id: str) -> Path:
-    """The token's place, after making sure its folder is a plain folder (a link or file there is an error)."""
+    """The token's place, after making sure its folder is a plain folder (a link or file there is an error). An id
+    that `lanes.validate_lane_id` rejects raises `LaneError` before any folder is touched (#927)."""
+    lanes.validate_lane_id(lane_id)
     folder = store.dir / "lane-occupancy"
     store._ensure_plain_lock_directory(folder, what="lane occupancy directory")
     return folder / f"lane-{lane_id}.token"
@@ -263,6 +267,7 @@ def cleanup_claim(store, lane_id: str) -> Iterator[str | None]:
 def peek(store, lane_id: str) -> str | None:
     """A look that creates nothing, for a listing: None when no token exists or the claim is free, else the reason. A
     token folder that is there is checked as cleanup checks it, so a damaged one is never read as free."""
+    lanes.validate_lane_id(lane_id)  # before the early return below: an absent folder must not make a bad id "free"
     try:  # lstat, not lexists, which reads a refused look as absent; token_path only inspects a folder that exists
         os.lstat(store.dir / "lane-occupancy")
         os.lstat(token_path(store, lane_id))
