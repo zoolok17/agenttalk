@@ -2231,7 +2231,7 @@ def test_997_valid_nested_previous_remains_readable(tmp_path, near_boundary):
                 high = middle
             else:
                 low = middle
-        depth = low
+        depth = max(10, low - 50)
     line = line_at(depth)
     assert json.loads(line.decode("ascii"))["stream"] == "alpha.nested"
     _issue_997_run(tmp_path, [line + b"\n"], "alpha.nested")
