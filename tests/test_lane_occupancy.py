@@ -261,6 +261,54 @@ def test_acknowledged_abandon_refuses_while_a_wrapper_runs_on_the_lane(tmp_path,
 # -- the token module, on its own ------------------------------------------------------------------------------------
 
 
+def test_invalid_lane_id_cannot_shape_the_occupancy_token_path(tmp_path):
+    root, _base = _repo(tmp_path)
+    store = Store(root)
+    outside = store.dir / "escaped.token"
+    (store.dir / "lane-occupancy" / "lane-x").mkdir(parents=True)
+
+    with pytest.raises(lanes.LaneError, match="not a safe identifier"):
+        with lane_occupancy.cleanup_claim(store, "x/../../escaped"):
+            pass
+
+    assert not outside.exists()
+
+
+def test_valid_lane_id_still_takes_an_occupancy_token(tmp_path):
+    root, _base = _repo(tmp_path)
+    store = Store(root)
+
+    with lane_occupancy.cleanup_claim(store, "valid-1") as busy:
+        assert busy is None
+        assert (store.dir / "lane-occupancy" / "lane-valid-1.token").is_file()
+
+
+UNSAFE_IDS = ["..", "x/../../escaped", "nested/id", "..\\escaped", "C:escaped", "tail.", "tail "]
+
+
+@pytest.mark.parametrize("folder", ["absent", "present"])
+@pytest.mark.parametrize("lane_id", UNSAFE_IDS)
+def test_every_token_function_refuses_an_unsafe_lane_id_whether_or_not_the_folder_exists(tmp_path, folder, lane_id):
+    store = Store(_repo(tmp_path)[0])
+    if folder == "present":
+        (store.dir / "lane-occupancy").mkdir(parents=True)
+    with pytest.raises(lanes.LaneError):
+        lane_occupancy.peek(store, lane_id)
+    with pytest.raises(lanes.LaneError):
+        lane_occupancy.hold(store, lane_id)
+    with pytest.raises(lanes.LaneError), lane_occupancy.cleanup_claim(store, lane_id):
+        pass
+    assert (store.dir / "lane-occupancy").exists() == (folder == "present")  # a refusal creates nothing
+
+
+@pytest.mark.parametrize("lane_id", ["CON", "nul", "LPT1", "Case"])
+def test_device_names_and_case_variants_stay_accepted_lane_ids(tmp_path, lane_id):
+    store = Store(_repo(tmp_path)[0])
+    assert lane_occupancy.peek(store, lane_id) is None  # no folder yet: free, and nothing is created
+    with lane_occupancy.cleanup_claim(store, lane_id) as busy:
+        assert busy is None
+
+
 @pytest.mark.parametrize("folder", ["absent", "plain", "a file"])
 def test_a_look_creates_nothing_and_never_reads_a_damaged_token_folder_as_free(tmp_path, folder):
     """`peek` is the look a listing uses: no token and no folder is created, and a token folder that is not a plain
