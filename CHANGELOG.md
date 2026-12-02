@@ -33,6 +33,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Source-mode supervisor setup now checks the source checkout (#976).**
+  Doctor also checks wrapped Claude profiles and identifies inaccessible launch folders.
+  Its probe does not reproduce launch-time values such as the nonce, per-launch log paths or `AGENTTALK_SCRATCH`.
+  `supervise --init --source-checkout` refuses when its Python cannot resolve
+  `src/agenttalk`, rather than recording source mode while using an installed copy.
+  Doctor also reports an error when older source-mode scripts resolve another copy.
+  For a console launcher, doctor reports that its Python source origin was not checked.
+  It checks the wrapper's Python options and reports invalid probe settings.
+  Use a source checkout or omit `--source-checkout` to use the installed package.
+  If the selected Python cannot run, use a working Python to run
+  `python -m agenttalk supervise --init --force --source-checkout`. Script
+  refresh preserves the recorded source mode without repeating this check; run
+  doctor after refreshing if the checkout may have changed.
+
+- **An agent that asked a question is now told to read the answer before it carries on or reports (#988).**
+  An agent that asked the lead a question in the middle of a task could keep working and report that no
+  answer came, while the answer sat unread in its inbox. agenttalk already showed the answer in `status`,
+  `threads` and `wait`, but nothing told the agent to look. The send and listen skills now say: do not
+  continue the work that depends on the answer, and do not send your task-response, until you have read it.
+  An agent that is not wrapped reads the answer with `wait --to-request <q-id>`, which prints it; `threads`
+  only shows which questions have an answer waiting, not the answer. A wrapped agent sends the question with
+  `--await-reply`, ends its turn, and matches the answer's request id when it arrives in a later turn.
+  Nothing to do. A reminder from `reply` when such an answer is still unread is tracked separately (#990).
+  Technical details: the rule is in `agenttalk.send.md` and `agenttalk.listen.md` and their Codex versions.
+  `tests/test_skill_own_question_answer.py` checks that the four copies match and runs the documented steps
+  in a throwaway store. A scoped wait leaves the answer marked unread for `status` and `threads`. The four
+  skills keep their 0.105 review stamp, because only this rule was added; the stamp records a full review.
+
 - **Lane and acceptance checks no longer pass a checkout whose work Git hides (#797).** Three ways of hiding work
   still got through. (1) A file-system monitor named in a checkout's own Git settings (`core.fsmonitor`) can tell
   `git status` that nothing changed when a file was edited, and Git runs that program while it reads: the acceptance
@@ -184,6 +212,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The manual no longer promises more than the store fence does (#960).** It said that nothing is listed, read or written before the fence refuses. Now it says that the refusal comes before any file is read, written, removed or backed up, and names two things the check can still do: it follows a path's links, which reads folder metadata (never contents) wherever they lead, and on Windows a path that points at a network share can contact that host before the refusal. Nothing in agenttalk's behaviour changes. The decision is recorded in #913.
 - **`janitor` and `lane gc` now refuse a store folder that has no Git repository of its own (#965).** If the folder with `.agenttalk` sat inside another repository without its own `.git`, Git found the outer repository from there, and these two commands pruned its checkout registrations and counted them as the store's. Now they stop with exit code 2 and one message, before reading or changing anything: run `git init` in the store folder, or move the store to the top of its repository. They also stop, and say so, when Git cannot be started, does not answer, or finds a repository above the store folder but gives no top level for it (a bare repository), instead of assuming the store owns its repository; only Git's own "not a git repository" counts as no repository. Lanes are unchanged: `lane assign`, `deliver` and `abandon` keep working in such a store, as before, and so does a store that is its own repository, a linked worktree, or a folder with no repository at all. Reported as #946.
 - **A Git setting carried by the environment can no longer make a checkout with new work look clean (#971).** `core.excludesFile` set through `GIT_CONFIG_PARAMETERS` or a numbered `GIT_CONFIG_COUNT` pair (directly, or through an `include.path` they carry), or in a config file that `GIT_CONFIG_GLOBAL` or `GIT_CONFIG_SYSTEM` points at, even when `GIT_CONFIG` points the check at some other file, naming a file that holds `*`, hides an unsaved new file from `git status`, so the janitor, the command line's clean check and the release status line could call the checkout clean (nothing was deleted by the janitor or the worktree release, which keep ignored content apart from known disposable cache folders; lane removal does not have that protection yet, see #842). Now they ask Git where `core.excludesFile` comes from: if it comes from the environment, or Git cannot say, the checkout is not reported clean (an answer Git gives that cannot be told from a normal one counts as "cannot be verified"). The assurance record's clean flag and a saved checkpoint's changed-file count follow the same rule: they say "unknown" instead of clean or zero. The release refusal, and the janitor's refusal after it saves tracked work, name the setting (and the variable, never its value) and say to unset it. Git tells the environment apart from your own files by the scope it reports, which needs Git 2.26 or newer; with an older Git these checks cannot say where the setting comes from, so they report "cannot be verified" and do not call a checkout clean. Limit: `HOME` and `XDG_CONFIG_HOME` say where your own Git files are, including Git's default ignore file, so a setting found there counts as yours and passes. Some other checks (the command line's clean check, worktree removal and the janitor's other reads) report only that cleanliness is unknown, without the reason. A global or system ignore file of your own, and other environment settings, work as before; nothing that writes changed. Reported as #962.
+- **A lane id that is not a safe name can no longer shape where a lane's occupancy token is made (#927).** The place a lane's occupancy token lives was built from whatever id it was given, so an id holding `..` or a separator could make or open a file outside the `lane-occupancy` folder. It now refuses any id that the lane id rules reject, before touching a folder. Nothing you run today could reach it: `wrap`, `lane restamp`, `lane abandon`, `lane gc`, delivery and worktree release already check the id first; this guards direct callers too. Reproduced by the contributor team.
 
 ## [0.106.0] - 2026-11-27
 
