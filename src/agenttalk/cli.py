@@ -6906,6 +6906,7 @@ def _lane_checkpoint_publication(store, lane_id: str, pending: dict, artifact: P
     with store._config_lock():
         data = lane_mod.load_lanes(store)
         lane = (data.get("lanes") or {}).get(lane_id)
+        lane_mod.require_row_identity(lane_id, lane)  # #834: no marker in a damaged row, so its final stays unusable
         if _lane_publication_marker_complete(lane, rebound, artifact):
             return
         lane["publish_pending"] = False
@@ -6999,6 +7000,8 @@ def _lane_rebind_pending_delivery(
         if (not isinstance(lane, dict) or not isinstance(pending_raw, dict)
                 or not _lane_transaction_matches(lane, pending_raw)):
             raise lane_mod.LaneError("lane has no matching pending delivery to rebind")
+        # #834: the row as it is now, before any Git work and before any abort or rollback could act on it
+        lane_mod.require_row_identity(lane_id, lane)
         pending = dict(pending_raw)
         expected_active = pending.get("active_lane_fingerprints")
         if not isinstance(expected_active, list):
@@ -7124,6 +7127,7 @@ def _lane_rebind_pending_delivery(
         if (not isinstance(latest, dict) or not isinstance(current_pending, dict)
                 or not _lane_transaction_matches(latest, current_pending)):
             raise lane_mod.LaneError("lane transaction changed before terminal binding checkpoint")
+        lane_mod.require_row_identity(lane_id, latest)  # #834: damaged during the Git work above: no binding saved
         if lane_mod.active_lane_fingerprints(data, exclude=lane_id) != expected_active:
             return (
                 dict(current_pending),
@@ -7637,6 +7641,9 @@ def _cmd_lane(args: argparse.Namespace) -> int:
             except lane_mod.LaneError as exc:
                 sys.stderr.write(f"agenttalk lane assign: {exc}\n")
                 return 2
+            if (identity := lane_mod.row_identity_reason(lane_id, previous)) is not None:  # #834: never replaced
+                sys.stderr.write(f"agenttalk lane assign: {identity}; nothing was changed.\n")
+                return 2
             issue = (lane_mod.checkout_issue_advice(previous, lane_id=lane_id, root=store.root)
                      if isinstance(previous, dict) else None)
             if issue is not None:
@@ -7678,6 +7685,9 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                         "assignment inputs changed while preparing lane assignment; retry assign")
                 data = lane_mod.load_lanes(store)
                 previous = (data.get("lanes") or {}).get(lane_id)
+                if (identity := lane_mod.row_identity_reason(lane_id, previous)) is not None:  # #834: read again
+                    sys.stderr.write(f"agenttalk lane assign: {identity}; nothing was changed.\n")
+                    return 2
                 if previous is not None and not args.force:
                     sys.stderr.write(
                         f"agenttalk lane assign: lane {lane_id!r} already exists "

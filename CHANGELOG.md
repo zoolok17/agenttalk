@@ -90,8 +90,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `lane gc --delete` keeps its checkout and branch and says why, a lane without a checkout is no longer checked or
   delivered under the other id (no delivery file is written for the wrong lane), and `lane recover`, `restamp`,
   `workspace` and `approve-shared` refuse it too. `wrap --lane-id` refuses to start a session on it, before it takes
-  the lane's token: a record copied from another lane used to start the session in that lane's checkout. Nothing
-  repairs it silently. If only the id is wrong, correct `lane_id` in that row of lanes.json; if the row was copied
+  the lane's token: a record copied from another lane used to start the session in that lane's checkout.
+  `lane assign --force` no longer replaces it without a word: a record copied from another lane used to leave that
+  lane's checkout in the new record, after which the other lane could no longer be checked or delivered. A record
+  damaged while `lane deliver` is under way is refused before the delivery is bound or published, so no usable
+  delivery file comes out of it; the delivery stays pending, and once the id is corrected the same command finishes
+  it. Nothing repairs it silently. If only the id is wrong, correct `lane_id` in that row of lanes.json; if the row was copied
   from another lane, restore this lane's own record or remove the lane and provision it again, because changing only
   `lane_id` would point this lane at the other lane's checkout. `lane status` lists it under its own name with a
   DAMAGED line, so two lines no longer carry the same lane name, and its `--json` output is unchanged. The overlap

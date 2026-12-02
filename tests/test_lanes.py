@@ -7636,7 +7636,11 @@ def test_672_force_advice_only_for_existing_lane(tmp_path, capsys, previous):
         records["stamp"] = {**lane, "status": "abandoned"}
     lanes.save_lanes(store, {"schema_version": 1, "lanes": records})
     assert _run_raw(args, root) == 2
-    assert capsys.readouterr().err == "agenttalk lane assign: lane branch 'lane/stamp' already exists\n"
+    err = capsys.readouterr().err
+    if previous == "malformed":  # #834: a record without its lane id is refused for that first, with no restamp advice
+        assert err.startswith("agenttalk lane assign: lane row stamp holds no lane id") and "restamp" not in err, err
+    else:
+        assert err == "agenttalk lane assign: lane branch 'lane/stamp' already exists\n"
 
 
 @pytest.mark.parametrize("history", [None, 5, {}, [1]])
