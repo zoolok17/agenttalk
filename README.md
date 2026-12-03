@@ -218,25 +218,25 @@ This also makes `python` and `pip` in that terminal the ones in `agenttalk-env`.
 
 The steps below show PowerShell; on Linux or macOS, replace `& $env:AGENTTALK_PY` with `"$AGENTTALK_PY"`.
 
-Then, in your project's top folder:
+Then set up the team with the first-team wizard:
 
-1. Name the seats: `& $env:AGENTTALK_PY -I -m agenttalk init --here --agents claude-dev,codex-rev`.
-2. In each terminal, set that seat's name before you start the assistant, for example
-   `$env:AGENTTALK_SELF = 'claude-dev'` in PowerShell, or
-   `export AGENTTALK_SELF=claude-dev` in bash or zsh.
-3. For Codex, read what `& $env:AGENTTALK_PY -I -m agenttalk codex-config --enable` allows, then run it.
-4. Start one assistant and tell it to add itself as the lead. Start the other and tell
-   it to join as a reviewer and wait for the lead.
-5. Ask the lead to hand a piece of work to the other assistant for review.
+1. Start Claude Code or Codex in the folder where the team should live.
+2. Tell it that it is the human-facing lead, give it the brief, and ask it to run the brief's section
+   "Run the first-team wizard".
+3. Answer its questions. Each comes with a proposed default, and "accept all defaults" is one answer. It shows you
+   every command, file and launch line, and changes nothing before you say yes.
+4. Keep this README at hand: the wizard asks for its install line, to compare the release with the one you installed.
 
-This two-terminal pair is the simplest first try. For a bigger team you still start
-only one assistant, the lead. The lead adds the teammates to the roster and writes a
-start script that runs each of them in the background, and you run that script once.
+Do not run `agenttalk init` in that folder first: the wizard creates the team's store, and if it finds one already
+there it asks whether to use it or another folder. If you have only one of Claude Code and Codex, the wizard proposes
+a team of that one assistant.
+
+To try agenttalk by hand instead, with two terminals and no wizard, see [Quick setup](#2-quick-setup).
 [Start one agent as a self-guiding lead](#start-one-agent-as-a-self-guiding-lead) and
-[Run a team unattended](#run-a-team-unattended) explain how; the supervisor is an
+[Run a team unattended](#run-a-team-unattended) explain the manual route for a bigger team; the supervisor is an
 optional extra on Windows.
 
-[Quick setup](#2-quick-setup) explains each step. After that, [Use
+Once the team runs, [Use
 cases](#3-use-cases) shows the shapes a team grows into,
 [the migration method](#4-in-depth-how-a-migration-works) describes the flagship use,
 and [the technical reference](#5-technical-reference-and-faq) has the command tables

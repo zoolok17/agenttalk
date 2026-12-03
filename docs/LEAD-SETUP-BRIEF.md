@@ -83,6 +83,546 @@ item is explained in the step named after it.
   is one that agenttalk runs for you in the background (`agenttalk wrap --loop`): it
   waits for a message, gives it to the assistant, and goes back to waiting.
 
+## Run the first-team wizard
+
+**In plain words:** this section is a conversation you, the lead, have with your human to set up a first team. You
+ask, propose a default for every answer, show exactly what you will do, wait for a yes, and only then build the team
+with the commands below. It installs nothing and adds no second set-up system: it uses the same commands as the
+steps after it. Your human started you in the folder where the team should live, told you that you are the
+human-facing lead, and asked you to run this wizard. Do its steps in order. The steps after this section (step 1 and
+on) are the manual route; the wizard does not use them unless a step below says so.
+
+The wizard keeps this rule, word for word:
+
+> Stop if ordinary set-up needs a seat to widen its own permissions, overwrites project rules, or grows into machine provisioning or a supervisor replacement.
+
+When any of these would happen, stop and tell your human why.
+
+Commands are shown in the PowerShell form, because Windows with PowerShell 7 is the platform this wizard is made
+for. `<team>` is the team folder, `<lead>` your own seat name, `<seat>` another seat, and `$env:AGENTTALK_PY` the
+full path of the Python that has agenttalk (the README's install steps set it).
+
+### W1. Promise first, then ask before running anything
+
+> **Tell your human:** "Nothing about the team is set up, and no assistant is started, before you say yes to the
+> plan. To check versions I need to run outside programs on your computer: Git, Claude Code, Codex and agenttalk
+> itself. These are the commands. These programs run on your computer; agenttalk cannot see everything they do.
+> May I run them?"
+
+Show this block before you run any of it. The first three lines only look a program up; the others start it:
+
+<!-- wizard:detect -->
+```powershell
+(Get-Command git -ErrorAction SilentlyContinue).Source
+(Get-Command claude -ErrorAction SilentlyContinue).Source
+(Get-Command codex -ErrorAction SilentlyContinue).Source
+& "<git>" --version
+& "<claude>" --version
+& "<codex>" --version
+& $env:AGENTTALK_PY -I -m agenttalk --version
+```
+
+- Run a version line only for a program that was found, with its full path in place of `<git>`, `<claude>` or
+  `<codex>`.
+- A version command starts no conversation with a model, so it costs nothing. The wizard never reads a sign-in or
+  credential file.
+- If your human says no, run none of the version lines; the three lookup lines start no program. Report every
+  version as "not checked" and ask your human for the versions instead.
+- Never say "nothing was written" about these programs: agenttalk cannot know what they do.
+
+### W1a. Which assistants your human has
+
+Ask, with the version checks or after your human declined them:
+
+> **Tell your human:** "Which of Claude Code and Codex can you use on this computer, signed in?"
+
+**What counts as having an assistant:** its program is found (on PATH, or at a full path your human gives), and your
+human says they can use it signed in. The version command answered, or the check failed, or your human declined the
+checks; a failed or declined check is reported as such, and the assistant still counts once your human confirms
+signed-in use. A program your human says they cannot use does not count. If your human says yes but no program is
+found, ask for its full path; without one, it does not count. "Program not found" is said only when no program was
+found.
+
+Before you offer anything, report each assistant in exactly one of these ways:
+
+<!-- wizard:assistant-table -->
+| Program | Version check | Your human says | Report | Offered |
+|---|---|---|---|---|
+| not found | none | anything | program not found | no |
+| found | answered | nothing yet | program found; signed-in use unknown | no |
+| found | answered | signed in | program found; signed-in use confirmed by you | yes |
+| found | answered | signed out | program found; you said you are signed out | no |
+| found | answered | not sure | program found; you are not sure | no |
+| found | answered | cannot use it | program found; you said you cannot use it | no |
+| found | failed | signed in | program found; version check failed | yes |
+| found | failed | anything else | program found; version check failed | no |
+| found | declined | signed in | version not checked (you declined); use confirmed by you | yes |
+| found | declined | anything else | version not checked (you declined); signed-in use unknown | no |
+
+- A version command cannot tell signed-in use from signed-out, so an answer alone is "signed-in use unknown".
+- **Only confirmed assistants are offered.** "Unknown" is never the detected default, and "accept all defaults"
+  never confirms signed-in use: your human must say it for each assistant.
+- Signed out: your human signs in themselves and you run this step again. You never sign anyone in.
+- With no confirmed assistant, say so and stop before any change.
+
+What you propose depends on the confirmed assistants:
+
+<!-- wizard:shapes -->
+| Confirmed | Team | Seats | Reviewer | Mark |
+|---|---|---|---|---|
+| Claude Code and Codex | mixed (the default) | claude-lead, claude-dev-1, claude-dev-2, codex-rev | codex-rev | none |
+| Claude Code only | Claude only | claude-lead, claude-dev-1, claude-dev-2, claude-rev | claude-rev | not verified |
+| Codex only | Codex only | codex-lead, codex-dev-1, codex-dev-2, codex-rev | codex-rev | not verified |
+| neither | none | none | none | stop |
+
+- **Only one confirmed:** say so plainly, for example "Codex: signed-in use confirmed by you. Claude Code: program
+  found; signed-in use unknown." Then let your human choose: build the single-vendor team (proposed; see W12), or stop
+  here so they can add the other assistant first. Before the yes, explain that such a team uses the single-vendor
+  review rule and is "not verified".
+- **Neither confirmed:** say that you found no assistant you can start for a seat, and ask for full paths. Without
+  them, stop before any change. Install nothing.
+
+### W2. The README the install came from
+
+> **Tell your human:** "Which README did you install agenttalk from? Please give me the README file, or copy me its
+> install line."
+
+- The install line names the release, for example `@v0.106.0`. Compare that release with the version
+  `agenttalk --version` printed.
+- Never fetch anything to find out.
+- **No README and no install line, or two that disagree:** say that the comparison was not possible and stop the
+  wizard at this step. Do not use the package's own version, or the tested-versions list of this brief, in its place.
+- The rest of this brief was checked on an older release and says so; that is not the version to install. The
+  version to install is the one in the README's install line. A version this brief does not list as checked is
+  reported as "not verified".
+
+### W3. Read-only facts
+
+<!-- wizard:facts -->
+```powershell
+Set-Location "<team>"
+& $env:AGENTTALK_PY -I -m agenttalk doctor
+& $env:AGENTTALK_PY -I -m agenttalk whoami
+```
+
+- Run them in the team folder or, if it does not exist yet, in its nearest existing parent folder.
+- `doctor` prints the `module path`: where this agenttalk runs from. Ask your human whether that is the environment
+  they meant.
+- `whoami` prints the `root` of a store that already exists in or above that folder. "not initialized" means there
+  is none.
+- **An existing store:** show your human where it is and offer two choices: use that store for the team, or choose
+  another folder that is not inside it. Never move or delete a store, and never use `init --force`. Using it goes
+  through the preflight in W8.
+- **A separate user account is not isolation by itself.** If the team runs in its own account, tell your human to
+  check which folders outside that account's own profile it can write to (another drive's root can be writable for
+  every account). This wizard reports and checks nothing about it.
+
+### W4. The ten team questions
+
+Ask each question with its proposed default. "Accept all defaults" is one answer.
+
+<!-- wizard:questions -->
+| Question | Proposed default |
+|---|---|
+| How large is the team? | A lead, 2 builders and 1 reviewer. The reviewer uses the other tool than the builders when both Claude and Codex are available |
+| How freely may agents talk to each other? | Directly at decision points, with the lead copied |
+| What may agents do without asking? | Build, test and review inside the team's folders. Ask first before installs, sign-ins, spending money, deleting anything but their own leftovers, publishing or merging |
+| How much of the computer may they use? | At most one heavy test run at a time; nothing heavy starts below a free-memory floor (3 GB) |
+| When may they work? | Any time; lighter while the person is at the computer; big runs preferably at night |
+| Usage limits? | Above 60% of the weekly allowance: important work only. Above 80%: urgent only. At 90%: stop and tell the person. Optional daily cap (for example "stop at 80% of daily usage") |
+| Paid extras (cloud machines, paid models)? | None unless the person allows them, then with a monthly cap |
+| How do agents reach the person? | In the terminal; optionally phone notifications for urgent things and one daily summary |
+| Working rules? | On: a worth-doing check before big work, review by the other tool, a written "done" check, agents clean up their own leftovers |
+| Which assistants will the team use? | The detected answer (W1a): both, Claude only, or Codex only. Only assistants whose signed-in use the person confirmed; "unknown" is never the default |
+
+- **"Accept all defaults"** covers these ten questions and the work sizes (W5). It never confirms an assistant's
+  signed-in use (W1a). It does not cover the Claude permission mode, the folders, the paths or the README.
+- **"Clean up their own leftovers"** means only the seat's own disposable files. A janitor report or an old log is
+  not permission to delete anyone else's files.
+- **What is enforced and what is not.** agenttalk has usage readings (`agenttalk capacity refresh` and
+  `capacity show --threshold`). Nothing in agenttalk enforces heavy-run booking, a free-memory floor, phone
+  notifications or a spending cap. In the files you write, every rule says either how it is enforced or "Instructions
+  for assistants; not a technical restriction."
+- **For a single-vendor team,** "review by the other tool" reads as "review under the single-vendor rule" (W12).
+
+### W5. The work sizes and the risk rule
+
+| Size | Examples | Steps |
+|---|---|---|
+| Small | a fix with a failing test, a typo, docs only, tests only, a small clean-up in one area | no worth-doing check, no design; build with a failing test first; one review by the other tool (for a single-vendor team, a review under W12's rule); the affected tests; CI; merge |
+| Medium | a behaviour change or small feature inside one area | a short plan instead of a design; a worth-doing check only if it adds a command, a setting or a file format; one review, **one fix round**, a final look |
+| Full | a new feature, a format change, anything across several parts | the full process: worth-doing check, design read by the other tool (for a single-vendor team, a read under W12's rule), build, review, fix rounds, final review, all tests |
+
+- **Risk beats size.** Security, credentials and private data, money, deletion, releases, gate settings and public
+  file formats always get the full process.
+- **Work that outgrows its size is re-sized** with a written "narrow, stop or move up" decision. Rough triggers, not
+  targets: small, about 150 changed lines or a second fix round; medium, about 600 changed lines or a second fix
+  round.
+- Write the size into the work order: `agenttalk send ... --meta size=small`.
+
+### W6. The facts the wizard needs
+
+- the team folder (an existing store: W3);
+- the seat names (by default from W1a's table) and each seat's working folder;
+- **each tool's full path,** found in W1 or given by your human. Codex installed with the Codex desktop app is never
+  on PATH, and Git can be missing or portable: ask for the full path then. The start script uses these paths, so no
+  seat depends on a PATH it may not have;
+- **the Claude permission mode.** It has no default, and "accept all defaults" never chooses it. For a Codex-only
+  team, do not ask it.
+
+### W7. The plan, then wait for a yes
+
+Write out, before you change anything:
+
+- every command you will run (W8, in order);
+- every file you will create: `TEAM-POLICY.md`, the instruction file of each seat, `start-team.ps1` and
+  `check-team.ps1`;
+- every folder any seat may write to;
+- the exact launch line of each seat, with its full program path and, for a Claude seat, its `--permission-mode`,
+  and what that line allows;
+- for any team other than the mixed one, the words "not verified" next to the team's shape;
+- for a single-vendor team, the review rule of W12, including the approval line.
+
+<!-- wizard:plan -->
+```text
+Team: <shape> (<mark>)
+Seats: <seats>
+Reviewer: <reviewer>
+Review rule: <review rule>
+Notes: <notes>
+Commands, in order: <commands>
+Files: <files>
+Folders a seat may write to: <folders>
+Launch lines: <launch lines>
+Nothing is set up and nothing is started until you say yes.
+```
+
+Leave out the `(<mark>)` for the mixed team. `<review rule>` is "review by the other tool" for the mixed team, and the
+single-vendor block of W13 for a single-vendor team. `<notes>` is the Codex-lead note of W12 for a Codex-only team,
+and "none" otherwise. Then wait for your human's yes. A yes to the plan is not permission for
+any seat, or for you, to widen a permission.
+
+### W8. Build, only after the yes
+
+**First, if the team folder already holds a store, read it and change nothing:**
+
+<!-- wizard:preflight -->
+```powershell
+& $env:AGENTTALK_PY -I -m agenttalk --root "<team>" roster --json
+& $env:AGENTTALK_PY -I -m agenttalk --root "<team>" status
+```
+
+Look also into each seat folder for an instruction file (`CLAUDE.md`, `CLAUDE.local.md` or `AGENTS.md`). Then
+decide, in this order:
+
+- **Already complete:** the roster holds every proposed seat with its proposed role and group, `<lead>` is the only
+  `role=lead` and is the `operator_facing` liaison, and the seat files match what you would write. Report "nothing to
+  do". Seats that are running and the wizard's own files are not conflicts.
+- **Conflict:** another seat holds `role=lead`; another seat is the liaison; a proposed seat exists with another role
+  or group, or is active while the set-up is not complete; or an instruction file exists that the wizard did not
+  write. Stop and explain, before any change. Never run `roster set-role ... lead` (it would demote the current lead)
+  or `roster set-operator-facing` (it would replace the current liaison) on a conflict.
+- **`<lead>` is missing from the existing store:** with no other lead and no liaison, add it with the `roster add
+  <lead> --role lead` line below, before any role or liaison line. With another lead or a liaison present, it is a
+  conflict.
+- **Otherwise:** build.
+
+**Then build, in this order.** The `init` line is for a new store only; the `roster add <lead> --role lead` line only
+for an existing store without `<lead>`. Before each seat's `roster add`, check the roster you read: if a seat of that
+name exists with another role or group, or is active, stop and explain. Never change an existing seat to make the add
+succeed.
+
+<!-- wizard:build -->
+```powershell
+& $env:AGENTTALK_PY -I -m agenttalk init --path "<team>" --agents <lead>
+& $env:AGENTTALK_PY -I -m agenttalk --root "<team>" roster add <lead> --role lead
+& $env:AGENTTALK_PY -I -m agenttalk --root "<team>" roster set-role <lead> lead
+& $env:AGENTTALK_PY -I -m agenttalk --root "<team>" roster set-operator-facing <lead>
+& $env:AGENTTALK_PY -I -m agenttalk --root "<team>" roster add <seat> --role <role> --group <group>
+& $env:AGENTTALK_PY -I -m agenttalk --root "<team>" scratch root --for <seat>
+& $env:AGENTTALK_PY -I -m agenttalk install-skills --dry-run
+& $env:AGENTTALK_PY -I -m agenttalk install-skills
+```
+
+- Repeat the `roster add <seat>` and `scratch root` lines for each seat. Builders get `--role builder --group
+  builders`, the reviewer `--role reviewer --group reviewers`.
+- Show your human what `install-skills --dry-run` would install, and where, before you run it for real. Never add
+  `--force`: a skill your human edited is kept.
+- **Then the files,** from the templates in W13: `TEAM-POLICY.md` and the two scripts in the team folder, your own
+  block as the team folder's instruction file, and each seat's block as the instruction file in its own folder
+  (`CLAUDE.md` for a Claude seat or lead, `AGENTS.md` for a Codex one). Each seat folder is `<team>\seats\<seat>`
+  unless your human gave another.
+  **Write only files that do not exist yet.** Never write into, append to or copy over an instruction file that
+  exists, and never copy a project's rules into one: if a seat folder already has one, stop and ask, and asking
+  never turns into permission to overwrite.
+- `agenttalk codex-config` is not part of the wizard: its enable option widens a Codex lead's permissions for the
+  whole project.
+
+### W9. Your human applies permissions and starts the team
+
+Your human applies any permission setting, or any increase, themselves. Then they run the start script:
+
+<!-- wizard:start -->
+```powershell
+& "<team>\start-team.ps1"
+```
+
+### W10. Check that it is done
+
+The set-up is done when:
+
+1. **Each seat replies under its own name on this team's store:** send each seat a fresh request in `<team>`; the
+   matching reply comes from that seat, and no other store receives it.
+2. **Starting again creates no duplicate seat:** after a second run of the start script each seat has exactly one
+   running wrapper, the roster, roles and files are unchanged, and a second run of this wizard reports nothing to do.
+3. **Stopping and restarting one seat affects only that seat of that team** (W11): the other seats stay alive in
+   `status`, another team with the same seat names is untouched, and the restarted seat answers a fresh request under
+   its own name.
+
+`check-team.ps1` shows each seat's line of `status`. **`status` shows that a seat is alive and when it last did
+something. A fresh question answered under the seat's name shows that it works.** A fresh `last_seen` or heartbeat
+means only that the seat's wrapper, and during a turn its assistant, are alive: a wrapped Claude seat keeps its
+heartbeat ticking during a turn. A seat's log gaining lines is activity only, not proof that the seat works: the log
+also grows with failures and exits. Two `doctor` warnings are expected for a new team and nothing else:
+`scratch_hygiene` because the team folder is not a Git repository, and `operator_facing` while you, the liaison,
+have never listened yet. Say what they leave unchecked; any other `scratch_hygiene` or `operator_facing` result is a
+real finding.
+
+### W11. Stopping one seat
+
+Your human decides; you relay the decision to this team's store, with their reason in their words:
+
+<!-- wizard:release -->
+```powershell
+& $env:AGENTTALK_PY -I -m agenttalk --root "<team>" release --from <lead> --to <seat> --relay-human -m "<reason>"
+```
+
+Sending is not stopping: the command prints "released ... (stood down)" as soon as the message is sent. Then read the
+seat's line, now and again a little later:
+
+<!-- wizard:status -->
+```powershell
+& $env:AGENTTALK_PY -I -m agenttalk --root "<team>" status
+```
+
+Report exactly what it shows, in this form:
+
+<!-- wizard:release-report -->
+```text
+I sent the release to <seat> in <team>, with your reason: "<reason>".
+What status shows now: <waiting>, unread=<unread>, <last_seen><stand_down>.
+<meanings>
+agenttalk cannot yet confirm that the program of <seat> has ended. Please decide when to start it again, once you are satisfied that the earlier one is no longer running: a second copy would run beside the first. When you have started it, tell me, and I will check it with a fresh request it must answer under its own name.
+```
+
+- `<waiting>` is "waiting marker shown" or "no readable waiting marker"; `<last_seen>` is the `last_seen=` age, or
+  "no heartbeat"; `<stand_down>` is ", stand_down=honoured(release unread behind a held message)" when `status`
+  shows it, and nothing otherwise.
+- `<meanings>`: one line from this list for each reading that applies.
+  - No waiting marker: "Status shows no readable waiting marker. Normal loop exit removes it, but missing or
+    unreadable state can look the same. This does not confirm that the loop or the program ended."
+  - Unread above zero: "unread only counts messages not yet read. An unread release does not mean the seat refused
+    it: it can still be finishing its turn (status then shows working_turn), or it stood down behind held work
+    without reading it."
+  - The stand-down note: "The seat stood down behind a held message without reading it or the release. Its held work
+    is kept."
+  - An old `last_seen`: "No recent activity was recorded. That is not proof that the program has ended."
+  - Any `health=` word: "The health word keeps the seat's last report after its wrapper ends, and proves nothing
+    either way."
+
+Never say that the seat stopped. Never offer a restart, or run the start script, on the strength of `status`. Never
+read, drain or acknowledge the seat's messages to change its count: its held work is kept. Give no instruction to
+end processes. When your human has started the seat again, check it with a fresh request that must be answered under
+its own name. The emergency mode of `release` is never this wizard's choice, and the PID-based stop script of step 5
+is not part of it.
+
+### W12. A single-vendor team (Claude only or Codex only)
+
+- **The shapes** are in W1a's table: the same size as the default team, all seats on one assistant.
+- **Reviews follow the single-vendor rule** of
+  [`docs/ROLES-SKILLS-PROCEDURES.md`](https://github.com/zoolok17/agenttalk/blob/v0.106.0/docs/ROLES-SKILLS-PROCEDURES.md)
+  (section 4.3): every read is a
+  same-vendor read by the reviewer seat, which did not build, design or advise on the change, works in a fresh
+  context at the strongest model tier the team has, and gets a brief that states no expected outcome. The read rests
+  on evidence no model judges: CI, and for a change to code, a test that fails before the change and passes after
+  it, plus planted faults.
+- **The label:** each such GO carries `review_independence=same-vendor`, on the reviewer's reply and in your comment.
+  Keep a list of these reads, to redo them if a reader of another vendor becomes available.
+- **Never enough on its own:** money or paid spend; security, credentials or privacy; deleting data or any other step
+  that cannot be undone; a release; gate configuration; and the review rule itself and the shipped instructions that
+  state it. Tell your human before the yes that these need their own explicit, recorded approval after the
+  same-vendor read; the same rule goes into `TEAM-POLICY.md` and each seat's block.
+- **"Not verified":** such a team is a normal choice, marked "not verified" in the plan, in `TEAM-POLICY.md` and in
+  the hand-over guide, until its shape passes its own acceptance run.
+- **Codex only:** the lead is a Codex lead, which is "not verified" too. `agenttalk codex-config` stays out of the
+  wizard. There is no Claude permission-mode question;
+  the Codex launch lines keep their sandbox flags. Put this note into the plan and the guide:
+
+<!-- wizard:codex-lead-note -->
+```text
+The lead is a Codex lead, which is not verified. agenttalk codex-config is not part of this set-up, so the lead asks you before each agenttalk command unless you allow that yourself.
+```
+
+### W13. The templates
+
+Fill every `<...>`, and write each file only where none exists (W8). For a single-vendor team, replace the line
+`<single-vendor block>` with the single-vendor block below; for the mixed team, delete that line.
+
+<!-- wizard:team-policy -->
+```markdown
+# Team policy: <team name>
+
+This page is authoritative for this team. Each seat's instruction file repeats its short block.
+Team: <shape> (<mark>)
+
+- Team size: <size>
+- Talking to each other: <talk>
+- Without asking: <freedom>
+- Use of the computer: <computer>
+- Working hours: <hours>
+- Usage limits: <usage> (readings: `agenttalk capacity refresh`, `agenttalk capacity show --threshold`)
+- Paid extras: <paid>
+- Reaching the person: <reach>
+- Working rules: <rules>
+- Assistants: <assistants>
+- Work sizes: small, medium and full, as the person agreed; risk beats size.
+- Clean-up: a seat removes only its own disposable files.
+
+Instructions for assistants; not a technical restriction.
+Enforced: Codex seats write only inside their own folder and the folders their launch line names (Codex sandbox).
+<single-vendor block>
+```
+
+<!-- wizard:lead-block -->
+```markdown
+## Team rules (from TEAM-POLICY.md)
+
+You are <lead>, the human-facing lead of this team and its liaison. Read `<team>\TEAM-POLICY.md` before you give
+work; it is authoritative. Stop a seat only by relaying your human's decision with `release --relay-human`, and
+report what `status` shows without claiming the seat stopped.
+Instructions for assistants; not a technical restriction.
+<single-vendor block>
+```
+
+<!-- wizard:seat-block -->
+```markdown
+## Team rules (from TEAM-POLICY.md)
+
+You are <seat> (<role>) on this team. Read `<team>\TEAM-POLICY.md`; it is authoritative. Work inside your own folder
+and your scratch folder; ask first before installs, sign-ins, spending money, deleting anything but your own
+leftovers, publishing or merging.
+Instructions for assistants; not a technical restriction.
+<single-vendor block>
+```
+
+<!-- wizard:single-vendor-block -->
+```markdown
+## Reviews on this single-vendor team (<shape>; not verified)
+
+- Every review is a same-vendor read by <reviewer>, which did not build, design or advise on the change, works in a
+  fresh context at the strongest model tier the team has, and gets a brief that states no expected outcome.
+- The read rests on evidence no model judges: CI, and for a change to code, a test that fails before the change and
+  passes after it, plus planted faults.
+- Each GO carries `review_independence=same-vendor`, on the reviewer's reply and in the lead's comment.
+- Never enough on its own: money or paid spend; security, credentials or privacy; deleting data or any other step
+  that cannot be undone; a release; gate configuration; and the review rule itself and the shipped instructions that
+  state it. These need the person's own explicit, recorded approval after the same-vendor read.
+- This team shape is not verified: it has not passed its own acceptance run yet.
+Instructions for assistants; not a technical restriction.
+```
+
+**The start script** (`<team>\start-team.ps1`). It is step 5b's script with three changes: every launch line carries
+the full program path and, for Claude, the chosen `--permission-mode`; whether a seat already runs is asked of
+`status` first; and a recorded process that looks like the seat while `status` says it is not alive is a conflict
+that stops the script, never a silent skip. There is no stop script: stopping is W11. Fill `<env>` (the folder of the
+environment that has agenttalk), `<claude>`, `<codex>` and `<mode>`. The last two lines are patterns: repeat the
+first for each Claude seat and the second for each Codex seat, with the seat's name for `<claude seat>` or
+`<codex seat>`, and delete a pattern that has no seat. Your own seat is not in the script: your human started you.
+
+<!-- wizard:start-script -->
+```powershell
+# start-team.ps1 - starts every wrapped seat of this team, hidden. Safe to run again.
+$ErrorActionPreference = 'Stop'
+$Team = $PSScriptRoot
+$Py = '<env>\Scripts\python.exe'
+$Claude = '<claude>'
+$Codex = '<codex>'
+$Mode = '<mode>'
+$Scratch = Join-Path (Split-Path $Team -Parent) 'atk-scratch'
+New-Item -ItemType Directory -Force "$Team\logs", "$Team\pids", $Scratch | Out-Null
+$env:AGENTTALK_ROOT = $Team
+$env:AGENTTALK_PY = $Py
+Remove-Item Env:AGENTTALK_SELF -ErrorAction SilentlyContinue
+
+function Q([string]$s) { '"' + $s + '"' }
+
+function Test-Alive([string]$Name) {
+    $rows = (& $Py -I -m agenttalk --root $Team status --json | ConvertFrom-Json).agents
+    $row = $rows | Where-Object { $_.name -eq $Name }
+    return [bool]($row -and (($row.waiting -and -not $row.waiting_stale) -or $row.stale -eq $false))
+}
+
+function Test-Recorded([string]$Name) {
+    $pidFile = "$Team\pids\$Name.pid"
+    if (-not (Test-Path $pidFile)) { return $false }
+    $id = [int](Get-Content $pidFile)
+    $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$id" -ErrorAction SilentlyContinue
+    return [bool]($proc -and $proc.CommandLine -like "*agenttalk*wrap*--for $Name *")
+}
+
+function Start-Seat([string]$Name, [string]$Cli, [string]$Cwd, [string[]]$CliCommand, [string[]]$WrapFlags = @()) {
+    if (Test-Alive $Name) { Write-Host "$Name is already running (status shows it alive)"; return }
+    if (Test-Recorded $Name) {
+        throw "$Name has a recorded process that looks like it, but status does not show it alive: check it before starting it again"
+    }
+    $argList = @('-I', '-m', 'agenttalk', 'wrap', '--for', $Name, '--cli', $Cli, '--loop') + $WrapFlags + @('--') + $CliCommand
+    $p = Start-Process -FilePath $Py -ArgumentList $argList -WorkingDirectory $Cwd -WindowStyle Hidden `
+        -RedirectStandardOutput "$Team\logs\$Name.out.log" -RedirectStandardError "$Team\logs\$Name.err.log" -PassThru
+    $p.Id | Set-Content "$Team\pids\$Name.pid"
+    Write-Host "$Name started (pid $($p.Id))"
+}
+
+Start-Seat '<claude seat>' 'claude' "$Team\seats\<claude seat>" @((Q $Claude), '--permission-mode', $Mode)
+Start-Seat '<codex seat>' 'codex' "$Team\seats\<codex seat>" @((Q $Codex), '-a', 'never', '-s', 'workspace-write', '-C', (Q "$Team\seats\<codex seat>"), '--add-dir', (Q "$Team\.agenttalk"), '--add-dir', (Q $Scratch))
+```
+
+What the launch lines allow: a Claude seat runs with the permission mode your human chose (step 10 explains the
+modes); a Codex seat writes only inside its own folder, the team's store and the scratch folder. A seat named in the
+team but missing a line is not started. Codex on Windows may need the `safe.directory` setting of step 5a for its
+clone.
+
+**The check script** (`<team>\check-team.ps1`) shows each seat's line of `status`; it changes nothing.
+
+<!-- wizard:check-script -->
+```powershell
+# check-team.ps1 - shows what status says about each seat. It changes nothing.
+$Team = $PSScriptRoot
+$Py = '<env>\Scripts\python.exe'
+& $Py -I -m agenttalk --root $Team status
+```
+
+### W14. The hand-over: the first 5 minutes
+
+Give your human this guide, filled in:
+
+<!-- wizard:guide -->
+```text
+Your team: <shape> (<mark>), in <team>.
+Start it: run <team>\start-team.ps1. Run it again after a reboot; it starts nothing twice.
+Is a seat alive? Run <team>\check-team.ps1: status shows that a seat is alive and when it last did something.
+Does it work? Ask me to send it a fresh question: an answer under its own name shows that it works.
+A first message: tell me what you want done, and I hand it to a seat.
+Stop one seat: tell me, with your reason. I relay it and report what status shows; you decide when to start it again.
+A check fails: tell me what you saw. I read status and the seat's log, and say what I found and what I propose.
+```
+
+Leave out the `(<mark>)` for the mixed team, and add the Codex-lead note of W12 for a Codex-only team.
+
+**Not part of this wizard:** installs, project set-up (a later wizard), a settings file that agenttalk reads, a
+non-interactive mode, a forced stop or any instruction to end processes, account creation, machine provisioning,
+automatic upgrades and ongoing supervision. Nothing is claimed for Linux and macOS, or for Codex as the lead, until
+each has its own recorded run: a Codex-only team can be set up, marked "not verified".
+
 ## Step 1. Decide where the team runs, then check what is installed
 
 **First, ask where the team will run, before you install or sign in to anything.** Every
