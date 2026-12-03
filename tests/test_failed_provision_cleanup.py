@@ -8,6 +8,10 @@ import pytest
 
 from agenttalk import cli
 
+# The one single-command template the cleanup advice prints (#800): captures skip exactly it, so any other
+# single-command call is still captured and counted.
+CONTAINS_TEMPLATES = ["git -C {repo} branch --contains {base}"]
+
 
 def _real_git(repo, *args, check=True):
     return subprocess.run(  # noqa: S603
@@ -89,11 +93,19 @@ def test_printed_base_recovery_explains_unreferenced_commit(tmp_path, monkeypatc
     _real_git(repo, "branch", "saved", base)
     assert "saved" in _printed_git(note, repo, "lane/retained", "branch --contains").stdout
     _real_git(repo, "branch", "-D", "saved")
+    # A tag and a remote-tracking branch also hold the base, yet the printed check lists neither: only the detached
+    # HEAD line. That is why the note names them.
     _real_git(repo, "tag", "saved-tag", base)
     assert _real_git(repo, "rev-parse", "refs/tags/saved-tag").stdout.strip() == base
+    listed = _printed_git(note, repo, "lane/retained", "branch --contains")
+    assert listed.returncode == 0 and "saved-tag" not in listed.stdout, listed.stdout
+    assert all("(HEAD detached" in line for line in listed.stdout.splitlines()), listed.stdout
     _real_git(repo, "tag", "-d", "saved-tag")
     _real_git(repo, "update-ref", "refs/remotes/origin/saved", base)
     assert _real_git(repo, "rev-parse", "refs/remotes/origin/saved").stdout.strip() == base
+    listed = _printed_git(note, repo, "lane/retained", "branch --contains")
+    assert listed.returncode == 0 and "origin/saved" not in listed.stdout, listed.stdout
+    assert all("(HEAD detached" in line for line in listed.stdout.splitlines()), listed.stdout
 
 
 def test_timeout_refused_branch_delete_explains_next_steps(tmp_path, monkeypatch):
@@ -967,7 +979,7 @@ def test_timeout_always_prints_conditional_unlock_and_never_mutates(tmp_path, mo
 
     def capture(templates, **values):
         result = real_cmds(templates, **values)
-        if len(templates) > 1:
+        if list(templates) != CONTAINS_TEMPLATES:
             captured.append((templates, values, result))
         return result
 
@@ -1172,7 +1184,7 @@ def test_timeout_recovery_uses_one_store_root_folder_from_a_subfolder(tmp_path, 
 
     def capture(templates, **values):
         result = real(templates, **values)
-        if len(templates) > 1:
+        if list(templates) != CONTAINS_TEMPLATES:
             captured.append((templates, values, result[0]))
         return result
 

@@ -31,6 +31,10 @@ import pytest
 from agenttalk import cli, gates, lanes
 from agenttalk.store import Store
 
+# The one single-command template the cleanup advice prints (#800): captures skip exactly it, so any other
+# single-command call is still captured and counted.
+CONTAINS_TEMPLATES = ["git -C {repo} branch --contains {base}"]
+
 SHA = "a" * 40
 OTHER = "b" * 40
 
@@ -8228,7 +8232,7 @@ def test_786_timed_out_add_keeps_hook_work_and_branch_with_recovery_steps(tmp_pa
 
     def capture(templates, **values):
         result = real_cmds(templates, **values)
-        if len(templates) > 1:
+        if list(templates) != CONTAINS_TEMPLATES:
             captured.append((templates, values, result[0]))
         return result
 
@@ -8368,7 +8372,7 @@ def test_786_printed_recovery_steps_preserve_hidden_files_and_unmerged_commits(t
 
     def capture(templates, **values):
         commands, message = real_cmds(templates, **values)
-        if len(templates) > 1:
+        if list(templates) != CONTAINS_TEMPLATES:
             captured.append((commands, values))
         return commands, message
 
@@ -8859,7 +8863,7 @@ def test_786_planted_half_initialized_checkout_recovery_preserves_content_and_re
 
     def capture(templates, **values):
         result = real_cmds(templates, **values)
-        if len(templates) > 1:
+        if list(templates) != CONTAINS_TEMPLATES:
             captured.append((result[0], values))
         return result
 
@@ -8868,6 +8872,7 @@ def test_786_planted_half_initialized_checkout_recovery_preserves_content_and_re
     note = cli._cleanup_failed_provision(
         store, lane_id=lane_id, base_sha=base, created_path=wt, cleanup_branch=True, add_timed_out=True
     )
+    assert len(captured) == 1, captured
     assert "if it shows staged deletions of files that are present" in note
     assert "mixed reset does not recreate missing files" in note
     assert "remove only that index.lock file named in the error" in note
@@ -8950,7 +8955,7 @@ def test_786_locked_missing_checkout_keeps_branch_and_printed_steps_allow_retry(
 
         def capture(templates, **values):
             commands, message = real_cmds(templates, **values)
-            if len(templates) > 1:
+            if list(templates) != CONTAINS_TEMPLATES:
                 captured.append((commands, values))
             return commands, message
 
@@ -9028,7 +9033,7 @@ def test_786_present_locked_checkout_recovery_preserves_work_and_allows_retry(tm
 
         def capture(templates, **values):
             commands, message = real_cmds(templates, **values)
-            if len(templates) > 1:
+            if list(templates) != CONTAINS_TEMPLATES:
                 captured.append((commands, values))
             return commands, message
 
@@ -9155,7 +9160,7 @@ def test_786_content_filter_timeout_printed_steps_unlock_remove_and_retry(tmp_pa
 
     def capture(templates, **values):
         result = real_cmds(templates, **values)
-        if len(templates) > 1:
+        if list(templates) != CONTAINS_TEMPLATES:
             captured.append((result[0], values))
         return result
 
