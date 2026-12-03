@@ -46,6 +46,26 @@ def test_non_profile_child_environment_is_unchanged(tmp_path, monkeypatch) -> No
     }
 
 
+@pytest.mark.parametrize("configured_model", [None, "trial-model", "Qwen3.8-27B"])
+def test_ovh_qwen_child_environment_follows_gateway_model_alias(
+    tmp_path, monkeypatch, configured_model,
+) -> None:
+    monkeypatch.setattr(ovh_gateway, "MODEL_ALIAS", "trial-model")
+    profile_env = {
+        "ANTHROPIC_BASE_URL": "http://127.0.0.1:4000",
+        "ANTHROPIC_AUTH_TOKEN": "front-token",
+    }
+    if configured_model is not None:
+        profile_env["ANTHROPIC_MODEL"] = configured_model
+
+    if configured_model == "Qwen3.8-27B":
+        with pytest.raises(ValueError, match="requires the pinned model alias"):
+            run._child_env(tmp_path, backend_profile="ovh-qwen", profile_env=profile_env)
+    else:
+        env = run._child_env(tmp_path, backend_profile="ovh-qwen", profile_env=profile_env)
+        assert env["ANTHROPIC_MODEL"] == "trial-model"
+
+
 def test_ovh_qwen_child_environment_starts_from_allowlist(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(
         os,
