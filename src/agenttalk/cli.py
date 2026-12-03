@@ -5835,14 +5835,11 @@ def _verify_lane_worktree(
         wt = _lane_committed_checkout_folder(store, lane, lane_id)
     if not isinstance(wt, str) or not wt:
         raise lane_mod.LaneError("lane has no registered worktree")
-    embedded_id = lane_mod.validate_lane_id(str(lane.get("lane_id")))
-    if embedded_id != lane_id:
-        # The branch below is picked by the id inside the row, so a damaged row that holds another lane's id would
-        # have this check confirm THAT lane's clean checkout, and a cleanup would then remove it. Refuse before the
-        # Git checks and any removal: the row must name itself.
-        raise lane_mod.LaneError(
-            f"lane row {pc.line(lane_id)} holds the lane id {pc.line(embedded_id)}; the two must match before its "
-            f"checkout is checked or removed: repair lane_id in that row of lanes.json")
+    # The branch below is picked by the id inside the row, so a damaged row that holds another lane's id would have
+    # this check confirm THAT lane's clean checkout, and a cleanup would then remove it. Refuse before the Git checks
+    # and any removal: the row must name itself (#771; the shared rule since #834).
+    lane_mod.require_row_identity(lane_id, lane)
+    embedded_id = lane_mod.validate_lane_id(lane_id)
     # One absolute folder, the same one the removal that follows is given (`_lane_checkout_folder`): a relative name was
     # read from the folder the command ran in below, but from the store's folder by the removal, so one checkout could
     # be verified and another removed.
@@ -6551,13 +6548,15 @@ def _lane_worktree_remove_safe(store, lane_id: str, lane: dict | None,
                                branch_delete_safe: bool) -> tuple[bool, str]:
     if not worktree_path:
         return False, "no worktree path discovered"
+    if lane is not None and (identity := lane_mod.row_identity_reason(lane_id, lane)) is not None:
+        return False, identity  # #834: a damaged record keeps its checkout; the overwrite below never repairs it
     if lane is not None and lane.get("worktree_state") == lane_mod.STATUS_CLEANUP_ACKNOWLEDGED:
         return False, ("the worktree cleanup was acknowledged by a person, not verified; a worktree found for this "
                        "lane is left alone")
     if lane is None and not branch_delete_safe:
         return False, "no lane record and branch is not proven safe"
     probe = dict(lane or {"lane_id": lane_id})
-    probe["lane_id"] = lane_id
+    probe["lane_id"] = lane_id  # the key: a no-op for a record that passed the check above
     probe["worktree_path"] = worktree_path
     status = probe.get("status")
     wt_state = probe.get("worktree_state")
@@ -6668,10 +6667,11 @@ def _lane_resolve(store, ref: str):
         raise lane_mod.LaneError(f"could not resolve {ref!r} to a full SHA: {e}") from e
 
 
-def _lane_eval(store, lane: dict, other_active: list[dict], head: str,
+def _lane_eval(store, lane: dict, other_active: list[tuple[str, dict]], head: str,
                gate_scope: str | None):
     """Resolve everything and run the pure verdict. Returns (verdict, ctx) where ctx
-    carries changed/merge/gate_check/head/target_head_now for the artifact + output."""
+    carries changed/merge/gate_check/head/target_head_now for the artifact + output.
+    `other_active` is (registry key, record) of every other reserving lane (#834)."""
     cfg_casefold = dom.default_casefold_paths()
     reg = _load_domain_registry(store)
     target_head_now = _lane_resolve(store, lane.get("target_ref"))
@@ -6796,6 +6796,7 @@ def _lane_candidate(
     version prepared with a blank or relative canonical path already in the row has that damage inside its snapshot
     and in the committed final's lane fingerprint, both integrity-valid. Once that final is valid, publishing it must
     not be refused for a field the final already vouches for. The snapshot is still checked against Git."""
+    lane_mod.require_row_identity(lane_id, lane)  # #834: with or without a checkout, before anything is read from it
     if check_paths:
         lane_mod.require_checkout_paths(lane, lane_id=lane_id, root=store.root)
     provenance = None
@@ -6905,6 +6906,7 @@ def _lane_checkpoint_publication(store, lane_id: str, pending: dict, artifact: P
     with store._config_lock():
         data = lane_mod.load_lanes(store)
         lane = (data.get("lanes") or {}).get(lane_id)
+        lane_mod.require_row_identity(lane_id, lane)  # #834: no marker in a damaged row, so its final stays unusable
         if _lane_publication_marker_complete(lane, rebound, artifact):
             return
         lane["publish_pending"] = False
@@ -6920,6 +6922,7 @@ def _lane_checkpoint_cleanup(store, lane_id: str, pending: dict, *,
         lane = (data.get("lanes") or {}).get(lane_id)
         if not isinstance(lane, dict) or not _lane_transaction_matches(lane, pending):
             raise lane_mod.LaneError("lane instance changed before cleanup checkpoint")
+        lane_mod.require_row_identity(lane_id, lane)  # #834: never written into once damaged
         lane["cleanup_pending"] = not success
         lane["worktree_state"] = (
             lane_mod.STATUS_DELIVERED if success else lane_mod.STATUS_CLEANUP_FAILED
@@ -6997,6 +7000,8 @@ def _lane_rebind_pending_delivery(
         if (not isinstance(lane, dict) or not isinstance(pending_raw, dict)
                 or not _lane_transaction_matches(lane, pending_raw)):
             raise lane_mod.LaneError("lane has no matching pending delivery to rebind")
+        # #834: the row as it is now, before any Git work and before any abort or rollback could act on it
+        lane_mod.require_row_identity(lane_id, lane)
         pending = dict(pending_raw)
         expected_active = pending.get("active_lane_fingerprints")
         if not isinstance(expected_active, list):
@@ -7004,7 +7009,7 @@ def _lane_rebind_pending_delivery(
         active_changed = (
             lane_mod.active_lane_fingerprints(data, exclude=lane_id) != expected_active
         )
-        others = [row for _key, row in lane_mod.reservation_lane_items(data, exclude=lane_id)]
+        others = lane_mod.reservation_lane_items(data, exclude=lane_id)  # keyed (#834)
 
     lane_snapshot = pending.get("lane_snapshot")
     if not isinstance(lane_snapshot, dict):
@@ -7099,7 +7104,7 @@ def _lane_rebind_pending_delivery(
         return pending, "cooperating inputs changed during terminal evaluation", committed
     ctx["cooperating_input_fingerprint"] = cooperating_after
     rebound_snapshot = lane_mod.build_evaluation_snapshot(
-        lane=lane_snapshot, active_lanes=others, context=ctx,
+        lane=lane_snapshot, active_lanes=[row for _key, row in others], context=ctx,
         worktree_provenance=final_provenance,
     )
     if lane_mod.fingerprint(rebound_snapshot) != expected_evaluation:
@@ -7122,6 +7127,7 @@ def _lane_rebind_pending_delivery(
         if (not isinstance(latest, dict) or not isinstance(current_pending, dict)
                 or not _lane_transaction_matches(latest, current_pending)):
             raise lane_mod.LaneError("lane transaction changed before terminal binding checkpoint")
+        lane_mod.require_row_identity(lane_id, latest)  # #834: damaged during the Git work above: no binding saved
         if lane_mod.active_lane_fingerprints(data, exclude=lane_id) != expected_active:
             return (
                 dict(current_pending),
@@ -7350,6 +7356,8 @@ def _lane_recover_delivery(
     with store._config_lock():
         data = lane_mod.load_lanes(store)
         lane = (data.get("lanes") or {}).get(lane_id)
+        if isinstance(lane, dict):
+            lane_mod.require_row_identity(lane_id, lane)  # #834: never reset a damaged record to active
         if (not isinstance(lane, dict)
                 or not lane_mod.delivery_recovery_required(lane)):
             raise lane_mod.LaneError("lane has no incomplete delivered transaction to recover")
@@ -7474,6 +7482,8 @@ def _lane_finalize_delivery(store, lane_id: str) -> tuple[Path, bool, str]:
     # person to `lane recover`, which refuses a lane whose delivery is complete.
     with store._config_lock():
         saved = (lane_mod.load_lanes(store).get("lanes") or {}).get(lane_id)
+    if isinstance(saved, dict):  # #834: a record damaged since publication is refused, never written to
+        lane_mod.require_row_identity(lane_id, saved)
     try:
         lane_mod.require_checkout_paths(
             saved if isinstance(saved, dict) else lane_snapshot, lane_id=lane_id, root=store.root,
@@ -7491,6 +7501,8 @@ def _lane_finalize_delivery(store, lane_id: str) -> tuple[Path, bool, str]:
             if (not isinstance(current, dict)
                     or not _lane_transaction_matches(current, pending)):
                 raise lane_mod.LaneError("lane instance changed before teardown")
+            # #834: the record the clean-up acts on, re-read now: refused before any launch match or checkpoint.
+            lane_mod.require_row_identity(lane_id, current)
             cleanup_pending = bool(current.get("cleanup_pending"))
             cleanup_lane = dict(current)
         if not cleanup_pending:
@@ -7629,6 +7641,9 @@ def _cmd_lane(args: argparse.Namespace) -> int:
             except lane_mod.LaneError as exc:
                 sys.stderr.write(f"agenttalk lane assign: {exc}\n")
                 return 2
+            if (identity := lane_mod.row_identity_reason(lane_id, previous)) is not None:  # #834: never replaced
+                sys.stderr.write(f"agenttalk lane assign: {identity}; nothing was changed.\n")
+                return 2
             issue = (lane_mod.checkout_issue_advice(previous, lane_id=lane_id, root=store.root)
                      if isinstance(previous, dict) else None)
             if issue is not None:
@@ -7670,6 +7685,9 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                         "assignment inputs changed while preparing lane assignment; retry assign")
                 data = lane_mod.load_lanes(store)
                 previous = (data.get("lanes") or {}).get(lane_id)
+                if (identity := lane_mod.row_identity_reason(lane_id, previous)) is not None:  # #834: read again
+                    sys.stderr.write(f"agenttalk lane assign: {identity}; nothing was changed.\n")
+                    return 2
                 if previous is not None and not args.force:
                     sys.stderr.write(
                         f"agenttalk lane assign: lane {lane_id!r} already exists "
@@ -7844,6 +7862,9 @@ def _cmd_lane(args: argparse.Namespace) -> int:
             if not isinstance(lane, dict):
                 sys.stderr.write(f"agenttalk lane approve-shared: no lane {args.id!r}.\n")
                 return 2
+            if (identity := lane_mod.row_identity_reason(args.id, lane)) is not None:  # #834
+                sys.stderr.write(f"agenttalk lane approve-shared: {identity}; nothing was changed.\n")
+                return 2
             for e in authorized:
                 # Persist each MATCHED ENTRY GLOB as the authority token (not the raw
                 # --path): the verdict requires a valid approval per matching entry.
@@ -7878,7 +7899,7 @@ def _cmd_lane(args: argparse.Namespace) -> int:
         except lane_mod.LaneError as e:
             sys.stderr.write(f"agenttalk lane check: {e}\n")
             return 2
-        others = [row for _key, row in lane_mod.reservation_lane_items(data, exclude=args.id)]
+        others = lane_mod.reservation_lane_items(data, exclude=args.id)  # keyed (#834)
         verdict, ctx = _lane_eval(store, lane, others, head, getattr(args, "gate_scope", None))
         if getattr(args, "json", False):
             print(json.dumps({**verdict, "target_moved": ctx["target_moved"],
@@ -7895,6 +7916,9 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                 current = (data.get("lanes") or {}).get(args.id)
                 if not isinstance(current, dict):
                     sys.stderr.write(f"agenttalk lane deliver: no lane {args.id!r}.\n")
+                    return 2
+                if (identity := lane_mod.row_identity_reason(args.id, current)) is not None:  # #834: before any save
+                    sys.stderr.write(f"agenttalk lane deliver: {identity}; nothing was changed.\n")
                     return 2
                 if current.get("status") != lane_mod.STATUS_DELIVERED:
                     lane_mod.require_checkout_paths(current, lane_id=args.id, root=store.root)
@@ -8028,7 +8052,7 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                     "retry.\n"
                 )
                 return 3
-            others = [row for _key, row in lane_mod.reservation_lane_items(data, exclude=args.id)]
+            others = lane_mod.reservation_lane_items(data, exclude=args.id)  # keyed (#834)
         verdict, ctx = _lane_eval(
             store, current, others, head, getattr(args, "gate_scope", None),
         )
@@ -8065,7 +8089,7 @@ def _cmd_lane(args: argparse.Namespace) -> int:
 
         ctx["cooperating_input_fingerprint"] = cooperating_after
         evaluation_snapshot = lane_mod.build_evaluation_snapshot(
-            lane=current, active_lanes=others, context=ctx,
+            lane=current, active_lanes=[row for _key, row in others], context=ctx,
             worktree_provenance=provenance,
         )
         try:
@@ -8254,6 +8278,7 @@ def _cmd_lane(args: argparse.Namespace) -> int:
         if not isinstance(lane, dict):
             sys.stderr.write(f"agenttalk lane workspace: no lane {args.id!r}.\n")
             return 2
+        lane_mod.require_row_identity(args.id, lane)  # #834
         lane_mod.require_checkout_paths(lane, lane_id=args.id, root=store.root)
         path = lane.get("worktree_path")
         payload = {
@@ -8284,6 +8309,7 @@ def _cmd_lane(args: argparse.Namespace) -> int:
             lane = (data.get("lanes") or {}).get(lane_id)
             if lane is None:
                 raise lane_mod.LaneError(f"no lane {lane_id!r}")
+            lane_mod.require_row_identity(lane_id, lane)  # #834
             lane_mod.require_checkout_paths(lane, lane_id=lane_id, root=store.root)
             history = lane_mod.restamp_history(lane)
             if (
@@ -8357,6 +8383,8 @@ def _cmd_lane(args: argparse.Namespace) -> int:
             data = lane_mod.load_lanes(store)
             lane = (data.get("lanes") or {}).get(lane_id)
             if isinstance(lane, dict):
+                # #834: first of all, before the running-session check and any save: a damaged record is never marked.
+                lane_mod.require_row_identity(lane_id, lane)
                 # Before any acknowledgement or retired-state shortcut: it cannot be cleared by retiring the lane.
                 lane_mod.require_canonical_checkout(lane, lane_id=lane_id, root=store.root)
                 lane_mod.require_writable_checkout(lane, lane_id=lane_id)  # the save below would fail with it
@@ -8621,6 +8649,8 @@ def _cmd_lane(args: argparse.Namespace) -> int:
             if not branch_allowed:
                 safe = False
                 reason = branch_allowed_reason if reason.startswith("branch tip is") else reason
+            if isinstance(lane, dict) and (identity := lane_mod.row_identity_reason(lane_id, lane)) is not None:
+                safe, reason = False, identity  # #834: a damaged record keeps its branch too, with the reason
             wt_safe, wt_reason = _lane_worktree_remove_safe(
                 store, lane_id, lane if isinstance(lane, dict) else None, wt_path, safe)
             if not wt_path and others:  # Git lists it, but not inside this store's folder: say that, remove nothing
@@ -8789,7 +8819,15 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                 return {**row, "checkout_path_error": found[id(row)]}
             return row
 
-        active = [shown(row) for row in lane_mod.active_lanes(data)]
+        # #834: the text names each lane by its registry key, and marks a record whose inside id is not that key.
+        active_items = [(key, shown(row)) for key, row in lane_mod.active_lane_items(data)]
+        active = [row for _key, row in active_items]
+        identity = {key: why for key, row in (data.get("lanes") or {}).items()
+                    if isinstance(row, dict) and (why := lane_mod.row_identity_reason(key, row)) is not None}
+
+        def damaged_line(key: str) -> None:
+            if key in identity:
+                print(f"    DAMAGED: {identity[key]}. Lane commands refuse it until then.")
         recovery = []
         recovery_keys = []  # the registry key of each recovery row, for advice that names a record in lanes.json
         recovery_found = {}  # key -> True for a row the shared damage check found damaged (and has its own step)
@@ -8825,6 +8863,9 @@ def _cmd_lane(args: argparse.Namespace) -> int:
             (lane_id, lane) for lane_id, lane in (data.get("lanes") or {}).items()
             if isinstance(lane, dict) and lane.get("status") == lane_mod.STATUS_ABANDONED
             and lane.get("worktree_state") in (lane_mod.STATUS_CLEANUP_PENDING, lane_mod.STATUS_CLEANUP_FAILED))
+        listed = {key for key, _row in active_items} | set(recovery_keys) | {key for key, _row in unfinished}
+        for key in sorted(set(identity) - listed):  # a damaged record that no section below lists is still named
+            print(f"damaged lane record: {identity[key]}")
         if not active and not recovery and not unfinished:
             print("active lanes: none")
             return 0
@@ -8833,7 +8874,7 @@ def _cmd_lane(args: argparse.Namespace) -> int:
             reg = _load_domain_registry(store)
             cur_epoch = store.current_epoch()
             print(f"active lanes ({len(active)}):")
-            for lane in active:
+            for key, lane in active_items:
                 stale = []
                 if lane.get("epoch_at_assign") != cur_epoch:
                     stale.append("epoch")
@@ -8847,10 +8888,11 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                 else:
                     wt = " worktree=missing"
                 print(
-                    f"  {lane.get('lane_id', '?')}: {lane.get('assignee')} @ {lane.get('domain_id')} "
+                    f"  {key}: {lane.get('assignee')} @ {lane.get('domain_id')} "
                     f"{lane.get('path_subset') or '[whole domain]'} -> "
                     f"{lane.get('target_ref')}{tag}{wt}"
                 )
+                damaged_line(key)
         else:
             print("active lanes: none")
         if recovery:
@@ -8875,7 +8917,8 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                 else:
                     step = "run `lane deliver` to retry the cleanup"
                 shown_step = f" ({step})" if step is not None else ""
-                print(f"  {lane.get('lane_id', '?')}: {lane['recovery_state']} - {lane['recovery_detail']}{shown_step}")
+                print(f"  {key}: {lane['recovery_state']} - {lane['recovery_detail']}{shown_step}")
+                damaged_line(key)
         if unfinished:
             print(f"abandoned lanes with the worktree cleanup still pending ({len(unfinished)}):")
             for lane_id, lane in unfinished:
@@ -8888,6 +8931,7 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                     else f" (if the worktree is gone: `lane abandon --id {lane_id} --acknowledge-missing-worktree`)"
                 )
                 print(f"  {lane_id}: {state} - {lane.get('worktree_cleanup_error') or 'no reason saved'}{hint}")
+                damaged_line(lane_id)
         return 0
 
     sys.stderr.write(
@@ -14330,20 +14374,20 @@ def cmd_reset(args: argparse.Namespace) -> int:
                 "repair lanes.json before reset.\n"
             )
             return 2
-        recovery = lane_mod.recovery_lanes(lane_data)
+        recovery = lane_mod.recovery_lane_items(lane_data)  # #834: named by their registry keys
         if recovery:
-            lane_ids = ", ".join(str(lane.get("lane_id") or "?") for lane in recovery)
+            lane_ids = ", ".join(key for key, _lane in recovery)
             sys.stderr.write(
                 "agenttalk reset: refusing to erase incomplete lane delivery journal(s) "
                 f"({lane_ids}) while artifacts/worktrees survive; run `lane status` and follow the step it prints "
                 "for each lane first.\n"
             )
             return 2
-        active = lane_mod.active_lanes(lane_data)
+        active = lane_mod.active_lane_items(lane_data)
         if active:
             sys.stderr.write(
                 f"warning: reset will clear {len(active)} ACTIVE lane(s) "
-                f"({', '.join(ln.get('lane_id', '?') for ln in active)}); lane "
+                f"({', '.join(key for key, _ln in active)}); lane "
                 "coordination state does not survive reset (delivery artifacts under "
                 ".agenttalk/lane-deliveries/ are NOT touched).\n")
         cfg, archive_path = store.reset(archive=args.archive)
@@ -16425,12 +16469,14 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
             # refuses this launch; one that arrives later finds a session on it. Held until this process ends.
             preflight = (lane_mod.load_lanes(store).get("lanes") or {}).get(lane_id)
             if isinstance(preflight, dict):
+                lane_mod.require_row_identity(lane_id, preflight)  # #834: before the token is taken
                 lane_mod.require_checkout_paths(preflight, lane_id=lane_id, root=store.root)
             lane_occupancy.hold(store, lane_id)
             data = lane_mod.load_lanes(store)
             lane = (data.get("lanes") or {}).get(lane_id)
             if not isinstance(lane, dict):
                 raise lane_mod.LaneError(f"lane {lane_id!r} has no active provisioned worktree")
+            lane_mod.require_row_identity(lane_id, lane)  # #834: the row the launch folder comes from
             lane_mod.require_checkout_paths(lane, lane_id=lane_id, root=store.root)
             if lane.get("status") != lane_mod.STATUS_ACTIVE:
                 raise lane_mod.LaneError(f"lane {lane_id!r} is not active for launch")
