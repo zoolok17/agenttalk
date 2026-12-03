@@ -724,7 +724,15 @@ never pass it yourself.
 On first setup every seat has its never-started row, because W8 adds each seat to the roster before the scripts are
 written. Two cases look exactly like a never-started seat: a seat run by hand without `agenttalk wrap`, and a seat
 whose heartbeat and health records are missing or damaged. For a seat this script started, its pid record still stops
-a second copy; never run a seat by hand that this script also starts.
+a second copy.
+
+Start these seats only with this start script: not by hand with `agenttalk wrap`, not with `agenttalk supervise`, and
+not with the manual route's step-5b script. A seat started another way leaves no PID record; if it also leaves no
+heartbeat it looks never-started, and this script could start a second copy.
+
+**Limits.** Use the team folder from one computer at a time. The PID check sees only the processes on the computer
+that runs the script, so a team folder on a network share that is used from two computers can start a second copy of
+a seat.
 
 What the launch lines allow: a Claude seat runs with the permission mode your human chose (step 10 explains the
 modes); a Codex seat writes only inside its own folder, the team's store and the scratch folder. A seat named in the
@@ -1272,6 +1280,9 @@ The file's name mentions the supervisor, but the wrapper reads it even when no
 supervisor runs. (A wrapped Claude seat already defaults to bash.)
 
 ### 5b. The Windows script
+
+Do not mix this script with the first-team wizard's start script for the same seats: start each seat with one of
+them only.
 
 Save as `<team>\start-team.ps1`. It was run in PowerShell 7 with a team folder whose
 name has a space in it, and run twice to check it starts nothing twice. Fill in `<env>`
