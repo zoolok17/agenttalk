@@ -367,6 +367,9 @@ Your human applies any permission setting, or any increase, themselves. Then the
 & "<team>\start-team.ps1"
 ```
 
+Run it once at a time: a second run started while one is still going stops with "another start-team run is in
+progress" and starts nothing.
+
 ### W10. Check that it is done
 
 The set-up is done when:
@@ -543,7 +546,10 @@ the full program path and, for Claude, the chosen `--permission-mode`; whether a
 that stops the script, never a silent skip. A `status` that cannot answer (it fails, prints nothing, or prints no list
 of seats) stops the script too. So is a recorded process that cannot be checked, because its pid file holds no valid process number, or
 the process list or that process's command line cannot be read: the script names the seat and what it could not check. Every seat is
-checked before any starts, so a stop leaves nothing started. There is no stop script: stopping is W11. Fill `<env>`
+checked before any starts, so a stop leaves nothing started. Only one run works at a time: it holds a team-wide
+lock (`.agenttalk\start-team.lock`) from its first look at `status` until it has recorded the last seat it started,
+and a second run meanwhile stops at once and starts nothing; the system frees the lock when a run ends, even if it
+crashed. There is no stop script: stopping is W11. Fill `<env>`
 (the folder of the environment that has agenttalk), `<claude>`, `<codex>` and `<mode>`. The two `Add-Seat` lines are
 patterns: repeat the first for each Claude seat and the second for each Codex seat, with the seat's name for `<claude seat>` or
 `<codex seat>`, and delete a pattern that has no seat. Your own seat is not in the script: your human started you.
@@ -651,26 +657,39 @@ foreach ($Named in $ConfirmStopped) {
         throw "-ConfirmStopped names '$Named', which is not a seat this script starts. Nothing was started."
     }
 }
-$ToStart = @()
-foreach ($Seat in $Seats) {
-    $Name = $Seat.Name
-    $seen = Get-SeatState $Name
-    if ($seen.State -eq 'alive') { Write-Host "$Name is already running (status shows it alive)"; continue }
-    $ago = if ($null -ne $seen.LastSeen) { "agenttalk status last heard from it $([int]$seen.LastSeen) seconds ago" } else { "agenttalk status has never heard from it" }
-    $check = "Nothing was started; look at agenttalk status and the process list, and stop it if it still runs"
-    if (Test-Recorded $Name) {
-        throw "$Name has a recorded process that looks like it, but status does not show it alive: could not confirm it stopped ($ago). $check, before you start it again."
-    }
-    $recorded = Test-Path "$Team\pids\$Name.pid"
-    if ($seen.State -eq 'never started' -and $recorded) {
-        throw "$Name could not be checked: agenttalk status shows it never started, but it has a pid record whose process is gone: the two disagree. $check, then remove $Team\pids\$Name.pid."
-    }
-    if ($seen.State -eq 'stale' -and -not $recorded -and $ConfirmStopped -notcontains $Name) {
-        throw "$Name could not confirm it stopped: $ago, and it has no recorded process to check. $check; then run this script again with -ConfirmStopped $Name."
-    }
-    $ToStart += $Seat
+# One run at a time: a team-wide lock, held from the first status call until the last pid record is written.
+# The system releases it when the run ends, also when it crashes; it is never deleted or taken over.
+$LockPath = Join-Path $Team '.agenttalk\start-team.lock'
+try {
+    $Lock = [System.IO.File]::Open($LockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite,
+        [System.IO.FileShare]::None)
+} catch [System.IO.IOException] {
+    throw "another start-team run is in progress (or did not finish); wait for it, then run again. Nothing was started."
 }
-foreach ($Seat in $ToStart) { Start-Seat $Seat }
+try {
+    $ToStart = @()
+    foreach ($Seat in $Seats) {
+        $Name = $Seat.Name
+        $seen = Get-SeatState $Name
+        if ($seen.State -eq 'alive') { Write-Host "$Name is already running (status shows it alive)"; continue }
+        $ago = if ($null -ne $seen.LastSeen) { "agenttalk status last heard from it $([int]$seen.LastSeen) seconds ago" } else { "agenttalk status has never heard from it" }
+        $check = "Nothing was started; look at agenttalk status and the process list, and stop it if it still runs"
+        if (Test-Recorded $Name) {
+            throw "$Name has a recorded process that looks like it, but status does not show it alive: could not confirm it stopped ($ago). $check, before you start it again."
+        }
+        $recorded = Test-Path "$Team\pids\$Name.pid"
+        if ($seen.State -eq 'never started' -and $recorded) {
+            throw "$Name could not be checked: agenttalk status shows it never started, but it has a pid record whose process is gone: the two disagree. $check, then remove $Team\pids\$Name.pid."
+        }
+        if ($seen.State -eq 'stale' -and -not $recorded -and $ConfirmStopped -notcontains $Name) {
+            throw "$Name could not confirm it stopped: $ago, and it has no recorded process to check. $check; then run this script again with -ConfirmStopped $Name."
+        }
+        $ToStart += $Seat
+    }
+    foreach ($Seat in $ToStart) { Start-Seat $Seat }
+} finally {
+    $Lock.Dispose()
+}
 ```
 
 **How the start script reads `status`.** It starts a seat only when the seat's absence is proven. It reads four

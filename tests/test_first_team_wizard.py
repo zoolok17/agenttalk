@@ -13,6 +13,7 @@ The numbered groups follow the plan's slice 1 tests (revision 9 on #866): 1 the 
 
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import re
@@ -1119,6 +1120,175 @@ def test_5_a_seat_starts_only_when_its_absence_is_proven(lead, tmp_path, case) -
             assert f"--for {seat} " in out, out
         for seat in not_started:
             assert f"--for {seat} " not in out and f"{seat} is already running" in out, out
+
+
+# --- one start at a time: the team-wide start lock -------------------------------------------------------------------
+
+LOCK_MESSAGE = "another start-team run is in progress (or did not finish); wait for it, then run again"
+# A launch stand-in that marks it was reached (by this PowerShell process) and then waits at a barrier, so a test can
+# hold a run at the moment it would start a seat. Nothing real starts.
+BARRIER_START = (
+    "function Start-Process { "
+    "New-Item -ItemType File -Force -Path (Join-Path $env:BARRIER_DIR ('reached-' + $PID)) | Out-Null; "
+    "$deadline = (Get-Date).AddSeconds(90); "
+    "while (-not (Test-Path (Join-Path $env:BARRIER_DIR 'go')) -and (Get-Date) -lt $deadline) "
+    "{ Start-Sleep -Milliseconds 50 }; "
+    "Write-Host ('STAND-IN START ' + (@($args | ForEach-Object { $_ }) -join ' ')); "
+    "[pscustomobject]@{ Id = 999999 } }"
+)
+
+
+def _lock_script(lead: Lead, tmp_path: Path) -> tuple[Path, str]:
+    """The start script, and the stand-ins for status (every seat never started) and the process query."""
+    assert lead.walk() == "built"
+    env_dir = tmp_path / "stand-in-env"
+    script = lead.team / "start-team.ps1"
+    script.write_text(
+        _start_script(lead.seats, env=str(env_dir), claude="claude", codex="codex", mode="acceptEdits"),
+        encoding="utf-8",
+    )
+    py = str(env_dir / "Scripts" / "python.exe").replace("'", "''")
+    rows = _rows(**dict.fromkeys(SEATS, NEVER_STARTED))
+    status = (
+        f"function global:Fake-Status {{ {rows}; $global:LASTEXITCODE = 0 }}; "
+        f"Set-Alias -Name '{py}' -Value Fake-Status -Scope Global; {QUERY_GONE}"
+    )
+    return script, status
+
+
+def _command(script: Path, stand_ins: str, script_args: str = "") -> list[str]:
+    path = str(script).replace(chr(39), chr(39) * 2)
+    command = (
+        f"{stand_ins}; try {{ . '{path}' {script_args} }} "
+        "catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }"
+    )
+    return ["pwsh", "-NoProfile", "-NonInteractive", "-Command", command]
+
+
+def _barrier_env(tmp_path: Path) -> tuple[dict, Path]:
+    barrier = tmp_path / "barrier"
+    barrier.mkdir(exist_ok=True)
+    return {**_script_env(tmp_path), "BARRIER_DIR": str(barrier)}, barrier
+
+
+def _stop_runs(runs: list[subprocess.Popen], barrier: Path) -> None:
+    (barrier / "go").write_text("go", encoding="utf-8")
+    for run in runs:
+        try:
+            run.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(run.pid)], capture_output=True)  # noqa: S603,S607
+            run.wait()
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+def test_5_two_start_runs_at_once_start_each_seat_only_once(lead, tmp_path) -> None:
+    script, status = _lock_script(lead, tmp_path)
+    env, barrier = _barrier_env(tmp_path)
+    runs: list[subprocess.Popen] = []
+    try:
+        first = subprocess.Popen(  # noqa: S603 - the real script with stand-ins; nothing real starts
+            _command(script, f"{status}; {BARRIER_START}"),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        runs.append(first)
+        _wait(lambda: (barrier / f"reached-{first.pid}").exists(), what="the first run at its launch")
+        second = subprocess.Popen(  # noqa: S603
+            _command(script, f"{status}; {BARRIER_START}"),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        runs.append(second)
+        # the second run either stops (the lock) or reaches the launch too (no lock)
+        _wait(lambda: second.poll() is not None or (barrier / f"reached-{second.pid}").exists(), what="the second run")
+        reached_second = (barrier / f"reached-{second.pid}").exists()
+        _stop_runs(runs, barrier)
+        out_first = first.stdout.read() + first.stderr.read()
+        out_second = second.stdout.read() + second.stderr.read()
+        assert not reached_second, out_second
+        assert second.returncode != 0 and LOCK_MESSAGE in out_second and "Nothing was started" in out_second
+        assert "STAND-IN START" not in out_second, out_second
+        assert first.returncode == 0, out_first
+        for seat in SEATS:
+            assert out_first.count(f"--for {seat} ") == 1, out_first
+    finally:
+        _stop_runs(runs, barrier)
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+def test_5_a_start_lock_held_by_another_process_stops_the_run_and_starts_nothing(lead, tmp_path) -> None:
+    script, status = _lock_script(lead, tmp_path)
+    lock = lead.team / ".agenttalk" / "start-team.lock"
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.restype = ctypes.c_void_p
+    # GENERIC_READ | GENERIC_WRITE, no sharing, OPEN_ALWAYS: this process holds the lock the way a run would
+    handle = kernel32.CreateFileW(str(lock), 0xC0000000, 0, None, 4, 0x80, None)
+    assert handle not in (None, ctypes.c_void_p(-1).value), ctypes.get_last_error()
+    try:
+        run = subprocess.run(
+            _command(script, f"{status}; {START_STAND_IN}"),
+            env=_script_env(tmp_path),
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        out = run.stdout + run.stderr
+        assert run.returncode != 0 and LOCK_MESSAGE in out and "Nothing was started" in out, out
+        assert "STAND-IN START" not in out, out
+        assert not list((lead.team / "pids").glob("*.pid"))
+    finally:
+        kernel32.CloseHandle(ctypes.c_void_p(handle))
+    assert lock.exists()  # the run neither deleted nor replaced it
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+def test_5_the_start_lock_is_free_again_after_a_run_that_threw_ended_or_was_killed(lead, tmp_path) -> None:
+    script, status = _lock_script(lead, tmp_path)
+    env, barrier = _barrier_env(tmp_path)
+    # a run that throws while it holds the lock (a stale seat it cannot confirm stopped)
+    stale = _rows(**{**dict.fromkeys(SEATS, NEVER_STARTED), "claude-dev-2": STALE})
+    threw = subprocess.run(
+        _command(script, status.replace(_rows(**dict.fromkeys(SEATS, NEVER_STARTED)), stale) + f"; {START_STAND_IN}"),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert threw.returncode != 0 and "could not confirm it stopped" in threw.stdout + threw.stderr
+    # the next run takes the lock and starts every seat
+    ran = subprocess.run(
+        _command(script, f"{status}; {START_STAND_IN}"), env=env, capture_output=True, text=True, timeout=120
+    )
+    out = ran.stdout + ran.stderr
+    assert ran.returncode == 0 and LOCK_MESSAGE not in out, out
+    assert all(f"--for {seat} " in out for seat in SEATS), out
+    # a run killed while it holds the lock: the system releases it, and the next run works
+    for pid_file in (lead.team / "pids").glob("*.pid"):
+        pid_file.unlink()
+    killed = subprocess.Popen(  # noqa: S603
+        _command(script, f"{status}; {BARRIER_START}"), env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    )
+    try:
+        _wait(lambda: (barrier / f"reached-{killed.pid}").exists(), what="the run at its launch")
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(killed.pid)], capture_output=True)  # noqa: S603,S607
+        killed.wait(timeout=60)
+    finally:
+        if killed.poll() is None:
+            killed.kill()
+            killed.wait()
+    for pid_file in (lead.team / "pids").glob("*.pid"):
+        pid_file.unlink()
+    after = subprocess.run(
+        _command(script, f"{status}; {START_STAND_IN}"), env=env, capture_output=True, text=True, timeout=120
+    )
+    out = after.stdout + after.stderr
+    assert after.returncode == 0 and LOCK_MESSAGE not in out, out
+    assert all(f"--for {seat} " in out for seat in SEATS), out
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
