@@ -918,6 +918,124 @@ def test_5_a_status_call_that_cannot_answer_stops_the_script_before_any_launch(l
     assert not list((lead.team / "pids").glob("*.pid"))
 
 
+# One status row per seat, with the liveness fields as `agenttalk status --json` gives them (checked on master in a
+# throwaway store): registered but never started, alive (a fresh heartbeat and a live waiting marker), and stopped
+# (its heartbeat older than the 60-second stale limit, no live waiting marker).
+NEVER_STARTED = {"heartbeat": None, "stale": None, "waiting": None, "waiting_stale": None}
+ALIVE = {
+    "heartbeat": "2026-12-03T14:43:08Z",
+    "stale": False,
+    "waiting": {"mode": "wrapper-loop"},
+    "waiting_stale": False,
+}
+STOPPED = {"heartbeat": "2026-12-03T10:00:00Z", "stale": True, "waiting": None, "waiting_stale": None}
+SEATS = ["claude-dev-1", "claude-dev-2", "codex-rev"]
+# A stand-in that only says what it would start: nothing real starts.
+START_STAND_IN = (
+    "function Start-Process { Write-Host ('STAND-IN START ' + (@($args | ForEach-Object { $_ }) -join ' ')); "
+    "[pscustomobject]@{ Id = 999999 } }"
+)
+
+
+def _rows(**per_seat) -> str:
+    rows = [{"name": name, **fields} for name, fields in per_seat.items()]
+    return "'" + json.dumps({"agents": rows}).replace("'", "''") + "'"
+
+
+def _run_with_status(lead: Lead, tmp_path: Path, output: str, code: int = 0) -> str:
+    assert lead.walk() == "built"
+    env_dir = tmp_path / "stand-in-env"
+    script = lead.team / "start-team.ps1"
+    script.write_text(
+        _start_script(lead.seats, env=str(env_dir), claude="claude", codex="codex", mode="acceptEdits"),
+        encoding="utf-8",
+    )
+    py = str(env_dir / "Scripts" / "python.exe").replace("'", "''")
+    stand_ins = (
+        f"function global:Fake-Status {{ Write-Host 'STAND-IN STATUS'; {output}; $global:LASTEXITCODE = {code} }}; "
+        f"Set-Alias -Name '{py}' -Value Fake-Status -Scope Global; " + START_STAND_IN
+    )
+    run = _run_with_query(script, stand_ins, _script_env(tmp_path))
+    out = run.stdout + run.stderr
+    assert "STAND-IN STATUS" in out, out  # the stand-in, not a real program, answered
+    return out if run.returncode == 0 else f"exit {run.returncode}\n{out}"
+
+
+UNCHECKABLE_ROWS = {
+    "empty-agents-list": ("{}", "claude-dev-1", "agenttalk status shows no row for it"),
+    "a-row-for-only-some-seats": (
+        {"claude-dev-1": NEVER_STARTED},
+        "claude-dev-2",
+        "agenttalk status shows no row for it",
+    ),
+    "a-row-without-liveness-fields": (
+        {name: {} for name in SEATS},
+        "claude-dev-1",
+        "its row in agenttalk status does not say whether it runs",
+    ),
+    "an-unknown-value": (
+        {**dict.fromkeys(SEATS, NEVER_STARTED), "claude-dev-2": {**STOPPED, "stale": "maybe"}},
+        "claude-dev-2",
+        "its row in agenttalk status does not say whether it runs",
+    ),
+    "a-heartbeat-without-a-stale-answer": (
+        {**dict.fromkeys(SEATS, NEVER_STARTED), "codex-rev": {**STOPPED, "stale": None}},
+        "codex-rev",
+        "its row in agenttalk status does not say whether it runs",
+    ),
+}
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+@pytest.mark.parametrize("case", list(UNCHECKABLE_ROWS))
+def test_5_a_seat_whose_status_row_does_not_confirm_it_stopped_stops_the_script_before_any_launch(
+    lead, tmp_path, case
+) -> None:
+    rows, seat, reason = UNCHECKABLE_ROWS[case]
+    output = "'{\"agents\": []}'" if rows == "{}" else _rows(**rows)
+    out = _run_with_status(lead, tmp_path, output)
+    assert out.startswith("exit "), out
+    assert f"{seat} could not be checked" in out and reason in out and "Nothing was started" in out, out
+    assert "STAND-IN START" not in out, out
+    assert not list((lead.team / "pids").glob("*.pid"))
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+def test_5_seats_that_status_confirms_stopped_or_never_started_start_and_an_alive_one_does_not(lead, tmp_path) -> None:
+    out = _run_with_status(
+        lead, tmp_path, _rows(**{"claude-dev-1": NEVER_STARTED, "claude-dev-2": STOPPED, "codex-rev": ALIVE})
+    )
+    assert not out.startswith("exit "), out
+    assert "STAND-IN START" in out and "--for claude-dev-1 " in out and "--for claude-dev-2 " in out, out
+    assert "codex-rev is already running (status shows it alive)" in out and "--for codex-rev " not in out, out
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+def test_5_on_first_setup_the_real_status_shows_every_seat_never_started_and_the_script_starts_them(
+    lead, tmp_path
+) -> None:
+    """The wizard's build order adds every seat to the roster (W8) before the start script runs (W9), so the real
+    status has a never-started row for each; a seat that was never added has no row and could not be checked."""
+    assert lead.walk() == "built"
+    script = lead.team / "start-team.ps1"
+    script.write_text(
+        _start_script(
+            lead.seats, env=str(Path(sys.executable).parent.parent), claude="claude", codex="codex", mode="acceptEdits"
+        ),
+        encoding="utf-8",
+    )
+    rc, out = _cli(lead.capsys, ["--root", str(lead.team), "status", "--json"])
+    rows = {row["name"]: row for row in json.loads(out)["agents"]}
+    for seat in lead.seats:
+        assert {key: rows[seat][key] for key in NEVER_STARTED} == NEVER_STARTED, rows[seat]
+    stand_in = START_STAND_IN
+    run = _run_with_query(script, stand_in, _script_env(tmp_path))
+    out = run.stdout + run.stderr
+    assert run.returncode == 0, out
+    for seat in lead.seats:
+        assert f"--for {seat} " in out, out
+
+
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
 def test_5_a_recorded_look_alike_process_that_status_does_not_show_alive_stops_the_script(lead, tmp_path) -> None:
     script = _script_with_a_record(lead, "claude-dev-2")

@@ -564,8 +564,8 @@ Remove-Item Env:AGENTTALK_SELF -ErrorAction SilentlyContinue
 
 function Q([string]$s) { '"' + $s + '"' }
 
-function Test-Alive([string]$Name) {
-    # Without a clear answer from status, a running seat could look stopped and be started twice.
+function Get-SeatState([string]$Name) {
+    # A seat starts only when status confirms it is not running; anything less could start a second copy.
     $cannot = "could not ask agenttalk which seats are running"
     $then = "Nothing was started; run agenttalk status yourself and fix what it reports before you start the team again."
     $text = (& $Py -I -m agenttalk --root $Team status --json) -join "`n"
@@ -576,8 +576,25 @@ function Test-Alive([string]$Name) {
     if ($rows -isnot [array] -or @($rows | Where-Object { $_.name -isnot [string] }).Count -gt 0) {
         throw "$cannot (agenttalk status printed no list of seats). $then"
     }
-    $row = $rows | Where-Object { $_.name -eq $Name }
-    return [bool]($row -and (($row.waiting -and -not $row.waiting_stale) -or $row.stale -eq $false))
+    $hold = "Nothing was started; check that seat before you start the team again."
+    $mine = @($rows | Where-Object { $_.name -eq $Name })
+    if ($mine.Count -eq 0) { throw "$Name could not be checked: agenttalk status shows no row for it. $hold" }
+    if ($mine.Count -gt 1) { throw "$Name could not be checked: agenttalk status shows more than one row for it. $hold" }
+    $row = $mine[0]
+    $unclear = "$Name could not be checked: its row in agenttalk status does not say whether it runs"
+    foreach ($field in 'heartbeat', 'stale', 'waiting', 'waiting_stale') {
+        if ($row.PSObject.Properties.Name -notcontains $field) { throw "$unclear (it has no $field). $hold" }
+    }
+    $hb, $stale, $waiting, $waitingStale = $row.heartbeat, $row.stale, $row.waiting, $row.waiting_stale
+    if (($null -ne $hb -and $hb -isnot [string] -and $hb -isnot [datetime]) -or
+        ($null -ne $stale -and $stale -isnot [bool]) -or ($null -ne $waitingStale -and $waitingStale -isnot [bool]) -or
+        ($null -ne $waiting -and $waiting -isnot [System.Management.Automation.PSCustomObject])) {
+        throw "$unclear (a value the script does not recognise). $hold"
+    }
+    if ($stale -eq $false -or ($null -ne $waiting -and $waitingStale -eq $false)) { return 'alive' }
+    if ($null -ne $hb -and $stale -eq $true -and ($null -eq $waiting -or $waitingStale -eq $true)) { return 'stopped' }
+    if ($null -eq $hb -and $null -eq $stale -and $null -eq $waiting -and $null -eq $waitingStale) { return 'never started' }
+    throw "$unclear (a combination the script does not recognise). $hold"
 }
 
 function Test-Recorded([string]$Name) {
@@ -625,7 +642,7 @@ Add-Seat '<codex seat>' 'codex' (Join-Path $Team 'seats\<codex seat>') @((Q $Cod
 # Every seat is checked before any starts: a seat that cannot be checked stops the script with nothing started.
 $ToStart = @()
 foreach ($Seat in $Seats) {
-    if (Test-Alive $Seat.Name) { Write-Host "$($Seat.Name) is already running (status shows it alive)"; continue }
+    if ((Get-SeatState $Seat.Name) -eq 'alive') { Write-Host "$($Seat.Name) is already running (status shows it alive)"; continue }
     if (Test-Recorded $Seat.Name) {
         throw "$($Seat.Name) has a recorded process that looks like it, but status does not show it alive: check it before starting it again"
     }
@@ -633,6 +650,24 @@ foreach ($Seat in $Seats) {
 }
 foreach ($Seat in $ToStart) { Start-Seat $Seat }
 ```
+
+**How the start script reads `status`.** It starts a seat only when `agenttalk status --json` confirms that the
+seat does not run. It reads four fields of the seat's own row, as `status` gives them (checked in a throwaway store):
+
+- never started (added by `roster add`, never run): `"heartbeat": null, "stale": null, "waiting": null,
+  "waiting_stale": null`;
+- running: `"heartbeat": "2026-12-03T14:47:10.354785Z", "stale": false, "waiting": {"mode": "wrapper-loop", ...},
+  "waiting_stale": false`;
+- stood down less than 60 seconds ago: `"stale": false, "waiting": null, "waiting_stale": null`. It still counts as
+  running: wait a minute and run the script again;
+- stopped: `"stale": true, "waiting": null, "waiting_stale": null`.
+
+A seat with no row (never added to the roster), with one of these fields missing, or with any other value or
+combination could not be checked: the script stops, names the seat and starts nothing. On first setup every seat has
+its never-started row, because W8 adds each seat to the roster before the scripts are written. Two cases look exactly
+like a never-started seat: a seat run by hand without `agenttalk wrap`, and a seat whose heartbeat and health records
+are missing or damaged. For a seat this script started, its pid record still stops a second copy; never run a seat by
+hand that this script also starts.
 
 What the launch lines allow: a Claude seat runs with the permission mode your human chose (step 10 explains the
 modes); a Codex seat writes only inside its own folder, the team's store and the scratch folder. A seat named in the
