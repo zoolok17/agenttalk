@@ -4,7 +4,7 @@ from datetime import datetime
 import os
 import subprocess  # nosec B404 - fixed Git argv lists; shell is never used
 
-from agenttalk import acceptance as A, acceptance_coverage as coverage, acceptance_git, close, gates
+from agenttalk import acceptance as A, acceptance_coverage as coverage, acceptance_git, close, gates, git_index_safety
 
 
 def lineage(store, record):
@@ -106,6 +106,7 @@ def _git(project, *args, data=None):
     """Read real objects, with identical Git environment for ancestry and content."""
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
     env["GIT_NO_REPLACE_OBJECTS"] = "1"
+    env = git_index_safety.original_objects_env(env)
     def read():
         return subprocess.run(["git", "-C", project["locator"], *args], capture_output=True,  # noqa: S603,S607  # nosec B603 B607
                               input=data, timeout=10, env=env)

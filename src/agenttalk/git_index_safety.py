@@ -25,6 +25,14 @@ GIT_REPOSITORY_OVERRIDES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_I
                             "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES")
 
 
+def original_objects_env(env=None):
+    """Keep Git from reading grafts, including in child Git processes."""
+    result = dict(os.environ if env is None else env)
+    # The null device is not a directory, so no graft file can exist beneath it.
+    result["GIT_GRAFT_FILE"] = os.path.join(os.devnull, "agenttalk-grafts")
+    return result
+
+
 def git_repository_override(environ=os.environ) -> str | None:
     """The first of them that is present (even when empty: Git then fails or reads another place), or None."""
     return next((name for name in GIT_REPOSITORY_OVERRIDES if name in environ), None)
@@ -96,16 +104,26 @@ STORE_REPOSITORY_UNKNOWN = (
     "repository (git init in it), then try again")
 
 
-STATUS_ARGS = [
-    "-c",
-    "core.fsmonitor=false",
-    "-c",
-    "core.untrackedCache=false",
-    "status",
-    "--porcelain",
-    "--untracked-files=normal",
-    "--ignore-submodules=none",
-]
+def status_args(untracked: str = "normal") -> list[str]:
+    """The one `git status` for a cleanliness decision. A file-system monitor named in the checkout's own settings
+    (`core.fsmonitor`) can answer "nothing changed" for a real edit, and Git starts that program while it reads, so
+    it is turned off, and so is the untracked cache (#797). `untracked` is the policy: "no" (tracked work only: a lane
+    checkout, where a submodule's untracked files are left out too), "normal" or "all"."""
+    if untracked not in {"no", "normal", "all"}:
+        raise ValueError("unsupported untracked policy")
+    return [
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.untrackedCache=false",
+        "status",
+        "--porcelain",
+        f"--untracked-files={untracked}",
+        "--ignore-submodules=untracked" if untracked == "no" else "--ignore-submodules=none",
+    ]
+
+
+STATUS_ARGS = status_args("normal")
 
 
 @dataclass(frozen=True)
@@ -122,9 +140,18 @@ def _checkout_root(root, *, env=None):
     override = git_repository_override(os.environ if env is None else env)
     if override is not None:
         raise _RepositoryReadRefused(git_override_text(override))
-    command = ["git", "-C", str(root), "rev-parse", "--show-toplevel"]
+    command = [
+        "git",
+        "-C",
+        str(root),
+        "--no-replace-objects",
+        "-c",
+        "core.useReplaceRefs=false",
+        "rev-parse",
+        "--show-toplevel",
+    ]
     # Fixed read-only Git command, with no shell or user-selected operation.
-    result = subprocess.run(command, capture_output=True, timeout=15, env=env)  # noqa: S603  # nosec B603
+    result = subprocess.run(command, capture_output=True, timeout=15, env=original_objects_env(env))  # noqa: S603  # nosec B603
     if result.returncode != 0 or not isinstance(result.stdout, bytes) or not result.stdout.endswith(b"\n"):
         raise ValueError("checkout root read failed")
     raw = result.stdout[:-1]
@@ -165,13 +192,28 @@ def _records(root, option, *, env=None):
     override = git_repository_override(os.environ if env is None else env)
     if override is not None:
         raise _RepositoryReadRefused(git_override_text(override))
-    command = ["git", "-C", str(root), "ls-files", "--cached", option, "-z", "--full-name"]
+    command = [
+        "git",
+        "-C",
+        str(root),
+        "--no-replace-objects",
+        "-c",
+        "core.useReplaceRefs=false",
+        # #797: `ls-files` would start a file-system monitor the checkout's settings name; its flags do not need one.
+        "-c",
+        "core.fsmonitor=false",
+        "ls-files",
+        "--cached",
+        option,
+        "-z",
+        "--full-name",
+    ]
     # Fixed read-only Git command, with no shell or user-selected operation.
     result = subprocess.run(  # noqa: S603  # nosec B603
         command,
         capture_output=True,
         timeout=15,
-        env=env,
+        env=original_objects_env(env),
     )
     if result.returncode != 0 or not isinstance(result.stdout, bytes):
         raise ValueError("index read failed")
@@ -184,13 +226,15 @@ def _records(root, option, *, env=None):
 
 
 def _path(raw):
+    """A path from Git's index, relative to the checkout. On Windows a drive (`C:x`), a leading backslash or any `:`
+    cannot be a plain relative name; on Linux and macOS `C:x` and `\\x` are legal file names (#797)."""
     name = os.fsdecode(raw)
+    windows = os.name == "nt"
     if (
         os.fsencode(name) != raw
         or not name
-        or ntpath.splitdrive(name)[0]
-        or name.startswith(("/", "\\"))
-        or (os.name == "nt" and ":" in name)
+        or name.startswith("/")
+        or (windows and (ntpath.splitdrive(name)[0] or name.startswith("\\") or ":" in name))
     ):
         raise ValueError("invalid index path")
     parts = re.split(r"[\\/]" if os.name == "nt" else "/", name)
@@ -314,9 +358,15 @@ def check_close_submodules(root, *, env=None, _root_verified=False) -> Inspectio
                     raise ValueError("submodule is not its own checkout")
                 if check_hidden_index(folder, env=env).state != "safe":
                     return Inspection("hidden", SUBMODULE_NOT_CLEAN)
+                reason = excludes_file_reason(folder, environ=env if env is not None else os.environ)
+                if reason:
+                    return Inspection("unverifiable", reason)
                 # Fixed read-only Git command, with no shell or user-selected operation.
                 result = subprocess.run(  # noqa: S603,S607  # nosec B603 B607
-                    ["git", "-C", str(folder), *STATUS_ARGS], capture_output=True, timeout=15, env=env
+                    ["git", "-C", str(folder), "--no-replace-objects", "-c", "core.useReplaceRefs=false", *STATUS_ARGS],
+                    capture_output=True,
+                    timeout=15,
+                    env=original_objects_env(env),
                 )
                 if result.returncode != 0 or not isinstance(result.stdout, bytes):
                     raise ValueError("submodule status failed")

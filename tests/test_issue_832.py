@@ -656,3 +656,289 @@ def test_doctor_reports_invalid_source_probe_inputs(store, capsys, kind, json_ou
     assert output, captured.err
     assert "invalid" in output.lower()
     assert "do-not-print-this-value" not in output and "broken\\u0000pin" not in output
+
+
+@pytest.mark.parametrize("prefix", [[], ["-I"], ["-E"]], ids=["normal", "isolated", "ignore-env"])
+@pytest.mark.parametrize("json_output", [False, True])
+def test_984_doctor_checks_wrapped_claude_source(store, tmp_path, capsys, prefix, json_output):
+    _source_files(store)
+    venv_root = tmp_path / "runtime"
+    venv.EnvBuilder(with_pip=False).create(venv_root)
+    python = venv_root / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    site = (venv_root / "Lib/site-packages" if os.name == "nt" else
+            venv_root / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages")
+    package = site / "agenttalk"
+    package.mkdir(parents=True)
+    (package / "__init__.py").touch()
+    supervisor.refresh_artifacts(store, python_exe=sys.executable, source_checkout=True)
+    args = [*prefix, "-m", "agenttalk", "wrap", "--for", "alice", "--cli", "claude", "--loop", "--", "claude.exe"]
+    profile = {"cli": "claude", "wrapped": True, "launch": {
+        "windows_file": str(python), "windows_args": args, "module_args_from": len(prefix)}}
+    (store.dir / "supervisor.json").write_text(json.dumps({"agents": {"alice": profile}}), encoding="utf-8")
+    cli.main(["--root", str(store.root), "doctor", *(["--json"] if json_output else [])])
+    output = capsys.readouterr().out
+    assert output
+    if json_output:
+        json.loads(output)
+    assert ("needs a runnable agenttalk source tree" in output) is bool(prefix)
+
+
+@pytest.mark.parametrize("failure", ["missing", "inaccessible"])
+@pytest.mark.parametrize("json_output", [False, True])
+def test_984_doctor_reports_bad_profile_cwd(store, tmp_path, capsys, monkeypatch, failure, json_output):
+    _source_files(store)
+    supervisor.refresh_artifacts(store, python_exe=sys.executable, source_checkout=True)
+    cwd = tmp_path / "launch-folder"
+    if failure == "inaccessible":
+        cwd.mkdir()
+        def inaccessible(path):
+            raise PermissionError("made-up-secret-folder-details")
+
+        monkeypatch.setattr(supervisor, "_check_launch_cwd", inaccessible)
+    profile = {"cli": "codex", "cwd": str(cwd), "launch": {"windows_file": sys.executable}}
+    (store.dir / "supervisor.json").write_text(json.dumps({"agents": {"alice": profile}}), encoding="utf-8")
+    cli.main(["--root", str(store.root), "doctor", *(["--json"] if json_output else [])])
+    output = capsys.readouterr().out
+    assert output
+    if json_output:
+        json.loads(output)
+    assert "cwd" in output.lower() and "folder" in output.lower()
+    assert "cannot run Python" not in output
+    assert "made-up-secret-folder-details" not in output
+
+
+@pytest.mark.parametrize("json_output", [False, True])
+def test_991_omitted_cli_checks_claude_source(store, tmp_path, capsys, json_output):
+    _source_files(store)
+    runtime = tmp_path / "runtime"
+    venv.EnvBuilder(with_pip=False).create(runtime)
+    python = runtime / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    site = (runtime / "Lib/site-packages" if os.name == "nt" else
+            runtime / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages")
+    package = site / "agenttalk"
+    package.mkdir(parents=True)
+    (package / "__init__.py").touch()
+    supervisor.refresh_artifacts(store, python_exe=sys.executable, source_checkout=True)
+    args = ["-I", "-m", "agenttalk", "wrap", "--for", "alice", "--cli", "claude", "--loop", "--", "claude.exe"]
+    profile = {"wrapped": True, "launch": {"windows_file": str(python), "windows_args": args, "module_args_from": 1}}
+    (store.dir / "supervisor.json").write_text(json.dumps({"agents": {"alice": profile}}), encoding="utf-8")
+    cli.main(["--root", str(store.root), "doctor", *(["--json"] if json_output else [])])
+    output = capsys.readouterr().out
+    if json_output:
+        json.loads(output)
+    assert "needs a runnable agenttalk source tree" in output
+
+
+@pytest.mark.parametrize("prefix", [[], ["-I"]], ids=["source", "installed"])
+@pytest.mark.parametrize("json_output", [False, True])
+def test_991_wrapped_claude_session_args_are_probed(store, tmp_path, capsys, prefix, json_output):
+    _source_files(store)
+    runtime = tmp_path / "runtime-session"
+    venv.EnvBuilder(with_pip=False).create(runtime)
+    python = runtime / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    site = (runtime / "Lib/site-packages" if os.name == "nt" else
+            runtime / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages")
+    package = site / "agenttalk"
+    package.mkdir(parents=True)
+    (package / "__init__.py").touch()
+    supervisor.refresh_artifacts(store, python_exe=sys.executable, source_checkout=True)
+    args = [*prefix, "-m", "agenttalk", "wrap", "--for", "alice", "--cli", "claude", "--loop",
+            "--", "claude.exe", "{SESSION_ARGS}"]
+    profile = {"cli": "claude", "wrapped": True, "launch": {
+        "windows_file": str(python), "windows_args": args, "module_args_from": len(prefix)}}
+    (store.dir / "supervisor.json").write_text(json.dumps({"agents": {"alice": profile}}), encoding="utf-8")
+    cli.main(["--root", str(store.root), "doctor", *(["--json"] if json_output else [])])
+    output = capsys.readouterr().out
+    if json_output:
+        json.loads(output)
+    assert "session arguments are unavailable" not in output
+    assert ("needs a runnable agenttalk source tree" in output) is bool(prefix)
+
+
+@pytest.mark.parametrize("json_output", [False, True])
+def test_991_console_launcher_reports_probe_limit(store, capsys, json_output):
+    _source_files(store)
+    supervisor.refresh_artifacts(store, python_exe=sys.executable, source_checkout=True)
+    args = ["wrap", "--for", "alice", "--cli", "claude", "--loop", "--", "claude.exe"]
+    profile = {"cli": "claude", "wrapped": True, "launch": {"windows_file": "agenttalk.cmd", "windows_args": args}}
+    (store.dir / "supervisor.json").write_text(json.dumps({"agents": {"alice": profile}}), encoding="utf-8")
+    cli.main(["--root", str(store.root), "doctor", *(["--json"] if json_output else [])])
+    output = capsys.readouterr().out
+    if json_output:
+        json.loads(output)
+    assert "console launcher" in output.lower() and "not checked" in output.lower()
+    assert "cannot run python" not in output.lower()
+
+
+@pytest.mark.parametrize("json_output", [False, True])
+def test_991_invalid_cwd_reports_setting_without_value(store, capsys, json_output):
+    _source_files(store)
+    supervisor.refresh_artifacts(store, python_exe=sys.executable, source_checkout=True)
+    profile = {"cli": "codex", "cwd": "private-nul-\x00-value", "launch": {"windows_file": sys.executable}}
+    (store.dir / "supervisor.json").write_text(json.dumps({"agents": {"alice": profile}}), encoding="utf-8")
+    cli.main(["--root", str(store.root), "doctor", *(["--json"] if json_output else [])])
+    captured = capsys.readouterr()
+    if json_output:
+        json.loads(captured.out)
+    assert "cwd" in captured.out.lower() and "invalid" in captured.out.lower()
+    assert "private-nul" not in captured.out + captured.err
+    assert "traceback" not in (captured.out + captured.err).lower()
+
+
+@pytest.mark.parametrize("cli_name,wrapped", [("claude", True), ("codex", True), ("codex", False)])
+@pytest.mark.parametrize("style,override", [("hidden", None), ("normal", None), ("hidden", "0"), ("default", None)])
+def test_984_doctor_matches_hidden_claude_launch_environment(
+    store, tmp_path, capsys, monkeypatch, cli_name, wrapped, style, override,
+):
+    _source_files(store)
+    shadow = tmp_path / "installed"
+    package = shadow / "agenttalk"
+    package.mkdir(parents=True)
+    (package / "__init__.py").touch()
+    (store.root / "src" / "sitecustomize.py").write_text(
+        "import os, sys\nif os.environ.get('AGENTTALK_NO_CHILD_WINDOW') == '1':\n"
+        "    sys.path.insert(0, " + repr(str(shadow)) + ")\n", encoding="utf-8"
+    )
+    monkeypatch.delenv("AGENTTALK_NO_CHILD_WINDOW", raising=False)
+    supervisor.refresh_artifacts(store, python_exe=sys.executable, source_checkout=True)
+    args = ["-m", "agenttalk", "wrap", "--for", "alice", "--cli", cli_name, "--loop", "--", "child.exe"]
+    profile = {"cli": cli_name, "wrapped": wrapped, "launch": {"windows_file": sys.executable}}
+    if wrapped:
+        profile["launch"]["windows_args"] = args
+    if style != "default":
+        profile["window_style"] = style
+    if override is not None:
+        profile["env"] = {"AGENTTALK_NO_CHILD_WINDOW": override}
+    (store.dir / "supervisor.json").write_text(json.dumps({"agents": {"alice": profile}}), encoding="utf-8")
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(store.root / "src")
+    if style in ("hidden", "default"):
+        env["AGENTTALK_NO_CHILD_WINDOW"] = "1"
+    if override is not None:
+        env["AGENTTALK_NO_CHILD_WINDOW"] = override
+    actual = subprocess.run(
+        [sys.executable, "-c", "import agenttalk; print(agenttalk.__file__)"],
+        cwd=store.root, env=env, capture_output=True, text=True, check=True,
+    )
+    expected = package if style in ("hidden", "default") and override is None else store.root / "src" / "agenttalk"
+    assert Path(actual.stdout.strip()).samefile(expected / "__init__.py")
+    cli.main(["--root", str(store.root), "doctor"])
+    output = capsys.readouterr().out
+    assert ("needs a runnable agenttalk source tree" in output) is (style in ("hidden", "default") and override is None)
+
+
+def _issue_995_profile(store, cli_name="claude", cwd=None, *, wrapped=True):
+    """A supervisor profile for alice. Wrapped, its Python comes from the launch line; unwrapped (a Codex profile run
+    directly), doctor takes agenttalk's Python from the pin in bin/agenttalk.cmd, so a damaged script is read."""
+    _source_files(store)
+    supervisor.refresh_artifacts(store, python_exe=sys.executable, source_checkout=True)
+    args = ["-m", "agenttalk", "wrap", "--for", "alice", "--cli", cli_name, "--loop", "--", "child.exe"]
+    profile = {"cli": cli_name, "wrapped": True, "launch": {
+        "windows_file": sys.executable, "windows_args": args}}
+    if not wrapped:
+        profile = {"cli": cli_name, "launch": {"windows_file": sys.executable}}
+    if cwd is not None:
+        profile["cwd"] = str(cwd)
+    (store.dir / "supervisor.json").write_text(json.dumps({"agents": {"alice": profile}}), encoding="utf-8")
+
+
+@pytest.mark.parametrize("damage", ["utf16", "stray"])
+@pytest.mark.parametrize("json_output", [False, True])
+@pytest.mark.parametrize(
+    "cli_name,wrapped",
+    [("claude", True), ("codex", True), ("codex", False)],
+    ids=["claude", "codex", "codex-unwrapped"],
+)
+@pytest.mark.parametrize("both,reverse", [(False, False), (True, False), (True, True)])
+def test_995_damaged_scripts_reported(store, capsys, damage, json_output, cli_name, wrapped, both, reverse):
+    _issue_995_profile(store, cli_name, wrapped=wrapped)
+    script = store.dir / "bin" / "agenttalk.cmd"
+    original = script.read_text(encoding="utf-8")
+    if both and reverse:
+        (store.dir / "supervisor.ps1").write_bytes(b"\xffsecret-marker-995")
+    script.write_bytes(
+        original.encode("utf-16") if damage == "utf16" else b"\xffsecret-marker-995\n" + original.encode()
+    )
+    if both and not reverse:
+        (store.dir / "supervisor.ps1").write_bytes(b"\xffsecret-marker-995")
+    cli.main(["--root", str(store.root), "doctor", *(["--json"] if json_output else [])])
+    captured = capsys.readouterr()
+    output = captured.out + captured.err
+    if json_output:
+        report = json.loads(captured.out)
+        artifact = next(check for check in report["checks"] if check["name"] == "powershell_artifacts")
+        assert artifact["status"] == "error"
+        details = artifact["details"]
+        assert "--refresh-scripts" in artifact["fix"]
+    else:
+        details = next(line for line in captured.out.splitlines() if "powershell_artifacts" in line)
+        assert "[FAIL]" in details
+        assert "--refresh-scripts" in captured.out
+    if both:
+        assert "bin/agenttalk.cmd" in details or "supervisor.ps1" in details
+    else:
+        assert "bin/agenttalk.cmd" in details
+    assert "secret-marker-995" not in output
+    assert "traceback" not in output.lower()
+    if not both:
+        assert "codec can't decode" not in output.lower()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows bypasses traverse checks; POSIX modes do not apply")
+@pytest.mark.parametrize("mode", [0o111, 0o444])
+def test_995_posix_cwd_permissions(store, tmp_path, capsys, mode):
+    folder = tmp_path / "launch-folder"
+    folder.mkdir()
+    _issue_995_profile(store, "codex", folder)
+    try:
+        folder.chmod(mode)
+        try:
+            if mode == 0o111:
+                with os.scandir(folder):
+                    pass
+            else:
+                os.stat(os.path.join(folder, os.curdir))
+        except PermissionError:
+            pass
+        else:
+            pytest.skip("current user bypasses the permissions being tested")
+        cli.main(["--root", str(store.root), "doctor"])
+        output = capsys.readouterr().out
+        assert ("the configured cwd folder cannot be opened" in output) is (mode == 0o444)
+        assert "cannot run Python" not in output
+    finally:
+        folder.chmod(0o700)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows access rules only")
+def test_995_windows_denied_listing_allows_cwd(store, tmp_path, capsys):
+    folder = tmp_path / "launch-folder"
+    folder.mkdir()
+    _issue_995_profile(store, "codex", folder)
+    icacls = str(Path(os.environ["SystemRoot"]) / "System32" / "icacls.exe")
+    try:
+        result = subprocess.run([icacls, str(folder), "/deny", "*S-1-1-0:(RD)"], capture_output=True, text=True)
+        if result.returncode:
+            pytest.skip("could not apply deny-list access rule: " + result.stderr.strip())
+        try:
+            with os.scandir(folder):
+                pass
+        except PermissionError:
+            pass
+        else:
+            pytest.skip("access rule did not deny folder listing")
+        cli.main(["--root", str(store.root), "doctor"])
+        output = capsys.readouterr().out
+        assert "the configured cwd folder cannot be opened" not in output
+        assert "cannot run Python" not in output
+    finally:
+        result = subprocess.run([icacls, str(folder), "/remove:d", "*S-1-1-0"], capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr
+
+
+def test_995_both_damaged_pin_fallback(store):
+    _issue_995_profile(store, "codex")
+    for path in (store.dir / "bin" / "agenttalk.cmd", store.dir / "supervisor.ps1"):
+        path.write_bytes(b"\xffsecret-marker-995")
+    result = doctor.resolve_supervised_codex_launch("alice", {"cli": "codex"}, store)
+    assert result["agenttalk_py"] == sys.executable
