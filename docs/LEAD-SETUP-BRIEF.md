@@ -436,8 +436,8 @@ agenttalk cannot yet confirm that the program of <seat> has ended. Please decide
 Never say that the seat stopped. Never offer a restart, or run the start script, on the strength of `status`. Never
 read, drain or acknowledge the seat's messages to change its count: its held work is kept. Give no instruction to
 end processes. When your human has started the seat again, check it with a fresh request that must be answered under
-its own name. If the start script then says it could not confirm that a seat stopped, give your human its message;
-only your human may run it again with `-ConfirmStopped` (W13). The emergency mode of `release` is never this wizard's choice, and the PID-based stop script of step 5
+its own name. If the start script then says it could not confirm that a seat stopped, or that an earlier start may
+have launched it, give your human its message; only your human may run it again with `-ConfirmStopped` (W13). The emergency mode of `release` is never this wizard's choice, and the PID-based stop script of step 5
 is not part of it.
 
 ### W12. A single-vendor team (Claude only or Codex only)
@@ -638,12 +638,28 @@ function Add-Seat([string]$Name, [string]$Cli, [string]$Cwd, [string[]]$CliComma
     [void]$Seats.Add(@{ Name = $Name; Cli = $Cli; Cwd = $Cwd; CliCommand = $CliCommand; WrapFlags = $WrapFlags })
 }
 
+function Write-Record([string]$Path, [string]$Text) {
+    # Written to a new file first, then moved over the record in one step: the record is never half written.
+    Set-Content -LiteralPath "$Path.new" -Value $Text -NoNewline
+    [System.IO.File]::Move("$Path.new", $Path, $true)
+}
+
 function Start-Seat($Seat) {
     $Name = $Seat.Name
+    $pidFile = "$Team\pids\$Name.pid"
+    # The record comes before the launch: a run that ends during a launch leaves "starting", which stops the next run.
+    $marker = "starting $([DateTime]::UtcNow.ToString('o'))"
+    Write-Record $pidFile $marker
     $argList = @('-I', '-m', 'agenttalk', 'wrap', '--for', $Name, '--cli', $Seat.Cli, '--loop') + $Seat.WrapFlags + @('--') + $Seat.CliCommand
-    $p = Start-Process -FilePath $Py -ArgumentList $argList -WorkingDirectory $Seat.Cwd -WindowStyle Hidden `
-        -RedirectStandardOutput "$Team\logs\$Name.out.log" -RedirectStandardError "$Team\logs\$Name.err.log" -PassThru
-    $p.Id | Set-Content "$Team\pids\$Name.pid"
+    try {
+        $p = Start-Process -FilePath $Py -ArgumentList $argList -WorkingDirectory $Seat.Cwd -WindowStyle Hidden `
+            -RedirectStandardOutput "$Team\logs\$Name.out.log" -RedirectStandardError "$Team\logs\$Name.err.log" -PassThru
+    } catch {
+        # nothing was launched: remove the marker, but only if it is still the one this run wrote
+        if ((Test-Path $pidFile) -and "$(Get-Content -Raw $pidFile)".Trim() -eq $marker) { Remove-Item -LiteralPath $pidFile }
+        throw
+    }
+    Write-Record $pidFile "$($p.Id)"
     Write-Host "$Name started (pid $($p.Id))"
 }
 
@@ -672,6 +688,15 @@ try {
         $Name = $Seat.Name
         $seen = Get-SeatState $Name
         if ($seen.State -eq 'alive') { Write-Host "$Name is already running (status shows it alive)"; continue }
+        $pidFile = "$Team\pids\$Name.pid"
+        $mark = if (Test-Path $pidFile) { "$(Get-Content -Raw $pidFile -ErrorAction SilentlyContinue)".Trim() } else { "" }
+        if ($mark -match '^starting (.+)$') {
+            if ($ConfirmStopped -notcontains $Name) {
+                throw "$Name`: an earlier start may have launched it: its record says a start began at $($Matches[1]) and never recorded a process. Nothing was started; look at the process list and agenttalk status, stop it if it runs, then run this script again with -ConfirmStopped $Name."
+            }
+            $ToStart += $Seat   # the person checked; starting it replaces the record
+            continue
+        }
         $ago = if ($null -ne $seen.LastSeen) { "agenttalk status last heard from it $([int]$seen.LastSeen) seconds ago" } else { "agenttalk status has never heard from it" }
         $check = "Nothing was started; look at agenttalk status and the process list, and stop it if it still runs"
         if (Test-Recorded $Name) {
@@ -712,9 +737,11 @@ fields of the seat's own row in `agenttalk status --json`, as `status` gives the
 | stale, and a pid record whose process is gone (or now belongs to another program) | starts it |
 | stale, and a pid record whose process still runs as this seat | stops: it could not confirm that the seat stopped |
 | stale, and no pid record | stops: it could not confirm that the seat stopped, unless the person named the seat in `-ConfirmStopped` |
+| a pid record that still says `starting` (an earlier start ended during the launch), whatever `status` shows except running | stops: an earlier start may have launched the seat, unless the person named the seat in `-ConfirmStopped` |
 | no row (never added to the roster), a missing field, or any other value | stops: the seat could not be checked |
 
-When it stops, it names the seat, says how long ago `status` last heard from it, and starts nothing.
+When it stops, it names the seat, says how long ago `status` last heard from it (or when the earlier start began),
+and starts nothing.
 
 **`-ConfirmStopped`.** `& "<team>\start-team.ps1" -ConfirmStopped claude-dev-1` lifts that hold for exactly the
 seats it names, after your human has checked, in `agenttalk status` and the process list, that each no longer runs
@@ -724,7 +751,8 @@ never pass it yourself.
 On first setup every seat has its never-started row, because W8 adds each seat to the roster before the scripts are
 written. Two cases look exactly like a never-started seat: a seat run by hand without `agenttalk wrap`, and a seat
 whose heartbeat and health records are missing or damaged. For a seat this script started, its pid record still stops
-a second copy.
+a second copy: the script writes the record before it launches the seat, first as `starting` and the time, then the
+process number once the launch returns, so a run that ends during a launch leaves a record that stops the next run.
 
 Start these seats only with this start script: not by hand with `agenttalk wrap`, not with `agenttalk supervise`, and
 not with the manual route's step-5b script. A seat started another way leaves no PID record; if it also leaves no

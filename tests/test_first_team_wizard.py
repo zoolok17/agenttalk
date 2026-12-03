@@ -1291,6 +1291,73 @@ def test_5_the_start_lock_is_free_again_after_a_run_that_threw_ended_or_was_kill
     assert all(f"--for {seat} " in out for seat in SEATS), out
 
 
+# --- the seat's record is written before its launch -------------------------------------------------------------
+
+# A launch stand-in that "launches" and then ends the whole run at once, as a kill or a crash would, before the
+# script can write the seat's process number. Nothing real starts.
+LAUNCH_THEN_DIE = (
+    "function Start-Process { Write-Host ('STAND-IN START ' + (@($args | ForEach-Object { $_ }) -join ' ')); "
+    "[Environment]::Exit(9) }"
+)
+LAUNCH_THROWS = "function Start-Process { throw 'the launch failed (test stand-in)' }"
+EARLIER_START = "an earlier start may have launched it"
+
+
+def _run(script: Path, stand_ins: str, env: dict, script_args: str = "") -> tuple[int, str]:
+    run = subprocess.run(_command(script, stand_ins, script_args), env=env, capture_output=True, text=True, timeout=120)
+    return run.returncode, run.stdout + run.stderr
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+def test_5_a_run_that_dies_right_after_a_launch_leaves_a_record_that_stops_the_next_run(lead, tmp_path) -> None:
+    script, status = _lock_script(lead, tmp_path)
+    env = _script_env(tmp_path)
+    code, out = _run(script, f"{status}; {LAUNCH_THEN_DIE}", env)
+    assert code == 9 and out.count("STAND-IN START") == 1 and "--for claude-dev-1 " in out, out
+    # the next run, with status still showing every seat never started, launches nothing
+    code, out = _run(script, f"{status}; {START_STAND_IN}", env)
+    assert code != 0, out
+    assert "claude-dev-1" in out and EARLIER_START in out and "Nothing was started" in out, out
+    assert "-ConfirmStopped claude-dev-1" in out, out  # what the person runs after checking
+    assert "STAND-IN START" not in out, out
+    record = (lead.team / "pids" / "claude-dev-1.pid").read_text(encoding="utf-8")
+    assert record.startswith("starting "), record
+    assert record.split(" ", 1)[1] in out, out  # when that start began
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+def test_5_after_the_person_confirms_the_seat_stopped_the_next_run_starts_it(lead, tmp_path) -> None:
+    script, status = _lock_script(lead, tmp_path)
+    env = _script_env(tmp_path)
+    code, out = _run(script, f"{status}; {LAUNCH_THEN_DIE}", env)
+    assert code == 9, out
+    code, out = _run(script, f"{status}; {START_STAND_IN}", env, "-ConfirmStopped claude-dev-1")
+    assert code == 0, out
+    assert all(f"--for {seat} " in out for seat in SEATS), out
+    assert (lead.team / "pids" / "claude-dev-1.pid").read_text(encoding="utf-8").strip() == "999999"
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+def test_5_a_launch_that_fails_removes_its_own_record_and_the_next_run_starts_normally(lead, tmp_path) -> None:
+    script, status = _lock_script(lead, tmp_path)
+    env = _script_env(tmp_path)
+    code, out = _run(script, f"{status}; {LAUNCH_THROWS}", env)
+    assert code != 0 and "the launch failed (test stand-in)" in out, out
+    assert not list((lead.team / "pids").glob("*.pid")), "the failed launch left its record"
+    code, out = _run(script, f"{status}; {START_STAND_IN}", env)
+    assert code == 0 and all(f"--for {seat} " in out for seat in SEATS), out
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+def test_5_a_normal_start_leaves_the_real_process_number_in_each_record(lead, tmp_path) -> None:
+    script, status = _lock_script(lead, tmp_path)
+    code, out = _run(script, f"{status}; {START_STAND_IN}", _script_env(tmp_path))
+    assert code == 0, out
+    for seat in SEATS:
+        assert (lead.team / "pids" / f"{seat}.pid").read_text(encoding="utf-8").strip() == "999999"
+    assert not [p.name for p in (lead.team / "pids").iterdir() if not p.name.endswith(".pid")]
+
+
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
 def test_5_on_first_setup_the_real_status_shows_every_seat_never_started_and_the_script_starts_them(
     lead, tmp_path
