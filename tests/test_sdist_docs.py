@@ -95,7 +95,7 @@ SHIPPED_DOCS_PAGES = (
     "docs/playbook/build-and-test.md", "docs/playbook/challenges.md", "docs/playbook/dispatch.md",
     "docs/playbook/index.md", "docs/playbook/lead-conduct.md", "docs/playbook/learning.md",
     "docs/playbook/machine-safety.md", "docs/playbook/merge-gate.md", "docs/playbook/review.md",
-    "docs/playbook/writing-for-people.md", "docs/research/DOD-REPLAY-2026-10.md",
+    "docs/playbook/writing-for-people.md", "docs/profile/PROJECT-PROFILE.md", "docs/research/DOD-REPLAY-2026-10.md",
     "docs/reviews/v0.2.0.md", "docs/reviews/v0.74.0-remediation.md", "docs/rfc-identity-authz.md",
     "docs/skill-devkit-evolution-design.md", "docs/supervisor-hosting.md", "docs/supervisor-liveness-design.md",
     "docs/supervisor-tutorial.md",

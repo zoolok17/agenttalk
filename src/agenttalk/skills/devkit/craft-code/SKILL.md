@@ -37,6 +37,7 @@ Work the checklist top to bottom; don't skip the AFTER gate.
 - [ ] Read the target file **plus 1–2 neighbors**. Note the naming style,
       error-handling pattern, formatter/linter config, and test layout. Match them —
       inconsistency is the top agent failure mode.
+- [ ] If the project has a profile ([profile reference](../_shared/references/project-profile.md)) and your change adds production behaviour (a new function, class, module or cross-area import), read its placement and dependency rows first and write one handoff line: `placement: <row id>` or `profile silent: <what is missing>`. Edits inside existing functions, documentation-only and test-only changes skip this. The code's existing conventions win over the profile's reader note.
 - [ ] Search for code that already does part of the job and **reuse/extend it**
       rather than adding a parallel implementation.
 - [ ] Find the project's build/test/lint commands in `AGENTS.md` / `CLAUDE.md`
