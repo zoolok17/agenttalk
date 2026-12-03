@@ -33,6 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The turn journal keeps recording when a stream history line is too deeply nested to read (#997).
+
 - `reply` now reminds you when an answer to your own question is still marked unread, naming the question on stderr; the reply still goes through, and wrapped agents leave delivery to their wrapper (#990).
 
 - **Doctor now reports a damaged generated script instead of stopping, and checks a launch folder the way a launch uses

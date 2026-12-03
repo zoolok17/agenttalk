@@ -412,8 +412,9 @@ NOT_COVERED = {
     'folder "codex-home"': "the seat's own Codex home folder, not agenttalk state",
     'folder "drafts"': "the wrapper's own reply drafts and ledger, with their own rebuild path",
     'folder "reply-drafts"': "reply drafts are Markdown, not JSON",
-    "folder _te.default_turn_events_root(store.root)": "turn events: left out; _previous_stream misses RecursionError, "
-    "so a deep streams.jsonl line switches the optional journal off instead of being skipped (follow-up, #959)",
+    "folder _te.default_turn_events_root(store.root)": "turn events: left out; the optional journal has its own "
+    "stream readers, which skip a too-deep streams.jsonl line instead of switching the journal off "
+    "(#997, covered in test_turn_events.py)",
     "folder resolve_scratch_root(project_root)": "scratch folders, not state",
     "folder self.dead_letter_dir": "dead letters, their notes and requeue records: message records, not seat state",
     "folder store.dead_letter_dir": "dead letters, their notes and requeue records: message records, not seat state",
