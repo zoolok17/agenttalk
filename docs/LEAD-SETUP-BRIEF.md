@@ -475,7 +475,9 @@ The lead is a Codex lead, which is not verified. agenttalk codex-config is not p
 ### W13. The templates
 
 Fill every `<...>`, and write each file only where none exists (W8). For a single-vendor team, replace the line
-`<single-vendor block>` with the single-vendor block below; for the mixed team, delete that line.
+`<single-vendor block>` with the single-vendor block below; for the mixed team, delete that line. The policy's work
+sizes are W5's, word for word; where your human changed a size, a step, a trigger or the risk list in W5, write their
+version in its place.
 
 <!-- wizard:team-policy -->
 ```markdown
@@ -494,8 +496,24 @@ Team: <shape> (<mark>)
 - Reaching the person: <reach>
 - Working rules: <rules>
 - Assistants: <assistants>
-- Work sizes: small, medium and full, as the person agreed; risk beats size.
 - Clean-up: a seat removes only its own disposable files.
+
+## Work sizes and the risk rule (as the person agreed)
+
+| Size | Examples | Steps |
+|---|---|---|
+| Small | a fix with a failing test, a typo, docs only, tests only, a small clean-up in one area | no worth-doing check, no design; build with a failing test first; one review by the other tool (for a single-vendor team, a review under the single-vendor review rule); the affected tests; CI; merge |
+| Medium | a behaviour change or small feature inside one area | a short plan instead of a design; a worth-doing check only if it adds a command, a setting or a file format; one review, **one fix round**, a final look |
+| Full | a new feature, a format change, anything across several parts | the full process: worth-doing check, design read by the other tool (for a single-vendor team, a read under the single-vendor review rule), build, review, fix rounds, final review, all tests |
+
+- **Risk beats size.** Security, credentials and private data, money, deletion, releases, gate settings and public
+  file formats always get the full process.
+- **Work that outgrows its size is re-sized:** a written "narrow, stop or move up" decision. The triggers are rough
+  review limits, not targets:
+  - **small:** about 150 changed lines, or a second fix round;
+  - **medium:** about 600 changed lines, or a second fix round.
+- **Medium keeps one fix round,** unless the person changes that rule.
+- **The size is written into the work order:** `agenttalk send ... --meta size=small`.
 
 Instructions for assistants; not a technical restriction.
 Enforced: Codex seats write only inside their own folder and the folders their launch line names (Codex sandbox).

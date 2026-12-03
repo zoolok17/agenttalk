@@ -2078,6 +2078,40 @@ def test_7_the_wizard_has_no_project_wide_codex_enable_no_copy_or_append_no_pid_
     assert "Never write into, append to or copy over an instruction file that exists" in _prose()
 
 
+# The agreed work sizes, word for word from the plan (revision 9 on #866, section 1.4, "the owner's table, unchanged";
+# the triggers and one medium fix round as the owner answered in comment 7373579150). A fresh seat is told that
+# TEAM-POLICY.md is authoritative, so the rules themselves must be there, not only their names.
+WORK_SIZES = [
+    "| Small | a fix with a failing test, a typo, docs only, tests only, a small clean-up in one area | no worth-doing "
+    "check, no design; build with a failing test first; one review by the other tool",
+    "the affected tests; CI; merge |",
+    "| Medium | a behaviour change or small feature inside one area | a short plan instead of a design; a worth-doing "
+    "check only if it adds a command, a setting or a file format; one review, **one fix round**, a final look |",
+    "| Full | a new feature, a format change, anything across several parts | the full process: worth-doing check, "
+    "design read by the other tool",
+    "build, review, fix rounds, final review, all tests |",
+    "**Risk beats size.** Security, credentials and private data, money, deletion, releases, gate settings and public "
+    "file formats always get the full process.",
+    '**Work that outgrows its size is re-sized:** a written "narrow, stop or move up" decision.',
+    "rough review limits, not targets",
+    "**small:** about 150 changed lines, or a second fix round;",
+    "**medium:** about 600 changed lines, or a second fix round.",
+    "**Medium keeps one fix round,**",
+    "**The size is written into the work order:** `agenttalk send ... --meta size=small`",
+]
+
+
+@pytest.mark.parametrize("shape_index", [0, 1, 2])
+def test_7_the_team_policy_keeps_the_agreed_work_sizes_triggers_and_risk_list(shape_index, tmp_path) -> None:
+    shape = _table("shapes")[shape_index]
+    policy = _render_files(tmp_path / "t", shape, "acceptEdits")[tmp_path / "t" / "TEAM-POLICY.md"]
+    flat = re.sub(r"[ \t]*\n[ \t]*(?![|\-#\n])", " ", policy)  # wrapped lines joined; table rows and bullets kept
+    missing = [rule for rule in WORK_SIZES if rule not in flat]
+    assert not missing, missing
+    assert flat.index("Risk beats size") < flat.index(LABEL)  # the label covers the work-size rules too
+    assert "W5" not in policy and "W12" not in policy  # the policy names no step of the wizard a seat never sees
+
+
 # Plain-language advice to end a process, not only the command names above (the maintainers' read: "stop it if it
 # runs" slipped through). Stopping a seat by relaying the person's release (W11) names a seat, not a process.
 PROCESS_ENDING = re.compile(
