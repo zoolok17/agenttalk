@@ -102,6 +102,11 @@ Commands are shown in the PowerShell form, because Windows with PowerShell 7 is 
 for. `<team>` is the team folder, `<lead>` your own seat name, `<seat>` another seat, and `$env:AGENTTALK_PY` the
 full path of the Python that has agenttalk (the README's install steps set it).
 
+**Filling in a value.** Each value you fill into a command or a script (a path, a folder, a reason) goes between
+single quotes, as the commands show, and you write each single quote inside it twice: `C:\Users\O'Brien\agenttalk-env`
+becomes `'C:\Users\O''Brien\agenttalk-env'`. Never put a filled value between double quotes: there PowerShell would
+run a `$(...)` in it and read a `$` or a backquote as its own, so a folder name could run a command.
+
 ### W1. Promise first, then ask before running anything
 
 > **Tell your human:** "Nothing about the team is set up, and no assistant is started, before you say yes to the
@@ -116,9 +121,9 @@ Show this block before you run any of it. The first three lines only look a prog
 (Get-Command git -ErrorAction SilentlyContinue).Source
 (Get-Command claude -ErrorAction SilentlyContinue).Source
 (Get-Command codex -ErrorAction SilentlyContinue).Source
-& "<git>" --version
-& "<claude>" --version
-& "<codex>" --version
+& '<git>' --version
+& '<claude>' --version
+& '<codex>' --version
 & $env:AGENTTALK_PY -I -m agenttalk --version
 ```
 
@@ -200,7 +205,7 @@ What you propose depends on the confirmed assistants:
 
 <!-- wizard:facts -->
 ```powershell
-Set-Location -LiteralPath "<team>"
+Set-Location -LiteralPath '<team>'
 & $env:AGENTTALK_PY -I -m agenttalk doctor
 & $env:AGENTTALK_PY -I -m agenttalk whoami
 ```
@@ -308,8 +313,8 @@ any seat, or for you, to widen a permission.
 
 <!-- wizard:preflight -->
 ```powershell
-& $env:AGENTTALK_PY -I -m agenttalk --root "<team>" roster --json
-& $env:AGENTTALK_PY -I -m agenttalk --root "<team>" status
+& $env:AGENTTALK_PY -I -m agenttalk --root '<team>' roster --json
+& $env:AGENTTALK_PY -I -m agenttalk --root '<team>' status
 ```
 
 Look also into each seat folder for an instruction file (`CLAUDE.md`, `CLAUDE.local.md` or `AGENTS.md`). Then
@@ -334,12 +339,12 @@ succeed.
 
 <!-- wizard:build -->
 ```powershell
-& $env:AGENTTALK_PY -I -m agenttalk init --path "<team>" --agents <lead>
-& $env:AGENTTALK_PY -I -m agenttalk --root "<team>" roster add <lead> --role lead
-& $env:AGENTTALK_PY -I -m agenttalk --root "<team>" roster set-role <lead> lead
-& $env:AGENTTALK_PY -I -m agenttalk --root "<team>" roster set-operator-facing <lead>
-& $env:AGENTTALK_PY -I -m agenttalk --root "<team>" roster add <seat> --role <role> --group <group>
-& $env:AGENTTALK_PY -I -m agenttalk --root "<team>" scratch root --for <seat>
+& $env:AGENTTALK_PY -I -m agenttalk init --path '<team>' --agents <lead>
+& $env:AGENTTALK_PY -I -m agenttalk --root '<team>' roster add <lead> --role lead
+& $env:AGENTTALK_PY -I -m agenttalk --root '<team>' roster set-role <lead> lead
+& $env:AGENTTALK_PY -I -m agenttalk --root '<team>' roster set-operator-facing <lead>
+& $env:AGENTTALK_PY -I -m agenttalk --root '<team>' roster add <seat> --role <role> --group <group>
+& $env:AGENTTALK_PY -I -m agenttalk --root '<team>' scratch root --for <seat>
 & $env:AGENTTALK_PY -I -m agenttalk install-skills --dry-run
 & $env:AGENTTALK_PY -I -m agenttalk install-skills
 ```
@@ -364,7 +369,7 @@ Your human applies any permission setting, or any increase, themselves. Then the
 
 <!-- wizard:start -->
 ```powershell
-& "<team>\start-team.ps1"
+& '<team>\start-team.ps1'
 ```
 
 Run it once at a time: a second run started while one is still going stops with "another start-team run is in
@@ -397,7 +402,7 @@ Your human decides; you relay the decision to this team's store, with their reas
 
 <!-- wizard:release -->
 ```powershell
-& $env:AGENTTALK_PY -I -m agenttalk --root "<team>" release --from <lead> --to <seat> --relay-human -m "<reason>"
+& $env:AGENTTALK_PY -I -m agenttalk --root '<team>' release --from <lead> --to <seat> --relay-human -m '<reason>'
 ```
 
 Sending is not stopping: the command prints "released ... (stood down)" as soon as the message is sent. Then read the
@@ -405,7 +410,7 @@ seat's line, now and again a little later:
 
 <!-- wizard:status -->
 ```powershell
-& $env:AGENTTALK_PY -I -m agenttalk --root "<team>" status
+& $env:AGENTTALK_PY -I -m agenttalk --root '<team>' status
 ```
 
 Report exactly what it shows, in this form:
@@ -535,10 +540,8 @@ Instructions for assistants; not a technical restriction.
 Instructions for assistants; not a technical restriction.
 ```
 
-**Values in the scripts.** Each value you fill into a script goes between single quotes, as the templates show, and you
-write each single quote inside it twice: `C:\Users\O'Brien\agenttalk-env` becomes
-`'C:\Users\O''Brien\agenttalk-env'`. Never put a filled value between double quotes, where PowerShell would read
-a `$` or a backquote in it.
+**Values in the scripts** follow the rule at the start of this section: between single quotes, as the templates
+show, with each single quote inside a value written twice; never between double quotes.
 
 **The start script** (`<team>\start-team.ps1`). It is step 5b's script with three changes: every launch line carries
 the full program path and, for Claude, the chosen `--permission-mode`; whether a seat already runs is asked of
@@ -748,7 +751,7 @@ fields of the seat's own row in `agenttalk status --json`, as `status` gives the
 When it stops, it names the seat, says how long ago `status` last heard from it (or when the earlier start began),
 and starts nothing.
 
-**`-ConfirmStopped`.** `& "<team>\start-team.ps1" -ConfirmStopped claude-dev-1` lifts that hold for exactly the
+**`-ConfirmStopped`.** `& '<team>\start-team.ps1' -ConfirmStopped claude-dev-1` lifts that hold for exactly the
 seats it names, after your human has checked, in `agenttalk status` and the process list, that each no longer runs
 and has stopped it if it did. It is never a default, and it names seats, never "all". Ask your human to run it;
 never pass it yourself.

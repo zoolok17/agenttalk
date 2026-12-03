@@ -17,7 +17,6 @@ import ctypes
 import json
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -123,10 +122,37 @@ def _fill(text: str, values: dict) -> str:
     return text
 
 
+def _ps_words(line: str) -> list[str]:
+    """The words of a filled PowerShell command line, as PowerShell reads them: bare words, and single-quoted strings in
+    which '' is one quote. A double-quoted string is refused: PowerShell would run a $(...) or read a $ inside it."""
+    words, i = [], 0
+    while i < len(line):
+        if line[i].isspace():
+            i += 1
+            continue
+        word = ""
+        while i < len(line) and not line[i].isspace():
+            assert line[i] != '"', f"a double-quoted string in {line!r}"
+            if line[i] == "'":
+                end = i + 1
+                while True:
+                    end = line.index("'", end)
+                    if line[end + 1 : end + 2] != "'":
+                        break
+                    end += 2
+                word += line[i + 1 : end].replace("''", "'")
+                i = end + 1
+            else:
+                word += line[i]
+                i += 1
+        words.append(word)
+    return words
+
+
 def _argv(line: str, values: dict) -> list[str]:
-    filled = _fill(line, values)
+    filled = _fill(line, _script_values(values))
     assert filled.startswith(PREFIX), filled
-    rest = shlex.split(filled[len(PREFIX) :])
+    rest = _ps_words(filled[len(PREFIX) :])
     assert not [part for part in rest if re.search(r"<[a-z][^>]*>", part)], f"a placeholder is left in {filled!r}"
     return rest
 
@@ -141,9 +167,72 @@ def _cli(capsys, argv: list[str]) -> tuple[int, str]:
     return rc, captured.out + captured.err
 
 
+# A value a person gives or the wizard finds may hold anything Windows allows in a folder name. Between double quotes
+# PowerShell would run the $(...), read $m as a variable and `t as a tab; between single quotes it is text.
+HOSTILE = "[1] $(New-Item wizard-canary) `t $m O'B"  # short: the store's message paths must stay under 260
+
+
+def test_1_no_filled_value_goes_between_double_quotes() -> None:
+    section = _section()
+    code = re.findall(r"<!-- wizard:[a-z-]+ -->\n```powershell\n(.*?)\n```", section, re.S)
+    prose = re.sub(r"```.*?```", "", section, flags=re.S)
+    code += [span for span in re.findall(r"`([^`\n]+)`", prose) if span.startswith(("& ", "Set-Location"))]
+    loose = [m.group(0) for text in code for m in re.finditer(r'"[^"\n]*<[a-z][^>]*>[^"\n]*"', text)]
+    assert not loose, loose
+    assert RULE_QUOTES in _prose()
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's commands are PowerShell; checked on Windows")
+def test_1_a_filled_value_is_never_read_as_powershell(tmp_path) -> None:
+    """Every wizard line that takes a value, filled with folder names and a reason that hold $(...), $m, a
+    backquote, brackets and an apostrophe, and run by the real PowerShell: nothing in a value runs, and each command
+    gets exactly the value given."""
+    tools = _stand_ins(tmp_path / f"tools {HOSTILE}", dict.fromkeys(STAND_IN, "answers"))
+    team = tmp_path / f"t {HOSTILE}"
+    team.mkdir()
+    (team / "start-team.ps1").write_text("Write-Output 'START STAND-IN RAN'\n", encoding="utf-8")
+    reason = f"paused {HOSTILE}"
+    values = {
+        **{name: str(tools / f"{name}.cmd") for name in STAND_IN},
+        "team": str(team),
+        "lead": "claude-lead",
+        "seat": "claude-dev-1",
+        "role": "builder",
+        "group": "builders",
+        "reason": reason,
+    }
+    lines = [line for line in _lines("detect") if "<" in line]
+    lines += [line for line in _lines("build") if "install-skills" not in line and "--role lead" not in line]
+    lines += [line for line in _lines("facts") if "doctor" not in line]
+    lines += _lines("preflight") + _lines("release") + _lines("status") + _lines("start")
+    script = tmp_path / "lines.ps1"
+    script.write_text("\n".join(_fill(line, _script_values(values)) for line in lines) + "\n", encoding="utf-8")
+    work = tmp_path / "work"
+    work.mkdir()
+    env = {**_script_env(tmp_path), "AGENTTALK_PY": sys.executable, "PYTHONUTF8": "1"}
+    run = subprocess.run(
+        ["pwsh", "-NoProfile", "-NonInteractive", "-File", str(script)],  # noqa: S603
+        cwd=work,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=300,
+    )
+    out = run.stdout + run.stderr
+    assert not [str(p) for p in tmp_path.rglob("wizard-canary*")] and not (REPO / "wizard-canary").exists(), out
+    for version in STAND_IN.values():
+        assert version in out, out
+    assert re.search(rf"^root:\s+{re.escape(str(team))}$", out, re.M), out  # Set-Location went to the exact folder
+    assert (team / ".agenttalk").is_dir() and "claude-dev-1" in _roster(team)["agents"], out
+    released = [m for m in Store(team).messages_for("claude-dev-1") if m.kind == "release"]
+    assert [m.body for m in released] == [reason], out
+    assert "START STAND-IN RAN" in out, out
+
+
 def _location(line: str, team: Path) -> str:
     """The folder a Set-Location line of the wizard goes to: its last word, filled."""
-    return _fill(line.split()[-1].strip("'\""), {"team": str(team)})
+    return _ps_words(_fill(line, _script_values({"team": str(team)})))[-1]
 
 
 def _seat_line(status: str, seat: str) -> str:
@@ -347,7 +436,7 @@ RULE_QUOTES = "write each single quote inside it twice"
 
 
 def _script_values(values: dict) -> dict:
-    """The values as the lead puts them into a script: by the brief's quoting rule while the brief states it."""
+    """The values as the lead puts them into a command or script: by the brief's quoting rule while it states it."""
     if RULE_QUOTES in _prose():
         return {key: value.replace("'", "''") for key, value in values.items()}
     return values
@@ -2007,8 +2096,8 @@ def _detect(folder: Path, *, consent: bool, tmp: Path) -> dict[str, str]:
         names = re.findall(r"<(\w+)>", line)
         if any(not found.get(name) for name in names):
             continue  # a program that was not found is not run
-        out = pwsh(_fill(line, {name: found[name] for name in names}))
-        version = re.fullmatch(r'& "<(\w+)>" --version', line.strip())
+        out = pwsh(_fill(line, _script_values({name: found[name] for name in names})))
+        version = re.fullmatch(r"& '<(\w+)>' --version", line.strip())
         if version:
             result[version.group(1)] = "answered" if out.returncode == 0 and out.stdout.strip() else "failed"
         elif "agenttalk --version" in line:
