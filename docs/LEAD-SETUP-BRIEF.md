@@ -539,7 +539,8 @@ a `$` or a backquote in it.
 **The start script** (`<team>\start-team.ps1`). It is step 5b's script with three changes: every launch line carries
 the full program path and, for Claude, the chosen `--permission-mode`; whether a seat already runs is asked of
 `status` first; and a recorded process that looks like the seat while `status` says it is not alive is a conflict
-that stops the script, never a silent skip. So is a recorded process that cannot be checked, because its pid file holds no valid process number, or
+that stops the script, never a silent skip. A `status` that cannot answer (it fails, prints nothing, or prints no list
+of seats) stops the script too. So is a recorded process that cannot be checked, because its pid file holds no valid process number, or
 the process list or that process's command line cannot be read: the script names the seat and what it could not check. Every seat is
 checked before any starts, so a stop leaves nothing started. There is no stop script: stopping is W11. Fill `<env>`
 (the folder of the environment that has agenttalk), `<claude>`, `<codex>` and `<mode>`. The two `Add-Seat` lines are
@@ -564,7 +565,17 @@ Remove-Item Env:AGENTTALK_SELF -ErrorAction SilentlyContinue
 function Q([string]$s) { '"' + $s + '"' }
 
 function Test-Alive([string]$Name) {
-    $rows = (& $Py -I -m agenttalk --root $Team status --json | ConvertFrom-Json).agents
+    # Without a clear answer from status, a running seat could look stopped and be started twice.
+    $cannot = "could not ask agenttalk which seats are running"
+    $then = "Nothing was started; run agenttalk status yourself and fix what it reports before you start the team again."
+    $text = (& $Py -I -m agenttalk --root $Team status --json) -join "`n"
+    if ($LASTEXITCODE -ne 0) { throw "$cannot (agenttalk status ended with exit code $LASTEXITCODE). $then" }
+    if (-not $text.Trim()) { throw "$cannot (agenttalk status printed nothing). $then" }
+    try { $status = $text | ConvertFrom-Json } catch { throw "$cannot (agenttalk status did not print JSON). $then" }
+    $rows = $status.agents
+    if ($rows -isnot [array] -or @($rows | Where-Object { $_.name -isnot [string] }).Count -gt 0) {
+        throw "$cannot (agenttalk status printed no list of seats). $then"
+    }
     $row = $rows | Where-Object { $_.name -eq $Name }
     return [bool]($row -and (($row.waiting -and -not $row.waiting_stale) -or $row.stale -eq $false))
 }

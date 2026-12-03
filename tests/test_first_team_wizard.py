@@ -880,6 +880,44 @@ def test_5_a_recorded_pid_that_is_not_a_valid_process_number_stops_the_script_be
     assert sorted(p.name for p in (lead.team / "pids").glob("*.pid")) == ["claude-dev-2.pid"]
 
 
+# What the stand-in `agenttalk status --json` prints, and its exit code. The script calls it as `& $Py ...`; an alias
+# named by that full path wins over the program, so the real script asks the stand-in and nothing real runs.
+STATUS_ANSWERS = {
+    "non-zero-exit": ("'{\"agents\": []}'", 2),
+    "empty": ("", 0),
+    "not-json": ("'not json'", 0),
+    "no-agents": ('\'{"session_id": "s"}\'', 0),
+    "agents-not-a-list": ('\'{"agents": "claude-dev-1"}\'', 0),
+    "rows-without-names": ('\'{"agents": [{"role": "builder"}]}\'', 0),
+}
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+@pytest.mark.parametrize("case", list(STATUS_ANSWERS))
+def test_5_a_status_call_that_cannot_answer_stops_the_script_before_any_launch(lead, tmp_path, case) -> None:
+    assert lead.walk() == "built"
+    env_dir = tmp_path / "stand-in-env"
+    script = lead.team / "start-team.ps1"
+    script.write_text(
+        _start_script(lead.seats, env=str(env_dir), claude="claude", codex="codex", mode="acceptEdits"),
+        encoding="utf-8",
+    )
+    output, code = STATUS_ANSWERS[case]
+    py = str(env_dir / "Scripts" / "python.exe").replace("'", "''")
+    stand_ins = (
+        f"function global:Fake-Status {{ Write-Host 'STAND-IN STATUS'; {output}; $global:LASTEXITCODE = {code} }}; "
+        f"Set-Alias -Name '{py}' -Value Fake-Status -Scope Global; "
+        "function Start-Process { Write-Host 'STAND-IN START'; [pscustomobject]@{ Id = 999999 } }"
+    )
+    run = _run_with_query(script, stand_ins, _script_env(tmp_path))
+    out = run.stdout + run.stderr
+    assert "STAND-IN STATUS" in out, out  # the stand-in, not a real program, answered
+    assert run.returncode != 0, out
+    assert "could not ask agenttalk which seats are running" in out and "Nothing was started" in out, out
+    assert "STAND-IN START" not in out, out
+    assert not list((lead.team / "pids").glob("*.pid"))
+
+
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
 def test_5_a_recorded_look_alike_process_that_status_does_not_show_alive_stops_the_script(lead, tmp_path) -> None:
     script = _script_with_a_record(lead, "claude-dev-2")
