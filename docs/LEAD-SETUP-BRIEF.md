@@ -531,6 +531,11 @@ Instructions for assistants; not a technical restriction.
 Instructions for assistants; not a technical restriction.
 ```
 
+**Values in the scripts.** Each value you fill into a script goes between single quotes, as the templates show, and you
+write each single quote inside it twice: `C:\Users\O'Brien\agenttalk-env` becomes
+`'C:\Users\O''Brien\agenttalk-env'`. Never put a filled value between double quotes, where PowerShell would read
+a `$` or a backquote in it.
+
 **The start script** (`<team>\start-team.ps1`). It is step 5b's script with three changes: every launch line carries
 the full program path and, for Claude, the chosen `--permission-mode`; whether a seat already runs is asked of
 `status` first; and a recorded process that looks like the seat while `status` says it is not alive is a conflict
@@ -594,8 +599,8 @@ function Start-Seat($Seat) {
     Write-Host "$Name started (pid $($p.Id))"
 }
 
-Add-Seat '<claude seat>' 'claude' "$Team\seats\<claude seat>" @((Q $Claude), '--permission-mode', $Mode)
-Add-Seat '<codex seat>' 'codex' "$Team\seats\<codex seat>" @((Q $Codex), '-a', 'never', '-s', 'workspace-write', '-C', (Q "$Team\seats\<codex seat>"), '--add-dir', (Q "$Team\.agenttalk"), '--add-dir', (Q $Scratch))
+Add-Seat '<claude seat>' 'claude' (Join-Path $Team 'seats\<claude seat>') @((Q $Claude), '--permission-mode', $Mode)
+Add-Seat '<codex seat>' 'codex' (Join-Path $Team 'seats\<codex seat>') @((Q $Codex), '-a', 'never', '-s', 'workspace-write', '-C', (Q (Join-Path $Team 'seats\<codex seat>')), '--add-dir', (Q "$Team\.agenttalk"), '--add-dir', (Q $Scratch))
 
 # Every seat is checked before any starts: a seat that cannot be checked stops the script with nothing started.
 $ToStart = @()

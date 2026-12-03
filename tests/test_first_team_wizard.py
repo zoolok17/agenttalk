@@ -333,8 +333,18 @@ def _render_files(
             _fill(_with_block(_block("seat-block"), shape), {"seat": seat, "role": role, "team": str(team)}) + "\n"
         )
     files[team / "start-team.ps1"] = _start_script(seats, env=env, claude=claude, codex=codex, mode=mode)
-    files[team / "check-team.ps1"] = _fill(_block("check-script"), {"env": env}) + "\n"
+    files[team / "check-team.ps1"] = _fill(_block("check-script"), _script_values({"env": env})) + "\n"
     return files
+
+
+RULE_QUOTES = "write each single quote inside it twice"
+
+
+def _script_values(values: dict) -> dict:
+    """The values as the lead puts them into a script: by the brief's quoting rule while the brief states it."""
+    if RULE_QUOTES in _prose():
+        return {key: value.replace("'", "''") for key, value in values.items()}
+    return values
 
 
 def _start_script(seats: list[str], *, env: str, claude: str, codex: str, mode: str) -> str:
@@ -345,7 +355,7 @@ def _start_script(seats: list[str], *, env: str, claude: str, codex: str, mode: 
         elif "<codex seat>" in line:
             out += [line.replace("<codex seat>", seat) for seat in seats if seat.startswith("codex")]
         else:
-            out.append(_fill(line, {"env": env, "claude": claude, "codex": codex, "mode": mode}))
+            out.append(_fill(line, _script_values({"env": env, "claude": claude, "codex": codex, "mode": mode})))
     return "\n".join(out) + "\n"
 
 
@@ -599,7 +609,7 @@ def test_5_every_launch_line_carries_its_full_path_and_claude_lines_the_chosen_m
     for name, line in lines.items():
         if name.startswith("codex"):
             assert "(Q $Codex)" in line and "'--permission-mode'" not in line
-            assert f"'-C', (Q \"$Team\\seats\\{name}\")" in line
+            assert f"'-C', (Q (Join-Path $Team 'seats\\{name}'))" in line
             assert "'--add-dir', (Q \"$Team\\.agenttalk\")" in line and "'--add-dir', (Q $Scratch)" in line
             assert "'-s', 'workspace-write'" in line
         else:
@@ -847,6 +857,67 @@ def test_5_a_recorded_look_alike_process_that_status_does_not_show_alive_stops_t
         assert (lead.team / "pids" / "claude-dev-2.pid").read_text(encoding="utf-8") == "4242"
     finally:
         _stop_started(lead.team, {"claude-dev-2.pid"})
+
+
+PARSE = r"""
+$errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($args[0], [ref]$null, [ref]$errors)
+$values = @{}
+$assignment = [System.Management.Automation.Language.AssignmentStatementAst]
+foreach ($a in $ast.FindAll({ param($n) $n -is $assignment }, $false)) {
+    $name = $a.Left.VariablePath.UserPath
+    if ($name -in 'Py', 'Claude', 'Codex', 'Mode') { $values[$name] = $a.Right.Expression.Value }
+}
+@{ errors = @($errors | ForEach-Object { $_.Message }); values = $values } | ConvertTo-Json -Compress
+"""
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+def test_5_an_apostrophe_in_any_supplied_path_is_rendered_safely_and_the_scripts_run(tmp_path, capsys) -> None:
+    import _winapi
+
+    team = tmp_path / "O'Brien team"
+    team.mkdir()
+    lead = Lead(capsys, team, tmp_path / "skills")
+    assert lead.walk() == "built"
+    venv = Path(sys.executable).parent.parent
+    env_link = tmp_path / "O'Brien env"  # a junction to the test's own environment, so its Python really runs
+    _winapi.CreateJunction(str(venv), str(env_link))
+    try:
+        values = {
+            "env": str(env_link),
+            "claude": r"C:\Users\O'Brien\.local\bin\claude.exe",
+            "codex": r"C:\Users\O'Brien\AppData\codex.exe",
+        }
+        files = _render_files(team, lead.shape, "acceptEdits", **values)
+        for name in ("start-team.ps1", "check-team.ps1"):
+            (team / name).write_text(files[team / name], encoding="utf-8")
+        parse = tmp_path / "parse.ps1"
+        parse.write_text(PARSE, encoding="utf-8")
+        env = _script_env(tmp_path)
+        expected = {
+            "Py": str(env_link) + r"\Scripts\python.exe",
+            "Claude": values["claude"],
+            "Codex": values["codex"],
+            "Mode": "acceptEdits",
+        }
+        for name, want in (("start-team.ps1", expected), ("check-team.ps1", {"Py": expected["Py"]})):
+            out = subprocess.run(
+                ["pwsh", "-NoProfile", "-NonInteractive", "-File", str(parse), str(team / name)],  # noqa: S603
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            parsed = json.loads(out.stdout)
+            assert parsed["errors"] == [], (name, parsed["errors"])
+            assert parsed["values"] == want, (name, parsed["values"])
+        check = _pwsh(team / "check-team.ps1", env)
+        assert check.returncode == 0, check.stdout + check.stderr
+        for seat in lead.seats:
+            assert _seat_line(check.stdout, seat)
+    finally:
+        os.rmdir(env_link)  # removes the junction only, never the environment it points to
 
 
 def _status(lead: Lead) -> str:
