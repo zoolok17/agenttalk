@@ -785,10 +785,13 @@ def _script_env(tmp_path: Path) -> dict:
     }
 
 
-def _run_with_query(script: Path, query: str, env: dict) -> subprocess.CompletedProcess:
+def _run_with_query(script: Path, query: str, env: dict, script_args: str = "") -> subprocess.CompletedProcess:
     # The script's own error message, printed whole: PowerShell's error view would wrap it at the console width.
     path = str(script).replace(chr(39), chr(39) * 2)
-    command = f"{query}; try {{ . '{path}' }} catch {{ [Console]::Error.WriteLine($_.Exception.Message); exit 1 }}"
+    command = (
+        f"{query}; try {{ . '{path}' {script_args} }} "
+        "catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }"
+    )
     return subprocess.run(
         ["pwsh", "-NoProfile", "-NonInteractive", "-Command", command],  # noqa: S603
         env=env,
@@ -919,16 +922,24 @@ def test_5_a_status_call_that_cannot_answer_stops_the_script_before_any_launch(l
 
 
 # One status row per seat, with the liveness fields as `agenttalk status --json` gives them (checked on master in a
-# throwaway store): registered but never started, alive (a fresh heartbeat and a live waiting marker), and stopped
-# (its heartbeat older than the 60-second stale limit, no live waiting marker).
-NEVER_STARTED = {"heartbeat": None, "stale": None, "waiting": None, "waiting_stale": None}
+# throwaway store): registered but never started, alive (a fresh heartbeat and a live waiting marker), and stale (its
+# heartbeat older than the 60-second stale limit, no live waiting marker). Stale is not proof that the seat stopped.
+NEVER_STARTED = {"heartbeat": None, "last_seen_seconds": None, "stale": None, "waiting": None, "waiting_stale": None}
 ALIVE = {
     "heartbeat": "2026-12-03T14:43:08Z",
+    "last_seen_seconds": 1.5,
     "stale": False,
     "waiting": {"mode": "wrapper-loop"},
     "waiting_stale": False,
 }
-STOPPED = {"heartbeat": "2026-12-03T10:00:00Z", "stale": True, "waiting": None, "waiting_stale": None}
+STALE = {
+    "heartbeat": "2026-12-03T10:00:00Z",
+    "last_seen_seconds": 4000.2,
+    "stale": True,
+    "waiting": None,
+    "waiting_stale": None,
+}
+QUERY_GONE = "function Get-CimInstance { [CmdletBinding()] param([Parameter(Position = 0)] $ClassName, $Filter) }"
 SEATS = ["claude-dev-1", "claude-dev-2", "codex-rev"]
 # A stand-in that only says what it would start: nothing real starts.
 START_STAND_IN = (
@@ -942,7 +953,17 @@ def _rows(**per_seat) -> str:
     return "'" + json.dumps({"agents": rows}).replace("'", "''") + "'"
 
 
-def _run_with_status(lead: Lead, tmp_path: Path, output: str, code: int = 0) -> str:
+def _run_with_status(
+    lead: Lead,
+    tmp_path: Path,
+    output: str,
+    code: int = 0,
+    *,
+    pids: dict | None = None,
+    query: str = "",
+    script_args: str = "",
+    asks_status: bool = True,
+) -> str:
     assert lead.walk() == "built"
     env_dir = tmp_path / "stand-in-env"
     script = lead.team / "start-team.ps1"
@@ -950,14 +971,18 @@ def _run_with_status(lead: Lead, tmp_path: Path, output: str, code: int = 0) -> 
         _start_script(lead.seats, env=str(env_dir), claude="claude", codex="codex", mode="acceptEdits"),
         encoding="utf-8",
     )
+    for seat, value in (pids or {}).items():
+        (lead.team / "pids").mkdir(exist_ok=True)
+        (lead.team / "pids" / f"{seat}.pid").write_text(value, encoding="utf-8")
     py = str(env_dir / "Scripts" / "python.exe").replace("'", "''")
     stand_ins = (
         f"function global:Fake-Status {{ Write-Host 'STAND-IN STATUS'; {output}; $global:LASTEXITCODE = {code} }}; "
-        f"Set-Alias -Name '{py}' -Value Fake-Status -Scope Global; " + START_STAND_IN
+        f"Set-Alias -Name '{py}' -Value Fake-Status -Scope Global; " + START_STAND_IN + (f"; {query}" if query else "")
     )
-    run = _run_with_query(script, stand_ins, _script_env(tmp_path))
+    run = _run_with_query(script, stand_ins, _script_env(tmp_path), script_args)
     out = run.stdout + run.stderr
-    assert "STAND-IN STATUS" in out, out  # the stand-in, not a real program, answered
+    if asks_status:
+        assert "STAND-IN STATUS" in out, out  # the stand-in, not a real program, answered
     return out if run.returncode == 0 else f"exit {run.returncode}\n{out}"
 
 
@@ -974,12 +999,12 @@ UNCHECKABLE_ROWS = {
         "its row in agenttalk status does not say whether it runs",
     ),
     "an-unknown-value": (
-        {**dict.fromkeys(SEATS, NEVER_STARTED), "claude-dev-2": {**STOPPED, "stale": "maybe"}},
+        {**dict.fromkeys(SEATS, NEVER_STARTED), "claude-dev-2": {**STALE, "stale": "maybe"}},
         "claude-dev-2",
         "its row in agenttalk status does not say whether it runs",
     ),
     "a-heartbeat-without-a-stale-answer": (
-        {**dict.fromkeys(SEATS, NEVER_STARTED), "codex-rev": {**STOPPED, "stale": None}},
+        {**dict.fromkeys(SEATS, NEVER_STARTED), "codex-rev": {**STALE, "stale": None}},
         "codex-rev",
         "its row in agenttalk status does not say whether it runs",
     ),
@@ -1000,14 +1025,100 @@ def test_5_a_seat_whose_status_row_does_not_confirm_it_stopped_stops_the_script_
     assert not list((lead.team / "pids").glob("*.pid"))
 
 
+# A seat starts only when its absence is proven: never started with no pid record, or stale with a pid record whose
+# process is gone, or stale and named by the person in -ConfirmStopped after checking. Each case: the status rows,
+# planted pid records, the process-query stand-in, the script's arguments, and what must happen.
+_WITH_DEV2 = {"claude-dev-1": NEVER_STARTED, "codex-rev": NEVER_STARTED}
+STALE_CASES = {
+    "stale-without-a-pid-record": (
+        {**_WITH_DEV2, "claude-dev-2": STALE},
+        {},
+        "",
+        "",
+        ("stop", "claude-dev-2", "could not confirm it stopped"),
+    ),
+    "stale-with-a-pid-record-whose-process-is-gone": (
+        {**_WITH_DEV2, "claude-dev-2": STALE},
+        {"claude-dev-2": "4242"},
+        QUERY_GONE,
+        "",
+        ("start", SEATS, []),
+    ),
+    "stale-with-a-pid-record-whose-process-still-runs": (
+        {**_WITH_DEV2, "claude-dev-2": STALE},
+        {"claude-dev-2": "4242"},
+        QUERY_LOOK_ALIKE,
+        "",
+        ("stop", "claude-dev-2", "could not confirm it stopped"),
+    ),
+    "stale-without-a-pid-record-confirmed-by-the-person": (
+        {**_WITH_DEV2, "claude-dev-2": STALE},
+        {},
+        "",
+        "-ConfirmStopped claude-dev-2",
+        ("start", SEATS, []),
+    ),
+    "confirmed-for-one-of-two-stale-seats": (
+        {"claude-dev-1": STALE, "claude-dev-2": STALE, "codex-rev": NEVER_STARTED},
+        {},
+        "",
+        "-ConfirmStopped claude-dev-2",
+        ("stop", "claude-dev-1", "could not confirm it stopped"),
+    ),
+    "confirmed-for-another-seat": (
+        {**_WITH_DEV2, "claude-dev-2": STALE},
+        {},
+        "",
+        "-ConfirmStopped claude-dev-1",
+        ("stop", "claude-dev-2", "could not confirm it stopped"),
+    ),
+    "never-started-with-a-pid-record": (
+        dict.fromkeys(SEATS, NEVER_STARTED),
+        {"claude-dev-2": "4242"},
+        QUERY_GONE,
+        "",
+        ("stop", "claude-dev-2", "could not be checked"),
+    ),
+    "confirm-names-no-seat-of-this-script": (
+        {**_WITH_DEV2, "claude-dev-2": STALE},
+        {},
+        "",
+        "-ConfirmStopped all",
+        ("stop", "all", "not a seat"),
+    ),
+    "alive-is-not-started": (
+        {**_WITH_DEV2, "claude-dev-2": ALIVE},
+        {},
+        "",
+        "",
+        ("start", ["claude-dev-1", "codex-rev"], ["claude-dev-2"]),
+    ),
+}
+
+
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
-def test_5_seats_that_status_confirms_stopped_or_never_started_start_and_an_alive_one_does_not(lead, tmp_path) -> None:
+@pytest.mark.parametrize("case", list(STALE_CASES))
+def test_5_a_seat_starts_only_when_its_absence_is_proven(lead, tmp_path, case) -> None:
+    rows, pids, query, script_args, expect = STALE_CASES[case]
+    asks_status = case != "confirm-names-no-seat-of-this-script"  # a name that is no seat is refused before status
     out = _run_with_status(
-        lead, tmp_path, _rows(**{"claude-dev-1": NEVER_STARTED, "claude-dev-2": STOPPED, "codex-rev": ALIVE})
+        lead, tmp_path, _rows(**rows), pids=pids, query=query, script_args=script_args, asks_status=asks_status
     )
-    assert not out.startswith("exit "), out
-    assert "STAND-IN START" in out and "--for claude-dev-1 " in out and "--for claude-dev-2 " in out, out
-    assert "codex-rev is already running (status shows it alive)" in out and "--for codex-rev " not in out, out
+    if expect[0] == "stop":
+        _, seat, reason = expect
+        assert out.startswith("exit "), out
+        assert seat in out and reason in out and "Nothing was started" in out, out
+        if reason == "could not confirm it stopped":
+            assert "last heard from it 4000 seconds ago" in out, out  # how long ago it last reported
+        assert "STAND-IN START" not in out, out
+        assert sorted(p.name for p in (lead.team / "pids").glob("*.pid")) == sorted(f"{s}.pid" for s in pids)
+    else:
+        _, started, not_started = expect
+        assert not out.startswith("exit "), out
+        for seat in started:
+            assert f"--for {seat} " in out, out
+        for seat in not_started:
+            assert f"--for {seat} " not in out and f"{seat} is already running" in out, out
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")

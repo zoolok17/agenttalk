@@ -433,7 +433,8 @@ agenttalk cannot yet confirm that the program of <seat> has ended. Please decide
 Never say that the seat stopped. Never offer a restart, or run the start script, on the strength of `status`. Never
 read, drain or acknowledge the seat's messages to change its count: its held work is kept. Give no instruction to
 end processes. When your human has started the seat again, check it with a fresh request that must be answered under
-its own name. The emergency mode of `release` is never this wizard's choice, and the PID-based stop script of step 5
+its own name. If the start script then says it could not confirm that a seat stopped, give your human its message;
+only your human may run it again with `-ConfirmStopped` (W13). The emergency mode of `release` is never this wizard's choice, and the PID-based stop script of step 5
 is not part of it.
 
 ### W12. A single-vendor team (Claude only or Codex only)
@@ -550,6 +551,8 @@ patterns: repeat the first for each Claude seat and the second for each Codex se
 <!-- wizard:start-script -->
 ```powershell
 # start-team.ps1 - starts every wrapped seat of this team, hidden. Safe to run again.
+# -ConfirmStopped claude-dev-1,codex-rev: only after the person has checked that each named seat no longer runs.
+param([string[]]$ConfirmStopped = @())
 $ErrorActionPreference = 'Stop'
 $Team = $PSScriptRoot
 $Py = '<env>\Scripts\python.exe'
@@ -591,10 +594,12 @@ function Get-SeatState([string]$Name) {
         ($null -ne $waiting -and $waiting -isnot [System.Management.Automation.PSCustomObject])) {
         throw "$unclear (a value the script does not recognise). $hold"
     }
-    if ($stale -eq $false -or ($null -ne $waiting -and $waitingStale -eq $false)) { return 'alive' }
-    if ($null -ne $hb -and $stale -eq $true -and ($null -eq $waiting -or $waitingStale -eq $true)) { return 'stopped' }
-    if ($null -eq $hb -and $null -eq $stale -and $null -eq $waiting -and $null -eq $waitingStale) { return 'never started' }
-    throw "$unclear (a combination the script does not recognise). $hold"
+    $seen = [pscustomobject]@{ State = $null; LastSeen = $row.last_seen_seconds }
+    if ($stale -eq $false -or ($null -ne $waiting -and $waitingStale -eq $false)) { $seen.State = 'alive' }
+    elseif ($null -ne $hb -and $stale -eq $true -and ($null -eq $waiting -or $waitingStale -eq $true)) { $seen.State = 'stale' }
+    elseif ($null -eq $hb -and $null -eq $stale -and $null -eq $waiting -and $null -eq $waitingStale) { $seen.State = 'never started' }
+    else { throw "$unclear (a combination the script does not recognise). $hold" }
+    return $seen
 }
 
 function Test-Recorded([string]$Name) {
@@ -639,20 +644,37 @@ function Start-Seat($Seat) {
 Add-Seat '<claude seat>' 'claude' (Join-Path $Team 'seats\<claude seat>') @((Q $Claude), '--permission-mode', $Mode)
 Add-Seat '<codex seat>' 'codex' (Join-Path $Team 'seats\<codex seat>') @((Q $Codex), '-a', 'never', '-s', 'workspace-write', '-C', (Q (Join-Path $Team 'seats\<codex seat>')), '--add-dir', (Q "$Team\.agenttalk"), '--add-dir', (Q $Scratch))
 
-# Every seat is checked before any starts: a seat that cannot be checked stops the script with nothing started.
+# Every seat is checked before any starts, and a seat starts only when its absence is proven: never started with no
+# pid record, or stale with a pid record whose process is gone, or stale and named by the person in -ConfirmStopped.
+foreach ($Named in $ConfirmStopped) {
+    if (@($Seats | Where-Object { $_.Name -eq $Named }).Count -ne 1) {
+        throw "-ConfirmStopped names '$Named', which is not a seat this script starts. Nothing was started."
+    }
+}
 $ToStart = @()
 foreach ($Seat in $Seats) {
-    if ((Get-SeatState $Seat.Name) -eq 'alive') { Write-Host "$($Seat.Name) is already running (status shows it alive)"; continue }
-    if (Test-Recorded $Seat.Name) {
-        throw "$($Seat.Name) has a recorded process that looks like it, but status does not show it alive: check it before starting it again"
+    $Name = $Seat.Name
+    $seen = Get-SeatState $Name
+    if ($seen.State -eq 'alive') { Write-Host "$Name is already running (status shows it alive)"; continue }
+    $ago = if ($null -ne $seen.LastSeen) { "agenttalk status last heard from it $([int]$seen.LastSeen) seconds ago" } else { "agenttalk status has never heard from it" }
+    $check = "Nothing was started; look at agenttalk status and the process list, and stop it if it still runs"
+    if (Test-Recorded $Name) {
+        throw "$Name has a recorded process that looks like it, but status does not show it alive: could not confirm it stopped ($ago). $check, before you start it again."
+    }
+    $recorded = Test-Path "$Team\pids\$Name.pid"
+    if ($seen.State -eq 'never started' -and $recorded) {
+        throw "$Name could not be checked: agenttalk status shows it never started, but it has a pid record whose process is gone: the two disagree. $check, then remove $Team\pids\$Name.pid."
+    }
+    if ($seen.State -eq 'stale' -and -not $recorded -and $ConfirmStopped -notcontains $Name) {
+        throw "$Name could not confirm it stopped: $ago, and it has no recorded process to check. $check; then run this script again with -ConfirmStopped $Name."
     }
     $ToStart += $Seat
 }
 foreach ($Seat in $ToStart) { Start-Seat $Seat }
 ```
 
-**How the start script reads `status`.** It starts a seat only when `agenttalk status --json` confirms that the
-seat does not run. It reads four fields of the seat's own row, as `status` gives them (checked in a throwaway store):
+**How the start script reads `status`.** It starts a seat only when the seat's absence is proven. It reads four
+fields of the seat's own row in `agenttalk status --json`, as `status` gives them (checked in a throwaway store):
 
 - never started (added by `roster add`, never run): `"heartbeat": null, "stale": null, "waiting": null,
   "waiting_stale": null`;
@@ -660,14 +682,30 @@ seat does not run. It reads four fields of the seat's own row, as `status` gives
   "waiting_stale": false`;
 - stood down less than 60 seconds ago: `"stale": false, "waiting": null, "waiting_stale": null`. It still counts as
   running: wait a minute and run the script again;
-- stopped: `"stale": true, "waiting": null, "waiting_stale": null`.
+- stale: `"stale": true, "waiting": null, "waiting_stale": null`. Its heartbeat is more than 60 seconds old. That
+  is not proof that it stopped: a seat that still runs but stopped reporting looks the same.
 
-A seat with no row (never added to the roster), with one of these fields missing, or with any other value or
-combination could not be checked: the script stops, names the seat and starts nothing. On first setup every seat has
-its never-started row, because W8 adds each seat to the roster before the scripts are written. Two cases look exactly
-like a never-started seat: a seat run by hand without `agenttalk wrap`, and a seat whose heartbeat and health records
-are missing or damaged. For a seat this script started, its pid record still stops a second copy; never run a seat by
-hand that this script also starts.
+| What `status` and the pid record show | The script |
+|---|---|
+| running | reports it as already running and does not start it |
+| never started, and no pid record | starts it (first setup) |
+| never started, but a pid record | stops: the two disagree |
+| stale, and a pid record whose process is gone (or now belongs to another program) | starts it |
+| stale, and a pid record whose process still runs as this seat | stops: it could not confirm that the seat stopped |
+| stale, and no pid record | stops: it could not confirm that the seat stopped, unless the person named the seat in `-ConfirmStopped` |
+| no row (never added to the roster), a missing field, or any other value | stops: the seat could not be checked |
+
+When it stops, it names the seat, says how long ago `status` last heard from it, and starts nothing.
+
+**`-ConfirmStopped`.** `& "<team>\start-team.ps1" -ConfirmStopped claude-dev-1` lifts that hold for exactly the
+seats it names, after your human has checked, in `agenttalk status` and the process list, that each no longer runs
+and has stopped it if it did. It is never a default, and it names seats, never "all". Ask your human to run it;
+never pass it yourself.
+
+On first setup every seat has its never-started row, because W8 adds each seat to the roster before the scripts are
+written. Two cases look exactly like a never-started seat: a seat run by hand without `agenttalk wrap`, and a seat
+whose heartbeat and health records are missing or damaged. For a seat this script started, its pid record still stops
+a second copy; never run a seat by hand that this script also starts.
 
 What the launch lines allow: a Claude seat runs with the permission mode your human chose (step 10 explains the
 modes); a Codex seat writes only inside its own folder, the team's store and the scratch folder. A seat named in the
