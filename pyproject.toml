@@ -103,6 +103,7 @@ include = [
     "/docs/ops/lessons-lookup.md",
     "/docs/ops/scratch-hygiene.md",
     "/docs/playbook",
+    "/docs/profile",
     "/docs/reviews",
     "/docs/rfc-identity-authz.md",
     "/docs/skill-devkit-evolution-design.md",

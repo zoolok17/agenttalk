@@ -24,6 +24,9 @@ their first step.
 - references/plain-language.md - the plain-language voice for text a person reads
   (release notes and similar, documentation, code comments, interface text), with one
   length and structure rule per kind; agent-to-agent text is out of scope.
+- references/project-profile.md - the format of a project profile (areas, where a new thing goes,
+  what may use what, the reader note), its statuses and approval rule, and when the skills
+  `craft-code`, `review-code`, `refactor-code` and `definition-of-done` apply it.
 
 Do NOT invoke `_shared`. If you are choosing which capability to apply, read
 references/routing.md. If you are about to emit evidence, read references/evidence.md (your

@@ -36,7 +36,7 @@ perfect. Verify every claim against the real code; never review on "this looks r
 
 ## WALK — findings in priority order
 Spend effort top-down; a naming nit on broken data flow is wasted effort.
-1. [ ] **Design / architecture** — does this change belong here? Right layer, right approach?
+1. [ ] **Design / architecture** — does this change belong here? Right layer, right approach? If the project has a profile and the change adds production behaviour (a new function, class, module or cross-area import), check the `placement:` line, or the rows that apply if it is absent, against the code and cite the confirmed row for any placement finding; "profile silent" is a proposal for a row, not a blocker. Documentation-only and test-only changes skip this, and profile silence never suppresses a correctness or security finding. A language with no configured checker is "not checked", not "compliant".
 2. [ ] **Correctness / functionality** — does it do what it intends, including edge cases?
 3. [ ] **Complexity / over-engineering** — simpler way? speculative generality to cut?
 4. [ ] **Tests** — present for the new behavior, asserting it, and would they FAIL if it broke?
