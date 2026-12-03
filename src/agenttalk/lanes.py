@@ -778,7 +778,7 @@ def _is_wellformed(lane: object) -> bool:
 # --------------------------------------------------------------- pure verdict
 
 def compute_verdict(lane: dict, *, changed: dict, classifications: dict,
-                    active_lanes: list[dict], current_epoch: str | None,
+                    active_lanes: list[tuple[str, dict]], current_epoch: str | None,
                     current_registry_hash: str, merge: dict, gate_check: dict,
                     casefold: bool) -> dict[str, Any]:
     """PURE: derive HOLD|GO + stable hold codes for delivering ``lane``. All inputs
@@ -789,7 +789,8 @@ def compute_verdict(lane: dict, *, changed: dict, classifications: dict,
                         — `touched` paths are the ones a delivery WRITES (M/A/D/T,
                         rename old+new, copy DEST; a copy SOURCE is evidence-only).
       classifications:  {display_path: domains.check_path(...) result} for touched paths.
-      active_lanes:     other ACTIVE lane records (this lane excluded) for real overlap.
+      active_lanes:     (registry key, record) of the other reserving lanes, for real overlap (#834: the key names
+                        a lane; a record's inside id never does).
       current_epoch / current_registry_hash: for staleness vs the lane's stamps.
       merge:            {"status": "clean"|"conflict"|"unknown", "detail": ...}.
       gate_check:       gates.check_gates(...) result for the lane's gate scope.
@@ -891,8 +892,10 @@ def compute_verdict(lane: dict, *, changed: dict, classifications: dict,
     # domain_overlap_path (path matches >1 domain) instead. Without this filter a
     # whole-domain lane (empty subset, which path_in_subset treats as "all paths")
     # would false-overlap every other lane regardless of domain.
-    for other in active_lanes:
-        if not isinstance(other, dict) or other.get("lane_id") == lane.get("lane_id"):
+    # #834: each other lane comes with its registry key, and only this lane's own key is skipped: a damaged record
+    # whose inside id names this lane still counts (a conflict is never dropped because of damage).
+    for key, other in active_lanes:
+        if not isinstance(other, dict) or key == lane.get("lane_id"):
             continue
         if other.get("domain_id") != lane.get("domain_id"):
             continue
@@ -901,7 +904,7 @@ def compute_verdict(lane: dict, *, changed: dict, classifications: dict,
             disp = entry.get("path", "")
             if path_in_subset(disp, other_subset, casefold=casefold):
                 hold(HOLD_ACTIVE_LANE_OVERLAP,
-                     f"{disp!r} also falls in active lane {other.get('lane_id')!r}")
+                     f"{disp!r} also falls in active lane {key!r}")
                 break
 
     # merge evidence (the conflict authority)
@@ -1194,6 +1197,52 @@ def save_lanes(store, data: dict) -> None:
     path = lanes_path(store)
     path.parent.mkdir(parents=True, exist_ok=True)
     _atomic.write_text(path, json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True))
+
+
+def row_identity_reason(key: str, row: dict) -> str | None:
+    """#834: the one rule for which lane a record is. The registry key (the name it is stored under in lanes.json) is
+    the lane's identity; a record whose inside `lane_id` is missing, is not text, or differs from its key is damaged.
+    None for a healthy record, else the plain reason every lane command refuses it with, before it changes anything.
+    Nothing repairs it: the person corrects `lane_id` when only the id is wrong, or restores this lane's own record (or
+    removes and provisions the lane again) when the row was copied from another lane. A row that is not an object has
+    no inside id to judge: each caller's own shape check refuses it, as before."""
+    if not isinstance(row, dict):
+        return None
+    inside = row.get("lane_id")
+    if inside == key and isinstance(inside, str):
+        return None
+    if "lane_id" not in row or inside is None:
+        found = "holds no lane id"
+    elif not isinstance(inside, str):
+        found = "holds a lane id that is not text"
+    else:
+        found = f"holds the lane id {pc.line(inside)}"
+    return (f"lane row {pc.line(key)} {found}; the two must match before this lane is checked, changed or removed. "
+            "If only the id is wrong, correct lane_id in that row of lanes.json; if the row was copied from another "
+            "lane, restore this lane's own record or remove the lane and provision it again (changing only lane_id "
+            "would point this lane at the other lane's checkout)")
+
+
+def require_row_identity(key: str, row: dict) -> None:
+    """`row_identity_reason` as a refusal (LaneError)."""
+    reason = row_identity_reason(key, row)
+    if reason is not None:
+        raise LaneError(reason)
+
+
+def active_lane_items(data: dict) -> list[tuple[str, dict]]:
+    """(registry key, row) for every active lane: for readers that name a lane (the key, never its inside id)."""
+    return [(key, ln) for key, ln in (data.get("lanes") or {}).items()
+            if isinstance(ln, dict) and ln.get("status") == STATUS_ACTIVE]
+
+
+def recovery_lane_items(data: dict) -> list[tuple[str, dict]]:
+    """(registry key, row) for every lane `recovery_lanes` returns, in the same order."""
+    return [
+        (key, lane) for key, lane in (data.get("lanes") or {}).items()
+        if isinstance(lane, dict)
+        and (delivery_recovery_required(lane) or cleanup_recovery_required(lane))
+    ]
 
 
 def active_lanes(data: dict) -> list[dict]:

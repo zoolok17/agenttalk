@@ -394,7 +394,7 @@ def test_shared_overlap_unauthorized_against_matching_entry_is_wrong() -> None:
 def test_hold_active_lane_overlap() -> None:
     other = _lane(lane_id="l2", path_subset=["src/core/sub"])
     v = _ev(_lane(), _changed("src/core/sub/x.py"), {"src/core/sub/x.py": _cls(["core"])},
-            active_lanes=[other])
+            active_lanes=[("l2", other)])
     assert lanes.HOLD_ACTIVE_LANE_OVERLAP in _codes(v)
 
 
@@ -403,13 +403,13 @@ def test_active_lane_overlap_is_domain_aware() -> None:
     # (path_in_subset([]) is "all paths", so without the domain filter it would).
     other = _lane(lane_id="l2", domain_id="other", path_subset=[])  # whole 'other' domain
     v = _ev(_lane(), _changed("src/core/a.py"), {"src/core/a.py": _cls(["core"])},
-            active_lanes=[other])
+            active_lanes=[("l2", other)])
     assert lanes.HOLD_ACTIVE_LANE_OVERLAP not in _codes(v)
     assert v["verdict"] == lanes.VERDICT_GO
     # a SAME-domain whole-domain lane still overlaps
     same = _lane(lane_id="l3", domain_id="core", path_subset=[])
     v2 = _ev(_lane(), _changed("src/core/a.py"), {"src/core/a.py": _cls(["core"])},
-             active_lanes=[same])
+             active_lanes=[("l3", same)])
     assert lanes.HOLD_ACTIVE_LANE_OVERLAP in _codes(v2)
 
 
@@ -7636,7 +7636,11 @@ def test_672_force_advice_only_for_existing_lane(tmp_path, capsys, previous):
         records["stamp"] = {**lane, "status": "abandoned"}
     lanes.save_lanes(store, {"schema_version": 1, "lanes": records})
     assert _run_raw(args, root) == 2
-    assert capsys.readouterr().err == "agenttalk lane assign: lane branch 'lane/stamp' already exists\n"
+    err = capsys.readouterr().err
+    if previous == "malformed":  # #834: a record without its lane id is refused for that first, with no restamp advice
+        assert err.startswith("agenttalk lane assign: lane row stamp holds no lane id") and "restamp" not in err, err
+    else:
+        assert err == "agenttalk lane assign: lane branch 'lane/stamp' already exists\n"
 
 
 @pytest.mark.parametrize("history", [None, 5, {}, [1]])
