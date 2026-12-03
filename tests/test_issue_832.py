@@ -827,12 +827,16 @@ def test_984_doctor_matches_hidden_claude_launch_environment(
     assert ("needs a runnable agenttalk source tree" in output) is (style in ("hidden", "default") and override is None)
 
 
-def _issue_995_profile(store, cli_name="claude", cwd=None):
+def _issue_995_profile(store, cli_name="claude", cwd=None, *, wrapped=True):
+    """A supervisor profile for alice. Wrapped, its Python comes from the launch line; unwrapped (a Codex profile run
+    directly), doctor takes agenttalk's Python from the pin in bin/agenttalk.cmd, so a damaged script is read."""
     _source_files(store)
     supervisor.refresh_artifacts(store, python_exe=sys.executable, source_checkout=True)
     args = ["-m", "agenttalk", "wrap", "--for", "alice", "--cli", cli_name, "--loop", "--", "child.exe"]
     profile = {"cli": cli_name, "wrapped": True, "launch": {
         "windows_file": sys.executable, "windows_args": args}}
+    if not wrapped:
+        profile = {"cli": cli_name, "launch": {"windows_file": sys.executable}}
     if cwd is not None:
         profile["cwd"] = str(cwd)
     (store.dir / "supervisor.json").write_text(json.dumps({"agents": {"alice": profile}}), encoding="utf-8")
@@ -840,10 +844,14 @@ def _issue_995_profile(store, cli_name="claude", cwd=None):
 
 @pytest.mark.parametrize("damage", ["utf16", "stray"])
 @pytest.mark.parametrize("json_output", [False, True])
-@pytest.mark.parametrize("cli_name", ["claude", "codex"])
+@pytest.mark.parametrize(
+    "cli_name,wrapped",
+    [("claude", True), ("codex", True), ("codex", False)],
+    ids=["claude", "codex", "codex-unwrapped"],
+)
 @pytest.mark.parametrize("both,reverse", [(False, False), (True, False), (True, True)])
-def test_995_damaged_scripts_reported(store, capsys, damage, json_output, cli_name, both, reverse):
-    _issue_995_profile(store, cli_name)
+def test_995_damaged_scripts_reported(store, capsys, damage, json_output, cli_name, wrapped, both, reverse):
+    _issue_995_profile(store, cli_name, wrapped=wrapped)
     script = store.dir / "bin" / "agenttalk.cmd"
     original = script.read_text(encoding="utf-8")
     if both and reverse:
