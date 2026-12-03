@@ -1,0 +1,1356 @@
+"""#866 slice 1: the first-team wizard in the lead set-up brief.
+
+The wizard is a conversation the lead runs from `docs/LEAD-SETUP-BRIEF.md`, section "Run the first-team wizard". These
+tests treat that section as the program the lead follows: they take its command lines, tables, templates and rules out
+of the text, fill the placeholders, and run the real commands in throwaway stores (and, on Windows, the real start
+script with the real `agenttalk wrap` and a stand-in assistant). A rule removed from the text makes the lead below
+stop following it, so the planted faults of the plan are faults in the text that these tests catch.
+
+The numbered groups follow the plan's slice 1 tests (revision 9 on #866): 1 the command lines, 2 the walk-through,
+3 conflicts and the existing-team preflight, 4 an existing store, 5 the launch lines, 6 stop, report and hand over,
+7 the documentation, 9 which assistants the person has.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from agenttalk import cli
+from agenttalk.store import Store
+
+REPO = Path(__file__).resolve().parents[1]
+BRIEF = REPO / "docs" / "LEAD-SETUP-BRIEF.md"
+README = REPO / "README.md"
+STUB_CLI = Path(__file__).parent / "support" / "stub_cli.py"
+PREFIX = "& $env:AGENTTALK_PY -I -m agenttalk"
+WINDOWS_PWSH = sys.platform == "win32" and shutil.which("pwsh") is not None
+LABEL = "Instructions for assistants; not a technical restriction."
+STOP_IF = (
+    "> Stop if ordinary set-up needs a seat to widen its own permissions, overwrites project rules, or grows into "
+    "machine provisioning or a supervisor replacement."
+)
+# The rules the lead below follows only while the text states them.
+RULE_SEAT_CHECK = (
+    "Before each seat's `roster add`, check the roster you read: if a seat of that\nname exists with another role or "
+    "group, or is active, stop and explain."
+)
+RULE_FILES = "**Write only files that do not exist yet.**"
+ROLES = {"builder": "builders", "reviewer": "reviewers"}
+# The owner's ten questions and defaults (plan revision 9, section 1.3), word for word.
+QUESTIONS = [
+    (
+        "How large is the team?",
+        "A lead, 2 builders and 1 reviewer. The reviewer uses the other tool than the builders "
+        "when both Claude and Codex are available",
+    ),
+    ("How freely may agents talk to each other?", "Directly at decision points, with the lead copied"),
+    (
+        "What may agents do without asking?",
+        "Build, test and review inside the team's folders. Ask first before "
+        "installs, sign-ins, spending money, deleting anything but their own leftovers, publishing or merging",
+    ),
+    (
+        "How much of the computer may they use?",
+        "At most one heavy test run at a time; nothing heavy starts below a free-memory floor (3 GB)",
+    ),
+    ("When may they work?", "Any time; lighter while the person is at the computer; big runs preferably at night"),
+    (
+        "Usage limits?",
+        "Above 60% of the weekly allowance: important work only. Above 80%: urgent only. At 90%: stop and "
+        'tell the person. Optional daily cap (for example "stop at 80% of daily usage")',
+    ),
+    ("Paid extras (cloud machines, paid models)?", "None unless the person allows them, then with a monthly cap"),
+    (
+        "How do agents reach the person?",
+        "In the terminal; optionally phone notifications for urgent things and one daily summary",
+    ),
+    (
+        "Working rules?",
+        'On: a worth-doing check before big work, review by the other tool, a written "done" check, '
+        "agents clean up their own leftovers",
+    ),
+]
+ASSISTANTS_QUESTION = "Which assistants will the team use?"
+
+
+# ------------------------------------------------------------------ reading the wizard out of the brief
+
+
+def _section() -> str:
+    text = BRIEF.read_text(encoding="utf-8")
+    match = re.search(r"^## Run the first-team wizard\n(.*?)(?=^## Step 1\. )", text, re.M | re.S)
+    assert match, "the brief has no 'Run the first-team wizard' section"
+    return match.group(1)
+
+
+def _block(name: str) -> str:
+    match = re.search(rf"<!-- wizard:{re.escape(name)} -->\n```[a-z]*\n(.*?)\n```", _section(), re.S)
+    assert match, f"the wizard section has no {name} block"
+    return match.group(1)
+
+
+def _lines(name: str) -> list[str]:
+    return [line for line in _block(name).splitlines() if line.strip()]
+
+
+def _table(name: str) -> list[dict]:
+    match = re.search(rf"<!-- wizard:{re.escape(name)} -->\n((?:\|.*\n)+)", _section())
+    assert match, f"the wizard section has no {name} table"
+    rows = [[cell.strip() for cell in line.strip().strip("|").split("|")] for line in match.group(1).splitlines()]
+    head, body = rows[0], rows[2:]
+    return [dict(zip(head, row, strict=True)) for row in body]
+
+
+def _prose() -> str:
+    """The section's text with its code blocks left out, lines joined."""
+    return re.sub(r"\s+", " ", re.sub(r"```.*?```", "", _section(), flags=re.S))
+
+
+def _fill(text: str, values: dict) -> str:
+    for key, value in values.items():
+        text = text.replace(f"<{key}>", value)
+    return text
+
+
+def _argv(line: str, values: dict) -> list[str]:
+    filled = _fill(line, values)
+    assert filled.startswith(PREFIX), filled
+    rest = shlex.split(filled[len(PREFIX) :])
+    assert not [part for part in rest if re.search(r"<[a-z][^>]*>", part)], f"a placeholder is left in {filled!r}"
+    return rest
+
+
+def _cli(capsys, argv: list[str]) -> tuple[int, str]:
+    capsys.readouterr()
+    try:
+        rc = cli.main(argv)
+    except SystemExit as exc:  # argparse refusals
+        rc = exc.code if isinstance(exc.code, int) else 2
+    captured = capsys.readouterr()
+    return rc, captured.out + captured.err
+
+
+def _seat_line(status: str, seat: str) -> str:
+    for line in status.splitlines():
+        parts = line.split()
+        if parts and parts[0] == seat:
+            return line
+    raise AssertionError(f"status shows no line for {seat}:\n{status}")
+
+
+def _roster(team: Path) -> dict:
+    return Store(team).load_config() if (team / ".agenttalk").is_dir() else {}
+
+
+def _config_bytes(team: Path) -> bytes:
+    return Store(team).config_path.read_bytes()
+
+
+# ------------------------------------------------------------------ the lead, following the wizard's text
+
+
+class Lead:
+    """Runs the wizard's command lines, in the text's order, under the text's rules, and records what it ran."""
+
+    def __init__(self, capsys, team: Path, skills: Path, *, shape: dict | None = None, mode: str = "acceptEdits"):
+        self.capsys, self.team, self.skills, self.mode = capsys, team, skills, mode
+        self.shape = shape or _table("shapes")[0]
+        names = [name.strip() for name in self.shape["Seats"].split(",")]
+        self.lead, self.seats = names[0], names[1:]
+        self.ran: list[list[str]] = []
+
+    def role(self, seat: str) -> str:
+        return "reviewer" if seat == self.shape["Reviewer"] else "builder"
+
+    def values(self, **more) -> dict:
+        return {"team": str(self.team), "lead": self.lead, **more}
+
+    def run(self, line: str, **more) -> tuple[int, str]:
+        argv = _argv(line, self.values(**more))
+        if argv[:1] == ["install-skills"]:
+            argv += [
+                "--claude-dir",
+                str(self.skills / "claude"),
+                "--codex-dir",
+                str(self.skills / "codex"),
+                "--claude-skills-dir",
+                str(self.skills / "claude-skills"),
+                "--codex-skills-dir",
+                str(self.skills / "codex-skills"),
+            ]
+        self.ran.append(argv)
+        return _cli(self.capsys, argv)
+
+    def files(self) -> dict[Path, str]:
+        return _render_files(self.team, self.shape, self.mode)
+
+    def preflight(self) -> tuple[str, bool]:
+        """The read-only preflight of W8. Returns (decision, add the missing lead)."""
+        roster, status = None, ""
+        for line in _lines("preflight"):
+            rc, out = self.run(line)
+            assert rc == 0, out
+            if "roster --json" in line:
+                roster = json.loads(out)
+            elif line.rstrip().endswith(" status"):
+                status = out
+        assert roster is not None, "the preflight does not read the roster"
+        roles, faces = roster.get("roles") or {}, roster.get("operator_facing")
+        leads = [name for name, role in roles.items() if role == "lead"]
+        files = self.files()
+        wizard_files = all(path.is_file() and path.read_text(encoding="utf-8") == text for path, text in files.items())
+        groups = roster.get("groups") or {}
+        seats_ok = all(
+            roles.get(seat) == self.role(seat) and seat in groups.get(ROLES[self.role(seat)], []) for seat in self.seats
+        )
+        if seats_ok and leads == [self.lead] and faces == self.lead and wizard_files:
+            return "nothing to do", False
+        if [name for name in leads if name != self.lead] or (faces and faces != self.lead):
+            return "conflict: another lead or liaison", False
+        for seat in self.seats:
+            if seat in roster.get("agents", []):
+                if roles.get(seat) != self.role(seat) or seat not in groups.get(ROLES[self.role(seat)], []):
+                    return f"conflict: {seat} has another role or group", False
+                if _active(_seat_line(status, seat)):
+                    return f"conflict: {seat} is active while the set-up is not complete", False
+        for path, text in files.items():
+            if path.name in ("CLAUDE.md", "AGENTS.md") and path.exists() and path.read_text(encoding="utf-8") != text:
+                return f"conflict: {path.name} exists in {path.parent.name}", False
+        return "build", self.lead not in roster.get("agents", [])
+
+    def walk(self) -> str:
+        """W8, then W13's files. Returns what the lead reports."""
+        existed = (self.team / ".agenttalk").is_dir()
+        add_lead = False
+        if existed:
+            decision, add_lead = self.preflight()
+            if decision != "build":
+                return decision
+        section = _section()
+        for line in _lines("build"):
+            if " init " in line:
+                if not existed:
+                    rc, out = self.run(line)
+                    assert rc == 0, out
+            elif "roster add <lead> --role lead" in line:
+                if add_lead:
+                    rc, out = self.run(line)
+                    assert rc == 0, out
+            elif "<seat>" in line:
+                for seat in self.seats:
+                    role = self.role(seat)
+                    if "roster add" in line and RULE_SEAT_CHECK in section:
+                        rows = _roster(self.team)
+                        current = (rows.get("roles") or {}).get(seat)
+                        if seat in rows.get("agents", []) and current not in (None, role):
+                            return f"conflict: {seat} has another role"
+                    rc, out = self.run(line, seat=seat, role=role, group=ROLES[role])
+                    assert rc == 0, out
+            else:
+                rc, out = self.run(line)
+                assert rc == 0, out
+        for path, text in self.files().items():
+            if path.exists():
+                if RULE_FILES in section:
+                    if path.read_text(encoding="utf-8") != text:
+                        return f"stop: {path.name} already exists in {path.parent.name}"
+                    continue
+                with path.open("a", encoding="utf-8") as handle:  # what a lead without the rule would do
+                    handle.write(text)
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        return "built"
+
+
+def _active(line: str) -> bool:
+    """What status shows as alive: a waiting marker that is not stale, or a heartbeat that is not stale."""
+    seen = re.search(r"last_seen=\S+( \(stale\))?", line)
+    return bool(re.search(r"\bwaiting\b(?!\(stale\))", line)) or bool(seen and not seen.group(1))
+
+
+def _defaults() -> dict:
+    rows = {row["Question"]: row["Proposed default"] for row in _table("questions")}
+    keys = ["size", "talk", "freedom", "computer", "hours", "usage", "paid", "reach", "rules"]
+    return {key: rows[question] for key, (question, _default) in zip(keys, QUESTIONS, strict=True)}
+
+
+def _single_vendor(shape: dict) -> bool:
+    return shape["Mark"] == "not verified"
+
+
+def _with_block(template: str, shape: dict) -> str:
+    if _single_vendor(shape):
+        block = _fill(_block("single-vendor-block"), {"shape": shape["Team"], "reviewer": shape["Reviewer"]})
+        return template.replace("<single-vendor block>", block)
+    return template.replace("<single-vendor block>\n", "").replace("<single-vendor block>", "")
+
+
+def _instruction_name(seat: str) -> str:
+    return "AGENTS.md" if seat.startswith("codex") else "CLAUDE.md"
+
+
+def _render_files(
+    team: Path,
+    shape: dict,
+    mode: str,
+    *,
+    env: str = "C:\\agenttalk-env",
+    claude: str = "C:\\tools\\claude.exe",
+    codex: str = "C:\\tools\\codex.exe",
+) -> dict[Path, str]:
+    names = [name.strip() for name in shape["Seats"].split(",")]
+    lead, seats = names[0], names[1:]
+    assistants = {"mixed (the default)": "both", "Claude only": "Claude only", "Codex only": "Codex only"}
+    mark = {
+        "team": team.name,
+        "team name": team.name,
+        "shape": shape["Team"],
+        "mark": shape["Mark"],
+        "assistants": assistants[shape["Team"]],
+        **_defaults(),
+    }
+    policy = _fill(_with_block(_block("team-policy"), shape), mark)
+    if not _single_vendor(shape):
+        policy = policy.replace(f" ({shape['Mark']})", "")
+    files = {team / "TEAM-POLICY.md": policy + "\n"}
+    files[team / _instruction_name(lead)] = (
+        _fill(_with_block(_block("lead-block"), shape), {"lead": lead, "team": str(team)}) + "\n"
+    )
+    for seat in seats:
+        role = "reviewer" if seat == shape["Reviewer"] else "builder"
+        files[team / "seats" / seat / _instruction_name(seat)] = (
+            _fill(_with_block(_block("seat-block"), shape), {"seat": seat, "role": role, "team": str(team)}) + "\n"
+        )
+    files[team / "start-team.ps1"] = _start_script(seats, env=env, claude=claude, codex=codex, mode=mode)
+    files[team / "check-team.ps1"] = _fill(_block("check-script"), {"env": env}) + "\n"
+    return files
+
+
+def _start_script(seats: list[str], *, env: str, claude: str, codex: str, mode: str) -> str:
+    out = []
+    for line in _block("start-script").splitlines():
+        if "<claude seat>" in line:
+            out += [line.replace("<claude seat>", seat) for seat in seats if not seat.startswith("codex")]
+        elif "<codex seat>" in line:
+            out += [line.replace("<codex seat>", seat) for seat in seats if seat.startswith("codex")]
+        else:
+            out.append(_fill(line, {"env": env, "claude": claude, "codex": codex, "mode": mode}))
+    return "\n".join(out) + "\n"
+
+
+@pytest.fixture
+def lead(tmp_path, capsys):
+    team = tmp_path / "team one"
+    team.mkdir()
+    return Lead(capsys, team, tmp_path / "skills")
+
+
+# ------------------------------------------------------------------ 1. every command line runs, with its result checked
+
+
+def test_1_every_agenttalk_line_of_the_wizard_is_in_a_block_these_tests_run() -> None:
+    run_here = {"facts", "preflight", "build", "release", "status", "detect"}
+    named = set(re.findall(r"<!-- wizard:([a-z-]+) -->\n```powershell", _section()))
+    stray = []
+    for name in named - run_here - {"start", "start-script", "check-script"}:
+        stray += [line for line in _lines(name) if "agenttalk" in line]
+    assert run_here - {"detect"} <= named
+    assert not stray, stray
+
+
+def test_1_the_build_lines_make_the_roster_roles_and_liaison_asked_for(lead) -> None:
+    assert lead.walk() == "built"
+    rows = _roster(lead.team)
+    assert rows["agents"] == [lead.lead, *lead.seats]
+    assert rows["roles"] == {
+        lead.lead: "lead",
+        "claude-dev-1": "builder",
+        "claude-dev-2": "builder",
+        "codex-rev": "reviewer",
+    }
+    assert rows["groups"] == {"builders": ["claude-dev-1", "claude-dev-2"], "reviewers": ["codex-rev"]}
+    assert rows["operator_facing"] == lead.lead
+    for seat in lead.seats:  # the scratch root line ran for each seat and printed its folder
+        assert ["--root", str(lead.team), "scratch", "root", "--for", seat] in lead.ran
+    rc, out = _cli(
+        lead.capsys,
+        [
+            "--root",
+            str(lead.team),
+            "send",
+            "--from",
+            lead.lead,
+            "--to",
+            "claude-dev-1",
+            "--meta",
+            "size=small",
+            "-m",
+            "a small work order",
+        ],
+    )
+    assert rc == 0, out
+    assert Store(lead.team).messages_for("claude-dev-1")[-1].meta.get("size") == "small"
+
+
+def test_1_install_skills_shows_its_destinations_first_and_installs_only_into_them(lead) -> None:
+    build = _lines("build")
+    dry = next(i for i, line in enumerate(build) if line.endswith("install-skills --dry-run"))
+    real = next(i for i, line in enumerate(build) if line.endswith("install-skills"))
+    assert dry < real and not [line for line in build if "--force" in line]
+    lead.run(build[dry])
+    assert not lead.skills.exists()
+    lead.run(build[real])
+    assert (lead.skills / "claude").is_dir() and (lead.skills / "codex").is_dir()
+
+
+def test_1_release_needs_the_relay_mode_and_reaches_only_its_own_store(lead, tmp_path) -> None:
+    assert lead.walk() == "built"
+    other = tmp_path / "team two"
+    other.mkdir()
+    assert Lead(lead.capsys, other, tmp_path / "skills-two").walk() == "built"
+    [line] = _lines("release")
+    values = lead.values(seat="claude-dev-1", reason="the person wants it paused")
+    bare = _argv(line, values)
+    bare.remove("--relay-human")
+    rc, out = _cli(lead.capsys, bare)
+    assert rc == 2, out
+    assert not [m for m in Store(lead.team).messages_for("claude-dev-1") if m.kind == "release"]
+    rc, out = lead.run(line, seat="claude-dev-1", reason="the person wants it paused")
+    assert rc == 0, out
+    released = [m for m in Store(lead.team).messages_for("claude-dev-1") if m.kind == "release"]
+    assert len(released) == 1 and released[0].sender == lead.lead
+    assert not [m for m in Store(other).messages_for("claude-dev-1") if m.kind == "release"]
+    [status] = _lines("status")
+    rc, out = lead.run(status)
+    assert rc == 0 and "unread=1" in _seat_line(out, "claude-dev-1"), out
+
+
+def test_1_the_facts_show_the_module_path_and_the_store_in_or_above_the_team_folder(lead, monkeypatch) -> None:
+    assert lead.walk() == "built"
+    inner = lead.team / "seats" / "claude-dev-1"
+    outputs = []
+    for line in _lines("facts"):
+        if line.startswith("Set-Location"):
+            monkeypatch.chdir(_fill(line.split(" ", 1)[1].strip('"'), {"team": str(inner)}))
+            continue
+        outputs.append(lead.run(line)[1])
+    assert "module path" in outputs[0]
+    assert re.search(rf"^root:\s+{re.escape(str(lead.team))}$", outputs[1], re.M), outputs[1]
+
+
+# ------------------------------------------------------------------ 2. the walk-through, run twice
+
+
+def test_2_the_walk_through_renders_the_answers_and_a_second_run_changes_nothing(lead) -> None:
+    edited = lead.skills / "claude" / "agenttalk.send.md"
+    edited.parent.mkdir(parents=True)
+    edited.write_text("my own edits\n", encoding="utf-8")
+    assert lead.walk() == "built"
+    assert edited.read_text(encoding="utf-8") == "my own edits\n"
+    policy = (lead.team / "TEAM-POLICY.md").read_text(encoding="utf-8")
+    for _question, default in QUESTIONS:
+        assert default in policy
+    assert LABEL in policy and "<" not in policy.replace("<!--", "")
+    for seat in lead.seats:
+        block = (lead.team / "seats" / seat / _instruction_name(seat)).read_text(encoding="utf-8")
+        assert f"You are {seat} ({lead.role(seat)})" in block and LABEL in block
+    lead_block = (lead.team / "CLAUDE.md").read_text(encoding="utf-8")
+    assert f"You are {lead.lead}" in lead_block and "release --relay-human" in lead_block
+    start = (lead.team / "start-team.ps1").read_text(encoding="utf-8")
+    assert "$Mode = 'acceptEdits'" in start and "<" not in start.replace("-like", "")
+    before = {p: p.read_bytes() for p in lead.team.rglob("*") if p.is_file() and ".agenttalk" not in p.parts}
+    config = _config_bytes(lead.team)
+    lead.ran.clear()
+    assert lead.walk() == "nothing to do"
+    assert {p: p.read_bytes() for p in before} == before and _config_bytes(lead.team) == config
+    assert all(argv[2:4] in (["roster", "--json"], ["status"]) for argv in lead.ran), lead.ran
+
+
+def test_2_an_existing_instruction_file_is_kept_byte_for_byte_and_the_walk_through_stops(lead) -> None:
+    own = lead.team / "seats" / "claude-dev-2" / "CLAUDE.md"
+    own.parent.mkdir(parents=True)
+    own.write_bytes(b"# the project's own rules\r\n")
+    assert lead.walk() == "stop: CLAUDE.md already exists in claude-dev-2"
+    assert own.read_bytes() == b"# the project's own rules\r\n"
+
+
+# ------------------------------------------------------------------ 3. conflicts and the existing-team preflight
+
+
+def _existing(lead: Lead, *setup: list[str]) -> bytes:
+    rc, out = _cli(lead.capsys, ["init", "--path", str(lead.team), "--agents", "someone", "--no-packs"])
+    assert rc == 0, out
+    for argv in setup:
+        rc, out = _cli(lead.capsys, ["--root", str(lead.team), *argv])
+        assert rc == 0, out
+    return _config_bytes(lead.team)
+
+
+@pytest.mark.parametrize(
+    "setup, reason",
+    [
+        ([["roster", "add", "claude-dev-1", "--role", "reviewer"]], "claude-dev-1 has another role or group"),
+        ([["roster", "set-role", "someone", "lead"]], "another lead or liaison"),
+        ([["roster", "set-operator-facing", "someone"]], "another lead or liaison"),
+        ([["roster", "add", "other-lead", "--role", "lead"]], "another lead or liaison"),
+    ],
+)
+def test_3_a_conflicting_existing_team_stops_before_any_change(lead, setup, reason) -> None:
+    config = _existing(lead, *setup)
+    assert lead.walk() == f"conflict: {reason}"
+    assert _config_bytes(lead.team) == config
+    assert not [argv for argv in lead.ran if argv[2:4] in (["roster", "set-role"], ["roster", "set-operator-facing"])]
+    assert all(argv[2:3] in (["roster"], ["status"]) and argv[3:4] in (["--json"], []) for argv in lead.ran), lead.ran
+
+
+def test_3_an_active_seat_of_an_unfinished_set_up_is_a_conflict(lead) -> None:
+    config = _existing(lead, ["roster", "add", "claude-dev-1", "--role", "builder", "--group", "builders"])
+    Store(lead.team).write_waiting("claude-dev-1", {"mode": "wrapper-loop", "pid": os.getpid()})
+    config = _config_bytes(lead.team)
+    assert lead.walk() == "conflict: claude-dev-1 is active while the set-up is not complete"
+    assert _config_bytes(lead.team) == config
+
+
+def test_3_a_seat_added_without_its_check_would_overwrite_its_role(lead, monkeypatch) -> None:
+    """The per-seat roster check of the build order (a seat changed after the preflight read)."""
+    real = Lead.preflight
+
+    def preflight_then_change(self):
+        decision = real(self)
+        _cli(self.capsys, ["--root", str(self.team), "roster", "add", "codex-rev", "--role", "builder"])
+        return decision
+
+    _existing(lead)
+    monkeypatch.setattr(Lead, "preflight", preflight_then_change)
+    assert lead.walk() == "conflict: codex-rev has another role"
+    assert _roster(lead.team)["roles"]["codex-rev"] == "builder"
+
+
+def test_3_a_missing_lead_in_an_existing_store_is_added_before_its_role_and_liaison(lead) -> None:
+    _existing(lead)
+    assert lead.walk() == "built"
+    steps = [" ".join(argv[2:5]) for argv in lead.ran]
+    add = steps.index(f"roster add {lead.lead}")
+    assert add < steps.index(f"roster set-role {lead.lead}") < steps.index(f"roster set-operator-facing {lead.lead}")
+    assert ["--root", str(lead.team), "roster", "add", lead.lead, "--role", "lead"] in lead.ran
+    assert not [argv for argv in lead.ran if argv[:1] == ["init"]]
+
+
+def test_3_an_already_complete_team_with_running_seats_has_nothing_to_do(lead) -> None:
+    assert lead.walk() == "built"
+    for seat in lead.seats:
+        Store(lead.team).write_waiting(seat, {"mode": "wrapper-loop", "pid": os.getpid()})
+    config = _config_bytes(lead.team)
+    assert lead.walk() == "nothing to do"
+    assert _config_bytes(lead.team) == config
+
+
+# ------------------------------------------------------------------ 4. an existing store, in the folder and above it
+
+
+def test_4_a_store_above_the_team_folder_is_found_offered_and_never_moved(lead, monkeypatch) -> None:
+    parent = lead.team.parent
+    rc, out = _cli(lead.capsys, ["init", "--path", str(parent), "--agents", "someone", "--no-packs"])
+    assert rc == 0, out
+    config = _config_bytes(parent)
+    facts = _lines("facts")
+    where = next(line for line in facts if line.startswith("Set-Location"))
+    monkeypatch.chdir(_fill(where.split(" ", 1)[1].strip('"'), {"team": str(lead.team)}))
+    rc, out = lead.run(next(line for line in facts if line.endswith("whoami")))
+    assert re.search(rf"^root:\s+{re.escape(str(parent))}$", out, re.M), out
+    prose = _prose()
+    assert "use that store for the team, or choose another folder that is not inside it" in prose
+    assert "Never move or delete a store, and never use `init --force`" in prose
+    init = next(line for line in _lines("build") if " init " in line)
+    rc, out = lead.run(init)
+    assert rc == 2 and "--force" not in init, out
+    assert _config_bytes(parent) == config and not (lead.team / ".agenttalk").exists()
+    fenced = "\n".join(re.findall(r"```[a-z]*\n(.*?)\n```", _section(), re.S))
+    assert "--force" not in fenced
+
+
+# ------------------------------------------------------------------ 5. the launch lines
+
+
+def _seat_lines(script: str) -> dict[str, str]:
+    return {m.group(1): m.group(0) for m in re.finditer(r"^Start-Seat '([^']+)' .*$", script, re.M)}
+
+
+@pytest.mark.parametrize("shape_index", [0, 1, 2])
+def test_5_every_launch_line_carries_its_full_path_and_claude_lines_the_chosen_mode(shape_index, tmp_path) -> None:
+    shape = _table("shapes")[shape_index]
+    files = _render_files(tmp_path / "t", shape, "dontAsk")
+    script = files[tmp_path / "t" / "start-team.ps1"]
+    lines = _seat_lines(script)
+    names = [name.strip() for name in shape["Seats"].split(",")][1:]
+    assert sorted(lines) == sorted(names)
+    assert "$Claude = 'C:\\tools\\claude.exe'" in script and "$Codex = 'C:\\tools\\codex.exe'" in script
+    for name, line in lines.items():
+        if name.startswith("codex"):
+            assert "(Q $Codex)" in line and "'--permission-mode'" not in line
+            assert f"'-C', (Q \"$Team\\seats\\{name}\")" in line
+            assert "'--add-dir', (Q \"$Team\\.agenttalk\")" in line and "'--add-dir', (Q $Scratch)" in line
+            assert "'-s', 'workspace-write'" in line
+        else:
+            assert "@((Q $Claude), '--permission-mode', $Mode)" in line
+    assert "$Mode = 'dontAsk'" in script
+
+
+# ------------------------------------------------------------- the real start script and the real wrapper (Windows)
+
+RECORDER = r"""
+import json, os, runpy, sys
+with open(os.environ["STANDIN_LOG"], "a", encoding="utf-8") as log:
+    log.write(json.dumps(sys.argv[1:]) + "\n")
+sys.argv = [sys.argv[0], *sys.argv[1:]]
+runpy.run_path(os.environ["STANDIN_STUB"], run_name="__main__")
+"""
+
+
+def _wait(predicate, timeout: float = 90.0, what: str = "the condition") -> None:
+    deadline = time.time() + timeout
+    while not predicate():
+        if time.time() > deadline:
+            raise AssertionError(f"timed out waiting for {what}")
+        time.sleep(0.2)
+
+
+def _reply_from(team: Path, seat: str, rid: str) -> list:
+    return [
+        m
+        for m in Store(team).messages_for("claude-lead")
+        if m.sender == seat and (m.meta or {}).get("request_id") == rid
+    ]
+
+
+def _pwsh(script: Path, env: dict) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["pwsh", "-NoProfile", "-NonInteractive", "-File", str(script)],
+        env=env,  # noqa: S603
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+
+
+def _cli_command(line: str, values: dict) -> list[str]:
+    """The program and flags a Start-Seat line passes after `--`, as the script builds them."""
+    items = re.search(r"@\(\((Q \$\w+)\)(.*?)\)\s*(?:@\(|$)", line).groups()
+    argv = [values[items[0].split("$")[1]]]
+    for item in re.findall(r"'[^']*'|\(Q [^)]*\)|\$\w+", items[1]):
+        argv.append(item.strip("'") if item.startswith("'") else values.get(item.lstrip("$"), item))
+    return argv
+
+
+@pytest.mark.xdist_group("first-team-wizard-wrappers")
+def test_5_a_claude_launch_line_hands_exactly_the_chosen_mode_to_the_assistant_through_the_real_wrap(
+    lead, tmp_path
+) -> None:
+    assert lead.walk() == "built"
+    script = _start_script(lead.seats, env="unused", claude="claude", codex="codex", mode="dontAsk")
+    line = _seat_lines(script)["claude-dev-1"]
+    recorder = tmp_path / "recorder.py"
+    recorder.write_text(RECORDER, encoding="utf-8")
+    command = _cli_command(line, {"Claude": "claude", "Mode": "dontAsk"})
+    assert command == ["claude", "--permission-mode", "dontAsk"]
+    log = tmp_path / "calls.log"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("AGENTTALK_")}
+    env.update(
+        AGENTTALK_ROOT=str(lead.team),
+        AGENTTALK_PY=sys.executable,
+        STANDIN_LOG=str(log),
+        STANDIN_STUB=str(STUB_CLI),
+        AGENTTALK_STORE_FENCE=os.environ.get("AGENTTALK_STORE_FENCE", str(tmp_path)),
+    )
+    seat = subprocess.Popen(  # noqa: S603 - the real wrapper; the stand-in takes the program's place
+        [
+            sys.executable,
+            "-m",
+            "agenttalk",
+            "--root",
+            str(lead.team),
+            "wrap",
+            "--for",
+            "claude-dev-1",
+            "--cli",
+            "claude",
+            "--loop",
+            "--",
+            sys.executable,
+            str(recorder),
+            *command[1:],
+        ],
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        cwd=str(lead.team),
+    )
+    try:
+        Store(lead.team).send(
+            sender=lead.lead, recipient="claude-dev-1", kind="question", body="ping", meta={"request_id": "q-mode"}
+        )
+        _wait(lambda: _reply_from(lead.team, "claude-dev-1", "q-mode"), what="the reply")
+        calls = [json.loads(call) for call in log.read_text(encoding="utf-8").splitlines()]
+        assert calls and all(call.count("--permission-mode") == 1 for call in calls), calls
+        assert all(call[call.index("--permission-mode") + 1] == "dontAsk" for call in calls), calls
+    finally:
+        [release] = _lines("release")
+        lead.run(release, seat="claude-dev-1", reason="end of the test")
+        try:
+            seat.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            seat.kill()
+            seat.wait()
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+def test_5_the_start_script_asks_status_first_and_starts_no_seat_that_status_shows_alive(lead, tmp_path) -> None:
+    assert lead.walk() == "built"
+    script = lead.team / "start-team.ps1"
+    script.write_text(
+        _start_script(
+            lead.seats, env=str(Path(sys.executable).parent.parent), claude="claude", codex="codex", mode="acceptEdits"
+        ),
+        encoding="utf-8",
+    )
+    for seat in lead.seats:
+        Store(lead.team).write_waiting(seat, {"mode": "wrapper-loop", "pid": os.getpid()})
+    env = {
+        "SystemRoot": os.environ["SystemRoot"],
+        "PATH": os.pathsep.join(
+            [str(Path(shutil.which("pwsh")).parent), os.path.join(os.environ["SystemRoot"], "System32")]
+        ),
+        "PATHEXT": ".COM;.EXE;.BAT;.CMD",
+        "USERPROFILE": str(tmp_path),
+        "TEMP": str(tmp_path),
+        "TMP": str(tmp_path),
+        "AGENTTALK_STORE_FENCE": os.environ.get("AGENTTALK_STORE_FENCE", str(tmp_path)),
+    }
+    run = _pwsh(script, env)
+    assert run.returncode == 0, run.stdout + run.stderr
+    for seat in lead.seats:
+        assert f"{seat} is already running (status shows it alive)" in run.stdout
+    assert not list((lead.team / "pids").glob("*.pid"))
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+def test_5_a_recorded_look_alike_process_that_status_does_not_show_alive_stops_the_script(lead, tmp_path) -> None:
+    assert lead.walk() == "built"
+    script = lead.team / "start-team.ps1"
+    script.write_text(
+        _start_script(
+            lead.seats, env=str(Path(sys.executable).parent.parent), claude="claude", codex="codex", mode="acceptEdits"
+        ),
+        encoding="utf-8",
+    )
+    look_alike = subprocess.Popen(  # noqa: S603 - a process whose command line looks like the seat's wrapper
+        [sys.executable, "-c", "import time; time.sleep(60)", "agenttalk", "wrap", "--for", "claude-dev-1", "--x"]
+    )
+    try:
+        (lead.team / "pids").mkdir(exist_ok=True)
+        (lead.team / "pids" / "claude-dev-1.pid").write_text(str(look_alike.pid), encoding="utf-8")
+        env = {
+            "SystemRoot": os.environ["SystemRoot"],
+            "PATH": os.pathsep.join(
+                [str(Path(shutil.which("pwsh")).parent), os.path.join(os.environ["SystemRoot"], "System32")]
+            ),
+            "USERPROFILE": str(tmp_path),
+            "TEMP": str(tmp_path),
+            "PATHEXT": ".COM;.EXE;.BAT;.CMD",
+            "TMP": str(tmp_path),
+            "AGENTTALK_STORE_FENCE": os.environ.get("AGENTTALK_STORE_FENCE", str(tmp_path)),
+        }
+        run = _pwsh(script, env)
+        assert run.returncode != 0, run.stdout
+        assert "claude-dev-1 has a recorded process that looks like it, but status does not show it alive" in (
+            run.stdout + run.stderr
+        )
+        assert int((lead.team / "pids" / "claude-dev-1.pid").read_text()) == look_alike.pid
+    finally:
+        look_alike.kill()
+        look_alike.wait()
+
+
+def _status(lead: Lead) -> str:
+    [status] = _lines("status")
+    return lead.run(status)[1]
+
+
+# ------------------------------------------------------------------ 6. stop, report, hand over (the real wrapper)
+
+BUSY = r"""
+import os, runpy, sys, time
+open(os.environ["BUSY_READY"], "w").close()
+deadline = time.time() + 120
+while not os.path.exists(os.environ["BUSY_GO"]) and time.time() < deadline:
+    time.sleep(0.05)
+runpy.run_path(os.environ["STANDIN_STUB"], run_name="__main__")
+"""
+
+
+class Seat:
+    """A real `agenttalk wrap --loop` for seat beta, with a stand-in assistant."""
+
+    def __init__(self, team: Path, tmp: Path, *, busy: bool = False) -> None:
+        program = tmp / "busy.py"
+        program.write_text(BUSY, encoding="utf-8")
+        self.ready, self.go = tmp / f"{team.name}.ready", tmp / f"{team.name}.go"
+        env = {k: v for k, v in os.environ.items() if not k.startswith("AGENTTALK_")}
+        env.update(
+            AGENTTALK_ROOT=str(team),
+            AGENTTALK_PY=sys.executable,
+            PYTHONDONTWRITEBYTECODE="1",
+            STANDIN_STUB=str(STUB_CLI),
+            BUSY_READY=str(self.ready),
+            BUSY_GO=str(self.go),
+            AGENTTALK_STORE_FENCE=os.environ.get("AGENTTALK_STORE_FENCE", str(tmp)),
+        )
+        stand_in = [sys.executable, str(program)] if busy else [sys.executable, str(STUB_CLI)]
+        self.proc = subprocess.Popen(  # noqa: S603 - test-only, fixed argv
+            [
+                sys.executable,
+                "-m",
+                "agenttalk",
+                "--root",
+                str(team),
+                "wrap",
+                "--for",
+                "beta",
+                "--cli",
+                "claude",
+                "--loop",
+                "--",
+                *stand_in,
+            ],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            cwd=str(team),
+        )
+
+    def end(self, timeout: float = 90.0) -> int | None:
+        try:
+            return self.proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return None
+
+
+@pytest.fixture
+def two_teams(tmp_path, capsys):
+    teams = []
+    for name in ("team a", "team b"):
+        team = tmp_path / name
+        team.mkdir()
+        rc, out = _cli(capsys, ["init", "--path", str(team), "--agents", "claude-lead,beta", "--no-packs"])
+        assert rc == 0, out
+        _cli(capsys, ["--root", str(team), "roster", "set-role", "claude-lead", "lead"])
+        _cli(capsys, ["--root", str(team), "roster", "set-operator-facing", "claude-lead"])
+        teams.append(team)
+    seats: list[Seat] = []
+    yield teams, seats
+    for seat in seats:
+        if seat.proc.poll() is None:
+            seat.go.write_text("go", encoding="utf-8")
+            for team in teams:
+                _cli(
+                    capsys,
+                    [
+                        "--root",
+                        str(team),
+                        "release",
+                        "--from",
+                        "claude-lead",
+                        "--to",
+                        "beta",
+                        "--relay-human",
+                        "-m",
+                        "end of the test",
+                    ],
+                )
+            if seat.end(60) is None:
+                seat.proc.kill()
+                seat.proc.wait()
+
+
+def _meanings() -> dict[str, str]:
+    part = _section().split("- `<meanings>`:", 1)[1].split("Never say", 1)[0]
+    joined = re.sub(r"\s+", " ", part)
+    return dict(re.findall(r"- ([^:]+): \"([^\"]+)\"", joined))
+
+
+def _report(status: str, *, team: Path, reason: str) -> str:
+    line = _seat_line(status, "beta")
+    waiting = bool(re.search(r"\bwaiting\b(?!\(stale\))", line))
+    unread = int(re.search(r"unread=(\d+)", line).group(1))
+    seen = re.search(r"last_seen=(\S+)", line)
+    stand_down = "stand_down=honoured(" in line
+    meanings = _meanings()
+    chosen = []
+    if not waiting:
+        chosen.append(meanings["No waiting marker"])
+    if unread:
+        chosen.append(meanings["Unread above zero"])
+    if stand_down:
+        chosen.append(meanings["The stand-down note"])
+    if not seen or not re.fullmatch(r"\d+(\.\d+)?s", seen.group(1)):
+        chosen.append(meanings["An old `last_seen`"])
+    if "health=" in line:
+        chosen.append(meanings["Any `health=` word"])
+    return _fill(
+        _block("release-report"),
+        {
+            "seat": "beta",
+            "team": str(team),
+            "reason": reason,
+            "waiting": "waiting marker shown" if waiting else "no readable waiting marker",
+            "unread": str(unread),
+            "last_seen": f"last_seen={seen.group(1)}" if seen else "no heartbeat",
+            "stand_down": ", stand_down=honoured(release unread behind a held message)" if stand_down else "",
+            "meanings": "\n".join(chosen),
+        },
+    )
+
+
+CLAIMS = [
+    r"(?i)\b(has|have|is|was) stopped\b",
+    r"(?i)\bstopped\b",
+    r"(?i)\brestart",
+    r"start-team",
+    r"(?i)\bI will start\b",
+    r"(?i)\bI (have )?started\b",
+    r"(?i)\bkill",
+    r"Stop-Process",
+    r"taskkill",
+]
+
+
+def _check_report(report: str, status: str) -> None:
+    line = _seat_line(status, "beta")
+    unread = re.search(r"unread=(\d+)", line).group(1)
+    assert f"unread={unread}" in report
+    assert "agenttalk cannot yet confirm that the program of beta has ended" in report
+    for claim in CLAIMS:
+        assert not re.search(claim, report), (claim, report)
+
+
+def _release(lead: Lead, team: Path, reason: str) -> str:
+    [release] = _lines("release")
+    rc, out = _cli(
+        lead.capsys, _argv(release, {"team": str(team), "lead": "claude-lead", "seat": "beta", "reason": reason})
+    )
+    assert rc == 0, out
+    return out
+
+
+def _status_of(capsys, team: Path) -> str:
+    [status] = _lines("status")
+    return _cli(capsys, _argv(status, {"team": str(team)}))[1]
+
+
+@pytest.mark.xdist_group("first-team-wizard-wrappers")
+def test_6_stop_report_and_hand_over_idle_busy_held_and_after_the_restart(two_teams, tmp_path, capsys) -> None:
+    (team_a, team_b), seats = two_teams
+    lead = Lead(capsys, team_a, tmp_path / "skills")
+    for team in (team_a, team_b):
+        seats.append(Seat(team, tmp_path))
+    _wait(
+        lambda: all("waiting" in _seat_line(_status_of(capsys, t), "beta") for t in (team_a, team_b)),
+        what="both seats waiting",
+    )
+
+    # an idle seat
+    _release(lead, team_a, "the person wants it paused")
+    assert seats[0].end() == 0
+    status = _status_of(capsys, team_a)
+    report = _report(status, team=team_a, reason="the person wants it paused")
+    _check_report(report, status)
+    assert "no readable waiting marker" in report
+    other = _status_of(capsys, team_b)
+    assert re.search(r"\bwaiting\b", _seat_line(other, "beta")) and seats[1].proc.poll() is None
+    assert not [m for m in Store(team_b).messages_for("beta") if m.kind == "release"]
+
+    # after the person decides to start it again: a fresh request, answered under its name, in its own store only
+    again = Seat(team_a, tmp_path)
+    seats.append(again)
+    Store(team_a).send(
+        sender="claude-lead", recipient="beta", kind="question", body="are you there?", meta={"request_id": "q-again"}
+    )
+    _wait(lambda: _reply_from(team_a, "beta", "q-again"), what="the fresh reply")
+    assert not _reply_from(team_b, "beta", "q-again")
+    assert seats[1].proc.poll() is None
+    _release(lead, team_a, "the person wants it paused again")
+    assert again.end() == 0
+
+    # a busy seat: its turn is open, the release stays unread
+    busy = Seat(team_a, tmp_path, busy=True)
+    seats.append(busy)
+    _wait(lambda: "waiting" in _seat_line(_status_of(capsys, team_a), "beta"), what="the busy seat waiting")
+    Store(team_a).send(
+        sender="claude-lead", recipient="beta", kind="question", body="long work", meta={"request_id": "q-busy"}
+    )
+    _wait(busy.ready.exists, what="the turn to open")
+    _release(lead, team_a, "the person needs the machine")
+    status = _status_of(capsys, team_a)
+    assert int(re.search(r"unread=(\d+)", _seat_line(status, "beta")).group(1)) >= 1
+    report = _report(status, team=team_a, reason="the person needs the machine")
+    _check_report(report, status)
+    assert busy.proc.poll() is None
+    busy.go.write_text("go", encoding="utf-8")
+    assert busy.end() == 0
+    assert _reply_from(team_a, "beta", "q-busy")
+
+    # a seat held behind a parked message: it stands down without reading it or the release
+    from agenttalk.wrapper import loop
+
+    store = Store(team_a)
+    head = store.send(sender="claude-lead", recipient="beta", kind="message", body="held work", meta={})
+    store.record_attempt_start("beta", {"id": head.id}, attempt_id="a0a0a0a0a0a0", at="2026-12-03T00:00:00Z")
+    store.record_attempt_result(
+        "beta", head.id, failure_class=loop.CLASS_CONFIG_BLOCKED, summary="held", at="2026-12-03T00:00:00Z"
+    )
+    cursor = store.cursor("beta")
+    _release(lead, team_a, "the person stops it for today")  # behind the held message, before the wrapper starts
+    held = Seat(team_a, tmp_path)
+    seats.append(held)
+    assert held.end() == 0
+    status = _status_of(capsys, team_a)
+    assert "stand_down=honoured(release unread behind a held message)" in _seat_line(status, "beta")
+    report = _report(status, team=team_a, reason="the person stops it for today")
+    _check_report(report, status)
+    assert "stand_down=honoured(release unread behind a held message)" in report
+    assert Store(team_a).cursor("beta") == cursor
+    unread = [m.id for m in Store(team_a).unread_for("beta")]
+    assert head.id in unread and any(m.kind == "release" for m in Store(team_a).unread_for("beta"))
+    assert seats[1].proc.poll() is None  # the other team's beta is still running
+
+
+def test_6_the_release_section_asks_nothing_that_would_read_or_drain_held_work() -> None:
+    lines = _lines("release") + _lines("status")
+    for word in (" recv", " drain", " ack", " sync", " threads", "--emergency"):
+        assert not [line for line in lines if word in line], word
+    assert not re.search(r"unread\s*=\s*0", _section())
+
+
+# ------------------------------------------------------------------ 7. the documentation
+
+
+def test_7_the_ten_questions_and_their_defaults_are_the_owners() -> None:
+    rows = _table("questions")
+    assert [(row["Question"], row["Proposed default"]) for row in rows[:9]] == QUESTIONS
+    assert len(rows) == 10 and rows[9]["Question"] == ASSISTANTS_QUESTION
+    assert '"unknown" is never the default' in rows[9]["Proposed default"]
+    prose = _prose()
+    assert '"Accept all defaults"** covers these ten questions and the work sizes (W5)' in prose
+    assert "It never confirms an assistant's signed-in use (W1a)" in prose
+
+
+def test_7_the_stop_if_text_and_the_labels_are_there() -> None:
+    assert STOP_IF in _section().splitlines()
+    for name in ("team-policy", "lead-block", "seat-block", "single-vendor-block"):
+        assert LABEL in _block(name), name
+
+
+def test_7_the_wizard_has_no_project_wide_codex_enable_no_copy_or_append_no_pid_stop_and_no_emergency() -> None:
+    section = _section()
+    for text in (
+        "codex-config --enable",
+        "--emergency",
+        "stop-seat",
+        "Stop-Process",
+        "taskkill",
+        "Add-Content",
+        "Copy-Item",
+        "-Append",
+        ">>",
+        "Out-File",
+    ):
+        assert text not in section, text
+    assert "Never write into, append to or copy over an instruction file that exists" in _prose()
+
+
+def test_7_each_lead_skill_points_to_the_wizard() -> None:
+    for skill in ("skills/claude/agenttalk.lead.md", "skills/codex/agenttalk-lead/SKILL.md"):
+        text = " ".join((REPO / "src" / "agenttalk" / skill).read_text(encoding="utf-8").split())
+        assert (
+            "`docs/LEAD-SETUP-BRIEF.md`: setting up a first team. When your human asks you to set one up, run its "
+            'section "Run the first-team wizard".' in text
+        ), skill
+
+
+def test_7_the_wizard_requires_the_readme_and_the_readme_points_to_the_wizard() -> None:
+    prose = _prose()
+    assert (
+        "No README and no install line, or two that disagree:** say that the comparison was not possible and "
+        "stop the wizard at this step" in prose
+    )
+    assert "Never fetch anything to find out." in prose
+    readme = README.read_text(encoding="utf-8")
+    started = readme.split("## Get started", 1)[1].split("\n## ", 1)[0]
+    assert "Run the first-team wizard" in started
+    assert "init --here" not in started
+
+
+# ------------------------------------------------------------------ 9. which assistants the person has
+
+STAND_IN = {
+    "claude": "Claude Code stand-in 2.0.0",
+    "codex": "codex-cli stand-in 0.9.0",
+    "git": "git version 2.99.0.stand-in",
+}
+CREDENTIALS = re.compile(
+    r"(?i)credential|auth\.json|\.claude\.json|oauth|token|sign-?in file|login|"
+    r"[\\/]\.claude[\\/]|[\\/]\.codex[\\/]|keychain|secret"
+)
+
+
+def _stand_ins(folder: Path, present: dict[str, str]) -> Path:
+    """Stand-in programs that answer only their version command and record every call."""
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, behaviour in present.items():
+        program = folder / f"{name}.py"
+        program.write_text(
+            "import json, os, sys\n"
+            "log = os.path.join(os.path.dirname(__file__), 'calls.log')\n"
+            f"open(log, 'a').write(json.dumps(['{name}', *sys.argv[1:]]) + '\\n')\n"
+            f"if sys.argv[1:] == ['--version'] and {behaviour == 'answers'!r}:\n"
+            f"    print({STAND_IN[name]!r}); sys.exit(0)\n"
+            "sys.exit(3)\n",
+            encoding="utf-8",
+        )
+        (folder / f"{name}.cmd").write_text(f'@"{sys.executable}" "{program}" %*\r\n', encoding="utf-8")
+    return folder
+
+
+def _detect(folder: Path, *, consent: bool, tmp: Path) -> dict[str, str]:
+    """Runs the detect block as the lead would: the lookups always; with consent, every other line too, each program's
+    placeholder filled with the path the lookup found (a line naming a program that was not found is skipped). Returns
+    each assistant's version-check result: none (not found), answered, failed or declined."""
+    env = {
+        "SystemRoot": os.environ["SystemRoot"],
+        "PATH": os.pathsep.join(
+            [str(folder), str(Path(shutil.which("pwsh")).parent), os.path.join(os.environ["SystemRoot"], "System32")]
+        ),
+        "AGENTTALK_PY": sys.executable,
+        "TEMP": str(tmp),
+        "TMP": str(tmp),
+        "USERPROFILE": str(tmp),
+        "HOME": str(tmp),
+        "PATHEXT": ".COM;.EXE;.BAT;.CMD",
+    }
+
+    def pwsh(line: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["pwsh", "-NoProfile", "-NonInteractive", "-Command", line],  # noqa: S603
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    lines = _lines("detect")
+    found: dict[str, str] = {}
+    for line in lines:
+        name = re.search(r"Get-Command (\w+)", line)
+        if name:
+            found[name.group(1)] = pwsh(line).stdout.strip()
+    result: dict[str, str] = {name: "none" if not path else "declined" for name, path in found.items()}
+    if not consent:
+        return result
+    for line in lines:
+        if re.search(r"Get-Command (\w+)", line):
+            continue
+        names = re.findall(r"<(\w+)>", line)
+        if any(not found.get(name) for name in names):
+            continue  # a program that was not found is not run
+        out = pwsh(_fill(line, {name: found[name] for name in names}))
+        version = re.fullmatch(r'& "<(\w+)>" --version', line.strip())
+        if version:
+            result[version.group(1)] = "answered" if out.returncode == 0 and out.stdout.strip() else "failed"
+        elif "agenttalk --version" in line:
+            assert out.returncode == 0, out.stderr
+    return result
+
+
+def _classify(check: str, says: str) -> tuple[str, bool]:
+    program = "not found" if check == "none" else "found"
+    for row in _table("assistant-table"):
+        if row["Program"] != program:
+            continue
+        if row["Version check"] not in (check if check != "none" else "none", "none"):
+            continue
+        if row["Your human says"] in (says, "anything") or (
+            row["Your human says"] == "anything else" and says != "signed in"
+        ):
+            return row["Report"], row["Offered"] == "yes"
+    raise AssertionError(f"the assistant table has no row for {program}/{check}/{says}")
+
+
+def _shape(confirmed: set[str]) -> dict:
+    key = {
+        frozenset({"claude", "codex"}): "Claude Code and Codex",
+        frozenset({"claude"}): "Claude Code only",
+        frozenset({"codex"}): "Codex only",
+        frozenset(): "neither",
+    }[frozenset(confirmed)]
+    return next(row for row in _table("shapes") if row["Confirmed"] == key)
+
+
+def _plan(shape: dict) -> str:
+    single = _single_vendor(shape)
+    note = _block("codex-lead-note") if shape["Team"] == "Codex only" else "none"
+    text = _fill(
+        _block("plan"),
+        {
+            "shape": shape["Team"],
+            "mark": shape["Mark"],
+            "seats": shape["Seats"],
+            "reviewer": shape["Reviewer"],
+            "notes": note,
+            "review rule": _with_block("<single-vendor block>", shape) if single else "review by the other tool",
+        },
+    )
+    return text if single else text.replace(f" ({shape['Mark']})", "")
+
+
+def _guide(shape: dict, team: Path) -> str:
+    text = _fill(_block("guide"), {"shape": shape["Team"], "mark": shape["Mark"], "team": str(team)})
+    if shape["Team"] == "Codex only":
+        text += "\n" + _block("codex-lead-note")
+    return text if _single_vendor(shape) else text.replace(f" ({shape['Mark']})", "")
+
+
+CASES = {
+    # case: (programs present and how their version command behaves, consent, what the person says)
+    "both": (
+        {"claude": "answers", "codex": "answers", "git": "answers"},
+        True,
+        {"claude": "signed in", "codex": "signed in"},
+    ),
+    "only-claude": ({"claude": "answers", "git": "answers"}, True, {"claude": "signed in", "codex": "signed in"}),
+    "only-codex": ({"codex": "answers", "git": "answers"}, True, {"claude": "nothing yet", "codex": "signed in"}),
+    "neither": ({"git": "answers"}, True, {"claude": "signed in", "codex": "signed in"}),
+    "unknown": ({"claude": "answers", "codex": "answers"}, True, {"claude": "nothing yet", "codex": "nothing yet"}),
+    "unsure-and-signed-out": (
+        {"claude": "answers", "codex": "answers"},
+        True,
+        {"claude": "not sure", "codex": "signed out"},
+    ),
+    "check-failed": ({"claude": "fails", "codex": "fails"}, True, {"claude": "signed in", "codex": "nothing yet"}),
+    "check-declined": ({"claude": "answers", "codex": "answers"}, False, {"claude": "signed in", "codex": "not sure"}),
+}
+EXPECTED = {
+    "both": (
+        {
+            "claude": "program found; signed-in use confirmed by you",
+            "codex": "program found; signed-in use confirmed by you",
+        },
+        "mixed (the default)",
+    ),
+    "only-claude": (
+        {"claude": "program found; signed-in use confirmed by you", "codex": "program not found"},
+        "Claude only",
+    ),
+    "only-codex": (
+        {"claude": "program not found", "codex": "program found; signed-in use confirmed by you"},
+        "Codex only",
+    ),
+    "neither": ({"claude": "program not found", "codex": "program not found"}, None),
+    "unknown": (
+        {"claude": "program found; signed-in use unknown", "codex": "program found; signed-in use unknown"},
+        None,
+    ),
+    "unsure-and-signed-out": (
+        {"claude": "program found; you are not sure", "codex": "program found; you said you are signed out"},
+        None,
+    ),
+    "check-failed": (
+        {"claude": "program found; version check failed", "codex": "program found; version check failed"},
+        "Claude only",
+    ),
+    "check-declined": (
+        {
+            "claude": "version not checked (you declined); use confirmed by you",
+            "codex": "version not checked (you declined); signed-in use unknown",
+        },
+        "Claude only",
+    ),
+}
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the detection lines are PowerShell; checked on Windows")
+@pytest.mark.parametrize("case", list(CASES))
+def test_9_which_assistants_the_person_has(case, tmp_path, capsys) -> None:
+    present, consent, says = CASES[case]
+    folder = _stand_ins(tmp_path / "bin", present)
+    checks = _detect(folder, consent=consent, tmp=tmp_path)
+    reports, confirmed = {}, set()
+    for name in ("claude", "codex"):
+        reports[name], offered = _classify(checks[name], says[name])
+        if offered:
+            confirmed.add(name)
+    want_reports, want_shape = EXPECTED[case]
+    assert reports == want_reports
+    shape = _shape(confirmed)
+    team = tmp_path / "team"
+    if want_shape is None:
+        # nothing is offered: the wizard says so and stops before any change; "accept all defaults" changes nothing
+        assert shape["Mark"] == "stop" and shape["Team"] == "none"
+        assert not team.exists()
+        prose = _prose()
+        assert "With no confirmed assistant, say so and stop before any change." in prose
+        assert "ask for full paths. Without them, stop before any change." in prose
+    else:
+        assert shape["Team"] == want_shape
+        _check_shape(shape, team, tmp_path, capsys)
+    calls = (folder / "calls.log").read_text(encoding="utf-8").splitlines() if (folder / "calls.log").exists() else []
+    assert all(json.loads(call)[1:] == ["--version"] for call in calls), calls  # no model conversation
+    if not consent:
+        assert calls == []
+    for line in _section().splitlines():
+        assert not CREDENTIALS.search(line) or not line.lstrip().startswith(("&", "(Get", "$", "Get-")), line
+
+
+def _check_shape(shape: dict, team: Path, tmp_path: Path, capsys) -> None:
+    plan, guide = _plan(shape), _guide(shape, team)
+    lead = Lead(capsys, team, tmp_path / "skills", shape=shape)
+    team.mkdir()
+    assert lead.walk() == "built"
+    policy = (team / "TEAM-POLICY.md").read_text(encoding="utf-8")
+    blocks = [(team / "seats" / seat / _instruction_name(seat)).read_text(encoding="utf-8") for seat in lead.seats]
+    blocks.append((team / _instruction_name(lead.lead)).read_text(encoding="utf-8"))
+    if not _single_vendor(shape):
+        for text in (plan, policy, guide, *blocks):
+            assert "not verified" not in text and "same-vendor" not in text
+        assert lead.seats[-1] == "codex-rev"
+        return
+    rule = "Every review is a same-vendor read by"
+    label = "`review_independence=same-vendor`"
+    approval = (
+        "and the review rule itself and the shipped instructions that state it. These need the person's own "
+        "explicit, recorded approval after the same-vendor read."
+    )
+    for text in (policy, *blocks, plan):
+        flat = re.sub(r"\s+", " ", text)
+        assert rule in flat and label in flat and approval in flat
+    # "not verified" next to the team's shape in each of the three places, not only inside the review block
+    assert f"Team: {shape['Team']} (not verified)" in plan
+    assert f"Team: {shape['Team']} (not verified)" in policy
+    assert f"Your team: {shape['Team']} (not verified)" in guide
+    assert shape["Reviewer"] == ("claude-rev" if shape["Team"] == "Claude only" else "codex-rev")
+    script = (team / "start-team.ps1").read_text(encoding="utf-8")
+    if shape["Team"] == "Codex only":
+        note = _block("codex-lead-note")
+        assert note in plan and note in guide
+        assert "--permission-mode" not in "".join(_seat_lines(script).values())
+        assert "For a Codex-only team, do not ask it." in _prose()
