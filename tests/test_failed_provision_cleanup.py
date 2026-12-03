@@ -1,11 +1,113 @@
 """Failed worktree removal must retain the branch that checkout still uses."""
 
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from agenttalk import cli
+
+
+def _real_git(repo, *args, check=True):
+    return subprocess.run(  # noqa: S603
+        ["git", "-C", str(repo), *args], capture_output=True, text=True, check=check
+    )
+
+
+def _test_repo(tmp_path):
+    repo = tmp_path / "repo space & dollar $"
+    repo.mkdir()
+    _real_git(repo, "init", "-b", "master")
+    _real_git(repo, "config", "user.name", "Example")
+    _real_git(repo, "config", "user.email", "example@example.invalid")
+    (repo / "tracked.txt").write_text("base", encoding="utf-8")
+    _real_git(repo, "add", "tracked.txt")
+    _real_git(repo, "commit", "-m", "base")
+    return repo, _real_git(repo, "rev-parse", "HEAD").stdout.strip()
+
+
+def _printed_note(repo, base, monkeypatch, *, timeout, lane_id="retained"):
+    target = repo.parent / "checkout space & dollar $"
+    target.mkdir(exist_ok=True)
+    with monkeypatch.context() as patch:
+        patch.setattr(cli, "_git_write", lambda *args: (1, "", "refused"))
+        patch.setattr(cli, "_lane_entry_present", lambda path: True)
+        patch.setattr(cli, "_git", _after_owned_checkout(repo, target, lane_id, _no_registration))
+        return cli._cleanup_failed_provision(
+            SimpleNamespace(root=repo), lane_id=lane_id, base_sha=base,
+            created_path=target, cleanup_branch=True, add_timed_out=timeout,
+        )
+
+
+def _printed_git(note, repo, branch, fragment):
+    commands = note.split("`")[1::2]
+    command = next(command for command in commands if fragment in command)
+    argv = [token.replace("<repo>", str(repo)).replace("<branch>", branch) for token in command.split()]
+    return subprocess.run(argv, capture_output=True, text=True, check=False)  # noqa: S603
+
+
+@pytest.mark.parametrize("timeout", [False, True])
+def test_printed_tip_check_uses_branch_not_same_named_tag(tmp_path, monkeypatch, timeout):
+    repo, base = _test_repo(tmp_path)
+    _real_git(repo, "branch", "lane/retained", base)
+    _real_git(repo, "tag", "lane/retained", base)
+    _real_git(repo, "checkout", "lane/retained")
+    (repo / "tracked.txt").write_text("new work", encoding="utf-8")
+    _real_git(repo, "commit", "-am", "new work")
+    tip = _real_git(repo, "rev-parse", "HEAD").stdout.strip()
+    _real_git(repo, "checkout", "master")
+    note = _printed_note(repo, base, monkeypatch, timeout=timeout)
+    assert _printed_git(note, repo, "lane/retained", "rev-parse --verify").stdout.strip() == tip
+    assert tip != base and _real_git(repo, "show-ref", "--verify", "refs/heads/lane/retained").returncode == 0
+    assert "whole" in note and "prefix only once" in note
+    assert note.count("not a ready command") == 1
+    _real_git(repo, "branch", "lane/unchanged", base)
+    unchanged = _printed_note(repo, base, monkeypatch, timeout=timeout, lane_id="unchanged")
+    assert _printed_git(unchanged, repo, "lane/unchanged", "rev-parse --verify").stdout.strip() == base
+    assert _printed_git(unchanged, repo, "lane/unchanged", "branch -D --").returncode == 0
+
+
+def test_printed_base_recovery_explains_unreferenced_commit(tmp_path, monkeypatch):
+    repo, _ = _test_repo(tmp_path)
+    _real_git(repo, "checkout", "--detach")
+    (repo / "tracked.txt").write_text("detached work", encoding="utf-8")
+    _real_git(repo, "commit", "-am", "detached")
+    base = _real_git(repo, "rev-parse", "HEAD").stdout.strip()
+    _real_git(repo, "branch", "lane/retained", base)
+    note = _printed_note(repo, base, monkeypatch, timeout=True)
+    delete = next(command for command in note.split("`")[1::2] if "branch -D --" in command)
+    normal_delete = next(command for command in note.split("`")[1::2] if "branch -d --" in command)
+    contains = next(command for command in note.split("`")[1::2] if "branch --contains" in command)
+    assert note.index(delete) < note.index(normal_delete) < note.index(contains)
+    assert _printed_git(note, repo, "lane/retained", "branch -D --").returncode == 0
+    result = _printed_git(note, repo, "lane/retained", "branch --contains")
+    assert result.returncode == 0 and "(HEAD detached" in result.stdout
+    assert all("(HEAD detached" in line for line in result.stdout.splitlines())
+    assert "detached HEAD line does not" in note and "tags and remote-tracking branches" in note
+    assert "if the check succeeds and no branch name is listed" in note and "create a branch or tag" in note
+    _real_git(repo, "branch", "saved", base)
+    assert "saved" in _printed_git(note, repo, "lane/retained", "branch --contains").stdout
+    _real_git(repo, "branch", "-D", "saved")
+    _real_git(repo, "tag", "saved-tag", base)
+    assert _real_git(repo, "rev-parse", "refs/tags/saved-tag").stdout.strip() == base
+    _real_git(repo, "tag", "-d", "saved-tag")
+    _real_git(repo, "update-ref", "refs/remotes/origin/saved", base)
+    assert _real_git(repo, "rev-parse", "refs/remotes/origin/saved").stdout.strip() == base
+
+
+def test_timeout_refused_branch_delete_explains_next_steps(tmp_path, monkeypatch):
+    repo, base = _test_repo(tmp_path)
+    _real_git(repo, "checkout", "-b", "lane/retained")
+    (repo / "tracked.txt").write_text("unmerged", encoding="utf-8")
+    _real_git(repo, "commit", "-am", "unmerged")
+    _real_git(repo, "checkout", "master")
+    note = _printed_note(repo, base, monkeypatch, timeout=True)
+    result = _printed_git(note, repo, "lane/retained", "branch -d --")
+    assert result.returncode != 0
+    delete = next(command for command in note.split("`")[1::2] if "branch -d --" in command)
+    assert "if branch -d refuses, keep or merge the branch, or assign a new lane id" in note
+    assert note.index(delete) < note.index("if branch -d refuses") < note.index("the base commit")
 
 
 def _no_registration(root, argv):
@@ -205,9 +307,10 @@ def test_kept_branch_recovery_commands_do_not_embed_shell_metacharacters(tmp_pat
     commands = [piece for index, piece in enumerate(note.split("`")) if index % 2]
     assert commands == [
         "git -C <repo> -c status.showUntrackedFiles=all worktree remove -- <folder>",
-        "git -C <repo> rev-parse --verify <branch>",
+        "git -C <repo> rev-parse --verify refs/heads/<branch>",
         "git -C <repo> branch -D -- <branch>",
         "git -C <repo> branch -d -- <branch>",
+        "git -C <repo> branch --contains " + "a" * 40,
     ]
     assert "not a ready command" in note
 
@@ -864,7 +967,8 @@ def test_timeout_always_prints_conditional_unlock_and_never_mutates(tmp_path, mo
 
     def capture(templates, **values):
         result = real_cmds(templates, **values)
-        captured.append((templates, values, result))
+        if len(templates) > 1:
+            captured.append((templates, values, result))
         return result
 
     monkeypatch.setattr(cli.pc, "cmds", capture)
@@ -890,7 +994,7 @@ def test_timeout_always_prints_conditional_unlock_and_never_mutates(tmp_path, mo
         "git -C {folder} checkout-index -a",
         "git -C {repo} -c status.showUntrackedFiles=all worktree remove -- {folder}",
         "git -C {repo} -c status.showUntrackedFiles=all worktree remove --force -- {folder}",
-        "git -C {repo} rev-parse --verify {branch}",
+        "git -C {repo} rev-parse --verify refs/heads/{branch}",
         "git -C {repo} branch -D -- {branch}",
         "git -C {repo} branch -d -- {branch}",
     ]
@@ -974,7 +1078,8 @@ def test_recovery_deletes_unmerged_base_only_after_the_printed_tip_check(tmp_pat
     real = cli.pc.cmds
 
     def capture(steps, **values):
-        captured.extend(steps)
+        if len(steps) > 1:
+            captured.extend(steps)
         return real(steps, **values)
 
     monkeypatch.setattr(cli.pc, "cmds", capture)
@@ -987,12 +1092,12 @@ def test_recovery_deletes_unmerged_base_only_after_the_printed_tip_check(tmp_pat
         add_timed_out=timed_out,
     )
     assert captured[-3:] == [
-        "git -C {repo} rev-parse --verify {branch}",
+        "git -C {repo} rev-parse --verify refs/heads/{branch}",
         "git -C {repo} branch -D -- {branch}",
         "git -C {repo} branch -d -- {branch}",
     ]
     assert "only if it succeeds and prints exactly " + "a" * 40 in note
-    assert "otherwise use" in note and "remains reachable by its id" in note
+    assert "otherwise use" in note and "stays available by its id until Git's clean-up" in note
 
 
 @pytest.mark.parametrize("failure", ["timeout", "failed", "undecodable"])
@@ -1015,6 +1120,8 @@ def test_successful_remove_with_unreadable_listing_reports_removal_truthfully(tm
     assert "the worktree was removed" in note and "could not read Git's checkout records" in note
     assert "worktree was not removed" not in note and "worktree remove" not in note
     assert "worktree list --porcelain" in note and "no checkout uses the lane branch" in note
+    assert "rev-parse --verify refs/heads/<branch>" in note
+    assert "branch --contains" in note and "detached HEAD line does not" in note
     assert writes == [["worktree", "remove", "--", str(target)]]
 
 
@@ -1065,7 +1172,8 @@ def test_timeout_recovery_uses_one_store_root_folder_from_a_subfolder(tmp_path, 
 
     def capture(templates, **values):
         result = real(templates, **values)
-        captured.append((templates, values, result[0]))
+        if len(templates) > 1:
+            captured.append((templates, values, result[0]))
         return result
 
     def no_git(*args, **kwargs):

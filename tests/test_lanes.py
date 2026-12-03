@@ -8228,7 +8228,8 @@ def test_786_timed_out_add_keeps_hook_work_and_branch_with_recovery_steps(tmp_pa
 
     def capture(templates, **values):
         result = real_cmds(templates, **values)
-        captured.append((templates, values, result[0]))
+        if len(templates) > 1:
+            captured.append((templates, values, result[0]))
         return result
 
     def short_add(git_root, argv, **kwargs):
@@ -8367,7 +8368,8 @@ def test_786_printed_recovery_steps_preserve_hidden_files_and_unmerged_commits(t
 
     def capture(templates, **values):
         commands, message = real_cmds(templates, **values)
-        captured.append((commands, values))
+        if len(templates) > 1:
+            captured.append((commands, values))
         return commands, message
 
     monkeypatch.setattr(cli.pc, "cmds", capture)
@@ -8704,14 +8706,16 @@ def test_786_failed_setup_deregisters_a_checkout_whose_folder_disappeared(tmp_pa
 
 def _786_printed_argv(command, values):
     return [
-        values[token[1:-1]] if token.startswith("<") and token.endswith(">") else token for token in command.split()
+        ("refs/heads/" + values["branch"] if token == "refs/heads/<branch>" else
+         values[token[1:-1]] if token.startswith("<") and token.endswith(">") else token)
+        for token in command.split()
     ]
 
 
 def _786_delete_recovery_branch(captured, base_sha):
     commands, values = captured
     tip, force_delete, delete = [_786_printed_argv(command, values) for command in commands[-3:]]
-    assert tip[3:] == ["rev-parse", "--verify", values["branch"]]
+    assert tip[3:] == ["rev-parse", "--verify", "refs/heads/" + values["branch"]]
     assert force_delete[3:] == ["branch", "-D", "--", values["branch"]]
     assert delete[3:] == ["branch", "-d", "--", values["branch"]]
     checked = subprocess.run(tip, capture_output=True, text=True, check=False)
@@ -8855,7 +8859,8 @@ def test_786_planted_half_initialized_checkout_recovery_preserves_content_and_re
 
     def capture(templates, **values):
         result = real_cmds(templates, **values)
-        captured.append((result[0], values))
+        if len(templates) > 1:
+            captured.append((result[0], values))
         return result
 
     monkeypatch.setattr(cli.pc, "cmds", capture)
@@ -8945,7 +8950,8 @@ def test_786_locked_missing_checkout_keeps_branch_and_printed_steps_allow_retry(
 
         def capture(templates, **values):
             commands, message = real_cmds(templates, **values)
-            captured.append((commands, values))
+            if len(templates) > 1:
+                captured.append((commands, values))
             return commands, message
 
         fault.setattr(cli, "_git_write", write)
@@ -9022,7 +9028,8 @@ def test_786_present_locked_checkout_recovery_preserves_work_and_allows_retry(tm
 
         def capture(templates, **values):
             commands, message = real_cmds(templates, **values)
-            captured.append((commands, values))
+            if len(templates) > 1:
+                captured.append((commands, values))
             return commands, message
 
         fault.setattr(cli, "_git_write", write)
@@ -9148,7 +9155,8 @@ def test_786_content_filter_timeout_printed_steps_unlock_remove_and_retry(tmp_pa
 
     def capture(templates, **values):
         result = real_cmds(templates, **values)
-        captured.append((result[0], values))
+        if len(templates) > 1:
+            captured.append((result[0], values))
         return result
 
     try:
@@ -9740,7 +9748,8 @@ def test_786_unmerged_base_printed_recovery_allows_same_id_retry(tmp_path, capsy
 
     def capture(steps, **values):
         result = real_cmds(steps, **values)
-        captured.append((result[0], values))
+        if len(steps) > 1:
+            captured.append((result[0], values))
         return result
 
     def write(git_root, argv, **kwargs):
@@ -9764,7 +9773,7 @@ def test_786_unmerged_base_printed_recovery_allows_same_id_retry(tmp_path, capsy
         assert _run_raw(_786_assign_args(root, base, lane_id), root) == 2
     error = capsys.readouterr().err
     assert "only if it succeeds and prints exactly " + base in error
-    assert "the base commit " + base + " remains reachable by its id" in error
+    assert "the base commit " + base + " stays available by its id until Git's clean-up" in error
     assert len(planned) == 1 and len(captured) == 1
     wt = planned[0]
     saved = root / "saved-unmerged-work"
@@ -9800,7 +9809,8 @@ def test_786_printed_checkout_index_refuses_existing_content(tmp_path, monkeypat
 
     def capture(steps, **values):
         result = real_cmds(steps, **values)
-        captured.append((result[0], values))
+        if len(steps) > 1:
+            captured.append((result[0], values))
         return result
 
     monkeypatch.setattr(cli.pc, "cmds", capture)
