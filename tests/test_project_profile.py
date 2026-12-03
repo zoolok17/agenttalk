@@ -52,7 +52,7 @@ def test_review_code_never_lets_profile_silence_hide_a_correctness_or_security_f
 def test_definition_of_done_adds_the_profile_only_to_feature_and_project_rows() -> None:
     text = _read(DEVKIT / "definition-of-done" / "SKILL.md")
     rows = {m.group(1): m.group(0) for m in re.finditer(r"^\| `([a-z-]+)` \| .*$", text, re.M)}
-    assert "`placement:` line" in rows["feature"]
+    assert "`placement: <row id>`" in rows["feature"] and "`profile silent: <what is missing>`" in rows["feature"]
     assert "A new project has a confirmed profile before its first code." in rows["project-or-release"]
     for kind in ("documentation", "review-only"):
         assert "profile" not in rows[kind].lower(), kind
