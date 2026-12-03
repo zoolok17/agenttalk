@@ -884,8 +884,8 @@ def test_5_the_start_script_asks_status_first_and_starts_no_seat_that_status_sho
         ),
         encoding="utf-8",
     )
-    for seat in lead.seats:
-        Store(lead.team).write_waiting(seat, {"mode": "wrapper-loop", "pid": os.getpid()})
+    for seat in lead.seats:  # a live wait, as agenttalk writes it (no heartbeat: status judges it by its deadline)
+        Store(lead.team).write_waiting(seat, _waiting(seat) | {"deadline_epoch": time.time() + 600})
     env = {
         "SystemRoot": os.environ["SystemRoot"],
         "PATH": os.pathsep.join(
@@ -1088,13 +1088,23 @@ def test_5_a_status_call_that_cannot_answer_stops_the_script_before_any_launch(l
 # throwaway store): registered but never started, alive (a fresh heartbeat and a live waiting marker), and stale (its
 # heartbeat older than the 60-second stale limit, no live waiting marker). Stale is not proof that the seat stopped.
 NEVER_STARTED = {"heartbeat": None, "last_seen_seconds": None, "stale": None, "waiting": None, "waiting_stale": None}
-ALIVE = {
-    "heartbeat": "2026-12-03T14:43:08Z",
-    "last_seen_seconds": 1.5,
-    "stale": False,
-    "waiting": {"mode": "wrapper-loop"},
-    "waiting_stale": False,
-}
+
+
+def _waiting(seat: str) -> dict:
+    """A waiting record as agenttalk writes it (checked in a throwaway store): the seat, its process and since when."""
+    return {"agent": seat, "pid": 4242, "since": "2026-12-03T14:43:08.1Z", "cursor_at_start": "", "wait_token": "w-1"}
+
+
+def _alive(seat: str) -> dict:
+    return {
+        "heartbeat": "2026-12-03T14:43:08Z",
+        "last_seen_seconds": 1.5,
+        "stale": False,
+        "waiting": _waiting(seat),
+        "waiting_stale": False,
+    }
+
+
 STALE = {
     "heartbeat": "2026-12-03T10:00:00Z",
     "last_seen_seconds": 4000.2,
@@ -1170,6 +1180,49 @@ UNCHECKABLE_ROWS = {
         {**dict.fromkeys(SEATS, NEVER_STARTED), "codex-rev": {**STALE, "stale": None}},
         "codex-rev",
         "its row in agenttalk status does not say whether it runs",
+    ),
+    # The maintainers' read: incomplete liveness state is no proof that a seat runs, and stops every seat's start.
+    "a-fresh-stale-answer-without-a-heartbeat": (
+        {**dict.fromkeys(SEATS, NEVER_STARTED), "claude-dev-1": {**NEVER_STARTED, "stale": False}},
+        "claude-dev-1",
+        "a liveness answer without its record",
+    ),
+    "an-empty-waiting-record": (
+        {
+            **dict.fromkeys(SEATS, NEVER_STARTED),
+            "claude-dev-1": {**NEVER_STARTED, "waiting": {}, "waiting_stale": False},
+        },
+        "claude-dev-1",
+        "its waiting record is incomplete",
+    ),
+    "a-waiting-record-without-a-process-number": (
+        {
+            **dict.fromkeys(SEATS, NEVER_STARTED),
+            "claude-dev-1": {**_alive("claude-dev-1"), "waiting": {**_waiting("claude-dev-1"), "pid": None}},
+        },
+        "claude-dev-1",
+        "its waiting record is incomplete",
+    ),
+    "a-waiting-record-without-its-start": (
+        {
+            **dict.fromkeys(SEATS, NEVER_STARTED),
+            "claude-dev-2": {**_alive("claude-dev-2"), "waiting": {**_waiting("claude-dev-2"), "since": ""}},
+        },
+        "claude-dev-2",
+        "its waiting record is incomplete",
+    ),
+    "a-waiting-record-of-another-seat": (
+        {
+            **dict.fromkeys(SEATS, NEVER_STARTED),
+            "codex-rev": {**NEVER_STARTED, "waiting": _waiting("claude-dev-1"), "waiting_stale": False},
+        },
+        "codex-rev",
+        "its waiting record is incomplete",
+    ),
+    "a-waiting-answer-without-its-record": (
+        {**dict.fromkeys(SEATS, NEVER_STARTED), "claude-dev-2": {**NEVER_STARTED, "waiting_stale": False}},
+        "claude-dev-2",
+        "a liveness answer without its record",
     ),
 }
 
@@ -1250,7 +1303,7 @@ STALE_CASES = {
         ("stop", "all", "not a seat"),
     ),
     "alive-is-not-started": (
-        {**_WITH_DEV2, "claude-dev-2": ALIVE},
+        {**_WITH_DEV2, "claude-dev-2": _alive("claude-dev-2")},
         {},
         "",
         "",
@@ -1553,6 +1606,29 @@ def test_5_on_first_setup_the_real_status_shows_every_seat_never_started_and_the
     assert run.returncode == 0, out
     for seat in lead.seats:
         assert f"--for {seat} " in out, out
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+def test_5_an_empty_waiting_record_in_the_real_status_is_no_running_seat_and_nothing_starts(lead, tmp_path) -> None:
+    """The maintainers' read: a waiting file that holds only {} makes the real status show waiting={}, not stale, and
+    no heartbeat. That proves nothing about the seat: the script names it and starts no seat at all."""
+    assert lead.walk() == "built"
+    script = lead.team / "start-team.ps1"
+    script.write_text(
+        _start_script(
+            lead.seats, env=str(Path(sys.executable).parent.parent), claude="claude", codex="codex", mode="acceptEdits"
+        ),
+        encoding="utf-8",
+    )
+    Store(lead.team).write_waiting("claude-dev-1", {})
+    rc, out = _cli(lead.capsys, ["--root", str(lead.team), "status", "--json"])
+    row = next(row for row in json.loads(out)["agents"] if row["name"] == "claude-dev-1")
+    assert (row["waiting"], row["waiting_stale"], row["heartbeat"], row["stale"]) == ({}, False, None, None), row
+    run = _run_with_query(script, START_STAND_IN, _script_env(tmp_path))
+    out = run.stdout + run.stderr
+    assert run.returncode != 0, out
+    assert "claude-dev-1 could not be checked" in out and "its waiting record is incomplete" in out, out
+    assert "Nothing was started" in out and "STAND-IN START" not in out and "already running" not in out, out
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")

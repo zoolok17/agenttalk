@@ -605,6 +605,18 @@ function Get-SeatState([string]$Name) {
         ($null -ne $waiting -and $waiting -isnot [System.Management.Automation.PSCustomObject])) {
         throw "$unclear (a value the script does not recognise). $hold"
     }
+    # A heartbeat comes with its stale answer, and a waiting record with its own; one without the other proves nothing.
+    if ((($null -eq $hb) -ne ($null -eq $stale)) -or (($null -eq $waiting) -ne ($null -eq $waitingStale))) {
+        throw "$unclear (a liveness answer without its record, or a record without its answer). $hold"
+    }
+    # A waiting record agenttalk wrote names this seat, its process number and when it began; anything less is no proof.
+    if ($null -ne $waiting) {
+        $wPid = $waiting.pid
+        if ($waiting.agent -isnot [string] -or $waiting.agent -ne $Name -or
+            ($wPid -isnot [long] -and $wPid -isnot [int]) -or $wPid -lt 1 -or -not "$($waiting.since)".Trim()) {
+            throw "$unclear (its waiting record is incomplete: it does not name this seat, its process number and when it began). $hold"
+        }
+    }
     $seen = [pscustomobject]@{ State = $null; LastSeen = $row.last_seen_seconds }
     if ($stale -eq $false -or ($null -ne $waiting -and $waitingStale -eq $false)) { $seen.State = 'alive' }
     elseif ($null -ne $hb -and $stale -eq $true -and ($null -eq $waiting -or $waitingStale -eq $true)) { $seen.State = 'stale' }
@@ -730,8 +742,8 @@ fields of the seat's own row in `agenttalk status --json`, as `status` gives the
 
 - never started (added by `roster add`, never run): `"heartbeat": null, "stale": null, "waiting": null,
   "waiting_stale": null`;
-- running: `"heartbeat": "2026-12-03T14:47:10.354785Z", "stale": false, "waiting": {"mode": "wrapper-loop", ...},
-  "waiting_stale": false`;
+- running: `"heartbeat": "2026-12-03T14:47:10.354785Z", "stale": false, "waiting": {"agent": "<seat>", "pid": 4242,
+  "since": "2026-12-03T14:47:10.36Z", ...}, "waiting_stale": false`;
 - stood down less than 60 seconds ago: `"stale": false, "waiting": null, "waiting_stale": null`. It still counts as
   running: wait a minute and run the script again;
 - stale: `"stale": true, "waiting": null, "waiting_stale": null`. Its heartbeat is more than 60 seconds old. That
@@ -746,6 +758,7 @@ fields of the seat's own row in `agenttalk status --json`, as `status` gives the
 | stale, and a pid record whose process still runs as this seat | stops: it could not confirm that the seat stopped |
 | stale, and no pid record | stops: it could not confirm that the seat stopped, unless the person named the seat in `-ConfirmStopped` |
 | a pid record that still says `starting` (an earlier start ended during the launch), whatever `status` shows except running | stops: an earlier start may have launched the seat, unless the person named the seat in `-ConfirmStopped` |
+| a heartbeat without its stale answer or the other way round, the same for a waiting record, or a waiting record that does not name the seat, its process number and when it began (for example `{}`) | stops: the seat could not be checked; incomplete state is no proof that the seat runs |
 | no row (never added to the roster), a missing field, or any other value | stops: the seat could not be checked |
 
 When it stops, it names the seat, says how long ago `status` last heard from it (or when the earlier start began),
