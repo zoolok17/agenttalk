@@ -200,7 +200,7 @@ What you propose depends on the confirmed assistants:
 
 <!-- wizard:facts -->
 ```powershell
-Set-Location "<team>"
+Set-Location -LiteralPath "<team>"
 & $env:AGENTTALK_PY -I -m agenttalk doctor
 & $env:AGENTTALK_PY -I -m agenttalk whoami
 ```
@@ -549,7 +549,8 @@ the process list or that process's command line cannot be read: the script names
 checked before any starts, so a stop leaves nothing started. Only one run works at a time: it holds a team-wide
 lock (`.agenttalk\start-team.lock`) from its first look at `status` until it has recorded the last seat it started,
 and a second run meanwhile stops at once and starts nothing; the system frees the lock when a run ends, even if it
-crashed. There is no stop script: stopping is W11. Fill `<env>`
+crashed. It reads every path as itself, so a `[` or `]` in a folder name hides no record. There is no stop
+script: stopping is W11. Fill `<env>`
 (the folder of the environment that has agenttalk), `<claude>`, `<codex>` and `<mode>`. The two `Add-Seat` lines are
 patterns: repeat the first for each Claude seat and the second for each Codex seat, with the seat's name for `<claude seat>` or
 `<codex seat>`, and delete a pattern that has no seat. Your own seat is not in the script: your human started you.
@@ -566,10 +567,11 @@ $Claude = '<claude>'
 $Codex = '<codex>'
 $Mode = '<mode>'
 $Scratch = Join-Path (Split-Path $Team -Parent) 'atk-scratch'
-New-Item -ItemType Directory -Force "$Team\logs", "$Team\pids", $Scratch | Out-Null
+# Every path is read as itself (-LiteralPath, or .NET): a [ or ] in a folder name is not a pattern.
+foreach ($dir in (Join-Path $Team 'logs'), (Join-Path $Team 'pids'), $Scratch) { [void][System.IO.Directory]::CreateDirectory($dir) }
 $env:AGENTTALK_ROOT = $Team
 $env:AGENTTALK_PY = $Py
-Remove-Item Env:AGENTTALK_SELF -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath Env:AGENTTALK_SELF -ErrorAction SilentlyContinue
 
 function Q([string]$s) { '"' + $s + '"' }
 
@@ -610,9 +612,9 @@ function Get-SeatState([string]$Name) {
 
 function Test-Recorded([string]$Name) {
     $pidFile = "$Team\pids\$Name.pid"
-    if (-not (Test-Path $pidFile)) { return $false }
+    if (-not (Test-Path -LiteralPath $pidFile)) { return $false }
     try {
-        $raw = "$(Get-Content -Raw $pidFile)".Trim()
+        $raw = "$(Get-Content -LiteralPath $pidFile -Raw)".Trim()
     } catch {
         throw "$Name has a recorded process ($pidFile) that could not be checked: the file could not be read ($($_.Exception.Message)). Nothing was started; check that seat before you start the team again."
     }
@@ -656,7 +658,10 @@ function Start-Seat($Seat) {
             -RedirectStandardOutput "$Team\logs\$Name.out.log" -RedirectStandardError "$Team\logs\$Name.err.log" -PassThru
     } catch {
         # nothing was launched: remove the marker, but only if it is still the one this run wrote
-        if ((Test-Path $pidFile) -and "$(Get-Content -Raw $pidFile)".Trim() -eq $marker) { Remove-Item -LiteralPath $pidFile }
+        if ((Test-Path -LiteralPath $pidFile) -and "$(Get-Content -LiteralPath $pidFile -Raw)".Trim() -eq $marker) { Remove-Item -LiteralPath $pidFile }
+        if ($Team -match '[\[\]]') {
+            throw "$Name was not started ($($_.Exception.Message)): Start-Process cannot launch a seat whose folder and logs are in a path with [ or ] ($Team). No seat can start from this folder; move the team to a folder whose path has neither."
+        }
         throw
     }
     Write-Record $pidFile "$($p.Id)"
@@ -689,7 +694,7 @@ try {
         $seen = Get-SeatState $Name
         if ($seen.State -eq 'alive') { Write-Host "$Name is already running (status shows it alive)"; continue }
         $pidFile = "$Team\pids\$Name.pid"
-        $mark = if (Test-Path $pidFile) { "$(Get-Content -Raw $pidFile -ErrorAction SilentlyContinue)".Trim() } else { "" }
+        $mark = if (Test-Path -LiteralPath $pidFile) { "$(Get-Content -LiteralPath $pidFile -Raw -ErrorAction SilentlyContinue)".Trim() } else { "" }
         if ($mark -match '^starting (.+)$') {
             if ($ConfirmStopped -notcontains $Name) {
                 throw "$Name`: an earlier start may have launched it: its record says a start began at $($Matches[1]) and never recorded a process. Nothing was started; look at the process list and agenttalk status, stop it if it runs, then run this script again with -ConfirmStopped $Name."
@@ -702,7 +707,7 @@ try {
         if (Test-Recorded $Name) {
             throw "$Name has a recorded process that looks like it, but status does not show it alive: could not confirm it stopped ($ago). $check, before you start it again."
         }
-        $recorded = Test-Path "$Team\pids\$Name.pid"
+        $recorded = Test-Path -LiteralPath $pidFile
         if ($seen.State -eq 'never started' -and $recorded) {
             throw "$Name could not be checked: agenttalk status shows it never started, but it has a pid record whose process is gone: the two disagree. $check, then remove $Team\pids\$Name.pid."
         }
@@ -760,7 +765,9 @@ heartbeat it looks never-started, and this script could start a second copy.
 
 **Limits.** Use the team folder from one computer at a time. The PID check sees only the processes on the computer
 that runs the script, so a team folder on a network share that is used from two computers can start a second copy of
-a seat.
+a seat. A team folder whose path has `[` or `]` cannot start seats: PowerShell's `Start-Process` cannot write a seat's
+logs there. The script then stops at the first seat, removes that seat's record and starts nothing; choose a folder
+without them.
 
 What the launch lines allow: a Claude seat runs with the permission mode your human chose (step 10 explains the
 modes); a Codex seat writes only inside its own folder, the team's store and the scratch folder. A seat named in the

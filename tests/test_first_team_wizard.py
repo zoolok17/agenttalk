@@ -141,6 +141,11 @@ def _cli(capsys, argv: list[str]) -> tuple[int, str]:
     return rc, captured.out + captured.err
 
 
+def _location(line: str, team: Path) -> str:
+    """The folder a Set-Location line of the wizard goes to: its last word, filled."""
+    return _fill(line.split()[-1].strip("'\""), {"team": str(team)})
+
+
 def _seat_line(status: str, seat: str) -> str:
     for line in status.splitlines():
         parts = line.split()
@@ -361,8 +366,8 @@ def _start_script(seats: list[str], *, env: str, claude: str, codex: str, mode: 
 
 
 @pytest.fixture
-def lead(tmp_path, capsys):
-    team = tmp_path / "team one"
+def lead(request, tmp_path, capsys):
+    team = tmp_path / getattr(request, "param", "team one")
     team.mkdir()
     return Lead(capsys, team, tmp_path / "skills")
 
@@ -453,7 +458,7 @@ def test_1_the_facts_show_the_module_path_and_the_store_in_or_above_the_team_fol
     outputs = []
     for line in _lines("facts"):
         if line.startswith("Set-Location"):
-            monkeypatch.chdir(_fill(line.split(" ", 1)[1].strip('"'), {"team": str(inner)}))
+            monkeypatch.chdir(_location(line, inner))
             continue
         outputs.append(lead.run(line)[1])
     assert "module path" in outputs[0]
@@ -577,7 +582,7 @@ def test_4_a_store_above_the_team_folder_is_found_offered_and_never_moved(lead, 
     config = _config_bytes(parent)
     facts = _lines("facts")
     where = next(line for line in facts if line.startswith("Set-Location"))
-    monkeypatch.chdir(_fill(where.split(" ", 1)[1].strip('"'), {"team": str(lead.team)}))
+    monkeypatch.chdir(_location(where, lead.team))
     rc, out = lead.run(next(line for line in facts if line.endswith("whoami")))
     assert re.search(rf"^root:\s+{re.escape(str(parent))}$", out, re.M), out
     prose = _prose()
@@ -1165,7 +1170,14 @@ STALE_CASES = {
 }
 
 
+# A team folder whose name has [ or ] (the maintainers' read): PowerShell reads such a path as a pattern unless it is
+# given as -LiteralPath, so the record checks would miss a record that is there. Windows allows no * or ? in a file
+# name, and agenttalk none of [ ] * ? in a seat name (tested below), so [ and ] are the characters to test.
+TEAM_FOLDERS = ["team one", "crash [blue]"]
+
+
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+@pytest.mark.parametrize("lead", TEAM_FOLDERS, indirect=True)
 @pytest.mark.parametrize("case", list(STALE_CASES))
 def test_5_a_seat_starts_only_when_its_absence_is_proven(lead, tmp_path, case) -> None:
     rows, pids, query, script_args, expect = STALE_CASES[case]
@@ -1377,6 +1389,7 @@ def _run(script: Path, stand_ins: str, env: dict, script_args: str = "") -> tupl
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+@pytest.mark.parametrize("lead", TEAM_FOLDERS, indirect=True)
 def test_5_a_run_that_dies_right_after_a_launch_leaves_a_record_that_stops_the_next_run(lead, tmp_path) -> None:
     script, status = _lock_script(lead, tmp_path)
     env = _script_env(tmp_path)
@@ -1406,6 +1419,7 @@ def test_5_after_the_person_confirms_the_seat_stopped_the_next_run_starts_it(lea
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+@pytest.mark.parametrize("lead", TEAM_FOLDERS, indirect=True)
 def test_5_a_launch_that_fails_removes_its_own_record_and_the_next_run_starts_normally(lead, tmp_path) -> None:
     script, status = _lock_script(lead, tmp_path)
     env = _script_env(tmp_path)
@@ -1464,6 +1478,82 @@ def test_5_a_recorded_look_alike_process_that_status_does_not_show_alive_stops_t
         assert (lead.team / "pids" / "claude-dev-2.pid").read_text(encoding="utf-8") == "4242"
     finally:
         _stop_started(lead.team, {"claude-dev-2.pid"})
+
+
+PATH_CMDLETS = (
+    "Test-Path|Get-Content|Set-Content|Add-Content|Remove-Item|Get-Item|Get-ChildItem|Set-Location|Copy-Item|"
+    "Move-Item|Rename-Item|Out-File|Resolve-Path"
+)
+
+
+def test_5_every_path_in_the_scripts_and_the_commands_is_read_as_itself() -> None:
+    """A path PowerShell would read as a pattern is no path: every file command of the wizard's PowerShell takes its
+    path as -LiteralPath, and New-Item (which has no such form) is not used."""
+    text = "\n".join(re.findall(r"<!-- wizard:[a-z-]+ -->\n```powershell\n(.*?)\n```", _section(), re.S))
+    loose = [m.group(0) for m in re.finditer(rf"\b(?:{PATH_CMDLETS})\b(?! -LiteralPath\b)[^\n]*", text)]
+    assert not loose, loose
+    assert "New-Item" not in text and "-Resolve" not in text
+
+
+@pytest.mark.parametrize("name", ["dev[1]", "dev]", "dev*", "dev?", "dev`1", "dev$x", "dev'1"])
+def test_5_a_seat_name_holds_no_pattern_or_quote_character(lead, name) -> None:
+    """The script puts seat names into file names and a -like pattern: agenttalk refuses the characters that would
+    change either."""
+    rc, out = _cli(lead.capsys, ["init", "--path", str(lead.team), "--agents", "claude-lead", "--no-packs"])
+    assert rc == 0, out
+    rc, out = _cli(lead.capsys, ["--root", str(lead.team), "roster", "add", name, "--role", "builder"])
+    assert rc != 0 and name not in _roster(lead.team)["agents"], out
+
+
+# The script's own launch, run for real: its two functions taken out of the rendered script by the PowerShell parser,
+# with a harmless Windows program (whoami, which refuses the wrapper's arguments and ends) as the program it launches.
+# Start-Process cannot write both logs into a folder whose path has [ or ] (checked: no escaping helps), so there the
+# launch must stop clearly, remove its record and start nothing.
+LAUNCH_ONLY = r"""
+$ErrorActionPreference = 'Stop'
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($args[0], [ref]$null, [ref]$null)
+$wanted = { param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+    $n.Name -in 'Write-Record', 'Start-Seat' }
+foreach ($f in $ast.FindAll($wanted, $true)) { . ([scriptblock]::Create($f.Extent.Text)) }
+$Team = $args[1]
+$Py = $args[2]
+try {
+    Start-Seat @{ Name = 'claude-dev-1'; Cli = 'claude'; Cwd = (Join-Path $Team 'seats\claude-dev-1');
+        CliCommand = @('x'); WrapFlags = @() }
+} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
+"""
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+@pytest.mark.parametrize("lead", TEAM_FOLDERS, indirect=True)
+def test_5_the_real_launch_starts_the_seat_or_in_a_folder_with_brackets_stops_clearly(lead, tmp_path) -> None:
+    assert lead.walk() == "built"
+    script = lead.team / "start-team.ps1"
+    for folder in ("logs", "pids"):
+        (lead.team / folder).mkdir(exist_ok=True)
+    launcher = tmp_path / "launch-only.ps1"
+    launcher.write_text(LAUNCH_ONLY, encoding="utf-8")
+    program = os.path.join(os.environ["SystemRoot"], "System32", "whoami.exe")
+    run = subprocess.run(
+        ["pwsh", "-NoProfile", "-NonInteractive", "-File", str(launcher), str(script), str(lead.team), program],
+        env=_script_env(tmp_path),  # noqa: S603
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    out = run.stdout + run.stderr
+    if "[" in lead.team.name:
+        assert run.returncode != 0, out
+        assert "claude-dev-1 was not started" in out and "No seat can start from this folder" in out, out
+        assert not list((lead.team / "pids").iterdir()), "the failed launch left its record"
+        return
+    assert run.returncode == 0, out
+    started = re.search(r"claude-dev-1 started \(pid (\d+)\)", out)
+    assert started, out
+    _wait(lambda: not _process_alive(int(started.group(1))), timeout=30, what="the launched program to end")
+    assert (lead.team / "pids" / "claude-dev-1.pid").read_text(encoding="utf-8") == started.group(1)
+    assert (lead.team / "logs" / "claude-dev-1.out.log").is_file()
+    assert (lead.team / "logs" / "claude-dev-1.err.log").is_file()
 
 
 PARSE = r"""
