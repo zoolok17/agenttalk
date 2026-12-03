@@ -534,9 +534,11 @@ Instructions for assistants; not a technical restriction.
 **The start script** (`<team>\start-team.ps1`). It is step 5b's script with three changes: every launch line carries
 the full program path and, for Claude, the chosen `--permission-mode`; whether a seat already runs is asked of
 `status` first; and a recorded process that looks like the seat while `status` says it is not alive is a conflict
-that stops the script, never a silent skip. There is no stop script: stopping is W11. Fill `<env>` (the folder of the
-environment that has agenttalk), `<claude>`, `<codex>` and `<mode>`. The last two lines are patterns: repeat the
-first for each Claude seat and the second for each Codex seat, with the seat's name for `<claude seat>` or
+that stops the script, never a silent skip. So is a recorded process that cannot be checked, because the process list
+or that process's command line cannot be read: the script names the seat and what it could not check. Every seat is
+checked before any starts, so a stop leaves nothing started. There is no stop script: stopping is W11. Fill `<env>`
+(the folder of the environment that has agenttalk), `<claude>`, `<codex>` and `<mode>`. The two `Add-Seat` lines are
+patterns: repeat the first for each Claude seat and the second for each Codex seat, with the seat's name for `<claude seat>` or
 `<codex seat>`, and delete a pattern that has no seat. Your own seat is not in the script: your human started you.
 
 <!-- wizard:start-script -->
@@ -565,25 +567,46 @@ function Test-Alive([string]$Name) {
 function Test-Recorded([string]$Name) {
     $pidFile = "$Team\pids\$Name.pid"
     if (-not (Test-Path $pidFile)) { return $false }
-    $id = [int](Get-Content $pidFile)
-    $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$id" -ErrorAction SilentlyContinue
-    return [bool]($proc -and $proc.CommandLine -like "*agenttalk*wrap*--for $Name *")
+    try {
+        $id = [int](Get-Content $pidFile)
+        $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$id" -ErrorAction Stop
+    } catch {
+        throw "$Name has a recorded process ($pidFile) that could not be checked: the process list could not be read ($($_.Exception.Message)). Nothing was started; check that process before you start the team again."
+    }
+    if (-not $proc) { return $false }   # the recorded process has ended
+    if (-not $proc.CommandLine) {
+        throw "$Name has a recorded process (pid $id) that could not be checked: its command line could not be read. Nothing was started; check that process before you start the team again."
+    }
+    return [bool]($proc.CommandLine -like "*agenttalk*wrap*--for $Name *")
 }
 
-function Start-Seat([string]$Name, [string]$Cli, [string]$Cwd, [string[]]$CliCommand, [string[]]$WrapFlags = @()) {
-    if (Test-Alive $Name) { Write-Host "$Name is already running (status shows it alive)"; return }
-    if (Test-Recorded $Name) {
-        throw "$Name has a recorded process that looks like it, but status does not show it alive: check it before starting it again"
-    }
-    $argList = @('-I', '-m', 'agenttalk', 'wrap', '--for', $Name, '--cli', $Cli, '--loop') + $WrapFlags + @('--') + $CliCommand
-    $p = Start-Process -FilePath $Py -ArgumentList $argList -WorkingDirectory $Cwd -WindowStyle Hidden `
+$Seats = New-Object System.Collections.ArrayList
+function Add-Seat([string]$Name, [string]$Cli, [string]$Cwd, [string[]]$CliCommand, [string[]]$WrapFlags = @()) {
+    [void]$Seats.Add(@{ Name = $Name; Cli = $Cli; Cwd = $Cwd; CliCommand = $CliCommand; WrapFlags = $WrapFlags })
+}
+
+function Start-Seat($Seat) {
+    $Name = $Seat.Name
+    $argList = @('-I', '-m', 'agenttalk', 'wrap', '--for', $Name, '--cli', $Seat.Cli, '--loop') + $Seat.WrapFlags + @('--') + $Seat.CliCommand
+    $p = Start-Process -FilePath $Py -ArgumentList $argList -WorkingDirectory $Seat.Cwd -WindowStyle Hidden `
         -RedirectStandardOutput "$Team\logs\$Name.out.log" -RedirectStandardError "$Team\logs\$Name.err.log" -PassThru
     $p.Id | Set-Content "$Team\pids\$Name.pid"
     Write-Host "$Name started (pid $($p.Id))"
 }
 
-Start-Seat '<claude seat>' 'claude' "$Team\seats\<claude seat>" @((Q $Claude), '--permission-mode', $Mode)
-Start-Seat '<codex seat>' 'codex' "$Team\seats\<codex seat>" @((Q $Codex), '-a', 'never', '-s', 'workspace-write', '-C', (Q "$Team\seats\<codex seat>"), '--add-dir', (Q "$Team\.agenttalk"), '--add-dir', (Q $Scratch))
+Add-Seat '<claude seat>' 'claude' "$Team\seats\<claude seat>" @((Q $Claude), '--permission-mode', $Mode)
+Add-Seat '<codex seat>' 'codex' "$Team\seats\<codex seat>" @((Q $Codex), '-a', 'never', '-s', 'workspace-write', '-C', (Q "$Team\seats\<codex seat>"), '--add-dir', (Q "$Team\.agenttalk"), '--add-dir', (Q $Scratch))
+
+# Every seat is checked before any starts: a seat that cannot be checked stops the script with nothing started.
+$ToStart = @()
+foreach ($Seat in $Seats) {
+    if (Test-Alive $Seat.Name) { Write-Host "$($Seat.Name) is already running (status shows it alive)"; continue }
+    if (Test-Recorded $Seat.Name) {
+        throw "$($Seat.Name) has a recorded process that looks like it, but status does not show it alive: check it before starting it again"
+    }
+    $ToStart += $Seat
+}
+foreach ($Seat in $ToStart) { Start-Seat $Seat }
 ```
 
 What the launch lines allow: a Claude seat runs with the permission mode your human chose (step 10 explains the

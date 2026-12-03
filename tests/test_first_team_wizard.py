@@ -584,7 +584,7 @@ def test_4_a_store_above_the_team_folder_is_found_offered_and_never_moved(lead, 
 
 
 def _seat_lines(script: str) -> dict[str, str]:
-    return {m.group(1): m.group(0) for m in re.finditer(r"^Start-Seat '([^']+)' .*$", script, re.M)}
+    return {m.group(1): m.group(0) for m in re.finditer(r"^(?:Start|Add)-Seat '([^']+)' .*$", script, re.M)}
 
 
 @pytest.mark.parametrize("shape_index", [0, 1, 2])
@@ -744,8 +744,59 @@ def test_5_the_start_script_asks_status_first_and_starts_no_seat_that_status_sho
     assert not list((lead.team / "pids").glob("*.pid"))
 
 
-@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
-def test_5_a_recorded_look_alike_process_that_status_does_not_show_alive_stops_the_script(lead, tmp_path) -> None:
+# Stand-ins for the process query of the start script. A function wins over the cmdlet of the same name, so the real
+# script, dot-sourced after it, asks the stand-in: the answer no longer depends on what the account running the test may
+# read from the process list (the reviewer's run under another account got no answer and started every seat).
+QUERY_ERROR = (
+    "function Get-CimInstance { [CmdletBinding()] param([Parameter(Position = 0)] $ClassName, $Filter) "
+    "Write-Error 'Access denied (test stand-in)' }"
+)
+QUERY_NO_COMMAND_LINE = (
+    "function Get-CimInstance { [CmdletBinding()] param([Parameter(Position = 0)] $ClassName, $Filter) "
+    "[pscustomobject]@{ ProcessId = 4242; CommandLine = $null } }"
+)
+QUERY_LOOK_ALIKE = (
+    "function Get-CimInstance { [CmdletBinding()] param([Parameter(Position = 0)] $ClassName, $Filter) "
+    "[pscustomobject]@{ ProcessId = 4242; CommandLine = 'python.exe -m agenttalk wrap --for claude-dev-2 --x' } }"
+)
+
+
+def _script_env(tmp_path: Path) -> dict:
+    return {
+        "SystemRoot": os.environ["SystemRoot"],
+        "PATH": os.pathsep.join(
+            [str(Path(shutil.which("pwsh")).parent), os.path.join(os.environ["SystemRoot"], "System32")]
+        ),
+        "PATHEXT": ".COM;.EXE;.BAT;.CMD",
+        "USERPROFILE": str(tmp_path),
+        "TEMP": str(tmp_path),
+        "TMP": str(tmp_path),
+        "AGENTTALK_STORE_FENCE": os.environ.get("AGENTTALK_STORE_FENCE", str(tmp_path)),
+    }
+
+
+def _run_with_query(script: Path, query: str, env: dict) -> subprocess.CompletedProcess:
+    command = f"{query}; . '{str(script).replace(chr(39), chr(39) * 2)}'"
+    return subprocess.run(
+        ["pwsh", "-NoProfile", "-NonInteractive", "-Command", command],  # noqa: S603
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+
+
+def _stop_started(team: Path, planted: set[str]) -> None:
+    """Stops every process the script recorded as started (never the planted record, never anything else)."""
+    for pid_file in (team / "pids").glob("*.pid"):
+        if pid_file.name in planted:
+            continue
+        pid = pid_file.read_text(encoding="utf-8").strip()
+        if pid.isdigit():
+            subprocess.run(["taskkill", "/T", "/F", "/PID", pid], capture_output=True)  # noqa: S603,S607
+
+
+def _script_with_a_record(lead: Lead, seat: str) -> Path:
     assert lead.walk() == "built"
     script = lead.team / "start-team.ps1"
     script.write_text(
@@ -754,32 +805,48 @@ def test_5_a_recorded_look_alike_process_that_status_does_not_show_alive_stops_t
         ),
         encoding="utf-8",
     )
-    look_alike = subprocess.Popen(  # noqa: S603 - a process whose command line looks like the seat's wrapper
-        [sys.executable, "-c", "import time; time.sleep(60)", "agenttalk", "wrap", "--for", "claude-dev-1", "--x"]
-    )
+    (lead.team / "pids").mkdir(exist_ok=True)
+    (lead.team / "pids" / f"{seat}.pid").write_text("4242", encoding="utf-8")
+    return script
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+@pytest.mark.parametrize(
+    "query, cannot",
+    [
+        (QUERY_ERROR, "the process list could not be read"),
+        (QUERY_NO_COMMAND_LINE, "its command line could not be read"),
+    ],
+    ids=["query-error", "no-command-line"],
+)
+def test_5_a_recorded_process_that_cannot_be_checked_stops_the_script_and_starts_nothing(
+    lead, tmp_path, query, cannot
+) -> None:
+    script = _script_with_a_record(lead, "claude-dev-2")  # the second seat: the first must not start either
     try:
-        (lead.team / "pids").mkdir(exist_ok=True)
-        (lead.team / "pids" / "claude-dev-1.pid").write_text(str(look_alike.pid), encoding="utf-8")
-        env = {
-            "SystemRoot": os.environ["SystemRoot"],
-            "PATH": os.pathsep.join(
-                [str(Path(shutil.which("pwsh")).parent), os.path.join(os.environ["SystemRoot"], "System32")]
-            ),
-            "USERPROFILE": str(tmp_path),
-            "TEMP": str(tmp_path),
-            "PATHEXT": ".COM;.EXE;.BAT;.CMD",
-            "TMP": str(tmp_path),
-            "AGENTTALK_STORE_FENCE": os.environ.get("AGENTTALK_STORE_FENCE", str(tmp_path)),
-        }
-        run = _pwsh(script, env)
-        assert run.returncode != 0, run.stdout
-        assert "claude-dev-1 has a recorded process that looks like it, but status does not show it alive" in (
-            run.stdout + run.stderr
-        )
-        assert int((lead.team / "pids" / "claude-dev-1.pid").read_text()) == look_alike.pid
+        run = _run_with_query(script, query, _script_env(tmp_path))
+        out = run.stdout + run.stderr
+        assert run.returncode != 0, out
+        assert "claude-dev-2 has a recorded process" in out and "that could not be checked" in out, out
+        assert cannot in out and "Nothing was started" in out, out
+        assert sorted(p.name for p in (lead.team / "pids").glob("*.pid")) == ["claude-dev-2.pid"]
+        assert " started (pid " not in out
     finally:
-        look_alike.kill()
-        look_alike.wait()
+        _stop_started(lead.team, {"claude-dev-2.pid"})
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+def test_5_a_recorded_look_alike_process_that_status_does_not_show_alive_stops_the_script(lead, tmp_path) -> None:
+    script = _script_with_a_record(lead, "claude-dev-2")
+    try:
+        run = _run_with_query(script, QUERY_LOOK_ALIKE, _script_env(tmp_path))
+        out = run.stdout + run.stderr
+        assert run.returncode != 0, out
+        assert "claude-dev-2 has a recorded process that looks like it, but status does not show it alive" in out
+        assert sorted(p.name for p in (lead.team / "pids").glob("*.pid")) == ["claude-dev-2.pid"]
+        assert (lead.team / "pids" / "claude-dev-2.pid").read_text(encoding="utf-8") == "4242"
+    finally:
+        _stop_started(lead.team, {"claude-dev-2.pid"})
 
 
 def _status(lead: Lead) -> str:
