@@ -637,6 +637,62 @@ def _wait(predicate, timeout: float = 90.0, what: str = "the condition") -> None
         time.sleep(0.2)
 
 
+# --- stopping the test's own processes: bounded, and never silent -------------------------------------------------
+
+DENIED = ("access is denied", "access denied")
+
+
+def _refused(text: str, what: str) -> None:
+    """The system refused to stop a process this test started: skip outside CI, fail in CI, where the real stop must
+    work (a refusal seen in a restricted seat proves nothing about the real stop)."""
+    message = f"the system refused to stop {what}: {text}"
+    if os.environ.get("CI"):
+        pytest.fail(message)
+    pytest.skip(message)
+
+
+def _taskkill(pid: int) -> str:
+    """Stops a process and its children with taskkill /T, and says exactly what taskkill answered."""
+    try:
+        run = subprocess.run(  # noqa: S603
+            ["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, text=True, timeout=60
+        )
+    except subprocess.TimeoutExpired as exc:
+        return f"taskkill did not return within 60s (stdout {exc.stdout!r}, stderr {exc.stderr!r})"
+    return f"taskkill exit {run.returncode}, stdout {run.stdout.strip()!r}, stderr {run.stderr.strip()!r}"
+
+
+def _process_alive(pid: int) -> bool:
+    handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return False
+    code = ctypes.c_ulong()
+    ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+    ctypes.windll.kernel32.CloseHandle(handle)
+    return code.value == 259  # STILL_ACTIVE
+
+
+def _end_own(proc: subprocess.Popen, what: str, *, children: bool = False, timeout: float = 30.0) -> None:
+    """Stops a process this test started itself. Its own handle stops it (Popen.kill, which the system allows for a
+    process one started); taskkill /T runs first only for a process that has children of its own (a wrapper and its
+    stand-in assistant). Every wait is bounded, and a failure says what taskkill and the process did."""
+    if proc.poll() is not None:
+        return
+    seen = _taskkill(proc.pid) if children else "taskkill not used (the process has no children)"
+    try:
+        proc.kill()
+    except PermissionError as exc:
+        _refused(f"{exc}; {seen}", f"{what} (pid {proc.pid})")
+    except OSError:
+        pass  # it ended in the meantime
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        if any(word in seen.lower() for word in DENIED):
+            _refused(seen, f"{what} (pid {proc.pid})")
+        pytest.fail(f"{what} (pid {proc.pid}) did not end within {timeout}s after it was stopped; {seen}")
+
+
 def _reply_from(team: Path, seat: str, rid: str) -> list:
     return [
         m
@@ -721,8 +777,7 @@ def test_5_a_claude_launch_line_hands_exactly_the_chosen_mode_to_the_assistant_t
         try:
             seat.wait(timeout=60)
         except subprocess.TimeoutExpired:
-            seat.kill()
-            seat.wait()
+            _end_own(seat, "the claude-dev-1 wrapper", children=True)
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
@@ -803,13 +858,26 @@ def _run_with_query(script: Path, query: str, env: dict, script_args: str = "") 
 
 
 def _stop_started(team: Path, planted: set[str]) -> None:
-    """Stops every process the script recorded as started (never the planted record, never anything else)."""
+    """Stops every process the script recorded as started (never the planted record, never anything else). These are
+    not the test's own children (the script started them), so taskkill /T stops them; a process that still runs
+    afterwards fails the test with taskkill's answer, or skips it when the system refused (outside CI)."""
+    problems = []
     for pid_file in (team / "pids").glob("*.pid"):
         if pid_file.name in planted:
             continue
-        pid = pid_file.read_text(encoding="utf-8").strip()
-        if pid.isdigit():
-            subprocess.run(["taskkill", "/T", "/F", "/PID", pid], capture_output=True)  # noqa: S603,S607
+        text = pid_file.read_text(encoding="utf-8").strip()
+        if not text.isdigit() or not _process_alive(int(text)):
+            continue
+        seen = _taskkill(int(text))
+        deadline = time.time() + 10
+        while _process_alive(int(text)) and time.time() < deadline:
+            time.sleep(0.2)
+        if _process_alive(int(text)):
+            if any(word in seen.lower() for word in DENIED):
+                _refused(seen, f"the recorded process {text} ({pid_file.name})")
+            problems.append(f"{pid_file.name} pid {text}: {seen}")
+    if problems:
+        pytest.fail("could not stop the processes the script started: " + "; ".join(problems))
 
 
 def _script_with_a_record(lead: Lead, seat: str) -> Path:
@@ -1177,8 +1245,7 @@ def _stop_runs(runs: list[subprocess.Popen], barrier: Path) -> None:
         try:
             run.wait(timeout=60)
         except subprocess.TimeoutExpired:
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(run.pid)], capture_output=True)  # noqa: S603,S607
-            run.wait()
+            _end_own(run, "a start-team run")
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
@@ -1274,13 +1341,14 @@ def test_5_the_start_lock_is_free_again_after_a_run_that_threw_ended_or_was_kill
         _command(script, f"{status}; {BARRIER_START}"), env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
     )
     try:
-        _wait(lambda: (barrier / f"reached-{killed.pid}").exists(), what="the run at its launch")
-        subprocess.run(["taskkill", "/T", "/F", "/PID", str(killed.pid)], capture_output=True)  # noqa: S603,S607
-        killed.wait(timeout=60)
+        reached = barrier / f"reached-{killed.pid}"
+        _wait(lambda: reached.exists() or killed.poll() is not None, what="the run at its launch")
+        assert reached.exists(), f"the run ended before its launch (exit {killed.returncode})"
+        # kill it while it holds the lock: its own handle stops it (it has no children: the launch is a stand-in)
+        _end_own(killed, "the run held at its launch")
+        assert killed.returncode is not None
     finally:
-        if killed.poll() is None:
-            killed.kill()
-            killed.wait()
+        _end_own(killed, "the run held at its launch")
     for pid_file in (lead.team / "pids").glob("*.pid"):
         pid_file.unlink()
     after = subprocess.run(
@@ -1556,8 +1624,7 @@ def two_teams(tmp_path, capsys):
                     ],
                 )
             if seat.end(60) is None:
-                seat.proc.kill()
-                seat.proc.wait()
+                _end_own(seat.proc, "beta's wrapper", children=True)
 
 
 def _meanings() -> dict[str, str]:
