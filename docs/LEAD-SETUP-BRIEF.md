@@ -57,8 +57,10 @@ item is explained in the step named after it.
   This brief was checked against v0.101.1. Where something here changed later, a sentence that
   starts "Since 0.101.1" says so. Those sentences come from reading the code and the changelog,
   not from a new run.
-- If your window is not inside the team folder, put `--root "<team>"` right after
+- If your window is not inside the team folder, put `--root '<team>'` right after
   `agenttalk` (before the subcommand), as the examples do.
+- Put a filled-in value between single quotes, as the PowerShell examples do, and write each single quote inside it
+  twice (`'C:\Users\O''Brien\team'`). Never put it between double quotes: there PowerShell would run a `$(...)` in it.
 - Wherever a person must act or decide, you will see **Tell your human:**. Say it in
   plain words, then wait for the answer.
 - **Ask before you install anything on the whole computer, spend money, or delete
@@ -944,9 +946,9 @@ below, `<tag>` stands for the tag in the install line of the README that linked 
 
 ```powershell
 # Windows (checked)
-python -m venv "<env>"
-& "<env>\Scripts\python.exe" -m pip install "git+https://github.com/zoolok17/agenttalk.git@<tag>"
-$env:AGENTTALK_PY = "<env>\Scripts\python.exe"
+python -m venv '<env>'
+& '<env>\Scripts\python.exe' -m pip install 'git+https://github.com/zoolok17/agenttalk.git@<tag>'
+$env:AGENTTALK_PY = '<env>\Scripts\python.exe'
 & $env:AGENTTALK_PY -I -m agenttalk --version
 ```
 
@@ -1002,14 +1004,14 @@ script, its logs. Make it a folder of its own. It does not need to be a git
 repository.
 
 ```powershell
-& $env:AGENTTALK_PY -I -m agenttalk init --path "<team>" --agents lead,builder-1,builder-2,reviewer
+& $env:AGENTTALK_PY -I -m agenttalk init --path '<team>' --agents lead,builder-1,builder-2,reviewer
 ```
 
 That creates `<team>/.agenttalk/` and the four seat names. Change the names to fit
 (step 3). Check it:
 
 ```powershell
-& $env:AGENTTALK_PY -I -m agenttalk --root "<team>" status
+& $env:AGENTTALK_PY -I -m agenttalk --root '<team>' status
 ```
 
 You should see your four names, `messages: 0`, and `(no heartbeat)` for each: nobody
@@ -1027,11 +1029,11 @@ requests, decisions and lessons, all as plain files. The team's memory lives the
 - If agenttalk reports invalid message files, `agenttalk prune --invalid --dry-run`
   lists them and `agenttalk prune --invalid` moves them aside (recoverable). It never
   deletes a good message.
-- To keep a copy: `agenttalk --root "<team>" backup`. It writes a copy into a
+- To keep a copy: `agenttalk --root '<team>' backup`. It writes a copy into a
   per-user folder, and prints where. **Before the first backup, set
   `AGENTTALK_RECOVERY_DIR` to a folder on the same drive as the team folder, outside
   `<team>/.agenttalk`.** Set it in the shell that runs the backup, before every backup
-  (a new shell forgets it): PowerShell `$env:AGENTTALK_RECOVERY_DIR = "<folder>"`, sh
+  (a new shell forgets it): PowerShell `$env:AGENTTALK_RECOVERY_DIR = '<folder>'`, sh
   `export AGENTTALK_RECOVERY_DIR="<folder>"`. With the default folder on another drive (a team on `D:` and the
   default on `C:`, or a team on a separate data disk on Linux), the backup fails (known
   bug in 0.101.1, issue #505: https://github.com/zoolok17/agenttalk/issues/505). Since 0.101.1:
@@ -1050,7 +1052,7 @@ start your assistant from a terminal where `AGENTTALK_SELF` is set to your name
 (PowerShell: `$env:AGENTTALK_SELF = 'lead'`; sh: `export AGENTTALK_SELF=lead`). Setting
 it inside one of your own tool calls usually does not carry into the next one.
 
-Run `agenttalk --root "<team>" doctor` now, and again after step 3b. Read the lines
+Run `agenttalk --root '<team>' doctor` now, and again after step 3b. Read the lines
 marked `FAIL` or `warn`. A first run can end with `overall: ERROR` (exit code 2); that is
 expected until the points below are dealt with:
 
@@ -1099,16 +1101,16 @@ Letters, digits and hyphens work. A name can never be reused once retired, so pi
 names you are happy to keep.
 
 ```powershell
-& $env:AGENTTALK_PY -I -m agenttalk --root "<team>" roster set-role lead lead
-& $env:AGENTTALK_PY -I -m agenttalk --root "<team>" roster set-role builder-1 developer
-& $env:AGENTTALK_PY -I -m agenttalk --root "<team>" roster set-role builder-2 developer
-& $env:AGENTTALK_PY -I -m agenttalk --root "<team>" roster set-role reviewer reviewer
-& $env:AGENTTALK_PY -I -m agenttalk --root "<team>" roster set-operator-facing lead
-& $env:AGENTTALK_PY -I -m agenttalk --root "<team>" roster set-model-vendor lead anthropic
-& $env:AGENTTALK_PY -I -m agenttalk --root "<team>" roster set-model-vendor builder-1 anthropic
-& $env:AGENTTALK_PY -I -m agenttalk --root "<team>" roster set-model-vendor builder-2 anthropic
-& $env:AGENTTALK_PY -I -m agenttalk --root "<team>" roster set-model-vendor reviewer openai
-& $env:AGENTTALK_PY -I -m agenttalk --root "<team>" roster
+& $env:AGENTTALK_PY -I -m agenttalk --root '<team>' roster set-role lead lead
+& $env:AGENTTALK_PY -I -m agenttalk --root '<team>' roster set-role builder-1 developer
+& $env:AGENTTALK_PY -I -m agenttalk --root '<team>' roster set-role builder-2 developer
+& $env:AGENTTALK_PY -I -m agenttalk --root '<team>' roster set-role reviewer reviewer
+& $env:AGENTTALK_PY -I -m agenttalk --root '<team>' roster set-operator-facing lead
+& $env:AGENTTALK_PY -I -m agenttalk --root '<team>' roster set-model-vendor lead anthropic
+& $env:AGENTTALK_PY -I -m agenttalk --root '<team>' roster set-model-vendor builder-1 anthropic
+& $env:AGENTTALK_PY -I -m agenttalk --root '<team>' roster set-model-vendor builder-2 anthropic
+& $env:AGENTTALK_PY -I -m agenttalk --root '<team>' roster set-model-vendor reviewer openai
+& $env:AGENTTALK_PY -I -m agenttalk --root '<team>' roster
 ```
 
 - `set-operator-facing` marks you as the one seat your human talks to. Questions that
@@ -1148,14 +1150,14 @@ instead. The settings go into the start script (step 5) as `--model` and `--effo
 - You are never wrapped: you run in your human's window.
 - **A name for the commits.** Each clone commits under the computer's git identity (your
   human's own name and email) unless you set one per clone:
-  `git -C "<team>/seats/builder-1" config user.name "builder-1"` and
-  `git -C "<team>/seats/builder-1" config user.email "builder-1@example.invalid"`.
+  `git -C '<team>/seats/builder-1' config user.name "builder-1"` and
+  `git -C '<team>/seats/builder-1' config user.email "builder-1@example.invalid"`.
 - **How the reviewer gets a builder's work.** There is no shared remote branch unless the
   project has one. **You** fetch the builder's branch into the reviewer's clone before you
   send the review request, from your own (unsandboxed) shell, which leaves the builder's
   folder untouched:
-  `git -C "<team>/seats/reviewer" fetch "<team>/seats/builder-1" <branch>`, **and then**
-  `git -C "<team>/seats/reviewer" checkout --detach FETCH_HEAD`. The fetch only downloads
+  `git -C '<team>/seats/reviewer' fetch '<team>/seats/builder-1' <branch>`, **and then**
+  `git -C '<team>/seats/reviewer' checkout --detach FETCH_HEAD`. The fetch only downloads
   the commits; the checkout puts the builder's files into the reviewer's clone, so that
   any test or file check the reviewer runs is on the new work and not on the old files.
   Do both again after every fix (step 7d). Do not ask a Codex reviewer to do either itself:
@@ -1186,7 +1188,7 @@ already track those files, and writing there would replace the project's own ins
   how.
 - **Codex seat: `AGENTS.override.md`.** Codex reads it **instead of** `AGENTS.md`
   (checked: with both files present, only the override's rule showed up). So if the clone
-  has an `AGENTS.md` (`git -C "<clone>" ls-files AGENTS.md` prints it), begin the override
+  has an `AGENTS.md` (`git -C '<clone>' ls-files AGENTS.md` prints it), begin the override
   file with a copy of the project's text, then add the rules below.
 
 If the local file already exists, add to the end of it; never replace it.
@@ -1236,7 +1238,7 @@ lessons before work). State these yourself as well:
   ignore list (use `AGENTS.override.md` for a Codex seat):
 
   ```powershell
-  Add-Content -Encoding ascii -Path "<team>\seats\builder-1\.git\info\exclude" -Value "CLAUDE.local.md"
+  Add-Content -Encoding ascii -Path '<team>\seats\builder-1\.git\info\exclude' -Value "CLAUDE.local.md"
   ```
 
   ```sh
@@ -1555,7 +1557,7 @@ equivalent tree stop was run with a seat that had a long-running command under i
    read `<team>/logs/<seat>.err.log`: "executable not found on PATH" means the full path
    in the script is wrong or missing.
 2. Wait about ten seconds, then:
-   `agenttalk --root "<team>" status`. Each started seat should show
+   `agenttalk --root '<team>' status`. Each started seat should show
    `waiting health=idle_waiting` with `last_seen` a few seconds ago.
 3. First take anything already waiting for you (step 6's `drain`): a seat you started
    after an earlier failure may already have written to you, and `wait` would return that
@@ -1563,8 +1565,8 @@ equivalent tree stop was run with a seat that had a long-running command under i
    of your human's account):
 
    ```powershell
-   & $env:AGENTTALK_PY -I -m agenttalk --root "<team>" send --from lead --to builder-1 --kind question -m "Reply with the single word ok. Do not run any other command."
-   & $env:AGENTTALK_PY -I -m agenttalk --root "<team>" wait --for lead --timeout 120
+   & $env:AGENTTALK_PY -I -m agenttalk --root '<team>' send --from lead --to builder-1 --kind question -m "Reply with the single word ok. Do not run any other command."
+   & $env:AGENTTALK_PY -I -m agenttalk --root '<team>' wait --for lead --timeout 120
    ```
 
    ```sh
@@ -1621,9 +1623,9 @@ it too, in case you run them first.)
 
 ```powershell
 # PowerShell
-New-Item -ItemType Directory -Force "<team>\inbox" | Out-Null
+New-Item -ItemType Directory -Force '<team>\inbox' | Out-Null
 $stamp = (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 6)
-Start-Process -FilePath $env:AGENTTALK_PY -WindowStyle Hidden -ArgumentList @('-I','-m','agenttalk','--root','"<team>"','wait','--for','lead','--timeout','1800') -RedirectStandardOutput "<team>\inbox\wait-$stamp.txt"
+Start-Process -FilePath $env:AGENTTALK_PY -WindowStyle Hidden -ArgumentList @('-I','-m','agenttalk','--root','"<team>"','wait','--for','lead','--timeout','1800') -RedirectStandardOutput ('<team>\inbox\wait-' + $stamp + '.txt')
 ```
 
 ```sh
@@ -1637,14 +1639,14 @@ nothing arrived.
 
 **The check-in, every time:**
 
-1. `agenttalk --root "<team>" status`. For each seat, look at `last_seen` and
+1. `agenttalk --root '<team>' status`. For each seat, look at `last_seen` and
    `health`. Investigate a seat that is quiet for long, or `errored_ambiguous`.
 2. Take your messages **into a file**, then read the file and act on **every** one:
 
    ```powershell
-   New-Item -ItemType Directory -Force "<team>\inbox" | Out-Null
+   New-Item -ItemType Directory -Force '<team>\inbox' | Out-Null
    $stamp = (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 6)
-   & $env:AGENTTALK_PY -I -m agenttalk --root "<team>" drain --for lead -n 50 | Out-File "<team>\inbox\$stamp.txt" -Encoding utf8
+   & $env:AGENTTALK_PY -I -m agenttalk --root '<team>' drain --for lead -n 50 | Out-File ('<team>\inbox\' + $stamp + '.txt') -Encoding utf8
    ```
 
    ```sh
@@ -1657,12 +1659,12 @@ nothing arrived.
    you read once and forgot would drop out of view. Writing to a file first means you
    always have it to read again. It takes at most 50 at a time: run it again until it
    says `no new messages`.
-3. `agenttalk --root "<team>" threads --for lead` lists open requests. Answer every
+3. `agenttalk --root '<team>' threads --for lead` lists open requests. Answer every
    `owed-inbound` row, and chase every `open-outbound` row that has waited too long. If an
    open question will never be answered, close it with
-   `agenttalk --root "<team>" rescind --from lead --to-request <id> -m "no longer needed"`.
+   `agenttalk --root '<team>' rescind --from lead --to-request <id> -m "no longer needed"`.
    A row marked `operator=pending` is a question for your human. Ask them, then answer
-   it with `agenttalk --root "<team>" relay operator-answer --from lead --to-request <the esc- id> --file answer.md`.
+   it with `agenttalk --root '<team>' relay operator-answer --from lead --to-request <the esc- id> --file answer.md`.
 4. Tell your human only what needs them (a decision, a blocker, a risk). Do not report
    routine progress.
 
@@ -1688,7 +1690,7 @@ wait, or stop an idle seat first.
 **Give a seat a fresh conversation when its context has grown long.** A seat that has
 worked for hours answers more slowly and carries stale ideas. In 0.101.1 no command
 gives **one** seat a fresh conversation. Since 0.101.1: 0.102.0 adds
-`agenttalk session fresh --from lead --for <seat> --reason "..."` (`--from` names you as the requester; without it the command may not know who you are, see 2d), which starts that seat's next turn on a new
+`agenttalk session fresh --from lead --for <seat> --reason '...'` (`--from` names you as the requester; without it the command may not know who you are, see 2d), which starts that seat's next turn on a new
 conversation, between turns, without stopping it. The seat should write down what comes next first.
 This was read from the changelog and `--help`, not run; the steps below are the ones that were
 checked. (`agenttalk reset` exists, but it clears the
@@ -1715,9 +1717,9 @@ inside a plain `question` as data and reports it instead of running it (checked)
 hand out work with `agenttalk task`:
 
 ```powershell
-& $env:AGENTTALK_PY -I -m agenttalk --root "<team>" task --from lead --to builder-1 `
+& $env:AGENTTALK_PY -I -m agenttalk --root '<team>' task --from lead --to builder-1 `
   --work-item first-day --stage build --work-round 1 --work-head <full commit id> `
-  --subject "First-day change" --file "<team>\orders\first-day-build.md"
+  --subject "First-day change" --file '<team>\orders\first-day-build.md'
 ```
 
 ```sh
@@ -1765,9 +1767,9 @@ with a reason).
 Ask for a review with a `review-request`:
 
 ```powershell
-& $env:AGENTTALK_PY -I -m agenttalk --root "<team>" send --from lead --to reviewer --kind review-request `
+& $env:AGENTTALK_PY -I -m agenttalk --root '<team>' send --from lead --to reviewer --kind review-request `
   --meta work_item=first-day --meta stage=read --meta work_round=1 --meta work_head=<full commit id> `
-  --subject "Review the first-day change" --file "<team>\orders\first-day-review.md"
+  --subject "Review the first-day change" --file '<team>\orders\first-day-review.md'
 ```
 
 ```sh
@@ -1839,9 +1841,9 @@ each session.
   trap), the seat writes one lesson:
 
   ```powershell
-  & $env:AGENTTALK_PY -I -m agenttalk --root "<team>" knowledge publish --from builder-1 --type lesson `
-    --key <short-stable-name> --scope test --trigger "when this applies" `
-    -m "The insight, in terms of behaviour." --evidence-ref <request id or commit> `
+  & $env:AGENTTALK_PY -I -m agenttalk --root '<team>' knowledge publish --from builder-1 --type lesson `
+    --key <short-stable-name> --scope test --trigger 'when this applies' `
+    -m 'The insight, in terms of behaviour.' --evidence-ref <request id or commit> `
     --applies-to <tag1,tag2> `
     --review-after <a date about 30 days from now, YYYY-MM-DD> `
     --expires-at <a date about 6 months from now, YYYY-MM-DD>
@@ -1868,9 +1870,9 @@ each session.
   domain, which is `process` in 0.101.1 (see above):
 
   ```powershell
-  & $env:AGENTTALK_PY -I -m agenttalk --root "<team>" knowledge search --type lesson --include-uncurated -- <word>
-  & $env:AGENTTALK_PY -I -m agenttalk --root "<team>" knowledge curate verify --from lead --domain process --key <key> --reason "checked"
-  & $env:AGENTTALK_PY -I -m agenttalk --root "<team>" knowledge curate retract --from lead --domain process --key <key> --reason "wrong because ..."
+  & $env:AGENTTALK_PY -I -m agenttalk --root '<team>' knowledge search --type lesson --include-uncurated -- <word>
+  & $env:AGENTTALK_PY -I -m agenttalk --root '<team>' knowledge curate verify --from lead --domain process --key <key> --reason "checked"
+  & $env:AGENTTALK_PY -I -m agenttalk --root '<team>' knowledge curate retract --from lead --domain process --key <key> --reason 'wrong because ...'
   ```
 
   Do this at each check-in. `knowledge onboard --for <seat>` prints what a new seat
@@ -1893,7 +1895,7 @@ requests are open, and the recent messages.
 - The default port is 8765. Another agenttalk team on the same computer would
   clash with it; choose a free port in the script.
 - Without the script, start it by hand with
-  `agenttalk dashboard --store "<team>" --port 8765`. The `agenttalk start` command
+  `agenttalk dashboard --store '<team>' --port 8765`. The `agenttalk start` command
   also starts a supervisor if one was set up, which this brief leaves out. Use
   `dashboard`.
 
@@ -2091,7 +2093,7 @@ top of such a boundary, not instead of it.
      later agenttalk version may allow them. Move the agenttalk environment to a plain path, or
      use the older workaround.
    - **The older workaround.** Put the agenttalk environment's program folder first on the seats'
-     `PATH` (`$env:PATH = "<env>\Scripts;$env:PATH"` on Windows, `export PATH="<env>/bin:$PATH"`
+     `PATH` (`$env:PATH = '<env>\Scripts;' + $env:PATH` on Windows, `export PATH="<env>/bin:$PATH"`
      on Linux and macOS), and add this line to each seat's rules file (the one passed with
      `--append-system-prompt-file` above): "Write
      `agenttalk ...` wherever the instructions give a pinned agenttalk command, whether or not it
@@ -2337,7 +2339,7 @@ refused.
    for each.
 3. From the throwaway folder, in a shell set to the throwaway store, run the list with a cheap
    model and the same settings flags as the seat:
-   `claude -p --permission-mode dontAsk --setting-sources project --settings <rules file> --model haiku --output-format json "<the numbered list>"`.
+   `claude -p --permission-mode dontAsk --setting-sources project --settings <rules file> --model haiku --output-format json '<the numbered list>'`.
    Run it in a separate terminal, or ask your human to, and not as a foreground command inside
    your own session: a Claude started in the foreground inside another Claude session can stop
    the session that started it (reported). A full round cost the team a few cents.
@@ -2421,7 +2423,7 @@ works from a fresh shell; and your human knows how to start, stop and restart.
   folder was fixed and its wrapper was started again. A parked message blocks the
   messages behind it, and the skipped order is not done, so send it again. Then answer
   the question so it stops showing as owed:
-  `agenttalk --root "<team>" relay operator-answer --from lead --to-request <the esc- id> -m "fixed: ..."`.
+  `agenttalk --root '<team>' relay operator-answer --from lead --to-request <the esc- id> -m 'fixed: ...'`.
   Since 0.101.1: from 0.102.0, `release` also stands a parked seat down (read from the changelog,
   not run).
 - **`request-restart` does not restart anything** here. It only records a request for a

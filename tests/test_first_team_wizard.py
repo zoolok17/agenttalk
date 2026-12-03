@@ -172,14 +172,226 @@ def _cli(capsys, argv: list[str]) -> tuple[int, str]:
 HOSTILE = "[1] $(New-Item wizard-canary) `t $m O'B"  # short: the store's message paths must stay under 260
 
 
-def test_1_no_filled_value_goes_between_double_quotes() -> None:
-    section = _section()
-    code = re.findall(r"<!-- wizard:[a-z-]+ -->\n```powershell\n(.*?)\n```", section, re.S)
-    prose = re.sub(r"```.*?```", "", section, flags=re.S)
-    code += [span for span in re.findall(r"`([^`\n]+)`", prose) if span.startswith(("& ", "Set-Location"))]
-    loose = [m.group(0) for text in code for m in re.finditer(r'"[^"\n]*<[a-z][^>]*>[^"\n]*"', text)]
+# --- the whole guide: every PowerShell example that takes a filled-in value (the maintainers' final read) ------------
+
+PLACEHOLDER = re.compile(r"<([A-Za-z][^<>\n]*)>")
+# Placeholders that stand for a path or free text: never bare in PowerShell code, always between single quotes.
+PATH_LIKE = {
+    "team",
+    "env",
+    "git",
+    "claude",
+    "codex",
+    "full path of claude.exe",
+    "reason",
+    "folder",
+    "clone",
+    "rules folder",
+}
+# Inline commands in the guide's prose that a person can run in PowerShell. Permission-rule spellings (`Bash(...)`,
+# `"<py>" -I -m agenttalk`) and sh-only lines (`export`, `chmod`, `python3`) are not commands of this kind.
+INLINE_COMMANDS = ("agenttalk ", "& ", "git ", "$env:", "python ", "claude ", ".\\", "Set-", "New-", "Start-", "--root")
+
+
+def _ps_pieces(code: str) -> list[tuple[str, str]]:
+    """PowerShell code cut into (kind, text): kind ' for a single-quoted string ('' is one quote), " for a
+    double-quoted one (` escapes, "" is one quote), and - for everything else. Comments are left out. A placeholder's
+    name is not code: a quote mark in it (<the seat's folder>) is dropped first."""
+    code = PLACEHOLDER.sub(lambda m: "<" + m.group(1).replace("'", "").replace('"', "") + ">", code)
+    pieces, i, n, bare = [], 0, len(code), ""
+    while i < n:
+        c = code[i]
+        if c == "#" and (i == 0 or code[i - 1] in " \t\n"):
+            end = code.find("\n", i)
+            i = n if end < 0 else end
+        elif c == "'" or c == '"':
+            j = i + 1
+            while True:
+                assert j < n, f"an unclosed string in {code!r}"
+                if c == '"' and code[j] == "`":
+                    j += 2
+                elif code[j] != c:
+                    j += 1
+                elif code[j + 1 : j + 2] == c:
+                    j += 2
+                else:
+                    break
+            pieces += [("-", bare), (c, code[i + 1 : j])]
+            bare, i = "", j + 1
+            continue
+        elif c == "`":
+            bare, i = bare + code[i : i + 2], i + 2
+            continue
+        else:
+            bare += c
+        i += 1
+    return [*pieces, ("-", bare)]
+
+
+def _guide_powershell() -> list[tuple[int, str]]:
+    """Every PowerShell block of the whole guide (also one indented in a list), with the line it starts on."""
+    text = BRIEF.read_text(encoding="utf-8")
+    return [
+        (text[: m.start()].count("\n") + 2, re.sub(rf"(?m)^{m.group(1)}", "", m.group(2)))
+        for m in re.finditer(r"^([ \t]*)```powershell\n(.*?)^\1```", text, re.M | re.S)
+    ]
+
+
+def _guide_inline_commands() -> list[tuple[int, str]]:
+    text = re.sub(
+        r"^([ \t]*)```.*?^\1```",
+        lambda m: "\n" * m.group(0).count("\n"),
+        BRIEF.read_text(encoding="utf-8"),
+        flags=re.M | re.S,
+    )
+    return [
+        (number, span)
+        for number, line in enumerate(text.splitlines(), 1)
+        for span in re.findall(r"`([^`\n]+)`", line)
+        if PLACEHOLDER.search(span) and span.startswith(INLINE_COMMANDS)
+    ]
+
+
+def test_1_no_filled_value_goes_between_double_quotes_anywhere_in_the_guide() -> None:
+    loose = []
+    blocks = {start for start, _code in _guide_powershell()}
+    for start, code in _guide_powershell() + _guide_inline_commands():
+        for kind, text in _ps_pieces(code):
+            names = PLACEHOLDER.findall(text)
+            if kind == '"' and names:
+                loose.append(f'{start}: "{text}"')
+            # a path left bare in a block; prose may name a command's shape (`git -C <folder> ...`) bare
+            if kind == "-" and set(names) & PATH_LIKE and start in blocks:
+                loose.append(f"{start}: bare {sorted(set(names) & PATH_LIKE)}")
     assert not loose, loose
     assert RULE_QUOTES in _prose()
+    # the rule is stated where the manual route begins too, not only in the wizard
+    assert (
+        "Put a filled-in value between single quotes"
+        in BRIEF.read_text(encoding="utf-8").split("## Run the first-team wizard")[0]
+    )
+
+
+# Stand-ins for every program the guide's PowerShell runs: each records its name, the folder it ran in and its
+# arguments, one per line, and runs nothing. A function wins over a cmdlet or program of the same name, and an alias
+# named by a full path wins over the program at that path.
+STAND_IN_PRELUDE = r"""
+function global:Save-Call([string]$Name, [object[]]$Arguments) {
+    $lines = @("CALL $Name", "CWD $((Get-Location).Path)") + @($Arguments | ForEach-Object { "ARG $_" })
+    [System.IO.File]::AppendAllLines($env:CALL_LOG, [string[]]$lines)
+}
+function global:Invoke-StandIn { Save-Call $MyInvocation.InvocationName $args }
+function global:python { Save-Call 'python' $args }
+function global:Start-Process {
+    param($FilePath, $ArgumentList, $WorkingDirectory, $WindowStyle, $RedirectStandardOutput, $RedirectStandardError,
+        [switch]$PassThru, [switch]$Wait)
+    $places = @($WorkingDirectory, $RedirectStandardOutput, $RedirectStandardError)
+    Save-Call 'Start-Process' (@($FilePath) + @($ArgumentList) + $places)
+    [pscustomobject]@{ Id = 999999 }
+}
+function global:Get-CimInstance { }
+function global:Stop-Process { Save-Call 'Stop-Process' $args }
+# a fragment of the step-5b script calls that script's own functions
+function global:Start-Seat { Save-Call 'Start-Seat' $args }
+# and the cmdlets that write into a file: recorded, not run (New-Item stays real: it makes the canary)
+function global:Add-Content { Save-Call 'Add-Content' $args }
+function global:Out-File { Save-Call 'Out-File' $args }
+function global:Q([string]$s) { '"' + $s + '"' }
+$env:AGENTTALK_PY = 'Invoke-StandIn'
+"""
+
+
+def _quoted(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the guide's PowerShell examples are checked on Windows")
+def test_1_no_powershell_example_of_the_guide_runs_a_filled_value(tmp_path) -> None:
+    """Every PowerShell block of the whole guide that takes a filled-in value, filled with folders and a reason that
+    hold $(...), $m, a backquote, brackets and an apostrophe, and run by the real PowerShell with stand-ins for every
+    program: no canary appears, and each value reaches its command exactly as given."""
+    team = tmp_path / f"t {HOSTILE}"
+    (team / ".agenttalk").mkdir(parents=True)
+    tools = tmp_path / f"tools {HOSTILE}"
+    paths = {
+        "team": str(team),
+        "env": str(tmp_path / f"e {HOSTILE}"),
+        "git": str(tools / "git.exe"),
+        "claude": str(tools / "claude.exe"),
+        "full path of claude.exe": str(tools / "claude.exe"),
+        "codex": str(tools / "codex.exe"),
+        "rules folder": str(tmp_path / f"rules {HOSTILE}"),
+    }
+    names = {
+        "lead": "claude-lead",
+        "seat": "claude-dev-1",
+        "name": "claude-dev-1",
+        "role": "builder",
+        "group": "builders",
+        "mode": "acceptEdits",
+        "claude seat": "claude-dev-1",
+        "codex seat": "codex-rev",
+        "tag": "v0.0.0",
+        "full commit id": "0123456789abcdef0123456789abcdef01234567",
+        "reason": f"paused {HOSTILE}",
+        "short-stable-name": "a-lesson",
+        "request id or commit": "tk-0123456789ab",
+        "tag1,tag2": "shell,start-script",
+        "a date about 30 days from now, YYYY-MM-DD": "2027-01-04",
+        "a date about 6 months from now, YYYY-MM-DD": "2027-06-04",
+        "word": "shell",
+        "key": "a-lesson",
+    }
+    commands = [paths["git"], paths["claude"], paths["codex"], paths["env"] + r"\Scripts\python.exe"]
+    commands.append(paths["team"] + r"\start-team.ps1")
+    prelude = tmp_path / "prelude.ps1"
+    prelude.write_text(
+        STAND_IN_PRELUDE
+        + "".join(  # one stand-in per program path, which records that path (the call itself shows only "&")
+            f"function global:Invoke-StandIn{i} {{ Save-Call {_quoted(c)} $args }}\n"
+            f"Set-Alias -Name {_quoted(c)} -Value Invoke-StandIn{i} -Scope Global\n"
+            for i, c in enumerate(commands)
+        ),
+        encoding="utf-8",
+    )
+    ran, problems = [], []
+    for start, code in _guide_powershell():
+        used = {name for kind, text in _ps_pieces(code) for name in PLACEHOLDER.findall(text)}
+        if not used:
+            continue  # takes no filled-in value
+        unknown = used - set(paths) - set(names)
+        assert not unknown, (start, unknown)
+        filled = _fill(code, {key: value.replace("'", "''") for key, value in {**paths, **names}.items()})
+        block = team / f"block-{start}.ps1"  # in the team folder, where the guide's scripts live
+        block.write_text(filled, encoding="utf-8")
+        log = tmp_path / f"calls-{start}.log"
+        log.write_text("", encoding="utf-8")
+        work = tmp_path / f"work-{start}"
+        work.mkdir()
+        run = subprocess.run(
+            [
+                "pwsh",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                f". {_quoted(str(prelude))}; & {_quoted(str(block))}",
+            ],
+            cwd=work,
+            env={**_script_env(tmp_path), "CALL_LOG": str(log)},  # noqa: S603
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=120,
+        )
+        calls = log.read_text(encoding="utf-8")
+        ran.append(start)
+        mangled = [line for line in calls.splitlines() if "wizard-canary" in line and HOSTILE not in line]
+        if mangled or HOSTILE not in calls:
+            problems.append(f"block at line {start}: {mangled or 'no filled value reached a command'}\n{run.stderr}")
+    canaries = [str(p) for p in tmp_path.rglob("wizard-canary*")]
+    assert not canaries and not (REPO / "wizard-canary").exists(), canaries
+    assert not problems, problems
+    assert len(ran) == 23, ran  # every block of the guide that takes a value (26 blocks, 3 take none)
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's commands are PowerShell; checked on Windows")
