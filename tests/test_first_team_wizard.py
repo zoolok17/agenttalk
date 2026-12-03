@@ -2078,6 +2078,27 @@ def test_7_the_wizard_has_no_project_wide_codex_enable_no_copy_or_append_no_pid_
     assert "Never write into, append to or copy over an instruction file that exists" in _prose()
 
 
+# Plain-language advice to end a process, not only the command names above (the maintainers' read: "stop it if it
+# runs" slipped through). Stopping a seat by relaying the person's release (W11) names a seat, not a process.
+PROCESS_ENDING = re.compile(
+    r"(?i)\b(?:stop|stops|stopped|end|ends|ended|kill|kills|killed|terminate|terminates|close|closes|shut down)\s+"
+    r"(?:it|them|that|this|the process|that process|this process|its process|the program|that program|the copy|"
+    r"that copy|it down)\b"
+)
+
+
+def test_7_no_text_of_the_wizard_tells_anyone_to_end_a_process() -> None:
+    section = _section()
+    found = [section[max(0, m.start() - 40) : m.end()] for m in PROCESS_ENDING.finditer(section)]
+    assert not found, found
+    prose = _prose()
+    assert "Give no instruction to end processes." in prose
+    assert "this wizard gives no instruction to end a process" in prose  # the -ConfirmStopped hand-over
+    script = _block("start-script")
+    for seat_message in ("run this script again with -ConfirmStopped $Name", "once you are sure it does not run"):
+        assert seat_message in script, seat_message
+
+
 def test_7_each_lead_skill_points_to_the_wizard() -> None:
     for skill in ("skills/claude/agenttalk.lead.md", "skills/codex/agenttalk-lead/SKILL.md"):
         text = " ".join((REPO / "src" / "agenttalk" / skill).read_text(encoding="utf-8").split())

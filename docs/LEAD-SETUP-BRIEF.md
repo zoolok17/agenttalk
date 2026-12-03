@@ -712,22 +712,22 @@ try {
         $mark = if (Test-Path -LiteralPath $pidFile) { "$(Get-Content -LiteralPath $pidFile -Raw -ErrorAction SilentlyContinue)".Trim() } else { "" }
         if ($mark -match '^starting (.+)$') {
             if ($ConfirmStopped -notcontains $Name) {
-                throw "$Name`: an earlier start may have launched it: its record says a start began at $($Matches[1]) and never recorded a process. Nothing was started; look at the process list and agenttalk status, stop it if it runs, then run this script again with -ConfirmStopped $Name."
+                throw "$Name`: an earlier start may have launched it: its record says a start began at $($Matches[1]) and never recorded a process. Nothing was started. Look at the process list and agenttalk status and decide; once you are sure it does not run, run this script again with -ConfirmStopped $Name."
             }
             $ToStart += $Seat   # the person checked; starting it replaces the record
             continue
         }
         $ago = if ($null -ne $seen.LastSeen) { "agenttalk status last heard from it $([int]$seen.LastSeen) seconds ago" } else { "agenttalk status has never heard from it" }
-        $check = "Nothing was started; look at agenttalk status and the process list, and stop it if it still runs"
+        $check = "Nothing was started. Look at agenttalk status and the process list and decide what to do"
         if (Test-Recorded $Name) {
-            throw "$Name has a recorded process that looks like it, but status does not show it alive: could not confirm it stopped ($ago). $check, before you start it again."
+            throw "$Name has a recorded process that looks like it, but status does not show it alive: could not confirm it stopped ($ago). $check; start it again only once you are sure it no longer runs."
         }
         $recorded = Test-Path -LiteralPath $pidFile
         if ($seen.State -eq 'never started' -and $recorded) {
-            throw "$Name could not be checked: agenttalk status shows it never started, but it has a pid record whose process is gone: the two disagree. $check, then remove $Team\pids\$Name.pid."
+            throw "$Name could not be checked: agenttalk status shows it never started, but it has a pid record whose process is gone: the two disagree. $check; once you are sure it does not run, remove $Team\pids\$Name.pid."
         }
         if ($seen.State -eq 'stale' -and -not $recorded -and $ConfirmStopped -notcontains $Name) {
-            throw "$Name could not confirm it stopped: $ago, and it has no recorded process to check. $check; then run this script again with -ConfirmStopped $Name."
+            throw "$Name could not confirm it stopped: $ago, and it has no recorded process to check. $check; once you are sure it does not run, run this script again with -ConfirmStopped $Name."
         }
         $ToStart += $Seat
     }
@@ -765,8 +765,9 @@ When it stops, it names the seat, says how long ago `status` last heard from it 
 and starts nothing.
 
 **`-ConfirmStopped`.** `& '<team>\start-team.ps1' -ConfirmStopped claude-dev-1` lifts that hold for exactly the
-seats it names, after your human has checked, in `agenttalk status` and the process list, that each no longer runs
-and has stopped it if it did. It is never a default, and it names seats, never "all". Ask your human to run it;
+seats it names, after your human has checked, in `agenttalk status` and the process list, that each no longer runs.
+What to do about a copy that still runs is your human's decision: this wizard gives no instruction to end a process.
+It is never a default, and it names seats, never "all". Ask your human to run it;
 never pass it yourself.
 
 On first setup every seat has its never-started row, because W8 adds each seat to the roster before the scripts are
