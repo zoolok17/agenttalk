@@ -34,7 +34,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `reply` now reminds you when an answer to your own question is still marked unread, naming the question on stderr; the reply still goes through, and wrapped agents leave delivery to their wrapper (#990).
-- Doctor reports damaged generated scripts and checks whether a working folder can be entered.
+
+- **Doctor now reports a damaged generated script instead of stopping, and checks a launch folder the way a launch uses
+  it (#1007).** Before, if `bin/agenttalk.cmd` held bytes that are not UTF-8 (for example a script saved as UTF-16),
+  doctor stopped with a codec error and printed no report, with or without `--json`. And the check of
+  a profile's working folder, in doctor and in source-mode supervisor setup, refused a folder it could not list,
+  although a launch only needs to enter it. Now doctor names the damaged script as a `powershell_artifacts` error with
+  the fix (`agenttalk supervise --refresh-scripts`), prints none of its contents, and finishes the report. The working
+  folder is checked by entering it, as the launch does: a folder a launch can use is no longer refused, and one it
+  cannot enter still is.
 
 - **Source-mode supervisor setup now checks the source checkout (#976).**
   Doctor also checks wrapped Claude profiles and identifies inaccessible launch folders.
