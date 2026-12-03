@@ -539,8 +539,8 @@ a `$` or a backquote in it.
 **The start script** (`<team>\start-team.ps1`). It is step 5b's script with three changes: every launch line carries
 the full program path and, for Claude, the chosen `--permission-mode`; whether a seat already runs is asked of
 `status` first; and a recorded process that looks like the seat while `status` says it is not alive is a conflict
-that stops the script, never a silent skip. So is a recorded process that cannot be checked, because the process list
-or that process's command line cannot be read: the script names the seat and what it could not check. Every seat is
+that stops the script, never a silent skip. So is a recorded process that cannot be checked, because its pid file holds no valid process number, or
+the process list or that process's command line cannot be read: the script names the seat and what it could not check. Every seat is
 checked before any starts, so a stop leaves nothing started. There is no stop script: stopping is W11. Fill `<env>`
 (the folder of the environment that has agenttalk), `<claude>`, `<codex>` and `<mode>`. The two `Add-Seat` lines are
 patterns: repeat the first for each Claude seat and the second for each Codex seat, with the seat's name for `<claude seat>` or
@@ -573,7 +573,16 @@ function Test-Recorded([string]$Name) {
     $pidFile = "$Team\pids\$Name.pid"
     if (-not (Test-Path $pidFile)) { return $false }
     try {
-        $id = [int](Get-Content $pidFile)
+        $raw = "$(Get-Content -Raw $pidFile)".Trim()
+    } catch {
+        throw "$Name has a recorded process ($pidFile) that could not be checked: the file could not be read ($($_.Exception.Message)). Nothing was started; check that seat before you start the team again."
+    }
+    # Only a whole number from 1 up is a process number: an empty, zero or other value has lost the process it named.
+    if ($raw -notmatch '^[0-9]{1,10}$' -or [long]$raw -lt 1 -or [long]$raw -gt [int]::MaxValue) {
+        throw "$Name has a recorded process ($pidFile) that could not be checked: the file holds no valid process number ('$raw'). Nothing was started; check that seat before you start the team again."
+    }
+    $id = [int]$raw
+    try {
         $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$id" -ErrorAction Stop
     } catch {
         throw "$Name has a recorded process ($pidFile) that could not be checked: the process list could not be read ($($_.Exception.Message)). Nothing was started; check that process before you start the team again."

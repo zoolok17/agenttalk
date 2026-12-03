@@ -786,7 +786,9 @@ def _script_env(tmp_path: Path) -> dict:
 
 
 def _run_with_query(script: Path, query: str, env: dict) -> subprocess.CompletedProcess:
-    command = f"{query}; . '{str(script).replace(chr(39), chr(39) * 2)}'"
+    # The script's own error message, printed whole: PowerShell's error view would wrap it at the console width.
+    path = str(script).replace(chr(39), chr(39) * 2)
+    command = f"{query}; try {{ . '{path}' }} catch {{ [Console]::Error.WriteLine($_.Exception.Message); exit 1 }}"
     return subprocess.run(
         ["pwsh", "-NoProfile", "-NonInteractive", "-Command", command],  # noqa: S603
         env=env,
@@ -843,6 +845,39 @@ def test_5_a_recorded_process_that_cannot_be_checked_stops_the_script_and_starts
         assert " started (pid " not in out
     finally:
         _stop_started(lead.team, {"claude-dev-2.pid"})
+
+
+# Stand-ins that only say they were called: no process list is read and nothing real is started.
+QUERY_NO_ROW_AND_NO_START = (
+    "function Get-CimInstance { Write-Host 'STAND-IN QUERY' }; "
+    "function Start-Process { Write-Host 'STAND-IN START'; [pscustomobject]@{ Id = 999999 } }"
+)
+BAD_PIDS = {
+    "empty": "",
+    "whitespace": " \r\n\t ",
+    "zero": "0",
+    "negative": "-5",
+    "fraction": "12.5",
+    "word": "abc",
+    "exponent": "1e3",
+    "out-of-range": "99999999999",
+}
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+@pytest.mark.parametrize("value", list(BAD_PIDS.values()), ids=list(BAD_PIDS))
+def test_5_a_recorded_pid_that_is_not_a_valid_process_number_stops_the_script_before_any_query(
+    lead, tmp_path, value
+) -> None:
+    script = _script_with_a_record(lead, "claude-dev-2")  # the second seat: the first must not start either
+    (lead.team / "pids" / "claude-dev-2.pid").write_text(value, encoding="utf-8", newline="")
+    run = _run_with_query(script, QUERY_NO_ROW_AND_NO_START, _script_env(tmp_path))
+    out = run.stdout + run.stderr
+    assert run.returncode != 0, out
+    assert "claude-dev-2 has a recorded process" in out and "that could not be checked" in out, out
+    assert "the file holds no valid process number" in out and "Nothing was started" in out, out
+    assert "STAND-IN QUERY" not in out and "STAND-IN START" not in out, out
+    assert sorted(p.name for p in (lead.team / "pids").glob("*.pid")) == ["claude-dev-2.pid"]
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
