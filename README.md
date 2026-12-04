@@ -220,6 +220,12 @@ The steps below show PowerShell; on Linux or macOS, replace `& $env:AGENTTALK_PY
 
 Then set up the team with the first-team wizard:
 
+- **On Windows, with PowerShell 7 (`pwsh`),** use the first-team wizard as the steps below say. It needs
+  PowerShell 7: it does not run in the older Windows PowerShell 5.1.
+- **On Linux and macOS,** the wizard does not apply. Start Claude Code or Codex in the folder where the team should
+  live, give it the brief, and ask it to follow the brief's manual route from "Step 1. Decide where the team runs"
+  on; its step 5c writes the start script for Linux and macOS.
+
 1. Start Claude Code or Codex in the folder where the team should live.
 2. Tell it that it is the human-facing lead, give it the brief, and ask it to run the brief's section
    "Run the first-team wizard".

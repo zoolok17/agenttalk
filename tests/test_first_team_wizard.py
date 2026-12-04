@@ -2481,6 +2481,25 @@ def test_7_the_wizard_requires_the_readme_and_the_readme_points_to_the_wizard() 
     assert "init --here" not in started
 
 
+def test_7_the_readme_sends_linux_and_macos_to_the_manual_route_not_the_wizard() -> None:
+    """The review bot on #1010: the wizard is for Windows with PowerShell 7 only; the README says so before it sends
+    anyone to the wizard, and names the brief's section that works on Linux and macOS."""
+    started = README.read_text(encoding="utf-8").split("## Get started", 1)[1].split("\n## ", 1)[0]
+    flat = " ".join(started.split())
+    wizard = flat.index("1. Start Claude Code or Codex in the folder where the team should live.")
+    for rule in (
+        "**On Windows, with PowerShell 7 (`pwsh`),** use the first-team wizard as the steps below say",
+        "it does not run in the older Windows PowerShell 5.1",
+        "**On Linux and macOS,** the wizard does not apply",
+        'follow the brief\'s manual route from "Step 1. Decide where the team runs"',
+        "its step 5c writes the start script for Linux and macOS",
+    ):
+        assert rule in flat, rule
+        assert flat.index(rule) < wizard, rule  # said before the wizard's steps
+    brief = BRIEF.read_text(encoding="utf-8")
+    assert "\n## Step 1. Decide where the team runs" in brief and "\n### 5c. The Linux and macOS script" in brief
+
+
 # ------------------------------------------------------------------ 9. which assistants the person has
 
 STAND_IN = {
