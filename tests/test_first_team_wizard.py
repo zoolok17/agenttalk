@@ -18,6 +18,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -829,6 +830,47 @@ def agenttalk_env(tmp_path_factory) -> Path:
     return _agenttalk_env(sys.prefix, sys.base_prefix, tmp_path_factory.mktemp("agenttalk-env") / "env")
 
 
+# The project supports Python 3.10 and later; CI runs these tests on 3.10 and 3.11. Standard-library names that came
+# later (written split here, so this check does not find itself).
+NEWER_THAN_3_10 = [
+    "os.path.is" + "junction",
+    ".is_" + "junction(",
+    "Path.wa" + "lk",  # pathlib's walk; Lead.walk is the tests' own
+    "itertools.bat" + "ched",
+    "bat" + "ched(",
+    "datetime.U" + "TC",
+    "toml" + "lib",
+    "ExceptionG" + "roup",
+    "except" + "*",
+    "typing.Se" + "lf",
+    "contextlib.ch" + "dir",
+    "hashlib.file_" + "digest",
+    "Str" + "Enum",
+    "TaskG" + "roup",
+    "typing.Ne" + "ver",
+    "LiteralSt" + "ring",
+    "onex" + "c=",
+    "walk_" + "up=",
+    "case_sens" + "itive=",
+    "split" + "root(",
+]
+
+
+def test_0_the_wizard_tests_use_nothing_newer_than_python_3_10() -> None:
+    source = Path(__file__).read_text(encoding="utf-8")
+    assert not [name for name in NEWER_THAN_3_10 if name in source]
+
+
+def test_0_the_link_helper_sees_a_junction_and_nothing_else(tmp_path) -> None:
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert not _is_link(plain) and not _is_link(tmp_path / "missing")
+    if sys.platform == "win32" and WINDOWS_PWSH:
+        link = tmp_path / "link"
+        _junction(link, tmp_path / "target")
+        assert _is_link(link) and not _is_link(tmp_path / "target")
+
+
 def test_0_the_env_helper_uses_the_virtual_environment_the_tests_run_in(tmp_path) -> None:
     made = []
     env = _agenttalk_env(str(tmp_path / "venv"), str(tmp_path / "base"), tmp_path / "new", create=made.append)
@@ -1154,6 +1196,14 @@ def test_2_the_folder_check_refuses_overlapping_folders(case, tmp_path) -> None:
 LINKED = {"a seat folder": "seats/claude-dev-1", "the seats folder": "seats", "the lead's folder": "lead"}
 
 
+def _is_link(path: Path) -> bool:
+    """A junction or a symbolic link (a Windows reparse point), read without following it. The standard
+    junction test came only in Python 3.12, and the project supports 3.10."""
+    if not os.path.lexists(path):
+        return False
+    return bool(getattr(os.lstat(path), "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
 def _junction(link: Path, target: Path) -> None:
     """A junction made inside the test's own temporary folder; skips with the reason if the machine refuses."""
     target.mkdir(parents=True, exist_ok=True)
@@ -1164,7 +1214,7 @@ def _junction(link: Path, target: Path) -> None:
         text=True,
         timeout=60,
     )
-    if run.returncode != 0 or not os.path.isjunction(link):
+    if run.returncode != 0 or not _is_link(link):
         pytest.skip(f"this machine refused to make a junction: {run.stdout + run.stderr}")
 
 
@@ -1179,7 +1229,7 @@ def test_2_a_folder_that_is_a_link_stops_the_wizard_before_any_change(where, lea
     assert result.startswith("stop: A folder is a link to another place"), result
     assert str(link) in result and "Nothing was changed" in result, result
     assert not (lead.team / ".agenttalk").exists() and lead.ran == [] and lead.git == []
-    assert os.path.isjunction(link) and list(target.iterdir()) == []  # not followed, removed or changed
+    assert _is_link(link) and list(target.iterdir()) == []  # not followed, removed or changed
 
 
 # The review bot on #1010: the folders the script writes through or grants (logs, pids, the store, the scratch root
@@ -1211,7 +1261,7 @@ def test_2_a_runtime_folder_that_is_a_link_stops_the_wizard_before_any_change(wh
     result = lead.walk()
     assert result.startswith("stop: A folder is a link to another place") and str(folder) in result, result
     assert lead.ran == [] and lead.git == [] and not (lead.team / "seats").exists()
-    assert os.path.isjunction(folder) and list(target.iterdir()) == []  # not followed, nothing written through it
+    assert _is_link(folder) and list(target.iterdir()) == []  # not followed, nothing written through it
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
@@ -1224,9 +1274,9 @@ def test_5_a_runtime_folder_that_is_a_link_stops_the_start_script_before_anythin
     code, out = _run(script, f"{status}; {START_STAND_IN}", _script_env(tmp_path))
     assert code != 0 and "A folder is a link to another place" in out and str(folder) in out, out
     assert "Nothing was started" in out and "STAND-IN START" not in out, out
-    assert os.path.isjunction(folder) and sorted(p.name for p in target.iterdir()) == before
+    assert _is_link(folder) and sorted(p.name for p in target.iterdir()) == before
     for made in ("logs", "pids"):  # nothing was made before the check
-        assert not (lead.team / made).exists() or os.path.isjunction(lead.team / made), made
+        assert not (lead.team / made).exists() or _is_link(lead.team / made), made
 
 
 # The Codex reviewer on #1010: looking up <team>\seats\<seat> when <team>\seats is a link already reads through the
@@ -1285,7 +1335,7 @@ def test_5_a_folder_that_is_a_link_stops_the_start_script_before_any_launch(wher
     assert code != 0 and "A folder is a link to another place" in out and str(link) in out, out
     assert "Nothing was started" in out and "STAND-IN START" not in out and " started (pid " not in out, out
     assert not list((lead.team / "pids").iterdir())
-    assert os.path.isjunction(link) and sorted(p.name for p in moved.iterdir()) == before
+    assert _is_link(link) and sorted(p.name for p in moved.iterdir()) == before
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's folder check is PowerShell; checked on Windows")
