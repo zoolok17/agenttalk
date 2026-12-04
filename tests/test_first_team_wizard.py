@@ -49,7 +49,8 @@ RULE_FILES = "**Write only files that do not exist yet.**"
 # Claude Code reads every CLAUDE.md above its working folder: an instruction file above the seats is read by them too.
 RULE_TEAM_FOLDER_CLEAN = "**Then check the team folder itself, still before any change.**"
 RULE_LEAD_FOLDER = "your own block as the instruction file in your own folder, `<team>\\lead`"
-INSTRUCTION_FILES = ("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md")
+INSTRUCTION_FILES = ("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "AGENTS.override.md")
+RULE_SEAT_FILES = "Look also into your own folder and each seat folder for these names"
 RULE_MODES = "**The wizard offers only these modes:**"
 RULE_GIT_EVERY_TIME = "**Run this Git step every time,**"
 RULE_FOLDER_CHECK = "**Before anything else, check the folders.**"
@@ -614,9 +615,17 @@ class Lead:
         prose = _prose()
         for rule in sorted((r for r in (RULE_FOLDER_CHECK, RULE_TEAM_FOLDER_CLEAN) if r in prose), key=prose.index):
             if rule == RULE_TEAM_FOLDER_CLEAN:
-                for name in INSTRUCTION_FILES:
+                named = _named_instruction_files()
+                for name in named:
                     if self.look(self.team / name).exists():
                         return f"conflict: {name} in the team folder sits above the seats"
+                if RULE_SEAT_FILES in prose:  # the lead's and each seat's folder hold only the wizard's own file
+                    files = self.files()
+                    for folder in [self.team / "lead", *(self.folder(seat) for seat in self.seats)]:
+                        for name in named:
+                            path = self.look(folder / name)
+                            if path.exists() and (path not in files or path.read_text(encoding="utf-8") != files[path]):
+                                return f"conflict: {name} in {folder.name} is not the wizard's"
             elif WINDOWS_PWSH:
                 code, out = self.folder_check()
                 if code != 0:
@@ -737,6 +746,13 @@ def _offered_modes() -> list[str] | None:
 def _lead_folder(team: Path) -> Path:
     """Where the lead's own instruction file goes: its own folder, while the text says so (W8)."""
     return team / "lead" if RULE_LEAD_FOLDER in _prose() else team
+
+
+def _named_instruction_files() -> list[str]:
+    """The instruction-file names W8 looks for, as its text lists them."""
+    match = re.search(re.escape(RULE_TEAM_FOLDER_CLEAN) + r" If it holds an instruction file \(([^)]*)\)", _prose())
+    assert match, "W8 lists no instruction-file names"
+    return re.findall(r"`([^`]+)`", match.group(1))
 
 
 def _instruction_name(seat: str) -> str:
@@ -1582,8 +1598,31 @@ def test_2_an_existing_instruction_file_is_kept_byte_for_byte_and_the_walk_throu
     own = lead.team / "seats" / "claude-dev-2" / "CLAUDE.md"
     own.parent.mkdir(parents=True)
     own.write_bytes(b"# the project's own rules\r\n")
-    assert lead.walk() == "stop: CLAUDE.md already exists in claude-dev-2"
+    assert lead.walk() == "conflict: CLAUDE.md in claude-dev-2 is not the wizard's"
+    assert own.read_bytes() == b"# the project's own rules\r\n" and lead.ran == []
+
+
+# The review bot on #1010 (4805170991): Codex reads AGENTS.override.md instead of AGENTS.md (step 4), and Claude Code
+# reads CLAUDE.local.md beside CLAUDE.md, so either in a reused seat folder would replace or change the seat's rules.
+@pytest.mark.parametrize("seat, name", [("codex-rev", "AGENTS.override.md"), ("claude-dev-1", "CLAUDE.local.md")])
+def test_2_another_instruction_file_in_a_reused_seat_folder_stops_before_any_change(lead, seat, name) -> None:
+    own = lead.team / "seats" / seat / name
+    own.parent.mkdir(parents=True)
+    own.write_bytes(b"# the project's own rules\r\n")
+    assert lead.walk() == f"conflict: {name} in {seat} is not the wizard's"
     assert own.read_bytes() == b"# the project's own rules\r\n"
+    assert lead.ran == [] and lead.git == [] and [p.name for p in own.parent.iterdir()] == [name]
+
+
+def test_3_a_complete_team_with_an_override_beside_a_seat_file_is_a_conflict(lead) -> None:
+    assert lead.walk() == "built"
+    override = lead.team / "seats" / "codex-rev" / "AGENTS.override.md"
+    override.write_bytes(b"# other rules\r\n")
+    config = _config_bytes(lead.team)
+    lead.ran.clear()
+    assert lead.walk() == "conflict: AGENTS.override.md in codex-rev is not the wizard's"
+    assert lead.ran == [] and _config_bytes(lead.team) == config
+    assert override.read_bytes() == b"# other rules\r\n"
 
 
 # ------------------------------------------------------------------ 3. conflicts and the existing-team preflight
