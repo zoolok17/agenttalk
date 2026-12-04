@@ -299,11 +299,15 @@ Ask each question with its proposed default. "Accept all defaults" is one answer
   on PATH, and Git can be missing or portable: ask for the full path then. The start script uses these paths, so no
   seat depends on a PATH it may not have;
 - **the Claude permission mode.** It has no default, and "accept all defaults" never chooses it. For a Codex-only
-  team, do not ask it. **The wizard does not offer `dontAsk`:** that mode also needs the strict profile of step 10a
-  (a rule that allows the agenttalk command, and permission for the reply-draft folder outside the seat's folder),
-  which this wizard does not write. If your human asks for it, say why, point to step 10a of the manual route, and
-  stop before any change. **Nor does it offer `plan`:** in plan mode Claude may neither change a file nor run a
-  command, so a seat could never write its reply. If your human asks for it, say why and stop before any change.
+  team, do not ask it. A seat runs hidden, with nobody to approve anything, so it needs a mode that never waits for a
+  person and lets it write its reply. **The wizard offers only these modes:** `auto` and `bypassPermissions`. In
+  `auto`, Claude Code decides each step itself and refuses what it judges unsafe; this project's own Claude seats run
+  in it. In `bypassPermissions` nothing is asked and nothing is refused (step 5a: no sandbox); it is what `wrap`
+  uses when no mode is named, and the guide's checks ran seats in it. Every other mode is refused, whatever the case of
+  its letters: `manual` and `default` wait for a person, `plan` may neither change a file nor run a command,
+  `acceptEdits` was never shown to let a seat reply, and `dontAsk` needs the strict profile of step 10a. If your human
+  wants another mode, say why it is not offered, point to the manual route (step 10a has a strict profile), and stop
+  before any change.
 
 ### W7. The plan, then wait for a yes
 
@@ -683,12 +687,7 @@ $Py = '<agenttalk python>'
 $Claude = '<claude>'
 $Codex = '<codex>'
 $Mode = '<mode>'
-if ($Mode -in 'dontAsk', 'plan') {
-    throw "The $Mode mode cannot run a seat that this script starts: dontAsk needs the strict profile of step 10a, which this script does not set up, and plan lets a seat neither change a file nor run a command, so it could never reply. Nothing was started; choose another mode, or use the manual route's step 10a."
-}
 $Scratch = Join-Path (Split-Path $Team -Parent) 'atk-scratch'
-# Every path is read as itself (-LiteralPath, or .NET): a [ or ] in a folder name is not a pattern.
-foreach ($dir in (Join-Path $Team 'logs'), (Join-Path $Team 'pids'), $Scratch) { [void][System.IO.Directory]::CreateDirectory($dir) }
 $env:AGENTTALK_ROOT = $Team
 $env:AGENTTALK_PY = $Py
 Remove-Item -LiteralPath Env:AGENTTALK_SELF -ErrorAction SilentlyContinue
@@ -800,14 +799,20 @@ function Start-Seat($Seat) {
 Add-Seat '<claude seat>' 'claude' '<seat folder>' @((Q $Claude), '--permission-mode', $Mode)
 Add-Seat '<codex seat>' 'codex' '<seat folder>' @((Q $Codex), '-a', 'never', '-s', 'workspace-write', '-C', (Q '<seat folder>'), '--add-dir', (Q "$Team\.agenttalk"), '--add-dir', (Q $Scratch))
 
-# The seat list: two seats of one name (whatever the case of its letters) would share one mailbox and one folder.
+# The seat list, before any folder is made: two seats of one name (whatever the case of its letters) would share one
+# mailbox and one folder, and a hidden Claude seat works only in a mode that never waits for a person.
 $Names = @{}
 foreach ($Seat in $Seats) {
     if ($Names.ContainsKey($Seat.Name)) {
         throw "Two seats are named $($Names[$Seat.Name]) and $($Seat.Name): one name, whatever the case of its letters. Nothing was started; give each seat its own name."
     }
     $Names[$Seat.Name] = $Seat.Name
+    if ($Seat.Cli -eq 'claude' -and $Mode -notin 'auto', 'bypassPermissions') {
+        throw "The $Mode mode cannot run a seat that nobody watches: this script starts Claude seats only in auto or bypassPermissions mode. Nothing was started; choose one of them, or use the manual route (step 10a has a strict profile)."
+    }
 }
+# Every path is read as itself (-LiteralPath, or .NET): a [ or ] in a folder name is not a pattern.
+foreach ($dir in (Join-Path $Team 'logs'), (Join-Path $Team 'pids'), $Scratch) { [void][System.IO.Directory]::CreateDirectory($dir) }
 # Every seat is checked before any starts, and a seat starts only when its absence is proven: never started with no
 # pid record, or stale with a pid record whose process is gone, or stale and named by the person in -ConfirmStopped.
 foreach ($Named in $ConfirmStopped) {

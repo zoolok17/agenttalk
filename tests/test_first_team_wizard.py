@@ -49,8 +49,7 @@ RULE_FILES = "**Write only files that do not exist yet.**"
 RULE_TEAM_FOLDER_CLEAN = "**Before anything else, check the team folder itself.**"
 RULE_LEAD_FOLDER = "your own block as the instruction file in your own folder, `<team>\\lead`"
 INSTRUCTION_FILES = ("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md")
-RULE_NO_DONTASK = "**The wizard does not offer `dontAsk`:**"
-RULE_NO_PLAN = "**Nor does it offer `plan`:**"
+RULE_MODES = "**The wizard offers only these modes:**"
 RULE_GIT_EVERY_TIME = "**Run this Git step every time,**"
 RULE_FOLDER_CHECK = "**Then check the folders, still before any change.**"
 RULE_DEFAULT_FOLDERS = "this wizard offers no other folders"
@@ -347,7 +346,7 @@ def test_1_no_powershell_example_of_the_guide_runs_a_filled_value(tmp_path) -> N
         "name": "claude-dev-1",
         "role": "builder",
         "group": "builders",
-        "mode": "acceptEdits",
+        "mode": "auto",
         "claude seat": "claude-dev-1",
         "codex seat": "codex-rev",
         "tag": "v0.0.0",
@@ -496,7 +495,7 @@ class Lead:
         skills: Path,
         *,
         shape: dict | None = None,
-        mode: str = "acceptEdits",
+        mode: str = "auto",
         folders: dict | None = None,
     ):
         self.capsys, self.team, self.skills, self.mode = capsys, team, skills, mode
@@ -586,10 +585,10 @@ class Lead:
                 if name.casefold() in seen:
                     return f"stop: {seen[name.casefold()]} and {name} are the same name"
                 seen[name.casefold()] = name
-        if self.mode.lower() == "dontask" and RULE_NO_DONTASK in _prose():
-            return "stop: dontAsk needs the strict profile of step 10a"
-        if self.mode.lower() == "plan" and RULE_NO_PLAN in _prose():
-            return "stop: plan lets a seat neither change a file nor run a command"
+        offered = _offered_modes()
+        claude_seats = [seat for seat in self.seats if not seat.startswith("codex")]
+        if claude_seats and offered is not None and self.mode.lower() not in [m.lower() for m in offered]:
+            return f"stop: the wizard offers only {', '.join(offered)}"
         if self.folders and RULE_DEFAULT_FOLDERS in _prose():  # W6: the default folders, and the manual route
             self.answers.append("each seat keeps <team>\\seats\\<seat>; the manual route (step 3d) supports others")
             self.folders = {}
@@ -700,6 +699,14 @@ def _with_block(template: str, shape: dict) -> str:
         block = _fill(_block("single-vendor-block"), {"shape": shape["Team"], "reviewer": shape["Reviewer"]})
         return template.replace("<single-vendor block>", block)
     return template.replace("<single-vendor block>\n", "").replace("<single-vendor block>", "")
+
+
+def _offered_modes() -> list[str] | None:
+    """The Claude modes W6 offers (an allow-list), or None while the text has no such list."""
+    prose = _prose()
+    if RULE_MODES not in prose:
+        return None
+    return re.findall(r"`(\w+)`", prose.split(RULE_MODES, 1)[1].split(".", 1)[0])
 
 
 def _lead_folder(team: Path) -> Path:
@@ -1003,7 +1010,7 @@ def test_2_the_walk_through_renders_the_answers_and_a_second_run_changes_nothing
     lead_block = (lead.team / "lead" / "CLAUDE.md").read_text(encoding="utf-8")
     assert f"You are {lead.lead}" in lead_block and "release --relay-human" in lead_block
     start = (lead.team / "start-team.ps1").read_text(encoding="utf-8")
-    assert "$Mode = 'acceptEdits'" in start and "<" not in start.replace("-like", "")
+    assert "$Mode = 'auto'" in start and "<" not in start.replace("-like", "")
     before = {p: p.read_bytes() for p in lead.team.rglob("*") if p.is_file() and ".agenttalk" not in p.parts}
     config = _config_bytes(lead.team)
     lead.ran.clear()
@@ -1598,7 +1605,7 @@ def test_5_the_start_script_asks_status_first_and_starts_no_seat_that_status_sho
             python=str(agenttalk_env / "Scripts" / "python.exe"),
             claude="claude",
             codex="codex",
-            mode="acceptEdits",
+            mode="auto",
         ),
         encoding="utf-8",
     )
@@ -1702,7 +1709,7 @@ def _script_with_a_record(lead: Lead, seat: str, agenttalk_env: Path) -> Path:
             python=str(agenttalk_env / "Scripts" / "python.exe"),
             claude="claude",
             codex="codex",
-            mode="acceptEdits",
+            mode="auto",
         ),
         encoding="utf-8",
     )
@@ -1798,7 +1805,7 @@ def test_5_a_status_call_that_cannot_answer_stops_the_script_before_any_launch(l
             python=str(env_dir / "Scripts" / "python.exe"),
             claude="claude",
             codex="codex",
-            mode="acceptEdits",
+            mode="auto",
         ),
         encoding="utf-8",
     )
@@ -1881,7 +1888,7 @@ def _run_with_status(
             python=str(env_dir / "Scripts" / "python.exe"),
             claude="claude",
             codex="codex",
-            mode="acceptEdits",
+            mode="auto",
         ),
         encoding="utf-8",
     )
@@ -2106,9 +2113,7 @@ BARRIER_START = (
 )
 
 
-def _lock_script(
-    lead: Lead, tmp_path: Path, folders: dict | None = None, mode: str = "acceptEdits"
-) -> tuple[Path, str]:
+def _lock_script(lead: Lead, tmp_path: Path, folders: dict | None = None, mode: str = "auto") -> tuple[Path, str]:
     """The start script, and the stand-ins for status (every seat never started) and the process query."""
     assert lead.walk() == "built"
     env_dir = tmp_path / "stand-in-env"
@@ -2329,7 +2334,7 @@ def _plain_python() -> Path:
 def test_5_the_scripts_run_with_the_python_the_wizard_confirmed(layout, agenttalk_env, lead, tmp_path) -> None:
     python = _plain_python() if layout == "plain install" else agenttalk_env / "Scripts" / "python.exe"
     assert lead.walk() == "built"
-    files = _render_files(lead.team, lead.shape, "acceptEdits", python=str(python))
+    files = _render_files(lead.team, lead.shape, "auto", python=str(python))
     for name in ("start-team.ps1", "check-team.ps1"):
         (lead.team / name).write_text(files[lead.team / name], encoding="utf-8")
     check = _pwsh(lead.team / "check-team.ps1", _script_env(tmp_path))
@@ -2484,51 +2489,49 @@ def test_5_a_bracket_only_in_the_last_seats_folder_stops_the_run_before_its_firs
     assert not list((lead.team / "pids").iterdir())
 
 
-# The review bot's second look on #1010: dontAsk also needs step 10a's strict profile (an allow rule for agenttalk and
-# permission for the reply-draft folder), which slice 1 does not write: the wizard refuses it.
-@pytest.mark.parametrize("mode", ["dontAsk", "dontask"])
-def test_5_dontask_is_refused_before_any_change(mode, tmp_path, capsys) -> None:
+# The review bot on #1010: a seat nobody watches works only in a mode that never waits for a person and lets it write
+# its reply. The wizard offers an allow-list (auto: the mode this project's own Claude seats run in; bypassPermissions:
+# wrap's default, in which the guide's checks ran); every other mode is refused, in W6 and by the start script.
+OFFERED = ["auto", "bypassPermissions", "AUTO"]
+REFUSED = ["manual", "plan", "Plan", "dontAsk", "acceptEdits", "default", "whatever"]
+
+
+def test_5_the_wizard_offers_exactly_the_modes_a_hidden_seat_can_work_in() -> None:
+    assert _offered_modes() == ["auto", "bypassPermissions"]
+    assert "the manual route" in _prose().split(RULE_MODES, 1)[1][:900]
+
+
+@pytest.mark.parametrize("mode", OFFERED)
+def test_5_an_offered_mode_builds_the_team(mode, tmp_path, capsys) -> None:
+    team = tmp_path / "team one"
+    team.mkdir()
+    assert Lead(capsys, team, tmp_path / "skills", mode=mode).walk() == "built"
+
+
+@pytest.mark.parametrize("mode", REFUSED)
+def test_5_any_other_mode_is_refused_before_any_change(mode, tmp_path, capsys) -> None:
     team = tmp_path / "team one"
     team.mkdir()
     lead = Lead(capsys, team, tmp_path / "skills", mode=mode)
-    assert lead.walk() == "stop: dontAsk needs the strict profile of step 10a"
+    assert lead.walk() == "stop: the wizard offers only auto, bypassPermissions"
     assert list(team.iterdir()) == [] and lead.ran == [] and lead.git == []
-    prose = _prose()
-    assert RULE_NO_DONTASK in prose and "point to step 10a of the manual route" in prose
-    assert "stop before any change" in prose.split(RULE_NO_DONTASK, 1)[1][:600]
-
-
-# The review bot's third look on #1010: in plan mode Claude may not change files or run commands, so a hidden seat
-# can never write its reply draft or run agenttalk reply: the wizard refuses plan exactly like dontAsk.
-@pytest.mark.parametrize("mode", ["plan", "Plan"])
-def test_5_plan_is_refused_before_any_change(mode, tmp_path, capsys) -> None:
-    team = tmp_path / "team one"
-    team.mkdir()
-    lead = Lead(capsys, team, tmp_path / "skills", mode=mode)
-    assert lead.walk() == "stop: plan lets a seat neither change a file nor run a command"
-    assert list(team.iterdir()) == [] and lead.ran == [] and lead.git == []
-    prose = _prose()
-    assert RULE_NO_PLAN in prose
-    assert "stop before any change" in prose.split(RULE_NO_PLAN, 1)[1][:400]
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
-@pytest.mark.parametrize("mode", ["plan", "PLAN"])
-def test_5_no_launch_line_can_carry_plan(mode, lead, tmp_path) -> None:
+@pytest.mark.parametrize("mode", OFFERED)
+def test_5_the_start_script_starts_claude_seats_in_an_offered_mode(mode, lead, tmp_path) -> None:
+    script, status = _lock_script(lead, tmp_path, mode=mode)
+    code, out = _run(script, f"{status}; {START_STAND_IN}", _script_env(tmp_path))
+    assert code == 0 and f"--permission-mode {mode}" in out, out
+    assert all(f"--for {seat} " in out for seat in SEATS), out
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+@pytest.mark.parametrize("mode", ["manual", "plan", "dontAsk", "whatever"])
+def test_5_the_start_script_refuses_any_other_mode_before_any_folder_or_launch(mode, lead, tmp_path) -> None:
     script, status = _lock_script(lead, tmp_path, mode=mode)
     code, out = _run(script, f"{status}; {START_STAND_IN}", _script_env(tmp_path))
     assert code != 0 and f"The {mode} mode" in out and "Nothing was started" in out, out
-    assert "STAND-IN START" not in out, out
-    for left in ("pids", "logs", ".agenttalk/start-team.lock"):
-        assert not (lead.team / left).exists(), left
-
-
-@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
-def test_5_no_launch_line_can_carry_dontask(lead, tmp_path) -> None:
-    """A start script filled with dontAsk anyway (by hand, or by a lead without the rule) starts nothing."""
-    script, status = _lock_script(lead, tmp_path, mode="dontAsk")
-    code, out = _run(script, f"{status}; {START_STAND_IN}", _script_env(tmp_path))
-    assert code != 0 and "dontAsk" in out and "step 10a" in out and "Nothing was started" in out, out
     assert "STAND-IN START" not in out, out
     for left in ("pids", "logs", ".agenttalk/start-team.lock"):
         assert not (lead.team / left).exists(), left
@@ -2614,7 +2617,7 @@ def test_5_on_first_setup_the_real_status_shows_every_seat_never_started_and_the
             python=str(agenttalk_env / "Scripts" / "python.exe"),
             claude="claude",
             codex="codex",
-            mode="acceptEdits",
+            mode="auto",
         ),
         encoding="utf-8",
     )
@@ -2645,7 +2648,7 @@ def test_5_an_empty_waiting_record_in_the_real_status_is_no_running_seat_and_not
             python=str(agenttalk_env / "Scripts" / "python.exe"),
             claude="claude",
             codex="codex",
-            mode="acceptEdits",
+            mode="auto",
         ),
         encoding="utf-8",
     )
@@ -2785,7 +2788,7 @@ def test_5_an_apostrophe_in_any_supplied_path_is_rendered_safely_and_the_scripts
             "claude": r"C:\Users\O'Brien\.local\bin\claude.exe",
             "codex": r"C:\Users\O'Brien\AppData\codex.exe",
         }
-        files = _render_files(team, lead.shape, "acceptEdits", **values)
+        files = _render_files(team, lead.shape, "auto", **values)
         for name in ("start-team.ps1", "check-team.ps1"):
             (team / name).write_text(files[team / name], encoding="utf-8")
         parse = tmp_path / "parse.ps1"
@@ -2795,7 +2798,7 @@ def test_5_an_apostrophe_in_any_supplied_path_is_rendered_safely_and_the_scripts
             "Py": str(env_link) + r"\Scripts\python.exe",
             "Claude": values["claude"],
             "Codex": values["codex"],
-            "Mode": "acceptEdits",
+            "Mode": "auto",
         }
         for name, want in (("start-team.ps1", expected), ("check-team.ps1", {"Py": expected["Py"]})):
             out = subprocess.run(
@@ -3138,7 +3141,7 @@ WORK_SIZES = [
 @pytest.mark.parametrize("shape_index", [0, 1, 2, 3])
 def test_7_the_team_policy_keeps_the_agreed_work_sizes_triggers_and_risk_list(shape_index, tmp_path) -> None:
     shape = _table("shapes")[shape_index]
-    policy = _render_files(tmp_path / "t", shape, "acceptEdits")[tmp_path / "t" / "TEAM-POLICY.md"]
+    policy = _render_files(tmp_path / "t", shape, "auto")[tmp_path / "t" / "TEAM-POLICY.md"]
     flat = re.sub(r"[ \t]*\n[ \t]*(?![|\-#\n])", " ", policy)  # wrapped lines joined; table rows and bullets kept
     missing = [rule for rule in WORK_SIZES if rule not in flat]
     assert not missing, missing
