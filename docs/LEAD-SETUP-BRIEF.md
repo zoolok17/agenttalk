@@ -177,12 +177,18 @@ Before you offer anything, report each assistant in exactly one of these ways:
 What you propose depends on the confirmed assistants:
 
 <!-- wizard:shapes -->
-| Confirmed | Team | Seats | Reviewer | Mark |
-|---|---|---|---|---|
-| Claude Code and Codex | mixed (the default) | claude-lead, claude-dev-1, claude-dev-2, codex-rev | codex-rev | none |
-| Claude Code only | Claude only | claude-lead, claude-dev-1, claude-dev-2, claude-rev | claude-rev | not verified |
-| Codex only | Codex only | codex-lead, codex-dev-1, codex-dev-2, codex-rev | codex-rev | not verified |
-| neither | none | none | none | stop |
+| Confirmed | Runs the wizard | Team | Seats | Reviewer | Mark |
+|---|---|---|---|---|---|
+| Claude Code and Codex | Claude Code | mixed (the default) | claude-lead, claude-dev-1, claude-dev-2, codex-rev | codex-rev | none |
+| Claude Code and Codex | Codex | mixed, Codex lead | codex-lead, claude-dev-1, claude-dev-2, codex-rev | codex-rev | not verified |
+| Claude Code only | Claude Code | Claude only | claude-lead, claude-dev-1, claude-dev-2, claude-rev | claude-rev | not verified |
+| Codex only | Codex | Codex only | codex-lead, codex-dev-1, codex-dev-2, codex-rev | codex-rev | not verified |
+| neither | either | none | none | none | stop |
+
+- **The lead is you, the assistant that runs this wizard:** `claude-lead` when you are Claude Code, `codex-lead` when
+  you are Codex. Your own seat is never in the start script, because your human started you. A Codex lead is "not
+  verified" (W12), so a mixed team that Codex runs carries that mark. If you are not among the confirmed assistants,
+  the table has no row for it: say so and stop before any change.
 
 - **Only one confirmed:** say so plainly, for example "Codex: signed-in use confirmed by you. Claude Code: program
   found; signed-in use unknown." Then let your human choose: build the single-vendor team (proposed; see W12), or stop
@@ -306,9 +312,9 @@ Launch lines: <launch lines>
 Nothing is set up and nothing is started until you say yes.
 ```
 
-Leave out the `(<mark>)` for the mixed team. `<review rule>` is "review by the other tool" for the mixed team, and the
-single-vendor block of W13 for a single-vendor team. `<notes>` is the Codex-lead note of W12 for a Codex-only team,
-and "none" otherwise. Then wait for your human's yes. A yes to the plan is not permission for
+Leave out the `(<mark>)` when the mark is "none". `<review rule>` is "review by the other tool" for a mixed team, and the
+single-vendor block of W13 for a single-vendor team. `<notes>` is the Codex-lead note of W12 for a team with a Codex
+lead, and "none" otherwise. Then wait for your human's yes. A yes to the plan is not permission for
 any seat, or for you, to widen a permission.
 
 ### W8. Build, only after the yes
@@ -484,7 +490,8 @@ is not part of it.
   the hand-over guide, until its shape passes its own acceptance run.
 - **Codex only:** the lead is a Codex lead, which is "not verified" too. `agenttalk codex-config` stays out of the
   wizard. There is no Claude permission-mode question;
-  the Codex launch lines keep their sandbox flags. Put this note into the plan and the guide:
+  the Codex launch lines keep their sandbox flags. Put this note into the plan and the guide, also for a mixed team
+  that Codex runs (its lead is a Codex lead too):
 
 <!-- wizard:codex-lead-note -->
 ```text
@@ -494,7 +501,8 @@ The lead is a Codex lead, which is not verified. agenttalk codex-config is not p
 ### W13. The templates
 
 Fill every `<...>`, and write each file only where none exists (W8). For a single-vendor team, replace the line
-`<single-vendor block>` with the single-vendor block below; for the mixed team, delete that line. The policy's work
+`<single-vendor block>` with the single-vendor block below; for a mixed team, delete that line. Leave out the
+`(<mark>)` when the mark is "none". The policy's work
 sizes are W5's, word for word; where your human changed a size, a step, a trigger or the risk list in W5, write their
 version in its place.
 
@@ -865,12 +873,12 @@ Stop one seat: tell me, with your reason. I relay it and report what status show
 A check fails: tell me what you saw. I read status and the seat's log, and say what I found and what I propose.
 ```
 
-Leave out the `(<mark>)` for the mixed team, and add the Codex-lead note of W12 for a Codex-only team.
+Leave out the `(<mark>)` when the mark is "none", and add the Codex-lead note of W12 for a team with a Codex lead.
 
 **Not part of this wizard:** installs, project set-up (a later wizard), a settings file that agenttalk reads, a
 non-interactive mode, a forced stop or any instruction to end processes, account creation, machine provisioning,
 automatic upgrades and ongoing supervision. Nothing is claimed for Linux and macOS, or for Codex as the lead, until
-each has its own recorded run: a Codex-only team can be set up, marked "not verified".
+each has its own recorded run: a team with a Codex lead can be set up, marked "not verified".
 
 ## Step 1. Decide where the team runs, then check what is installed
 

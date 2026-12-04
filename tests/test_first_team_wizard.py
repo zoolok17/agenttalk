@@ -628,7 +628,7 @@ def _defaults() -> dict:
 
 
 def _single_vendor(shape: dict) -> bool:
-    return shape["Mark"] == "not verified"
+    return shape["Team"] in ("Claude only", "Codex only")
 
 
 def _with_block(template: str, shape: dict) -> str:
@@ -653,7 +653,12 @@ def _render_files(
 ) -> dict[Path, str]:
     names = [name.strip() for name in shape["Seats"].split(",")]
     lead, seats = names[0], names[1:]
-    assistants = {"mixed (the default)": "both", "Claude only": "Claude only", "Codex only": "Codex only"}
+    assistants = {
+        "mixed (the default)": "both",
+        "mixed, Codex lead": "both",
+        "Claude only": "Claude only",
+        "Codex only": "Codex only",
+    }
     mark = {
         "team": team.name,
         "team name": team.name,
@@ -663,7 +668,7 @@ def _render_files(
         **_defaults(),
     }
     policy = _fill(_with_block(_block("team-policy"), shape), mark)
-    if not _single_vendor(shape):
+    if shape["Mark"] == "none":
         policy = policy.replace(f" ({shape['Mark']})", "")
     files = {team / "TEAM-POLICY.md": policy + "\n"}
     files[team / _instruction_name(lead)] = (
@@ -840,7 +845,7 @@ def test_2_the_walk_through_renders_the_answers_and_a_second_run_changes_nothing
 
 # The review bot on #1010: Codex works only inside a Git repository, and a wrapped Codex seat in any other folder
 # parks on its first message with "wrapper config-blocked". W8 makes each Codex seat's folder one before any launch.
-@pytest.mark.parametrize("shape_index", [0, 1, 2])
+@pytest.mark.parametrize("shape_index", [0, 1, 2, 3])
 def test_2_each_codex_seat_folder_is_a_git_repository_before_any_launch(shape_index, tmp_path, capsys) -> None:
     if _in_work_tree(tmp_path):
         pytest.skip("the test's temporary folder is inside a Git repository")
@@ -989,7 +994,7 @@ def _seat_lines(script: str) -> dict[str, str]:
     return {m.group(1): m.group(0) for m in re.finditer(r"^(?:Start|Add)-Seat '([^']+)' .*$", script, re.M)}
 
 
-@pytest.mark.parametrize("shape_index", [0, 1, 2])
+@pytest.mark.parametrize("shape_index", [0, 1, 2, 3])
 def test_5_every_launch_line_carries_its_full_path_and_claude_lines_the_chosen_mode(shape_index, tmp_path) -> None:
     shape = _table("shapes")[shape_index]
     files = _render_files(tmp_path / "t", shape, "dontAsk")
@@ -2595,7 +2600,7 @@ WORK_SIZES = [
 ]
 
 
-@pytest.mark.parametrize("shape_index", [0, 1, 2])
+@pytest.mark.parametrize("shape_index", [0, 1, 2, 3])
 def test_7_the_team_policy_keeps_the_agreed_work_sizes_triggers_and_risk_list(shape_index, tmp_path) -> None:
     shape = _table("shapes")[shape_index]
     policy = _render_files(tmp_path / "t", shape, "acceptEdits")[tmp_path / "t" / "TEAM-POLICY.md"]
@@ -2763,19 +2768,27 @@ def _classify(check: str, says: str) -> tuple[str, bool]:
     raise AssertionError(f"the assistant table has no row for {program}/{check}/{says}")
 
 
-def _shape(confirmed: set[str]) -> dict:
+def _shape(confirmed: set[str], running: str | None = None) -> dict:
+    """The team W1a proposes for the confirmed assistants, led by the assistant that runs the wizard (by default the
+    one a person with only Codex would run, else Claude Code)."""
     key = {
         frozenset({"claude", "codex"}): "Claude Code and Codex",
         frozenset({"claude"}): "Claude Code only",
         frozenset({"codex"}): "Codex only",
         frozenset(): "neither",
     }[frozenset(confirmed)]
-    return next(row for row in _table("shapes") if row["Confirmed"] == key)
+    running = running or ("Codex" if set(confirmed) == {"codex"} else "Claude Code")
+    rows = [row for row in _table("shapes") if row["Confirmed"] == key]
+    return next(row for row in rows if row["Runs the wizard"] in (running, "either"))
+
+
+def _codex_lead(shape: dict) -> bool:
+    return shape["Seats"].startswith("codex-lead")
 
 
 def _plan(shape: dict) -> str:
     single = _single_vendor(shape)
-    note = _block("codex-lead-note") if shape["Team"] == "Codex only" else "none"
+    note = _block("codex-lead-note") if _codex_lead(shape) else "none"
     text = _fill(
         _block("plan"),
         {
@@ -2787,14 +2800,14 @@ def _plan(shape: dict) -> str:
             "review rule": _with_block("<single-vendor block>", shape) if single else "review by the other tool",
         },
     )
-    return text if single else text.replace(f" ({shape['Mark']})", "")
+    return text if shape["Mark"] != "none" else text.replace(f" ({shape['Mark']})", "")
 
 
 def _guide(shape: dict, team: Path) -> str:
     text = _fill(_block("guide"), {"shape": shape["Team"], "mark": shape["Mark"], "team": str(team)})
-    if shape["Team"] == "Codex only":
+    if _codex_lead(shape):
         text += "\n" + _block("codex-lead-note")
-    return text if _single_vendor(shape) else text.replace(f" ({shape['Mark']})", "")
+    return text if shape["Mark"] != "none" else text.replace(f" ({shape['Mark']})", "")
 
 
 CASES = {
@@ -2888,6 +2901,25 @@ def test_9_which_assistants_the_person_has(case, tmp_path, capsys) -> None:
         assert not CREDENTIALS.search(line) or not line.lstrip().startswith(("&", "(Get", "$", "Get-")), line
 
 
+@pytest.mark.parametrize(
+    "running, lead_seat, mark", [("Claude Code", "claude-lead", "none"), ("Codex", "codex-lead", "not verified")]
+)
+def test_9_the_lead_of_a_mixed_team_is_the_assistant_that_runs_the_wizard(
+    running, lead_seat, mark, tmp_path, capsys
+) -> None:
+    """The review bot's second look on #1010: with both assistants confirmed, the lead seat is the one running the
+    wizard (it is never in the start script), and a Codex lead is marked "not verified" in the plan."""
+    shape = _shape({"claude", "codex"}, running)
+    assert shape["Seats"].split(", ")[0] == lead_seat and shape["Mark"] == mark
+    assert shape["Reviewer"] == "codex-rev" and "claude-dev-1" in shape["Seats"]
+    plan = _plan(shape)
+    assert f"Seats: {shape['Seats']}" in plan
+    assert ("(not verified)" in plan) == (mark == "not verified")
+    assert "review by the other tool" in plan
+    assert "The lead is you, the assistant that runs this wizard" in _prose()
+    _check_shape(shape, tmp_path / "team", tmp_path, capsys)
+
+
 def _check_shape(shape: dict, team: Path, tmp_path: Path, capsys) -> None:
     plan, guide = _plan(shape), _guide(shape, team)
     lead = Lead(capsys, team, tmp_path / "skills", shape=shape)
@@ -2896,10 +2928,21 @@ def _check_shape(shape: dict, team: Path, tmp_path: Path, capsys) -> None:
     policy = (team / "TEAM-POLICY.md").read_text(encoding="utf-8")
     blocks = [(team / "seats" / seat / _instruction_name(seat)).read_text(encoding="utf-8") for seat in lead.seats]
     blocks.append((team / _instruction_name(lead.lead)).read_text(encoding="utf-8"))
+    script = (team / "start-team.ps1").read_text(encoding="utf-8")
+    assert sorted(_seat_lines(script)) == sorted(lead.seats)  # the lead, who runs the wizard, is never in it
     if not _single_vendor(shape):
         for text in (plan, policy, guide, *blocks):
-            assert "not verified" not in text and "same-vendor" not in text
+            assert "same-vendor" not in text
         assert lead.seats[-1] == "codex-rev"
+        if not _codex_lead(shape):
+            for text in (plan, policy, guide, *blocks):
+                assert "not verified" not in text
+            return
+        # a mixed team that Codex runs has a Codex lead, which is not verified (W12)
+        assert f"Team: {shape['Team']} (not verified)" in plan and f"Team: {shape['Team']} (not verified)" in policy
+        assert f"Your team: {shape['Team']} (not verified)" in guide
+        note = _block("codex-lead-note")
+        assert note in plan and note in guide
         return
     rule = "Every review is a same-vendor read by"
     label = "`review_independence=same-vendor`"
@@ -2915,7 +2958,6 @@ def _check_shape(shape: dict, team: Path, tmp_path: Path, capsys) -> None:
     assert f"Team: {shape['Team']} (not verified)" in policy
     assert f"Your team: {shape['Team']} (not verified)" in guide
     assert shape["Reviewer"] == ("claude-rev" if shape["Team"] == "Claude only" else "codex-rev")
-    script = (team / "start-team.ps1").read_text(encoding="utf-8")
     if shape["Team"] == "Codex only":
         note = _block("codex-lead-note")
         assert note in plan and note in guide
