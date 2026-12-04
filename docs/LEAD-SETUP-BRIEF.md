@@ -103,7 +103,7 @@ When any of these would happen, stop and tell your human why.
 Commands are shown in the PowerShell form, because Windows with PowerShell 7 is the platform this wizard is made
 for. PowerShell 7 (`pwsh`) is required: the start and check scripts refuse Windows PowerShell 5.1, and your human runs
 them with `pwsh`. If your human has no `pwsh`, say so and stop; installing it is their step. On Linux and macOS, use
-the manual route (step 1 on) instead. `<team>` is the team folder, `<lead>` your own seat name, `<seat>` another seat, and `$env:AGENTTALK_PY` the
+the manual route (step 1 on) instead. `<team>` is the team folder, always as a full path (W6), `<lead>` your own seat name, `<seat>` another seat, and `$env:AGENTTALK_PY` the
 full path of the Python that has agenttalk (the README's install steps set it).
 
 **Filling in a value.** Each value you fill into a command or a script (a path, a folder, a reason) goes between
@@ -286,7 +286,10 @@ Ask each question with its proposed default. "Accept all defaults" is one answer
 
 ### W6. The facts the wizard needs
 
-- the team folder (an existing store: W3);
+- the team folder, as a full path that starts with a drive letter (`C:\...`) or a network share
+  (`\\server\share\...`), with no `.` or `..` parts (an existing store: W3). The wizard refuses any other value, such
+  as `team`, `.\team`, `C:team` or `\team`, before it looks at anything: a relative path depends on the folder a
+  command runs in, and it hides the folders above the team folder from the link check;
 - the seat names (by default from W1a's table). Each seat works in `<team>\seats\<seat>` and you in `<team>\lead`:
   this wizard offers no other folders. If your human wants another folder for a seat, say that the manual route
   supports it (step 3d) and keep the default. Claude Code reads the instruction file of every folder above the one it
@@ -354,6 +357,11 @@ never follow, remove or change a link.
 
 <!-- wizard:folder-check -->
 ```powershell
+# The team folder must be a full path (W6); any other value is refused before anything is looked at.
+$Team = '<team>'
+if (-not [System.IO.Path]::IsPathFullyQualified($Team) -or $Team -match '^[\\/]{2}[?.][\\/]' -or @($Team -split '[\\/]') -contains '.' -or @($Team -split '[\\/]') -contains '..') {
+    throw "The team folder must be a full path that starts with a drive letter (C:\...) or a network share (\\server\share\...), with no . or .. parts: $Team. Nothing was changed."
+}
 $Folders = [ordered]@{ 'the team folder' = '<team>'; 'your folder' = '<team>\lead' }
 $Folders['<seat>'] = '<seat folder>'
 # Parents first, and stop at the first link: looking at anything below a link would already read through it. These
@@ -716,7 +724,11 @@ param([string[]]$ConfirmStopped = @())
 # pwsh -File hands several names over as one 'a,b': split them.
 $ConfirmStopped = @($ConfirmStopped | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $ErrorActionPreference = 'Stop'
-$Team = $PSScriptRoot
+# The team folder, written in as a full path (W6); any other value is refused before anything is looked at.
+$Team = '<team>'
+if (-not [System.IO.Path]::IsPathFullyQualified($Team) -or $Team -match '^[\\/]{2}[?.][\\/]' -or @($Team -split '[\\/]') -contains '.' -or @($Team -split '[\\/]') -contains '..') {
+    throw "The team folder must be a full path that starts with a drive letter (C:\...) or a network share (\\server\share\...), with no . or .. parts: $Team. Nothing was started."
+}
 $Py = '<agenttalk python>'
 $Claude = '<claude>'
 $Codex = '<codex>'
@@ -1003,7 +1015,8 @@ found, it names the seat and the path and starts nothing. Choose folders without
 own scratch folder (a `scratch` setting other than `atk-scratch` next to the team folder) is refused before any
 change, because the Codex launch lines grant only the default one: set such a team up with the manual route (step 5a).
 Every seat works in `<team>\seats\<seat>` and you in `<team>\lead`. The wizard offers no other seat folder (W6); the
-manual route (step 3d) supports others.
+manual route (step 3d) supports others. Both scripts carry the team folder's full path written in: if the team folder
+moves, write them again for its new place.
 
 What the launch lines allow: a Claude seat runs with the permission mode your human chose (step 10 explains the
 modes); a Codex seat can write in its own folder, the team's store, the scratch folder and the computer's temporary
@@ -1017,7 +1030,11 @@ clone.
 ```powershell
 #Requires -Version 7
 # check-team.ps1 - shows what status says about each seat. It changes nothing.
-$Team = $PSScriptRoot
+# The team folder, written in as a full path (W6); any other value is refused before anything is looked at.
+$Team = '<team>'
+if (-not [System.IO.Path]::IsPathFullyQualified($Team) -or $Team -match '^[\\/]{2}[?.][\\/]' -or @($Team -split '[\\/]') -contains '.' -or @($Team -split '[\\/]') -contains '..') {
+    throw "The team folder must be a full path that starts with a drive letter (C:\...) or a network share (\\server\share\...), with no . or .. parts: $Team. Nothing was checked."
+}
 $Py = '<agenttalk python>'
 & $Py -I -m agenttalk --root $Team status
 ```

@@ -785,7 +785,9 @@ def _render_files(
     files[team / "start-team.ps1"] = _start_script(
         seats, team=team, python=python, claude=claude, codex=codex, mode=mode, folders=folders
     )
-    files[team / "check-team.ps1"] = _fill(_block("check-script"), _script_values({"agenttalk python": python})) + "\n"
+    files[team / "check-team.ps1"] = (
+        _fill(_block("check-script"), _script_values({"agenttalk python": python, "team": str(team)})) + "\n"
+    )
     return files
 
 
@@ -816,7 +818,7 @@ def _start_script(
                 ]
                 break
         else:
-            values = {"agenttalk python": python, "claude": claude, "codex": codex, "mode": mode}
+            values = {"agenttalk python": python, "claude": claude, "codex": codex, "mode": mode, "team": str(team)}
             out.append(_fill(line, _script_values(values)))
     return "\n".join(out) + "\n"
 
@@ -1388,6 +1390,7 @@ def test_2_a_team_folder_that_is_a_link_stops_the_wizard_before_any_change(lead,
 def test_5_a_team_folder_that_is_a_link_stops_the_start_script_before_anything(lead, tmp_path, where) -> None:
     _script, status = _lock_script(lead, tmp_path)
     link, real = _link_at(where, lead, tmp_path)
+    _write_start_script(lead, tmp_path, lead.team)  # the full path written in is the one reached through the link
     before = _tree(real)
     log = tmp_path / "lookups.log"
     env = {**_script_env(tmp_path), "LOOKUP_LOG": str(log)}
@@ -1397,6 +1400,77 @@ def test_5_a_team_folder_that_is_a_link_stops_the_start_script_before_anything(l
     looked = _lookups(log)
     assert looked == [*_above(link), str(link)], looked  # the link, and nothing below it
     assert _is_link(link) and _tree(real) == before
+
+
+# Our Codex reviewer on #1010: with a relative team folder the list of folders above it is empty, so a linked current
+# folder or parent was never checked, and the scripts resolved it against another working folder. The team folder must
+# be a full path; W8 and the scripts refuse any other value before they look at anything.
+FULL_PATH_REFUSAL = "The team folder must be a full path"
+NOT_FULL = ["team one", "..\\team one", "C:team one", "\\team one", "C:\\x\\..\\team one", "\\\\?\\C:\\team one"]
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's folder check is PowerShell; checked on Windows")
+@pytest.mark.parametrize("value", NOT_FULL)
+def test_2_a_team_folder_that_is_not_a_full_path_stops_the_folder_check_before_any_lookup(
+    tmp_path, monkeypatch, value
+) -> None:
+    monkeypatch.chdir(tmp_path)  # a relative value can only ever reach the test's own folder
+    log = tmp_path / "lookups.log"
+    folders = {seat: f"{value}\\seats\\{seat}" for seat in SEATS}
+    env = {**_script_env(tmp_path), "LOOKUP_LOG": str(log)}
+    code, out = _folder_check(Path(value), folders, LOOKUP_SPY, env)
+    assert code != 0 and FULL_PATH_REFUSAL in out and f": {value}. Nothing was changed." in out, out
+    assert _lookups(log) == [], _lookups(log)
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's folder check is PowerShell; checked on Windows")
+def test_2_a_relative_team_folder_stops_the_wizard_before_any_lookup(lead, tmp_path, monkeypatch) -> None:
+    """The whole of W8 with a relative team folder (the test's own team folder, named from its parent)."""
+    monkeypatch.chdir(tmp_path)
+    real = lead.team
+    before = _tree(real)
+    lead.team = Path(real.name)
+    lead.spy_env = {**_script_env(tmp_path), "LOOKUP_LOG": str(tmp_path / "lookups.log")}
+    result = lead.walk()
+    assert result.startswith(f"stop: {FULL_PATH_REFUSAL}"), result
+    assert lead.looked == [] and lead.ran == [] and lead.git == [], (lead.looked, lead.ran)
+    assert _tree(real) == before
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+def test_5_a_start_script_with_a_relative_team_folder_stops_before_anything(lead, tmp_path, monkeypatch) -> None:
+    _script, status = _lock_script(lead, tmp_path)
+    value = lead.team.name
+    script = _write_start_script(lead, tmp_path, Path(value))
+    monkeypatch.chdir(tmp_path)  # a relative value can only ever reach the test's own folder
+    before = _tree(lead.team)
+    log = tmp_path / "lookups.log"
+    env = {**_script_env(tmp_path), "LOOKUP_LOG": str(log)}
+    code, out = _run(script, f"{status}; {START_STAND_IN}; {LOOKUP_SPY}", env)
+    assert code != 0 and FULL_PATH_REFUSAL in out and f": {value}. Nothing was started." in out, out
+    assert "STAND-IN START" not in out and _lookups(log) == [], out
+    assert _tree(lead.team) == before
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the check script is for Windows with PowerShell 7")
+def test_5_a_check_script_with_a_relative_team_folder_stops_before_status(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    called = tmp_path / "called.log"
+    stand_in = tmp_path / "py.cmd"
+    stand_in.write_text(f'@echo called> "{called}"\n', encoding="utf-8")
+    script = tmp_path / "check-team.ps1"
+    values = _script_values({"agenttalk python": str(stand_in), "team": "team one"})
+    script.write_text(_fill(_block("check-script"), values) + "\n", encoding="utf-8")
+    check = _pwsh(script, _script_env(tmp_path))
+    out = check.stdout + check.stderr
+    assert check.returncode != 0 and FULL_PATH_REFUSAL in out and ": team one. Nothing was checked." in out, out
+    assert not called.exists(), "status ran"
+
+
+def test_6_the_team_folder_is_asked_for_as_a_full_path() -> None:
+    prose = _prose()
+    assert "the team folder, as a full path that starts with a drive letter" in prose
+    assert "The wizard refuses any other value" in prose
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's folder check is PowerShell; checked on Windows")
@@ -2370,24 +2444,24 @@ BARRIER_START = (
 )
 
 
+def _write_start_script(
+    lead: Lead, tmp_path: Path, team: Path, folders: dict | None = None, mode: str = "auto"
+) -> Path:
+    """The start script in the lead's team folder, filled with `team` as the team folder (as W13 writes it in)."""
+    script = lead.team / "start-team.ps1"
+    python = str(tmp_path / "stand-in-env" / "Scripts" / "python.exe")
+    script.write_text(
+        _start_script(lead.seats, team=team, python=python, claude="claude", codex="codex", mode=mode, folders=folders),
+        encoding="utf-8",
+    )
+    return script
+
+
 def _lock_script(lead: Lead, tmp_path: Path, folders: dict | None = None, mode: str = "auto") -> tuple[Path, str]:
     """The start script, and the stand-ins for status (every seat never started) and the process query."""
     assert lead.walk() == "built"
-    env_dir = tmp_path / "stand-in-env"
-    script = lead.team / "start-team.ps1"
-    script.write_text(
-        _start_script(
-            lead.seats,
-            team=lead.team,
-            python=str(env_dir / "Scripts" / "python.exe"),
-            claude="claude",
-            codex="codex",
-            mode=mode,
-            folders=folders,
-        ),
-        encoding="utf-8",
-    )
-    py = str(env_dir / "Scripts" / "python.exe").replace("'", "''")
+    script = _write_start_script(lead, tmp_path, lead.team, folders, mode)
+    py = str(tmp_path / "stand-in-env" / "Scripts" / "python.exe").replace("'", "''")
     rows = _rows(**dict.fromkeys(SEATS, NEVER_STARTED))
     status = (
         f"function global:Fake-Status {{ {rows}; $global:LASTEXITCODE = 0 }}; "
@@ -3020,7 +3094,7 @@ $values = @{}
 $assignment = [System.Management.Automation.Language.AssignmentStatementAst]
 foreach ($a in $ast.FindAll({ param($n) $n -is $assignment }, $false)) {
     $name = $a.Left.VariablePath.UserPath
-    if ($name -in 'Py', 'Claude', 'Codex', 'Mode') { $values[$name] = $a.Right.Expression.Value }
+    if ($name -in 'Py', 'Claude', 'Codex', 'Mode', 'Team') { $values[$name] = $a.Right.Expression.Value }
 }
 @{ errors = @($errors | ForEach-Object { $_.Message }); values = $values } | ConvertTo-Json -Compress
 """
@@ -3056,8 +3130,9 @@ def test_5_an_apostrophe_in_any_supplied_path_is_rendered_safely_and_the_scripts
             "Claude": values["claude"],
             "Codex": values["codex"],
             "Mode": "auto",
+            "Team": str(team),
         }
-        for name, want in (("start-team.ps1", expected), ("check-team.ps1", {"Py": expected["Py"]})):
+        for name, want in (("start-team.ps1", expected), ("check-team.ps1", {"Py": expected["Py"], "Team": str(team)})):
             out = subprocess.run(
                 ["pwsh", "-NoProfile", "-NonInteractive", "-File", str(parse), str(team / name)],  # noqa: S603
                 env=env,
