@@ -1867,18 +1867,35 @@ WINDOWS_POWERSHELL = (
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
 @pytest.mark.skipif(not WINDOWS_POWERSHELL.is_file(), reason="Windows PowerShell 5.1 (powershell.exe) is not here")
 def test_5_windows_powershell_5_1_refuses_the_start_script_before_any_line_runs(lead, tmp_path) -> None:
+    """Many computers' execution policy refuses every script in Windows PowerShell 5.1. -ExecutionPolicy Bypass for
+    this one child process only (no machine or user setting changes) lets 5.1 reach the script's #Requires line. A
+    policy that Group Policy sets still wins over it: that refusal skips the test, naming the policy; any other
+    outcome than the version refusal fails."""
     assert lead.walk() == "built"
     run = subprocess.run(
-        [str(WINDOWS_POWERSHELL), "-NoProfile", "-NonInteractive", "-File", str(lead.team / "start-team.ps1")],
+        [
+            str(WINDOWS_POWERSHELL),
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(lead.team / "start-team.ps1"),
+        ],
         env=_script_env(tmp_path),  # noqa: S603
         capture_output=True,
         text=True,
         timeout=120,
     )
     out = run.stdout + run.stderr
-    assert run.returncode != 0 and "ScriptRequiresUnmatchedPSVersion" in out, out
     for left in ("pids", "logs", ".agenttalk/start-team.lock"):  # its first lines would have made these
         assert not (lead.team / left).exists(), (left, out)
+    if "ScriptRequiresUnmatchedPSVersion" not in out and (
+        "UnauthorizedAccess" in out or "running scripts is disabled" in out
+    ):
+        first = next((line.strip() for line in out.splitlines() if line.strip()), "")
+        pytest.skip(f"Windows PowerShell 5.1's execution policy refuses scripts here even for this process: {first}")
+    assert run.returncode != 0 and "ScriptRequiresUnmatchedPSVersion" in out, out
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
