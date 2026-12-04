@@ -1864,24 +1864,64 @@ WINDOWS_POWERSHELL = (
 )
 
 
+POLICY_REFUSAL = ("UnauthorizedAccess", "running scripts is disabled")
+# Windows PowerShell 5.1 reads each script with its own parser and says which PowerShell the script requires. A
+# -Command string is no script file, so no execution policy applies to it, and no script runs.
+PARSE_REQUIREMENTS = r"""
+foreach ($path in $env:WIZARD_SCRIPTS -split '\|') {
+    $errors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$null, [ref]$errors)
+    $required = if ($ast.ScriptRequirements) { "$($ast.ScriptRequirements.RequiredPSVersion)" } else { '' }
+    Write-Output ('{0}|{1}|{2}' -f (Split-Path $path -Leaf), $required, @($errors).Count)
+}
+"""
+
+
+def _policy_refusal(out: str) -> bool:
+    return "ScriptRequiresUnmatchedPSVersion" not in out and any(word in out for word in POLICY_REFUSAL)
+
+
+def _first_line(out: str) -> str:
+    return next((line.strip() for line in out.splitlines() if line.strip()), "")
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+@pytest.mark.skipif(not WINDOWS_POWERSHELL.is_file(), reason="Windows PowerShell 5.1 (powershell.exe) is not here")
+def test_5_windows_powershell_5_1_reads_that_both_scripts_require_powershell_7(lead, tmp_path) -> None:
+    """The main check, with no script run and no execution-policy flag: 5.1 parses both generated scripts and finds
+    that each requires PowerShell 7.0 or higher, which is why it refuses to run them."""
+    assert lead.walk() == "built"
+    scripts = [lead.team / "start-team.ps1", lead.team / "check-team.ps1"]
+    run = subprocess.run(
+        [str(WINDOWS_POWERSHELL), "-NoProfile", "-NonInteractive", "-Command", PARSE_REQUIREMENTS],
+        env={**_script_env(tmp_path), "WIZARD_SCRIPTS": "|".join(str(p) for p in scripts)},  # noqa: S603
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    out = run.stdout + run.stderr
+    if _policy_refusal(out):
+        pytest.skip(f"Windows PowerShell 5.1 refused even a command string here (a policy): {_first_line(out)}")
+    assert run.returncode == 0, out
+    found = {}
+    for line in run.stdout.splitlines():
+        name, required, errors = line.strip().split("|")
+        found[name] = (required, int(errors))
+    assert sorted(found) == ["check-team.ps1", "start-team.ps1"], out
+    for name, (required, errors) in found.items():
+        assert errors == 0, (name, out)
+        assert required and tuple(int(part) for part in required.split(".")[:2]) >= (7, 0), (name, required)
+
+
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
 @pytest.mark.skipif(not WINDOWS_POWERSHELL.is_file(), reason="Windows PowerShell 5.1 (powershell.exe) is not here")
 def test_5_windows_powershell_5_1_refuses_the_start_script_before_any_line_runs(lead, tmp_path) -> None:
-    """Many computers' execution policy refuses every script in Windows PowerShell 5.1. -ExecutionPolicy Bypass for
-    this one child process only (no machine or user setting changes) lets 5.1 reach the script's #Requires line. A
-    policy that Group Policy sets still wins over it: that refusal skips the test, naming the policy; any other
-    outcome than the version refusal fails."""
+    """The runtime check, as far as this computer allows: 5.1 runs the start script normally (no policy flag). The
+    version refusal leaves nothing behind; an execution policy that refuses scripts skips this check, naming it; any
+    other outcome fails."""
     assert lead.walk() == "built"
     run = subprocess.run(
-        [
-            str(WINDOWS_POWERSHELL),
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            str(lead.team / "start-team.ps1"),
-        ],
+        [str(WINDOWS_POWERSHELL), "-NoProfile", "-NonInteractive", "-File", str(lead.team / "start-team.ps1")],
         env=_script_env(tmp_path),  # noqa: S603
         capture_output=True,
         text=True,
@@ -1890,11 +1930,8 @@ def test_5_windows_powershell_5_1_refuses_the_start_script_before_any_line_runs(
     out = run.stdout + run.stderr
     for left in ("pids", "logs", ".agenttalk/start-team.lock"):  # its first lines would have made these
         assert not (lead.team / left).exists(), (left, out)
-    if "ScriptRequiresUnmatchedPSVersion" not in out and (
-        "UnauthorizedAccess" in out or "running scripts is disabled" in out
-    ):
-        first = next((line.strip() for line in out.splitlines() if line.strip()), "")
-        pytest.skip(f"Windows PowerShell 5.1's execution policy refuses scripts here even for this process: {first}")
+    if _policy_refusal(out):
+        pytest.skip(f"Windows PowerShell 5.1's execution policy refuses scripts here: {_first_line(out)}")
     assert run.returncode != 0 and "ScriptRequiresUnmatchedPSVersion" in out, out
 
 
