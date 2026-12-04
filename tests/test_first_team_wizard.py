@@ -54,6 +54,7 @@ RULE_NO_PLAN = "**Nor does it offer `plan`:**"
 RULE_GIT_EVERY_TIME = "**Run this Git step every time,**"
 RULE_FOLDER_CHECK = "**Then check the folders, still before any change.**"
 RULE_DEFAULT_FOLDERS = "this wizard offers no other folders"
+RULE_W3_ASK = "**If your human said no in W1, ask again here.**"
 ROLES = {"builder": "builders", "reviewer": "reviewers"}
 # The owner's ten questions and defaults (plan revision 9, section 1.3), word for word.
 QUESTIONS = [
@@ -916,6 +917,35 @@ def test_1_the_facts_show_the_module_path_and_the_store_in_or_above_the_team_fol
         outputs.append(lead.run(line)[1])
     assert "module path" in outputs[0]
     assert re.search(rf"^root:\s+{re.escape(str(lead.team))}$", outputs[1], re.M), outputs[1]
+
+
+# The owner's rule "checks only after a yes": after a no in W1, W3's lines start agenttalk only after a new yes.
+def _w3(lead: Lead, monkeypatch, *, w1_yes: bool, w3_yes: bool) -> str:
+    """W3 as the lead follows the text: its lines run after W1's yes, or after W3's own yes when W1 got a no."""
+    if not w1_yes and RULE_W3_ASK in _prose() and not w3_yes:
+        return "stopped"
+    for line in _lines("facts"):
+        if line.startswith("Set-Location"):
+            monkeypatch.chdir(_location(line, lead.team))
+            continue
+        lead.run(line)
+    return "ran"
+
+
+@pytest.mark.parametrize(
+    "w1_yes, w3_yes, outcome",
+    [(False, False, "stopped"), (False, True, "ran"), (True, False, "ran")],
+    ids=["no-then-no", "no-then-yes", "yes-at-w1"],
+)
+def test_1_after_a_no_in_w1_w3_runs_agenttalk_only_after_its_own_yes(lead, monkeypatch, w1_yes, w3_yes, outcome):
+    assert _w3(lead, monkeypatch, w1_yes=w1_yes, w3_yes=w3_yes) == outcome
+    if outcome == "stopped":
+        assert lead.ran == []  # no program ran
+        prose = _prose()
+        assert "If the answer is no again, run nothing and stop the wizard here" in prose
+    else:  # exactly W3's two agenttalk lines, and nothing else
+        assert [argv[-1] for argv in lead.ran] == ["doctor", "whoami"], lead.ran
+    assert not (lead.team / ".agenttalk").exists()  # W3 only reads
 
 
 # ------------------------------------------------------------------ 2. the walk-through, run twice

@@ -136,7 +136,8 @@ Show this block before you run any of it. The first three lines only look a prog
 - A version command starts no conversation with a model, so it costs nothing. The wizard never reads a sign-in or
   credential file.
 - If your human says no, run none of the version lines; the three lookup lines start no program. Report every
-  version as "not checked" and ask your human for the versions instead.
+  version as "not checked" and ask your human for the versions instead. W3 then asks again before it starts
+  agenttalk.
 - Never say "nothing was written" about these programs: agenttalk cannot know what they do.
 
 ### W1a. Which assistants your human has
@@ -212,6 +213,14 @@ What you propose depends on the confirmed assistants:
   reported as "not verified".
 
 ### W3. Read-only facts
+
+**If your human said no in W1, ask again here.** These lines start agenttalk:
+
+> **Tell your human:** "To see where agenttalk runs and whether a team store already exists, I need to run agenttalk
+> twice, with the commands below. It only reads. May I?"
+
+If the answer is no again, run nothing and stop the wizard here: tell your human that the wizard cannot go on without
+these facts, and that the manual route (step 1 on) sets up a team by hand.
 
 <!-- wizard:facts -->
 ```powershell
