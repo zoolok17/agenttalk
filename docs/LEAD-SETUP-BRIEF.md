@@ -1105,6 +1105,9 @@ $Team = '<team>'
 if (-not [System.IO.Path]::IsPathFullyQualified($Team) -or $Team -match '^[\\/]{2}[?.][\\/]' -or @($Team -split '[\\/]') -contains '.' -or @($Team -split '[\\/]') -contains '..') {
     throw "The team folder must be a full path that starts with a drive letter (C:\...) or a network share (\\server\share\...), with no . or .. parts: $Team. Nothing was checked."
 }
+if (-not (Test-Path -LiteralPath $Team -PathType Container)) {
+    throw "The team folder is not a folder: $Team. Nothing was checked."
+}
 $Py = '<agenttalk python>'
 & $Py -I -m agenttalk --root $Team status
 ```

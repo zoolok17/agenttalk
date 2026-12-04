@@ -2845,6 +2845,24 @@ def test_5_a_run_that_dies_right_after_a_launch_leaves_a_record_that_stops_the_n
     assert record.split(" ", 1)[1] in out, out  # when that start began
 
 
+# The sweep on #1010 (path types): the check script read status for a team folder that is not a folder.
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the check script is for Windows with PowerShell 7")
+@pytest.mark.parametrize("kind", ["an ordinary file", "missing"])
+def test_5_a_check_script_whose_team_folder_is_not_a_folder_stops_before_status(tmp_path, kind) -> None:
+    team = tmp_path / "team one"
+    if kind == "an ordinary file":
+        team.write_bytes(b"an ordinary file\r\n")
+    called = tmp_path / "called.log"
+    stand_in = tmp_path / "py.cmd"
+    stand_in.write_text(f'@echo called> "{called}"\n', encoding="utf-8")
+    script = tmp_path / "check-team.ps1"
+    values = _script_values({"agenttalk python": str(stand_in), "team": str(team)})
+    script.write_text(_fill(_block("check-script"), values) + "\n", encoding="utf-8")
+    code, out = _run(script, "", _script_env(tmp_path))  # the message printed whole, as the other script tests do
+    assert code != 0 and f"The team folder is not a folder: {team}. Nothing was checked." in out, out
+    assert not called.exists(), "status ran"
+
+
 # The maintainers' CI question on #1010: AGENTTALK_PY is the full path of the Python that has agenttalk, which can be a
 # plain install (python.exe in its own folder), an environment (python.exe in Scripts) or another layout. The scripts
 # take exactly that path; none is ever built from a folder.
