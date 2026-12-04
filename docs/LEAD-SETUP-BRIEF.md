@@ -367,7 +367,7 @@ $Folders['<seat>'] = '<seat folder>'
 # Parents first, and stop at the first link: looking at anything below a link would already read through it. These
 # are every folder above the team folder, from the drive down, and the team folder itself, then every folder the team
 # writes in or the start script grants: the seats, the lead, the store, the logs, the pid records and the scratch
-# root, then each seat's folder and its scratch folder.
+# root, then each seat's folder and its scratch folder. One of them that exists as an ordinary file is refused too.
 $Scratch = Join-Path (Split-Path '<team>' -Parent) 'atk-scratch'
 $Above = @()
 for ($Up = [System.IO.Path]::GetDirectoryName('<team>'); $Up; $Up = [System.IO.Path]::GetDirectoryName($Up)) { $Above = @($Up) + $Above }
@@ -380,6 +380,9 @@ foreach ($Path in $Parents + @($Folders.Values | Select-Object -Skip 2) + @($Sea
     }
     if ($Item -and ($Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
         throw "A folder is a link to another place (a junction or a symbolic link): $Path. Nothing was changed."
+    }
+    if ($Item -and -not $Item.PSIsContainer) {
+        throw "A folder is an ordinary file, not a folder: $Path. Nothing was changed; the file was not moved or removed."
     }
 }
 $Full = [ordered]@{}
@@ -892,6 +895,9 @@ foreach ($Path in $Parents + @($Seats | ForEach-Object { Join-Path $Scratch $_.N
     }
     if ($Item -and ($Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
         throw "A folder is a link to another place (a junction or a symbolic link): $Path. Nothing was started; the link was not followed, removed or changed."
+    }
+    if ($Item -and -not $Item.PSIsContainer) {
+        throw "A folder is an ordinary file, not a folder: $Path. Nothing was started; the file was not moved or removed."
     }
 }
 # Every path is read as itself (-LiteralPath, or .NET): a [ or ] in a folder name is not a pattern.

@@ -1548,6 +1548,47 @@ def test_5_the_start_script_looks_at_nothing_below_a_parent_that_is_a_link(lead,
     assert not [p for p in looked if p.lower().startswith(str(seats).lower() + "\\")], looked
 
 
+# The review bot on #1010 (4805171016): a path the team needs as a folder that is an ordinary file passed the checks,
+# so W8 changed the roster before `scratch root` failed, or the start script failed to make its folders.
+FILE_REFUSAL = "A folder is an ordinary file, not a folder"
+AS_FILE = {
+    "the logs folder": "{team}\\logs",
+    "a seat's folder": "{team}\\seats\\claude-dev-1",
+    "the scratch root": "{team}\\..\\atk-scratch",
+    "a seat's scratch folder": "{team}\\..\\atk-scratch\\claude-dev-1",
+}
+
+
+def _as_file(team: Path, where: str) -> Path:
+    path = Path(os.path.normpath(AS_FILE[where].format(team=team)))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_dir():
+        path.rmdir()  # an empty folder the build made
+    path.write_bytes(b"an ordinary file\r\n")
+    return path
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's folder check is PowerShell; checked on Windows")
+@pytest.mark.parametrize("where", list(AS_FILE))
+def test_2_a_file_where_a_folder_belongs_stops_the_wizard_before_any_change(lead, where) -> None:
+    path = _as_file(lead.team, where)
+    result = lead.walk()
+    assert result.startswith(f"stop: {FILE_REFUSAL}: {path}.") and "Nothing was changed" in result, result
+    assert lead.ran == [] and lead.git == [] and path.read_bytes() == b"an ordinary file\r\n"
+    assert not (lead.team / ".agenttalk").exists()
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+@pytest.mark.parametrize("where", ["the logs folder", "a seat's scratch folder"])
+def test_5_a_file_where_a_folder_belongs_stops_the_start_script_before_anything(lead, tmp_path, where) -> None:
+    script, status = _lock_script(lead, tmp_path)
+    path = _as_file(lead.team, where)
+    code, out = _run(script, f"{status}; {START_STAND_IN}", _script_env(tmp_path))
+    assert code != 0 and f"{FILE_REFUSAL}: {path}." in out and "Nothing was started" in out, out
+    assert "STAND-IN START" not in out and path.read_bytes() == b"an ordinary file\r\n"
+    assert not (lead.team / "pids").exists()
+
+
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
 @pytest.mark.parametrize("where", list(LINKED))
 def test_5_a_folder_that_is_a_link_stops_the_start_script_before_any_launch(where, lead, tmp_path) -> None:
