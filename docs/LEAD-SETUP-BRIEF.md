@@ -352,7 +352,7 @@ seat, with `<team>\seats\<seat>` in place of `<seat folder>`. It stops if a fold
 folder itself, `<team>\seats`, `<team>\lead` or a seat's
 folder, or a folder the team writes in or the start script grants (`<team>\.agenttalk`, `<team>\logs`,
 `<team>\pids`, the scratch root next to the team folder and each seat's scratch folder), already exists as a link to
-another place (a junction or a symbolic link), looking at the parents first and stopping at the first link, and it makes each folder a full path and compares every two, both ways, and the scratch root with each of them (it is granted to every Codex seat, so it may not be the team folder or a seat's folder, hold one or sit inside one). If it stops, tell your human which folders it names and change nothing:
+another place (a junction or a symbolic link), looking at the parents first and stopping at the first link, and it makes each folder a full path and compares every two, both ways, and the scratch root and the computer's temporary folders (`TEMP`, `TMP`) with each of them (every Codex seat may write in them, so they may not be the team folder or a seat's folder, hold one or sit inside one). If it stops, tell your human which folders it names and change nothing:
 never follow, remove or change a link.
 
 <!-- wizard:folder-check -->
@@ -404,6 +404,18 @@ $Shared = foreach ($Name in $Full.Keys) {
     if ($Root.StartsWith($Full[$Name], [System.StringComparison]::OrdinalIgnoreCase) -or $Full[$Name].StartsWith($Root, [System.StringComparison]::OrdinalIgnoreCase)) { "$Name ($($Folders[$Name]))" }
 }
 if ($Shared) { throw "The scratch root ($Scratch) is, holds or sits inside $($Shared -join '; '). Nothing was changed; choose a team folder that is not named atk-scratch." }
+# The Codex sandbox also lets every Codex seat write in the computer's temporary folders (TEMP and TMP): they may not
+# be the team folder or a seat's folder, hold one or sit inside one.
+foreach ($Name in 'TEMP', 'TMP') {
+    $Value = [Environment]::GetEnvironmentVariable($Name)
+    if (-not $Value) { continue }
+    $Temp = $Value.TrimEnd('\', '/') + '\'
+    foreach ($Key in $Full.Keys) {
+        if ($Temp.StartsWith($Full[$Key], [System.StringComparison]::OrdinalIgnoreCase) -or $Full[$Key].StartsWith($Temp, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "The temporary folder $Name ($Value) is, holds or sits inside $Key ($($Folders[$Key])). Nothing was changed; the Codex sandbox lets every Codex seat write in the temporary folders, so choose a team folder outside them."
+        }
+    }
+}
 'The folders do not overlap: ' + ($Full.Values -join '; ')
 ```
 
@@ -879,6 +891,19 @@ foreach ($Path in @($Team) + @($Seats | ForEach-Object { $_.Cwd })) {
     $Folder = $Path.TrimEnd('\', '/') + '\'
     if ($Root.StartsWith($Folder, [System.StringComparison]::OrdinalIgnoreCase) -or $Folder.StartsWith($Root, [System.StringComparison]::OrdinalIgnoreCase)) {
         throw "The scratch root ($Scratch) is, holds or sits inside $Path. Nothing was started; choose a team folder that is not named atk-scratch."
+    }
+}
+# The Codex sandbox also lets every Codex seat write in the computer's temporary folders (TEMP and TMP): they may not
+# be the team folder or a seat's folder, hold one or sit inside one.
+foreach ($Name in 'TEMP', 'TMP') {
+    $Value = [Environment]::GetEnvironmentVariable($Name)
+    if (-not $Value) { continue }
+    $Temp = $Value.TrimEnd('\', '/') + '\'
+    foreach ($Path in @($Team) + @($Seats | ForEach-Object { $_.Cwd })) {
+        $Folder = $Path.TrimEnd('\', '/') + '\'
+        if ($Temp.StartsWith($Folder, [System.StringComparison]::OrdinalIgnoreCase) -or $Folder.StartsWith($Temp, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "The temporary folder $Name ($Value) is, holds or sits inside $Path. Nothing was started; the Codex sandbox lets every Codex seat write in the temporary folders, so the team folder must be outside them."
+        }
     }
 }
 # The team folder, the folders above it and the folders this script writes in or grants may not be links to another

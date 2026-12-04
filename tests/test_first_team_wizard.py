@@ -512,6 +512,8 @@ class Lead:
         self.git: list[list[str]] = []  # the Git commands of W8's Codex-folder step, as run
         self.looked: list[str] = []  # W8's lookups inside the team folder, in order: the lead's own and the spy's
         self.spy_env: dict | None = None  # with LOOKUP_LOG set: W8's folder check runs under LOOKUP_SPY
+        self.temp = team.parent / "temp"  # W8's folder check runs with this temporary folder, beside the team folder
+        self.temp.mkdir(exist_ok=True)
 
     def role(self, seat: str) -> str:
         return "reviewer" if seat == self.shape["Reviewer"] else "builder"
@@ -524,7 +526,7 @@ class Lead:
         it runs under LOOKUP_SPY, and the folders it looked up are added to `looked`."""
         folders = {seat: self.folders.get(seat, str(self.folder(seat))) for seat in self.seats}
         if self.spy_env is None:
-            return _folder_check(self.team, folders)
+            return _folder_check(self.team, folders, env={**os.environ, "TEMP": str(self.temp), "TMP": str(self.temp)})
         code, out = _folder_check(self.team, folders, LOOKUP_SPY, self.spy_env)
         log = Path(self.spy_env["LOOKUP_LOG"])
         self.looked += _lookups(log)
@@ -1237,7 +1239,7 @@ def test_2_the_folder_check_refuses_overlapping_folders(case, tmp_path) -> None:
     raw, named = OVERLAPS[case]
     folders = _layout(raw, team, tmp_path)
     everyone = {seat: str(team / "seats" / seat) for seat in SEATS} | folders
-    code, out = _folder_check(team, everyone)
+    code, out = _folder_check(team, everyone, env=_script_env(tmp_path))
     assert code != 0 and "The folders overlap" in out, out
     assert named in out, out
     for seat, folder in folders.items():
@@ -1518,6 +1520,41 @@ def test_5_a_start_script_whose_scratch_root_is_the_team_folder_stops_before_any
     assert not (team / "logs").exists() and not (team / "pids").exists()  # the build made atk-scratch; nothing in it
 
 
+# The sweep on #1010 (write grants): the Codex sandbox lets every Codex seat write in the computer's temporary folders.
+# A team folder inside one, or one inside the team or a seat's folder, would let a seat write the team or another seat.
+TEMP_REFUSAL = "The temporary folder"
+TEMPS = {
+    "the team folder inside TEMP": ("TEMP", "{base}"),
+    "TMP is the team folder": ("TMP", "{team}"),
+    "TEMP inside a seat's folder": ("TEMP", "{team}\\seats\\claude-dev-1\\tmp"),
+}
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's folder check is PowerShell; checked on Windows")
+@pytest.mark.parametrize("case", list(TEMPS))
+def test_2_a_temporary_folder_around_or_inside_the_team_stops_the_wizard_before_any_change(
+    lead, tmp_path, case
+) -> None:
+    name, value = TEMPS[case]
+    value = value.format(base=tmp_path, team=lead.team)
+    lead.spy_env = {**_script_env(tmp_path), "LOOKUP_LOG": str(tmp_path / "lookups.log"), name: value}
+    result = lead.walk()
+    assert result.startswith(f"stop: {TEMP_REFUSAL} {name} ({value}) is, holds or sits inside"), result
+    assert "Nothing was changed" in result and lead.ran == [] and lead.git == [], result
+    assert not (lead.team / ".agenttalk").exists()
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+def test_5_a_start_script_inside_the_temporary_folder_stops_before_anything(lead, tmp_path) -> None:
+    script, status = _lock_script(lead, tmp_path)
+    log = tmp_path / "lookups.log"
+    env = {**_script_env(tmp_path), "LOOKUP_LOG": str(log), "TEMP": str(tmp_path)}  # the team folder is inside it
+    code, out = _run(script, f"{status}; {START_STAND_IN}; {LOOKUP_SPY}", env)
+    assert code != 0 and f"{TEMP_REFUSAL} TEMP ({tmp_path}) is, holds or sits inside {lead.team}." in out, out
+    assert "Nothing was started" in out and "STAND-IN START" not in out and _lookups(log) == [], out
+    assert not (lead.team / "logs").exists() and not (lead.team / "pids").exists()
+
+
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's folder check is PowerShell; checked on Windows")
 def test_2_the_folder_check_looks_at_nothing_below_a_parent_that_is_a_link(lead, tmp_path) -> None:
     seats = lead.team / "seats"
@@ -1613,7 +1650,7 @@ def test_2_folders_of_their_own_pass_the_folder_check(tmp_path) -> None:
         "claude-dev-2": str(tmp_path / "work" / "dev-10"),  # a name that merely starts like another is no overlap
         "codex-rev": str(team / "seats" / "codex-rev"),
     }
-    code, out = _folder_check(team, folders)
+    code, out = _folder_check(team, folders, env=_script_env(tmp_path))
     assert code == 0 and "The folders do not overlap" in out, out
 
 
@@ -2068,17 +2105,7 @@ def test_5_the_start_script_asks_status_first_and_starts_no_seat_that_status_sho
     )
     for seat in lead.seats:  # a live wait, as agenttalk writes it (no heartbeat: status judges it by its deadline)
         Store(lead.team).write_waiting(seat, _waiting(seat) | {"deadline_epoch": time.time() + 600})
-    env = {
-        "SystemRoot": os.environ["SystemRoot"],
-        "PATH": os.pathsep.join(
-            [str(Path(shutil.which("pwsh")).parent), os.path.join(os.environ["SystemRoot"], "System32")]
-        ),
-        "PATHEXT": ".COM;.EXE;.BAT;.CMD",
-        "USERPROFILE": str(tmp_path),
-        "TEMP": str(tmp_path),
-        "TMP": str(tmp_path),
-        "AGENTTALK_STORE_FENCE": os.environ.get("AGENTTALK_STORE_FENCE", str(tmp_path)),
-    }
+    env = _script_env(tmp_path)
     run = _pwsh(script, env)
     assert run.returncode == 0, run.stdout + run.stderr
     for seat in lead.seats:
@@ -2104,6 +2131,8 @@ QUERY_LOOK_ALIKE = (
 
 
 def _script_env(tmp_path: Path) -> dict:
+    temp = tmp_path / "temp"  # beside the team folder: a temporary folder around it would be refused (W8)
+    temp.mkdir(exist_ok=True)
     return {
         "SystemRoot": os.environ["SystemRoot"],
         "PATH": os.pathsep.join(
@@ -2111,8 +2140,8 @@ def _script_env(tmp_path: Path) -> dict:
         ),
         "PATHEXT": ".COM;.EXE;.BAT;.CMD",
         "USERPROFILE": str(tmp_path),
-        "TEMP": str(tmp_path),
-        "TMP": str(tmp_path),
+        "TEMP": str(temp),
+        "TMP": str(temp),
         "AGENTTALK_STORE_FENCE": os.environ.get("AGENTTALK_STORE_FENCE", str(tmp_path)),
     }
 
