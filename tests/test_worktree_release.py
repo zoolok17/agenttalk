@@ -35,8 +35,9 @@ def estate(tmp_path, monkeypatch, request):
     git(repo, "config", "gc.auto", "0")
     if hasattr(request, "param"):
         git(repo, "config", "core.autocrlf", request.param)
-    (repo / "source.txt").write_text("original\n")
-    (repo / ".gitignore").write_text(".agenttalk/\n.worktrees/\n.env\n*.db\n__pycache__/\n.pytest_cache/\n")
+    # Exact bytes: a text write on Windows makes CRLF, which Git then stores as LF or CRLF by the machine's setting.
+    (repo / "source.txt").write_bytes(b"original\n")
+    (repo / ".gitignore").write_bytes(b".agenttalk/\n.worktrees/\n.env\n*.db\n__pycache__/\n.pytest_cache/\n")
     git(repo, "add", ".")
     git(repo, "commit", "-qm", "base")
     remote = base / "remote.git"
@@ -787,7 +788,11 @@ def test_a_clean_worktree_with_a_committed_crlf_file_is_released(estate, setting
     assert code == 0 and "REMOVED" in text, text
 
 
-@pytest.mark.parametrize("setting", ["true", "input"])
+# core.autocrlf is false for the base commit and its checkout, so on every machine source.txt is LF in the index
+# and in the work tree when the rule for it arrives. The case's own setting comes on after that (see _commit_exact).
+@pytest.mark.parametrize(
+    ("estate", "setting"), [("false", "true"), ("false", "input")], ids=["true", "input"], indirect=["estate"]
+)
 @pytest.mark.parametrize(
     "rules", [b"* text=auto\r\n", b"source.txt text eol=crlf\r\n"], ids=["rule-for-all-guard", "rule-for-other-file"]
 )

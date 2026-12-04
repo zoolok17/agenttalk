@@ -549,6 +549,8 @@ def _child_env(
     name or stop them. Without ``agent`` the environment is left exactly as inherited."""
     workspace = Path(workspace_root).resolve() if workspace_root else _workspace_root()
     if backend_profile == "ovh-qwen":
+        from agenttalk.ovh_gateway import MODEL_ALIAS
+
         allowed_names = {
             "path",
             "systemroot",
@@ -577,9 +579,9 @@ def _child_env(
             raise ValueError("ovh-qwen requires the pinned loopback gateway URL")
         if not injected.get("ANTHROPIC_AUTH_TOKEN"):
             raise ValueError("ovh-qwen requires an injected front token")
-        if injected.get("ANTHROPIC_MODEL") not in {None, "Qwen3.8-27B"}:
+        if injected.get("ANTHROPIC_MODEL") not in {None, MODEL_ALIAS}:
             raise ValueError("ovh-qwen requires the pinned model alias")
-        injected["ANTHROPIC_MODEL"] = "Qwen3.8-27B"
+        injected["ANTHROPIC_MODEL"] = MODEL_ALIAS
         if injected.get("CLAUDE_CODE_MAX_OUTPUT_TOKENS") not in {
             None,
             OVH_QWEN_CLAUDE_MAX_OUTPUT,

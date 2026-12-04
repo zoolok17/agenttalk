@@ -44,7 +44,7 @@ def test_relay_result_sends_once_and_a_rerun_sends_nothing(lead_store: Store, ca
     result = _scenario(lead_store)
     argv = ["relay", "result", "--from", "lead", "--to", "builder", "--result-id", result, "-m", "merge it"]
     rc, out, _ = _run(argv, capsys)
-    assert rc == 0 and "sent" in out and "already" not in out
+    assert rc == 0 and out.startswith("relay: sent ") and "already" not in out
     rc, out, _ = _run(argv, capsys)
     assert rc == 0 and "already sent" in out and "nothing was sent again" in out
     sent = [m for m in lead_store.valid_messages() if (m.meta or {}).get("relay_of") == result]
@@ -169,7 +169,7 @@ def test_a_failing_notice_never_changes_the_command(lead_store: Store, capsys, m
 
     monkeypatch.setattr(relay, "obligations_for", boom)
     rc, out, _ = _run(["drain", "--for", "lead"], capsys)
-    assert rc == 0 and "OWED RELAY" not in out and "GO" in out
+    assert rc == 0 and "OWED RELAY" not in out and "GO" in out.split("\n")
 
 
 def test_the_invisible_waiter_has_no_obligation_no_notice_and_no_status_line(lead_store: Store, capsys) -> None:
