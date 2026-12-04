@@ -1292,6 +1292,46 @@ def _lookups(log: Path) -> list[str]:
     return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
 
 
+# The review bot on #1010: the check started at <team>\seats and never looked at <team> itself, so a team folder that
+# is a link was followed. Both checks now look at the team folder first.
+def _team_as_link(team: Path, tmp_path: Path) -> Path:
+    """Moves the team folder's contents out and puts a junction to them in its place. Returns the target."""
+    real = tmp_path / "real-team"
+    shutil.move(str(team), str(real))
+    _junction(team, real)
+    return real
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's folder check is PowerShell; checked on Windows")
+def test_2_a_team_folder_that_is_a_link_stops_the_wizard_before_any_change(lead, tmp_path) -> None:
+    real = _team_as_link(lead.team, tmp_path)
+    log = tmp_path / "lookups.log"
+    folders = {seat: str(lead.team / "seats" / seat) for seat in SEATS}
+    code, out = _folder_check(lead.team, folders, LOOKUP_SPY, {**_script_env(tmp_path), "LOOKUP_LOG": str(log)})
+    assert code != 0 and "A folder is a link to another place" in out and f"{lead.team}." in out, out
+    looked = _lookups(log)
+    assert looked and looked[0] == str(lead.team), looked  # the team folder first
+    assert not [p for p in looked if p.lower().startswith(str(lead.team).lower() + "\\")], looked
+    result = lead.walk()
+    assert result.startswith("stop: A folder is a link to another place") and str(lead.team) in result, result
+    assert lead.ran == [] and lead.git == [] and list(real.iterdir()) == []  # nothing written through the link
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+def test_5_a_team_folder_that_is_a_link_stops_the_start_script_before_anything(lead, tmp_path) -> None:
+    script, status = _lock_script(lead, tmp_path)
+    real = _team_as_link(lead.team, tmp_path)
+    before = sorted(p.name for p in real.iterdir())
+    log = tmp_path / "lookups.log"
+    env = {**_script_env(tmp_path), "LOOKUP_LOG": str(log)}
+    code, out = _run(script, f"{status}; {START_STAND_IN}; {LOOKUP_SPY}", env)
+    assert code != 0 and "A folder is a link to another place" in out and "Nothing was started" in out, out
+    assert "STAND-IN START" not in out, out
+    looked = _lookups(log)
+    assert looked == [str(lead.team)], looked  # the team folder, and nothing below it
+    assert _is_link(lead.team) and sorted(p.name for p in real.iterdir()) == before
+
+
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's folder check is PowerShell; checked on Windows")
 def test_2_the_folder_check_looks_at_nothing_below_a_parent_that_is_a_link(lead, tmp_path) -> None:
     seats = lead.team / "seats"
