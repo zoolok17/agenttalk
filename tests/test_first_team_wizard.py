@@ -45,6 +45,10 @@ RULE_SEAT_CHECK = (
     "group, or is active, stop and explain."
 )
 RULE_FILES = "**Write only files that do not exist yet.**"
+# Claude Code reads every CLAUDE.md above its working folder: an instruction file above the seats is read by them too.
+RULE_TEAM_FOLDER_CLEAN = "**Before anything else, check the team folder itself.**"
+RULE_LEAD_FOLDER = "your own block as the instruction file in your own folder, `<team>\\lead`"
+INSTRUCTION_FILES = ("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md")
 RULE_NO_DONTASK = "**The wizard does not offer `dontAsk`:**"
 ROLES = {"builder": "builders", "reviewer": "reviewers"}
 # The owner's ten questions and defaults (plan revision 9, section 1.3), word for word.
@@ -547,6 +551,10 @@ class Lead:
         """W8, then W13's files. Returns what the lead reports."""
         if self.mode.lower() == "dontask" and RULE_NO_DONTASK in _prose():
             return "stop: dontAsk needs the strict profile of step 10a"
+        if RULE_TEAM_FOLDER_CLEAN in _prose():
+            for name in INSTRUCTION_FILES:
+                if (self.team / name).exists():
+                    return f"conflict: {name} in the team folder sits above the seats"
         existed = (self.team / ".agenttalk").is_dir()
         add_lead = False
         if existed:
@@ -641,6 +649,11 @@ def _with_block(template: str, shape: dict) -> str:
     return template.replace("<single-vendor block>\n", "").replace("<single-vendor block>", "")
 
 
+def _lead_folder(team: Path) -> Path:
+    """Where the lead's own instruction file goes: its own folder, while the text says so (W8)."""
+    return team / "lead" if RULE_LEAD_FOLDER in _prose() else team
+
+
 def _instruction_name(seat: str) -> str:
     return "AGENTS.md" if seat.startswith("codex") else "CLAUDE.md"
 
@@ -674,7 +687,7 @@ def _render_files(
     if shape["Mark"] == "none":
         policy = policy.replace(f" ({shape['Mark']})", "")
     files = {team / "TEAM-POLICY.md": policy + "\n"}
-    files[team / _instruction_name(lead)] = (
+    files[_lead_folder(team) / _instruction_name(lead)] = (
         _fill(_with_block(_block("lead-block"), shape), {"lead": lead, "team": str(team)}) + "\n"
     )
     for seat in seats:
@@ -834,7 +847,7 @@ def test_2_the_walk_through_renders_the_answers_and_a_second_run_changes_nothing
     for seat in lead.seats:
         block = (lead.team / "seats" / seat / _instruction_name(seat)).read_text(encoding="utf-8")
         assert f"You are {seat} ({lead.role(seat)})" in block and LABEL in block
-    lead_block = (lead.team / "CLAUDE.md").read_text(encoding="utf-8")
+    lead_block = (lead.team / "lead" / "CLAUDE.md").read_text(encoding="utf-8")
     assert f"You are {lead.lead}" in lead_block and "release --relay-human" in lead_block
     start = (lead.team / "start-team.ps1").read_text(encoding="utf-8")
     assert "$Mode = 'acceptEdits'" in start and "<" not in start.replace("-like", "")
@@ -885,6 +898,40 @@ def test_2_a_codex_seat_folder_already_inside_a_git_work_tree_gets_no_repository
     assert not (team / "seats" / "codex-rev" / ".git").exists()
     assert _in_work_tree(team / "seats" / "codex-rev")
     assert not [argv for argv in lead.git if argv[-1:] == ["init"]], lead.git
+
+
+# The review bot's third look on #1010: Claude Code reads every CLAUDE.md above its working folder, so a file the
+# wizard wrote for the lead in the team folder was read by every seat below it as well.
+@pytest.mark.parametrize("shape_index", [0, 1, 2, 3])
+def test_2_no_seat_reads_an_instruction_file_written_for_someone_else(shape_index, tmp_path, capsys) -> None:
+    shape = _table("shapes")[shape_index]
+    team = tmp_path / "team one"
+    team.mkdir()
+    lead = Lead(capsys, team, tmp_path / "skills", shape=shape)
+    assert lead.walk() == "built"
+    written = [path for path in lead.files() if path.name in INSTRUCTION_FILES]
+    assert len(written) == len(lead.seats) + 1  # one for each seat and one for the lead
+    for path in written:
+        for folder in path.parent.parents:
+            above = [str(folder / name) for name in INSTRUCTION_FILES if (folder / name).exists()]
+            assert not above, (path, above)
+            if folder == team.parent:
+                break
+    assert not [name for name in INSTRUCTION_FILES if (team / name).exists()]
+    assert (team / "lead" / _instruction_name(lead.lead)).is_file()
+    guide = _block("guide")
+    assert "<team>\\lead" in guide and "Start me again" in guide
+
+
+@pytest.mark.parametrize("name", INSTRUCTION_FILES)
+def test_2_an_instruction_file_in_the_team_folder_stops_the_wizard_before_any_change(name, lead) -> None:
+    own = lead.team / name
+    own.write_bytes(b"# the person's own rules\r\n")
+    assert lead.walk() == f"conflict: {name} in the team folder sits above the seats"
+    assert own.read_bytes() == b"# the person's own rules\r\n"
+    assert sorted(p.name for p in lead.team.iterdir()) == [name] and lead.ran == []
+    prose = _prose()
+    assert "may not be inside `<team>\\lead` or another seat's folder" in prose  # W6, a folder the person gives
 
 
 def test_2_an_existing_instruction_file_is_kept_byte_for_byte_and_the_walk_through_stops(lead) -> None:
@@ -2957,7 +3004,7 @@ def _check_shape(shape: dict, team: Path, tmp_path: Path, capsys) -> None:
     assert lead.walk() == "built"
     policy = (team / "TEAM-POLICY.md").read_text(encoding="utf-8")
     blocks = [(team / "seats" / seat / _instruction_name(seat)).read_text(encoding="utf-8") for seat in lead.seats]
-    blocks.append((team / _instruction_name(lead.lead)).read_text(encoding="utf-8"))
+    blocks.append((_lead_folder(team) / _instruction_name(lead.lead)).read_text(encoding="utf-8"))
     script = (team / "start-team.ps1").read_text(encoding="utf-8")
     assert sorted(_seat_lines(script)) == sorted(lead.seats)  # the lead, who runs the wizard, is never in it
     if not _single_vendor(shape):

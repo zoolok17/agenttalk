@@ -278,7 +278,9 @@ Ask each question with its proposed default. "Accept all defaults" is one answer
 ### W6. The facts the wizard needs
 
 - the team folder (an existing store: W3);
-- the seat names (by default from W1a's table) and each seat's working folder;
+- the seat names (by default from W1a's table) and each seat's working folder. A folder your human gives may not be
+  inside `<team>\lead` or another seat's folder: Claude Code reads the instruction file of every folder above the one
+  it works in, so the seat would also read the rules written for the lead or for that other seat;
 - **each tool's full path,** found in W1 or given by your human. Codex installed with the Codex desktop app is never
   on PATH, and Git can be missing or portable: ask for the full path then. The start script uses these paths, so no
   seat depends on a PATH it may not have;
@@ -293,7 +295,8 @@ Ask each question with its proposed default. "Accept all defaults" is one answer
 Write out, before you change anything:
 
 - every command you will run (W8, in order), including the Git step of W8 for each Codex seat;
-- every file you will create: `TEAM-POLICY.md`, the instruction file of each seat, `start-team.ps1` and
+- every file you will create: `TEAM-POLICY.md`, the instruction file of each seat and your own (in `<team>\lead`),
+  `start-team.ps1` and
   `check-team.ps1`;
 - every folder any seat may write to;
 - the exact launch line of each seat, with its full program path and, for a Claude seat, its `--permission-mode`,
@@ -321,6 +324,10 @@ lead, and "none" otherwise. Then wait for your human's yes. A yes to the plan is
 any seat, or for you, to widen a permission.
 
 ### W8. Build, only after the yes
+
+**Before anything else, check the team folder itself.** If it holds an instruction file (`CLAUDE.md`,
+`CLAUDE.local.md` or `AGENTS.md`), stop and explain, before any change: Claude Code reads such a file in every folder
+below it, so each seat would take it as its own rules. Never move, edit or remove it.
 
 **First, if the team folder already holds a store, read it and change nothing:**
 
@@ -367,9 +374,10 @@ succeed.
 - Show your human what `install-skills --dry-run` would install, and where, before you run it for real. Never add
   `--force`: a skill your human edited is kept.
 - **Then the files,** from the templates in W13: `TEAM-POLICY.md` and the two scripts in the team folder, your own
-  block as the team folder's instruction file, and each seat's block as the instruction file in its own folder
-  (`CLAUDE.md` for a Claude seat or lead, `AGENTS.md` for a Codex one). Each seat folder is `<team>\seats\<seat>`
-  unless your human gave another.
+  block as the instruction file in your own folder, `<team>\lead`, and each seat's block as the instruction file in
+  its own folder (`CLAUDE.md` for a Claude seat or lead, `AGENTS.md` for a Codex one). The team folder itself gets no
+  instruction file: every seat below it would read it. Each seat folder is `<team>\seats\<seat>` unless your human
+  gave another.
   **Write only files that do not exist yet.** Never write into, append to or copy over an instruction file that
   exists, and never copy a project's rules into one: if a seat folder already has one, stop and ask, and asking
   never turns into permission to overwrite.
@@ -874,6 +882,7 @@ Your team: <shape> (<mark>), in <team>.
 Start it: run pwsh -NoProfile -File '<team>\start-team.ps1'. Run it again after a reboot; it starts nothing twice.
 Is a seat alive? Run pwsh -NoProfile -File '<team>\check-team.ps1': status shows that a seat is alive and when it last did something.
 Does it work? Ask me to send it a fresh question: an answer under its own name shows that it works.
+Start me again: start me in <team>\lead, where my instructions are, not in the team folder.
 A first message: tell me what you want done, and I hand it to a seat.
 Stop one seat: tell me, with your reason. I relay it and report what status shows; you decide when to start it again.
 A check fails: tell me what you saw. I read status and the seat's log, and say what I found and what I propose.
