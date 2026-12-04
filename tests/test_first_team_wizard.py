@@ -187,6 +187,7 @@ PATH_LIKE = {
     "folder",
     "clone",
     "rules folder",
+    "codex seat folder",
 }
 # Inline commands in the guide's prose that a person can run in PowerShell. Permission-rule spellings (`Bash(...)`,
 # `"<py>" -I -m agenttalk`) and sh-only lines (`export`, `chmod`, `python3`) are not commands of this kind.
@@ -321,6 +322,7 @@ def test_1_no_powershell_example_of_the_guide_runs_a_filled_value(tmp_path) -> N
         "full path of claude.exe": str(tools / "claude.exe"),
         "codex": str(tools / "codex.exe"),
         "rules folder": str(tmp_path / f"rules {HOSTILE}"),
+        "codex seat folder": str(team / "seats" / "codex-rev"),
     }
     names = {
         "lead": "claude-lead",
@@ -391,7 +393,7 @@ def test_1_no_powershell_example_of_the_guide_runs_a_filled_value(tmp_path) -> N
     canaries = [str(p) for p in tmp_path.rglob("wizard-canary*")]
     assert not canaries and not (REPO / "wizard-canary").exists(), canaries
     assert not problems, problems
-    assert len(ran) == 23, ran  # every block of the guide that takes a value (26 blocks, 3 take none)
+    assert len(ran) == 24, ran  # every block of the guide that takes a value (27 blocks, 3 take none)
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's commands are PowerShell; checked on Windows")
@@ -475,6 +477,7 @@ class Lead:
         names = [name.strip() for name in self.shape["Seats"].split(",")]
         self.lead, self.seats = names[0], names[1:]
         self.ran: list[list[str]] = []
+        self.git: list[list[str]] = []  # the Git commands of W8's Codex-folder step, as run
 
     def role(self, seat: str) -> str:
         return "reviewer" if seat == self.shape["Reviewer"] else "builder"
@@ -577,7 +580,35 @@ class Lead:
                 continue
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8")
+        self.codex_folders()
         return "built"
+
+    def codex_folders(self) -> None:
+        """W8's last step: each Codex seat's folder becomes a Git repository unless it is inside one already."""
+        check, init = _lines("codex-git")
+        for seat in self.seats:
+            if not seat.startswith("codex"):
+                continue
+            values = _script_values({"git": GIT, "codex seat folder": str(self.team / "seats" / seat)})
+            argv = _ps_words(_fill(check, values))
+            assert argv[0] == "&", check
+            self.git.append(argv[1:])
+            inside = subprocess.run(argv[1:], capture_output=True, text=True, timeout=60)  # noqa: S603
+            if inside.stdout.strip() != "true":
+                argv = _ps_words(_fill(init, values))
+                self.git.append(argv[1:])
+                done = subprocess.run(argv[1:], capture_output=True, text=True, timeout=60)  # noqa: S603
+                assert done.returncode == 0, done.stdout + done.stderr
+
+
+GIT = shutil.which("git") or "git"
+
+
+def _in_work_tree(folder: Path) -> bool:
+    run = subprocess.run(  # noqa: S603
+        [GIT, "-C", str(folder), "rev-parse", "--is-inside-work-tree"], capture_output=True, text=True, timeout=60
+    )
+    return run.stdout.strip() == "true"
 
 
 def _active(line: str) -> bool:
@@ -792,6 +823,47 @@ def test_2_the_walk_through_renders_the_answers_and_a_second_run_changes_nothing
     assert lead.walk() == "nothing to do"
     assert {p: p.read_bytes() for p in before} == before and _config_bytes(lead.team) == config
     assert all(argv[2:4] in (["roster", "--json"], ["status"]) for argv in lead.ran), lead.ran
+
+
+# The review bot on #1010: Codex works only inside a Git repository, and a wrapped Codex seat in any other folder
+# parks on its first message with "wrapper config-blocked". W8 makes each Codex seat's folder one before any launch.
+@pytest.mark.parametrize("shape_index", [0, 1, 2])
+def test_2_each_codex_seat_folder_is_a_git_repository_before_any_launch(shape_index, tmp_path, capsys) -> None:
+    if _in_work_tree(tmp_path):
+        pytest.skip("the test's temporary folder is inside a Git repository")
+    shape = _table("shapes")[shape_index]
+    team = tmp_path / "team one"
+    team.mkdir()
+    lead = Lead(capsys, team, tmp_path / "skills", shape=shape)
+    assert lead.walk() == "built"
+    codex = [seat for seat in lead.seats if seat.startswith("codex")]
+    for seat in lead.seats:
+        assert _in_work_tree(team / "seats" / seat) == (seat in codex), seat
+    inits = [argv for argv in lead.git if argv[-1:] == ["init"]]
+    assert sorted(argv[2] for argv in inits) == sorted(str(team / "seats" / seat) for seat in codex)
+    if shape["Team"] == "Claude only":
+        assert lead.git == []  # no Git step at all for a team without a Codex seat
+    section = _section()
+    assert section.index("<!-- wizard:build -->") < section.index("<!-- wizard:codex-git -->")
+    assert section.index("<!-- wizard:codex-git -->") < section.index("<!-- wizard:start -->")
+    prose = _prose()
+    assert "Codex works only inside a Git repository" in prose
+    assert "the project itself comes into the seat's folder later" in prose
+    assert "the Git step of W8 for each Codex seat" in prose  # it is in the plan (W7)
+
+
+def test_2_a_codex_seat_folder_already_inside_a_git_work_tree_gets_no_repository_of_its_own(tmp_path, capsys) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    made = subprocess.run([GIT, "init", str(project)], capture_output=True, text=True, timeout=60)  # noqa: S603
+    assert made.returncode == 0, made.stderr
+    team = project / "team one"
+    team.mkdir()
+    lead = Lead(capsys, team, tmp_path / "skills")
+    assert lead.walk() == "built"
+    assert not (team / "seats" / "codex-rev" / ".git").exists()
+    assert _in_work_tree(team / "seats" / "codex-rev")
+    assert not [argv for argv in lead.git if argv[-1:] == ["init"]], lead.git
 
 
 def test_2_an_existing_instruction_file_is_kept_byte_for_byte_and_the_walk_through_stops(lead) -> None:

@@ -281,7 +281,7 @@ Ask each question with its proposed default. "Accept all defaults" is one answer
 
 Write out, before you change anything:
 
-- every command you will run (W8, in order);
+- every command you will run (W8, in order), including the Git step of W8 for each Codex seat;
 - every file you will create: `TEAM-POLICY.md`, the instruction file of each seat, `start-team.ps1` and
   `check-team.ps1`;
 - every folder any seat may write to;
@@ -364,6 +364,21 @@ succeed.
   never turns into permission to overwrite.
 - `agenttalk codex-config` is not part of the wizard: its enable option widens a Codex lead's permissions for the
   whole project.
+
+**Last, make each Codex seat's folder a Git repository,** before anything starts. Codex works only inside a Git
+repository: in any other folder a wrapped Codex seat stops on its first message with `wrapper config-blocked`. For
+each Codex seat, with `<codex seat folder>` its folder, run the first line; run the second only if the first did not
+print `true` (outside a Git repository it prints an error instead):
+
+<!-- wizard:codex-git -->
+```powershell
+& '<git>' -C '<codex seat folder>' rev-parse --is-inside-work-tree
+& '<git>' -C '<codex seat folder>' init
+```
+
+This makes an empty repository for the seat to work in; the project itself comes into the seat's folder later
+(setting up a project is not part of this wizard). A folder that is already inside a Git repository is left as it
+is, and a Claude seat needs no repository.
 
 ### W9. Your human applies permissions and starts the team
 
