@@ -402,6 +402,25 @@ for a file inside a team folder that is a link would already read through the li
 & $env:AGENTTALK_PY -I -m agenttalk --root '<team>' status
 ```
 
+**A store with its own scratch folder stops the wizard.** Run this block too; it only reads the store's settings, and
+stops if it cannot read them. If they name a scratch folder other than the default (`atk-scratch` next to the team
+folder), it stops: the Codex launch
+lines of W13 grant only the default one, so a Codex seat could not write in the store's. Tell your human, change
+nothing, and point to the manual route (step 5a), which grants such a folder with `--add-dir`.
+
+<!-- wizard:scratch-check -->
+```powershell
+$Team = '<team>'
+$Settings = Get-Content -LiteralPath (Join-Path $Team '.agenttalk\config.json') -Raw -ErrorAction Stop | ConvertFrom-Json
+$Root = if ($Settings.scratch -is [string]) { $Settings.scratch } elseif ($Settings.scratch) { $Settings.scratch.root }
+$Default = Join-Path (Split-Path $Team -Parent) 'atk-scratch'
+if ($Root -is [string] -and $Root.Trim()) {
+    $Same = [System.IO.Path]::IsPathFullyQualified($Root) -and [System.IO.Path]::GetFullPath($Root).TrimEnd('\', '/') -eq [System.IO.Path]::GetFullPath($Default).TrimEnd('\', '/')
+    if (-not $Same) { throw "This store sets its own scratch folder: $Root. The Codex launch lines grant only the default one, $Default. Nothing was changed; set this team up with the manual route (step 5a)." }
+}
+"The store in $Team uses the default scratch folder: $Default"
+```
+
 Look also into each seat folder for an instruction file (`CLAUDE.md`, `CLAUDE.local.md` or `AGENTS.md`). Then
 decide, in this order:
 
@@ -980,7 +999,9 @@ heartbeat it looks never-started, and this script could start a second copy.
 that runs the script, so a team folder on a network share that is used from two computers can start a second copy of
 a seat. A seat whose folder or logs are in a path that has `[` or `]` cannot be started: PowerShell's `Start-Process`
 cannot launch it there. The script checks every seat it would start before the first launch; if one such path is
-found, it names the seat and the path and starts nothing. Choose folders without them.
+found, it names the seat and the path and starts nothing. Choose folders without them. A reused store that sets its
+own scratch folder (a `scratch` setting other than `atk-scratch` next to the team folder) is refused before any
+change, because the Codex launch lines grant only the default one: set such a team up with the manual route (step 5a).
 
 What the launch lines allow: a Claude seat runs with the permission mode your human chose (step 10 explains the
 modes); a Codex seat can write in its own folder, the team's store, the scratch folder and the computer's temporary

@@ -53,6 +53,7 @@ INSTRUCTION_FILES = ("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md")
 RULE_MODES = "**The wizard offers only these modes:**"
 RULE_GIT_EVERY_TIME = "**Run this Git step every time,**"
 RULE_FOLDER_CHECK = "**Before anything else, check the folders.**"
+RULE_SCRATCH = "**A store with its own scratch folder stops the wizard.**"
 RULE_DEFAULT_FOLDERS = "this wizard offers no other folders"
 RULE_W3_ASK = "**If your human said no in W1, ask again here.**"
 RULE_UNIQUE_NAMES = "**Every name must be its own:**"
@@ -328,6 +329,7 @@ def test_1_no_powershell_example_of_the_guide_runs_a_filled_value(tmp_path) -> N
     program: no canary appears, and each value reaches its command exactly as given."""
     team = tmp_path / f"t {HOSTILE}"
     (team / ".agenttalk").mkdir(parents=True)
+    (team / ".agenttalk" / "config.json").write_text("{}", encoding="utf-8")  # W8's scratch check reads it
     tools = tmp_path / f"tools {HOSTILE}"
     paths = {
         "team": str(team),
@@ -411,7 +413,7 @@ def test_1_no_powershell_example_of_the_guide_runs_a_filled_value(tmp_path) -> N
     canaries = [str(p) for p in tmp_path.rglob("wizard-canary*")]
     assert not canaries and not (REPO / "wizard-canary").exists(), canaries
     assert not problems, problems
-    assert len(ran) == 25, ran  # every block of the guide that takes a value (28 blocks, 3 take none)
+    assert len(ran) == 26, ran  # every block of the guide that takes a value (29 blocks, 3 take none)
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's commands are PowerShell; checked on Windows")
@@ -621,6 +623,10 @@ class Lead:
                     return "stop: " + out.strip()
         existed = self.look(self.team / ".agenttalk").is_dir()
         add_lead = False
+        if existed and WINDOWS_PWSH and RULE_SCRATCH in prose:
+            code, out = _scratch_check(self.team)
+            if code != 0:
+                return "stop: " + out.strip()
         if existed:
             decision, add_lead = self.preflight()
             if decision == "nothing to do" and RULE_GIT_EVERY_TIME in _prose():
@@ -1166,6 +1172,19 @@ def _folder_check(team: Path, folders: dict, before: str = "", env: dict | None 
     return run.returncode, run.stdout + run.stderr
 
 
+def _scratch_check(team: Path) -> tuple[int, str]:
+    """W8's scratch check of a reused store, filled and run by the real PowerShell. Returns (exit, output)."""
+    script = "\n".join(_fill(line, _script_values({"team": str(team)})) for line in _lines("scratch-check"))
+    command = f"try {{ {script} }} catch {{ [Console]::Error.WriteLine($_.Exception.Message); exit 1 }}"
+    run = subprocess.run(
+        ["pwsh", "-NoProfile", "-NonInteractive", "-Command", command],  # noqa: S603
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    return run.returncode, run.stdout + run.stderr
+
+
 # The Codex reviewer on #1010: a folder the person chose may also CONTAIN another seat's folder (or the lead's, or the
 # team folder), and then that seat inherits its instructions. W8 compares every pair, both ways, before any change.
 OVERLAPS = {
@@ -1553,6 +1572,49 @@ def test_3_a_missing_lead_in_an_existing_store_is_added_before_its_role_and_liai
     assert add < steps.index(f"roster set-role {lead.lead}") < steps.index(f"roster set-operator-facing {lead.lead}")
     assert ["--root", str(lead.team), "roster", "add", lead.lead, "--role", "lead"] in lead.ran
     assert not [argv for argv in lead.ran if argv[:1] == ["init"]]
+
+
+# The maintainers' short look on #1010 (promoted from #1011): W8 made a reused store's CONFIGURED scratch folder, but
+# the Codex launch lines grant only the default one. W8 now refuses such a store before any change.
+def _with_scratch(lead: Lead, setting) -> bytes:
+    """An existing store whose settings name a scratch folder (`setting` as agenttalk reads it). Returns its bytes."""
+    _existing(lead)
+    store = Store(lead.team)
+    config = json.loads(store.config_path.read_text(encoding="utf-8"))
+    config["scratch"] = setting
+    store.config_path.write_text(json.dumps(config, indent=2), encoding="utf-8")
+    return _config_bytes(lead.team)
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's scratch check is PowerShell; checked on Windows")
+@pytest.mark.parametrize("shape", ["text", "root key"])
+def test_3_a_reused_store_with_its_own_scratch_folder_stops_before_any_change(lead, tmp_path, shape) -> None:
+    own = str(tmp_path / "own-scratch")
+    config = _with_scratch(lead, own if shape == "text" else {"root": own, "keep_days": 3})
+    before = sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*"))
+    result = lead.walk()
+    assert result.startswith("stop: This store sets its own scratch folder") and own in result, result
+    assert "manual route (step 5a)" in result and "Nothing was changed" in result, result
+    assert lead.ran == [] and lead.git == [] and _config_bytes(lead.team) == config
+    assert sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*")) == before  # no scratch folder made
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's scratch check is PowerShell; checked on Windows")
+@pytest.mark.parametrize("setting", ["none", "the default, named"])
+def test_3_a_reused_store_with_the_default_scratch_folder_is_built(lead, setting) -> None:
+    if setting == "none":
+        _existing(lead)
+    else:
+        _with_scratch(lead, str(lead.team.parent / "atk-scratch"))
+    assert _scratch_check(lead.team)[0] == 0
+    assert lead.walk() == "built"
+    for seat in lead.seats:
+        assert ["--root", str(lead.team), "scratch", "root", "--for", seat] in lead.ran
+
+
+def test_3_the_limits_name_the_refused_scratch_folder_and_the_manual_route() -> None:
+    limits = _prose().split("**Limits.**", 1)[1].split("**The check script**", 1)[0]
+    assert "A reused store that sets its own scratch folder" in limits and "manual route (step 5a)" in limits, limits
 
 
 def test_3_an_already_complete_team_with_running_seats_has_nothing_to_do(lead) -> None:
