@@ -188,6 +188,7 @@ PATH_LIKE = {
     "clone",
     "rules folder",
     "codex seat folder",
+    "seat folder",
 }
 # Inline commands in the guide's prose that a person can run in PowerShell. Permission-rule spellings (`Bash(...)`,
 # `"<py>" -I -m agenttalk`) and sh-only lines (`export`, `chmod`, `python3`) are not commands of this kind.
@@ -325,6 +326,7 @@ def test_1_no_powershell_example_of_the_guide_runs_a_filled_value(tmp_path) -> N
         "codex": str(tools / "codex.exe"),
         "rules folder": str(tmp_path / f"rules {HOSTILE}"),
         "codex seat folder": str(team / "seats" / "codex-rev"),
+        "seat folder": str(tmp_path / f"seat {HOSTILE}"),
     }
     names = {
         "lead": "claude-lead",
@@ -672,7 +674,7 @@ def _render_files(
         files[team / "seats" / seat / _instruction_name(seat)] = (
             _fill(_with_block(_block("seat-block"), shape), {"seat": seat, "role": role, "team": str(team)}) + "\n"
         )
-    files[team / "start-team.ps1"] = _start_script(seats, env=env, claude=claude, codex=codex, mode=mode)
+    files[team / "start-team.ps1"] = _start_script(seats, team=team, env=env, claude=claude, codex=codex, mode=mode)
     files[team / "check-team.ps1"] = _fill(_block("check-script"), _script_values({"env": env})) + "\n"
     return files
 
@@ -687,13 +689,22 @@ def _script_values(values: dict) -> dict:
     return values
 
 
-def _start_script(seats: list[str], *, env: str, claude: str, codex: str, mode: str) -> str:
+def _start_script(
+    seats: list[str], *, team: Path, env: str, claude: str, codex: str, mode: str, folders: dict | None = None
+) -> str:
+    """The start script as the lead fills it: one Add-Seat line per seat, each with that seat's own folder (W6: by
+    default the seat's folder under the team's seats folder, or the folder the person chose)."""
+    folders = {seat: Path((folders or {}).get(seat, team / "seats" / seat)) for seat in seats}
     out = []
     for line in _block("start-script").splitlines():
-        if "<claude seat>" in line:
-            out += [line.replace("<claude seat>", seat) for seat in seats if not seat.startswith("codex")]
-        elif "<codex seat>" in line:
-            out += [line.replace("<codex seat>", seat) for seat in seats if seat.startswith("codex")]
+        for marker, codex_line in (("<claude seat>", False), ("<codex seat>", True)):
+            if marker in line:
+                out += [
+                    _fill(line.replace(marker, seat), _script_values({"seat folder": str(folders[seat])}))
+                    for seat in seats
+                    if seat.startswith("codex") == codex_line
+                ]
+                break
         else:
             out.append(_fill(line, _script_values({"env": env, "claude": claude, "codex": codex, "mode": mode})))
     return "\n".join(out) + "\n"
@@ -990,7 +1001,8 @@ def test_5_every_launch_line_carries_its_full_path_and_claude_lines_the_chosen_m
     for name, line in lines.items():
         if name.startswith("codex"):
             assert "(Q $Codex)" in line and "'--permission-mode'" not in line
-            assert f"'-C', (Q (Join-Path $Team 'seats\\{name}'))" in line
+            folder = tmp_path / "t" / "seats" / name
+            assert line.startswith(f"Add-Seat '{name}' 'codex' '{folder}' ") and f"'-C', (Q '{folder}')" in line
             assert "'--add-dir', (Q \"$Team\\.agenttalk\")" in line and "'--add-dir', (Q $Scratch)" in line
             assert "'-s', 'workspace-write'" in line
         else:
@@ -1105,7 +1117,7 @@ def test_5_a_claude_launch_line_hands_exactly_the_chosen_mode_to_the_assistant_t
     lead, tmp_path
 ) -> None:
     assert lead.walk() == "built"
-    script = _start_script(lead.seats, env="unused", claude="claude", codex="codex", mode="dontAsk")
+    script = _start_script(lead.seats, team=lead.team, env="unused", claude="claude", codex="codex", mode="dontAsk")
     line = _seat_lines(script)["claude-dev-1"]
     recorder = tmp_path / "recorder.py"
     recorder.write_text(RECORDER, encoding="utf-8")
@@ -1166,7 +1178,12 @@ def test_5_the_start_script_asks_status_first_and_starts_no_seat_that_status_sho
     script = lead.team / "start-team.ps1"
     script.write_text(
         _start_script(
-            lead.seats, env=str(Path(sys.executable).parent.parent), claude="claude", codex="codex", mode="acceptEdits"
+            lead.seats,
+            team=lead.team,
+            env=str(Path(sys.executable).parent.parent),
+            claude="claude",
+            codex="codex",
+            mode="acceptEdits",
         ),
         encoding="utf-8",
     )
@@ -1265,7 +1282,12 @@ def _script_with_a_record(lead: Lead, seat: str) -> Path:
     script = lead.team / "start-team.ps1"
     script.write_text(
         _start_script(
-            lead.seats, env=str(Path(sys.executable).parent.parent), claude="claude", codex="codex", mode="acceptEdits"
+            lead.seats,
+            team=lead.team,
+            env=str(Path(sys.executable).parent.parent),
+            claude="claude",
+            codex="codex",
+            mode="acceptEdits",
         ),
         encoding="utf-8",
     )
@@ -1351,7 +1373,7 @@ def test_5_a_status_call_that_cannot_answer_stops_the_script_before_any_launch(l
     env_dir = tmp_path / "stand-in-env"
     script = lead.team / "start-team.ps1"
     script.write_text(
-        _start_script(lead.seats, env=str(env_dir), claude="claude", codex="codex", mode="acceptEdits"),
+        _start_script(lead.seats, team=lead.team, env=str(env_dir), claude="claude", codex="codex", mode="acceptEdits"),
         encoding="utf-8",
     )
     output, code = STATUS_ANSWERS[case]
@@ -1427,7 +1449,7 @@ def _run_with_status(
     env_dir = tmp_path / "stand-in-env"
     script = lead.team / "start-team.ps1"
     script.write_text(
-        _start_script(lead.seats, env=str(env_dir), claude="claude", codex="codex", mode="acceptEdits"),
+        _start_script(lead.seats, team=lead.team, env=str(env_dir), claude="claude", codex="codex", mode="acceptEdits"),
         encoding="utf-8",
     )
     for seat, value in (pids or {}).items():
@@ -1651,13 +1673,21 @@ BARRIER_START = (
 )
 
 
-def _lock_script(lead: Lead, tmp_path: Path) -> tuple[Path, str]:
+def _lock_script(lead: Lead, tmp_path: Path, folders: dict | None = None) -> tuple[Path, str]:
     """The start script, and the stand-ins for status (every seat never started) and the process query."""
     assert lead.walk() == "built"
     env_dir = tmp_path / "stand-in-env"
     script = lead.team / "start-team.ps1"
     script.write_text(
-        _start_script(lead.seats, env=str(env_dir), claude="claude", codex="codex", mode="acceptEdits"),
+        _start_script(
+            lead.seats,
+            team=lead.team,
+            env=str(env_dir),
+            claude="claude",
+            codex="codex",
+            mode="acceptEdits",
+            folders=folders,
+        ),
         encoding="utf-8",
     )
     py = str(env_dir / "Scripts" / "python.exe").replace("'", "''")
@@ -1969,18 +1999,37 @@ def test_5_a_starting_record_in_a_folder_with_brackets_stops_the_next_run(lead, 
 def test_5_a_bracket_only_in_the_last_seats_folder_stops_the_run_before_its_first_launch(lead, tmp_path) -> None:
     """The maintainers' final read: a seat folder the person chose ([ in it) for the last seat only; every seat's
     folder and logs are checked before the first launch, so no seat starts and no record is written."""
-    script, status = _lock_script(lead, tmp_path)
     custom = tmp_path / "custom [x]" / "codex-rev"
     custom.mkdir(parents=True)
-    text = script.read_text(encoding="utf-8")
-    default = "Add-Seat 'codex-rev' 'codex' (Join-Path $Team 'seats\\codex-rev')"
-    assert text.count(default) == 1, text
-    script.write_text(text.replace(default, f"Add-Seat 'codex-rev' 'codex' '{custom}'"), encoding="utf-8")
+    script, status = _lock_script(lead, tmp_path, folders={"codex-rev": custom})
     code, out = _run(script, f"{status}; {START_STAND_IN}", _script_env(tmp_path))
     assert code != 0, out
     assert "codex-rev cannot be started" in out and CANNOT_LAUNCH in out and str(custom) in out, out
     assert "Nothing was started" in out and "STAND-IN START" not in out and " started (pid " not in out, out
     assert not list((lead.team / "pids").iterdir())
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+def test_5_a_seat_with_its_own_folder_is_launched_there_and_never_in_the_default_folder(lead, tmp_path) -> None:
+    """The review bot's second look on #1010: a working folder the person chose (W6) for one Claude and one Codex
+    seat is the launch's working folder and Codex's -C; the default folder under seats is never used for them."""
+    elsewhere = tmp_path / "elsewhere"
+    folders = {"claude-dev-2": elsewhere / "dev two", "codex-rev": elsewhere / "rev"}
+    for folder in folders.values():
+        folder.mkdir(parents=True)
+    script, status = _lock_script(lead, tmp_path, folders=folders)
+    text = script.read_text(encoding="utf-8")
+    for seat in folders:
+        assert str(lead.team / "seats" / seat) not in text, seat
+    code, out = _run(script, f"{status}; {START_STAND_IN}", _script_env(tmp_path))
+    assert code == 0, out
+    launch = {seat: next(line for line in out.splitlines() if f"--for {seat} " in line) for seat in SEATS}
+    assert f"-WorkingDirectory {folders['claude-dev-2']} " in launch["claude-dev-2"], out
+    assert f"-WorkingDirectory {folders['codex-rev']} " in launch["codex-rev"], out
+    assert f'-C "{folders["codex-rev"]}"' in launch["codex-rev"], out
+    assert f"-WorkingDirectory {lead.team / 'seats' / 'claude-dev-1'} " in launch["claude-dev-1"], out
+    for seat in folders:
+        assert str(lead.team / "seats" / seat) not in out, seat
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
@@ -2026,7 +2075,12 @@ def test_5_on_first_setup_the_real_status_shows_every_seat_never_started_and_the
     script = lead.team / "start-team.ps1"
     script.write_text(
         _start_script(
-            lead.seats, env=str(Path(sys.executable).parent.parent), claude="claude", codex="codex", mode="acceptEdits"
+            lead.seats,
+            team=lead.team,
+            env=str(Path(sys.executable).parent.parent),
+            claude="claude",
+            codex="codex",
+            mode="acceptEdits",
         ),
         encoding="utf-8",
     )
@@ -2050,7 +2104,12 @@ def test_5_an_empty_waiting_record_in_the_real_status_is_no_running_seat_and_not
     script = lead.team / "start-team.ps1"
     script.write_text(
         _start_script(
-            lead.seats, env=str(Path(sys.executable).parent.parent), claude="claude", codex="codex", mode="acceptEdits"
+            lead.seats,
+            team=lead.team,
+            env=str(Path(sys.executable).parent.parent),
+            claude="claude",
+            codex="codex",
+            mode="acceptEdits",
         ),
         encoding="utf-8",
     )

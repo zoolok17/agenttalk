@@ -593,7 +593,9 @@ crashed. It reads every path as itself, so a `[` or `]` in a folder name hides n
 script: stopping is W11. Fill `<env>`
 (the folder of the environment that has agenttalk), `<claude>`, `<codex>` and `<mode>`. The two `Add-Seat` lines are
 patterns: repeat the first for each Claude seat and the second for each Codex seat, with the seat's name for `<claude seat>` or
-`<codex seat>`, and delete a pattern that has no seat. Your own seat is not in the script: your human started you.
+`<codex seat>`, and delete a pattern that has no seat. Fill `<seat folder>` with that seat's working folder from W6,
+written out in full: `<team>\seats\<seat>` unless your human gave another. It is the folder the seat runs in, Codex's
+`-C` and the folder the launch check looks at. Your own seat is not in the script: your human started you.
 
 <!-- wizard:start-script -->
 ```powershell
@@ -720,8 +722,8 @@ function Start-Seat($Seat) {
     Write-Host "$Name started (pid $($p.Id))"
 }
 
-Add-Seat '<claude seat>' 'claude' (Join-Path $Team 'seats\<claude seat>') @((Q $Claude), '--permission-mode', $Mode)
-Add-Seat '<codex seat>' 'codex' (Join-Path $Team 'seats\<codex seat>') @((Q $Codex), '-a', 'never', '-s', 'workspace-write', '-C', (Q (Join-Path $Team 'seats\<codex seat>')), '--add-dir', (Q "$Team\.agenttalk"), '--add-dir', (Q $Scratch))
+Add-Seat '<claude seat>' 'claude' '<seat folder>' @((Q $Claude), '--permission-mode', $Mode)
+Add-Seat '<codex seat>' 'codex' '<seat folder>' @((Q $Codex), '-a', 'never', '-s', 'workspace-write', '-C', (Q '<seat folder>'), '--add-dir', (Q "$Team\.agenttalk"), '--add-dir', (Q $Scratch))
 
 # Every seat is checked before any starts, and a seat starts only when its absence is proven: never started with no
 # pid record, or stale with a pid record whose process is gone, or stale and named by the person in -ConfirmStopped.
