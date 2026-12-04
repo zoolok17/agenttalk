@@ -1181,6 +1181,53 @@ def test_2_a_folder_that_is_a_link_stops_the_wizard_before_any_change(where, lea
     assert os.path.isjunction(link) and list(target.iterdir()) == []  # not followed, removed or changed
 
 
+# The review bot on #1010: the folders the script writes through or grants (logs, pids, the store, the scratch root
+# and its seat folders) may not be links either: each is checked, parents first, before anything is made or written.
+RUNTIME = {
+    "logs": "logs",
+    "pids": "pids",
+    "the store": ".agenttalk",
+    "the scratch root": "../atk-scratch",
+    "a seat's scratch folder": "../atk-scratch/claude-dev-1",
+}
+
+
+def _make_link(folder: Path, tmp_path: Path) -> Path:
+    """Puts a junction at `folder` (its contents, if any, move to the junction's target). Returns the target."""
+    target = tmp_path / f"target-{folder.name}"
+    if folder.exists():
+        shutil.move(str(folder), str(target))
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    _junction(folder, target)
+    return target
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's folder check is PowerShell; checked on Windows")
+@pytest.mark.parametrize("where", list(RUNTIME))
+def test_2_a_runtime_folder_that_is_a_link_stops_the_wizard_before_any_change(where, lead, tmp_path) -> None:
+    folder = (lead.team / RUNTIME[where]).resolve(strict=False)
+    target = _make_link(folder, tmp_path)
+    result = lead.walk()
+    assert result.startswith("stop: A folder is a link to another place") and str(folder) in result, result
+    assert lead.ran == [] and lead.git == [] and not (lead.team / "seats").exists()
+    assert os.path.isjunction(folder) and list(target.iterdir()) == []  # not followed, nothing written through it
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+@pytest.mark.parametrize("where", list(RUNTIME))
+def test_5_a_runtime_folder_that_is_a_link_stops_the_start_script_before_anything(where, lead, tmp_path) -> None:
+    script, status = _lock_script(lead, tmp_path)
+    folder = (lead.team / RUNTIME[where]).resolve(strict=False)
+    target = _make_link(folder, tmp_path)
+    before = sorted(p.name for p in target.iterdir())
+    code, out = _run(script, f"{status}; {START_STAND_IN}", _script_env(tmp_path))
+    assert code != 0 and "A folder is a link to another place" in out and str(folder) in out, out
+    assert "Nothing was started" in out and "STAND-IN START" not in out, out
+    assert os.path.isjunction(folder) and sorted(p.name for p in target.iterdir()) == before
+    for made in ("logs", "pids"):  # nothing was made before the check
+        assert not (lead.team / made).exists() or os.path.isjunction(lead.team / made), made
+
+
 # The Codex reviewer on #1010: looking up <team>\seats\<seat> when <team>\seats is a link already reads through the
 # link. A spy around Get-Item records every lookup: once a parent is a link, nothing below it is looked up.
 LOOKUP_SPY = (

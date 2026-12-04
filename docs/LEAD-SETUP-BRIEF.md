@@ -350,16 +350,22 @@ below it, so each seat would take it as its own rules. Never move, edit or remov
 
 **Then check the folders, still before any change.** Run this block with one `$Folders['<seat>']` line for each
 seat, with `<team>\seats\<seat>` in place of `<seat folder>`. It stops if `<team>\seats`, `<team>\lead` or a seat's
-folder already exists as a link to another place (a junction or a symbolic link), looking at the parents first and
-stopping at the first link, and it makes each folder a full path and compares every two, both ways. If it stops, tell your human which folders it names and change nothing:
+folder, or a folder the team writes in or the start script grants (`<team>\.agenttalk`, `<team>\logs`,
+`<team>\pids`, the scratch root next to the team folder and each seat's scratch folder), already exists as a link to
+another place (a junction or a symbolic link), looking at the parents first and stopping at the first link, and it makes each folder a full path and compares every two, both ways. If it stops, tell your human which folders it names and change nothing:
 never follow, remove or change a link.
 
 <!-- wizard:folder-check -->
 ```powershell
 $Folders = [ordered]@{ 'the team folder' = '<team>'; 'your folder' = '<team>\lead' }
 $Folders['<seat>'] = '<seat folder>'
-# Parents first, and stop at the first link: looking at anything below a link would already read through it.
-foreach ($Path in @('<team>\seats', '<team>\lead') + @($Folders.Values | Select-Object -Skip 2)) {
+# Parents first, and stop at the first link: looking at anything below a link would already read through it. These
+# are every folder the team writes in or the start script grants: the seats, the lead, the store, the logs, the pid
+# records and the scratch root, then each seat's folder and its scratch folder.
+$Scratch = Join-Path (Split-Path '<team>' -Parent) 'atk-scratch'
+$Parents = @('<team>\seats', '<team>\lead', '<team>\.agenttalk', '<team>\logs', '<team>\pids', $Scratch)
+$Seats = @($Folders.Keys | Select-Object -Skip 2)
+foreach ($Path in $Parents + @($Folders.Values | Select-Object -Skip 2) + @($Seats | ForEach-Object { Join-Path $Scratch $_ })) {
     $Item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue -ErrorVariable Problem
     if ($Problem -and $Problem[0].Exception -isnot [System.Management.Automation.ItemNotFoundException]) {
         throw "A folder could not be checked: $Path ($($Problem[0].Exception.Message)). Nothing was changed."
@@ -809,6 +815,18 @@ foreach ($Seat in $Seats) {
     $Names[$Seat.Name] = $Seat.Name
     if ($Seat.Cli -eq 'claude' -and $Mode -notin 'auto', 'bypassPermissions') {
         throw "The $Mode mode cannot run a seat that nobody watches: this script starts Claude seats only in auto or bypassPermissions mode. Nothing was started; choose one of them, or use the manual route (step 10a has a strict profile)."
+    }
+}
+# The folders this script writes in or grants may not be links to another place (a junction or a symbolic link):
+# parents first, stopping at the first link, before anything is made or written there; a link is never followed.
+$Parents = @((Join-Path $Team '.agenttalk'), (Join-Path $Team 'logs'), (Join-Path $Team 'pids'), $Scratch)
+foreach ($Path in $Parents + @($Seats | ForEach-Object { Join-Path $Scratch $_.Name })) {
+    $Item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue -ErrorVariable Problem
+    if ($Problem -and $Problem[0].Exception -isnot [System.Management.Automation.ItemNotFoundException]) {
+        throw "A folder could not be checked: $Path ($($Problem[0].Exception.Message)). Nothing was started."
+    }
+    if ($Item -and ($Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+        throw "A folder is a link to another place (a junction or a symbolic link): $Path. Nothing was started; the link was not followed, removed or changed."
     }
 }
 # Every path is read as itself (-LiteralPath, or .NET): a [ or ] in a folder name is not a pattern.
