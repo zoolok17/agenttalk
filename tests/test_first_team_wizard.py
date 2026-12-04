@@ -26,7 +26,7 @@ from pathlib import Path
 import pytest
 
 from agenttalk import cli
-from agenttalk.store import Store
+from agenttalk.store import Store, validate_agent_name
 
 REPO = Path(__file__).resolve().parents[1]
 BRIEF = REPO / "docs" / "LEAD-SETUP-BRIEF.md"
@@ -55,6 +55,7 @@ RULE_GIT_EVERY_TIME = "**Run this Git step every time,**"
 RULE_FOLDER_CHECK = "**Then check the folders, still before any change.**"
 RULE_DEFAULT_FOLDERS = "this wizard offers no other folders"
 RULE_W3_ASK = "**If your human said no in W1, ask again here.**"
+RULE_UNIQUE_NAMES = "**Every name must be its own:**"
 ROLES = {"builder": "builders", "reviewer": "reviewers"}
 # The owner's ten questions and defaults (plan revision 9, section 1.3), word for word.
 QUESTIONS = [
@@ -575,6 +576,16 @@ class Lead:
 
     def walk(self) -> str:
         """W8, then W13's files. Returns what the lead reports."""
+        if RULE_UNIQUE_NAMES in _prose():  # W6, before the plan
+            seen: dict[str, str] = {}
+            for name in [self.lead, *self.seats]:
+                try:
+                    validate_agent_name(name)
+                except ValueError:
+                    return f"stop: {name} is not a valid seat name"
+                if name.casefold() in seen:
+                    return f"stop: {seen[name.casefold()]} and {name} are the same name"
+                seen[name.casefold()] = name
         if self.mode.lower() == "dontask" and RULE_NO_DONTASK in _prose():
             return "stop: dontAsk needs the strict profile of step 10a"
         if self.mode.lower() == "plan" and RULE_NO_PLAN in _prose():
@@ -950,6 +961,27 @@ def test_1_after_a_no_in_w1_w3_runs_agenttalk_only_after_its_own_yes(lead, monke
     else:  # exactly W3's two agenttalk lines, and nothing else
         assert [argv[-1] for argv in lead.ran] == ["doctor", "whoami"], lead.ran
     assert not (lead.team / ".agenttalk").exists()  # W3 only reads
+
+
+# The review bot on #1010: two seats with one name share one mailbox and one folder, and the start script would launch
+# both. Every name (the lead's too) must be its own, ignoring case, and a valid agenttalk name; W6 stops before W7.
+SAME_NAMES = {
+    "two seats": ("claude-lead, claude-dev-1, Claude-Dev-1, codex-rev", "claude-dev-1 and Claude-Dev-1 are the same"),
+    "a seat and the lead": ("claude-lead, claude-dev-1, CLAUDE-LEAD, codex-rev", "claude-lead and CLAUDE-LEAD are the"),
+    "an invalid name": ("claude-lead, dev one, claude-dev-2, codex-rev", "dev one is not a valid seat name"),
+}
+
+
+@pytest.mark.parametrize("case", list(SAME_NAMES))
+def test_2_every_seat_name_must_be_its_own_before_the_plan(case, tmp_path, capsys) -> None:
+    seats, said = SAME_NAMES[case]
+    team = tmp_path / "team one"
+    team.mkdir()
+    lead = Lead(capsys, team, tmp_path / "skills", shape={**_table("shapes")[0], "Seats": seats})
+    result = lead.walk()
+    assert result.startswith("stop: ") and said in result, result
+    assert list(team.iterdir()) == [] and lead.ran == []  # nothing changed, nothing ran
+    assert "stop before W7" in _prose().split(RULE_UNIQUE_NAMES, 1)[1][:500]
 
 
 # ------------------------------------------------------------------ 2. the walk-through, run twice
@@ -2512,6 +2544,26 @@ def test_5_the_start_script_repeats_the_folder_check_before_any_launch(folder, l
     assert code != 0 and "The folders overlap" in out and "codex-rev" in out and chosen in out, out
     assert "Nothing was started" in out and "STAND-IN START" not in out and " started (pid " not in out, out
     assert not list((lead.team / "pids").iterdir())
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+def test_5_the_start_script_refuses_two_seats_of_one_name_before_any_launch(lead, tmp_path) -> None:
+    script, status = _lock_script(lead, tmp_path)
+    script.write_text(
+        _start_script(
+            ["claude-dev-1", "Claude-Dev-1", "codex-rev"],
+            team=lead.team,
+            python=str(tmp_path / "stand-in-env" / "Scripts" / "python.exe"),
+            claude="claude",
+            codex="codex",
+            mode="auto",
+        ),
+        encoding="utf-8",
+    )
+    code, out = _run(script, f"{status}; {START_STAND_IN}", _script_env(tmp_path))
+    assert code != 0 and "Two seats are named" in out and "Claude-Dev-1" in out and "Nothing was started" in out, out
+    assert "STAND-IN START" not in out and " started (pid " not in out, out
+    assert not (lead.team / "pids").exists() or not list((lead.team / "pids").iterdir())
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")

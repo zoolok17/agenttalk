@@ -290,7 +290,11 @@ Ask each question with its proposed default. "Accept all defaults" is one answer
 - the seat names (by default from W1a's table). Each seat works in `<team>\seats\<seat>` and you in `<team>\lead`:
   this wizard offers no other folders. If your human wants another folder for a seat, say that the manual route
   supports it (step 3d) and keep the default. Claude Code reads the instruction file of every folder above the one it
-  works in, so W8 checks before any change that no folder sits inside another's and that none is a link elsewhere;
+  works in, so W8 checks before any change that no folder sits inside another's and that none is a link elsewhere.
+  **Every name must be its own:** no two seats, and no seat and you, may share a name, whatever the case of its
+  letters (`dev-1` and `Dev-1` are one name), and each must be a valid agenttalk name (letters, digits, `.`, `_` and
+  `-`, starting with a letter or digit, at most 64 characters). Two seats of one name would share one mailbox and one
+  folder. If a name repeats or is not valid, say which and stop before W7;
 - **each tool's full path,** found in W1 or given by your human. Codex installed with the Codex desktop app is never
   on PATH, and Git can be missing or portable: ask for the full path then. The start script uses these paths, so no
   seat depends on a PATH it may not have;
@@ -796,6 +800,14 @@ function Start-Seat($Seat) {
 Add-Seat '<claude seat>' 'claude' '<seat folder>' @((Q $Claude), '--permission-mode', $Mode)
 Add-Seat '<codex seat>' 'codex' '<seat folder>' @((Q $Codex), '-a', 'never', '-s', 'workspace-write', '-C', (Q '<seat folder>'), '--add-dir', (Q "$Team\.agenttalk"), '--add-dir', (Q $Scratch))
 
+# The seat list: two seats of one name (whatever the case of its letters) would share one mailbox and one folder.
+$Names = @{}
+foreach ($Seat in $Seats) {
+    if ($Names.ContainsKey($Seat.Name)) {
+        throw "Two seats are named $($Names[$Seat.Name]) and $($Seat.Name): one name, whatever the case of its letters. Nothing was started; give each seat its own name."
+    }
+    $Names[$Seat.Name] = $Seat.Name
+}
 # Every seat is checked before any starts, and a seat starts only when its absence is proven: never started with no
 # pid record, or stale with a pid record whose process is gone, or stale and named by the person in -ConfirmStopped.
 foreach ($Named in $ConfirmStopped) {
