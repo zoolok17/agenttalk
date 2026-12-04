@@ -101,7 +101,9 @@ The wizard keeps this rule, word for word:
 When any of these would happen, stop and tell your human why.
 
 Commands are shown in the PowerShell form, because Windows with PowerShell 7 is the platform this wizard is made
-for. `<team>` is the team folder, `<lead>` your own seat name, `<seat>` another seat, and `$env:AGENTTALK_PY` the
+for. PowerShell 7 (`pwsh`) is required: the start and check scripts refuse Windows PowerShell 5.1, and your human runs
+them with `pwsh`. If your human has no `pwsh`, say so and stop; installing it is their step. On Linux and macOS, use
+the manual route (step 1 on) instead. `<team>` is the team folder, `<lead>` your own seat name, `<seat>` another seat, and `$env:AGENTTALK_PY` the
 full path of the Python that has agenttalk (the README's install steps set it).
 
 **Filling in a value.** Each value you fill into a command or a script (a path, a folder, a reason) goes between
@@ -386,7 +388,7 @@ Your human applies any permission setting, or any increase, themselves. Then the
 
 <!-- wizard:start -->
 ```powershell
-& '<team>\start-team.ps1'
+pwsh -NoProfile -File '<team>\start-team.ps1'
 ```
 
 Run it once at a time: a second run started while one is still going stops with "another start-team run is in
@@ -595,9 +597,12 @@ patterns: repeat the first for each Claude seat and the second for each Codex se
 
 <!-- wizard:start-script -->
 ```powershell
+#Requires -Version 7
 # start-team.ps1 - starts every wrapped seat of this team, hidden. Safe to run again.
 # -ConfirmStopped claude-dev-1,codex-rev: only after the person has checked that each named seat no longer runs.
 param([string[]]$ConfirmStopped = @())
+# pwsh -File hands several names over as one 'a,b': split them.
+$ConfirmStopped = @($ConfirmStopped | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $ErrorActionPreference = 'Stop'
 $Team = $PSScriptRoot
 $Py = '<env>\Scripts\python.exe'
@@ -805,7 +810,7 @@ fields of the seat's own row in `agenttalk status --json`, as `status` gives the
 When it stops, it names the seat, says how long ago `status` last heard from it (or when the earlier start began),
 and starts nothing.
 
-**`-ConfirmStopped`.** `& '<team>\start-team.ps1' -ConfirmStopped claude-dev-1` lifts that hold for exactly the
+**`-ConfirmStopped`.** `pwsh -NoProfile -File '<team>\start-team.ps1' -ConfirmStopped claude-dev-1` lifts that hold for exactly the
 seats it names, after your human has checked, in `agenttalk status` and the process list, that each no longer runs.
 What to do about a copy that still runs is your human's decision: this wizard gives no instruction to end a process.
 It is never a default, and it names seats, never "all". Ask your human to run it;
@@ -836,6 +841,7 @@ clone.
 
 <!-- wizard:check-script -->
 ```powershell
+#Requires -Version 7
 # check-team.ps1 - shows what status says about each seat. It changes nothing.
 $Team = $PSScriptRoot
 $Py = '<env>\Scripts\python.exe'
@@ -849,8 +855,8 @@ Give your human this guide, filled in:
 <!-- wizard:guide -->
 ```text
 Your team: <shape> (<mark>), in <team>.
-Start it: run <team>\start-team.ps1. Run it again after a reboot; it starts nothing twice.
-Is a seat alive? Run <team>\check-team.ps1: status shows that a seat is alive and when it last did something.
+Start it: run pwsh -NoProfile -File '<team>\start-team.ps1'. Run it again after a reboot; it starts nothing twice.
+Is a seat alive? Run pwsh -NoProfile -File '<team>\check-team.ps1': status shows that a seat is alive and when it last did something.
 Does it work? Ask me to send it a fresh question: an answer under its own name shows that it works.
 A first message: tell me what you want done, and I hand it to a seat.
 Stop one seat: tell me, with your reason. I relay it and report what status shows; you decide when to start it again.

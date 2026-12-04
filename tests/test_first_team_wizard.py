@@ -298,6 +298,8 @@ function global:Start-Seat { Save-Call 'Start-Seat' $args }
 function global:Add-Content { Save-Call 'Add-Content' $args }
 function global:Out-File { Save-Call 'Out-File' $args }
 function global:Q([string]$s) { '"' + $s + '"' }
+# the start line runs the script in a new PowerShell 7
+function global:pwsh { Save-Call 'pwsh' $args }
 $env:AGENTTALK_PY = 'Invoke-StandIn'
 """
 
@@ -1834,6 +1836,59 @@ def test_5_a_run_that_dies_right_after_a_launch_leaves_a_record_that_stops_the_n
     record = (lead.team / "pids" / "claude-dev-1.pid").read_text(encoding="utf-8")
     assert record.startswith("starting "), record
     assert record.split(" ", 1)[1] in out, out  # when that start began
+
+
+# --- PowerShell 7 only (the review bot on #1010): run in Windows PowerShell 5.1, the script's record write fails ----
+
+REQUIRES = "#Requires -Version 7"
+RUN_WITH_PWSH = "pwsh -NoProfile -File '<team>\\{name}'"
+
+
+def test_5_both_scripts_require_powershell_7_and_the_guide_runs_them_only_with_pwsh() -> None:
+    for name in ("start-script", "check-script"):
+        assert _block(name).splitlines()[0] == REQUIRES, name
+    assert _lines("start") == [RUN_WITH_PWSH.format(name="start-team.ps1")]
+    brief = BRIEF.read_text(encoding="utf-8")
+    in_this_host = re.findall(r"&\s*['\"][^'\"\n]*(?:start|check)-team\.ps1[^\n]*", brief)
+    assert not in_this_host, in_this_host
+    prose = _prose()
+    assert f"`{RUN_WITH_PWSH.format(name='start-team.ps1')} -ConfirmStopped claude-dev-1`" in prose
+    guide = _block("guide")
+    for name in ("start-team.ps1", "check-team.ps1"):
+        assert RUN_WITH_PWSH.format(name=name) in guide, name
+    assert "PowerShell 7 (`pwsh`) is required" in prose and "Windows PowerShell 5.1" in prose
+
+
+WINDOWS_POWERSHELL = (
+    Path(os.environ.get("SystemRoot", "C:\\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+)
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+@pytest.mark.skipif(not WINDOWS_POWERSHELL.is_file(), reason="Windows PowerShell 5.1 (powershell.exe) is not here")
+def test_5_windows_powershell_5_1_refuses_the_start_script_before_any_line_runs(lead, tmp_path) -> None:
+    assert lead.walk() == "built"
+    run = subprocess.run(
+        [str(WINDOWS_POWERSHELL), "-NoProfile", "-NonInteractive", "-File", str(lead.team / "start-team.ps1")],
+        env=_script_env(tmp_path),  # noqa: S603
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    out = run.stdout + run.stderr
+    assert run.returncode != 0 and "ScriptRequiresUnmatchedPSVersion" in out, out
+    for left in ("pids", "logs", ".agenttalk/start-team.lock"):  # its first lines would have made these
+        assert not (lead.team / left).exists(), (left, out)
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+def test_5_confirm_stopped_names_several_seats_in_one_argument_as_pwsh_file_passes_them(lead, tmp_path) -> None:
+    """`pwsh -File ... -ConfirmStopped a,b` hands the script one string 'a,b' (checked), not two names."""
+    rows = {"claude-dev-1": STALE, "claude-dev-2": STALE, "codex-rev": NEVER_STARTED}
+    out = _run_with_status(lead, tmp_path, _rows(**rows), script_args="-ConfirmStopped 'claude-dev-1,claude-dev-2'")
+    assert not out.startswith("exit "), out
+    for seat in SEATS:
+        assert f"--for {seat} " in out, out
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
