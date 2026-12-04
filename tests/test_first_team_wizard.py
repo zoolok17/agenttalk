@@ -52,6 +52,7 @@ INSTRUCTION_FILES = ("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md")
 RULE_NO_DONTASK = "**The wizard does not offer `dontAsk`:**"
 RULE_NO_PLAN = "**Nor does it offer `plan`:**"
 RULE_GIT_EVERY_TIME = "**Run this Git step every time,**"
+RULE_FOLDER_CHECK = "**Then check the folders, still before any change.**"
 ROLES = {"builder": "builders", "reviewer": "reviewers"}
 # The owner's ten questions and defaults (plan revision 9, section 1.3), word for word.
 QUESTIONS = [
@@ -396,7 +397,7 @@ def test_1_no_powershell_example_of_the_guide_runs_a_filled_value(tmp_path) -> N
             encoding="utf-8",
             timeout=120,
         )
-        calls = log.read_text(encoding="utf-8")
+        calls = log.read_text(encoding="utf-8") + run.stdout  # a block that runs no program shows its values itself
         ran.append(start)
         mangled = [line for line in calls.splitlines() if "wizard-canary" in line and HOSTILE not in line]
         if mangled or HOSTILE not in calls:
@@ -404,7 +405,7 @@ def test_1_no_powershell_example_of_the_guide_runs_a_filled_value(tmp_path) -> N
     canaries = [str(p) for p in tmp_path.rglob("wizard-canary*")]
     assert not canaries and not (REPO / "wizard-canary").exists(), canaries
     assert not problems, problems
-    assert len(ran) == 24, ran  # every block of the guide that takes a value (27 blocks, 3 take none)
+    assert len(ran) == 25, ran  # every block of the guide that takes a value (28 blocks, 3 take none)
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's commands are PowerShell; checked on Windows")
@@ -482,8 +483,18 @@ def _config_bytes(team: Path) -> bytes:
 class Lead:
     """Runs the wizard's command lines, in the text's order, under the text's rules, and records what it ran."""
 
-    def __init__(self, capsys, team: Path, skills: Path, *, shape: dict | None = None, mode: str = "acceptEdits"):
+    def __init__(
+        self,
+        capsys,
+        team: Path,
+        skills: Path,
+        *,
+        shape: dict | None = None,
+        mode: str = "acceptEdits",
+        folders: dict | None = None,
+    ):
         self.capsys, self.team, self.skills, self.mode = capsys, team, skills, mode
+        self.folders = {seat: str(folder) for seat, folder in (folders or {}).items()}  # W6: folders the person gave
         self.shape = shape or _table("shapes")[0]
         names = [name.strip() for name in self.shape["Seats"].split(",")]
         self.lead, self.seats = names[0], names[1:]
@@ -492,6 +503,13 @@ class Lead:
 
     def role(self, seat: str) -> str:
         return "reviewer" if seat == self.shape["Reviewer"] else "builder"
+
+    def folder(self, seat: str) -> Path:
+        return Path(self.folders.get(seat, self.team / "seats" / seat))
+
+    def folder_check(self) -> tuple[int, str]:
+        """W8's folder check, run by the real PowerShell with every seat's folder (one line per seat)."""
+        return _folder_check(self.team, {seat: self.folders.get(seat, str(self.folder(seat))) for seat in self.seats})
 
     def values(self, **more) -> dict:
         return {"team": str(self.team), "lead": self.lead, **more}
@@ -513,7 +531,7 @@ class Lead:
         return _cli(self.capsys, argv)
 
     def files(self) -> dict[Path, str]:
-        return _render_files(self.team, self.shape, self.mode)
+        return _render_files(self.team, self.shape, self.mode, folders={s: self.folder(s) for s in self.seats})
 
     def preflight(self) -> tuple[str, bool]:
         """The read-only preflight of W8. Returns (decision, add the missing lead)."""
@@ -559,6 +577,10 @@ class Lead:
             for name in INSTRUCTION_FILES:
                 if (self.team / name).exists():
                     return f"conflict: {name} in the team folder sits above the seats"
+        if WINDOWS_PWSH and RULE_FOLDER_CHECK in _prose():
+            code, out = self.folder_check()
+            if code != 0:
+                return "stop: " + out.strip()
         existed = (self.team / ".agenttalk").is_dir()
         add_lead = False
         if existed:
@@ -615,7 +637,7 @@ class Lead:
         for seat in self.seats:
             if not seat.startswith("codex"):
                 continue
-            values = _script_values({"git": GIT, "codex seat folder": str(self.team / "seats" / seat)})
+            values = _script_values({"git": GIT, "codex seat folder": str(self.folder(seat))})
             argv = _ps_words(_fill(check, values))
             assert argv[0] == "&", check
             self.git.append(argv[1:])
@@ -677,8 +699,10 @@ def _render_files(
     env: str = "C:\\agenttalk-env",
     claude: str = "C:\\tools\\claude.exe",
     codex: str = "C:\\tools\\codex.exe",
+    folders: dict | None = None,
 ) -> dict[Path, str]:
     names = [name.strip() for name in shape["Seats"].split(",")]
+    folders = {seat: Path((folders or {}).get(seat, team / "seats" / seat)) for seat in names[1:]}
     lead, seats = names[0], names[1:]
     assistants = {
         "mixed (the default)": "both",
@@ -703,10 +727,12 @@ def _render_files(
     )
     for seat in seats:
         role = "reviewer" if seat == shape["Reviewer"] else "builder"
-        files[team / "seats" / seat / _instruction_name(seat)] = (
+        files[folders[seat] / _instruction_name(seat)] = (
             _fill(_with_block(_block("seat-block"), shape), {"seat": seat, "role": role, "team": str(team)}) + "\n"
         )
-    files[team / "start-team.ps1"] = _start_script(seats, team=team, env=env, claude=claude, codex=codex, mode=mode)
+    files[team / "start-team.ps1"] = _start_script(
+        seats, team=team, env=env, claude=claude, codex=codex, mode=mode, folders=folders
+    )
     files[team / "check-team.ps1"] = _fill(_block("check-script"), _script_values({"env": env})) + "\n"
     return files
 
@@ -935,15 +961,94 @@ def test_2_a_codex_seat_folder_already_inside_a_git_work_tree_gets_no_repository
     assert not [argv for argv in lead.git if argv[-1:] == ["init"]], lead.git
 
 
+def _folder_check(team: Path, folders: dict) -> tuple[int, str]:
+    """W8's folder-check block, filled (one line per seat) and run by the real PowerShell. Returns (exit, output)."""
+    lines = []
+    for line in _lines("folder-check"):
+        if "<seat>" in line:
+            lines += [_fill(line, _script_values({"seat": seat, "seat folder": str(f)})) for seat, f in folders.items()]
+        else:
+            lines.append(_fill(line, _script_values({"team": str(team)})))
+    script = "\n".join(lines)
+    command = f"try {{ {script} }} catch {{ [Console]::Error.WriteLine($_.Exception.Message); exit 1 }}"
+    run = subprocess.run(
+        ["pwsh", "-NoProfile", "-NonInteractive", "-Command", command],  # noqa: S603
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    return run.returncode, run.stdout + run.stderr
+
+
+# The Codex reviewer on #1010: a folder the person chose may also CONTAIN another seat's folder (or the lead's, or the
+# team folder), and then that seat inherits its instructions. W8 compares every pair, both ways, before any change.
+OVERLAPS = {
+    "a seat folder that is the parent of a later seat's folder": ({"claude-dev-1": "{team}\\seats"}, "claude-dev-1"),
+    "a later seat's folder that is the parent of an earlier one": ({"codex-rev": "{team}\\seats"}, "codex-rev"),
+    "equal folders": ({"claude-dev-1": "{tmp}\\same", "claude-dev-2": "{tmp}\\same"}, "the same folder as"),
+    "a seat folder that is the team folder": ({"claude-dev-2": "{team}"}, "the team folder"),
+    "a seat folder that contains the team and lead folders": ({"claude-dev-2": "{tmp}"}, "your folder"),
+    "a seat folder inside the lead's folder": ({"codex-rev": "{team}\\lead\\rev"}, "your folder"),
+    "mixed case and a trailing slash": ({"claude-dev-1": "{TEAM}\\SEATS\\CLAUDE-DEV-2\\"}, "the same folder as"),
+    "a dot-dot path to the same folder": ({"claude-dev-1": "{team}\\seats\\x\\..\\claude-dev-2"}, "the same folder as"),
+}
+
+
+def _layout(raw: dict, team: Path, tmp: Path) -> dict:
+    fill = {"{team}": str(team), "{TEAM}": str(team).upper(), "{tmp}": str(tmp)}
+    out = {}
+    for seat, value in raw.items():
+        for key, real in fill.items():
+            value = value.replace(key, real)
+        out[seat] = value
+    return out
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's folder check is PowerShell; checked on Windows")
+@pytest.mark.parametrize("case", list(OVERLAPS))
+def test_2_overlapping_folders_stop_the_wizard_before_any_change(case, tmp_path, capsys) -> None:
+    team = tmp_path / "team one"
+    team.mkdir()
+    raw, named = OVERLAPS[case]
+    folders = _layout(raw, team, tmp_path)
+    lead = Lead(capsys, team, tmp_path / "skills", folders=folders)
+    result = lead.walk()
+    assert result.startswith("stop: The folders overlap"), result
+    assert named in result, result
+    for seat, folder in folders.items():
+        assert seat in result and folder in result, (seat, result)  # the refusal names the folders
+    assert list(team.iterdir()) == [] and lead.ran == [] and lead.git == []  # nothing changed
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's folder check is PowerShell; checked on Windows")
+def test_2_sibling_folders_of_their_own_pass_the_folder_check(tmp_path) -> None:
+    team = tmp_path / "team one"
+    folders = {
+        "claude-dev-1": str(tmp_path / "work" / "dev-1"),
+        "claude-dev-2": str(tmp_path / "work" / "dev-10"),  # a name that merely starts like another is no overlap
+        "codex-rev": str(team / "seats" / "codex-rev"),
+    }
+    code, out = _folder_check(team, folders)
+    assert code == 0 and "The folders do not overlap" in out, out
+
+
 # The review bot's third look on #1010: Claude Code reads every CLAUDE.md above its working folder, so a file the
-# wizard wrote for the lead in the team folder was read by every seat below it as well.
+# wizard wrote for the lead in the team folder was read by every seat below it as well. Checked with the default
+# folders and with one layout of folders the person chose.
+@pytest.mark.parametrize("layout", ["default", "chosen"])
 @pytest.mark.parametrize("shape_index", [0, 1, 2, 3])
-def test_2_no_seat_reads_an_instruction_file_written_for_someone_else(shape_index, tmp_path, capsys) -> None:
+def test_2_no_seat_reads_an_instruction_file_written_for_someone_else(layout, shape_index, tmp_path, capsys) -> None:
     shape = _table("shapes")[shape_index]
     team = tmp_path / "team one"
     team.mkdir()
-    lead = Lead(capsys, team, tmp_path / "skills", shape=shape)
+    seats = [name.strip() for name in shape["Seats"].split(",")][1:]
+    folders = {}
+    if layout == "chosen":  # the first seat elsewhere, the last in a sibling of the seats folder
+        folders = {seats[0]: tmp_path / "work" / seats[0], seats[-1]: team / "other" / seats[-1]}
+    lead = Lead(capsys, team, tmp_path / "skills", shape=shape, folders=folders)
     assert lead.walk() == "built"
+    for seat, folder in folders.items():
+        assert (Path(folder) / _instruction_name(seat)).is_file(), seat
     written = [path for path in lead.files() if path.name in INSTRUCTION_FILES]
     assert len(written) == len(lead.seats) + 1  # one for each seat and one for the lead
     for path in written:
@@ -966,7 +1071,7 @@ def test_2_an_instruction_file_in_the_team_folder_stops_the_wizard_before_any_ch
     assert own.read_bytes() == b"# the person's own rules\r\n"
     assert sorted(p.name for p in lead.team.iterdir()) == [name] and lead.ran == []
     prose = _prose()
-    assert "may not be inside `<team>\\lead` or another seat's folder" in prose  # W6, a folder the person gives
+    assert "No two of these folders may be the same, and none may be inside another" in prose  # W6
 
 
 def test_2_an_existing_instruction_file_is_kept_byte_for_byte_and_the_walk_through_stops(lead) -> None:
@@ -2172,6 +2277,18 @@ def test_5_no_launch_line_can_carry_dontask(lead, tmp_path) -> None:
     assert "STAND-IN START" not in out, out
     for left in ("pids", "logs", ".agenttalk/start-team.lock"):
         assert not (lead.team / left).exists(), left
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+@pytest.mark.parametrize("folder", ["{team}\\seats", "{team}\\lead\\rev", "{team}"])
+def test_5_the_start_script_repeats_the_folder_check_before_any_launch(folder, lead, tmp_path) -> None:
+    """A folder that overlaps another seat's, the lead's or the team folder stops the run before its first launch."""
+    chosen = folder.replace("{team}", str(lead.team))
+    script, status = _lock_script(lead, tmp_path, folders={"codex-rev": chosen})
+    code, out = _run(script, f"{status}; {START_STAND_IN}", _script_env(tmp_path))
+    assert code != 0 and "The folders overlap" in out and "codex-rev" in out and chosen in out, out
+    assert "Nothing was started" in out and "STAND-IN START" not in out and " started (pid " not in out, out
+    assert not list((lead.team / "pids").iterdir())
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")

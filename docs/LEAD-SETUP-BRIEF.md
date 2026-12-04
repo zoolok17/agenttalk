@@ -278,9 +278,11 @@ Ask each question with its proposed default. "Accept all defaults" is one answer
 ### W6. The facts the wizard needs
 
 - the team folder (an existing store: W3);
-- the seat names (by default from W1a's table) and each seat's working folder. A folder your human gives may not be
-  inside `<team>\lead` or another seat's folder: Claude Code reads the instruction file of every folder above the one
-  it works in, so the seat would also read the rules written for the lead or for that other seat;
+- the seat names (by default from W1a's table) and each seat's working folder. No two of these folders may be the
+  same, and none may be inside another: each seat's folder and your own, `<team>\lead`. A seat's folder may be inside
+  the team folder, but may not be the team folder or contain it. Claude Code reads the instruction file of every
+  folder above the one it works in, so a seat would also read the rules written for the lead or for another seat.
+  W8 checks this before any change;
 - **each tool's full path,** found in W1 or given by your human. Codex installed with the Codex desktop app is never
   on PATH, and Git can be missing or portable: ask for the full path then. The start script uses these paths, so no
   seat depends on a PATH it may not have;
@@ -329,6 +331,29 @@ any seat, or for you, to widen a permission.
 **Before anything else, check the team folder itself.** If it holds an instruction file (`CLAUDE.md`,
 `CLAUDE.local.md` or `AGENTS.md`), stop and explain, before any change: Claude Code reads such a file in every folder
 below it, so each seat would take it as its own rules. Never move, edit or remove it.
+
+**Then check the folders, still before any change.** Run this block with one `$Folders['<seat>']` line for each
+seat, with that seat's folder (W6) in place of `<seat folder>`. It makes each folder a full path and compares every
+two, both ways. If it stops with "The folders overlap", tell your human which folders it names and change nothing.
+
+<!-- wizard:folder-check -->
+```powershell
+$Folders = [ordered]@{ 'the team folder' = '<team>'; 'your folder' = '<team>\lead' }
+$Folders['<seat>'] = '<seat folder>'
+$Full = [ordered]@{}
+foreach ($Name in $Folders.Keys) { $Full[$Name] = [System.IO.Path]::GetFullPath($Folders[$Name]).TrimEnd('\', '/') + '\' }
+$Overlaps = foreach ($A in $Full.Keys) {
+    foreach ($B in $Full.Keys) {
+        $Inside = $A -ne $B -and $Full[$B].StartsWith($Full[$A], [System.StringComparison]::OrdinalIgnoreCase)
+        if ($Inside -and -not ($A -eq 'the team folder' -and $Full[$B].Length -gt $Full[$A].Length)) {
+            $How = if ($Full[$B].Length -eq $Full[$A].Length) { 'the same folder as' } else { 'inside' }
+            "$B ($($Folders[$B])) is $How $A ($($Folders[$A]))"
+        }
+    }
+}
+if ($Overlaps) { throw ('The folders overlap: ' + ($Overlaps -join '; ') + '. Nothing was changed.') }
+'The folders do not overlap: ' + ($Full.Values -join '; ')
+```
 
 **First, if the team folder already holds a store, read it and change nothing:**
 
@@ -795,6 +820,24 @@ try {
             throw "$Name could not confirm it stopped: $ago, and it has no recorded process to check. $check; once you are sure it does not run, run this script again with -ConfirmStopped $Name."
         }
         $ToStart += $Seat
+    }
+    # W8's folder check again, for the seats to start: no two folders the same or one inside another (either way); a
+    # seat's folder may be inside the team folder but may not be it or contain it.
+    $Folders = [ordered]@{ 'the team folder' = $Team; 'the lead''s folder' = (Join-Path $Team 'lead') }
+    foreach ($Seat in $ToStart) { $Folders[$Seat.Name] = $Seat.Cwd }
+    $Full = [ordered]@{}
+    foreach ($Name in $Folders.Keys) { $Full[$Name] = [System.IO.Path]::GetFullPath($Folders[$Name]).TrimEnd('\', '/') + '\' }
+    $Overlaps = foreach ($A in $Full.Keys) {
+        foreach ($B in $Full.Keys) {
+            $Inside = $A -ne $B -and $Full[$B].StartsWith($Full[$A], [System.StringComparison]::OrdinalIgnoreCase)
+            if ($Inside -and -not ($A -eq 'the team folder' -and $Full[$B].Length -gt $Full[$A].Length)) {
+                $How = if ($Full[$B].Length -eq $Full[$A].Length) { 'the same folder as' } else { 'inside' }
+                "$B ($($Folders[$B])) is $How $A ($($Folders[$A]))"
+            }
+        }
+    }
+    if ($Overlaps) {
+        throw ('The folders overlap: ' + ($Overlaps -join '; ') + '. Nothing was started; give each seat a folder of its own.')
     }
     # Start-Process cannot launch a seat whose folder or logs are in a path with [ or ]: every seat to start is checked
     # before the first launch, so such a path stops the run with nothing started.
