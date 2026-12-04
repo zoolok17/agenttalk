@@ -319,7 +319,7 @@ Write out, before you change anything:
   `check-team.ps1`;
 - every folder any seat may write to (each seat's own is `<team>\seats\<seat>`, yours `<team>\lead`);
 - the exact launch line of each seat, with its full program path and, for a Claude seat, its `--permission-mode`,
-  and what that line allows;
+  and what that line allows (a Codex seat can also write in the computer's temporary folders: say so);
 - for any team other than the mixed one, the words "not verified" next to the team's shape;
 - for a single-vendor team, the review rule of W12, including the approval line.
 
@@ -610,7 +610,7 @@ Team: <shape> (<mark>)
 - **The size is written into the work order:** `agenttalk send ... --meta size=small`.
 
 Instructions for assistants; not a technical restriction.
-Enforced: Codex seats write only inside their own folder and the folders their launch line names (Codex sandbox).
+Enforced in part: the Codex sandbox (workspace-write) lets a Codex seat write in its own folder, the folders its launch line names and the computer's temporary folders. Leave nothing sensitive in a temporary folder.
 <single-vendor block>
 ```
 
@@ -952,7 +952,8 @@ cannot launch it there. The script checks every seat it would start before the f
 found, it names the seat and the path and starts nothing. Choose folders without them.
 
 What the launch lines allow: a Claude seat runs with the permission mode your human chose (step 10 explains the
-modes); a Codex seat writes only inside its own folder, the team's store and the scratch folder. A seat named in the
+modes); a Codex seat can write in its own folder, the team's store, the scratch folder and the computer's temporary
+folders (the sandbox allows those too; step 10), so leave nothing sensitive in a temporary folder. A seat named in the
 team but missing a line is not started. Codex on Windows may need the `safe.directory` setting of step 5a for its
 clone.
 

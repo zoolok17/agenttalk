@@ -3149,6 +3149,25 @@ def test_7_the_team_policy_keeps_the_agreed_work_sizes_triggers_and_risk_list(sh
     assert "W5" not in policy and "W12" not in policy  # the policy names no step of the wizard a seat never sees
 
 
+# The review bot on #1010: Codex's workspace-write sandbox also lets a seat write in the computer's temporary folders
+# (step 10 records it), so neither the policy nor the plan may say a Codex seat writes only in its own folders.
+TEMP_FOLDERS = "the computer's temporary folders"
+
+
+@pytest.mark.parametrize("shape_index", [0, 1, 2, 3])
+def test_7_no_text_claims_a_codex_seat_writes_only_in_its_own_folders(shape_index, tmp_path) -> None:
+    shape = _table("shapes")[shape_index]
+    policy = _render_files(tmp_path / "t", shape, "auto")[tmp_path / "t" / "TEAM-POLICY.md"]
+    flat = " ".join(policy.split())
+    assert TEMP_FOLDERS in flat and "Leave nothing sensitive in a temporary folder." in flat, flat
+    section = " ".join(_section().split())
+    for claim in ("write only inside", "writes only inside", "write only in their", "writes only in its"):
+        assert claim not in section, claim
+    prose = _prose()
+    assert f"a Codex seat can also write in {TEMP_FOLDERS}" in prose  # W7: the plan says it
+    assert TEMP_FOLDERS in prose.split("What the launch lines allow", 1)[1][:400]  # W13
+
+
 # Plain-language advice to end a process, not only the command names above (the maintainers' read: "stop it if it
 # runs" slipped through). Stopping a seat by relaying the person's release (W11) names a seat, not a process.
 PROCESS_ENDING = re.compile(
