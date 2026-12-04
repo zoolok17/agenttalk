@@ -51,6 +51,7 @@ RULE_LEAD_FOLDER = "your own block as the instruction file in your own folder, `
 INSTRUCTION_FILES = ("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md")
 RULE_NO_DONTASK = "**The wizard does not offer `dontAsk`:**"
 RULE_NO_PLAN = "**Nor does it offer `plan`:**"
+RULE_GIT_EVERY_TIME = "**Run this Git step every time,**"
 ROLES = {"builder": "builders", "reviewer": "reviewers"}
 # The owner's ten questions and defaults (plan revision 9, section 1.3), word for word.
 QUESTIONS = [
@@ -562,6 +563,13 @@ class Lead:
         add_lead = False
         if existed:
             decision, add_lead = self.preflight()
+            if decision == "nothing to do" and RULE_GIT_EVERY_TIME in _prose():
+                self.codex_folders()  # it changes nothing where a repository is already there
+                outside = [
+                    s for s in self.seats if s.startswith("codex") and not _in_work_tree(self.team / "seats" / s)
+                ]
+                if outside:
+                    return f"stop: not inside a Git repository: {outside}"
             if decision != "build":
                 return decision
         section = _section()
@@ -887,6 +895,30 @@ def test_2_each_codex_seat_folder_is_a_git_repository_before_any_launch(shape_in
     assert "Codex works only inside a Git repository" in prose
     assert "the project itself comes into the seat's folder later" in prose
     assert "the Git step of W8 for each Codex seat" in prose  # it is in the plan (W7)
+
+
+def test_2_a_rerun_after_a_build_that_ended_before_the_git_step_makes_the_codex_folder_a_repository(
+    lead, monkeypatch
+) -> None:
+    """The review bot's third look on #1010: a run that ended after the files but before W8's Git step left a team the
+    preflight finds complete; the rerun still runs the Git step, so the Codex seat does not park on its first
+    message."""
+    if _in_work_tree(lead.team):
+        pytest.skip("the test's temporary folder is inside a Git repository")
+    with monkeypatch.context() as patch:
+        patch.setattr(Lead, "codex_folders", lambda self: None)  # the run ends before the Git step
+        assert lead.walk() == "built"
+    assert not _in_work_tree(lead.team / "seats" / "codex-rev")
+    lead.ran.clear()
+    assert lead.walk() == "nothing to do"
+    assert _in_work_tree(lead.team / "seats" / "codex-rev")
+    assert [argv for argv in lead.git if argv[-1:] == ["init"]] == [
+        [GIT, "-C", str(lead.team / "seats" / "codex-rev"), "init"]
+    ]
+    assert all(argv[2:4] in (["roster", "--json"], ["status"]) for argv in lead.ran), lead.ran  # nothing else re-run
+    lead.git.clear()
+    assert lead.walk() == "nothing to do"  # a third run asks Git again and changes nothing
+    assert not [argv for argv in lead.git if argv[-1:] == ["init"]], lead.git
 
 
 def test_2_a_codex_seat_folder_already_inside_a_git_work_tree_gets_no_repository_of_its_own(tmp_path, capsys) -> None:

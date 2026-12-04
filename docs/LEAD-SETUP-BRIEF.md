@@ -342,8 +342,9 @@ Look also into each seat folder for an instruction file (`CLAUDE.md`, `CLAUDE.lo
 decide, in this order:
 
 - **Already complete:** the roster holds every proposed seat with its proposed role and group, `<lead>` is the only
-  `role=lead` and is the `operator_facing` liaison, and the seat files match what you would write. Report "nothing to
-  do". Seats that are running and the wizard's own files are not conflicts.
+  `role=lead` and is the `operator_facing` liaison, and the seat files match what you would write. Then run only the
+  Git step at the end of W8 for each Codex seat; report "nothing to do" once every Codex seat's folder is inside a Git
+  work tree. Seats that are running and the wizard's own files are not conflicts.
 - **Conflict:** another seat holds `role=lead`; another seat is the liaison; a proposed seat exists with another role
   or group, or is active while the set-up is not complete; or an instruction file exists that the wizard did not
   write. Stop and explain, before any change. Never run `roster set-role ... lead` (it would demote the current lead)
@@ -398,7 +399,9 @@ print `true` (outside a Git repository it prints an error instead):
 
 This makes an empty repository for the seat to work in; the project itself comes into the seat's folder later
 (setting up a project is not part of this wizard). A folder that is already inside a Git repository is left as it
-is, and a Claude seat needs no repository.
+is, and a Claude seat needs no repository. **Run this Git step every time,** also when the preflight finds the team
+already complete: it changes nothing in a folder that is already inside a Git repository, and it completes a run that
+ended after the files but before this step.
 
 ### W9. Your human applies permissions and starts the team
 
