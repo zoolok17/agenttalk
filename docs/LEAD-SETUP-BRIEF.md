@@ -1002,6 +1002,8 @@ cannot launch it there. The script checks every seat it would start before the f
 found, it names the seat and the path and starts nothing. Choose folders without them. A reused store that sets its
 own scratch folder (a `scratch` setting other than `atk-scratch` next to the team folder) is refused before any
 change, because the Codex launch lines grant only the default one: set such a team up with the manual route (step 5a).
+Every seat works in `<team>\seats\<seat>` and you in `<team>\lead`. The wizard offers no other seat folder (W6); the
+manual route (step 3d) supports others.
 
 What the launch lines allow: a Claude seat runs with the permission mode your human chose (step 10 explains the
 modes); a Codex seat can write in its own folder, the team's store, the scratch folder and the computer's temporary
@@ -1032,6 +1034,7 @@ Is a seat alive? Run pwsh -NoProfile -File '<team>\check-team.ps1': status shows
 Does it work? Ask me to send it a fresh question: an answer under its own name shows that it works.
 Start me again: in PowerShell, run Set-Location -LiteralPath '<team>\lead'; $env:AGENTTALK_SELF = '<lead>' and start me there, not in the team folder: my instructions are in that folder, and agenttalk then knows me as <lead>.
 A first message: tell me what you want done, and I hand it to a seat.
+Another folder for a seat: this set-up keeps each seat in its own folder under <team>\seats and offers no other folder for a seat; the manual route of the lead set-up brief (step 3d) supports others.
 Stop one seat: tell me, with your reason. I relay it and report what status shows; you decide when to start it again.
 A check fails: tell me what you saw. I read status and the seat's log, and say what I found and what I propose.
 ```

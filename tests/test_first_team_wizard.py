@@ -1612,6 +1612,15 @@ def test_3_a_reused_store_with_the_default_scratch_folder_is_built(lead, setting
         assert ["--root", str(lead.team), "scratch", "root", "--for", seat] in lead.ran
 
 
+# The maintainers' short look on #1010 (P2): the cut of other seat folders (W6) is repeated where the person and the
+# lead read the limits: in W13's Limits and in W14's guide.
+def test_3_the_limits_and_the_hand_over_say_there_are_no_other_seat_folders() -> None:
+    limits = _prose().split("**Limits.**", 1)[1].split("**The check script**", 1)[0]
+    assert "The wizard offers no other seat folder" in limits and "manual route (step 3d)" in limits, limits
+    guide = _block("guide")
+    assert "offers no other folder for a seat" in guide and "step 3d" in guide, guide
+
+
 def test_3_the_limits_name_the_refused_scratch_folder_and_the_manual_route() -> None:
     limits = _prose().split("**Limits.**", 1)[1].split("**The check script**", 1)[0]
     assert "A reused store that sets its own scratch folder" in limits and "manual route (step 5a)" in limits, limits
