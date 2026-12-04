@@ -49,7 +49,7 @@ RULE_FILES = "**Write only files that do not exist yet.**"
 # Claude Code reads every CLAUDE.md above its working folder: an instruction file above the seats is read by them too.
 RULE_TEAM_FOLDER_CLEAN = "**Then check the team folder itself, still before any change.**"
 RULE_LEAD_FOLDER = "your own block as the instruction file in your own folder, `<team>\\lead`"
-INSTRUCTION_FILES = ("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "AGENTS.override.md")
+INSTRUCTION_FILES = ("CLAUDE.md", ".claude\\CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "AGENTS.override.md")
 RULE_SEAT_FILES = "Look also into your own folder and each seat folder for these names"
 RULE_MODES = "**The wizard offers only these modes:**"
 RULE_GIT_EVERY_TIME = "**Run this Git step every time,**"
@@ -1656,10 +1656,11 @@ def test_2_no_seat_reads_an_instruction_file_written_for_someone_else(layout, sh
 @pytest.mark.parametrize("name", INSTRUCTION_FILES)
 def test_2_an_instruction_file_in_the_team_folder_stops_the_wizard_before_any_change(name, lead) -> None:
     own = lead.team / name
+    own.parent.mkdir(parents=True, exist_ok=True)  # .claude\CLAUDE.md sits in its own folder
     own.write_bytes(b"# the person's own rules\r\n")
     assert lead.walk() == f"conflict: {name} in the team folder sits above the seats"
     assert own.read_bytes() == b"# the person's own rules\r\n"
-    assert sorted(p.name for p in lead.team.iterdir()) == [name] and lead.ran == []
+    assert sorted(p.name for p in lead.team.iterdir()) == [Path(name).parts[0]] and lead.ran == []
     prose = _prose()
     assert RULE_DEFAULT_FOLDERS in prose  # W6: every seat in <team>\seats\<seat>, the lead in <team>\lead
 
@@ -1674,14 +1675,30 @@ def test_2_an_existing_instruction_file_is_kept_byte_for_byte_and_the_walk_throu
 
 # The review bot on #1010 (4805170991): Codex reads AGENTS.override.md instead of AGENTS.md (step 4), and Claude Code
 # reads CLAUDE.local.md beside CLAUDE.md, so either in a reused seat folder would replace or change the seat's rules.
-@pytest.mark.parametrize("seat, name", [("codex-rev", "AGENTS.override.md"), ("claude-dev-1", "CLAUDE.local.md")])
+# The sweep on #1010: Claude Code reads its project instructions from .claude\CLAUDE.md as well as from CLAUDE.md.
+@pytest.mark.parametrize(
+    "seat, name",
+    [("codex-rev", "AGENTS.override.md"), ("claude-dev-1", "CLAUDE.local.md"), ("claude-dev-2", ".claude\\CLAUDE.md")],
+)
 def test_2_another_instruction_file_in_a_reused_seat_folder_stops_before_any_change(lead, seat, name) -> None:
-    own = lead.team / "seats" / seat / name
+    folder = lead.team / "seats" / seat
+    own = folder / name
     own.parent.mkdir(parents=True)
     own.write_bytes(b"# the project's own rules\r\n")
     assert lead.walk() == f"conflict: {name} in {seat} is not the wizard's"
     assert own.read_bytes() == b"# the project's own rules\r\n"
-    assert lead.ran == [] and lead.git == [] and [p.name for p in own.parent.iterdir()] == [name]
+    assert lead.ran == [] and lead.git == [] and [p.name for p in folder.iterdir()] == [Path(name).parts[0]]
+
+
+def test_3_a_complete_team_with_a_claude_folder_instruction_file_is_a_conflict(lead) -> None:
+    assert lead.walk() == "built"
+    extra = lead.team / "seats" / "claude-dev-1" / ".claude" / "CLAUDE.md"
+    extra.parent.mkdir()
+    extra.write_bytes(b"# other rules\r\n")
+    config = _config_bytes(lead.team)
+    lead.ran.clear()
+    assert lead.walk() == "conflict: .claude\\CLAUDE.md in claude-dev-1 is not the wizard's"
+    assert lead.ran == [] and _config_bytes(lead.team) == config and extra.read_bytes() == b"# other rules\r\n"
 
 
 def test_3_a_complete_team_with_an_override_beside_a_seat_file_is_a_conflict(lead) -> None:

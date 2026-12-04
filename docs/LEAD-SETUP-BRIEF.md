@@ -408,13 +408,13 @@ if ($Shared) { throw "The scratch root ($Scratch) is, holds or sits inside $($Sh
 ```
 
 **Then check the team folder itself, still before any change.** If it holds an instruction file (`CLAUDE.md`,
-`CLAUDE.local.md`, `AGENTS.md` or `AGENTS.override.md`), stop and explain: Claude Code reads such a file in every
+`.claude\CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` or `AGENTS.override.md`), stop and explain: Claude Code reads such a file in every
 folder below it, so each seat would take it as its own rules. Never move, edit or remove it. This comes after the
 folder check because looking for a file inside a team folder that is a link would already read through the link.
 Look also into your own folder and each seat folder for these names, still before any change: a file there that is
 not exactly the one you would write (W13) is a conflict too, so stop and explain, and never move, edit or remove it.
-Codex reads `AGENTS.override.md` instead of `AGENTS.md`, and Claude Code reads `CLAUDE.local.md` beside `CLAUDE.md`,
-so either would replace or change a seat's rules.
+Codex reads `AGENTS.override.md` instead of `AGENTS.md`, and Claude Code reads `.claude\CLAUDE.md` and
+`CLAUDE.local.md` beside `CLAUDE.md`, so any of them would replace or change a seat's rules.
 
 **First, if the team folder already holds a store, read it and change nothing:**
 
@@ -443,8 +443,8 @@ if ($Root -is [string] -and $Root.Trim()) {
 "The store in $Team uses the default scratch folder: $Default"
 ```
 
-Look also into each seat folder for an instruction file (`CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` or
-`AGENTS.override.md`). Then decide, in this order:
+Look also into each seat folder for an instruction file (`CLAUDE.md`, `.claude\CLAUDE.md`, `CLAUDE.local.md`,
+`AGENTS.md` or `AGENTS.override.md`). Then decide, in this order:
 
 - **Already complete:** the roster holds every proposed seat with its proposed role and group, `<lead>` is the only
   `role=lead` and is the `operator_facing` liaison, and the seat files match what you would write, with no other
