@@ -694,9 +694,6 @@ function Start-Seat($Seat) {
     } catch {
         # nothing was launched: remove the marker, but only if it is still the one this run wrote
         if ((Test-Path -LiteralPath $pidFile) -and "$(Get-Content -LiteralPath $pidFile -Raw)".Trim() -eq $marker) { Remove-Item -LiteralPath $pidFile }
-        if ($Team -match '[\[\]]') {
-            throw "$Name was not started ($($_.Exception.Message)): Start-Process cannot launch a seat whose folder and logs are in a path with [ or ] ($Team). No seat can start from this folder; move the team to a folder whose path has neither."
-        }
         throw
     }
     Write-Record $pidFile "$($p.Id)"
@@ -751,6 +748,15 @@ try {
         }
         $ToStart += $Seat
     }
+    # Start-Process cannot launch a seat whose folder or logs are in a path with [ or ]: every seat to start is checked
+    # before the first launch, so such a path stops the run with nothing started.
+    foreach ($Seat in $ToStart) {
+        foreach ($path in $Seat.Cwd, "$Team\logs\$($Seat.Name).out.log", "$Team\logs\$($Seat.Name).err.log") {
+            if ($path -match '[\[\]]') {
+                throw "$($Seat.Name) cannot be started: Start-Process cannot launch a seat whose folder or logs are in a path with [ or ] ($path). Nothing was started; move the team, or that seat's folder, to a path that has neither."
+            }
+        }
+    }
     foreach ($Seat in $ToStart) { Start-Seat $Seat }
 } finally {
     $Lock.Dispose()
@@ -802,9 +808,9 @@ heartbeat it looks never-started, and this script could start a second copy.
 
 **Limits.** Use the team folder from one computer at a time. The PID check sees only the processes on the computer
 that runs the script, so a team folder on a network share that is used from two computers can start a second copy of
-a seat. A team folder whose path has `[` or `]` cannot start seats: PowerShell's `Start-Process` cannot write a seat's
-logs there. The script then stops at the first seat, removes that seat's record and starts nothing; choose a folder
-without them.
+a seat. A seat whose folder or logs are in a path that has `[` or `]` cannot be started: PowerShell's `Start-Process`
+cannot launch it there. The script checks every seat it would start before the first launch; if one such path is
+found, it names the seat and the path and starts nothing. Choose folders without them.
 
 What the launch lines allow: a Claude seat runs with the permission mode your human chose (step 10 explains the
 modes); a Codex seat writes only inside its own folder, the team's store and the scratch folder. A seat named in the

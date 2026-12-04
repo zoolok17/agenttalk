@@ -1526,8 +1526,11 @@ STALE_CASES = {
 
 # A team folder whose name has [ or ] (the maintainers' read): PowerShell reads such a path as a pattern unless it is
 # given as -LiteralPath, so the record checks would miss a record that is there. Windows allows no * or ? in a file
-# name, and agenttalk none of [ ] * ? in a seat name (tested below), so [ and ] are the characters to test.
+# name, and agenttalk none of [ ] * ? in a seat name (tested below), so [ and ] are the characters to test. A seat
+# whose folder or logs are in such a path cannot be launched at all, so there a run that would start a seat stops
+# before its first launch instead.
 TEAM_FOLDERS = ["team one", "crash [blue]"]
+CANNOT_LAUNCH = "Start-Process cannot launch a seat whose folder or logs are in a path with [ or ]"
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
@@ -1535,6 +1538,8 @@ TEAM_FOLDERS = ["team one", "crash [blue]"]
 @pytest.mark.parametrize("case", list(STALE_CASES))
 def test_5_a_seat_starts_only_when_its_absence_is_proven(lead, tmp_path, case) -> None:
     rows, pids, query, script_args, expect = STALE_CASES[case]
+    if expect[0] == "start" and "[" in lead.team.name:  # the checks pass; the launch check then stops the run
+        expect = ("stop", expect[1][0], CANNOT_LAUNCH)
     asks_status = case != "confirm-names-no-seat-of-this-script"  # a name that is no seat is refused before status
     out = _run_with_status(
         lead, tmp_path, _rows(**rows), pids=pids, query=query, script_args=script_args, asks_status=asks_status
@@ -1743,7 +1748,6 @@ def _run(script: Path, stand_ins: str, env: dict, script_args: str = "") -> tupl
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
-@pytest.mark.parametrize("lead", TEAM_FOLDERS, indirect=True)
 def test_5_a_run_that_dies_right_after_a_launch_leaves_a_record_that_stops_the_next_run(lead, tmp_path) -> None:
     script, status = _lock_script(lead, tmp_path)
     env = _script_env(tmp_path)
@@ -1761,6 +1765,44 @@ def test_5_a_run_that_dies_right_after_a_launch_leaves_a_record_that_stops_the_n
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+@pytest.mark.parametrize("lead", ["crash [blue]"], indirect=True)
+def test_5_a_starting_record_in_a_folder_with_brackets_stops_the_next_run(lead, tmp_path) -> None:
+    """The record an interrupted start leaves (written here as the script writes it) is found in a bracket folder
+    too: the run names the earlier start, not the launch check. Confirmed, it reaches the launch check, which starts
+    nothing and keeps the record."""
+    script, status = _lock_script(lead, tmp_path)
+    (lead.team / "pids").mkdir(exist_ok=True)
+    record = lead.team / "pids" / "claude-dev-1.pid"
+    record.write_text("starting 2026-12-04T01:02:03.0000000Z", encoding="utf-8", newline="")
+    env = _script_env(tmp_path)
+    code, out = _run(script, f"{status}; {START_STAND_IN}", env)
+    assert code != 0 and EARLIER_START in out and "2026-12-04T01:02:03.0000000Z" in out, out
+    assert CANNOT_LAUNCH not in out and "STAND-IN START" not in out, out
+    code, out = _run(script, f"{status}; {START_STAND_IN}", env, "-ConfirmStopped claude-dev-1")
+    assert code != 0 and CANNOT_LAUNCH in out and "Nothing was started" in out and "STAND-IN START" not in out, out
+    assert record.read_text(encoding="utf-8") == "starting 2026-12-04T01:02:03.0000000Z"
+    assert sorted(p.name for p in (lead.team / "pids").iterdir()) == ["claude-dev-1.pid"]
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+def test_5_a_bracket_only_in_the_last_seats_folder_stops_the_run_before_its_first_launch(lead, tmp_path) -> None:
+    """The maintainers' final read: a seat folder the person chose ([ in it) for the last seat only; every seat's
+    folder and logs are checked before the first launch, so no seat starts and no record is written."""
+    script, status = _lock_script(lead, tmp_path)
+    custom = tmp_path / "custom [x]" / "codex-rev"
+    custom.mkdir(parents=True)
+    text = script.read_text(encoding="utf-8")
+    default = "Add-Seat 'codex-rev' 'codex' (Join-Path $Team 'seats\\codex-rev')"
+    assert text.count(default) == 1, text
+    script.write_text(text.replace(default, f"Add-Seat 'codex-rev' 'codex' '{custom}'"), encoding="utf-8")
+    code, out = _run(script, f"{status}; {START_STAND_IN}", _script_env(tmp_path))
+    assert code != 0, out
+    assert "codex-rev cannot be started" in out and CANNOT_LAUNCH in out and str(custom) in out, out
+    assert "Nothing was started" in out and "STAND-IN START" not in out and " started (pid " not in out, out
+    assert not list((lead.team / "pids").iterdir())
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
 def test_5_after_the_person_confirms_the_seat_stopped_the_next_run_starts_it(lead, tmp_path) -> None:
     script, status = _lock_script(lead, tmp_path)
     env = _script_env(tmp_path)
@@ -1773,7 +1815,6 @@ def test_5_after_the_person_confirms_the_seat_stopped_the_next_run_starts_it(lea
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
-@pytest.mark.parametrize("lead", TEAM_FOLDERS, indirect=True)
 def test_5_a_launch_that_fails_removes_its_own_record_and_the_next_run_starts_normally(lead, tmp_path) -> None:
     script, status = _lock_script(lead, tmp_path)
     env = _script_env(tmp_path)
@@ -1884,8 +1925,8 @@ def test_5_a_seat_name_holds_no_pattern_or_quote_character(lead, name) -> None:
 
 # The script's own launch, run for real: its two functions taken out of the rendered script by the PowerShell parser,
 # with a harmless Windows program (whoami, which refuses the wrapper's arguments and ends) as the program it launches.
-# Start-Process cannot write both logs into a folder whose path has [ or ] (checked: no escaping helps), so there the
-# launch must stop clearly, remove its record and start nothing.
+# Start-Process cannot write both logs into a folder whose path has [ or ] (checked: no escaping helps): that is why
+# the script checks every seat's paths before its first launch; should a launch fail anyway, it removes its record.
 LAUNCH_ONLY = r"""
 $ErrorActionPreference = 'Stop'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($args[0], [ref]$null, [ref]$null)
@@ -1903,7 +1944,9 @@ try {
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
 @pytest.mark.parametrize("lead", TEAM_FOLDERS, indirect=True)
-def test_5_the_real_launch_starts_the_seat_or_in_a_folder_with_brackets_stops_clearly(lead, tmp_path) -> None:
+def test_5_the_real_launch_starts_the_seat_or_in_a_folder_with_brackets_fails_and_leaves_no_record(
+    lead, tmp_path
+) -> None:
     assert lead.walk() == "built"
     script = lead.team / "start-team.ps1"
     for folder in ("logs", "pids"):
@@ -1920,8 +1963,7 @@ def test_5_the_real_launch_starts_the_seat_or_in_a_folder_with_brackets_stops_cl
     )
     out = run.stdout + run.stderr
     if "[" in lead.team.name:
-        assert run.returncode != 0, out
-        assert "claude-dev-1 was not started" in out and "No seat can start from this folder" in out, out
+        assert run.returncode != 0 and "Unable to find the specified file" in out, out
         assert not list((lead.team / "pids").iterdir()), "the failed launch left its record"
         return
     assert run.returncode == 0, out
