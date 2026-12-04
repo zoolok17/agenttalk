@@ -53,7 +53,7 @@ same, what files/modules are in scope, and what is explicitly out of scope.
    observable behavior, public interfaces, data formats, CLI/API output, config
    defaults, error behavior, and performance assumptions that must not change.
 2. Read the target code plus nearby callers/tests. Find existing contracts,
-   fixtures, snapshots, docs, and build/test commands before editing.
+   fixtures, snapshots, docs, and build/test commands before editing. If a profile exists and the refactor moves production code between areas, name the confirmed profile rows for both areas in the behavior-preservation scope; a move a confirmed row forbids is out of scope. Moves inside one area, documentation-only and test-only work skip this.
 3. Establish a baseline. Run the relevant existing tests when cheap; if the
    baseline is red, route the failure to fix-ci before refactoring. If behavior
    is under-specified, add only the narrow characterization needed to prove the
