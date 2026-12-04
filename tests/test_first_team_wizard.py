@@ -768,6 +768,51 @@ def _start_script(
     return "\n".join(out) + "\n"
 
 
+def _agenttalk_env(prefix: str, base_prefix: str, folder: Path, create=None) -> Path:
+    """An environment folder whose Scripts folder holds a python.exe that imports agenttalk with -I, as the guide's
+    scripts call it: the virtual environment the tests run in, or else one made in the given folder on top of the
+    Python that runs them (a plain hosted Python, as in CI), which brings that Python's own agenttalk along."""
+    if prefix != base_prefix:
+        return Path(prefix)
+    (create or _make_env)(folder)
+    return folder
+
+
+def _make_env(folder: Path) -> None:
+    made = subprocess.run(  # noqa: S603
+        [sys.executable, "-m", "venv", "--without-pip", "--system-site-packages", str(folder)],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert made.returncode == 0, made.stdout + made.stderr
+    probe = subprocess.run(  # noqa: S603
+        [str(folder / "Scripts" / "python.exe"), "-I", "-c", "import agenttalk"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert probe.returncode == 0, f"the Python that runs the tests has no agenttalk that -I can import: {probe.stderr}"
+
+
+@pytest.fixture(scope="session")
+def agenttalk_env(tmp_path_factory) -> Path:
+    """Made once per test session (per worker) when the tests do not run in a virtual environment."""
+    return _agenttalk_env(sys.prefix, sys.base_prefix, tmp_path_factory.mktemp("agenttalk-env") / "env")
+
+
+def test_0_the_env_helper_uses_the_virtual_environment_the_tests_run_in(tmp_path) -> None:
+    made = []
+    env = _agenttalk_env(str(tmp_path / "venv"), str(tmp_path / "base"), tmp_path / "new", create=made.append)
+    assert env == tmp_path / "venv" and made == []
+
+
+def test_0_the_env_helper_makes_an_environment_on_a_plain_python(tmp_path) -> None:
+    made = []
+    env = _agenttalk_env(str(tmp_path / "base"), str(tmp_path / "base"), tmp_path / "new", create=made.append)
+    assert env == tmp_path / "new" and made == [tmp_path / "new"]
+
+
 @pytest.fixture
 def lead(request, tmp_path, capsys):
     team = tmp_path / getattr(request, "param", "team one")
@@ -1368,14 +1413,16 @@ def test_5_a_claude_launch_line_hands_exactly_the_chosen_mode_to_the_assistant_t
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
-def test_5_the_start_script_asks_status_first_and_starts_no_seat_that_status_shows_alive(lead, tmp_path) -> None:
+def test_5_the_start_script_asks_status_first_and_starts_no_seat_that_status_shows_alive(
+    agenttalk_env, lead, tmp_path
+) -> None:
     assert lead.walk() == "built"
     script = lead.team / "start-team.ps1"
     script.write_text(
         _start_script(
             lead.seats,
             team=lead.team,
-            env=str(Path(sys.executable).parent.parent),
+            env=str(agenttalk_env),
             claude="claude",
             codex="codex",
             mode="acceptEdits",
@@ -1472,14 +1519,14 @@ def _stop_started(team: Path, planted: set[str]) -> None:
         pytest.fail("could not stop the processes the script started: " + "; ".join(problems))
 
 
-def _script_with_a_record(lead: Lead, seat: str) -> Path:
+def _script_with_a_record(lead: Lead, seat: str, agenttalk_env: Path) -> Path:
     assert lead.walk() == "built"
     script = lead.team / "start-team.ps1"
     script.write_text(
         _start_script(
             lead.seats,
             team=lead.team,
-            env=str(Path(sys.executable).parent.parent),
+            env=str(agenttalk_env),
             claude="claude",
             codex="codex",
             mode="acceptEdits",
@@ -1501,9 +1548,11 @@ def _script_with_a_record(lead: Lead, seat: str) -> Path:
     ids=["query-error", "no-command-line"],
 )
 def test_5_a_recorded_process_that_cannot_be_checked_stops_the_script_and_starts_nothing(
-    lead, tmp_path, query, cannot
+    agenttalk_env, lead, tmp_path, query, cannot
 ) -> None:
-    script = _script_with_a_record(lead, "claude-dev-2")  # the second seat: the first must not start either
+    script = _script_with_a_record(
+        lead, "claude-dev-2", agenttalk_env
+    )  # the second seat: the first must not start either
     try:
         run = _run_with_query(script, query, _script_env(tmp_path))
         out = run.stdout + run.stderr
@@ -1536,9 +1585,11 @@ BAD_PIDS = {
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
 @pytest.mark.parametrize("value", list(BAD_PIDS.values()), ids=list(BAD_PIDS))
 def test_5_a_recorded_pid_that_is_not_a_valid_process_number_stops_the_script_before_any_query(
-    lead, tmp_path, value
+    agenttalk_env, lead, tmp_path, value
 ) -> None:
-    script = _script_with_a_record(lead, "claude-dev-2")  # the second seat: the first must not start either
+    script = _script_with_a_record(
+        lead, "claude-dev-2", agenttalk_env
+    )  # the second seat: the first must not start either
     (lead.team / "pids" / "claude-dev-2.pid").write_text(value, encoding="utf-8", newline="")
     run = _run_with_query(script, QUERY_NO_ROW_AND_NO_START, _script_env(tmp_path))
     out = run.stdout + run.stderr
@@ -2326,7 +2377,7 @@ def test_5_a_normal_start_leaves_the_real_process_number_in_each_record(lead, tm
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
 def test_5_on_first_setup_the_real_status_shows_every_seat_never_started_and_the_script_starts_them(
-    lead, tmp_path
+    agenttalk_env, lead, tmp_path
 ) -> None:
     """The wizard's build order adds every seat to the roster (W8) before the start script runs (W9), so the real
     status has a never-started row for each; a seat that was never added has no row and could not be checked."""
@@ -2336,7 +2387,7 @@ def test_5_on_first_setup_the_real_status_shows_every_seat_never_started_and_the
         _start_script(
             lead.seats,
             team=lead.team,
-            env=str(Path(sys.executable).parent.parent),
+            env=str(agenttalk_env),
             claude="claude",
             codex="codex",
             mode="acceptEdits",
@@ -2356,7 +2407,9 @@ def test_5_on_first_setup_the_real_status_shows_every_seat_never_started_and_the
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
-def test_5_an_empty_waiting_record_in_the_real_status_is_no_running_seat_and_nothing_starts(lead, tmp_path) -> None:
+def test_5_an_empty_waiting_record_in_the_real_status_is_no_running_seat_and_nothing_starts(
+    agenttalk_env, lead, tmp_path
+) -> None:
     """The maintainers' read: a waiting file that holds only {} makes the real status show waiting={}, not stale, and
     no heartbeat. That proves nothing about the seat: the script names it and starts no seat at all."""
     assert lead.walk() == "built"
@@ -2365,7 +2418,7 @@ def test_5_an_empty_waiting_record_in_the_real_status_is_no_running_seat_and_not
         _start_script(
             lead.seats,
             team=lead.team,
-            env=str(Path(sys.executable).parent.parent),
+            env=str(agenttalk_env),
             claude="claude",
             codex="codex",
             mode="acceptEdits",
@@ -2384,8 +2437,10 @@ def test_5_an_empty_waiting_record_in_the_real_status_is_no_running_seat_and_not
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
-def test_5_a_recorded_look_alike_process_that_status_does_not_show_alive_stops_the_script(lead, tmp_path) -> None:
-    script = _script_with_a_record(lead, "claude-dev-2")
+def test_5_a_recorded_look_alike_process_that_status_does_not_show_alive_stops_the_script(
+    agenttalk_env, lead, tmp_path
+) -> None:
+    script = _script_with_a_record(lead, "claude-dev-2", agenttalk_env)
     try:
         run = _run_with_query(script, QUERY_LOOK_ALIKE, _script_env(tmp_path))
         out = run.stdout + run.stderr
@@ -2488,14 +2543,16 @@ foreach ($a in $ast.FindAll({ param($n) $n -is $assignment }, $false)) {
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
-def test_5_an_apostrophe_in_any_supplied_path_is_rendered_safely_and_the_scripts_run(tmp_path, capsys) -> None:
+def test_5_an_apostrophe_in_any_supplied_path_is_rendered_safely_and_the_scripts_run(
+    agenttalk_env, tmp_path, capsys
+) -> None:
     import _winapi
 
     team = tmp_path / "O'Brien team"
     team.mkdir()
     lead = Lead(capsys, team, tmp_path / "skills")
     assert lead.walk() == "built"
-    venv = Path(sys.executable).parent.parent
+    venv = agenttalk_env
     env_link = tmp_path / "O'Brien env"  # a junction to the test's own environment, so its Python really runs
     _winapi.CreateJunction(str(venv), str(env_link))
     try:
