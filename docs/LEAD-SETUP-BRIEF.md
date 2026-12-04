@@ -385,6 +385,14 @@ foreach ($Path in $Parents + @($Folders.Values | Select-Object -Skip 2) + @($Sea
         throw "A folder is an ordinary file, not a folder: $Path. Nothing was changed; the file was not moved or removed."
     }
 }
+# The files the wizard writes may not exist as folders: its three files in the team folder, and the instruction file
+# in your folder and in each seat's folder.
+$Writes = @('<team>\TEAM-POLICY.md', '<team>\start-team.ps1', '<team>\check-team.ps1') + @($Folders.Values | Select-Object -Skip 1 | ForEach-Object { Join-Path $_ 'CLAUDE.md'; Join-Path $_ 'AGENTS.md' })
+foreach ($Path in $Writes) {
+    if (Test-Path -LiteralPath $Path -PathType Container) {
+        throw "A file the wizard writes is a folder: $Path. Nothing was changed; the folder was not moved or removed."
+    }
+}
 $Full = [ordered]@{}
 foreach ($Name in $Folders.Keys) { $Full[$Name] = [System.IO.Path]::GetFullPath($Folders[$Name]).TrimEnd('\', '/') + '\' }
 $Overlaps = foreach ($A in $Full.Keys) {

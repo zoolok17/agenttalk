@@ -1229,6 +1229,28 @@ def _layout(raw: dict, team: Path, tmp: Path) -> dict:
     return out
 
 
+# The sweep on #1010 (path types): a file the wizard writes that exists as a folder passed W8, which then changed the
+# roster before the file step failed. W8's folder check now refuses it first.
+WRITES_REFUSAL = "A file the wizard writes is a folder"
+AS_FOLDER = {
+    "the team policy": "TEAM-POLICY.md",
+    "the start script": "start-team.ps1",
+    "the check script": "check-team.ps1",
+    "the lead's instruction file": "lead\\CLAUDE.md",
+    "a Codex seat's instruction file": "seats\\codex-rev\\AGENTS.md",
+}
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's folder check is PowerShell; checked on Windows")
+@pytest.mark.parametrize("where", list(AS_FOLDER))
+def test_2_a_folder_where_the_wizard_writes_a_file_stops_it_before_any_change(lead, where) -> None:
+    path = lead.team / AS_FOLDER[where]
+    path.mkdir(parents=True)
+    result = lead.walk()
+    assert result.startswith(f"stop: {WRITES_REFUSAL}: {path}.") and "Nothing was changed" in result, result
+    assert lead.ran == [] and lead.git == [] and path.is_dir() and not (lead.team / ".agenttalk").exists()
+
+
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's folder check is PowerShell; checked on Windows")
 @pytest.mark.parametrize("case", list(OVERLAPS))
 def test_2_the_folder_check_refuses_overlapping_folders(case, tmp_path) -> None:
