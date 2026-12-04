@@ -45,6 +45,7 @@ RULE_SEAT_CHECK = (
     "group, or is active, stop and explain."
 )
 RULE_FILES = "**Write only files that do not exist yet.**"
+RULE_NO_DONTASK = "**The wizard does not offer `dontAsk`:**"
 ROLES = {"builder": "builders", "reviewer": "reviewers"}
 # The owner's ten questions and defaults (plan revision 9, section 1.3), word for word.
 QUESTIONS = [
@@ -544,6 +545,8 @@ class Lead:
 
     def walk(self) -> str:
         """W8, then W13's files. Returns what the lead reports."""
+        if self.mode.lower() == "dontask" and RULE_NO_DONTASK in _prose():
+            return "stop: dontAsk needs the strict profile of step 10a"
         existed = (self.team / ".agenttalk").is_dir()
         add_lead = False
         if existed:
@@ -997,7 +1000,7 @@ def _seat_lines(script: str) -> dict[str, str]:
 @pytest.mark.parametrize("shape_index", [0, 1, 2, 3])
 def test_5_every_launch_line_carries_its_full_path_and_claude_lines_the_chosen_mode(shape_index, tmp_path) -> None:
     shape = _table("shapes")[shape_index]
-    files = _render_files(tmp_path / "t", shape, "dontAsk")
+    files = _render_files(tmp_path / "t", shape, "auto")
     script = files[tmp_path / "t" / "start-team.ps1"]
     lines = _seat_lines(script)
     names = [name.strip() for name in shape["Seats"].split(",")][1:]
@@ -1012,7 +1015,7 @@ def test_5_every_launch_line_carries_its_full_path_and_claude_lines_the_chosen_m
             assert "'-s', 'workspace-write'" in line
         else:
             assert "@((Q $Claude), '--permission-mode', $Mode)" in line
-    assert "$Mode = 'dontAsk'" in script
+    assert "$Mode = 'auto'" in script
 
 
 # ------------------------------------------------------------- the real start script and the real wrapper (Windows)
@@ -1122,12 +1125,12 @@ def test_5_a_claude_launch_line_hands_exactly_the_chosen_mode_to_the_assistant_t
     lead, tmp_path
 ) -> None:
     assert lead.walk() == "built"
-    script = _start_script(lead.seats, team=lead.team, env="unused", claude="claude", codex="codex", mode="dontAsk")
+    script = _start_script(lead.seats, team=lead.team, env="unused", claude="claude", codex="codex", mode="auto")
     line = _seat_lines(script)["claude-dev-1"]
     recorder = tmp_path / "recorder.py"
     recorder.write_text(RECORDER, encoding="utf-8")
-    command = _cli_command(line, {"Claude": "claude", "Mode": "dontAsk"})
-    assert command == ["claude", "--permission-mode", "dontAsk"]
+    command = _cli_command(line, {"Claude": "claude", "Mode": "auto"})
+    assert command == ["claude", "--permission-mode", "auto"]
     log = tmp_path / "calls.log"
     env = {k: v for k, v in os.environ.items() if not k.startswith("AGENTTALK_")}
     env.update(
@@ -1167,7 +1170,7 @@ def test_5_a_claude_launch_line_hands_exactly_the_chosen_mode_to_the_assistant_t
         _wait(lambda: _reply_from(lead.team, "claude-dev-1", "q-mode"), what="the reply")
         calls = [json.loads(call) for call in log.read_text(encoding="utf-8").splitlines()]
         assert calls and all(call.count("--permission-mode") == 1 for call in calls), calls
-        assert all(call[call.index("--permission-mode") + 1] == "dontAsk" for call in calls), calls
+        assert all(call[call.index("--permission-mode") + 1] == "auto" for call in calls), calls
     finally:
         [release] = _lines("release")
         lead.run(release, seat="claude-dev-1", reason="end of the test")
@@ -1678,7 +1681,9 @@ BARRIER_START = (
 )
 
 
-def _lock_script(lead: Lead, tmp_path: Path, folders: dict | None = None) -> tuple[Path, str]:
+def _lock_script(
+    lead: Lead, tmp_path: Path, folders: dict | None = None, mode: str = "acceptEdits"
+) -> tuple[Path, str]:
     """The start script, and the stand-ins for status (every seat never started) and the process query."""
     assert lead.walk() == "built"
     env_dir = tmp_path / "stand-in-env"
@@ -1690,7 +1695,7 @@ def _lock_script(lead: Lead, tmp_path: Path, folders: dict | None = None) -> tup
             env=str(env_dir),
             claude="claude",
             codex="codex",
-            mode="acceptEdits",
+            mode=mode,
             folders=folders,
         ),
         encoding="utf-8",
@@ -2035,6 +2040,31 @@ def test_5_a_seat_with_its_own_folder_is_launched_there_and_never_in_the_default
     assert f"-WorkingDirectory {lead.team / 'seats' / 'claude-dev-1'} " in launch["claude-dev-1"], out
     for seat in folders:
         assert str(lead.team / "seats" / seat) not in out, seat
+
+
+# The review bot's second look on #1010: dontAsk also needs step 10a's strict profile (an allow rule for agenttalk and
+# permission for the reply-draft folder), which slice 1 does not write: the wizard refuses it.
+@pytest.mark.parametrize("mode", ["dontAsk", "dontask"])
+def test_5_dontask_is_refused_before_any_change(mode, tmp_path, capsys) -> None:
+    team = tmp_path / "team one"
+    team.mkdir()
+    lead = Lead(capsys, team, tmp_path / "skills", mode=mode)
+    assert lead.walk() == "stop: dontAsk needs the strict profile of step 10a"
+    assert list(team.iterdir()) == [] and lead.ran == [] and lead.git == []
+    prose = _prose()
+    assert RULE_NO_DONTASK in prose and "point to step 10a of the manual route" in prose
+    assert "stop before any change" in prose.split(RULE_NO_DONTASK, 1)[1][:600]
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+def test_5_no_launch_line_can_carry_dontask(lead, tmp_path) -> None:
+    """A start script filled with dontAsk anyway (by hand, or by a lead without the rule) starts nothing."""
+    script, status = _lock_script(lead, tmp_path, mode="dontAsk")
+    code, out = _run(script, f"{status}; {START_STAND_IN}", _script_env(tmp_path))
+    assert code != 0 and "dontAsk" in out and "step 10a" in out and "Nothing was started" in out, out
+    assert "STAND-IN START" not in out, out
+    for left in ("pids", "logs", ".agenttalk/start-team.lock"):
+        assert not (lead.team / left).exists(), left
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
