@@ -1660,7 +1660,7 @@ def test_5_a_folder_that_is_a_link_stops_the_start_script_before_any_launch(wher
     code, out = _run(script, f"{status}; {START_STAND_IN}", _script_env(tmp_path))
     assert code != 0 and "A folder is a link to another place" in out and str(link) in out, out
     assert "Nothing was started" in out and "STAND-IN START" not in out and " started (pid " not in out, out
-    assert not list((lead.team / "pids").iterdir())
+    assert not (lead.team / "pids").exists()  # stopped before any runtime folder was made
     assert _is_link(link) and sorted(p.name for p in moved.iterdir()) == before
 
 
@@ -3008,6 +3008,21 @@ def test_5_confirm_stopped_names_several_seats_in_one_argument_as_pwsh_file_pass
     assert not out.startswith("exit "), out
     for seat in SEATS:
         assert f"--for {seat} " in out, out
+
+
+# Our Codex reviewer on #1010: the start script checked a seat's folder for an ordinary file only after it had made
+# its runtime folders. Every seat's folder (the last one too) is now checked in its first folder check.
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+def test_5_a_file_at_the_last_seats_folder_stops_the_start_script_before_any_folder_or_launch(lead, tmp_path) -> None:
+    script, status = _lock_script(lead, tmp_path)
+    last = lead.team / "seats" / lead.seats[-1]
+    shutil.rmtree(last)
+    last.write_bytes(b"an ordinary file\r\n")
+    code, out = _run(script, f"{status}; {START_STAND_IN}", _script_env(tmp_path))
+    assert code != 0 and f"A folder is an ordinary file, not a folder: {last}." in out, out
+    assert "Nothing was started" in out and "STAND-IN START" not in out, out
+    assert not (lead.team / "logs").exists() and not (lead.team / "pids").exists()  # no runtime folder made
+    assert last.read_bytes() == b"an ordinary file\r\n"
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")

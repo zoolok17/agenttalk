@@ -921,7 +921,10 @@ foreach ($Name in 'TEMP', 'TMP') {
 $Above = @()
 for ($Up = [System.IO.Path]::GetDirectoryName($Team); $Up; $Up = [System.IO.Path]::GetDirectoryName($Up)) { $Above = @($Up) + $Above }
 $Parents = $Above + @($Team, (Join-Path $Team '.agenttalk'), (Join-Path $Team 'logs'), (Join-Path $Team 'pids'), $Scratch)
-foreach ($Path in $Parents + @($Seats | ForEach-Object { Join-Path $Scratch $_.Name })) {
+# The seats folder, the lead's folder and each seat's folder too (parents first): a link or an ordinary file there
+# stops the run before any folder is made and before any seat is launched.
+$Homes = @((Join-Path $Team 'seats'), (Join-Path $Team 'lead')) + @($Seats | ForEach-Object { $_.Cwd })
+foreach ($Path in $Parents + $Homes + @($Seats | ForEach-Object { Join-Path $Scratch $_.Name })) {
     $Item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue -ErrorVariable Problem
     if ($Problem -and $Problem[0].Exception -isnot [System.Management.Automation.ItemNotFoundException]) {
         throw "A folder could not be checked: $Path ($($Problem[0].Exception.Message)). Nothing was started."
