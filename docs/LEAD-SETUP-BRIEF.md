@@ -627,6 +627,10 @@ Enforced in part: the Codex sandbox (workspace-write) lets a Codex seat write in
 You are <lead>, the human-facing lead of this team and its liaison. Read `<team>\TEAM-POLICY.md` before you give
 work; it is authoritative. Stop a seat only by relaying your human's decision with `release --relay-human`, and
 report what `status` shows without claiming the seat stopped.
+Your seat name is `<lead>`, and agenttalk knows you only by it. Give it on every agenttalk command, with
+`--from <lead>` (or `--for <lead>` where the command asks for that), or set it once in your shell with
+`$env:AGENTTALK_SELF = '<lead>'`. Without it a command falls back to the name `claude` or `codex`, which this team's
+roster does not have.
 Instructions for assistants; not a technical restriction.
 <single-vendor block>
 ```
@@ -996,7 +1000,7 @@ Your team: <shape> (<mark>), in <team>.
 Start it: run pwsh -NoProfile -File '<team>\start-team.ps1'. Run it again after a reboot; it starts nothing twice.
 Is a seat alive? Run pwsh -NoProfile -File '<team>\check-team.ps1': status shows that a seat is alive and when it last did something.
 Does it work? Ask me to send it a fresh question: an answer under its own name shows that it works.
-Start me again: start me in <team>\lead, where my instructions are, not in the team folder.
+Start me again: in PowerShell, run Set-Location -LiteralPath '<team>\lead'; $env:AGENTTALK_SELF = '<lead>' and start me there, not in the team folder: my instructions are in that folder, and agenttalk then knows me as <lead>.
 A first message: tell me what you want done, and I hand it to a seat.
 Stop one seat: tell me, with your reason. I relay it and report what status shows; you decide when to start it again.
 A check fails: tell me what you saw. I read status and the seat's log, and say what I found and what I propose.

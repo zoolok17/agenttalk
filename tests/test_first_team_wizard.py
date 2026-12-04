@@ -3459,7 +3459,8 @@ def _plan(shape: dict) -> str:
 
 
 def _guide(shape: dict, team: Path) -> str:
-    text = _fill(_block("guide"), {"shape": shape["Team"], "mark": shape["Mark"], "team": str(team)})
+    lead = shape["Seats"].split(",")[0].strip()
+    text = _fill(_block("guide"), {"shape": shape["Team"], "mark": shape["Mark"], "team": str(team), "lead": lead})
     if _codex_lead(shape):
         text += "\n" + _block("codex-lead-note")
     return text if shape["Mark"] != "none" else text.replace(f" ({shape['Mark']})", "")
@@ -3554,6 +3555,24 @@ def test_9_which_assistants_the_person_has(case, tmp_path, capsys) -> None:
         assert calls == []
     for line in _section().splitlines():
         assert not CREDENTIALS.search(line) or not line.lstrip().startswith(("&", "(Get", "$", "Get-")), line
+
+
+# The review bot on #1010: the lead is started by hand, without AGENTTALK_SELF, and the bundled lead skills then fall
+# back to the name "claude" or "codex", which this team's roster does not have. The lead's own block names its seat
+# and how to use it on every agenttalk command, and W14 tells the person to start the lead with it set.
+@pytest.mark.parametrize("shape_index", [0, 1, 2, 3])
+def test_9_the_lead_knows_its_seat_name_for_every_agenttalk_command(shape_index, tmp_path) -> None:
+    shape = _table("shapes")[shape_index]
+    lead = shape["Seats"].split(",")[0].strip()
+    team = tmp_path / "team one"
+    files = _render_files(team, shape, "auto")
+    block = " ".join(files[_lead_folder(team) / _instruction_name(lead)].split())
+    assert f"Your seat name is `{lead}`" in block, block
+    assert f"`--from {lead}`" in block and f"`$env:AGENTTALK_SELF = '{lead}'`" in block, block
+    guide = _guide(shape, team)
+    start_again = next(line for line in guide.splitlines() if line.startswith("Start me again"))
+    assert f"Set-Location -LiteralPath '{team}\\lead'" in start_again, start_again
+    assert f"$env:AGENTTALK_SELF = '{lead}'" in start_again, start_again
 
 
 @pytest.mark.parametrize(
