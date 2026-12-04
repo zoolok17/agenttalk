@@ -1011,8 +1011,9 @@ def test_2_a_codex_seat_folder_already_inside_a_git_work_tree_gets_no_repository
     assert not [argv for argv in lead.git if argv[-1:] == ["init"]], lead.git
 
 
-def _folder_check(team: Path, folders: dict) -> tuple[int, str]:
-    """W8's folder-check block, filled (one line per seat) and run by the real PowerShell. Returns (exit, output)."""
+def _folder_check(team: Path, folders: dict, before: str = "", env: dict | None = None) -> tuple[int, str]:
+    """W8's folder-check block, filled (one line per seat) and run by the real PowerShell, after `before` (stand-ins).
+    Returns (exit, output)."""
     lines = []
     for line in _lines("folder-check"):
         if "<seat>" in line:
@@ -1020,12 +1021,13 @@ def _folder_check(team: Path, folders: dict) -> tuple[int, str]:
         else:
             lines.append(_fill(line, _script_values({"team": str(team)})))
     script = "\n".join(lines)
-    command = f"try {{ {script} }} catch {{ [Console]::Error.WriteLine($_.Exception.Message); exit 1 }}"
+    command = f"{before}; try {{ {script} }} catch {{ [Console]::Error.WriteLine($_.Exception.Message); exit 1 }}"
     run = subprocess.run(
         ["pwsh", "-NoProfile", "-NonInteractive", "-Command", command],  # noqa: S603
         capture_output=True,
         text=True,
         timeout=120,
+        env=env,
     )
     return run.returncode, run.stdout + run.stderr
 
@@ -1104,6 +1106,49 @@ def test_2_a_folder_that_is_a_link_stops_the_wizard_before_any_change(where, lea
     assert str(link) in result and "Nothing was changed" in result, result
     assert not (lead.team / ".agenttalk").exists() and lead.ran == [] and lead.git == []
     assert os.path.isjunction(link) and list(target.iterdir()) == []  # not followed, removed or changed
+
+
+# The Codex reviewer on #1010: looking up <team>\seats\<seat> when <team>\seats is a link already reads through the
+# link. A spy around Get-Item records every lookup: once a parent is a link, nothing below it is looked up.
+LOOKUP_SPY = (
+    "function global:Get-Item { [CmdletBinding()] param([string]$LiteralPath, [switch]$Force) "
+    "[System.IO.File]::AppendAllText($env:LOOKUP_LOG, $LiteralPath + [Environment]::NewLine); "
+    "Microsoft.PowerShell.Management\\Get-Item -LiteralPath $LiteralPath -Force:$Force }"
+)
+
+
+def _lookups(log: Path) -> list[str]:
+    return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's folder check is PowerShell; checked on Windows")
+def test_2_the_folder_check_looks_at_nothing_below_a_parent_that_is_a_link(lead, tmp_path) -> None:
+    seats = lead.team / "seats"
+    _junction(seats, tmp_path / "elsewhere")
+    (tmp_path / "elsewhere" / "claude-dev-1").mkdir()
+    log = tmp_path / "lookups.log"
+    folders = {seat: str(seats / seat) for seat in SEATS}
+    code, out = _folder_check(lead.team, folders, LOOKUP_SPY, {**_script_env(tmp_path), "LOOKUP_LOG": str(log)})
+    assert code != 0 and "A folder is a link to another place" in out and str(seats) in out, out
+    looked = _lookups(log)
+    assert str(seats) in looked, looked  # the spy saw the lookups
+    assert not [p for p in looked if p.lower().startswith(str(seats).lower() + "\\")], looked
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+def test_5_the_start_script_looks_at_nothing_below_a_parent_that_is_a_link(lead, tmp_path) -> None:
+    script, status = _lock_script(lead, tmp_path)
+    seats = lead.team / "seats"
+    moved = tmp_path / "moved"
+    shutil.move(str(seats), str(moved))
+    _junction(seats, moved)
+    log = tmp_path / "lookups.log"
+    env = {**_script_env(tmp_path), "LOOKUP_LOG": str(log)}
+    code, out = _run(script, f"{status}; {START_STAND_IN}; {LOOKUP_SPY}", env)
+    assert code != 0 and "A folder is a link to another place" in out and "Nothing was started" in out, out
+    looked = _lookups(log)
+    assert str(seats) in looked, looked
+    assert not [p for p in looked if p.lower().startswith(str(seats).lower() + "\\")], looked
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")

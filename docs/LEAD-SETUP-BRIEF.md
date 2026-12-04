@@ -333,19 +333,24 @@ below it, so each seat would take it as its own rules. Never move, edit or remov
 
 **Then check the folders, still before any change.** Run this block with one `$Folders['<seat>']` line for each
 seat, with `<team>\seats\<seat>` in place of `<seat folder>`. It stops if `<team>\seats`, `<team>\lead` or a seat's
-folder already exists as a link to another place (a junction or a symbolic link), and it makes each folder a full
-path and compares every two, both ways. If it stops, tell your human which folders it names and change nothing:
+folder already exists as a link to another place (a junction or a symbolic link), looking at the parents first and
+stopping at the first link, and it makes each folder a full path and compares every two, both ways. If it stops, tell your human which folders it names and change nothing:
 never follow, remove or change a link.
 
 <!-- wizard:folder-check -->
 ```powershell
 $Folders = [ordered]@{ 'the team folder' = '<team>'; 'your folder' = '<team>\lead' }
 $Folders['<seat>'] = '<seat folder>'
-$Links = foreach ($Path in @('<team>\seats') + @($Folders.Values | Select-Object -Skip 1)) {
-    $Item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
-    if ($Item -and ($Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { $Path }
+# Parents first, and stop at the first link: looking at anything below a link would already read through it.
+foreach ($Path in @('<team>\seats', '<team>\lead') + @($Folders.Values | Select-Object -Skip 2)) {
+    $Item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue -ErrorVariable Problem
+    if ($Problem -and $Problem[0].Exception -isnot [System.Management.Automation.ItemNotFoundException]) {
+        throw "A folder could not be checked: $Path ($($Problem[0].Exception.Message)). Nothing was changed."
+    }
+    if ($Item -and ($Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+        throw "A folder is a link to another place (a junction or a symbolic link): $Path. Nothing was changed."
+    }
 }
-if ($Links) { throw ('A folder is a link to another place (a junction or a symbolic link): ' + ($Links -join '; ') + '. Nothing was changed.') }
 $Full = [ordered]@{}
 foreach ($Name in $Folders.Keys) { $Full[$Name] = [System.IO.Path]::GetFullPath($Folders[$Name]).TrimEnd('\', '/') + '\' }
 $Overlaps = foreach ($A in $Full.Keys) {
@@ -827,12 +832,15 @@ try {
         $ToStart += $Seat
     }
     # No folder of the team may be a link to another place (a junction or a symbolic link); a link is never followed.
-    $Links = foreach ($Path in @((Join-Path $Team 'seats'), (Join-Path $Team 'lead')) + @($ToStart | ForEach-Object { $_.Cwd })) {
-        $Item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
-        if ($Item -and ($Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { $Path }
-    }
-    if ($Links) {
-        throw ('A folder is a link to another place (a junction or a symbolic link): ' + ($Links -join '; ') + '. Nothing was started; the link was not followed, removed or changed.')
+    # Parents first, and stop at the first link: looking at anything below a link would already read through it.
+    foreach ($Path in @((Join-Path $Team 'seats'), (Join-Path $Team 'lead')) + @($ToStart | ForEach-Object { $_.Cwd })) {
+        $Item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue -ErrorVariable Problem
+        if ($Problem -and $Problem[0].Exception -isnot [System.Management.Automation.ItemNotFoundException]) {
+            throw "A folder could not be checked: $Path ($($Problem[0].Exception.Message)). Nothing was started."
+        }
+        if ($Item -and ($Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+            throw "A folder is a link to another place (a junction or a symbolic link): $Path. Nothing was started; the link was not followed, removed or changed."
+        }
     }
     # W8's folder check again, for the seats to start: no two folders the same or one inside another (either way); a
     # seat's folder may be inside the team folder but may not be it or contain it.
