@@ -278,11 +278,10 @@ Ask each question with its proposed default. "Accept all defaults" is one answer
 ### W6. The facts the wizard needs
 
 - the team folder (an existing store: W3);
-- the seat names (by default from W1a's table) and each seat's working folder. No two of these folders may be the
-  same, and none may be inside another: each seat's folder and your own, `<team>\lead`. A seat's folder may be inside
-  the team folder, but may not be the team folder or contain it. Claude Code reads the instruction file of every
-  folder above the one it works in, so a seat would also read the rules written for the lead or for another seat.
-  W8 checks this before any change;
+- the seat names (by default from W1a's table). Each seat works in `<team>\seats\<seat>` and you in `<team>\lead`:
+  this wizard offers no other folders. If your human wants another folder for a seat, say that the manual route
+  supports it (step 3d) and keep the default. Claude Code reads the instruction file of every folder above the one it
+  works in, so W8 checks before any change that no folder sits inside another's and that none is a link elsewhere;
 - **each tool's full path,** found in W1 or given by your human. Codex installed with the Codex desktop app is never
   on PATH, and Git can be missing or portable: ask for the full path then. The start script uses these paths, so no
   seat depends on a PATH it may not have;
@@ -301,7 +300,7 @@ Write out, before you change anything:
 - every file you will create: `TEAM-POLICY.md`, the instruction file of each seat and your own (in `<team>\lead`),
   `start-team.ps1` and
   `check-team.ps1`;
-- every folder any seat may write to;
+- every folder any seat may write to (each seat's own is `<team>\seats\<seat>`, yours `<team>\lead`);
 - the exact launch line of each seat, with its full program path and, for a Claude seat, its `--permission-mode`,
   and what that line allows;
 - for any team other than the mixed one, the words "not verified" next to the team's shape;
@@ -333,13 +332,20 @@ any seat, or for you, to widen a permission.
 below it, so each seat would take it as its own rules. Never move, edit or remove it.
 
 **Then check the folders, still before any change.** Run this block with one `$Folders['<seat>']` line for each
-seat, with that seat's folder (W6) in place of `<seat folder>`. It makes each folder a full path and compares every
-two, both ways. If it stops with "The folders overlap", tell your human which folders it names and change nothing.
+seat, with `<team>\seats\<seat>` in place of `<seat folder>`. It stops if `<team>\seats`, `<team>\lead` or a seat's
+folder already exists as a link to another place (a junction or a symbolic link), and it makes each folder a full
+path and compares every two, both ways. If it stops, tell your human which folders it names and change nothing:
+never follow, remove or change a link.
 
 <!-- wizard:folder-check -->
 ```powershell
 $Folders = [ordered]@{ 'the team folder' = '<team>'; 'your folder' = '<team>\lead' }
 $Folders['<seat>'] = '<seat folder>'
+$Links = foreach ($Path in @('<team>\seats') + @($Folders.Values | Select-Object -Skip 1)) {
+    $Item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if ($Item -and ($Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { $Path }
+}
+if ($Links) { throw ('A folder is a link to another place (a junction or a symbolic link): ' + ($Links -join '; ') + '. Nothing was changed.') }
 $Full = [ordered]@{}
 foreach ($Name in $Folders.Keys) { $Full[$Name] = [System.IO.Path]::GetFullPath($Folders[$Name]).TrimEnd('\', '/') + '\' }
 $Overlaps = foreach ($A in $Full.Keys) {
@@ -403,8 +409,7 @@ succeed.
 - **Then the files,** from the templates in W13: `TEAM-POLICY.md` and the two scripts in the team folder, your own
   block as the instruction file in your own folder, `<team>\lead`, and each seat's block as the instruction file in
   its own folder (`CLAUDE.md` for a Claude seat or lead, `AGENTS.md` for a Codex one). The team folder itself gets no
-  instruction file: every seat below it would read it. Each seat folder is `<team>\seats\<seat>` unless your human
-  gave another.
+  instruction file: every seat below it would read it. Each seat folder is `<team>\seats\<seat>` (W6).
   **Write only files that do not exist yet.** Never write into, append to or copy over an instruction file that
   exists, and never copy a project's rules into one: if a seat folder already has one, stop and ask, and asking
   never turns into permission to overwrite.
@@ -641,9 +646,9 @@ crashed. It reads every path as itself, so a `[` or `]` in a folder name hides n
 script: stopping is W11. Fill `<env>`
 (the folder of the environment that has agenttalk), `<claude>`, `<codex>` and `<mode>`. The two `Add-Seat` lines are
 patterns: repeat the first for each Claude seat and the second for each Codex seat, with the seat's name for `<claude seat>` or
-`<codex seat>`, and delete a pattern that has no seat. Fill `<seat folder>` with that seat's working folder from W6,
-written out in full: `<team>\seats\<seat>` unless your human gave another. It is the folder the seat runs in, Codex's
-`-C` and the folder the launch check looks at. Your own seat is not in the script: your human started you.
+`<codex seat>`, and delete a pattern that has no seat. Fill `<seat folder>` with that seat's folder written out in
+full, `<team>\seats\<seat>` (W6). It is the folder the seat runs in, Codex's `-C` and the folder the launch checks
+look at. Your own seat is not in the script: your human started you.
 
 <!-- wizard:start-script -->
 ```powershell
@@ -820,6 +825,14 @@ try {
             throw "$Name could not confirm it stopped: $ago, and it has no recorded process to check. $check; once you are sure it does not run, run this script again with -ConfirmStopped $Name."
         }
         $ToStart += $Seat
+    }
+    # No folder of the team may be a link to another place (a junction or a symbolic link); a link is never followed.
+    $Links = foreach ($Path in @((Join-Path $Team 'seats'), (Join-Path $Team 'lead')) + @($ToStart | ForEach-Object { $_.Cwd })) {
+        $Item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+        if ($Item -and ($Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { $Path }
+    }
+    if ($Links) {
+        throw ('A folder is a link to another place (a junction or a symbolic link): ' + ($Links -join '; ') + '. Nothing was started; the link was not followed, removed or changed.')
     }
     # W8's folder check again, for the seats to start: no two folders the same or one inside another (either way); a
     # seat's folder may be inside the team folder but may not be it or contain it.

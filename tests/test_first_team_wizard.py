@@ -53,6 +53,7 @@ RULE_NO_DONTASK = "**The wizard does not offer `dontAsk`:**"
 RULE_NO_PLAN = "**Nor does it offer `plan`:**"
 RULE_GIT_EVERY_TIME = "**Run this Git step every time,**"
 RULE_FOLDER_CHECK = "**Then check the folders, still before any change.**"
+RULE_DEFAULT_FOLDERS = "this wizard offers no other folders"
 ROLES = {"builder": "builders", "reviewer": "reviewers"}
 # The owner's ten questions and defaults (plan revision 9, section 1.3), word for word.
 QUESTIONS = [
@@ -495,6 +496,7 @@ class Lead:
     ):
         self.capsys, self.team, self.skills, self.mode = capsys, team, skills, mode
         self.folders = {seat: str(folder) for seat, folder in (folders or {}).items()}  # W6: folders the person gave
+        self.answers: list[str] = []  # what the lead told the person instead of doing what was asked
         self.shape = shape or _table("shapes")[0]
         names = [name.strip() for name in self.shape["Seats"].split(",")]
         self.lead, self.seats = names[0], names[1:]
@@ -573,6 +575,9 @@ class Lead:
             return "stop: dontAsk needs the strict profile of step 10a"
         if self.mode.lower() == "plan" and RULE_NO_PLAN in _prose():
             return "stop: plan lets a seat neither change a file nor run a command"
+        if self.folders and RULE_DEFAULT_FOLDERS in _prose():  # W6: the default folders, and the manual route
+            self.answers.append("each seat keeps <team>\\seats\\<seat>; the manual route (step 3d) supports others")
+            self.folders = {}
         if RULE_TEAM_FOLDER_CLEAN in _prose():
             for name in INSTRUCTION_FILES:
                 if (self.team / name).exists():
@@ -1051,22 +1056,74 @@ def _layout(raw: dict, team: Path, tmp: Path) -> dict:
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's folder check is PowerShell; checked on Windows")
 @pytest.mark.parametrize("case", list(OVERLAPS))
-def test_2_overlapping_folders_stop_the_wizard_before_any_change(case, tmp_path, capsys) -> None:
+def test_2_the_folder_check_refuses_overlapping_folders(case, tmp_path) -> None:
+    """W8's check itself, with every seat's folder: it still guards the default folders, so it is kept, and these
+    layouts (which the wizard no longer offers) show it compares both ways."""
     team = tmp_path / "team one"
     team.mkdir()
     raw, named = OVERLAPS[case]
     folders = _layout(raw, team, tmp_path)
-    lead = Lead(capsys, team, tmp_path / "skills", folders=folders)
-    result = lead.walk()
-    assert result.startswith("stop: The folders overlap"), result
-    assert named in result, result
+    everyone = {seat: str(team / "seats" / seat) for seat in SEATS} | folders
+    code, out = _folder_check(team, everyone)
+    assert code != 0 and "The folders overlap" in out, out
+    assert named in out, out
     for seat, folder in folders.items():
-        assert seat in result and folder in result, (seat, result)  # the refusal names the folders
-    assert list(team.iterdir()) == [] and lead.ran == [] and lead.git == []  # nothing changed
+        assert seat in out and folder in out, (seat, out)  # the refusal names the folders
+    assert list(team.iterdir()) == []  # the check changes nothing
+
+
+# The Codex reviewer on #1010: a junction makes two different-looking folders one (C:\x\alias\child is C:\x\real\child),
+# which no comparison of written paths can see. A folder of the team that is a link to another place is refused, named,
+# and never followed, removed or changed: before any change (W8) and again before any launch (the start script).
+LINKED = {"a seat folder": "seats/claude-dev-1", "the seats folder": "seats", "the lead's folder": "lead"}
+
+
+def _junction(link: Path, target: Path) -> None:
+    """A junction made inside the test's own temporary folder; skips with the reason if the machine refuses."""
+    target.mkdir(parents=True, exist_ok=True)
+    make = f"New-Item -ItemType Junction -Path {_quoted(str(link))} -Target {_quoted(str(target))} | Out-Null"
+    run = subprocess.run(
+        ["pwsh", "-NoProfile", "-NonInteractive", "-Command", make],  # noqa: S603
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    if run.returncode != 0 or not os.path.isjunction(link):
+        pytest.skip(f"this machine refused to make a junction: {run.stdout + run.stderr}")
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's folder check is PowerShell; checked on Windows")
-def test_2_sibling_folders_of_their_own_pass_the_folder_check(tmp_path) -> None:
+@pytest.mark.parametrize("where", list(LINKED))
+def test_2_a_folder_that_is_a_link_stops_the_wizard_before_any_change(where, lead, tmp_path) -> None:
+    link = lead.team / LINKED[where]
+    link.parent.mkdir(parents=True, exist_ok=True)
+    target = tmp_path / "elsewhere"
+    _junction(link, target)
+    result = lead.walk()
+    assert result.startswith("stop: A folder is a link to another place"), result
+    assert str(link) in result and "Nothing was changed" in result, result
+    assert not (lead.team / ".agenttalk").exists() and lead.ran == [] and lead.git == []
+    assert os.path.isjunction(link) and list(target.iterdir()) == []  # not followed, removed or changed
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+@pytest.mark.parametrize("where", list(LINKED))
+def test_5_a_folder_that_is_a_link_stops_the_start_script_before_any_launch(where, lead, tmp_path) -> None:
+    script, status = _lock_script(lead, tmp_path)
+    link = lead.team / LINKED[where]
+    moved = tmp_path / "moved"  # the folder's contents move out, and a junction to them takes its place
+    shutil.move(str(link), str(moved))
+    _junction(link, moved)
+    before = sorted(p.name for p in moved.iterdir())
+    code, out = _run(script, f"{status}; {START_STAND_IN}", _script_env(tmp_path))
+    assert code != 0 and "A folder is a link to another place" in out and str(link) in out, out
+    assert "Nothing was started" in out and "STAND-IN START" not in out and " started (pid " not in out, out
+    assert not list((lead.team / "pids").iterdir())
+    assert os.path.isjunction(link) and sorted(p.name for p in moved.iterdir()) == before
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's folder check is PowerShell; checked on Windows")
+def test_2_folders_of_their_own_pass_the_folder_check(tmp_path) -> None:
     team = tmp_path / "team one"
     folders = {
         "claude-dev-1": str(tmp_path / "work" / "dev-1"),
@@ -1079,8 +1136,8 @@ def test_2_sibling_folders_of_their_own_pass_the_folder_check(tmp_path) -> None:
 
 # The review bot's third look on #1010: Claude Code reads every CLAUDE.md above its working folder, so a file the
 # wizard wrote for the lead in the team folder was read by every seat below it as well. Checked with the default
-# folders and with one layout of folders the person chose.
-@pytest.mark.parametrize("layout", ["default", "chosen"])
+# folders, also when the person asked for others: the wizard keeps the defaults and points to the manual route.
+@pytest.mark.parametrize("layout", ["default", "asked for others"])
 @pytest.mark.parametrize("shape_index", [0, 1, 2, 3])
 def test_2_no_seat_reads_an_instruction_file_written_for_someone_else(layout, shape_index, tmp_path, capsys) -> None:
     shape = _table("shapes")[shape_index]
@@ -1088,12 +1145,17 @@ def test_2_no_seat_reads_an_instruction_file_written_for_someone_else(layout, sh
     team.mkdir()
     seats = [name.strip() for name in shape["Seats"].split(",")][1:]
     folders = {}
-    if layout == "chosen":  # the first seat elsewhere, the last in a sibling of the seats folder
+    if layout == "asked for others":  # the first seat elsewhere, the last in a sibling of the seats folder
         folders = {seats[0]: tmp_path / "work" / seats[0], seats[-1]: team / "other" / seats[-1]}
     lead = Lead(capsys, team, tmp_path / "skills", shape=shape, folders=folders)
     assert lead.walk() == "built"
-    for seat, folder in folders.items():
-        assert (Path(folder) / _instruction_name(seat)).is_file(), seat
+    for seat in seats:
+        assert (team / "seats" / seat / _instruction_name(seat)).is_file(), seat
+    for folder in folders.values():
+        assert not Path(folder).exists(), folder  # the wizard offers no other folders
+    if folders:
+        assert lead.answers == ["each seat keeps <team>\\seats\\<seat>; the manual route (step 3d) supports others"]
+        assert RULE_DEFAULT_FOLDERS in _prose() and "the manual route supports it (step 3d)" in _prose()
     written = [path for path in lead.files() if path.name in INSTRUCTION_FILES]
     assert len(written) == len(lead.seats) + 1  # one for each seat and one for the lead
     for path in written:
@@ -1116,7 +1178,7 @@ def test_2_an_instruction_file_in_the_team_folder_stops_the_wizard_before_any_ch
     assert own.read_bytes() == b"# the person's own rules\r\n"
     assert sorted(p.name for p in lead.team.iterdir()) == [name] and lead.ran == []
     prose = _prose()
-    assert "No two of these folders may be the same, and none may be inside another" in prose  # W6
+    assert RULE_DEFAULT_FOLDERS in prose  # W6: every seat in <team>\seats\<seat>, the lead in <team>\lead
 
 
 def test_2_an_existing_instruction_file_is_kept_byte_for_byte_and_the_walk_through_stops(lead) -> None:
@@ -2255,29 +2317,6 @@ def test_5_a_bracket_only_in_the_last_seats_folder_stops_the_run_before_its_firs
     assert "codex-rev cannot be started" in out and CANNOT_LAUNCH in out and str(custom) in out, out
     assert "Nothing was started" in out and "STAND-IN START" not in out and " started (pid " not in out, out
     assert not list((lead.team / "pids").iterdir())
-
-
-@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
-def test_5_a_seat_with_its_own_folder_is_launched_there_and_never_in_the_default_folder(lead, tmp_path) -> None:
-    """The review bot's second look on #1010: a working folder the person chose (W6) for one Claude and one Codex
-    seat is the launch's working folder and Codex's -C; the default folder under seats is never used for them."""
-    elsewhere = tmp_path / "elsewhere"
-    folders = {"claude-dev-2": elsewhere / "dev two", "codex-rev": elsewhere / "rev"}
-    for folder in folders.values():
-        folder.mkdir(parents=True)
-    script, status = _lock_script(lead, tmp_path, folders=folders)
-    text = script.read_text(encoding="utf-8")
-    for seat in folders:
-        assert str(lead.team / "seats" / seat) not in text, seat
-    code, out = _run(script, f"{status}; {START_STAND_IN}", _script_env(tmp_path))
-    assert code == 0, out
-    launch = {seat: next(line for line in out.splitlines() if f"--for {seat} " in line) for seat in SEATS}
-    assert f"-WorkingDirectory {folders['claude-dev-2']} " in launch["claude-dev-2"], out
-    assert f"-WorkingDirectory {folders['codex-rev']} " in launch["codex-rev"], out
-    assert f'-C "{folders["codex-rev"]}"' in launch["codex-rev"], out
-    assert f"-WorkingDirectory {lead.team / 'seats' / 'claude-dev-1'} " in launch["claude-dev-1"], out
-    for seat in folders:
-        assert str(lead.team / "seats" / seat) not in out, seat
 
 
 # The review bot's second look on #1010: dontAsk also needs step 10a's strict profile (an allow rule for agenttalk and
