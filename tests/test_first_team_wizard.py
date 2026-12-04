@@ -856,7 +856,8 @@ def test_1_every_agenttalk_line_of_the_wizard_is_in_a_block_these_tests_run() ->
     named = set(re.findall(r"<!-- wizard:([a-z-]+) -->\n```powershell", _section()))
     stray = []
     for name in named - run_here - {"start", "start-script", "check-script"}:
-        stray += [line for line in _lines(name) if "agenttalk" in line]
+        # an agenttalk command (the folder name .agenttalk in a path is no command)
+        stray += [line for line in _lines(name) if re.search(r"-m agenttalk\b|(^|[\s&'\"])agenttalk(\.exe)?\s", line)]
     assert run_here - {"detect"} <= named
     assert not stray, stray
 
