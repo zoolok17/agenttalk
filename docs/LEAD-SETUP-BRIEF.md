@@ -352,7 +352,7 @@ seat, with `<team>\seats\<seat>` in place of `<seat folder>`. It stops if a fold
 folder itself, `<team>\seats`, `<team>\lead` or a seat's
 folder, or a folder the team writes in or the start script grants (`<team>\.agenttalk`, `<team>\logs`,
 `<team>\pids`, the scratch root next to the team folder and each seat's scratch folder), already exists as a link to
-another place (a junction or a symbolic link), looking at the parents first and stopping at the first link, and it makes each folder a full path and compares every two, both ways. If it stops, tell your human which folders it names and change nothing:
+another place (a junction or a symbolic link), looking at the parents first and stopping at the first link, and it makes each folder a full path and compares every two, both ways, and the scratch root with each of them (it is granted to every Codex seat, so it may not be the team folder or a seat's folder, hold one or sit inside one). If it stops, tell your human which folders it names and change nothing:
 never follow, remove or change a link.
 
 <!-- wizard:folder-check -->
@@ -394,6 +394,13 @@ $Overlaps = foreach ($A in $Full.Keys) {
     }
 }
 if ($Overlaps) { throw ('The folders overlap: ' + ($Overlaps -join '; ') + '. Nothing was changed.') }
+# The scratch root is granted to every Codex seat: it may not be the team folder or a seat's folder, hold one or sit
+# inside one (a team folder named atk-scratch would be its own scratch root).
+$Root = [System.IO.Path]::GetFullPath($Scratch).TrimEnd('\', '/') + '\'
+$Shared = foreach ($Name in $Full.Keys) {
+    if ($Root.StartsWith($Full[$Name], [System.StringComparison]::OrdinalIgnoreCase) -or $Full[$Name].StartsWith($Root, [System.StringComparison]::OrdinalIgnoreCase)) { "$Name ($($Folders[$Name]))" }
+}
+if ($Shared) { throw "The scratch root ($Scratch) is, holds or sits inside $($Shared -join '; '). Nothing was changed; choose a team folder that is not named atk-scratch." }
 'The folders do not overlap: ' + ($Full.Values -join '; ')
 ```
 
@@ -860,6 +867,15 @@ foreach ($Seat in $Seats) {
     $Names[$Seat.Name] = $Seat.Name
     if ($Seat.Cli -eq 'claude' -and $Mode -notin 'auto', 'bypassPermissions') {
         throw "The $Mode mode cannot run a seat that nobody watches: this script starts Claude seats only in auto or bypassPermissions mode. Nothing was started; choose one of them, or use the manual route (step 10a has a strict profile)."
+    }
+}
+# The scratch root is granted to every Codex seat: it may not be the team folder or a seat's folder, hold one or sit
+# inside one. Compared on the full paths written in, before anything is looked at.
+$Root = $Scratch.TrimEnd('\', '/') + '\'
+foreach ($Path in @($Team) + @($Seats | ForEach-Object { $_.Cwd })) {
+    $Folder = $Path.TrimEnd('\', '/') + '\'
+    if ($Root.StartsWith($Folder, [System.StringComparison]::OrdinalIgnoreCase) -or $Folder.StartsWith($Root, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "The scratch root ($Scratch) is, holds or sits inside $Path. Nothing was started; choose a team folder that is not named atk-scratch."
     }
 }
 # The team folder, the folders above it and the folders this script writes in or grants may not be links to another

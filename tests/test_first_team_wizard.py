@@ -1489,6 +1489,35 @@ def test_6_the_team_folder_is_asked_for_as_a_full_path() -> None:
     assert "The wizard refuses any other value" in prose
 
 
+# The review bot on #1010 (4805171004): with a team folder named atk-scratch (in any case), the scratch root next to it
+# IS the team folder, and every Codex seat would be granted the whole team. W8 and the start script refuse it first.
+SCRATCH_REFUSAL = "The scratch root"
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's folder check is PowerShell; checked on Windows")
+@pytest.mark.parametrize("lead", ["atk-scratch", "ATK-Scratch"], indirect=True)
+def test_2_a_scratch_root_that_is_the_team_folder_stops_the_wizard_before_any_change(lead) -> None:
+    before = _tree(lead.team)
+    result = lead.walk()
+    scratch = lead.team.parent / "atk-scratch"  # the scratch root next to the team folder: the team folder itself
+    assert result.startswith(f"stop: {SCRATCH_REFUSAL} ({scratch})") and "Nothing was changed" in result, result
+    assert "the team folder" in result and lead.ran == [] and lead.git == [] and _tree(lead.team) == before
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+def test_5_a_start_script_whose_scratch_root_is_the_team_folder_stops_before_anything(lead, tmp_path) -> None:
+    _script, status = _lock_script(lead, tmp_path)
+    team = tmp_path / "ATK-Scratch"  # the full path written in; its scratch root is itself
+    script = _write_start_script(lead, tmp_path, team)
+    log = tmp_path / "lookups.log"
+    env = {**_script_env(tmp_path), "LOOKUP_LOG": str(log)}
+    code, out = _run(script, f"{status}; {START_STAND_IN}; {LOOKUP_SPY}", env)
+    scratch = tmp_path / "atk-scratch"
+    assert code != 0 and f"{SCRATCH_REFUSAL} ({scratch})" in out and "Nothing was started" in out, out
+    assert "STAND-IN START" not in out and _lookups(log) == [], out
+    assert not (team / "logs").exists() and not (team / "pids").exists()  # the build made atk-scratch; nothing in it
+
+
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's folder check is PowerShell; checked on Windows")
 def test_2_the_folder_check_looks_at_nothing_below_a_parent_that_is_a_link(lead, tmp_path) -> None:
     seats = lead.team / "seats"
