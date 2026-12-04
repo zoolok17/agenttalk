@@ -2799,6 +2799,35 @@ def _run(script: Path, stand_ins: str, env: dict, script_args: str = "") -> tupl
     return run.returncode, run.stdout + run.stderr
 
 
+# The sweep on #1010 (path types): a file the start script writes that exists as a folder, or a seat's folder that is
+# an ordinary file, stopped it only at that seat's launch, after other seats had started. It now refuses them first.
+SCRIPT_WRITES_REFUSAL = "A file this script writes is a folder"
+SCRIPT_PATHS = {
+    "a seat's log": ("logs\\claude-dev-1.out.log", "folder"),
+    "a seat's pid record": ("pids\\codex-rev.pid", "folder"),
+    "the run lock": (".agenttalk\\start-team.lock", "folder"),
+    "a seat's folder": ("seats\\claude-dev-2", "file"),
+}
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+@pytest.mark.parametrize("where", list(SCRIPT_PATHS))
+def test_5_a_wrong_kind_of_path_stops_the_start_script_before_any_launch(lead, tmp_path, where) -> None:
+    script, status = _lock_script(lead, tmp_path)
+    rel, kind = SCRIPT_PATHS[where]
+    path = lead.team / rel
+    if kind == "folder":
+        path.mkdir(parents=True)
+        message = f"{SCRIPT_WRITES_REFUSAL}: {path}."
+    else:
+        shutil.rmtree(path)
+        path.write_bytes(b"an ordinary file\r\n")
+        message = f"A folder is an ordinary file, not a folder: {path}."
+    code, out = _run(script, f"{status}; {START_STAND_IN}", _script_env(tmp_path))
+    assert code != 0 and message in out and "Nothing was started" in out, out
+    assert "STAND-IN START" not in out, out
+
+
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
 def test_5_a_run_that_dies_right_after_a_launch_leaves_a_record_that_stops_the_next_run(lead, tmp_path) -> None:
     script, status = _lock_script(lead, tmp_path)

@@ -933,6 +933,13 @@ foreach ($Path in $Parents + @($Seats | ForEach-Object { Join-Path $Scratch $_.N
         throw "A folder is an ordinary file, not a folder: $Path. Nothing was started; the file was not moved or removed."
     }
 }
+# The files this script writes may not exist as folders: the run lock, and each seat's pid record and logs.
+$Writes = @((Join-Path $Team '.agenttalk\start-team.lock')) + @($Seats | ForEach-Object { "$Team\pids\$($_.Name).pid"; "$Team\logs\$($_.Name).out.log"; "$Team\logs\$($_.Name).err.log" })
+foreach ($Path in $Writes) {
+    if (Test-Path -LiteralPath $Path -PathType Container) {
+        throw "A file this script writes is a folder: $Path. Nothing was started; the folder was not moved or removed."
+    }
+}
 # Every path is read as itself (-LiteralPath, or .NET): a [ or ] in a folder name is not a pattern.
 foreach ($dir in (Join-Path $Team 'logs'), (Join-Path $Team 'pids'), $Scratch) { [void][System.IO.Directory]::CreateDirectory($dir) }
 # Every seat is checked before any starts, and a seat starts only when its absence is proven: never started with no
@@ -989,6 +996,9 @@ try {
         }
         if ($Item -and ($Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
             throw "A folder is a link to another place (a junction or a symbolic link): $Path. Nothing was started; the link was not followed, removed or changed."
+        }
+        if ($Item -and -not $Item.PSIsContainer) {
+            throw "A folder is an ordinary file, not a folder: $Path. Nothing was started; the file was not moved or removed."
         }
     }
     # W8's folder check again, for the seats to start: no two folders the same or one inside another (either way); a
