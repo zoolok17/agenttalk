@@ -1321,35 +1321,63 @@ def _team_as_link(team: Path, tmp_path: Path) -> Path:
     return real
 
 
+# The maintainers' short look on #1010: a junction ABOVE the team folder also passed W8. The checks now look at every
+# folder above the team folder first, from the drive down, and stop at the first link.
+def _link_at(where: str, lead: Lead, tmp_path: Path) -> tuple[Path, Path]:
+    """A junction at the team folder, or at its parent (the team folder then reached through it; `lead.team` follows).
+    Returns (the junction, its target)."""
+    if where == "the team folder":
+        return lead.team, _team_as_link(lead.team, tmp_path)
+    real = tmp_path / "real-parent"
+    real.mkdir()
+    shutil.move(str(lead.team), str(real / lead.team.name))
+    link = tmp_path / "linked-parent"
+    _junction(link, real)
+    lead.team = link / lead.team.name
+    return link, real
+
+
+def _above(path: Path) -> list[str]:
+    """Every folder above `path`, from the drive down, as the checks look them up."""
+    return [str(p) for p in reversed(path.parents)]
+
+
+def _tree(folder: Path) -> list[str]:
+    return sorted(str(p.relative_to(folder)) for p in folder.rglob("*"))
+
+
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's folder check is PowerShell; checked on Windows")
 @pytest.mark.parametrize("in_target", [None, "CLAUDE.md"])
-def test_2_a_team_folder_that_is_a_link_stops_the_wizard_before_any_change(lead, tmp_path, in_target) -> None:
-    """The whole of W8, with the spy on its folder check and the lead's own lookups recorded: the team folder is the
-    only thing looked up, even with an instruction file in the link's target."""
-    real = _team_as_link(lead.team, tmp_path)
+@pytest.mark.parametrize("where", ["the team folder", "its parent"])
+def test_2_a_team_folder_that_is_a_link_stops_the_wizard_before_any_change(lead, tmp_path, where, in_target) -> None:
+    """The whole of W8, with the spy on its folder check and the lead's own lookups recorded: the folders above the
+    link and the link itself are the only things looked up, even with an instruction file in the team folder behind
+    the link."""
+    link, real = _link_at(where, lead, tmp_path)
     if in_target:
-        (real / in_target).write_text("someone else's rules\n", encoding="utf-8")
-    before = sorted(p.name for p in real.iterdir())
+        (real if link == lead.team else real / lead.team.name).joinpath(in_target).write_text("rules\n", "utf-8")
+    before = _tree(real)
     lead.spy_env = {**_script_env(tmp_path), "LOOKUP_LOG": str(tmp_path / "lookups.log")}
     result = lead.walk()
-    assert result.startswith("stop: A folder is a link to another place") and f"{lead.team}." in result, result
-    assert lead.looked == [str(lead.team)], lead.looked  # the team folder, and nothing inside it
-    assert lead.ran == [] and lead.git == [] and sorted(p.name for p in real.iterdir()) == before
+    assert result.startswith("stop: A folder is a link to another place") and f"{link}." in result, result
+    assert lead.looked == [*_above(link), str(link)], lead.looked  # the link, and nothing inside it
+    assert lead.ran == [] and lead.git == [] and _tree(real) == before
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
-def test_5_a_team_folder_that_is_a_link_stops_the_start_script_before_anything(lead, tmp_path) -> None:
-    script, status = _lock_script(lead, tmp_path)
-    real = _team_as_link(lead.team, tmp_path)
-    before = sorted(p.name for p in real.iterdir())
+@pytest.mark.parametrize("where", ["the team folder", "its parent"])
+def test_5_a_team_folder_that_is_a_link_stops_the_start_script_before_anything(lead, tmp_path, where) -> None:
+    _script, status = _lock_script(lead, tmp_path)
+    link, real = _link_at(where, lead, tmp_path)
+    before = _tree(real)
     log = tmp_path / "lookups.log"
     env = {**_script_env(tmp_path), "LOOKUP_LOG": str(log)}
-    code, out = _run(script, f"{status}; {START_STAND_IN}; {LOOKUP_SPY}", env)
-    assert code != 0 and "A folder is a link to another place" in out and "Nothing was started" in out, out
-    assert "STAND-IN START" not in out, out
+    code, out = _run(lead.team / "start-team.ps1", f"{status}; {START_STAND_IN}; {LOOKUP_SPY}", env)
+    assert code != 0 and "A folder is a link to another place" in out and f"{link}." in out, out
+    assert "Nothing was started" in out and "STAND-IN START" not in out, out
     looked = _lookups(log)
-    assert looked == [str(lead.team)], looked  # the team folder, and nothing below it
-    assert _is_link(lead.team) and sorted(p.name for p in real.iterdir()) == before
+    assert looked == [*_above(link), str(link)], looked  # the link, and nothing below it
+    assert _is_link(link) and _tree(real) == before
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's folder check is PowerShell; checked on Windows")
