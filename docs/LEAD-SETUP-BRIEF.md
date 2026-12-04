@@ -344,11 +344,7 @@ any seat, or for you, to widen a permission.
 
 ### W8. Build, only after the yes
 
-**Before anything else, check the team folder itself.** If it holds an instruction file (`CLAUDE.md`,
-`CLAUDE.local.md` or `AGENTS.md`), stop and explain, before any change: Claude Code reads such a file in every folder
-below it, so each seat would take it as its own rules. Never move, edit or remove it.
-
-**Then check the folders, still before any change.** Run this block with one `$Folders['<seat>']` line for each
+**Before anything else, check the folders.** Run this block with one `$Folders['<seat>']` line for each
 seat, with `<team>\seats\<seat>` in place of `<seat folder>`. It stops if the team folder itself, `<team>\seats`,
 `<team>\lead` or a seat's
 folder, or a folder the team writes in or the start script grants (`<team>\.agenttalk`, `<team>\logs`,
@@ -389,6 +385,11 @@ $Overlaps = foreach ($A in $Full.Keys) {
 if ($Overlaps) { throw ('The folders overlap: ' + ($Overlaps -join '; ') + '. Nothing was changed.') }
 'The folders do not overlap: ' + ($Full.Values -join '; ')
 ```
+
+**Then check the team folder itself, still before any change.** If it holds an instruction file (`CLAUDE.md`,
+`CLAUDE.local.md` or `AGENTS.md`), stop and explain: Claude Code reads such a file in every folder below it, so each
+seat would take it as its own rules. Never move, edit or remove it. This comes after the folder check because looking
+for a file inside a team folder that is a link would already read through the link.
 
 **First, if the team folder already holds a store, read it and change nothing:**
 

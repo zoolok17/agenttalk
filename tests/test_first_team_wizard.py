@@ -47,12 +47,12 @@ RULE_SEAT_CHECK = (
 )
 RULE_FILES = "**Write only files that do not exist yet.**"
 # Claude Code reads every CLAUDE.md above its working folder: an instruction file above the seats is read by them too.
-RULE_TEAM_FOLDER_CLEAN = "**Before anything else, check the team folder itself.**"
+RULE_TEAM_FOLDER_CLEAN = "**Then check the team folder itself, still before any change.**"
 RULE_LEAD_FOLDER = "your own block as the instruction file in your own folder, `<team>\\lead`"
 INSTRUCTION_FILES = ("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md")
 RULE_MODES = "**The wizard offers only these modes:**"
 RULE_GIT_EVERY_TIME = "**Run this Git step every time,**"
-RULE_FOLDER_CHECK = "**Then check the folders, still before any change.**"
+RULE_FOLDER_CHECK = "**Before anything else, check the folders.**"
 RULE_DEFAULT_FOLDERS = "this wizard offers no other folders"
 RULE_W3_ASK = "**If your human said no in W1, ask again here.**"
 RULE_UNIQUE_NAMES = "**Every name must be its own:**"
@@ -507,6 +507,8 @@ class Lead:
         self.lead, self.seats = names[0], names[1:]
         self.ran: list[list[str]] = []
         self.git: list[list[str]] = []  # the Git commands of W8's Codex-folder step, as run
+        self.looked: list[str] = []  # W8's lookups inside the team folder, in order: the lead's own and the spy's
+        self.spy_env: dict | None = None  # with LOOKUP_LOG set: W8's folder check runs under LOOKUP_SPY
 
     def role(self, seat: str) -> str:
         return "reviewer" if seat == self.shape["Reviewer"] else "builder"
@@ -515,8 +517,21 @@ class Lead:
         return Path(self.folders.get(seat, self.team / "seats" / seat))
 
     def folder_check(self) -> tuple[int, str]:
-        """W8's folder check, run by the real PowerShell with every seat's folder (one line per seat)."""
-        return _folder_check(self.team, {seat: self.folders.get(seat, str(self.folder(seat))) for seat in self.seats})
+        """W8's folder check, run by the real PowerShell with every seat's folder (one line per seat). With `spy_env`
+        it runs under LOOKUP_SPY, and the folders it looked up are added to `looked`."""
+        folders = {seat: self.folders.get(seat, str(self.folder(seat))) for seat in self.seats}
+        if self.spy_env is None:
+            return _folder_check(self.team, folders)
+        code, out = _folder_check(self.team, folders, LOOKUP_SPY, self.spy_env)
+        log = Path(self.spy_env["LOOKUP_LOG"])
+        self.looked += _lookups(log)
+        log.unlink(missing_ok=True)
+        return code, out
+
+    def look(self, path: Path) -> Path:
+        """A lookup the lead makes itself inside the team folder, recorded in `looked`."""
+        self.looked.append(str(path))
+        return path
 
     def values(self, **more) -> dict:
         return {"team": str(self.team), "lead": self.lead, **more}
@@ -593,15 +608,18 @@ class Lead:
         if self.folders and RULE_DEFAULT_FOLDERS in _prose():  # W6: the default folders, and the manual route
             self.answers.append("each seat keeps <team>\\seats\\<seat>; the manual route (step 3d) supports others")
             self.folders = {}
-        if RULE_TEAM_FOLDER_CLEAN in _prose():
-            for name in INSTRUCTION_FILES:
-                if (self.team / name).exists():
-                    return f"conflict: {name} in the team folder sits above the seats"
-        if WINDOWS_PWSH and RULE_FOLDER_CHECK in _prose():
-            code, out = self.folder_check()
-            if code != 0:
-                return "stop: " + out.strip()
-        existed = (self.team / ".agenttalk").is_dir()
+        # W8's two first checks, in the text's order: the folder check, and the team folder's instruction files.
+        prose = _prose()
+        for rule in sorted((r for r in (RULE_FOLDER_CHECK, RULE_TEAM_FOLDER_CLEAN) if r in prose), key=prose.index):
+            if rule == RULE_TEAM_FOLDER_CLEAN:
+                for name in INSTRUCTION_FILES:
+                    if self.look(self.team / name).exists():
+                        return f"conflict: {name} in the team folder sits above the seats"
+            elif WINDOWS_PWSH:
+                code, out = self.folder_check()
+                if code != 0:
+                    return "stop: " + out.strip()
+        existed = self.look(self.team / ".agenttalk").is_dir()
         add_lead = False
         if existed:
             decision, add_lead = self.preflight()
@@ -1293,7 +1311,8 @@ def _lookups(log: Path) -> list[str]:
 
 
 # The review bot on #1010: the check started at <team>\seats and never looked at <team> itself, so a team folder that
-# is a link was followed. Both checks now look at the team folder first.
+# is a link was followed. Both checks now look at the team folder first. The Codex reviewer on #1010: W8 then still
+# looked for the instruction files inside the team folder before that check; the folder check now comes first in W8.
 def _team_as_link(team: Path, tmp_path: Path) -> Path:
     """Moves the team folder's contents out and puts a junction to them in its place. Returns the target."""
     real = tmp_path / "real-team"
@@ -1303,18 +1322,19 @@ def _team_as_link(team: Path, tmp_path: Path) -> Path:
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's folder check is PowerShell; checked on Windows")
-def test_2_a_team_folder_that_is_a_link_stops_the_wizard_before_any_change(lead, tmp_path) -> None:
+@pytest.mark.parametrize("in_target", [None, "CLAUDE.md"])
+def test_2_a_team_folder_that_is_a_link_stops_the_wizard_before_any_change(lead, tmp_path, in_target) -> None:
+    """The whole of W8, with the spy on its folder check and the lead's own lookups recorded: the team folder is the
+    only thing looked up, even with an instruction file in the link's target."""
     real = _team_as_link(lead.team, tmp_path)
-    log = tmp_path / "lookups.log"
-    folders = {seat: str(lead.team / "seats" / seat) for seat in SEATS}
-    code, out = _folder_check(lead.team, folders, LOOKUP_SPY, {**_script_env(tmp_path), "LOOKUP_LOG": str(log)})
-    assert code != 0 and "A folder is a link to another place" in out and f"{lead.team}." in out, out
-    looked = _lookups(log)
-    assert looked and looked[0] == str(lead.team), looked  # the team folder first
-    assert not [p for p in looked if p.lower().startswith(str(lead.team).lower() + "\\")], looked
+    if in_target:
+        (real / in_target).write_text("someone else's rules\n", encoding="utf-8")
+    before = sorted(p.name for p in real.iterdir())
+    lead.spy_env = {**_script_env(tmp_path), "LOOKUP_LOG": str(tmp_path / "lookups.log")}
     result = lead.walk()
-    assert result.startswith("stop: A folder is a link to another place") and str(lead.team) in result, result
-    assert lead.ran == [] and lead.git == [] and list(real.iterdir()) == []  # nothing written through the link
+    assert result.startswith("stop: A folder is a link to another place") and f"{lead.team}." in result, result
+    assert lead.looked == [str(lead.team)], lead.looked  # the team folder, and nothing inside it
+    assert lead.ran == [] and lead.git == [] and sorted(p.name for p in real.iterdir()) == before
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
