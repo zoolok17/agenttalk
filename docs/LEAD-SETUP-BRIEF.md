@@ -657,8 +657,9 @@ checked before any starts, so a stop leaves nothing started. Only one run works 
 lock (`.agenttalk\start-team.lock`) from its first look at `status` until it has recorded the last seat it started,
 and a second run meanwhile stops at once and starts nothing; the system frees the lock when a run ends, even if it
 crashed. It reads every path as itself, so a `[` or `]` in a folder name hides no record. There is no stop
-script: stopping is W11. Fill `<env>`
-(the folder of the environment that has agenttalk), `<claude>`, `<codex>` and `<mode>`. The two `Add-Seat` lines are
+script: stopping is W11. Fill `<agenttalk python>` with exactly the full path that `$env:AGENTTALK_PY` names, the
+Python W1 ran `agenttalk --version` with; never build it from a folder (a plain Python install keeps `python.exe` in
+its own folder, an environment in its `Scripts` folder). Fill `<claude>`, `<codex>` and `<mode>` too. The two `Add-Seat` lines are
 patterns: repeat the first for each Claude seat and the second for each Codex seat, with the seat's name for `<claude seat>` or
 `<codex seat>`, and delete a pattern that has no seat. Fill `<seat folder>` with that seat's folder written out in
 full, `<team>\seats\<seat>` (W6). It is the folder the seat runs in, Codex's `-C` and the folder the launch checks
@@ -674,7 +675,7 @@ param([string[]]$ConfirmStopped = @())
 $ConfirmStopped = @($ConfirmStopped | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $ErrorActionPreference = 'Stop'
 $Team = $PSScriptRoot
-$Py = '<env>\Scripts\python.exe'
+$Py = '<agenttalk python>'
 $Claude = '<claude>'
 $Codex = '<codex>'
 $Mode = '<mode>'
@@ -945,7 +946,7 @@ clone.
 #Requires -Version 7
 # check-team.ps1 - shows what status says about each seat. It changes nothing.
 $Team = $PSScriptRoot
-$Py = '<env>\Scripts\python.exe'
+$Py = '<agenttalk python>'
 & $Py -I -m agenttalk --root $Team status
 ```
 

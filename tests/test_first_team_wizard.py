@@ -198,6 +198,7 @@ PATH_LIKE = {
     "clone",
     "rules folder",
     "codex seat folder",
+    "agenttalk python",
     "seat folder",
 }
 # Inline commands in the guide's prose that a person can run in PowerShell. Permission-rule spellings (`Bash(...)`,
@@ -330,6 +331,7 @@ def test_1_no_powershell_example_of_the_guide_runs_a_filled_value(tmp_path) -> N
     paths = {
         "team": str(team),
         "env": str(tmp_path / f"e {HOSTILE}"),
+        "agenttalk python": str(tmp_path / f"py {HOSTILE}" / "python.exe"),
         "git": str(tools / "git.exe"),
         "claude": str(tools / "claude.exe"),
         "full path of claude.exe": str(tools / "claude.exe"),
@@ -359,6 +361,7 @@ def test_1_no_powershell_example_of_the_guide_runs_a_filled_value(tmp_path) -> N
         "key": "a-lesson",
     }
     commands = [paths["git"], paths["claude"], paths["codex"], paths["env"] + r"\Scripts\python.exe"]
+    commands.append(paths["agenttalk python"])
     commands.append(paths["team"] + r"\start-team.ps1")
     prelude = tmp_path / "prelude.ps1"
     prelude.write_text(
@@ -702,7 +705,7 @@ def _render_files(
     shape: dict,
     mode: str,
     *,
-    env: str = "C:\\agenttalk-env",
+    python: str = "C:\\agenttalk-env\\Scripts\\python.exe",
     claude: str = "C:\\tools\\claude.exe",
     codex: str = "C:\\tools\\codex.exe",
     folders: dict | None = None,
@@ -737,9 +740,9 @@ def _render_files(
             _fill(_with_block(_block("seat-block"), shape), {"seat": seat, "role": role, "team": str(team)}) + "\n"
         )
     files[team / "start-team.ps1"] = _start_script(
-        seats, team=team, env=env, claude=claude, codex=codex, mode=mode, folders=folders
+        seats, team=team, python=python, claude=claude, codex=codex, mode=mode, folders=folders
     )
-    files[team / "check-team.ps1"] = _fill(_block("check-script"), _script_values({"env": env})) + "\n"
+    files[team / "check-team.ps1"] = _fill(_block("check-script"), _script_values({"agenttalk python": python})) + "\n"
     return files
 
 
@@ -754,7 +757,7 @@ def _script_values(values: dict) -> dict:
 
 
 def _start_script(
-    seats: list[str], *, team: Path, env: str, claude: str, codex: str, mode: str, folders: dict | None = None
+    seats: list[str], *, team: Path, python: str, claude: str, codex: str, mode: str, folders: dict | None = None
 ) -> str:
     """The start script as the lead fills it: one Add-Seat line per seat, each with that seat's own folder (W6: by
     default the seat's folder under the team's seats folder, or the folder the person chose)."""
@@ -770,7 +773,8 @@ def _start_script(
                 ]
                 break
         else:
-            out.append(_fill(line, _script_values({"env": env, "claude": claude, "codex": codex, "mode": mode})))
+            values = {"agenttalk python": python, "claude": claude, "codex": codex, "mode": mode}
+            out.append(_fill(line, _script_values(values)))
     return "\n".join(out) + "\n"
 
 
@@ -1494,7 +1498,7 @@ def test_5_a_claude_launch_line_hands_exactly_the_chosen_mode_to_the_assistant_t
     lead, tmp_path
 ) -> None:
     assert lead.walk() == "built"
-    script = _start_script(lead.seats, team=lead.team, env="unused", claude="claude", codex="codex", mode="auto")
+    script = _start_script(lead.seats, team=lead.team, python="unused", claude="claude", codex="codex", mode="auto")
     line = _seat_lines(script)["claude-dev-1"]
     recorder = tmp_path / "recorder.py"
     recorder.write_text(RECORDER, encoding="utf-8")
@@ -1559,7 +1563,7 @@ def test_5_the_start_script_asks_status_first_and_starts_no_seat_that_status_sho
         _start_script(
             lead.seats,
             team=lead.team,
-            env=str(agenttalk_env),
+            python=str(agenttalk_env / "Scripts" / "python.exe"),
             claude="claude",
             codex="codex",
             mode="acceptEdits",
@@ -1663,7 +1667,7 @@ def _script_with_a_record(lead: Lead, seat: str, agenttalk_env: Path) -> Path:
         _start_script(
             lead.seats,
             team=lead.team,
-            env=str(agenttalk_env),
+            python=str(agenttalk_env / "Scripts" / "python.exe"),
             claude="claude",
             codex="codex",
             mode="acceptEdits",
@@ -1756,7 +1760,14 @@ def test_5_a_status_call_that_cannot_answer_stops_the_script_before_any_launch(l
     env_dir = tmp_path / "stand-in-env"
     script = lead.team / "start-team.ps1"
     script.write_text(
-        _start_script(lead.seats, team=lead.team, env=str(env_dir), claude="claude", codex="codex", mode="acceptEdits"),
+        _start_script(
+            lead.seats,
+            team=lead.team,
+            python=str(env_dir / "Scripts" / "python.exe"),
+            claude="claude",
+            codex="codex",
+            mode="acceptEdits",
+        ),
         encoding="utf-8",
     )
     output, code = STATUS_ANSWERS[case]
@@ -1832,7 +1843,14 @@ def _run_with_status(
     env_dir = tmp_path / "stand-in-env"
     script = lead.team / "start-team.ps1"
     script.write_text(
-        _start_script(lead.seats, team=lead.team, env=str(env_dir), claude="claude", codex="codex", mode="acceptEdits"),
+        _start_script(
+            lead.seats,
+            team=lead.team,
+            python=str(env_dir / "Scripts" / "python.exe"),
+            claude="claude",
+            codex="codex",
+            mode="acceptEdits",
+        ),
         encoding="utf-8",
     )
     for seat, value in (pids or {}).items():
@@ -2067,7 +2085,7 @@ def _lock_script(
         _start_script(
             lead.seats,
             team=lead.team,
-            env=str(env_dir),
+            python=str(env_dir / "Scripts" / "python.exe"),
             claude="claude",
             codex="codex",
             mode=mode,
@@ -2251,6 +2269,46 @@ def test_5_a_run_that_dies_right_after_a_launch_leaves_a_record_that_stops_the_n
     record = (lead.team / "pids" / "claude-dev-1.pid").read_text(encoding="utf-8")
     assert record.startswith("starting "), record
     assert record.split(" ", 1)[1] in out, out  # when that start began
+
+
+# The maintainers' CI question on #1010: AGENTTALK_PY is the full path of the Python that has agenttalk, which can be a
+# plain install (python.exe in its own folder), an environment (python.exe in Scripts) or another layout. The scripts
+# take exactly that path; none is ever built from a folder.
+def test_5_no_wizard_script_builds_the_python_path_from_a_folder() -> None:
+    section = _section()
+    assert "<env>" not in section, "the wizard builds a Python path from an environment folder"
+    for name in ("start-script", "check-script"):
+        assert "$Py = '<agenttalk python>'" in _block(name).splitlines(), name
+
+
+def _plain_python() -> Path:
+    """The plain install under the Python that runs the tests: python.exe in its own folder, no Scripts\\python.exe."""
+    python = Path(sys.base_prefix) / "python.exe"
+    if not python.is_file() or (python.parent / "Scripts" / "python.exe").exists():
+        pytest.skip(f"no plain Python install layout here ({python})")
+    probe = subprocess.run([str(python), "-I", "-c", "import agenttalk"], capture_output=True, text=True, timeout=120)
+    if probe.returncode != 0:
+        pytest.skip(f"the plain Python here has no agenttalk: {probe.stderr.strip()[-200:]}")
+    return python
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+@pytest.mark.parametrize("layout", ["plain install", "environment"])
+def test_5_the_scripts_run_with_the_python_the_wizard_confirmed(layout, agenttalk_env, lead, tmp_path) -> None:
+    python = _plain_python() if layout == "plain install" else agenttalk_env / "Scripts" / "python.exe"
+    assert lead.walk() == "built"
+    files = _render_files(lead.team, lead.shape, "acceptEdits", python=str(python))
+    for name in ("start-team.ps1", "check-team.ps1"):
+        (lead.team / name).write_text(files[lead.team / name], encoding="utf-8")
+    check = _pwsh(lead.team / "check-team.ps1", _script_env(tmp_path))
+    assert check.returncode == 0, check.stdout + check.stderr
+    for seat in lead.seats:
+        assert _seat_line(check.stdout, seat)
+    run = _run_with_query(lead.team / "start-team.ps1", START_STAND_IN, _script_env(tmp_path))
+    out = run.stdout + run.stderr
+    assert run.returncode == 0, out
+    for seat in lead.seats:
+        assert f"--for {seat} " in out and f"-FilePath {python} " in out, out
 
 
 # --- PowerShell 7 only (the review bot on #1010): run in Windows PowerShell 5.1, the script's record write fails ----
@@ -2501,7 +2559,7 @@ def test_5_on_first_setup_the_real_status_shows_every_seat_never_started_and_the
         _start_script(
             lead.seats,
             team=lead.team,
-            env=str(agenttalk_env),
+            python=str(agenttalk_env / "Scripts" / "python.exe"),
             claude="claude",
             codex="codex",
             mode="acceptEdits",
@@ -2532,7 +2590,7 @@ def test_5_an_empty_waiting_record_in_the_real_status_is_no_running_seat_and_not
         _start_script(
             lead.seats,
             team=lead.team,
-            env=str(agenttalk_env),
+            python=str(agenttalk_env / "Scripts" / "python.exe"),
             claude="claude",
             codex="codex",
             mode="acceptEdits",
@@ -2671,7 +2729,7 @@ def test_5_an_apostrophe_in_any_supplied_path_is_rendered_safely_and_the_scripts
     _winapi.CreateJunction(str(venv), str(env_link))
     try:
         values = {
-            "env": str(env_link),
+            "python": str(env_link / "Scripts" / "python.exe"),
             "claude": r"C:\Users\O'Brien\.local\bin\claude.exe",
             "codex": r"C:\Users\O'Brien\AppData\codex.exe",
         }
