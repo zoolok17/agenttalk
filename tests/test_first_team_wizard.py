@@ -50,6 +50,7 @@ RULE_TEAM_FOLDER_CLEAN = "**Before anything else, check the team folder itself.*
 RULE_LEAD_FOLDER = "your own block as the instruction file in your own folder, `<team>\\lead`"
 INSTRUCTION_FILES = ("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md")
 RULE_NO_DONTASK = "**The wizard does not offer `dontAsk`:**"
+RULE_NO_PLAN = "**Nor does it offer `plan`:**"
 ROLES = {"builder": "builders", "reviewer": "reviewers"}
 # The owner's ten questions and defaults (plan revision 9, section 1.3), word for word.
 QUESTIONS = [
@@ -551,6 +552,8 @@ class Lead:
         """W8, then W13's files. Returns what the lead reports."""
         if self.mode.lower() == "dontask" and RULE_NO_DONTASK in _prose():
             return "stop: dontAsk needs the strict profile of step 10a"
+        if self.mode.lower() == "plan" and RULE_NO_PLAN in _prose():
+            return "stop: plan lets a seat neither change a file nor run a command"
         if RULE_TEAM_FOLDER_CLEAN in _prose():
             for name in INSTRUCTION_FILES:
                 if (self.team / name).exists():
@@ -2101,6 +2104,31 @@ def test_5_dontask_is_refused_before_any_change(mode, tmp_path, capsys) -> None:
     prose = _prose()
     assert RULE_NO_DONTASK in prose and "point to step 10a of the manual route" in prose
     assert "stop before any change" in prose.split(RULE_NO_DONTASK, 1)[1][:600]
+
+
+# The review bot's third look on #1010: in plan mode Claude may not change files or run commands, so a hidden seat
+# can never write its reply draft or run agenttalk reply: the wizard refuses plan exactly like dontAsk.
+@pytest.mark.parametrize("mode", ["plan", "Plan"])
+def test_5_plan_is_refused_before_any_change(mode, tmp_path, capsys) -> None:
+    team = tmp_path / "team one"
+    team.mkdir()
+    lead = Lead(capsys, team, tmp_path / "skills", mode=mode)
+    assert lead.walk() == "stop: plan lets a seat neither change a file nor run a command"
+    assert list(team.iterdir()) == [] and lead.ran == [] and lead.git == []
+    prose = _prose()
+    assert RULE_NO_PLAN in prose
+    assert "stop before any change" in prose.split(RULE_NO_PLAN, 1)[1][:400]
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+@pytest.mark.parametrize("mode", ["plan", "PLAN"])
+def test_5_no_launch_line_can_carry_plan(mode, lead, tmp_path) -> None:
+    script, status = _lock_script(lead, tmp_path, mode=mode)
+    code, out = _run(script, f"{status}; {START_STAND_IN}", _script_env(tmp_path))
+    assert code != 0 and f"The {mode} mode" in out and "Nothing was started" in out, out
+    assert "STAND-IN START" not in out, out
+    for left in ("pids", "logs", ".agenttalk/start-team.lock"):
+        assert not (lead.team / left).exists(), left
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")

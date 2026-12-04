@@ -288,7 +288,8 @@ Ask each question with its proposed default. "Accept all defaults" is one answer
   team, do not ask it. **The wizard does not offer `dontAsk`:** that mode also needs the strict profile of step 10a
   (a rule that allows the agenttalk command, and permission for the reply-draft folder outside the seat's folder),
   which this wizard does not write. If your human asks for it, say why, point to step 10a of the manual route, and
-  stop before any change.
+  stop before any change. **Nor does it offer `plan`:** in plan mode Claude may neither change a file nor run a
+  command, so a seat could never write its reply. If your human asks for it, say why and stop before any change.
 
 ### W7. The plan, then wait for a yes
 
@@ -630,8 +631,8 @@ $Py = '<env>\Scripts\python.exe'
 $Claude = '<claude>'
 $Codex = '<codex>'
 $Mode = '<mode>'
-if ($Mode -eq 'dontAsk') {
-    throw "The dontAsk mode needs the strict profile of step 10a, which this script does not set up. Nothing was started; choose another mode, or use the manual route's step 10a."
+if ($Mode -in 'dontAsk', 'plan') {
+    throw "The $Mode mode cannot run a seat that this script starts: dontAsk needs the strict profile of step 10a, which this script does not set up, and plan lets a seat neither change a file nor run a command, so it could never reply. Nothing was started; choose another mode, or use the manual route's step 10a."
 }
 $Scratch = Join-Path (Split-Path $Team -Parent) 'atk-scratch'
 # Every path is read as itself (-LiteralPath, or .NET): a [ or ] in a folder name is not a pattern.
