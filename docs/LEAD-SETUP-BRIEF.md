@@ -313,8 +313,11 @@ Ask each question with its proposed default. "Accept all defaults" is one answer
   works in, so W8 checks before any change that no folder sits inside another's and that none is a link elsewhere.
   **Every name must be its own:** no two seats, and no seat and you, may share a name, whatever the case of its
   letters (`dev-1` and `Dev-1` are one name), and each must be a valid agenttalk name (letters, digits, `.`, `_` and
-  `-`, starting with a letter or digit, at most 64 characters). Two seats of one name would share one mailbox and one
-  folder. If a name repeats or is not valid, say which and stop before W7;
+  `-`, starting with a letter or digit, at most 64 characters) and not a name agenttalk keeps for itself:
+  `agenttalk-pack` (it signs the lesson packs), whatever the case of its letters; `roster add` refuses it too, but
+  only after W8 has made your store, which leaves a team folder this wizard cannot use again. Two seats of one name
+  would share one mailbox and one folder. If a name repeats, is not valid or is kept for agenttalk, say which and stop
+  before W7;
 - **each tool's full path,** found in W1 or given by your human. Codex installed with the Codex desktop app is never
   on PATH, and Git can be missing or portable: ask for the full path then. The start script uses these paths, so no
   seat depends on a PATH it may not have;

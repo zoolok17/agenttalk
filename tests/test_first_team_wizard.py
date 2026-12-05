@@ -28,7 +28,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 import pytest
 
 from agenttalk import cli
-from agenttalk.store import Store, validate_agent_name
+from agenttalk.store import RESERVED_NEW_AGENT_NAMES, Store, refuse_reserved_new_agent_name, validate_agent_name
 
 REPO = Path(__file__).resolve().parents[1]
 BRIEF = REPO / "docs" / "LEAD-SETUP-BRIEF.md"
@@ -579,6 +579,11 @@ class Lead:
                 if name.casefold() in seen:
                     return f"stop: {seen[name.casefold()]} and {name} are the same name"
                 seen[name.casefold()] = name
+                if RULE_RESERVED_NAMES in _prose():
+                    try:
+                        refuse_reserved_new_agent_name(name)  # what roster add applies, after W8 made the store
+                    except ValueError:
+                        return f"stop: {name} is a name agenttalk keeps for itself"
         if RULE_ONE_REVIEWER in _prose():  # W4: the team size the person asked for
             reviewer = self.shape.get("Reviewer")
             builders = [seat for seat in self.seats if seat != reviewer]
@@ -1016,7 +1021,12 @@ SAME_NAMES = {
     "two seats": ("claude-lead, claude-dev-1, Claude-Dev-1, codex-rev", "claude-dev-1 and Claude-Dev-1 are the same"),
     "a seat and the lead": ("claude-lead, claude-dev-1, CLAUDE-LEAD, codex-rev", "claude-lead and CLAUDE-LEAD are the"),
     "an invalid name": ("claude-lead, dev one, claude-dev-2, codex-rev", "dev one is not a valid seat name"),
+    # The review bot on #1010 (4812085957): roster add refuses a name the product keeps for itself, but only after W8
+    # made the lead's store, which left a partial team this wizard refuses to build again.
+    "a reserved name": ("claude-lead, claude-dev-1, agenttalk-pack, codex-rev", "agenttalk-pack is a name agenttalk"),
+    "a reserved name in capitals": ("claude-lead, AgentTalk-Pack, claude-dev-2, codex-rev", "AgentTalk-Pack is a name"),
 }
+RULE_RESERVED_NAMES = "and not a name agenttalk keeps for itself"
 
 
 @pytest.mark.parametrize("case", list(SAME_NAMES))
@@ -1028,7 +1038,18 @@ def test_2_every_seat_name_must_be_its_own_before_the_plan(case, tmp_path, capsy
     result = lead.walk()
     assert result.startswith("stop: ") and said in result, result
     assert list(team.iterdir()) == [] and lead.ran == []  # nothing changed, nothing ran
-    assert "stop before W7" in _prose().split(RULE_UNIQUE_NAMES, 1)[1][:500]
+    assert "stop before W7" in _prose().split(RULE_UNIQUE_NAMES, 1)[1][:700]
+
+
+def test_2_w6_names_exactly_the_names_the_product_reserves_for_a_new_member() -> None:
+    """W6's rule is the product's own (store.RESERVED_NEW_AGENT_NAMES, which roster add and init apply), not a new one:
+    the text names each reserved name, so a name the product adds later fails here until W6 names it too."""
+    rule = " ".join(_prose().split(RULE_RESERVED_NAMES, 1)[1][:200].split())
+    named = set(re.findall(r"`([^`]+)`", rule.split(";", 1)[0]))
+    assert named == set(RESERVED_NEW_AGENT_NAMES), (named, rule)
+    for name in RESERVED_NEW_AGENT_NAMES:
+        with pytest.raises(ValueError):
+            refuse_reserved_new_agent_name(name.upper())  # whatever the case of its letters, as W6 says
 
 
 # ------------------------------------------------------------------ 2. the walk-through, run twice
