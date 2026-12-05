@@ -211,6 +211,47 @@ def test_rescind_landing_before_publication_is_seen(bus, monkeypatch):
     assert fired and not bus.messages_for("lead")
 
 
+def test_rescind_at_retirement_lock_is_seen(bus, monkeypatch):
+    from contextlib import contextmanager
+
+    old = _send_task(bus, "tk-old")
+    real_lock = bus._retirement_lock
+    fired = []
+
+    @contextmanager
+    def intercept_lock():
+        if not fired:
+            fired.append(True)
+            bus.send(sender="lead", recipient="worker", kind="rescind", body="withdrawn", meta={"request_id": "tk-old"})
+        with real_lock():
+            yield
+
+    monkeypatch.setattr(bus, "_retirement_lock", intercept_lock)
+    with pytest.raises(ValueError, match="rescind"):
+        bus.send(
+            sender="worker",
+            recipient="lead",
+            kind="task-response",
+            body="done",
+            meta={"request_id": "tk-old", "in_reply_to": old.id, "status": "done"},
+        )
+    assert fired and not bus.messages_for("lead")
+
+
+def test_rescinded_request_identified_by_in_reply_to(bus):
+    old = bus.send(sender="lead", recipient="worker", kind="task", body="work", meta={"request_id": "rq-fallback"})
+    bus.send(sender="lead", recipient="worker", kind="rescind", body="withdrawn", meta={"request_id": "rq-fallback"})
+    with pytest.raises(ValueError, match="rescind"):
+        bus.send(
+            sender="worker",
+            recipient="lead",
+            kind="task-response",
+            body="done",
+            meta={"in_reply_to": old.id, "status": "done"},
+        )
+    assert not bus.messages_for("lead")
+
+
 @pytest.mark.parametrize(
     "kind,metadata",
     [
