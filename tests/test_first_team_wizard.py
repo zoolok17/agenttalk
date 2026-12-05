@@ -28,6 +28,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 import pytest
 
 from agenttalk import cli
+from agenttalk import acceptance_registry
 from agenttalk.store import RESERVED_NEW_AGENT_NAMES, Store, refuse_reserved_new_agent_name, validate_agent_name
 
 REPO = Path(__file__).resolve().parents[1]
@@ -590,6 +591,11 @@ class Lead:
                         refuse_reserved_new_agent_name(name)  # what roster add applies, after W8 made the store
                     except ValueError:
                         return f"stop: {name} is a name agenttalk keeps for itself"
+                if RULE_PORTABLE in _prose() and _not_portable(name):
+                    return f"stop: {name} is a name Windows may read as a device or shorten"
+            odd = [part for part in self.team.parts[1:] if RULE_PORTABLE in _prose() and _not_portable(part)]
+            if odd:
+                return f"stop: the team folder's path has a part Windows may read as a device or shorten: {odd[0]}"
         if RULE_ONE_REVIEWER in _prose():  # W4: the team size the person asked for
             reviewer = self.shape.get("Reviewer")
             builders = [seat for seat in self.seats if seat != reviewer]
@@ -1051,7 +1057,7 @@ def test_2_every_seat_name_must_be_its_own_before_the_plan(case, tmp_path, capsy
     result = lead.walk()
     assert result.startswith("stop: ") and said in result, result
     assert list(team.iterdir()) == [] and lead.ran == []  # nothing changed, nothing ran
-    assert "stop before W7" in _prose().split(RULE_UNIQUE_NAMES, 1)[1][:700]
+    assert "stop before W7" in _prose().split(RULE_UNIQUE_NAMES, 1)[1][:1400]
 
 
 def test_2_w6_names_exactly_the_names_the_product_reserves_for_a_new_member() -> None:
@@ -1063,6 +1069,61 @@ def test_2_w6_names_exactly_the_names_the_product_reserves_for_a_new_member() ->
     for name in RESERVED_NEW_AGENT_NAMES:
         with pytest.raises(ValueError):
             refuse_reserved_new_agent_name(name.upper())  # whatever the case of its letters, as W6 says
+
+
+# The review bot on #1010 (4812945270), wider as the maintainers found: NUL as a seat name entered the roster and then
+# failed writing its instruction file, and a team folder named CON passed W8 and failed at Git init. Some device names
+# work on some Windows versions (CON and COM1 seats did launch there), so none is claimed to fail; W6 applies the
+# product's own portable-segment rule (acceptance_registry: a device name with or without an extension, a part that
+# ends with a dot or a space) to every seat name and every part of the team folder's path, before W7; W8 checks the
+# path again before any write. validate_agent_name and refuse_reserved_new_agent_name stay as they are.
+RULE_PORTABLE = "agenttalk's own portable-name rule"
+
+
+def _not_portable(part: str) -> bool:
+    return bool(acceptance_registry._DEVICE.fullmatch(part)) or part.endswith((".", " "))
+
+
+PORTABLE_CASES = {
+    "a seat named NUL": ("claude-lead, NUL, claude-dev-2, codex-rev", "team one", "NUL is a name Windows may read"),
+    "a seat name with an extension": ("claude-lead, con.txt, claude-dev-2, codex-rev", "team one", "con.txt is a name"),
+    "a seat named com0": ("claude-lead, claude-dev-1, com0, codex-rev", "team one", "com0 is a name Windows may"),
+    "a seat name ending with a dot": (
+        "claude-lead, claude-dev-1, claude-dev-2., codex-rev",
+        "team one",
+        "claude-dev-2.",
+    ),
+    "a team folder named CON": (None, "CON", "the team folder's path has a part Windows may read as a device"),
+    "a parent folder aux.d": (None, "aux.d\\team one", "the team folder's path has a part Windows may read"),
+    "a parent folder ending with a dot": (None, "x.\\team one", "the team folder's path has a part Windows may read"),
+}
+
+
+@pytest.mark.parametrize("case", list(PORTABLE_CASES))
+def test_2_a_name_windows_may_read_as_a_device_stops_the_wizard_before_any_change(case, tmp_path, capsys) -> None:
+    seats, where, said = PORTABLE_CASES[case]
+    shape = _table("shapes")[0] if seats is None else {**_table("shapes")[0], "Seats": seats}
+    team = _inside(tmp_path, where)
+    team.parent.mkdir(parents=True, exist_ok=True)  # the model's temporary folder sits beside the team folder
+    lead = Lead(capsys, team, tmp_path / "skills", shape=shape)
+    result = lead.walk()
+    assert result.startswith("stop: ") and said in result, result  # W6, before W7
+    assert not team.exists() and lead.ran == [] and lead.git == []
+    if WINDOWS_PWSH and seats is None:  # and W8's folder check on the team folder's path, before any write
+        code, out = lead.folder_check()
+        assert code != 0 and "Windows may read as a device or shorten" in out and "Nothing was changed" in out, out
+
+
+def test_2_w6_and_w8_use_the_products_portable_segment_rule() -> None:
+    """The rule is the product's (acceptance_registry._DEVICE and the trailing dot or space), not a new one: W8's folder
+    check carries the same pattern, and W6 names it for seat names and every part of the team folder's path."""
+    assert acceptance_registry._DEVICE.pattern in _block("folder-check")
+    rule = " ".join(_prose().split(RULE_PORTABLE, 1)[1][:700].split())
+    for word in ("`CON`", "`NUL`", "`CONIN$`", "`COM0` to `COM9`", "`LPT0` to `LPT9`", "with or without an extension"):
+        assert word in rule, (word, rule)
+    assert "ends with a `.` or a space" in rule, rule
+    flat = " ".join(_prose().split())
+    assert "Each name, and each part of the team folder's path, must also follow " + RULE_PORTABLE in flat
 
 
 # ------------------------------------------------------------------ 2. the walk-through, run twice

@@ -316,8 +316,13 @@ Ask each question with its proposed default. "Accept all defaults" is one answer
   letters (`dev-1` and `Dev-1` are one name), and each must be a valid agenttalk name (letters, digits, `.`, `_` and
   `-`, starting with a letter or digit, at most 64 characters) and not a name agenttalk keeps for itself:
   `agenttalk-pack` (it signs the lesson packs), whatever the case of its letters; `roster add` refuses it too, but
-  only after W8 has made your store, which leaves a team folder this wizard cannot use again. Two seats of one name
-  would share one mailbox and one folder. If a name repeats, is not valid or is kept for agenttalk, say which and stop
+  only after W8 has made your store, which leaves a team folder this wizard cannot use again. Each name, and each
+  part of the team folder's path, must also follow agenttalk's own portable-name rule (the one it applies to the file
+  paths it stages): not a name Windows may read as a device, `CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM0`
+  to `COM9` or `LPT0` to `LPT9` (or `COM` or `LPT` with `¹`, `²` or `³`), whatever the case of its letters and with or
+  without an extension, and not a name that ends with a `.` or a space. Some of these work on one Windows and fail on
+  another, and the failure comes after W8 has made your store. Two seats of one name would share one mailbox and one
+  folder. If a name repeats, is not valid, is kept for agenttalk or breaks the portable-name rule, say which and stop
   before W7;
 - **each tool's full path,** found in W1 or given by your human. Codex installed with the Codex desktop app is never
   on PATH, and Git can be missing or portable: ask for the full path then. The start script uses these paths, so no
@@ -383,6 +388,11 @@ $Team = '<team>'
 if (-not [System.IO.Path]::IsPathFullyQualified($Team) -or $Team -match '^[\\/]{2}[?.][\\/]' -or @($Team -split '[\\/]') -contains '.' -or @($Team -split '[\\/]') -contains '..') {
     throw "The team folder must be a full path that starts with a drive letter (C:\...), with no . or .. parts: $Team. Nothing was changed."
 }
+# Every part of the team folder's path follows agenttalk's portable-name rule (W6, acceptance_registry): no name Windows
+# may read as a device, with or without an extension, and no part that ends with a dot or a space.
+$Device = '(?:con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³]) *?(?:\..*)?\Z'
+$Odd = @(@($Team -split '[\\/]' | Select-Object -Skip 1) | Where-Object { $_ -match ('^' + $Device) -or $_ -match '[. ]$' })
+if ($Odd) { throw "The team folder's path has a part Windows may read as a device or shorten: $($Odd[0]) ($Team). Nothing was changed; choose a team folder whose path has ordinary names only (W6)." }
 # Why a path may name another folder than it spells (refused, never resolved): it is not a plain full path on a local
 # drive, written the way Windows writes it (no network path, no "." or ".." part, no short 8.3 name, no subst or network
 # drive), or a link is on the way. -SkipLinks leaves the links to the folder check, which looks from the drive down.
