@@ -3938,15 +3938,15 @@ CREDENTIALS = re.compile(
 )
 
 
-def _stand_ins(folder: Path, present: dict[str, str], native_claude: bool = False) -> Path:
-    """Stand-in programs that answer only their version command and record every call. With ``native_claude``, Claude
-    Code is a real program, claude.exe (a copy of Windows' own curl.exe, which answers --version, or where.exe, which
-    fails it), as W1a requires: a claude.cmd shim is not offered."""
+def _stand_ins(folder: Path, present: dict[str, str], native_claude: bool = False, native_codex: bool = False) -> Path:
+    """Stand-in programs that answer only their version command and record every call. With ``native_claude`` or
+    ``native_codex``, Claude Code or Codex is a real program, claude.exe or codex.exe (a copy of Windows' own curl.exe,
+    which answers --version, or where.exe, which fails it), as W1a requires: a .cmd shim is not offered."""
     folder.mkdir(parents=True, exist_ok=True)
     for name, behaviour in present.items():
-        if name == "claude" and native_claude:
+        if (name == "claude" and native_claude) or (name == "codex" and native_codex):
             program = "curl.exe" if behaviour == "answers" else "where.exe"
-            shutil.copyfile(Path(os.environ["SystemRoot"]) / "System32" / program, folder / "claude.exe")
+            shutil.copyfile(Path(os.environ["SystemRoot"]) / "System32" / program, folder / f"{name}.exe")
             continue
         program = folder / f"{name}.py"
         program.write_text(
@@ -4013,10 +4013,14 @@ def _detect(folder: Path, *, consent: bool, tmp: Path) -> tuple[dict[str, str], 
 
 
 SHIM_SUFFIXES = (".cmd", ".bat", ".ps1")
+RULE_CODEX_EXE = "**Codex must be `codex.exe` itself.**"
 
 
-def _is_claude_shim(name: str, path: str) -> bool:
-    return name == "claude" and Path(path or "").suffix.lower() in SHIM_SUFFIXES
+def _is_shim(name: str, path: str) -> bool:
+    """A shim W1a does not offer: Claude Code's always; Codex's while the text has the Codex rule."""
+    if name == "codex" and RULE_CODEX_EXE not in _prose():
+        return False
+    return name in ("claude", "codex") and Path(path or "").suffix.lower() in SHIM_SUFFIXES
 
 
 def _classify(check: str, says: str, shim: bool = False) -> tuple[str, bool]:
@@ -4141,11 +4145,11 @@ EXPECTED = {
 @pytest.mark.parametrize("case", list(CASES))
 def test_9_which_assistants_the_person_has(case, tmp_path, capsys) -> None:
     present, consent, says = CASES[case]
-    folder = _stand_ins(tmp_path / "bin", present, native_claude=True)
+    folder = _stand_ins(tmp_path / "bin", present, native_claude=True, native_codex=True)
     checks, found = _detect(folder, consent=consent, tmp=tmp_path)
     reports, confirmed = {}, set()
     for name in ("claude", "codex"):
-        reports[name], offered = _classify(checks[name], says[name], _is_claude_shim(name, found.get(name)))
+        reports[name], offered = _classify(checks[name], says[name], _is_shim(name, found.get(name)))
         if offered:
             confirmed.add(name)
     want_reports, want_shape = EXPECTED[case]
@@ -4171,17 +4175,32 @@ def test_9_which_assistants_the_person_has(case, tmp_path, capsys) -> None:
 
 
 # The review bot on #1010 (4809591201): agenttalk wrap cannot start a Claude Code shim (claude.cmd, .bat or .ps1) for a
-# seat, so every Claude seat would park config-blocked. A shim found on PATH is not offered; Codex's shims stay fine.
+# seat, so every Claude seat would park config-blocked. A shim found on PATH is not offered.
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the detection lines are PowerShell; checked on Windows")
 @pytest.mark.parametrize("says", ["signed in", "nothing yet"])
 def test_9_a_claude_code_shim_is_not_offered(says, tmp_path) -> None:
-    folder = _stand_ins(tmp_path / "bin", {"claude": "answers", "codex": "answers"})  # claude.cmd and codex.cmd
+    folder = _stand_ins(tmp_path / "bin", {"claude": "answers", "codex": "answers"}, native_codex=True)  # claude.cmd
     checks, found = _detect(folder, consent=True, tmp=tmp_path)
     assert Path(found["claude"]).suffix.lower() == ".cmd", found
-    report, offered = _classify(checks["claude"], says, _is_claude_shim("claude", found["claude"]))
+    report, offered = _classify(checks["claude"], says, _is_shim("claude", found["claude"]))
     assert not offered and "shim" in report and "claude.exe" in report, report
-    assert _classify(checks["codex"], "signed in", _is_claude_shim("codex", found["codex"]))[1]
+    assert _classify(checks["codex"], "signed in", _is_shim("codex", found["codex"]))[1]  # codex.exe is offered
     assert "**Claude Code must be `claude.exe` itself.**" in _prose()
+
+
+# The review bot on #1010 (4812085933): agenttalk wrap's launch preflight resolves a Codex shim only for the npm
+# package's own folder layout and refuses every other .cmd, .bat or .ps1 shim, so a Codex seat started through one
+# would park on its first turn. Slice 1 offers Codex only as codex.exe itself, as it does Claude Code (claude.exe).
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the detection lines are PowerShell; checked on Windows")
+@pytest.mark.parametrize("says", ["signed in", "nothing yet"])
+def test_9_a_codex_shim_is_not_offered(says, tmp_path) -> None:
+    folder = _stand_ins(tmp_path / "bin", {"claude": "answers", "codex": "answers"}, native_claude=True)  # codex.cmd
+    checks, found = _detect(folder, consent=True, tmp=tmp_path)
+    assert Path(found["codex"]).suffix.lower() == ".cmd", found
+    report, offered = _classify(checks["codex"], says, _is_shim("codex", found["codex"]))
+    assert not offered and "shim" in report and "codex.exe" in report, report
+    assert _classify(checks["claude"], "signed in", _is_shim("claude", found["claude"]))[1]  # claude.exe is offered
+    assert RULE_CODEX_EXE in _prose()
 
 
 # The review bot on #1010: the lead is started by hand, without AGENTTALK_SELF, and the bundled lead skills then fall

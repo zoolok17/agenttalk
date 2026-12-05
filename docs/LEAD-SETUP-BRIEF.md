@@ -168,7 +168,7 @@ Before you offer anything, report each assistant in exactly one of these ways:
 | found | failed | anything else | program found; version check failed | no |
 | found | declined | signed in | version not checked (you declined); use confirmed by you | yes |
 | found | declined | anything else | version not checked (you declined); signed-in use unknown | no |
-| found as a shim | anything | anything | program found as a shim, not claude.exe: give the full path of claude.exe | no |
+| found as a shim | anything | anything | program found as a shim, not claude.exe or codex.exe: give the full path of the program itself | no |
 
 - A version command cannot tell signed-in use from signed-out, so an answer alone is "signed-in use unknown".
 - **Only confirmed assistants are offered.** "Unknown" is never the detected default, and "accept all defaults"
@@ -179,7 +179,11 @@ Before you offer anything, report each assistant in exactly one of these ways:
   in front of the program), report it as found as a shim and do not offer Claude Code: `agenttalk wrap` cannot start
   a Claude shim for a seat, so every Claude seat would stop on its first message. Ask your human for the full path of
   `claude.exe` (Claude Code's own installer puts it in `%USERPROFILE%\.local\bin`) and check that path instead.
-  Codex's shims are fine: wrap finds the program behind them.
+- **Codex must be `codex.exe` itself.** If the lookup finds `codex.cmd`, `codex.bat` or `codex.ps1` (a shim in
+  front of the program), report it as found as a shim and do not offer Codex: `agenttalk wrap` starts a Codex shim
+  only for one npm folder layout and refuses every other, so a Codex seat started through a shim could stop on its
+  first message. Ask your human for the full path of `codex.exe` (an npm install keeps it inside its
+  `node_modules\@openai\codex` folder, under `vendor\x86_64-pc-windows-msvc\bin`) and check that path instead.
 
 What you propose depends on the confirmed assistants:
 
