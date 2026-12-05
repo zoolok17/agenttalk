@@ -48,7 +48,7 @@ too. Cancellation is requester-only; show the blocker reason:
 
 Pin candidate `work_head` and approved repository alias before review. Dispatch
 intended parallel reads before interpreting GO: only dispatched reads are known.
-Reviews use GO/FIX/HOLD (case-insensitive); design/build/fix use done. Retire
+Reviews (stages read, delta, sweep) use GO/FIX/HOLD (case-insensitive); a review of a plan or design is dispatched as stage=read. Design, build and fix use done. Retire
 READY/NOT READY. Require typed terminal status too; GO/done is not merged.
 Missing verdict is not success. Body-only reply drafts retain status=done but
 publish **verdict missing**, exactly like CLI replies without verdict metadata.

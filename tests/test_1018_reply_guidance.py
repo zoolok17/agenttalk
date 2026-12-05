@@ -2,7 +2,8 @@
 
 import pytest
 
-from agenttalk import cli
+from agenttalk import cli, gates, work_board, work_tags
+from agenttalk.install_skills import SKILLS_ROOT
 from agenttalk.store import Store
 
 
@@ -50,7 +51,7 @@ def test_design_task_unrecognized_verdict_names_accepted_verdict(task, capsys):
     assert result == 0
     reply = task.messages_for("lead")[-1]
     assert reply.meta["stage"] == "design"
-    guidance = str(reply.meta.get("verdict_issue", "")) + " " + output.err
+    guidance = output.err
     assert "done" in guidance.lower()
 
 
@@ -60,3 +61,223 @@ def test_task_reply_with_review_status_shows_accepted_review_form(task, capsys):
     error = capsys.readouterr().err
     assert result == 2
     assert "status=done" in error and "verdict=FIX" in error
+
+
+@pytest.mark.parametrize("stage", work_tags.STAGES)
+def test_hint_uses_inherited_stage_and_preserves_stored_issue(task, capsys, stage):
+    opener = _opener(task, stage)
+    raw = "done" if stage in work_tags.REVIEWS else "FIX"
+    assert _reply(task, opener, "status=done", "verdict=" + raw) == 0
+    output = capsys.readouterr()
+    saved = task.messages_for("lead")[-1]
+    assert saved.meta["verdict_issue"] == "unrecognized verdict"
+    assert work_tags.reply_verdict("task-response", stage, "done", raw)[1] == "unrecognized verdict"
+    assert stage in output.err
+    for accepted in ["GO", "FIX", "HOLD"] if stage in work_tags.REVIEWS else ["done"]:
+        assert accepted in output.err
+
+
+def test_unknown_stage_hint_does_not_claim_done_is_accepted():
+    hint = work_tags.verdict_hint("unknown", "FIX")
+    assert "unknown" in hint
+    assert "takes done" not in hint
+
+
+@pytest.mark.parametrize("verdict", ["done", None])
+def test_valid_or_missing_verdict_has_no_note(task, capsys, verdict):
+    opener = _opener(task, "design")
+    meta = ["status=done"] + (["verdict=" + verdict] if verdict else [])
+    assert _reply(task, opener, *meta) == 0
+    assert "does not fit" not in capsys.readouterr().err
+
+
+def test_note_escapes_controls_on_one_line(task, capsys):
+    opener = _opener(task, "design")
+    assert _reply(task, opener, "status=done", "verdict=FIX\n\x1b[31m") == 0
+    error = capsys.readouterr().err
+    assert "\\n" in error and "\\u001b" in error
+    assert len(error.splitlines()) == 1
+
+
+def test_dry_run_has_no_success_note(task, capsys):
+    opener = _opener(task, "design")
+    assert (
+        cli.main(
+            [
+                "--root",
+                str(task.root),
+                "reply",
+                "--from",
+                "worker",
+                "--to-id",
+                opener.id,
+                "--kind",
+                "task-response",
+                "--dry-run",
+                "--meta",
+                "status=done",
+                "--meta",
+                "verdict=FIX",
+            ]
+        )
+        == 0
+    )
+    assert "does not fit" not in capsys.readouterr().err
+    assert not task.messages_for("lead")
+
+
+def test_send_note_and_quiet_print_id(task, capsys):
+    opener = _opener(task, "design")
+    result = cli.main(
+        [
+            "--root",
+            str(task.root),
+            "send",
+            "--from",
+            "worker",
+            "--to",
+            "lead",
+            "--kind",
+            "task-response",
+            "-m",
+            "done",
+            "--meta",
+            "request_id=tk-test",
+            "--meta",
+            "status=done",
+            "--meta",
+            "verdict=FIX",
+            "--quiet",
+            "--print-id",
+        ]
+    )
+    output = capsys.readouterr()
+    assert result == 0
+    saved = task.messages_for("lead")[-1]
+    assert output.out == saved.id + "\n"
+    assert "design" in output.err and "done" in output.err
+    assert saved.meta["verdict_issue"] == "unrecognized verdict"
+    assert opener.meta["stage"] == saved.meta["stage"]
+
+
+def test_send_bad_status_has_guidance_and_writes_nothing(task, capsys):
+    _opener(task, "read")
+    result = cli.main(
+        [
+            "--root",
+            str(task.root),
+            "send",
+            "--from",
+            "worker",
+            "--to",
+            "lead",
+            "--kind",
+            "task-response",
+            "-m",
+            "done",
+            "--meta",
+            "request_id=tk-test",
+            "--meta",
+            "status=rejected",
+        ]
+    )
+    error = capsys.readouterr().err
+    assert result == 2
+    assert "status=done" in error and "verdict=FIX" in error
+    assert not task.messages_for("lead")
+
+
+def test_shared_status_error_is_unchanged():
+    with pytest.raises(ValueError, match="task-response status must be one of") as error:
+        gates.validate_response_status("task-response", {"status": "rejected"})
+    assert "status=done" not in str(error.value)
+
+
+def test_quiet_reply_keeps_stdout_empty_and_board_rejects_verdict(task, capsys):
+    opener = _opener(task, "design")
+    result = cli.main(
+        [
+            "--root",
+            str(task.root),
+            "reply",
+            "--from",
+            "worker",
+            "--to-id",
+            opener.id,
+            "--kind",
+            "task-response",
+            "-m",
+            "done",
+            "--meta",
+            "status=done",
+            "--meta",
+            "verdict=FIX",
+            "--quiet",
+        ]
+    )
+    output = capsys.readouterr()
+    assert result == 0 and output.out == ""
+    assert "does not fit" in output.err
+    board = work_board.reduce(task.valid_messages(), lead="lead")
+    item = next(item for item in board["items"] if item["work_item"] == "sample")
+    assert item["reason"] == "unrecognized verdict"
+
+
+def test_refused_reply_does_not_claim_publication(task, capsys):
+    opener = _opener(task, "design")
+    assert _reply(task, opener, "status=rejected", "verdict=FIX") == 2
+    assert "The reply was sent" not in capsys.readouterr().err
+    assert not task.messages_for("lead")
+
+
+def test_legacy_untagged_reply_has_no_verdict_note(task, capsys):
+    opener = task.send(sender="lead", recipient="worker", kind="task", body="legacy", meta={"request_id": "tk-old"})
+    assert _reply(task, opener, "status=done", "verdict=FIX") == 0
+    assert "does not fit" not in capsys.readouterr().err
+
+
+def test_normal_reply_stdout_is_the_original_render(task, capsys):
+    opener = _opener(task, "design")
+    assert _reply(task, opener, "status=done", "verdict=FIX") == 0
+    output = capsys.readouterr()
+    saved = task.messages_for("lead")[-1]
+    assert output.out == cli.render(saved, header="AGENTTALK :: REPLY  worker -> lead") + "\n"
+    assert "does not fit" in output.err
+
+
+def test_idempotent_reply_has_no_success_note(task, capsys):
+    opener = _opener(task, "design")
+    command = [
+        "--root",
+        str(task.root),
+        "reply",
+        "--from",
+        "worker",
+        "--to-id",
+        opener.id,
+        "--kind",
+        "task-response",
+        "-m",
+        "done",
+        "--meta",
+        "status=done",
+        "--meta",
+        "verdict=FIX",
+        "--operation-nonce",
+        "a" * 32,
+        "--quiet",
+    ]
+    assert cli.main(command) == 0
+    capsys.readouterr()
+    assert cli.main(command) == 0
+    assert "The reply was sent" not in capsys.readouterr().err
+    assert len(task.messages_for("lead")) == 1
+
+
+def test_lead_skill_twins_name_read_stage():
+    lines = []
+    for name in ("claude/agenttalk.lead.md", "codex/agenttalk-lead/SKILL.md"):
+        body = (SKILLS_ROOT / name).read_text(encoding="utf-8")
+        lines.append(next(line for line in body.splitlines() if line.startswith("Reviews (stages")))
+    assert lines[0] == lines[1]
+    assert "stage=read" in lines[0]

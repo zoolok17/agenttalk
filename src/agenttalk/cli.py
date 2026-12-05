@@ -2308,6 +2308,26 @@ def _register_await_reply(store: Store, record: dict | None, *, quiet: bool) -> 
 _THREAD_LOOKUP = "list the threads with: agenttalk threads --json"
 
 
+def _validate_response_status_with_guidance(kind, meta):
+    try:
+        gate_mod.validate_response_status(kind, meta)
+    except ValueError as exc:
+        if kind != "task-response":
+            raise
+        raise ValueError(
+            f"{exc}\nA task reply takes status accepted, declined or done. For a review task, "
+            "answer --meta status=done --meta verdict=FIX (or GO or HOLD); "
+            "for design, build or fix, verdict=done."
+        ) from None
+
+
+def _warn_unrecognized_task_verdict(msg):
+    from agenttalk import work_tags
+
+    if msg.kind == "task-response" and msg.meta.get("verdict_issue") == "unrecognized verdict":
+        sys.stderr.write(work_tags.verdict_hint(msg.meta.get("stage"), msg.meta.get("verdict")) + "\n")
+
+
 def cmd_send(args: argparse.Namespace) -> int:
     # rescind/end have dedicated commands that handle multi-recipient fan-out
     # and anchoring; a hand-rolled `send --kind rescind` would only address one
@@ -2369,7 +2389,7 @@ def cmd_send(args: argparse.Namespace) -> int:
         enabled=bool(getattr(args, "await_reply", False)),
     )
     _warn_missing_request_id(args.kind, meta)
-    gate_mod.validate_response_status(args.kind, meta)
+    _validate_response_status_with_guidance(args.kind, meta)
     gate_mod.validate_review_result_evidence(args.kind, meta)
     owed_notice = _owed_decision_notice(store, sender, recipient, meta.get("request_id"))
     msg = store.send(
@@ -2380,6 +2400,7 @@ def cmd_send(args: argparse.Namespace) -> int:
         subject=args.subject or "",
         meta=meta,
     )
+    _warn_unrecognized_task_verdict(msg)
     minted_id = _after_durable_write(True, minted_id, owed_notice)
     _print_autogen_request_id(args.kind, minted_id, quiet=args.quiet)
     if not args.quiet:
@@ -14210,7 +14231,7 @@ def cmd_reply(args: argparse.Namespace) -> int:
         rid = pc.meta_text(meta["request_id"]) if "request_id" in meta else "(none)"
         print(f"(dry-run) reply {sender} -> {anchor.sender}  thread={rid}  kind={kind}; nothing sent.")
         return 0
-    gate_mod.validate_response_status(kind, meta)
+    _validate_response_status_with_guidance(kind, meta)
     gate_mod.validate_review_result_evidence(kind, meta)
     try:
         if operation_nonce is not None:
@@ -14242,6 +14263,7 @@ def cmd_reply(args: argparse.Namespace) -> int:
             print(f"(reply operation already recorded: id={msg.id})")
         _print_autogen_request_id(kind, minted_id, quiet=args.quiet)
         return 0
+    _warn_unrecognized_task_verdict(msg)
     rows = th.derive_threads(
         messages, agent=sender, cursor=store.cursor(sender),
         closed_rids=_closed_rids(store, sender), retired=set(store.retired_agents()),
