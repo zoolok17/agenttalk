@@ -605,6 +605,12 @@ class Lead:
         claude_seats = [seat for seat in self.seats if not seat.startswith("codex")]
         if claude_seats and offered is not None and self.mode.lower() not in [m.lower() for m in offered]:
             return f"stop: the wizard offers only {', '.join(offered)}"
+        if RULE_PATH_LENGTH in _prose():  # W6: every folder of the team, with the room built below it, within 259
+            room = PATH_ROOM + max(len(seat) for seat in self.seats)
+            folders = [self.team, self.team / "lead", *(self.folder(seat) for seat in self.seats)]
+            long = [folder for folder in folders if len(str(folder)) + room > 259]
+            if long:
+                return f"stop: the folder {long[0]} is too long for what the team builds in it"
         if self.folders and RULE_DEFAULT_FOLDERS in _prose():  # W6: the default folders, and the manual route
             self.answers.append("each seat keeps <team>\\seats\\<seat>; the manual route (step 3d) supports others")
             self.folders = {}
@@ -1489,6 +1495,41 @@ def test_2_a_relative_team_folder_stops_the_wizard_before_any_lookup(lead, tmp_p
     assert result.startswith(f"stop: {FULL_PATH_REFUSAL}"), result
     assert lead.looked == [] and lead.ran == [] and lead.git == [], (lead.looked, lead.ran)
     assert _tree(real) == before
+
+
+# The maintainers' sweep on #1010 (round 13): a valid 240-character team folder name (a 359-character full path)
+# passed W8; init, the roster and the files were made, then Git failed "Filename too long" for the Codex seat and the
+# store stayed. W6 states a conservative limit and W8's Get-PathProblem applies it, before any write, to every folder
+# of the team with room for what is built inside it: Git's own files in a seat's folder (up to about 66 characters)
+# and the store's files in the team folder (up to about 61 plus a seat's name), so 70 plus the longest seat name.
+RULE_PATH_LENGTH = "**Not too long:**"
+PATH_ROOM = 70
+
+
+@pytest.mark.parametrize("over", [0, 1], ids=["at the limit", "one character over"])
+def test_2_a_team_folder_too_long_for_what_the_team_builds_stops_the_wizard_before_any_change(
+    over, tmp_path, capsys
+) -> None:
+    seats = [name.strip() for name in _table("shapes")[0]["Seats"].split(",")][1:]
+    longest = max(len(seat) for seat in seats)
+    limit = 259 - PATH_ROOM - longest - len("\\seats\\") - longest  # the longest folder is a seat's
+    name = limit - len(str(tmp_path)) - 1
+    if name < 1:
+        pytest.skip(f"the test's temporary folder is too long to name a team folder of {limit} characters")
+    team = tmp_path / ("t" * (name + over))
+    assert len(str(team)) == limit + over
+    lead = Lead(capsys, team, tmp_path / "skills")
+    result = lead.walk()
+    if not over:
+        assert result == "built", result  # at the limit W8 builds the team, Git and the store included
+        return
+    assert result == f"stop: the folder {team / 'seats' / seats[0]} is too long for what the team builds in it", result
+    assert not team.exists() and lead.ran == [] and lead.git == []
+    assert limit == 158 and "allows a team folder of up to 158 characters" in " ".join(_prose().split())
+    if WINDOWS_PWSH:  # and W8's Get-PathProblem, before any write
+        code, out = lead.folder_check()
+        assert code != 0 and "too long" in out and "Nothing was changed" in out, out
+        assert not team.exists()
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")

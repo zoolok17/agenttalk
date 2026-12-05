@@ -307,7 +307,10 @@ Ask each question with its proposed default. "Accept all defaults" is one answer
   before it looks at anything: a relative path depends on the folder a command runs in and hides the folders above the
   team folder from the link check, and another spelling of a folder (a subst or network drive, a short name) could
   hide that a temporary folder every Codex seat may write in holds the team. The seat folders, your folder and the
-  scratch root sit under the team folder or beside it, so they follow it;
+  scratch root sit under the team folder or beside it, so they follow it. **Not too long:** each folder of the
+  team, with what is built inside it, must fit in Windows' 259 characters: W8 adds 70 characters and the longest
+  seat name to each folder's full path (room for Git's own files in a seat's folder and the store's files in the team
+  folder), which with the default names allows a team folder of up to 158 characters;
 - the seat names (by default from W1a's table). Each seat works in `<team>\seats\<seat>` and you in `<team>\lead`:
   this wizard offers no other folders. If your human wants another folder for a seat, say that the manual route
   supports it (step 3d) and keep the default. Claude Code reads the instruction file of every folder above the one it
@@ -396,7 +399,9 @@ if ($Odd) { throw "The team folder's path has a part Windows may read as a devic
 # Why a path may name another folder than it spells (refused, never resolved): it is not a plain full path on a local
 # drive, written the way Windows writes it (no network path, no "." or ".." part, no short 8.3 name, no subst or network
 # drive), or a link is on the way. -SkipLinks leaves the links to the folder check, which looks from the drive down.
-function Get-PathProblem([string]$Path, [switch]$SkipLinks) {
+function Get-PathProblem([string]$Path, [switch]$SkipLinks, [int]$Room = 0) {
+    # Not too long (W6): the path and the $Room characters the team builds below it stay within Windows' 259.
+    if ($Path.Length + $Room -gt 259) { return "it is too long: $($Path.Length) characters, and the team builds up to $Room more below it, past Windows' 259" }
     $Parts = @($Path -split '[\\/]')
     if (-not [System.IO.Path]::IsPathFullyQualified($Path)) { return 'it is not a full path' }
     if ($Path -match '^[\\/]') { return 'it is a network path' }
@@ -456,6 +461,11 @@ foreach ($Path in $Writes) {
 }
 $Full = [ordered]@{}
 foreach ($Name in $Folders.Keys) { $Full[$Name] = [System.IO.Path]::GetFullPath($Folders[$Name]).TrimEnd('\', '/') + '\' }
+# Not too long (W6): the team folder, with room for its deepest folder (a seat's, \seats\ and the longest seat name)
+# and for what is built inside each folder (Git's own files, the store's files): 70 characters and the longest name.
+$Longest = (@($Seats | ForEach-Object { $_.Length }) | Measure-Object -Maximum).Maximum
+$Why = Get-PathProblem $Team -SkipLinks -Room (70 + $Longest + '\seats\'.Length + $Longest)
+if ($Why) { throw "The team folder $Team cannot be used: $Why. Nothing was changed; choose a team folder with a shorter full path (W6)." }
 $Overlaps = foreach ($A in $Full.Keys) {
     foreach ($B in $Full.Keys) {
         $Inside = $A -ne $B -and $Full[$B].StartsWith($Full[$A], [System.StringComparison]::OrdinalIgnoreCase)
