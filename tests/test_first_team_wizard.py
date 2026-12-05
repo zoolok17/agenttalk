@@ -4215,13 +4215,12 @@ def test_9_starting_the_lead_again_sets_its_agenttalk_python_and_path(shape_inde
     guide = _fill(_block("guide"), _script_values({**values, "agenttalk python": str(python)}))
     start_again = next(line for line in guide.splitlines() if line.startswith("Start me again"))
     command = start_again.split(": in PowerShell, run ", 1)[1].split(" and start me there", 1)[0]
-    path_line = "$env:PATH = (Split-Path $env:AGENTTALK_PY) + ';' + $env:PATH"
-    assert path_line in README.read_text(encoding="utf-8")  # the README's own line, for every new terminal
-    assert path_line in command and command.index("$env:AGENTTALK_PY = ") < command.index(path_line), command
+    assert command.index("$env:AGENTTALK_PY = ") < command.index("$env:PATH = "), command
     assert "Fill `<agenttalk python>` in the guide" in _prose()
     if not WINDOWS_PWSH:
         return
     (team / "lead").mkdir(parents=True)
+    python.parent.mkdir()  # the Python's own folder goes first on PATH (it has no Scripts folder here)
     show = "; ".join(
         f"[Console]::Out.WriteLine({part})"
         for part in ("$env:AGENTTALK_PY", "($env:PATH -split ';')[0]", "$env:AGENTTALK_SELF", "(Get-Location).Path")
@@ -4238,6 +4237,57 @@ def test_9_starting_the_lead_again_sets_its_agenttalk_python_and_path(shape_inde
     assert run.returncode == 0, run.stdout + run.stderr
     assert run.stdout.splitlines() == [str(python), str(python.parent), lead, str(team / "lead")], run.stdout
     assert not list(tmp_path.rglob("wizard-canary*")), run.stdout  # nothing in a value ran
+
+
+# The Codex reviewer on #1010 (round 11, P1): a plain python.org install keeps python.exe in its own folder and the
+# console scripts, agenttalk.exe among them, in its Scripts folder; a virtual environment keeps both in Scripts. With
+# only the Python's folder on PATH the module form worked and the bare agenttalk command was missing. The restart line
+# puts the Python's folder and its Scripts folder (when it exists) first on PATH, so both forms work in either layout.
+LAYOUTS = {
+    "a virtual environment": ("agenttalk-env\\Scripts\\python.cmd", "agenttalk-env\\Scripts\\agenttalk.cmd"),
+    "a plain python.org install": ("Python314\\python.cmd", "Python314\\Scripts\\agenttalk.cmd"),
+}
+
+
+@pytest.mark.parametrize("layout", list(LAYOUTS))
+def test_9_starting_the_lead_again_runs_bare_agenttalk_and_the_module_form_in_either_layout(layout, tmp_path) -> None:
+    shape = _table("shapes")[0]
+    lead = shape["Seats"].split(",")[0].strip()
+    team = tmp_path / "team one"
+    python, command_file = (_inside(tmp_path / "py root", part) for part in LAYOUTS[layout])
+    values = {"shape": shape["Team"], "mark": shape["Mark"], "team": str(team), "lead": lead}
+    guide = _fill(_block("guide"), _script_values({**values, "agenttalk python": str(python)}))
+    start_again = next(line for line in guide.splitlines() if line.startswith("Start me again"))
+    command = start_again.split(": in PowerShell, run ", 1)[1].split(" and start me there", 1)[0]
+    if WINDOWS_PWSH:
+        _run_restart_line(command, team, python, command_file, tmp_path)
+    assert "'Scripts'" in command, command  # the Scripts folder, not only the Python's own
+
+
+def _run_restart_line(command: str, team: Path, python: Path, command_file: Path, tmp_path: Path) -> None:
+    """The restart line in a PowerShell 7 shell built from scratch, with a Python and an agenttalk stand-in: the bare
+    command and the module form each run, and the bare command is the one in the Python's layout."""
+    (team / "lead").mkdir(parents=True)
+    for stand_in, says in ((python, "PYTHON STAND-IN"), (command_file, "AGENTTALK STAND-IN")):
+        stand_in.parent.mkdir(parents=True, exist_ok=True)
+        stand_in.write_text(f"@echo {says} %*\r\n", encoding="utf-8")
+    check = "agenttalk --version; & $env:AGENTTALK_PY -m agenttalk --version; (Get-Command agenttalk).Source"
+    env = {**_script_env(tmp_path), "SystemDrive": os.environ.get("SystemDrive", "C:")}  # a shell built from scratch
+    run = subprocess.run(  # noqa: S603
+        ["pwsh", "-NoProfile", "-NonInteractive", "-Command", f"{command}; {check}"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=120,
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert run.stdout.splitlines() == [
+        "AGENTTALK STAND-IN --version",
+        "PYTHON STAND-IN -m agenttalk --version",
+        str(command_file),
+    ], run.stdout + run.stderr
 
 
 @pytest.mark.parametrize(
