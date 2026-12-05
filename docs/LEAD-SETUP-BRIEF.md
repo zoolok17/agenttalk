@@ -1189,7 +1189,7 @@ Your team: <shape> (<mark>), in <team>.
 Start it: run pwsh -NoProfile -File '<team>\start-team.ps1'. Run it again after a reboot; it starts nothing twice.
 Is a seat alive? Run pwsh -NoProfile -File '<team>\check-team.ps1': status shows that a seat is alive and when it last did something.
 Does it work? Ask me to send it a fresh question: an answer under its own name shows that it works.
-Start me again: in PowerShell, run Set-Location -LiteralPath '<team>\lead'; $env:AGENTTALK_SELF = '<lead>' and start me there, not in the team folder: my instructions are in that folder, and agenttalk then knows me as <lead>.
+Start me again: in PowerShell, run Set-Location -LiteralPath '<team>\lead'; $env:AGENTTALK_PY = '<agenttalk python>'; $env:PATH = (Split-Path $env:AGENTTALK_PY) + ';' + $env:PATH; $env:AGENTTALK_SELF = '<lead>' and start me there, not in the team folder: my instructions are in that folder, agenttalk then knows me as <lead>, and I use the agenttalk this team was set up with (a new terminal, after a reboot too, needs these lines again).
 A first message: tell me what you want done, and I hand it to a seat.
 Another folder for a seat: this set-up keeps each seat in its own folder under <team>\seats and offers no other folder for a seat; the manual route of the lead set-up brief (step 3d) supports others.
 Set it up again or change it: running the set-up again on this team is not supported; to change the team, use the manual route of the lead set-up brief (step 3).
@@ -1198,6 +1198,7 @@ A check fails: tell me what you saw. I read status and the seat's log, and say w
 ```
 
 Leave out the `(<mark>)` when the mark is "none", and add the Codex-lead note of W12 for a team with a Codex lead.
+Fill `<agenttalk python>` in the guide with the same full path as in the start script (W13).
 
 **Not part of this wizard:** installs, project set-up (a later wizard), a settings file that agenttalk reads, a
 non-interactive mode, a forced stop or any instruction to end processes, account creation, machine provisioning,

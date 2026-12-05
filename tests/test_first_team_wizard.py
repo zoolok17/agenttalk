@@ -4202,6 +4202,44 @@ def test_9_the_lead_knows_its_seat_name_for_every_agenttalk_command(shape_index,
     assert f"$env:AGENTTALK_SELF = '{lead}'" in start_again, start_again
 
 
+# The review bot on #1010 (4810988125): after a reboot, in a new terminal, the restart line set only the folder and
+# AGENTTALK_SELF, but the README says AGENTTALK_PY and the PATH line must be set again in every new terminal; without
+# them the restarted lead cannot run agenttalk. The line sets both, as the README does, and nothing in a value runs.
+@pytest.mark.parametrize("shape_index", [0, 1])
+def test_9_starting_the_lead_again_sets_its_agenttalk_python_and_path(shape_index, tmp_path) -> None:
+    shape = _table("shapes")[shape_index]
+    lead = shape["Seats"].split(",")[0].strip()
+    team = tmp_path / f"t {HOSTILE}"
+    python = tmp_path / f"py {HOSTILE}" / "python.exe"
+    values = {"shape": shape["Team"], "mark": shape["Mark"], "team": str(team), "lead": lead}
+    guide = _fill(_block("guide"), _script_values({**values, "agenttalk python": str(python)}))
+    start_again = next(line for line in guide.splitlines() if line.startswith("Start me again"))
+    command = start_again.split(": in PowerShell, run ", 1)[1].split(" and start me there", 1)[0]
+    path_line = "$env:PATH = (Split-Path $env:AGENTTALK_PY) + ';' + $env:PATH"
+    assert path_line in README.read_text(encoding="utf-8")  # the README's own line, for every new terminal
+    assert path_line in command and command.index("$env:AGENTTALK_PY = ") < command.index(path_line), command
+    assert "Fill `<agenttalk python>` in the guide" in _prose()
+    if not WINDOWS_PWSH:
+        return
+    (team / "lead").mkdir(parents=True)
+    show = "; ".join(
+        f"[Console]::Out.WriteLine({part})"
+        for part in ("$env:AGENTTALK_PY", "($env:PATH -split ';')[0]", "$env:AGENTTALK_SELF", "(Get-Location).Path")
+    )
+    run = subprocess.run(  # noqa: S603
+        ["pwsh", "-NoProfile", "-NonInteractive", "-Command", f"{command}; {show}"],
+        cwd=tmp_path,
+        env=_script_env(tmp_path),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=120,
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert run.stdout.splitlines() == [str(python), str(python.parent), lead, str(team / "lead")], run.stdout
+    assert not list(tmp_path.rglob("wizard-canary*")), run.stdout  # nothing in a value ran
+
+
 @pytest.mark.parametrize(
     "running, lead_seat, mark", [("Claude Code", "claude-lead", "none"), ("Codex", "codex-lead", "not verified")]
 )
