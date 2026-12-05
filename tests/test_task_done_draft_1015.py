@@ -553,6 +553,187 @@ def test_unreadable_evidence_offers_no_command_and_notifies(tmp_path, monkeypatc
     assert len([m for m in store.messages_for("lead") if m.meta.get("srd_message_id") == task.id]) == 1
 
 
+def test_healthy_task_notice_is_not_repeated_after_message_damage(tmp_path):
+    from agenttalk.wrapper import unsent_drafts
+
+    store, task, draft = _idle_task_draft(tmp_path)
+    digest = unsent_drafts.discover(store, "builder", draft, now=1000.0)["sha256"]
+    assert unsent_drafts.notify(store, "builder", draft, digest, "unresolved")
+    assert len([m for m in store.messages_for("lead") if m.meta.get("srd_message_id") == task.id]) == 1
+    assert reply_transport.stray_draft_notified_path(draft).is_file()
+    unrelated = store.send(sender="lead", recipient="builder", kind="message", body="unrelated")
+    (store.messages_dir / (unrelated.id + ".json")).write_text("{not json", encoding="utf-8")
+
+    unsent_drafts.ReminderScan(store, "builder").scan(current_id=None, wall=1001.0, monotonic=1.0)
+    assert len([m for m in store.messages_for("lead") if m.meta.get("srd_message_id") == task.id]) == 1
+
+
+def test_healthy_unknown_draft_notice_is_not_repeated_after_message_damage(tmp_path):
+    from agenttalk.wrapper import unsent_drafts
+
+    store = Store(tmp_path)
+    store.init(["lead", "builder"])
+    store.set_role("lead", "lead")
+    orphan = store.send(sender="lead", recipient="builder", kind="message", body="work")
+    draft = reply_transport.reply_draft_path(store, "builder", orphan.id)
+    draft.parent.mkdir(parents=True, exist_ok=True)
+    draft.write_text("unsent", encoding="utf-8")
+    scan = unsent_drafts.ReminderScan(store, "builder")
+    scan.scan(current_id=None, wall=1000.0, monotonic=0.0)
+    assert len([m for m in store.messages_for("lead") if m.meta.get("srd_message_id") == orphan.id]) == 1
+    assert reply_transport.stray_draft_notified_path(draft).is_file()
+    unrelated = store.send(sender="lead", recipient="builder", kind="message", body="unrelated")
+    (store.messages_dir / (unrelated.id + ".json")).write_text("{not json", encoding="utf-8")
+
+    scan.scan(current_id=None, wall=1001.0, monotonic=1.0)
+    assert len([m for m in store.messages_for("lead") if m.meta.get("srd_message_id") == orphan.id]) == 1
+
+
+@pytest.mark.parametrize("task_notice", [True, False])
+def test_healthy_reconciliation_restores_missing_notice_marker(tmp_path, task_notice):
+    from agenttalk.wrapper import unsent_drafts
+
+    store = Store(tmp_path)
+    store.init(["lead", "builder"])
+    store.set_role("lead", "lead")
+    kind = "task" if task_notice else "message"
+    meta = {"request_id": "task-1"} if task_notice else {}
+    message = store.send(sender="lead", recipient="builder", kind=kind, body="work", meta=meta)
+    draft = reply_transport.reply_draft_path(store, "builder", message.id)
+    draft.parent.mkdir(parents=True, exist_ok=True)
+    draft.write_text("draft", encoding="utf-8")
+    digest = None
+    if task_notice:
+        store.mark_thread_seen("builder", "task-1", message.id)
+        digest = unsent_drafts.discover(store, "builder", draft, now=1000.0)["sha256"]
+
+    def send():
+        if digest is not None:
+            return unsent_drafts.notify(store, "builder", draft, digest, "unresolved")
+        return unsent_drafts.notify_unknown(store, "builder", draft)
+
+    assert send()
+    marker = reply_transport.stray_draft_notified_path(draft)
+    marker.unlink()
+    assert send() and marker.is_file()
+    other = store.send(sender="lead", recipient="builder", kind="message", body="unrelated")
+    (store.messages_dir / (other.id + ".json")).write_text("{not json", encoding="utf-8")
+    unsent_drafts.ReminderScan(store, "builder").scan(current_id=None, wall=1001.0, monotonic=1.0)
+    assert len([m for m in store.messages_for("lead") if m.meta.get("srd_message_id") == message.id]) == 1
+
+
+def test_confirmed_state_prevents_duplicate_if_marker_write_failed(tmp_path, monkeypatch):
+    from agenttalk.wrapper import unsent_drafts
+
+    store, task, draft = _idle_task_draft(tmp_path)
+    digest = unsent_drafts.discover(store, "builder", draft, now=1000.0)["sha256"]
+    marker = reply_transport.stray_draft_notified_path(draft)
+    real_write = unsent_drafts._atomic_write_text
+
+    def fail_marker(path, value):
+        if path == marker:
+            raise OSError("injected marker failure")
+        return real_write(path, value)
+
+    monkeypatch.setattr(unsent_drafts, "_atomic_write_text", fail_marker)
+    assert not unsent_drafts.notify(store, "builder", draft, digest, "unresolved")
+    assert not marker.exists()
+    unrelated = store.send(sender="lead", recipient="builder", kind="message", body="unrelated")
+    (store.messages_dir / (unrelated.id + ".json")).write_text("{not json", encoding="utf-8")
+    loop._report_stray_reply_drafts(store, "builder", {"id": "another"})
+    assert not marker.exists()
+    assert len([m for m in store.messages_for("lead") if m.meta.get("srd_message_id") == task.id]) == 1
+    monkeypatch.setattr(unsent_drafts, "_atomic_write_text", real_write)
+    unsent_drafts.ReminderScan(store, "builder").scan(current_id=None, wall=1001.0, monotonic=1.0)
+    assert len([m for m in store.messages_for("lead") if m.meta.get("srd_message_id") == task.id]) == 1
+    assert marker.read_text(encoding="utf-8") == f"sha256:{digest}\n"
+
+
+def test_corrupt_state_does_not_hide_notice_when_snapshot_is_broken(tmp_path):
+    from agenttalk.wrapper import unsent_drafts
+
+    store, task, draft = _idle_task_draft(tmp_path)
+    state = draft.with_suffix(".unsent.json")
+    state.write_text("{not json", encoding="utf-8")
+    unrelated = store.send(sender="lead", recipient="builder", kind="message", body="unrelated")
+    (store.messages_dir / (unrelated.id + ".json")).write_text("{not json", encoding="utf-8")
+
+    unsent_drafts.ReminderScan(store, "builder").scan(current_id=None, wall=1001.0, monotonic=1.0)
+    assert len([m for m in store.messages_for("lead") if m.meta.get("srd_message_id") == task.id]) == 1
+    assert state.read_text(encoding="utf-8") == "{not json"
+
+
+def test_out_of_range_state_does_not_hide_notice_when_snapshot_is_broken(tmp_path):
+    from agenttalk.wrapper import unsent_drafts
+
+    store, task, draft = _idle_task_draft(tmp_path)
+    state = draft.with_suffix(".unsent.json")
+    data = json.loads(state.read_text(encoding="utf-8"))
+    digest = next(iter(data["contents"]))
+    data["contents"][digest]["first_seen"] = 10**400
+    state.write_text(json.dumps(data), encoding="utf-8")
+    unrelated = store.send(sender="lead", recipient="builder", kind="message", body="unrelated")
+    (store.messages_dir / (unrelated.id + ".json")).write_text("{not json", encoding="utf-8")
+
+    unsent_drafts.ReminderScan(store, "builder").scan(current_id=None, wall=1001.0, monotonic=1.0)
+    assert len([m for m in store.messages_for("lead") if m.meta.get("srd_message_id") == task.id]) == 1
+
+
+def test_old_notice_marker_does_not_hide_rewritten_task_draft(tmp_path):
+    from agenttalk.wrapper import unsent_drafts
+
+    store, task, draft = _idle_task_draft(tmp_path)
+    digest = unsent_drafts.discover(store, "builder", draft, now=1000.0)["sha256"]
+    assert unsent_drafts.notify(store, "builder", draft, digest, "unresolved")
+    draft.write_text("rewritten", encoding="utf-8")
+    other = store.send(sender="lead", recipient="builder", kind="message", body="unrelated")
+    (store.messages_dir / (other.id + ".json")).write_text("{not json", encoding="utf-8")
+
+    scan = unsent_drafts.ReminderScan(store, "builder")
+    scan.scan(current_id=None, wall=1001.0, monotonic=1.0)
+    scan.scan(current_id=None, wall=1002.0, monotonic=2.0)
+    assert len([m for m in store.messages_for("lead") if m.meta.get("srd_message_id") == task.id]) == 2
+
+
+def test_old_notice_marker_does_not_hide_rewritten_unknown_draft(tmp_path):
+    from agenttalk.wrapper import unsent_drafts
+
+    store = Store(tmp_path)
+    store.init(["lead", "builder"])
+    store.set_role("lead", "lead")
+    orphan = store.send(sender="lead", recipient="builder", kind="message", body="work")
+    draft = reply_transport.reply_draft_path(store, "builder", orphan.id)
+    draft.parent.mkdir(parents=True, exist_ok=True)
+    draft.write_text("first", encoding="utf-8")
+    loop._report_stray_reply_drafts(store, "builder", {"id": "another"})
+    draft.write_text("second", encoding="utf-8")
+    other = store.send(sender="lead", recipient="builder", kind="message", body="unrelated")
+    (store.messages_dir / (other.id + ".json")).write_text("{not json", encoding="utf-8")
+
+    scan = unsent_drafts.ReminderScan(store, "builder")
+    scan.scan(current_id=None, wall=1000.0, monotonic=0.0)
+    scan.scan(current_id=None, wall=1001.0, monotonic=1.0)
+    assert len([m for m in store.messages_for("lead") if m.meta.get("srd_message_id") == orphan.id]) == 2
+
+
+def test_legacy_notice_marker_stays_conservative_when_snapshot_is_broken(tmp_path):
+    from agenttalk.wrapper import unsent_drafts
+
+    store = Store(tmp_path)
+    store.init(["lead", "builder"])
+    store.set_role("lead", "lead")
+    orphan = store.send(sender="lead", recipient="builder", kind="message", body="work")
+    draft = reply_transport.reply_draft_path(store, "builder", orphan.id)
+    draft.parent.mkdir(parents=True, exist_ok=True)
+    draft.write_text("unsent", encoding="utf-8")
+    reply_transport.stray_draft_notified_path(draft).write_text("2026-01-01T00:00:00Z", encoding="utf-8")
+    other = store.send(sender="lead", recipient="builder", kind="message", body="unrelated")
+    (store.messages_dir / (other.id + ".json")).write_text("{not json", encoding="utf-8")
+
+    assert unsent_drafts.notify_unknown(store, "builder", draft)
+    assert not [m for m in store.messages_for("lead") if m.meta.get("srd_message_id") == orphan.id]
+
+
 def test_unrelated_invalid_message_still_reports_orphan_once(tmp_path):
     from agenttalk.wrapper import unsent_drafts
 

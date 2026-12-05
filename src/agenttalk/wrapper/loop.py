@@ -469,7 +469,8 @@ def _report_stray_reply_drafts(store, agent: str, record: dict) -> list[str]:
         if not unsent_drafts.notify_unknown(store, agent, draft):
             continue
         try:
-            notified_path.write_text(_iso_now(), encoding="utf-8")
+            if not notified_path.exists():
+                notified_path.write_text(_iso_now(), encoding="utf-8")
         except OSError:
             pass  # best-effort dedupe only - a missed write just re-notifies next tick
     return warnings

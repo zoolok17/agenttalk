@@ -134,17 +134,38 @@ def discover(store, agent: str, draft: Path, *, now: float) -> dict | None:
         return None
 
 
+def _mark_notice(draft: Path, digest: str) -> None:
+    marker = reply_transport.stray_draft_notified_path(draft)
+    value = f"sha256:{digest}\n"
+    if reply_transport._read_bounded_regular(marker, 256) != value.encode():
+        _atomic_write_text(marker, value)
+
+
 def _fallback_notice(store, agent: str, draft: Path, digest: str, reason: str, *, sent: bool = False) -> bool:
     """Use the legacy marker when the message snapshot cannot prove deduplication."""
     marker = reply_transport.stray_draft_notified_path(draft)
     if marker.exists():
+        raw = reply_transport._read_bounded_regular(marker, 256)
+        recorded = re.fullmatch(rb"sha256:([0-9a-f]{64})\n?", raw or b"")
+        if recorded is None or digest == "unknown" or recorded.group(1).decode() == digest:
+            return True
+    try:
+        data = _load_state(draft)
+    except (OSError, UnicodeError, ValueError, TypeError, AttributeError, OverflowError, RecursionError):
+        data = None
+    row = data["contents"].get(digest) if data is not None else None
+    if row is not None and row["state"] == "notified":
+        try:
+            _mark_notice(draft, digest)
+        except OSError:
+            return False  # Keep the confirmed state and retry the marker later.
         return True
     if not sent:
         from .loop import _notify_stray_reply_draft
 
         if not _notify_stray_reply_draft(store, agent=agent, draft=draft, digest=digest, reason=reason):
             return False
-    _atomic_write_text(marker, _now_iso())
+    _mark_notice(draft, digest)
     return True
 
 
@@ -185,6 +206,7 @@ def notify(store, agent: str, draft: Path, digest: str, reason: str) -> bool:
                 None,
             )
             if existing is not None and row["state"] == "notified" and row.get("notice_id") == existing.id:
+                _mark_notice(draft, digest)
                 return True
             if existing is None:
                 from .loop import _notify_stray_reply_draft
@@ -211,6 +233,7 @@ def notify(store, agent: str, draft: Path, digest: str, reason: str) -> bool:
             row["notice_id"] = existing.id
             row["notice_reason"] = reason
             _atomic_write_text(path, json.dumps(data, sort_keys=True))
+            _mark_notice(draft, digest)
             return True
     except (OSError, UnicodeError, ValueError, TypeError, AttributeError, TimeoutError):
         return False
@@ -245,13 +268,17 @@ def notify_unknown(store, agent: str, draft: Path) -> bool:
                 and m.meta.get("srd_sha256") == digest
                 for m in messages
             ):
+                _mark_notice(draft, digest)
                 return True
             recipient = store.operator_facing() or store.sole_lead()
             if not recipient or recipient == agent:
                 return False
             from .loop import _notify_stray_reply_draft
 
-            return _notify_stray_reply_draft(store, agent=agent, draft=draft, digest=digest, reason="unresolved")
+            if not _notify_stray_reply_draft(store, agent=agent, draft=draft, digest=digest, reason="unresolved"):
+                return False
+            _mark_notice(draft, digest)
+            return True
     except (OSError, UnicodeError, ValueError, TypeError, AttributeError, TimeoutError):
         return False
 
