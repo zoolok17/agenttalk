@@ -512,6 +512,7 @@ class Lead:
         self.git: list[list[str]] = []  # the Git commands of W8's Codex-folder step, as run
         self.looked: list[str] = []  # W8's lookups inside the team folder, in order: the lead's own and the spy's
         self.spy_env: dict | None = None  # with LOOKUP_LOG set: W8's folder check runs under LOOKUP_SPY
+        self.check_stand_ins = ""  # more stand-ins for W8's folder check under the spy (a stubbed drive list)
         self.temp = team.parent / "temp"  # W8's folder check runs with this temporary folder, beside the team folder
         self.temp.mkdir(exist_ok=True)
 
@@ -526,8 +527,12 @@ class Lead:
         it runs under LOOKUP_SPY, and the folders it looked up are added to `looked`."""
         folders = {seat: self.folders.get(seat, str(self.folder(seat))) for seat in self.seats}
         if self.spy_env is None:
-            return _folder_check(self.team, folders, env={**os.environ, "TEMP": str(self.temp), "TMP": str(self.temp)})
-        code, out = _folder_check(self.team, folders, LOOKUP_SPY, self.spy_env)
+            # PATHEXT too: without it PowerShell does not run subst.exe as a program, and the TEMP check refuses
+            pathext = os.environ.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD"
+            env = {**os.environ, "PATHEXT": pathext, "TEMP": str(self.temp), "TMP": str(self.temp)}
+            return _folder_check(self.team, folders, env=env)
+        before = "; ".join(part for part in (LOOKUP_SPY, self.check_stand_ins) if part)
+        code, out = _folder_check(self.team, folders, before, self.spy_env)
         log = Path(self.spy_env["LOOKUP_LOG"])
         self.looked += _lookups(log)
         log.unlink(missing_ok=True)
@@ -3395,6 +3400,81 @@ def test_5_a_temporary_folder_that_may_name_another_folder_stops_the_start_scrip
     assert "Nothing was started" in out and "STAND-IN START" not in out, out
     assert not (lead.team / "logs").exists() and not (lead.team / "pids").exists()
     assert _inside_a_link(_lookups(log), tmp_path) == [], _lookups(log)
+
+
+# Our Codex reviewer on #1010: a full TEMP spelled with a ".." part (a sibling, "..", the team's name) named the team
+# folder without a link or a short name. Every spelling that may name another folder is now refused before comparing:
+# "." and ".." parts, a spelling Windows would write differently, a network path, a subst or a network drive. The drive
+# kinds are checked with stand-ins here (a stubbed subst list and drive): a real subst letter or mapped drive would be
+# visible to the whole logon session, outside the test's own folder.
+SUBST_EXE = os.path.join(os.environ.get("SystemRoot", "C:\\Windows"), "System32", "subst.exe")
+
+
+def _subst_lists(letter: str) -> str:
+    return (
+        f"function global:Fake-Subst {{ '{letter}:\\: => D:\\elsewhere'; $global:LASTEXITCODE = 0 }}; "
+        f"Set-Alias -Name {_quoted(SUBST_EXE)} -Value Fake-Subst -Scope Global"
+    )
+
+
+SUBST_FAILS = (
+    f"function global:Fake-Subst {{ $global:LASTEXITCODE = 1 }}; "
+    f"Set-Alias -Name {_quoted(SUBST_EXE)} -Value Fake-Subst -Scope Global"
+)
+NETWORK_DRIVE = (
+    r"function global:Get-PSDrive { [CmdletBinding()] param([string]$Name, [string]$PSProvider) "
+    r"[pscustomobject]@{ Name = $Name; DisplayRoot = '\\server\share' } }"
+)
+SPELLINGS = {
+    "a dot-dot TEMP that names the team folder": ("TEMP", "{base}\\temp\\..\\{team}", "it has a . or .. part", ""),
+    "a dot part in TMP": ("TMP", "{base}\\.\\temp", "it has a . or .. part", ""),
+    "a forward-slash TEMP": ("TEMP", "{slashed}/temp", "it is not written the way Windows writes a full path", ""),
+    "a trailing separator on TMP": (
+        "TMP",
+        "{base}\\temp\\",
+        "it is not written the way Windows writes a full path",
+        "",
+    ),
+    "a UNC TEMP": ("TEMP", "\\\\localhost\\no-such-share\\temp", "it is a network path", ""),
+    "a TEMP on a subst drive (stubbed list)": ("TEMP", "{base}\\temp", "it is on a subst drive", "subst"),
+    "a TEMP on a network drive (stubbed drive)": ("TEMP", "{base}\\temp", "it is on a network drive", NETWORK_DRIVE),
+    "a TEMP whose drive cannot be checked (stubbed)": (
+        "TEMP",
+        "{base}\\temp",
+        "the kind of its drive could not be checked",
+        SUBST_FAILS,
+    ),
+}
+
+
+def _spelling(case: str, team: Path, tmp_path: Path) -> tuple[str, str, str, str]:
+    name, value, why, stub = SPELLINGS[case]
+    value = value.format(base=tmp_path, team=team.name, slashed=str(tmp_path).replace("\\", "/"))
+    return name, value, why, _subst_lists(str(tmp_path)[0]) if stub == "subst" else stub
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's folder check is PowerShell; checked on Windows")
+@pytest.mark.parametrize("case", list(SPELLINGS))
+def test_2_a_temporary_folder_spelled_another_way_stops_the_wizard_before_any_change(lead, tmp_path, case) -> None:
+    name, value, why, stub = _spelling(case, lead.team, tmp_path)
+    lead.spy_env = {**_script_env(tmp_path), "LOOKUP_LOG": str(tmp_path / "lookups.log"), name: value}
+    lead.check_stand_ins = stub
+    result = lead.walk()
+    assert result.startswith(f"stop: The temporary folder {name} ({value}) {TEMP_ALIAS}: {why}."), result
+    assert "Nothing was changed" in result and "on a local drive" in result, result
+    assert lead.ran == [] and lead.git == [] and not (lead.team / ".agenttalk").exists()
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+@pytest.mark.parametrize("case", list(SPELLINGS))
+def test_5_a_temporary_folder_spelled_another_way_stops_the_start_script_before_anything(lead, tmp_path, case) -> None:
+    script, status = _lock_script(lead, tmp_path)
+    name, value, why, stub = _spelling(case, lead.team, tmp_path)
+    env = {**_script_env(tmp_path), name: value}
+    code, out = _run(script, "; ".join(part for part in (status, START_STAND_IN, stub) if part), env)
+    assert code != 0 and f"The temporary folder {name} ({value}) {TEMP_ALIAS}: {why}." in out, out
+    assert "Nothing was started" in out and "STAND-IN START" not in out, out
+    assert not (lead.team / "logs").exists() and not (lead.team / "pids").exists()
 
 
 PARSE = r"""

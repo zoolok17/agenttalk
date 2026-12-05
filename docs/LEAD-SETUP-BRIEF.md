@@ -352,7 +352,7 @@ seat, with `<team>\seats\<seat>` in place of `<seat folder>`. It stops if a fold
 folder itself, `<team>\seats`, `<team>\lead` or a seat's
 folder, or a folder the team writes in or the start script grants (`<team>\.agenttalk`, `<team>\logs`,
 `<team>\pids`, the scratch root next to the team folder and each seat's scratch folder), already exists as a link to
-another place (a junction or a symbolic link), looking at the parents first and stopping at the first link, and it makes each folder a full path and compares every two, both ways, and the scratch root and the computer's temporary folders (`TEMP`, `TMP`) with each of them (every Codex seat may write in them, so they may not be the team folder or a seat's folder, hold one or sit inside one; a temporary folder that is not a full path, is a short (8.3) name, or is or passes through a link is refused first, because its spelling may name another folder). If it stops, tell your human which folders it names and change nothing:
+another place (a junction or a symbolic link), looking at the parents first and stopping at the first link, and it makes each folder a full path and compares every two, both ways, and the scratch root and the computer's temporary folders (`TEMP`, `TMP`) with each of them (every Codex seat may write in them, so they may not be the team folder or a seat's folder, hold one or sit inside one; a temporary folder that is not a plain full path on a local drive (a network path, a `.` or `..` part, a spelling Windows would write differently, a short (8.3) name, a subst or network drive) or that is or passes through a link is refused first, without resolving it, because its spelling may name another folder). If it stops, tell your human which folders it names and change nothing:
 never follow, remove or change a link.
 
 <!-- wizard:folder-check -->
@@ -418,17 +418,34 @@ foreach ($Name in 'TEMP', 'TMP') {
     $Value = [Environment]::GetEnvironmentVariable($Name)
     if (-not $Value) { continue }
     # TEMP and TMP are compared by their spelling, so first refuse a spelling that may name another folder: not a full
-    # path, a short (8.3) name, or a link on the way (looked at from the drive down, never followed).
-    $Why = if (-not [System.IO.Path]::IsPathFullyQualified($Value)) { 'it is not a full path' } elseif (@($Value -split '[\\/]') -match '~') { 'it is a short (8.3) name' } else {
-        $Steps = @()
-        for ($Up = $Value.TrimEnd('\', '/'); $Up; $Up = [System.IO.Path]::GetDirectoryName($Up)) { $Steps = @($Up) + $Steps }
-        foreach ($Step in $Steps) {
-            $Item = Get-Item -LiteralPath $Step -Force -ErrorAction SilentlyContinue -ErrorVariable Problem
-            if ($Problem -and $Problem[0].Exception -isnot [System.Management.Automation.ItemNotFoundException]) { "it could not be checked ($Step)"; break }
-            if ($Item -and ($Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { "it is or passes through a link ($Step)"; break }
+    # path, a network path, a "." or ".." part, a spelling Windows would write differently, a short (8.3) name, a subst
+    # or network drive, or a link on the way (looked at from the drive down, never followed). Nothing is resolved.
+    $Parts = @($Value -split '[\\/]')
+    $Why = $null
+    if (-not [System.IO.Path]::IsPathFullyQualified($Value)) { $Why = 'it is not a full path' }
+    elseif ($Value -match '^[\\/]') { $Why = 'it is a network path' }
+    elseif ($Parts -contains '.' -or $Parts -contains '..') { $Why = 'it has a . or .. part' }
+    elseif ($Value -match '[\\/]$' -or $Value -ne [System.IO.Path]::GetFullPath($Value)) { $Why = 'it is not written the way Windows writes a full path' }
+    elseif ($Parts -match '~') { $Why = 'it is a short (8.3) name' }
+    else {
+        $Letter = $Value.Substring(0, 1)
+        $global:LASTEXITCODE = -1
+        $Mapped = try { @(& (Join-Path $env:SystemRoot 'System32\subst.exe') 2>$null) } catch { $null }
+        $Drive = Get-PSDrive -Name $Letter -PSProvider FileSystem -ErrorAction SilentlyContinue
+        if ($global:LASTEXITCODE -ne 0 -or -not $Drive) { $Why = 'the kind of its drive could not be checked' }
+        elseif (@($Mapped) -match ('^' + $Letter + ':\\: =>')) { $Why = 'it is on a subst drive' }
+        elseif ("$($Drive.DisplayRoot)" -match '^[\\/]{2}') { $Why = 'it is on a network drive' }
+        else {
+            $Steps = @()
+            for ($Up = $Value; $Up; $Up = [System.IO.Path]::GetDirectoryName($Up)) { $Steps = @($Up) + $Steps }
+            foreach ($Step in $Steps) {
+                $Item = Get-Item -LiteralPath $Step -Force -ErrorAction SilentlyContinue -ErrorVariable Problem
+                if ($Problem -and $Problem[0].Exception -isnot [System.Management.Automation.ItemNotFoundException]) { $Why = "it could not be checked ($Step)"; break }
+                if ($Item -and ($Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { $Why = "it is or passes through a link ($Step)"; break }
+            }
         }
     }
-    if ($Why) { throw "The temporary folder $Name ($Value) cannot be compared with the team folder: $Why. Nothing was changed; set $Name to the folder's full, long path, with no link on the way." }
+    if ($Why) { throw "The temporary folder $Name ($Value) cannot be compared with the team folder: $Why. Nothing was changed; set $Name to the folder's full, long path on a local drive, with no link on the way." }
     $Temp = $Value.TrimEnd('\', '/') + '\'
     foreach ($Key in $Full.Keys) {
         if ($Temp.StartsWith($Full[$Key], [System.StringComparison]::OrdinalIgnoreCase) -or $Full[$Key].StartsWith($Temp, [System.StringComparison]::OrdinalIgnoreCase)) {
@@ -919,17 +936,34 @@ foreach ($Name in 'TEMP', 'TMP') {
     $Value = [Environment]::GetEnvironmentVariable($Name)
     if (-not $Value) { continue }
     # TEMP and TMP are compared by their spelling, so first refuse a spelling that may name another folder: not a full
-    # path, a short (8.3) name, or a link on the way (looked at from the drive down, never followed).
-    $Why = if (-not [System.IO.Path]::IsPathFullyQualified($Value)) { 'it is not a full path' } elseif (@($Value -split '[\\/]') -match '~') { 'it is a short (8.3) name' } else {
-        $Steps = @()
-        for ($Up = $Value.TrimEnd('\', '/'); $Up; $Up = [System.IO.Path]::GetDirectoryName($Up)) { $Steps = @($Up) + $Steps }
-        foreach ($Step in $Steps) {
-            $Item = Get-Item -LiteralPath $Step -Force -ErrorAction SilentlyContinue -ErrorVariable Problem
-            if ($Problem -and $Problem[0].Exception -isnot [System.Management.Automation.ItemNotFoundException]) { "it could not be checked ($Step)"; break }
-            if ($Item -and ($Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { "it is or passes through a link ($Step)"; break }
+    # path, a network path, a "." or ".." part, a spelling Windows would write differently, a short (8.3) name, a subst
+    # or network drive, or a link on the way (looked at from the drive down, never followed). Nothing is resolved.
+    $Parts = @($Value -split '[\\/]')
+    $Why = $null
+    if (-not [System.IO.Path]::IsPathFullyQualified($Value)) { $Why = 'it is not a full path' }
+    elseif ($Value -match '^[\\/]') { $Why = 'it is a network path' }
+    elseif ($Parts -contains '.' -or $Parts -contains '..') { $Why = 'it has a . or .. part' }
+    elseif ($Value -match '[\\/]$' -or $Value -ne [System.IO.Path]::GetFullPath($Value)) { $Why = 'it is not written the way Windows writes a full path' }
+    elseif ($Parts -match '~') { $Why = 'it is a short (8.3) name' }
+    else {
+        $Letter = $Value.Substring(0, 1)
+        $global:LASTEXITCODE = -1
+        $Mapped = try { @(& (Join-Path $env:SystemRoot 'System32\subst.exe') 2>$null) } catch { $null }
+        $Drive = Get-PSDrive -Name $Letter -PSProvider FileSystem -ErrorAction SilentlyContinue
+        if ($global:LASTEXITCODE -ne 0 -or -not $Drive) { $Why = 'the kind of its drive could not be checked' }
+        elseif (@($Mapped) -match ('^' + $Letter + ':\\: =>')) { $Why = 'it is on a subst drive' }
+        elseif ("$($Drive.DisplayRoot)" -match '^[\\/]{2}') { $Why = 'it is on a network drive' }
+        else {
+            $Steps = @()
+            for ($Up = $Value; $Up; $Up = [System.IO.Path]::GetDirectoryName($Up)) { $Steps = @($Up) + $Steps }
+            foreach ($Step in $Steps) {
+                $Item = Get-Item -LiteralPath $Step -Force -ErrorAction SilentlyContinue -ErrorVariable Problem
+                if ($Problem -and $Problem[0].Exception -isnot [System.Management.Automation.ItemNotFoundException]) { $Why = "it could not be checked ($Step)"; break }
+                if ($Item -and ($Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { $Why = "it is or passes through a link ($Step)"; break }
+            }
         }
     }
-    if ($Why) { throw "The temporary folder $Name ($Value) cannot be compared with the team folder: $Why. Nothing was started; set $Name to the folder's full, long path, with no link on the way." }
+    if ($Why) { throw "The temporary folder $Name ($Value) cannot be compared with the team folder: $Why. Nothing was started; set $Name to the folder's full, long path on a local drive, with no link on the way." }
     $Temp = $Value.TrimEnd('\', '/') + '\'
     foreach ($Path in @($Team) + @($Seats | ForEach-Object { $_.Cwd })) {
         $Folder = $Path.TrimEnd('\', '/') + '\'
