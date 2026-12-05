@@ -2,7 +2,7 @@
 
 import pytest
 
-from agenttalk import cli, intents, work_board
+from agenttalk import cli, intents, threads, work_board
 from agenttalk.store import Store
 from agenttalk.wrapper import recv_api
 from agenttalk.wrapper.obligations import DetectionCommitGate
@@ -211,6 +211,27 @@ def test_broadcast_uses_this_seats_copy(bus):
     own = send(bus, "lead", "worker", "question", "rq-broadcast", broadcast_id="bc-1")
     assert reply(bus, "worker", "rq-broadcast", "--na") == 0
     assert bus.valid_messages()[-1].meta["in_reply_to"] == own.id
+
+
+def test_broadcast_opener_uses_newest_received_fallback(bus):
+    opener = send(bus, "lead", "worker", "question", "rq-fanout", broadcast_id="bc-fanout")
+    followup = send(bus, "observer", "worker", "message", "rq-fanout")
+
+    anchor = threads.reply_anchor(bus.valid_messages(), "worker", "rq-fanout")
+
+    assert anchor is not None and anchor.id == followup.id
+    assert anchor.id != opener.id
+
+
+def test_terminal_response_does_not_hand_requester_a_move(bus):
+    send(bus, "lead", "worker", "task", "rq-finished")
+    terminal = send(bus, "worker", "lead", "task-response", "rq-finished", status="done")
+    followup = send(bus, "observer", "lead", "message", "rq-finished")
+
+    anchor = threads.reply_anchor(bus.valid_messages(), "lead", "rq-finished")
+
+    assert anchor is not None and anchor.id == followup.id
+    assert anchor.id != terminal.id
 
 
 def test_frozen_plan_checks_recipient_again_after_opener_disappears(bus):
