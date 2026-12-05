@@ -134,6 +134,20 @@ def discover(store, agent: str, draft: Path, *, now: float) -> dict | None:
         return None
 
 
+def _fallback_notice(store, agent: str, draft: Path, digest: str, reason: str, *, sent: bool = False) -> bool:
+    """Use the legacy marker when the message snapshot cannot prove deduplication."""
+    marker = reply_transport.stray_draft_notified_path(draft)
+    if marker.exists():
+        return True
+    if not sent:
+        from .loop import _notify_stray_reply_draft
+
+        if not _notify_stray_reply_draft(store, agent=agent, draft=draft, digest=digest, reason=reason):
+            return False
+    _atomic_write_text(marker, _now_iso())
+    return True
+
+
 def notify(store, agent: str, draft: Path, digest: str, reason: str) -> bool:
     """Send one operator notice per draft content, reconciling a landed notice first."""
     if reason not in {"ignored", "unresolved"}:
@@ -148,14 +162,17 @@ def notify(store, agent: str, draft: Path, digest: str, reason: str) -> bool:
             if not _valid_state(data, draft.stem) or reply_transport._draft_hash(draft) != digest:
                 return False
             row = data["contents"].get(digest)
-            if row is None or eligible_task(store, agent, draft) is None:
+            if row is None:
                 return False
+            if eligible_task(store, agent, draft) is None:
+                _, problems = store.validated_messages_with_problems()
+                return _fallback_notice(store, agent, draft, digest, "unresolved") if problems else False
             recipient = store.operator_facing() or store.sole_lead()
             if not recipient or recipient == agent:
                 return False
             messages, problems = store.validated_messages_with_problems()
             if problems:
-                return False
+                return _fallback_notice(store, agent, draft, digest, "unresolved")
             existing = next(
                 (
                     m
@@ -176,7 +193,7 @@ def notify(store, agent: str, draft: Path, digest: str, reason: str) -> bool:
                     return False
                 messages, problems = store.validated_messages_with_problems()
                 if problems:
-                    return False
+                    return _fallback_notice(store, agent, draft, digest, "unresolved", sent=True)
                 existing = next(
                     (
                         m
@@ -220,7 +237,7 @@ def notify_unknown(store, agent: str, draft: Path) -> bool:
                 return True
             messages, problems = store.validated_messages_with_problems()
             if problems:
-                return False
+                return _fallback_notice(store, agent, draft, digest, "unresolved")
             if any(
                 m.sender == agent
                 and m.meta.get("stray_reply_draft") == "true"
