@@ -22,7 +22,7 @@ import stat
 import subprocess
 import sys
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
 
@@ -630,13 +630,13 @@ class Lead:
             if rule == RULE_TEAM_FOLDER_CLEAN:
                 named = _named_instruction_files()
                 for name in named:
-                    if self.look(self.team / name).exists():
+                    if self.look(_inside(self.team, name)).exists():
                         return f"conflict: {name} in the team folder sits above the seats"
                 if RULE_SEAT_FILES in prose:  # the lead's and each seat's folder hold only the wizard's own file
                     files = self.files()
                     for folder in [self.team / "lead", *(self.folder(seat) for seat in self.seats)]:
                         for name in named:
-                            path = self.look(folder / name)
+                            path = self.look(_inside(folder, name))
                             if path.exists() and (path not in files or path.read_text(encoding="utf-8") != files[path]):
                                 return f"conflict: {name} in {folder.name} is not the wizard's"
             elif WINDOWS_PWSH:
@@ -759,6 +759,12 @@ def _offered_modes() -> list[str] | None:
 def _lead_folder(team: Path) -> Path:
     """Where the lead's own instruction file goes: its own folder, while the text says so (W8)."""
     return team / "lead" if RULE_LEAD_FOLDER in _prose() else team
+
+
+def _inside(folder: Path, name: str) -> Path:
+    """An instruction-file name as the brief writes it (".claude\\CLAUDE.md"), joined onto ``folder`` part by part: on
+    Linux a backslash is not a separator, so joining the name whole would look for one oddly named file instead."""
+    return folder.joinpath(*name.split("\\"))
 
 
 def _named_instruction_files() -> list[str]:
@@ -1731,11 +1737,11 @@ def test_2_no_seat_reads_an_instruction_file_written_for_someone_else(layout, sh
     assert len(written) == len(lead.seats) + 1  # one for each seat and one for the lead
     for path in written:
         for folder in path.parent.parents:
-            above = [str(folder / name) for name in INSTRUCTION_FILES if (folder / name).exists()]
+            above = [str(_inside(folder, name)) for name in INSTRUCTION_FILES if _inside(folder, name).exists()]
             assert not above, (path, above)
             if folder == team.parent:
                 break
-    assert not [name for name in INSTRUCTION_FILES if (team / name).exists()]
+    assert not [name for name in INSTRUCTION_FILES if _inside(team, name).exists()]
     assert (team / "lead" / _instruction_name(lead.lead)).is_file()
     guide = _block("guide")
     assert "<team>\\lead" in guide and "Start me again" in guide
@@ -1743,12 +1749,12 @@ def test_2_no_seat_reads_an_instruction_file_written_for_someone_else(layout, sh
 
 @pytest.mark.parametrize("name", INSTRUCTION_FILES)
 def test_2_an_instruction_file_in_the_team_folder_stops_the_wizard_before_any_change(name, lead) -> None:
-    own = lead.team / name
+    own = _inside(lead.team, name)
     own.parent.mkdir(parents=True, exist_ok=True)  # .claude\CLAUDE.md sits in its own folder
     own.write_bytes(b"# the person's own rules\r\n")
     assert lead.walk() == f"conflict: {name} in the team folder sits above the seats"
     assert own.read_bytes() == b"# the person's own rules\r\n"
-    assert sorted(p.name for p in lead.team.iterdir()) == [Path(name).parts[0]] and lead.ran == []
+    assert sorted(p.name for p in lead.team.iterdir()) == [name.split("\\")[0]] and lead.ran == []
     prose = _prose()
     assert RULE_DEFAULT_FOLDERS in prose  # W6: every seat in <team>\seats\<seat>, the lead in <team>\lead
 
@@ -1764,18 +1770,26 @@ def test_2_an_existing_instruction_file_is_kept_byte_for_byte_and_the_walk_throu
 # The review bot on #1010 (4805170991): Codex reads AGENTS.override.md instead of AGENTS.md (step 4), and Claude Code
 # reads CLAUDE.local.md beside CLAUDE.md, so either in a reused seat folder would replace or change the seat's rules.
 # The sweep on #1010: Claude Code reads its project instructions from .claude\CLAUDE.md as well as from CLAUDE.md.
+@pytest.mark.parametrize("system", [PurePosixPath, PureWindowsPath])
+def test_2_an_instruction_file_name_is_joined_as_its_folder_and_file_on_every_system(system) -> None:
+    """CI on Linux (#1010): a backslash is no separator there, so ".claude\\CLAUDE.md" joined whole named one oddly
+    named file, and the complete-team match never looked into the real .claude folder."""
+    assert _inside(system("seat"), ".claude\\CLAUDE.md").parts == ("seat", ".claude", "CLAUDE.md")
+    assert _inside(system("seat"), "AGENTS.override.md").parts == ("seat", "AGENTS.override.md")
+
+
 @pytest.mark.parametrize(
     "seat, name",
     [("codex-rev", "AGENTS.override.md"), ("claude-dev-1", "CLAUDE.local.md"), ("claude-dev-2", ".claude\\CLAUDE.md")],
 )
 def test_2_another_instruction_file_in_a_reused_seat_folder_stops_before_any_change(lead, seat, name) -> None:
     folder = lead.team / "seats" / seat
-    own = folder / name
+    own = _inside(folder, name)
     own.parent.mkdir(parents=True)
     own.write_bytes(b"# the project's own rules\r\n")
     assert lead.walk() == f"conflict: {name} in {seat} is not the wizard's"
     assert own.read_bytes() == b"# the project's own rules\r\n"
-    assert lead.ran == [] and lead.git == [] and [p.name for p in folder.iterdir()] == [Path(name).parts[0]]
+    assert lead.ran == [] and lead.git == [] and [p.name for p in folder.iterdir()] == [name.split("\\")[0]]
 
 
 def test_3_a_complete_team_with_a_claude_folder_instruction_file_is_a_conflict(lead) -> None:
