@@ -64,7 +64,9 @@ def quote_reply_argument(value: str, dialect: str) -> str | None:
     if not isinstance(value, str) or any(unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") for c in value):
         return None
     if dialect == "powershell":
-        return "'" + value.replace("'", "''") + "'"
+        for quote in "'\u2018\u2019\u201a\u201b":
+            value = value.replace(quote, quote * 2)
+        return "'" + value + "'"
     if dialect == "bash":
         return "'" + value.replace("'", "'\\''") + "'"
     return None

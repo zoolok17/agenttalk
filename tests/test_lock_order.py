@@ -126,7 +126,8 @@ def test_package_acquisition_site_inventory():
         "lead_routine.py": 2, "lesson_context.py": 1, "onboarding.py": 2, "recovery.py": 1, "store.py": 70,
 
         "supervisor.py": 4, "supervisor_lifecycle.py": 14, "work_board_facts.py": 2, "worktree_release.py": 1,
-        "wrapper/obligations.py": 64, "wrapper/turn_watchdog.py": 1,
+        # Unsent draft state is protected by the rank 95 lock at six sites.
+        "wrapper/obligations.py": 64, "wrapper/turn_watchdog.py": 1, "wrapper/unsent_drafts.py": 6,
     }
 
 

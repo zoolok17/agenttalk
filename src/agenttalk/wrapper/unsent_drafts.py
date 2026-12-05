@@ -130,7 +130,7 @@ def discover(store, agent: str, draft: Path, *, now: float) -> dict | None:
             if changed:
                 _atomic_write_text(path, json.dumps(data, sort_keys=True))
             return dict(row)
-    except (OSError, UnicodeError, ValueError, TypeError, AttributeError, TimeoutError):
+    except (OSError, UnicodeError, ValueError, TypeError, AttributeError, TimeoutError, OverflowError, RecursionError):
         return None
 
 
@@ -235,7 +235,7 @@ def notify(store, agent: str, draft: Path, digest: str, reason: str) -> bool:
             _atomic_write_text(path, json.dumps(data, sort_keys=True))
             _mark_notice(draft, digest)
             return True
-    except (OSError, UnicodeError, ValueError, TypeError, AttributeError, TimeoutError):
+    except (OSError, UnicodeError, ValueError, TypeError, AttributeError, TimeoutError, OverflowError, RecursionError):
         return False
 
 
@@ -279,7 +279,7 @@ def notify_unknown(store, agent: str, draft: Path) -> bool:
                 return False
             _mark_notice(draft, digest)
             return True
-    except (OSError, UnicodeError, ValueError, TypeError, AttributeError, TimeoutError):
+    except (OSError, UnicodeError, ValueError, TypeError, AttributeError, TimeoutError, OverflowError, RecursionError):
         return False
 
 
@@ -301,7 +301,7 @@ def offer(store, agent: str, draft: Path, digest: str, attempt: str, *, owner_id
             )
             _atomic_write_text(draft.with_suffix(".unsent.json"), json.dumps(data, sort_keys=True))
             return True
-    except (OSError, UnicodeError, ValueError, TypeError, AttributeError, TimeoutError):
+    except (OSError, UnicodeError, ValueError, TypeError, AttributeError, TimeoutError, OverflowError, RecursionError):
         return False
 
 
@@ -359,7 +359,7 @@ def _known_closed(store, agent: str, draft: Path) -> bool:
         return False
     try:
         state = json.loads(raw.decode("utf-8"))
-    except (UnicodeError, ValueError):
+    except (UnicodeError, ValueError, OverflowError, RecursionError):
         return False
     entry = state.get(rid) if isinstance(state, dict) else None
     return isinstance(entry, dict) and entry.get("closed") is True
@@ -396,7 +396,7 @@ def finish(store, agent: str, draft: Path, digest: str, attempt: str, *, deliver
             if state == "resolved":
                 reply_transport.write_superseded_note(draft, at=_now_iso(), digest=digest)
             return state
-    except (OSError, UnicodeError, ValueError, TypeError, AttributeError, TimeoutError):
+    except (OSError, UnicodeError, ValueError, TypeError, AttributeError, TimeoutError, OverflowError, RecursionError):
         return None
 
 
@@ -415,7 +415,7 @@ def reconcile(store, agent: str, draft: Path, digest: str) -> str | None:
                 row.pop("owner", None)
                 _atomic_write_text(draft.with_suffix(".unsent.json"), json.dumps(data, sort_keys=True))
             return row["state"]
-    except (OSError, UnicodeError, ValueError, TypeError, AttributeError, TimeoutError):
+    except (OSError, UnicodeError, ValueError, TypeError, AttributeError, TimeoutError, OverflowError, RecursionError):
         return None
 
 
@@ -507,12 +507,18 @@ def eligible_task(store, agent: str, draft: Path):
             if not copies or task.id != min(m.id for m in copies):
                 return None
         closure = store.state_dir / f"{agent}.threadstate.json"
-        raw = reply_transport._read_bounded_regular(closure, 1024 * 1024)
-        if raw is None:
+        try:
+            closure.lstat()
+        except FileNotFoundError:
+            state = {}
+        else:
+            raw = reply_transport._read_bounded_regular(closure, 1024 * 1024)
+            if raw is None:
+                return None
+            state = json.loads(raw.decode("utf-8"))
+        if not isinstance(state, dict):
             return None
-        state = json.loads(raw.decode("utf-8"))
-        entry = state.get(rid) if isinstance(state, dict) else None
-        if not isinstance(entry, dict) or entry.get("closed") is not False:
+        if rid in state and (not isinstance(state[rid], dict) or state[rid].get("closed") is not False):
             return None
         openers = [
             m
@@ -556,5 +562,5 @@ def eligible_task(store, agent: str, draft: Path):
             ):
                 current = message
         return task if current.id == task.id and not terminal and ball == agent else None
-    except (OSError, UnicodeError, ValueError, TypeError, AttributeError):
+    except (OSError, UnicodeError, ValueError, TypeError, AttributeError, OverflowError, RecursionError):
         return None

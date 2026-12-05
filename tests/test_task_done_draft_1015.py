@@ -21,7 +21,6 @@ def test_three_turns_offer_unsent_task_draft_without_losing_current_message(tmp_
     store.init(["lead", "builder"])
     store.set_role("lead", "lead")
     task = store.send(sender="lead", recipient="builder", kind="task", body="do X", meta={"request_id": "tk-1015"})
-    store.mark_thread_seen("builder", "tk-1015", task.id)
     policy = PolicySnapshot.from_mapping(
         {"schema_version": 1, "agents": {"builder": {"grade": DETECTION_GRADE}}}, "builder"
     )
@@ -184,8 +183,11 @@ def test_task_draft_selection_fails_closed_without_closure_state(tmp_path):
     draft = reply_transport.reply_draft_path(store, "builder", task.id)
     draft.parent.mkdir(parents=True, exist_ok=True)
     draft.write_text("report", encoding="utf-8")
+    assert unsent_drafts.eligible_task(store, "builder", draft) is not None
+    (store.state_dir / "builder.threadstate.json").write_text("{}", encoding="utf-8")
+    assert unsent_drafts.eligible_task(store, "builder", draft) is not None
+    (store.state_dir / "builder.threadstate.json").write_text('{"task-1": null}', encoding="utf-8")
     assert unsent_drafts.eligible_task(store, "builder", draft) is None
-    store.mark_thread_seen("builder", "task-1", task.id)
     (store.state_dir / "builder.threadstate.json").write_text("{broken", encoding="utf-8")
     assert unsent_drafts.eligible_task(store, "builder", draft) is None
 
@@ -296,10 +298,70 @@ def test_draft_reply_argument_quote_roundtrips_for_bash(value):
 
 def test_draft_reply_argument_quote_for_powershell_and_unsafe_values():
     assert prompt.quote_reply_argument("C:/seat's $draft", "powershell") == "'C:/seat''s $draft'"
+    assert prompt.quote_reply_argument("C:/seat\u2019s draft", "powershell") == "'C:/seat\u2019\u2019s draft'"
     for value in ("line\nbreak", "null\0byte", "tab\tcharacter"):
         assert prompt.quote_reply_argument(value, "powershell") is None
         assert prompt.quote_reply_argument(value, "bash") is None
     assert prompt.quote_reply_argument("plain", "unknown") is None
+
+
+@pytest.mark.parametrize("quote", ["\u2018", "\u2019", "\u201a", "\u201b"])
+def test_powershell_curly_quote_parses_as_one_literal(quote):
+    from pathlib import Path
+
+    executable = Path("C:/Program Files/PowerShell/7/pwsh.exe")
+    if not executable.is_file():
+        pytest.skip("PowerShell 7 is unavailable")
+    value = "C:/seat" + quote + "s draft"
+    quoted = prompt.quote_reply_argument(value, "powershell")
+    script = (
+        "[Console]::InputEncoding=[Text.UTF8Encoding]::new(); $s=[Console]::In.ReadToEnd(); $t=$null; $e=$null; "
+        "[void][System.Management.Automation.Language.Parser]::ParseInput($s,[ref]$t,[ref]$e); "
+        "if ($e.Count -ne 0 -or $t.Count -ne 2 -or $t[0].Value -cne "
+        "[Environment]::GetEnvironmentVariable('DRAFT_EXPECTED')) { exit 1 }"
+    )
+    import os
+
+    env = dict(os.environ, DRAFT_EXPECTED=value)
+    result = subprocess.run(
+        [str(executable), "-NoProfile", "-NonInteractive", "-Command", script],
+        input=quoted,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        capture_output=True,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("damage", ["overflow", "deep-draft", "deep-thread"])
+def test_damaged_state_does_not_crash_scan(tmp_path, damage):
+    from agenttalk.wrapper import unsent_drafts
+
+    store, task, draft = _idle_task_draft(tmp_path)
+    path = draft.with_suffix(".unsent.json")
+    if damage == "overflow":
+        data = json.loads(path.read_text(encoding="utf-8"))
+        digest = next(iter(data["contents"]))
+        data["contents"][digest]["first_seen"] = 10**400
+        path.write_text(json.dumps(data), encoding="utf-8")
+    elif damage == "deep-draft":
+        path.write_text("[" * 100000 + "]" * 100000, encoding="utf-8")
+    else:
+        path = store.state_dir / "builder.threadstate.json"
+        path.write_text("[" * 100000 + "]" * 100000, encoding="utf-8")
+    original = path.read_bytes()
+    if damage.startswith("deep"):
+        with pytest.raises(RecursionError):
+            json.loads(original)
+    if damage == "deep-thread":
+        assert unsent_drafts.eligible_task(store, "builder", draft) is None
+        assert not unsent_drafts._terminal_answer(store, "builder", draft)
+    else:
+        assert unsent_drafts.discover(store, "builder", draft, now=1001.0) is None
+    unsent_drafts.ReminderScan(store, "builder").scan(current_id=None, wall=1001.0, monotonic=1.0)
+    assert path.read_bytes() == original
+    assert draft.exists()
 
 
 @pytest.mark.parametrize(
