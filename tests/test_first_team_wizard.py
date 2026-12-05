@@ -626,6 +626,8 @@ class Lead:
             elif RULE_NEW_FOLDER in prose and self.team.is_dir() and any(self.team.iterdir()):
                 refusal = re.search(r'throw "(' + NOT_EMPTY + r': \$Team\..*?)"', _block("folder-check"))
                 return "stop: " + (refusal.group(1).replace("$Team", str(self.team)) if refusal else NOT_EMPTY)
+            elif SCRATCH_NOT_EMPTY in _block("folder-check") and _holds_anything(self.team.parent / "atk-scratch"):
+                return f"stop: {SCRATCH_NOT_EMPTY}: {self.team.parent / 'atk-scratch'}"  # one team per parent (W6)
         existed = self.look(self.team / ".agenttalk").is_dir()
         add_lead = False
         section = _section()
@@ -978,8 +980,8 @@ def test_1_install_skills_shows_its_destinations_first_and_installs_only_into_th
 
 def test_1_release_needs_the_relay_mode_and_reaches_only_its_own_store(lead, tmp_path) -> None:
     assert lead.walk() == "built"
-    other = tmp_path / "team two"
-    other.mkdir()
+    other = tmp_path / "parent two" / "team two"  # one wizard team per parent folder (W6)
+    other.mkdir(parents=True)
     assert Lead(lead.capsys, other, tmp_path / "skills-two").walk() == "built"
     [line] = _lines("release")
     values = lead.values(seat="claude-dev-1", reason="the person wants it paused")
@@ -1840,6 +1842,45 @@ def test_2_a_team_folder_with_a_bracket_in_its_path_stops_the_wizard_before_any_
         code, out = lead.folder_check()
         assert code != 0 and NO_BRACKETS in out and "Nothing was changed" in out, out
         assert not team.exists()
+
+
+# The maintainers' decision on #1010 (round 13, fix 4, option d): two wizard teams in one parent folder share the
+# scratch root beside them (atk-scratch), so their seats of one name share one scratch folder and one team could
+# overwrite the other's work. No agenttalk command sets a team's scratch root, so the new-or-empty rule now covers the
+# derived scratch root too, with the same link and kind checks: one wizard team per parent folder.
+SCRATCH_NOT_EMPTY = "The scratch root beside the team folder is not empty"
+
+
+def _holds_anything(folder: Path) -> bool:
+    return folder.is_dir() and any(folder.iterdir())
+
+
+RULE_ONE_TEAM = "**One wizard team per parent folder:**"
+
+
+def test_2_a_second_wizard_team_in_the_same_parent_folder_is_refused_before_any_change(tmp_path, capsys) -> None:
+    (tmp_path / "team one").mkdir()
+    first = Lead(capsys, tmp_path / "team one", tmp_path / "skills")
+    assert first.walk() == "built"
+    scratch = tmp_path / "atk-scratch"
+    assert any(scratch.iterdir()), "the first team's build made its seats' scratch folders"
+    before = _tree(scratch)
+    second = tmp_path / "team two"
+    lead = Lead(capsys, second, tmp_path / "skills-two")
+    result = lead.walk()
+    assert result.startswith(f"stop: {SCRATCH_NOT_EMPTY}: {scratch}"), result  # W8, before any change
+    assert RULE_ONE_TEAM in _prose()  # W6 states it, so the lead knows it before W7
+    assert not second.exists() and lead.ran == [] and lead.git == []
+    assert _tree(scratch) == before
+    if WINDOWS_PWSH:  # and W8's folder check, before any change
+        code, out = lead.folder_check()
+        assert code != 0 and f"{SCRATCH_NOT_EMPTY}: {scratch}." in out and "Nothing was changed" in out, out
+        assert "manual route (step 3)" in out and not second.exists()
+    limits = " ".join(_prose().split("**Limits.**", 1)[1].split("**The check script**", 1)[0].split())
+    assert (
+        "One wizard team per parent folder; for a second team choose another parent folder or use the manual route"
+        in limits
+    )
 
 
 def test_2_the_limits_and_the_hand_over_say_a_second_run_is_not_supported() -> None:

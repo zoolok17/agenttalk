@@ -303,7 +303,9 @@ Ask each question with its proposed default. "Accept all defaults" is one answer
 - the team folder, as a full path that starts with a drive letter (`C:\...`) on a local drive, written the way Windows
   writes it, with no `.` or `..` parts, no short (8.3) name and not on a subst or network drive, and with no `[` or
   `]` anywhere in its path (the start script cannot start a seat there); a new folder, or an existing one that is
-  empty (W8). The wizard refuses any other value, such as `team`, `.\team`, `C:team`, `\team` or `\\server\share\team`,
+  empty (W8). **One wizard team per parent folder:** the scratch root beside the team folder (`atk-scratch`, which
+  holds each seat's scratch folder) must be missing or empty too, or another team's seats would share it; for a second
+  team choose another parent folder or use the manual route (step 3). The wizard refuses any other value, such as `team`, `.\team`, `C:team`, `\team` or `\\server\share\team`,
   before it looks at anything: a relative path depends on the folder a command runs in and hides the folders above the
   team folder from the link check, and another spelling of a folder (a subst or network drive, a short name) could
   hide that a temporary folder every Codex seat may write in holds the team. The seat folders, your folder and the
@@ -511,6 +513,11 @@ foreach ($Seat in $Seats) {
 # Last, the team folder must be new or empty: this wizard never reuses a folder that holds anything.
 if ((Test-Path -LiteralPath $Team -PathType Container) -and @(Get-ChildItem -LiteralPath $Team -Force -ErrorAction Stop | Select-Object -First 1).Count) {
     throw "The team folder is not empty: $Team. Nothing was changed; this wizard builds a team only in a new or empty folder (running it again on an existing team is not supported); set up or change a team by hand with the manual route (step 3)."
+}
+# One wizard team per parent folder (W6): the scratch root beside the team folder, which holds each seat's scratch
+# folder, must be missing or empty too (its link and kind are checked above), so no other team's work is reused.
+if ((Test-Path -LiteralPath $Scratch -PathType Container) -and @(Get-ChildItem -LiteralPath $Scratch -Force -ErrorAction Stop | Select-Object -First 1).Count) {
+    throw "The scratch root beside the team folder is not empty: $Scratch. Nothing was changed; one wizard team per parent folder: for a second team choose another parent folder, or set it up by hand with the manual route (step 3)."
 }
 'The folders do not overlap: ' + ($Full.Values -join '; ')
 ```
@@ -1187,6 +1194,8 @@ cannot launch it there. The script checks every seat it would start before the f
 found, it names the seat and the path and starts nothing. Choose folders without them. Re-running the wizard on an
 existing team is not supported in this version: it builds a team only in a new or empty team folder and refuses any
 other before any change; set up, repair or change an existing team by hand with the manual route (step 3).
+One wizard team per parent folder; for a second team choose another parent folder or use the manual route (step 3):
+two teams side by side would share the scratch root beside them, so W8 refuses the second before any change.
 Every seat works in `<team>\seats\<seat>` and you in `<team>\lead`. The wizard offers no other seat folder (W6); the
 manual route (step 3d) supports others. Both scripts carry the team folder's full path written in: if the team folder
 moves, write them again for its new place.
