@@ -233,9 +233,10 @@ Then set up the team with the first-team wizard:
    every command, file and launch line, and changes nothing before you say yes.
 4. Keep this README at hand: the wizard asks for its install line, to compare the release with the one you installed.
 
-Do not run `agenttalk init` in that folder first: the wizard creates the team's store, and if it finds one already
-there it asks whether to use it or another folder. If you have only one of Claude Code and Codex, the wizard proposes
-a team of that one assistant.
+Do not run `agenttalk init` in that folder first: the wizard creates the team's store itself, and it builds a team
+only in a new or empty team folder. If the folder already holds a store, or anything else, it stops before any change;
+to set up, repair or change an existing team, follow the brief's manual route (step 3) instead. If you have only one
+of Claude Code and Codex, the wizard proposes a team of that one assistant.
 
 To try agenttalk by hand instead, with two terminals and no wizard, see [Quick setup](#2-quick-setup).
 [Start one agent as a self-guiding lead](#start-one-agent-as-a-self-guiding-lead) and

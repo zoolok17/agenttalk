@@ -3913,6 +3913,18 @@ def test_7_the_readme_sends_linux_and_macos_to_the_manual_route_not_the_wizard()
     assert "\n## Step 1. Decide where the team runs" in brief and "\n### 5c. The Linux and macOS script" in brief
 
 
+def test_7_the_readme_offers_no_existing_store_and_names_the_manual_route() -> None:
+    """The review bot on #1010 (4810988152): W3 never reuses a store and W8 refuses a team folder that is not empty, so
+    the README may not promise that the wizard offers to use a store it finds; it names the new or empty folder and the
+    manual route for an existing team."""
+    started = README.read_text(encoding="utf-8").split("## Get started", 1)[1].split("\n## ", 1)[0]
+    flat = " ".join(started.split())
+    assert "whether to use it" not in flat, flat
+    assert "it builds a team only in a new or empty team folder" in flat, flat
+    assert "it stops before any change" in flat and "follow the brief's manual route (step 3)" in flat, flat
+    assert RULE_NEW_FOLDER in _prose()  # the brief says the same (W8)
+
+
 # ------------------------------------------------------------------ 9. which assistants the person has
 
 STAND_IN = {
