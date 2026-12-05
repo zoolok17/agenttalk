@@ -795,6 +795,7 @@ def _start_script(
                 break
         else:
             values = {"agenttalk python": python, "claude": claude, "codex": codex, "mode": mode, "team": str(team)}
+            values["git"] = GIT
             out.append(_fill(line, _script_values(values)))
     return "\n".join(out) + "\n"
 
@@ -2273,6 +2274,58 @@ def test_5_an_inherited_agenttalk_codex_never_reaches_a_seat(lead, tmp_path) -> 
     starts = [line for line in out.splitlines() if line.startswith("STAND-IN START")]
     assert code == 0 and len(starts) == len(lead.seats), out
     assert all("codex-env=[]" in line for line in starts), starts
+
+
+# The review bot on #1010 (4812945258), as the maintainers decided: the Codex sandbox runs Git as another Windows
+# account, so Git refuses the seat's repository ("detected dubious ownership"). Each Codex seat gets the manual route's
+# GIT_CONFIG_COUNT/KEY/VALUE entries (step 5a), after the entries it already has, trusting the repository's real top
+# level as Git reports it: a seat folder inside a larger repository is trusted through that repository, since trusting
+# the nested folder still fails. No wildcard, nothing machine-wide, nothing for another seat.
+GIT_ENV_STAND_IN = (
+    "function Start-Process { $n = 0; "
+    "if (\"$env:GIT_CONFIG_COUNT\" -match '^[0-9]+$') { $n = [int]$env:GIT_CONFIG_COUNT }; "
+    "$pairs = @(for ($i = 0; $i -lt $n; $i++) { [Environment]::GetEnvironmentVariable('GIT_CONFIG_KEY_' + $i) + '=' + "
+    "[Environment]::GetEnvironmentVariable('GIT_CONFIG_VALUE_' + $i) }); "
+    "Write-Host ('STAND-IN START git=[' + ($pairs -join ';') + '] ' + (@($args | ForEach-Object { $_ }) -join ' ')); "
+    "[pscustomobject]@{ Id = 999999 } }"
+)
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+@pytest.mark.parametrize("where", ["its own repository", "inside a larger repository"])
+def test_5_a_codex_seat_trusts_its_repositorys_real_top_level_after_the_entries_it_has(where, tmp_path, capsys) -> None:
+    if _in_work_tree(tmp_path):
+        pytest.skip("the test's temporary folder is inside a Git repository")
+    team = tmp_path / "team one"
+    if where == "inside a larger repository":  # W8 leaves a folder already inside a work tree as it is
+        team = tmp_path / "outer" / "team one"
+        subprocess.run([GIT, "init", "-q", str(team.parent)], check=True, timeout=60)  # noqa: S603
+    team.mkdir(parents=True)
+    lead = Lead(capsys, team, tmp_path / "skills")
+    script, status = _lock_script(lead, tmp_path)
+    order = ["codex-rev", "claude-dev-1", "claude-dev-2"]  # the Codex seat first: what it gets must not stay behind
+    python = str(tmp_path / "stand-in-env" / "Scripts" / "python.exe")
+    script.write_text(
+        _start_script(order, team=team, python=python, claude="claude", codex="codex", mode="auto"), encoding="utf-8"
+    )
+    env = {**_script_env(tmp_path), "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "user.name", "GIT_CONFIG_VALUE_0": "x"}
+    code, out = _run(script, f"{status}; {GIT_ENV_STAND_IN}", env)
+    lines = [line for line in out.splitlines() if "STAND-IN START" in line]
+    starts = {line.split("--for ", 1)[1].split(" ", 1)[0]: line for line in lines}
+    assert code == 0 and sorted(starts) == sorted(order), out
+    top = subprocess.run(  # noqa: S603 - Git's own answer, as the start script asks it
+        [GIT, "-C", str(team / "seats" / "codex-rev"), "rev-parse", "--show-toplevel"],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=60,
+    ).stdout.strip()
+    expected = str(team.parent if where == "inside a larger repository" else team / "seats" / "codex-rev")
+    assert Path(top) == Path(expected), (top, expected)
+    assert f"git=[user.name=x;safe.directory={top}]" in starts["codex-rev"], starts["codex-rev"]
+    for seat in ("claude-dev-1", "claude-dev-2"):  # the person's own entries, untouched
+        assert "git=[user.name=x]" in starts[seat], starts[seat]
+    assert "*" not in starts["codex-rev"].split("] ", 1)[0], starts["codex-rev"]  # never every folder
 
 
 def _rows(**per_seat) -> str:

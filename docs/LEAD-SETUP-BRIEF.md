@@ -743,7 +743,10 @@ and a second run meanwhile stops at once and starts nothing; the system frees th
 crashed. It reads every path as itself, so a `[` or `]` in a folder name hides no record. There is no stop
 script: stopping is W11. Fill `<agenttalk python>` with exactly the full path that `$env:AGENTTALK_PY` names, the
 Python W1 ran `agenttalk --version` with; never build it from a folder (a plain Python install keeps `python.exe` in
-its own folder, an environment in its `Scripts` folder). Fill `<claude>`, `<codex>` and `<mode>` too. The two `Add-Seat` lines are
+its own folder, an environment in its `Scripts` folder). Fill `<claude>`, `<codex>`, `<git>` (W1's full path of Git) and `<mode>` too. Before the first launch the script
+asks Git for each Codex seat's repository top level and starts that seat with Git told to trust that repository
+only (step 5a's `GIT_CONFIG_*` entries, after any the environment already has): the Codex sandbox runs Git as another
+Windows account. The two `Add-Seat` lines are
 patterns: repeat the first for each Claude seat and the second for each Codex seat, with the seat's name for `<claude seat>` or
 `<codex seat>`, and delete a pattern that has no seat. Fill `<seat folder>` with that seat's folder written out in
 full, `<team>\seats\<seat>` (W6). It is the folder the seat runs in, Codex's `-C` and the folder the launch checks
@@ -766,6 +769,7 @@ if (-not [System.IO.Path]::IsPathFullyQualified($Team) -or $Team -match '^[\\/]{
 $Py = '<agenttalk python>'
 $Claude = '<claude>'
 $Codex = '<codex>'
+$Git = '<git>'
 $Mode = '<mode>'
 $Scratch = Join-Path (Split-Path $Team -Parent) 'atk-scratch'
 # Why a path may name another folder than it spells (refused, never resolved): it is not a plain full path on a local
@@ -896,6 +900,18 @@ function Start-Seat($Seat) {
     $marker = "starting $([DateTime]::UtcNow.ToString('o'))"
     Write-Record $pidFile $marker
     $argList = @('-I', '-m', 'agenttalk', 'wrap', '--for', $Name, '--cli', $Seat.Cli, '--loop') + $Seat.WrapFlags + @('--') + $Seat.CliCommand
+    # A Codex seat: the manual route's entries (step 5a), after the ones the environment has, trust its repository's
+    # top level only; put back after the launch, so no other seat gets them.
+    $GitSaved = @{}
+    if ($Seat.GitTop) {
+        $Count = 0
+        if ("$env:GIT_CONFIG_COUNT" -match '^[0-9]+$') { $Count = [int]$env:GIT_CONFIG_COUNT }
+        $GitTrust = @{ GIT_CONFIG_COUNT = "$($Count + 1)"; "GIT_CONFIG_KEY_$Count" = 'safe.directory'; "GIT_CONFIG_VALUE_$Count" = $Seat.GitTop }
+        foreach ($Key in $GitTrust.Keys) {
+            $GitSaved[$Key] = [Environment]::GetEnvironmentVariable($Key)
+            [Environment]::SetEnvironmentVariable($Key, $GitTrust[$Key])
+        }
+    }
     try {
         $p = Start-Process -FilePath $Py -ArgumentList $argList -WorkingDirectory $Seat.Cwd -WindowStyle Hidden `
             -RedirectStandardOutput "$Team\logs\$Name.out.log" -RedirectStandardError "$Team\logs\$Name.err.log" -PassThru
@@ -903,6 +919,8 @@ function Start-Seat($Seat) {
         # nothing was launched: remove the marker, but only if it is still the one this run wrote
         if ((Test-Path -LiteralPath $pidFile) -and "$(Get-Content -LiteralPath $pidFile -Raw)".Trim() -eq $marker) { Remove-Item -LiteralPath $pidFile }
         throw
+    } finally {
+        foreach ($Key in $GitSaved.Keys) { [Environment]::SetEnvironmentVariable($Key, $GitSaved[$Key]) }
     }
     Write-Record $pidFile "$($p.Id)"
     Write-Host "$Name started (pid $($p.Id))"
@@ -1071,6 +1089,17 @@ try {
                 throw "$($Seat.Name) cannot be started: Start-Process cannot launch a seat whose folder or logs are in a path with [ or ] ($path). Nothing was started; move the team, or that seat's folder, to a path that has neither."
             }
         }
+    }
+    # The Codex sandbox runs Git as another Windows account, which Git refuses in a repository the person owns: Git
+    # itself names each Codex seat's repository top level here, before the first launch (a seat folder inside a larger
+    # repository is trusted through that repository; trusting the nested folder alone still fails).
+    foreach ($Seat in $ToStart) {
+        if ($Seat.Cli -ne 'codex') { continue }
+        $Top = & $Git -C $Seat.Cwd rev-parse --show-toplevel 2>$null
+        if ($LASTEXITCODE -ne 0 -or -not "$Top".Trim()) {
+            throw "$($Seat.Name) cannot be started: Git found no repository for its folder ($($Seat.Cwd)). Nothing was started; make that folder a Git repository (W8) and run this script again."
+        }
+        $Seat.GitTop = "$Top".Trim()
     }
     foreach ($Seat in $ToStart) { Start-Seat $Seat }
 } finally {
