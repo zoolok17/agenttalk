@@ -825,11 +825,11 @@ def _script_values(values: dict) -> dict:
 
 
 def _start_script(
-    seats: list[str], *, team: Path, python: str, claude: str, codex: str, mode: str, folders: dict | None = None
+    seats: list[str], *, team: Path | str, python: str, claude: str, codex: str, mode: str, folders: dict | None = None
 ) -> str:
     """The start script as the lead fills it: one Add-Seat line per seat, each with that seat's own folder (W6: by
     default the seat's folder under the team's seats folder, or the folder the person chose)."""
-    folders = {seat: Path((folders or {}).get(seat, team / "seats" / seat)) for seat in seats}
+    folders = {seat: Path((folders or {}).get(seat, Path(team) / "seats" / seat)) for seat in seats}
     out = []
     for line in _block("start-script").splitlines():
         for marker, codex_line in (("<claude seat>", False), ("<codex seat>", True)):
@@ -1508,9 +1508,8 @@ def test_5_a_check_script_with_a_relative_team_folder_stops_before_status(tmp_pa
     script = tmp_path / "check-team.ps1"
     values = _script_values({"agenttalk python": str(stand_in), "team": "team one"})
     script.write_text(_fill(_block("check-script"), values) + "\n", encoding="utf-8")
-    check = _pwsh(script, _script_env(tmp_path))
-    out = check.stdout + check.stderr
-    assert check.returncode != 0 and FULL_PATH_REFUSAL in out and ": team one. Nothing was checked." in out, out
+    code, out = _run(script, "", _script_env(tmp_path))  # the message printed whole, as the other script tests do
+    assert code != 0 and FULL_PATH_REFUSAL in out and ": team one. Nothing was checked." in out, out
     assert not called.exists(), "status ran"
 
 
@@ -2631,7 +2630,7 @@ BARRIER_START = (
 
 
 def _write_start_script(
-    lead: Lead, tmp_path: Path, team: Path, folders: dict | None = None, mode: str = "auto"
+    lead: Lead, tmp_path: Path, team: Path | str, folders: dict | None = None, mode: str = "auto"
 ) -> Path:
     """The start script in the lead's team folder, filled with `team` as the team folder (as W13 writes it in)."""
     script = lead.team / "start-team.ps1"
@@ -3425,6 +3424,20 @@ NETWORK_DRIVE = (
     r"function global:Get-PSDrive { [CmdletBinding()] param([string]$Name, [string]$PSProvider) "
     r"[pscustomobject]@{ Name = $Name; DisplayRoot = '\\server\share' } }"
 )
+# The TEMP drive cases put TEMP on a letter of its own (Q:), so the team folder's drive (checked first, the same way)
+# stays an ordinary local drive.
+ANY_DRIVE = (
+    r"function global:Get-PSDrive { [CmdletBinding()] param([string]$Name, [string]$PSProvider) "
+    r"[pscustomobject]@{ Name = $Name; DisplayRoot = '' } }"
+)
+NETWORK_Q = (
+    r"function global:Get-PSDrive { [CmdletBinding()] param([string]$Name, [string]$PSProvider) "
+    r"[pscustomobject]@{ Name = $Name; DisplayRoot = $(if ($Name -eq 'Q') { '\\server\share' } else { '' }) } }"
+)
+UNKNOWN_Q = (
+    r"function global:Get-PSDrive { [CmdletBinding()] param([string]$Name, [string]$PSProvider) "
+    r"if ($Name -ne 'Q') { [pscustomobject]@{ Name = $Name; DisplayRoot = '' } } }"
+)
 SPELLINGS = {
     "a dot-dot TEMP that names the team folder": ("TEMP", "{base}\\temp\\..\\{team}", "it has a . or .. part", ""),
     "a dot part in TMP": ("TMP", "{base}\\.\\temp", "it has a . or .. part", ""),
@@ -3436,13 +3449,13 @@ SPELLINGS = {
         "",
     ),
     "a UNC TEMP": ("TEMP", "\\\\localhost\\no-such-share\\temp", "it is a network path", ""),
-    "a TEMP on a subst drive (stubbed list)": ("TEMP", "{base}\\temp", "it is on a subst drive", "subst"),
-    "a TEMP on a network drive (stubbed drive)": ("TEMP", "{base}\\temp", "it is on a network drive", NETWORK_DRIVE),
+    "a TEMP on a subst drive (stubbed list)": ("TEMP", "Q:\\temp", "it is on a subst drive", "subst-q"),
+    "a TEMP on a network drive (stubbed drive)": ("TEMP", "Q:\\temp", "it is on a network drive", NETWORK_Q),
     "a TEMP whose drive cannot be checked (stubbed)": (
         "TEMP",
-        "{base}\\temp",
+        "Q:\\temp",
         "the kind of its drive could not be checked",
-        SUBST_FAILS,
+        UNKNOWN_Q,
     ),
 }
 
@@ -3450,7 +3463,7 @@ SPELLINGS = {
 def _spelling(case: str, team: Path, tmp_path: Path) -> tuple[str, str, str, str]:
     name, value, why, stub = SPELLINGS[case]
     value = value.format(base=tmp_path, team=team.name, slashed=str(tmp_path).replace("\\", "/"))
-    return name, value, why, _subst_lists(str(tmp_path)[0]) if stub == "subst" else stub
+    return name, value, why, f"{_subst_lists('Q')}; {ANY_DRIVE}" if stub == "subst-q" else stub
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's folder check is PowerShell; checked on Windows")
@@ -3475,6 +3488,77 @@ def test_5_a_temporary_folder_spelled_another_way_stops_the_start_script_before_
     assert code != 0 and f"The temporary folder {name} ({value}) {TEMP_ALIAS}: {why}." in out, out
     assert "Nothing was started" in out and "STAND-IN START" not in out, out
     assert not (lead.team / "logs").exists() and not (lead.team / "pids").exists()
+
+
+# Our Codex reviewer on #1010: the team folder was a full path but not put through the plain-local-drive rule, so with
+# X: a subst of C:\Temp, a team X:\team and TEMP C:\Temp compared as different and every Codex seat's temporary folder
+# held the whole team. The team folder (and the scratch root beside it) now go through the same rule as TEMP and TMP.
+TEAM_ALIAS = "may name another folder than it spells"
+TEAM_SPELLINGS = {
+    "a team folder on a subst drive (stubbed list)": ("{team}", "it is on a subst drive", "subst"),
+    "a team folder on a network drive (stubbed drive)": ("{team}", "it is on a network drive", NETWORK_DRIVE),
+    "a forward-slash team folder": ("{slashed}", "it is not written the way Windows writes a full path", ""),
+    "a team folder with a trailing separator": ("{team}\\", "it is not written the way Windows writes a full path", ""),
+    "a UNC team folder": ("\\\\localhost\\no-such-share\\team", "it is a network path", ""),
+    "a short-name team folder": ("{base}\\TEAMON~1", "it is a short (8.3) name", ""),
+}
+
+
+def _team_spelling(case: str, team: Path, tmp_path: Path) -> tuple[str, str, str]:
+    value, why, stub = TEAM_SPELLINGS[case]
+    value = value.format(team=team, base=tmp_path, slashed=str(team).replace("\\", "/"))
+    return value, why, _subst_lists(str(tmp_path)[0]) if stub == "subst" else stub
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's folder check is PowerShell; checked on Windows")
+@pytest.mark.parametrize("case", list(TEAM_SPELLINGS))
+def test_2_a_team_folder_spelled_another_way_stops_the_folder_check_before_any_lookup(lead, tmp_path, case) -> None:
+    value, why, stub = _team_spelling(case, lead.team, tmp_path)
+    log = tmp_path / "lookups.log"
+    folders = {seat: f"{value}\\seats\\{seat}" for seat in SEATS}
+    env = {**_script_env(tmp_path), "LOOKUP_LOG": str(log)}
+    code, out = _folder_check(value, folders, "; ".join(part for part in (LOOKUP_SPY, stub) if part), env)
+    assert code != 0 and f"The folder {value} {TEAM_ALIAS}: {why}. Nothing was changed" in out, out
+    assert _lookups(log) == [], _lookups(log)
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's folder check is PowerShell; checked on Windows")
+def test_2_a_team_folder_on_a_subst_drive_stops_the_wizard_before_any_change(lead, tmp_path) -> None:
+    """The reviewer's example, through the whole walk-through: X: a subst drive, the team folder on it."""
+    lead.spy_env = {**_script_env(tmp_path), "LOOKUP_LOG": str(tmp_path / "lookups.log")}
+    lead.check_stand_ins = _subst_lists(str(tmp_path)[0])
+    result = lead.walk()
+    assert result.startswith(f"stop: The folder {lead.team} {TEAM_ALIAS}: it is on a subst drive."), result
+    assert lead.ran == [] and lead.git == [] and lead.looked == [] and not (lead.team / ".agenttalk").exists()
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+@pytest.mark.parametrize("case", list(TEAM_SPELLINGS))
+def test_5_a_start_script_whose_team_folder_is_spelled_another_way_stops_before_anything(lead, tmp_path, case) -> None:
+    _script, status = _lock_script(lead, tmp_path)
+    value, why, stub = _team_spelling(case, lead.team, tmp_path)
+    script = _write_start_script(lead, tmp_path, value)
+    log = tmp_path / "lookups.log"
+    env = {**_script_env(tmp_path), "LOOKUP_LOG": str(log)}
+    code, out = _run(script, "; ".join(part for part in (status, START_STAND_IN, LOOKUP_SPY, stub) if part), env)
+    assert code != 0 and f"The folder {value} {TEAM_ALIAS}: {why}. Nothing was started" in out, out
+    assert "STAND-IN START" not in out and _lookups(log) == [], out
+    assert not (lead.team / "logs").exists() and not (lead.team / "pids").exists()
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the check script is for Windows with PowerShell 7")
+def test_5_a_check_script_whose_team_folder_is_on_a_subst_drive_stops_before_status(tmp_path) -> None:
+    team = tmp_path / "team one"
+    team.mkdir()
+    called = tmp_path / "called.log"
+    stand_in = tmp_path / "py.cmd"
+    stand_in.write_text(f'@echo called> "{called}"\n', encoding="utf-8")
+    script = tmp_path / "check-team.ps1"
+    values = _script_values({"agenttalk python": str(stand_in), "team": str(team)})
+    script.write_text(_fill(_block("check-script"), values) + "\n", encoding="utf-8")
+    code, out = _run(script, _subst_lists(str(tmp_path)[0]), _script_env(tmp_path))
+    assert code != 0 and f"The folder {team} {TEAM_ALIAS}: it is on a subst drive. Nothing was checked" in out, out
+    assert not called.exists(), "status ran"
 
 
 PARSE = r"""
