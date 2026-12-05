@@ -383,7 +383,12 @@ def test_1_no_powershell_example_of_the_guide_runs_a_filled_value(tmp_path) -> N
             continue  # takes no filled-in value
         unknown = used - set(paths) - set(names)
         assert not unknown, (start, unknown)
-        filled = _fill(code, {key: value.replace("'", "''") for key, value in {**paths, **names}.items()})
+        values, hostile = {**paths, **names}, HOSTILE
+        if "'The folders do not overlap: '" in code:  # W8's folder check refuses a [ or ] in the team's paths first
+            hostile = HOSTILE.replace("[1] ", "")
+            values["team"] = str(tmp_path / f"t {hostile}")
+            values["seat folder"] = str(tmp_path / f"seat {hostile}")
+        filled = _fill(code, {key: value.replace("'", "''") for key, value in values.items()})
         # beside the team folder: W8 builds only in a new or empty one, and the scripts carry its path written in
         block = tmp_path / f"block-{start}.ps1"
         if "start-team.lock" in code:
@@ -410,8 +415,8 @@ def test_1_no_powershell_example_of_the_guide_runs_a_filled_value(tmp_path) -> N
         )
         calls = log.read_text(encoding="utf-8") + run.stdout  # a block that runs no program shows its values itself
         ran.append(start)
-        mangled = [line for line in calls.splitlines() if "wizard-canary" in line and HOSTILE not in line]
-        if mangled or HOSTILE not in calls:
+        mangled = [line for line in calls.splitlines() if "wizard-canary" in line and hostile not in line]
+        if mangled or hostile not in calls:
             problems.append(f"block at line {start}: {mangled or 'no filled value reached a command'}\n{run.stderr}")
     canaries = [str(p) for p in tmp_path.rglob("wizard-canary*")]
     assert not canaries and not (REPO / "wizard-canary").exists(), canaries
@@ -517,6 +522,7 @@ class Lead:
         self.check_stand_ins = ""  # more stand-ins for W8's folder check under the spy (a stubbed drive list)
         self.temp = team.parent / "temp"  # W8's folder check runs with this temporary folder, beside the team folder
         self.temp.mkdir(exist_ok=True)
+        self.renamed_after_build = False  # a team folder that got a [ or ] after W8: only the start script can see it
 
     def role(self, seat: str) -> str:
         return "reviewer" if seat == self.shape["Reviewer"] else "builder"
@@ -596,9 +602,11 @@ class Lead:
         if self.folders and RULE_DEFAULT_FOLDERS in _prose():  # W6: the default folders, and the manual route
             self.answers.append("each seat keeps <team>\\seats\\<seat>; the manual route (step 3d) supports others")
             self.folders = {}
+        if RULE_NO_BRACKETS in _prose() and not self.renamed_after_build and re.search(r"[\[\]]", str(self.team)):
+            return f"stop: the team folder's path has a [ or ]: {self.team}"  # W6, before the plan
         # W8's folder check comes first (where PowerShell does not run, the model applies its last rule itself).
         prose = _prose()
-        if RULE_FOLDER_CHECK in prose:
+        if RULE_FOLDER_CHECK in prose and not self.renamed_after_build:
             if WINDOWS_PWSH:
                 code, out = self.folder_check()
                 if code != 0:
@@ -890,7 +898,11 @@ def test_0_the_env_helper_makes_an_environment_on_a_plain_python(tmp_path) -> No
 def lead(request, tmp_path, capsys):
     team = tmp_path / getattr(request, "param", "team one")
     team.mkdir()
-    return Lead(capsys, team, tmp_path / "skills")
+    lead = Lead(capsys, team, tmp_path / "skills")
+    # W6 and W8 refuse a [ or ] in the team folder's path (#1010, 4812945265). A bracket folder here stands for a team
+    # folder renamed after its build, which only the start script's own bracket rule can see.
+    lead.renamed_after_build = bool(re.search(r"[\[\]]", team.name))
+    return lead
 
 
 # ------------------------------------------------------------------ 1. every command line runs, with its result checked
@@ -1702,6 +1714,30 @@ def test_2_a_team_folder_that_is_not_empty_stops_the_wizard_before_any_change(le
     assert "manual route (step 3)" in result, result  # the way forward is named in the refusal itself
     assert lead.ran == [] and lead.git == []
     assert {p: (p.read_bytes() if p.is_file() else None) for p in lead.team.rglob("*")} == before
+
+
+# The review bot on #1010 (4812945265): a team folder with [ or ] in its path passed W8, which built the store, the
+# roster and the files; only the start script (W9) then refused it, because Start-Process cannot launch a seat whose
+# folder or logs are in such a path, and the folder, no longer empty, could not be used by the wizard again. W6 states
+# the start script's bracket rule and W8's shared folder check applies it, for the whole path, before any change.
+NO_BRACKETS = (
+    "cannot be started there: Start-Process cannot launch a seat whose folder or logs are in a path with [ or ]"
+)
+RULE_NO_BRACKETS = "no `[` or `]` anywhere in its path"
+
+
+@pytest.mark.parametrize("where", ["crash [blue]", "a [1] folder\\team one"])
+def test_2_a_team_folder_with_a_bracket_in_its_path_stops_the_wizard_before_any_change(where, tmp_path, capsys) -> None:
+    team = _inside(tmp_path, where)
+    team.parent.mkdir(parents=True, exist_ok=True)  # the model's temporary folder sits beside the team folder
+    lead = Lead(capsys, team, tmp_path / "skills")
+    result = lead.walk()
+    assert result == f"stop: the team folder's path has a [ or ]: {team}", result  # W6, before W7
+    assert not team.exists() and lead.ran == [] and lead.git == []
+    if WINDOWS_PWSH:  # and W8's shared folder check, before any change
+        code, out = lead.folder_check()
+        assert code != 0 and NO_BRACKETS in out and "Nothing was changed" in out, out
+        assert not team.exists()
 
 
 def test_2_the_limits_and_the_hand_over_say_a_second_run_is_not_supported() -> None:

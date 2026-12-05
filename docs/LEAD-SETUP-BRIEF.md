@@ -301,8 +301,9 @@ Ask each question with its proposed default. "Accept all defaults" is one answer
 ### W6. The facts the wizard needs
 
 - the team folder, as a full path that starts with a drive letter (`C:\...`) on a local drive, written the way Windows
-  writes it, with no `.` or `..` parts, no short (8.3) name and not on a subst or network drive; a new folder, or an
-  existing one that is empty (W8). The wizard refuses any other value, such as `team`, `.\team`, `C:team`, `\team` or `\\server\share\team`,
+  writes it, with no `.` or `..` parts, no short (8.3) name and not on a subst or network drive, and with no `[` or
+  `]` anywhere in its path (the start script cannot start a seat there); a new folder, or an existing one that is
+  empty (W8). The wizard refuses any other value, such as `team`, `.\team`, `C:team`, `\team` or `\\server\share\team`,
   before it looks at anything: a relative path depends on the folder a command runs in and hides the folders above the
   team folder from the link check, and another spelling of a folder (a subst or network drive, a short name) could
   hide that a temporary folder every Codex seat may write in holds the team. The seat folders, your folder and the
@@ -475,6 +476,15 @@ foreach ($Name in 'TEMP', 'TMP') {
     foreach ($Key in $Full.Keys) {
         if ($Temp.StartsWith($Full[$Key], [System.StringComparison]::OrdinalIgnoreCase) -or $Full[$Key].StartsWith($Temp, [System.StringComparison]::OrdinalIgnoreCase)) {
             throw "The temporary folder $Name ($Value) is, holds or sits inside $Key ($($Folders[$Key])). Nothing was changed; the Codex sandbox lets every Codex seat write in the temporary folders, so choose a team folder outside them."
+        }
+    }
+}
+# The start script's bracket rule, before any change: Start-Process cannot launch a seat whose folder or logs are in a
+# path with [ or ] (the whole path, its parents too), so such a team would be built and never started (W9).
+foreach ($Seat in $Seats) {
+    foreach ($path in $Folders[$Seat], "$Team\logs\$Seat.out.log", "$Team\logs\$Seat.err.log") {
+        if ($path -match '[\[\]]') {
+            throw "$Seat cannot be started there: Start-Process cannot launch a seat whose folder or logs are in a path with [ or ] ($path). Nothing was changed; choose a team folder whose full path has neither (W6)."
         }
     }
 }
