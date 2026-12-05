@@ -2378,6 +2378,24 @@ START_STAND_IN = (
 )
 
 
+# The review bot on #1010 (4809591203): wrap reads AGENTTALK_CODEX before the Codex path on a seat's own line, so an
+# inherited value from the person's shell could start another Codex than the planned one. The start script removes it.
+CODEX_ENV_STAND_IN = (
+    "function Start-Process { Write-Host ('STAND-IN START codex-env=[' + $env:AGENTTALK_CODEX + '] ' + "
+    "(@($args | ForEach-Object { $_ }) -join ' ')); [pscustomobject]@{ Id = 999999 } }"
+)
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+def test_5_an_inherited_agenttalk_codex_never_reaches_a_seat(lead, tmp_path) -> None:
+    script, status = _lock_script(lead, tmp_path)
+    env = {**_script_env(tmp_path), "AGENTTALK_CODEX": "C:\\stale\\codex.exe"}
+    code, out = _run(script, f"{status}; {CODEX_ENV_STAND_IN}", env)
+    starts = [line for line in out.splitlines() if line.startswith("STAND-IN START")]
+    assert code == 0 and len(starts) == len(lead.seats), out
+    assert all("codex-env=[]" in line for line in starts), starts
+
+
 def _rows(**per_seat) -> str:
     rows = [{"name": name, **fields} for name, fields in per_seat.items()]
     return "'" + json.dumps({"agents": rows}).replace("'", "''") + "'"

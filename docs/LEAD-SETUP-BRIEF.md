@@ -845,6 +845,8 @@ foreach ($Path in @($Team) + @($Scratch)) {
 $env:AGENTTALK_ROOT = $Team
 $env:AGENTTALK_PY = $Py
 Remove-Item -LiteralPath Env:AGENTTALK_SELF -ErrorAction SilentlyContinue
+# wrap reads AGENTTALK_CODEX before the Codex path on a seat's own line: an inherited one could start another Codex.
+Remove-Item -LiteralPath Env:AGENTTALK_CODEX -ErrorAction SilentlyContinue
 
 function Q([string]$s) { '"' + $s + '"' }
 
