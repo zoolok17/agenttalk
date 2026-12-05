@@ -137,6 +137,30 @@ def test_no_match_is_refused(bus):
     assert reply(bus, "worker", "rq-missing") == 2
 
 
+def test_reply_to_another_seats_task_is_refused(tmp_path, capsys):
+    store = Store(tmp_path)
+    store.init(["alpha", "beta", "gamma"])
+    store.set_role("alpha", "lead")
+    send(store, "alpha", "gamma", "task", "rq-gamma-only")
+    before = [message.id for message in store.valid_messages()]
+
+    result = reply(store, "beta", "rq-gamma-only")
+
+    output = capsys.readouterr()
+    assert result == 2
+    assert "rq-gamma-only" in output.out + output.err
+    assert [message.id for message in store.valid_messages()] == before
+
+
+def test_intent_anchor_excludes_another_seats_task(tmp_path):
+    store = Store(tmp_path)
+    store.init(["alpha", "beta", "gamma"])
+    store.set_role("alpha", "lead")
+    send(store, "alpha", "gamma", "task", "rq-gamma-only")
+
+    assert intents.resolve_reply_anchor(store, "beta", "rq-gamma-only") is None
+
+
 @pytest.mark.parametrize("opener_state", ["missing", "invalid", "unreadable"])
 def test_unavailable_opener_keeps_the_existing_fallback(bus, monkeypatch, opener_state):
     from pathlib import Path
