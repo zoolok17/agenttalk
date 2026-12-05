@@ -2143,6 +2143,31 @@ def test_5_the_start_script_asks_status_first_and_starts_no_seat_that_status_sho
     assert not list((lead.team / "pids").glob("*.pid"))
 
 
+# The review bot on #1010 (4809591207): a seat's log that is a symbolic link to a file (or a junction) passed the start
+# script's check of the files it writes, which only refused folders; Start-Process would then write through the link.
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+@pytest.mark.parametrize("kind", ["a symbolic link to a file", "a junction"])
+def test_5_a_linked_file_the_start_script_writes_stops_it_before_any_launch(lead, tmp_path, kind) -> None:
+    script, status = _lock_script(lead, tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    log = lead.team / "logs" / "claude-dev-1.out.log"
+    log.parent.mkdir(exist_ok=True)
+    if kind == "a junction":
+        _junction(log, outside)
+    else:
+        (outside / "elsewhere.log").write_text("", encoding="utf-8")
+        try:
+            os.symlink(outside / "elsewhere.log", log)
+        except OSError as exc:
+            pytest.skip(f"this machine refused to make a file symbolic link: {exc}")
+    before = sorted(p.name for p in outside.iterdir())
+    code, out = _run(script, f"{status}; {START_STAND_IN}", _script_env(tmp_path))
+    assert code != 0 and f"A file this script writes is a link to another place: {log}." in out, out
+    assert "Nothing was started" in out and "STAND-IN START" not in out, out
+    assert _is_link(log) and sorted(p.name for p in outside.iterdir()) == before
+
+
 # Stand-ins for the process query of the start script. A function wins over the cmdlet of the same name, so the real
 # script, dot-sourced after it, asks the stand-in: the answer no longer depends on what the account running the test may
 # read from the process list (the reviewer's run under another account got no answer and started every seat).
