@@ -4049,10 +4049,16 @@ CREDENTIALS = re.compile(
 )
 
 
-def _stand_ins(folder: Path, present: dict[str, str]) -> Path:
-    """Stand-in programs that answer only their version command and record every call."""
+def _stand_ins(folder: Path, present: dict[str, str], native_claude: bool = False) -> Path:
+    """Stand-in programs that answer only their version command and record every call. With ``native_claude``, Claude
+    Code is a real program, claude.exe (a copy of Windows' own curl.exe, which answers --version, or where.exe, which
+    fails it), as W1a requires: a claude.cmd shim is not offered."""
     folder.mkdir(parents=True, exist_ok=True)
     for name, behaviour in present.items():
+        if name == "claude" and native_claude:
+            program = "curl.exe" if behaviour == "answers" else "where.exe"
+            shutil.copyfile(Path(os.environ["SystemRoot"]) / "System32" / program, folder / "claude.exe")
+            continue
         program = folder / f"{name}.py"
         program.write_text(
             "import json, os, sys\n"
@@ -4067,7 +4073,7 @@ def _stand_ins(folder: Path, present: dict[str, str]) -> Path:
     return folder
 
 
-def _detect(folder: Path, *, consent: bool, tmp: Path) -> dict[str, str]:
+def _detect(folder: Path, *, consent: bool, tmp: Path) -> tuple[dict[str, str], dict[str, str]]:
     """Runs the detect block as the lead would: the lookups always; with consent, every other line too, each program's
     placeholder filled with the path the lookup found (a line naming a program that was not found is skipped). Returns
     each assistant's version-check result: none (not found), answered, failed or declined."""
@@ -4101,7 +4107,7 @@ def _detect(folder: Path, *, consent: bool, tmp: Path) -> dict[str, str]:
             found[name.group(1)] = pwsh(line).stdout.strip()
     result: dict[str, str] = {name: "none" if not path else "declined" for name, path in found.items()}
     if not consent:
-        return result
+        return result, found
     for line in lines:
         if re.search(r"Get-Command (\w+)", line):
             continue
@@ -4114,15 +4120,25 @@ def _detect(folder: Path, *, consent: bool, tmp: Path) -> dict[str, str]:
             result[version.group(1)] = "answered" if out.returncode == 0 and out.stdout.strip() else "failed"
         elif "agenttalk --version" in line:
             assert out.returncode == 0, out.stderr
-    return result
+    return result, found
 
 
-def _classify(check: str, says: str) -> tuple[str, bool]:
+SHIM_SUFFIXES = (".cmd", ".bat", ".ps1")
+
+
+def _is_claude_shim(name: str, path: str) -> bool:
+    return name == "claude" and Path(path or "").suffix.lower() in SHIM_SUFFIXES
+
+
+def _classify(check: str, says: str, shim: bool = False) -> tuple[str, bool]:
+    rows = _table("assistant-table")
     program = "not found" if check == "none" else "found"
-    for row in _table("assistant-table"):
+    if program == "found" and shim and any(row["Program"] == "found as a shim" for row in rows):
+        program = "found as a shim"  # W1a: a Claude Code shim, while the text has that row
+    for row in rows:
         if row["Program"] != program:
             continue
-        if row["Version check"] not in (check if check != "none" else "none", "none"):
+        if row["Version check"] not in (check if check != "none" else "none", "none", "anything"):
             continue
         if row["Your human says"] in (says, "anything") or (
             row["Your human says"] == "anything else" and says != "signed in"
@@ -4236,11 +4252,11 @@ EXPECTED = {
 @pytest.mark.parametrize("case", list(CASES))
 def test_9_which_assistants_the_person_has(case, tmp_path, capsys) -> None:
     present, consent, says = CASES[case]
-    folder = _stand_ins(tmp_path / "bin", present)
-    checks = _detect(folder, consent=consent, tmp=tmp_path)
+    folder = _stand_ins(tmp_path / "bin", present, native_claude=True)
+    checks, found = _detect(folder, consent=consent, tmp=tmp_path)
     reports, confirmed = {}, set()
     for name in ("claude", "codex"):
-        reports[name], offered = _classify(checks[name], says[name])
+        reports[name], offered = _classify(checks[name], says[name], _is_claude_shim(name, found.get(name)))
         if offered:
             confirmed.add(name)
     want_reports, want_shape = EXPECTED[case]
@@ -4263,6 +4279,20 @@ def test_9_which_assistants_the_person_has(case, tmp_path, capsys) -> None:
         assert calls == []
     for line in _section().splitlines():
         assert not CREDENTIALS.search(line) or not line.lstrip().startswith(("&", "(Get", "$", "Get-")), line
+
+
+# The review bot on #1010 (4809591201): agenttalk wrap cannot start a Claude Code shim (claude.cmd, .bat or .ps1) for a
+# seat, so every Claude seat would park config-blocked. A shim found on PATH is not offered; Codex's shims stay fine.
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the detection lines are PowerShell; checked on Windows")
+@pytest.mark.parametrize("says", ["signed in", "nothing yet"])
+def test_9_a_claude_code_shim_is_not_offered(says, tmp_path) -> None:
+    folder = _stand_ins(tmp_path / "bin", {"claude": "answers", "codex": "answers"})  # claude.cmd and codex.cmd
+    checks, found = _detect(folder, consent=True, tmp=tmp_path)
+    assert Path(found["claude"]).suffix.lower() == ".cmd", found
+    report, offered = _classify(checks["claude"], says, _is_claude_shim("claude", found["claude"]))
+    assert not offered and "shim" in report and "claude.exe" in report, report
+    assert _classify(checks["codex"], "signed in", _is_claude_shim("codex", found["codex"]))[1]
+    assert "**Claude Code must be `claude.exe` itself.**" in _prose()
 
 
 # The review bot on #1010: the lead is started by hand, without AGENTTALK_SELF, and the bundled lead skills then fall

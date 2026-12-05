@@ -168,12 +168,18 @@ Before you offer anything, report each assistant in exactly one of these ways:
 | found | failed | anything else | program found; version check failed | no |
 | found | declined | signed in | version not checked (you declined); use confirmed by you | yes |
 | found | declined | anything else | version not checked (you declined); signed-in use unknown | no |
+| found as a shim | anything | anything | program found as a shim, not claude.exe: give the full path of claude.exe | no |
 
 - A version command cannot tell signed-in use from signed-out, so an answer alone is "signed-in use unknown".
 - **Only confirmed assistants are offered.** "Unknown" is never the detected default, and "accept all defaults"
   never confirms signed-in use: your human must say it for each assistant.
 - Signed out: your human signs in themselves and you run this step again. You never sign anyone in.
 - With no confirmed assistant, say so and stop before any change.
+- **Claude Code must be `claude.exe` itself.** If the lookup finds `claude.cmd`, `claude.bat` or `claude.ps1` (a shim
+  in front of the program), report it as found as a shim and do not offer Claude Code: `agenttalk wrap` cannot start
+  a Claude shim for a seat, so every Claude seat would stop on its first message. Ask your human for the full path of
+  `claude.exe` (Claude Code's own installer puts it in `%USERPROFILE%\.local\bin`) and check that path instead.
+  Codex's shims are fine: wrap finds the program behind them.
 
 What you propose depends on the confirmed assistants:
 
