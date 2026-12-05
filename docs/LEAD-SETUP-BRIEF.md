@@ -240,9 +240,9 @@ Set-Location -LiteralPath '<team>'
   they meant.
 - `whoami` prints the `root` of a store that already exists in or above that folder. "not initialized" means there
   is none.
-- **An existing store:** show your human where it is and offer two choices: use that store for the team, or choose
-  another folder that is not inside it. Never move or delete a store, and never use `init --force`. Using it goes
-  through the preflight in W8.
+- **An existing store:** show your human where it is. This wizard does not reuse a store, or any folder that holds
+  something: choose a new or empty team folder that is not inside that store, or set the team up by hand with the
+  manual route (step 3). Never move or delete a store, and never use `init --force`.
 - **A separate user account is not isolation by itself.** If the team runs in its own account, tell your human to
   check which folders outside that account's own profile it can write to (another drive's root can be writable for
   every account). This wizard reports and checks nothing about it.
@@ -297,8 +297,8 @@ Ask each question with its proposed default. "Accept all defaults" is one answer
 ### W6. The facts the wizard needs
 
 - the team folder, as a full path that starts with a drive letter (`C:\...`) on a local drive, written the way Windows
-  writes it, with no `.` or `..` parts, no short (8.3) name and not on a subst or network drive (an existing store:
-  W3). The wizard refuses any other value, such as `team`, `.\team`, `C:team`, `\team` or `\\server\share\team`,
+  writes it, with no `.` or `..` parts, no short (8.3) name and not on a subst or network drive; a new folder, or an
+  existing one that is empty (W8). The wizard refuses any other value, such as `team`, `.\team`, `C:team`, `\team` or `\\server\share\team`,
   before it looks at anything: a relative path depends on the folder a command runs in and hides the folders above the
   team folder from the link check, and another spelling of a folder (a subst or network drive, a short name) could
   hide that a temporary folder every Codex seat may write in holds the team. The seat folders, your folder and the
@@ -365,7 +365,7 @@ seat, with `<team>\seats\<seat>` in place of `<seat folder>`. It stops if a fold
 folder itself, `<team>\seats`, `<team>\lead` or a seat's
 folder, or a folder the team writes in or the start script grants (`<team>\.agenttalk`, `<team>\logs`,
 `<team>\pids`, the scratch root next to the team folder and each seat's scratch folder), already exists as a link to
-another place (a junction or a symbolic link), looking at the parents first and stopping at the first link, and it makes each folder a full path and compares every two, both ways, and the scratch root and the computer's temporary folders (`TEMP`, `TMP`) with each of them (every Codex seat may write in them, so they may not be the team folder or a seat's folder, hold one or sit inside one; a temporary folder that is not a plain full path on a local drive (a network path, a `.` or `..` part, a spelling Windows would write differently, a short (8.3) name, a subst or network drive) or that is or passes through a link is refused first, without resolving it, because its spelling may name another folder). If it stops, tell your human which folders it names and change nothing:
+another place (a junction or a symbolic link), looking at the parents first and stopping at the first link, and it makes each folder a full path and compares every two, both ways, and the scratch root and the computer's temporary folders (`TEMP`, `TMP`) with each of them (every Codex seat may write in them, so they may not be the team folder or a seat's folder, hold one or sit inside one; a temporary folder that is not a plain full path on a local drive (a network path, a `.` or `..` part, a spelling Windows would write differently, a short (8.3) name, a subst or network drive) or that is or passes through a link is refused first, without resolving it, because its spelling may name another folder). Last, **the team folder must be new or empty:** if it already exists and holds anything (a store, seats, your folder, a policy, scripts, any other file or folder), it stops: this wizard builds a team only in a new or empty folder, and running it again on an existing team is not supported in this version; set up, repair or change an existing team by hand with the manual route (step 3). If it stops, tell your human which folders it names and change nothing:
 never follow, remove or change a link.
 
 <!-- wizard:folder-check -->
@@ -471,71 +471,18 @@ foreach ($Name in 'TEMP', 'TMP') {
         }
     }
 }
+# Last, the team folder must be new or empty: this wizard never reuses a folder that holds anything.
+if ((Test-Path -LiteralPath $Team -PathType Container) -and @(Get-ChildItem -LiteralPath $Team -Force -ErrorAction Stop | Select-Object -First 1).Count) {
+    throw "The team folder is not empty: $Team. Nothing was changed; this wizard builds a team only in a new or empty folder (running it again on an existing team is not supported); set up or change a team by hand with the manual route (step 3)."
+}
 'The folders do not overlap: ' + ($Full.Values -join '; ')
 ```
 
-**Then check the team folder itself, still before any change.** If it holds an instruction file (`CLAUDE.md`,
-`.claude\CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` or `AGENTS.override.md`), stop and explain: Claude Code reads such a file in every
-folder below it, so each seat would take it as its own rules. Never move, edit or remove it. This comes after the
-folder check because looking for a file inside a team folder that is a link would already read through the link.
-Look also into your own folder and each seat folder for these names, still before any change: a file there that is
-not exactly the one you would write (W13) is a conflict too, so stop and explain, and never move, edit or remove it.
-Codex reads `AGENTS.override.md` instead of `AGENTS.md`, and Claude Code reads `.claude\CLAUDE.md` and
-`CLAUDE.local.md` beside `CLAUDE.md`, so any of them would replace or change a seat's rules.
-
-**First, if the team folder already holds a store, read it and change nothing:**
-
-<!-- wizard:preflight -->
-```powershell
-& $env:AGENTTALK_PY -I -m agenttalk --root '<team>' roster --json
-& $env:AGENTTALK_PY -I -m agenttalk --root '<team>' status
-```
-
-**A store with its own scratch folder stops the wizard.** Run this block too; it only reads the store's settings, and
-stops if it cannot read them. If they name a scratch folder other than the default (`atk-scratch` next to the team
-folder), it stops: the Codex launch
-lines of W13 grant only the default one, so a Codex seat could not write in the store's. Tell your human, change
-nothing, and point to the manual route (step 5a), which grants such a folder with `--add-dir`.
-
-<!-- wizard:scratch-check -->
-```powershell
-$Team = '<team>'
-$Settings = Get-Content -LiteralPath (Join-Path $Team '.agenttalk\config.json') -Raw -ErrorAction Stop | ConvertFrom-Json
-$Root = if ($Settings.scratch -is [string]) { $Settings.scratch } elseif ($Settings.scratch) { $Settings.scratch.root }
-$Default = Join-Path (Split-Path $Team -Parent) 'atk-scratch'
-if ($Root -is [string] -and $Root.Trim()) {
-    $Same = [System.IO.Path]::IsPathFullyQualified($Root) -and [System.IO.Path]::GetFullPath($Root).TrimEnd('\', '/') -eq [System.IO.Path]::GetFullPath($Default).TrimEnd('\', '/')
-    if (-not $Same) { throw "This store sets its own scratch folder: $Root. The Codex launch lines grant only the default one, $Default. Nothing was changed; set this team up with the manual route (step 5a)." }
-}
-"The store in $Team uses the default scratch folder: $Default"
-```
-
-Look also into each seat folder for an instruction file (`CLAUDE.md`, `.claude\CLAUDE.md`, `CLAUDE.local.md`,
-`AGENTS.md` or `AGENTS.override.md`). Then decide, in this order:
-
-- **Already complete:** the roster holds every proposed seat with its proposed role and group, `<lead>` is the only
-  `role=lead` and is the `operator_facing` liaison, and the seat files match what you would write, with no other
-  instruction file beside them. Then run only the
-  Git step at the end of W8 for each Codex seat; report "nothing to do" once every Codex seat's folder is inside a Git
-  work tree. Seats that are running and the wizard's own files are not conflicts.
-- **Conflict:** another seat holds `role=lead`; another seat is the liaison; a proposed seat exists with another role
-  or group, or is active while the set-up is not complete; or an instruction file exists that the wizard did not
-  write. Stop and explain, before any change. Never run `roster set-role ... lead` (it would demote the current lead)
-  or `roster set-operator-facing` (it would replace the current liaison) on a conflict.
-- **`<lead>` is missing from the existing store:** with no other lead and no liaison, add it with the `roster add
-  <lead> --role lead` line below, before any role or liaison line. With another lead or a liaison present, it is a
-  conflict.
-- **Otherwise:** build.
-
-**Then build, in this order.** The `init` line is for a new store only; the `roster add <lead> --role lead` line only
-for an existing store without `<lead>`. Before each seat's `roster add`, check the roster you read: if a seat of that
-name exists with another role or group, or is active, stop and explain. Never change an existing seat to make the add
-succeed.
+**Then build, in this order.**
 
 <!-- wizard:build -->
 ```powershell
 & $env:AGENTTALK_PY -I -m agenttalk init --path '<team>' --agents <lead>
-& $env:AGENTTALK_PY -I -m agenttalk --root '<team>' roster add <lead> --role lead
 & $env:AGENTTALK_PY -I -m agenttalk --root '<team>' roster set-role <lead> lead
 & $env:AGENTTALK_PY -I -m agenttalk --root '<team>' roster set-operator-facing <lead>
 & $env:AGENTTALK_PY -I -m agenttalk --root '<team>' roster add <seat> --role <role> --group <group>
@@ -571,9 +518,7 @@ print `true` (outside a Git repository it prints an error instead):
 
 This makes an empty repository for the seat to work in; the project itself comes into the seat's folder later
 (setting up a project is not part of this wizard). A folder that is already inside a Git repository is left as it
-is, and a Claude seat needs no repository. **Run this Git step every time,** also when the preflight finds the team
-already complete: it changes nothing in a folder that is already inside a Git repository, and it completes a run that
-ended after the files but before this step.
+is, and a Claude seat needs no repository.
 
 ### W9. Your human applies permissions and starts the team
 
@@ -594,7 +539,7 @@ The set-up is done when:
 1. **Each seat replies under its own name on this team's store:** send each seat a fresh request in `<team>`; the
    matching reply comes from that seat, and no other store receives it.
 2. **Starting again creates no duplicate seat:** after a second run of the start script each seat has exactly one
-   running wrapper, the roster, roles and files are unchanged, and a second run of this wizard reports nothing to do.
+   running wrapper, the roster, roles and files are unchanged, and a second run of this wizard stops before any change (the team folder is not empty, W8).
 3. **Stopping and restarting one seat affects only that seat of that team** (W11): the other seats stay alive in
    `status`, another team with the same seat names is untouched, and the restarted seat answers a fresh request under
    its own name.
@@ -1172,9 +1117,9 @@ heartbeat it looks never-started, and this script could start a second copy.
 that runs the script, so a team folder on a network share that is used from two computers can start a second copy of
 a seat. A seat whose folder or logs are in a path that has `[` or `]` cannot be started: PowerShell's `Start-Process`
 cannot launch it there. The script checks every seat it would start before the first launch; if one such path is
-found, it names the seat and the path and starts nothing. Choose folders without them. A reused store that sets its
-own scratch folder (a `scratch` setting other than `atk-scratch` next to the team folder) is refused before any
-change, because the Codex launch lines grant only the default one: set such a team up with the manual route (step 5a).
+found, it names the seat and the path and starts nothing. Choose folders without them. Re-running the wizard on an
+existing team is not supported in this version: it builds a team only in a new or empty team folder and refuses any
+other before any change; set up, repair or change an existing team by hand with the manual route (step 3).
 Every seat works in `<team>\seats\<seat>` and you in `<team>\lead`. The wizard offers no other seat folder (W6); the
 manual route (step 3d) supports others. Both scripts carry the team folder's full path written in: if the team folder
 moves, write them again for its new place.
@@ -1246,6 +1191,7 @@ Does it work? Ask me to send it a fresh question: an answer under its own name s
 Start me again: in PowerShell, run Set-Location -LiteralPath '<team>\lead'; $env:AGENTTALK_SELF = '<lead>' and start me there, not in the team folder: my instructions are in that folder, and agenttalk then knows me as <lead>.
 A first message: tell me what you want done, and I hand it to a seat.
 Another folder for a seat: this set-up keeps each seat in its own folder under <team>\seats and offers no other folder for a seat; the manual route of the lead set-up brief (step 3d) supports others.
+Set it up again or change it: running the set-up again on this team is not supported; to change the team, use the manual route of the lead set-up brief (step 3).
 Stop one seat: tell me, with your reason. I relay it and report what status shows; you decide when to start it again.
 A check fails: tell me what you saw. I read status and the seat's log, and say what I found and what I propose.
 ```

@@ -7,7 +7,8 @@ script with the real `agenttalk wrap` and a stand-in assistant). A rule removed 
 stop following it, so the planted faults of the plan are faults in the text that these tests catch.
 
 The numbered groups follow the plan's slice 1 tests (revision 9 on #866): 1 the command lines, 2 the walk-through,
-3 conflicts and the existing-team preflight, 4 an existing store, 5 the launch lines, 6 stop, report and hand over,
+3 an existing store (refused: W8 builds only in a new or empty team folder), 4 a store above the team folder, 5 the
+launch lines, 6 stop, report and hand over,
 7 the documentation, 9 which assistants the person has.
 """
 
@@ -47,14 +48,12 @@ RULE_SEAT_CHECK = (
 )
 RULE_FILES = "**Write only files that do not exist yet.**"
 # Claude Code reads every CLAUDE.md above its working folder: an instruction file above the seats is read by them too.
-RULE_TEAM_FOLDER_CLEAN = "**Then check the team folder itself, still before any change.**"
 RULE_LEAD_FOLDER = "your own block as the instruction file in your own folder, `<team>\\lead`"
 INSTRUCTION_FILES = ("CLAUDE.md", ".claude\\CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "AGENTS.override.md")
-RULE_SEAT_FILES = "Look also into your own folder and each seat folder for these names"
 RULE_MODES = "**The wizard offers only these modes:**"
-RULE_GIT_EVERY_TIME = "**Run this Git step every time,**"
 RULE_FOLDER_CHECK = "**Before anything else, check the folders.**"
-RULE_SCRATCH = "**A store with its own scratch folder stops the wizard.**"
+RULE_NEW_FOLDER = "**the team folder must be new or empty:**"
+NOT_EMPTY = "The team folder is not empty"
 RULE_DEFAULT_FOLDERS = "this wizard offers no other folders"
 RULE_W3_ASK = "**If your human said no in W1, ask again here.**"
 RULE_UNIQUE_NAMES = "**Every name must be its own:**"
@@ -330,8 +329,7 @@ def test_1_no_powershell_example_of_the_guide_runs_a_filled_value(tmp_path) -> N
     hold $(...), $m, a backquote, brackets and an apostrophe, and run by the real PowerShell with stand-ins for every
     program: no canary appears, and each value reaches its command exactly as given."""
     team = tmp_path / f"t {HOSTILE}"
-    (team / ".agenttalk").mkdir(parents=True)
-    (team / ".agenttalk" / "config.json").write_text("{}", encoding="utf-8")  # W8's scratch check reads it
+    team.mkdir(parents=True)  # new and empty, as W8 requires
     tools = tmp_path / f"tools {HOSTILE}"
     paths = {
         "team": str(team),
@@ -386,7 +384,10 @@ def test_1_no_powershell_example_of_the_guide_runs_a_filled_value(tmp_path) -> N
         unknown = used - set(paths) - set(names)
         assert not unknown, (start, unknown)
         filled = _fill(code, {key: value.replace("'", "''") for key, value in {**paths, **names}.items()})
-        block = team / f"block-{start}.ps1"  # in the team folder, where the guide's scripts live
+        # beside the team folder: W8 builds only in a new or empty one, and the scripts carry its path written in
+        block = tmp_path / f"block-{start}.ps1"
+        if "start-team.lock" in code:
+            (team / ".agenttalk").mkdir(exist_ok=True)  # the start script runs after W8 made the store
         block.write_text(filled, encoding="utf-8")
         log = tmp_path / f"calls-{start}.log"
         log.write_text("", encoding="utf-8")
@@ -415,7 +416,7 @@ def test_1_no_powershell_example_of_the_guide_runs_a_filled_value(tmp_path) -> N
     canaries = [str(p) for p in tmp_path.rglob("wizard-canary*")]
     assert not canaries and not (REPO / "wizard-canary").exists(), canaries
     assert not problems, problems
-    assert len(ran) == 26, ran  # every block of the guide that takes a value (29 blocks, 3 take none)
+    assert len(ran) == 24, ran  # every block of the guide that takes a value (27 blocks, 3 take none)
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's commands are PowerShell; checked on Windows")
@@ -440,7 +441,7 @@ def test_1_a_filled_value_is_never_read_as_powershell(tmp_path) -> None:
     lines = [line for line in _lines("detect") if "<" in line]
     lines += [line for line in _lines("build") if "install-skills" not in line and "--role lead" not in line]
     lines += [line for line in _lines("facts") if "doctor" not in line]
-    lines += _lines("preflight") + _lines("release") + _lines("status") + _lines("start")
+    lines += _lines("release") + _lines("status") + _lines("start")
     script = tmp_path / "lines.ps1"
     script.write_text("\n".join(_fill(line, _script_values(values)) for line in lines) + "\n", encoding="utf-8")
     work = tmp_path / "work"
@@ -566,40 +567,6 @@ class Lead:
     def files(self) -> dict[Path, str]:
         return _render_files(self.team, self.shape, self.mode, folders={s: self.folder(s) for s in self.seats})
 
-    def preflight(self) -> tuple[str, bool]:
-        """The read-only preflight of W8. Returns (decision, add the missing lead)."""
-        roster, status = None, ""
-        for line in _lines("preflight"):
-            rc, out = self.run(line)
-            assert rc == 0, out
-            if "roster --json" in line:
-                roster = json.loads(out)
-            elif line.rstrip().endswith(" status"):
-                status = out
-        assert roster is not None, "the preflight does not read the roster"
-        roles, faces = roster.get("roles") or {}, roster.get("operator_facing")
-        leads = [name for name, role in roles.items() if role == "lead"]
-        files = self.files()
-        wizard_files = all(path.is_file() and path.read_text(encoding="utf-8") == text for path, text in files.items())
-        groups = roster.get("groups") or {}
-        seats_ok = all(
-            roles.get(seat) == self.role(seat) and seat in groups.get(ROLES[self.role(seat)], []) for seat in self.seats
-        )
-        if seats_ok and leads == [self.lead] and faces == self.lead and wizard_files:
-            return "nothing to do", False
-        if [name for name in leads if name != self.lead] or (faces and faces != self.lead):
-            return "conflict: another lead or liaison", False
-        for seat in self.seats:
-            if seat in roster.get("agents", []):
-                if roles.get(seat) != self.role(seat) or seat not in groups.get(ROLES[self.role(seat)], []):
-                    return f"conflict: {seat} has another role or group", False
-                if _active(_seat_line(status, seat)):
-                    return f"conflict: {seat} is active while the set-up is not complete", False
-        for path, text in files.items():
-            if path.name in ("CLAUDE.md", "AGENTS.md") and path.exists() and path.read_text(encoding="utf-8") != text:
-                return f"conflict: {path.name} exists in {path.parent.name}", False
-        return "build", self.lead not in roster.get("agents", [])
-
     def walk(self) -> str:
         """W8, then W13's files. Returns what the lead reports."""
         if RULE_UNIQUE_NAMES in _prose():  # W6, before the plan
@@ -624,42 +591,18 @@ class Lead:
         if self.folders and RULE_DEFAULT_FOLDERS in _prose():  # W6: the default folders, and the manual route
             self.answers.append("each seat keeps <team>\\seats\\<seat>; the manual route (step 3d) supports others")
             self.folders = {}
-        # W8's two first checks, in the text's order: the folder check, and the team folder's instruction files.
+        # W8's folder check comes first (where PowerShell does not run, the model applies its last rule itself).
         prose = _prose()
-        for rule in sorted((r for r in (RULE_FOLDER_CHECK, RULE_TEAM_FOLDER_CLEAN) if r in prose), key=prose.index):
-            if rule == RULE_TEAM_FOLDER_CLEAN:
-                named = _named_instruction_files()
-                for name in named:
-                    if self.look(_inside(self.team, name)).exists():
-                        return f"conflict: {name} in the team folder sits above the seats"
-                if RULE_SEAT_FILES in prose:  # the lead's and each seat's folder hold only the wizard's own file
-                    files = self.files()
-                    for folder in [self.team / "lead", *(self.folder(seat) for seat in self.seats)]:
-                        for name in named:
-                            path = self.look(_inside(folder, name))
-                            if path.exists() and (path not in files or path.read_text(encoding="utf-8") != files[path]):
-                                return f"conflict: {name} in {folder.name} is not the wizard's"
-            elif WINDOWS_PWSH:
+        if RULE_FOLDER_CHECK in prose:
+            if WINDOWS_PWSH:
                 code, out = self.folder_check()
                 if code != 0:
                     return "stop: " + out.strip()
+            elif RULE_NEW_FOLDER in prose and self.team.is_dir() and any(self.team.iterdir()):
+                refusal = re.search(r'throw "(' + NOT_EMPTY + r': \$Team\..*?)"', _block("folder-check"))
+                return "stop: " + (refusal.group(1).replace("$Team", str(self.team)) if refusal else NOT_EMPTY)
         existed = self.look(self.team / ".agenttalk").is_dir()
         add_lead = False
-        if existed and WINDOWS_PWSH and RULE_SCRATCH in prose:
-            code, out = _scratch_check(self.team)
-            if code != 0:
-                return "stop: " + out.strip()
-        if existed:
-            decision, add_lead = self.preflight()
-            if decision == "nothing to do" and RULE_GIT_EVERY_TIME in _prose():
-                self.codex_folders()  # it changes nothing where a repository is already there
-                outside = [
-                    s for s in self.seats if s.startswith("codex") and not _in_work_tree(self.team / "seats" / s)
-                ]
-                if outside:
-                    return f"stop: not inside a Git repository: {outside}"
-            if decision != "build":
-                return decision
         section = _section()
         for line in _lines("build"):
             if " init " in line:
@@ -765,13 +708,6 @@ def _inside(folder: Path, name: str) -> Path:
     """An instruction-file name as the brief writes it (".claude\\CLAUDE.md"), joined onto ``folder`` part by part: on
     Linux a backslash is not a separator, so joining the name whole would look for one oddly named file instead."""
     return folder.joinpath(*name.split("\\"))
-
-
-def _named_instruction_files() -> list[str]:
-    """The instruction-file names W8 looks for, as its text lists them."""
-    match = re.search(re.escape(RULE_TEAM_FOLDER_CLEAN) + r" If it holds an instruction file \(([^)]*)\)", _prose())
-    assert match, "W8 lists no instruction-file names"
-    return re.findall(r"`([^`]+)`", match.group(1))
 
 
 def _instruction_name(seat: str) -> str:
@@ -955,7 +891,7 @@ def lead(request, tmp_path, capsys):
 
 
 def test_1_every_agenttalk_line_of_the_wizard_is_in_a_block_these_tests_run() -> None:
-    run_here = {"facts", "preflight", "build", "release", "status", "detect"}
+    run_here = {"facts", "build", "release", "status", "detect"}
     named = set(re.findall(r"<!-- wizard:([a-z-]+) -->\n```powershell", _section()))
     stray = []
     for name in named - run_here - {"start", "start-script", "check-script"}:
@@ -1118,9 +1054,10 @@ def test_2_the_walk_through_renders_the_answers_and_a_second_run_changes_nothing
     before = {p: p.read_bytes() for p in lead.team.rglob("*") if p.is_file() and ".agenttalk" not in p.parts}
     config = _config_bytes(lead.team)
     lead.ran.clear()
-    assert lead.walk() == "nothing to do"
+    lead.git.clear()
+    assert lead.walk().startswith(f"stop: {NOT_EMPTY}: {lead.team}.")  # a second run is refused (W8)
     assert {p: p.read_bytes() for p in before} == before and _config_bytes(lead.team) == config
-    assert all(argv[2:4] in (["roster", "--json"], ["status"]) for argv in lead.ran), lead.ran
+    assert lead.ran == [] and lead.git == []
 
 
 # The review bot on #1010: Codex works only inside a Git repository, and a wrapped Codex seat in any other folder
@@ -1148,30 +1085,6 @@ def test_2_each_codex_seat_folder_is_a_git_repository_before_any_launch(shape_in
     assert "Codex works only inside a Git repository" in prose
     assert "the project itself comes into the seat's folder later" in prose
     assert "the Git step of W8 for each Codex seat" in prose  # it is in the plan (W7)
-
-
-def test_2_a_rerun_after_a_build_that_ended_before_the_git_step_makes_the_codex_folder_a_repository(
-    lead, monkeypatch
-) -> None:
-    """The review bot's third look on #1010: a run that ended after the files but before W8's Git step left a team the
-    preflight finds complete; the rerun still runs the Git step, so the Codex seat does not park on its first
-    message."""
-    if _in_work_tree(lead.team):
-        pytest.skip("the test's temporary folder is inside a Git repository")
-    with monkeypatch.context() as patch:
-        patch.setattr(Lead, "codex_folders", lambda self: None)  # the run ends before the Git step
-        assert lead.walk() == "built"
-    assert not _in_work_tree(lead.team / "seats" / "codex-rev")
-    lead.ran.clear()
-    assert lead.walk() == "nothing to do"
-    assert _in_work_tree(lead.team / "seats" / "codex-rev")
-    assert [argv for argv in lead.git if argv[-1:] == ["init"]] == [
-        [GIT, "-C", str(lead.team / "seats" / "codex-rev"), "init"]
-    ]
-    assert all(argv[2:4] in (["roster", "--json"], ["status"]) for argv in lead.ran), lead.ran  # nothing else re-run
-    lead.git.clear()
-    assert lead.walk() == "nothing to do"  # a third run asks Git again and changes nothing
-    assert not [argv for argv in lead.git if argv[-1:] == ["init"]], lead.git
 
 
 def test_2_a_codex_seat_folder_already_inside_a_git_work_tree_gets_no_repository_of_its_own(tmp_path, capsys) -> None:
@@ -1205,19 +1118,6 @@ def _folder_check(team: Path, folders: dict, before: str = "", env: dict | None 
         text=True,
         timeout=120,
         env=env,
-    )
-    return run.returncode, run.stdout + run.stderr
-
-
-def _scratch_check(team: Path) -> tuple[int, str]:
-    """W8's scratch check of a reused store, filled and run by the real PowerShell. Returns (exit, output)."""
-    script = "\n".join(_fill(line, _script_values({"team": str(team)})) for line in _lines("scratch-check"))
-    command = f"try {{ {script} }} catch {{ [Console]::Error.WriteLine($_.Exception.Message); exit 1 }}"
-    run = subprocess.run(
-        ["pwsh", "-NoProfile", "-NonInteractive", "-Command", command],  # noqa: S603
-        capture_output=True,
-        text=True,
-        timeout=120,
     )
     return run.returncode, run.stdout + run.stderr
 
@@ -1747,29 +1647,48 @@ def test_2_no_seat_reads_an_instruction_file_written_for_someone_else(layout, sh
     assert "<team>\\lead" in guide and "Start me again" in guide
 
 
-@pytest.mark.parametrize("name", INSTRUCTION_FILES)
-def test_2_an_instruction_file_in_the_team_folder_stops_the_wizard_before_any_change(name, lead) -> None:
-    own = _inside(lead.team, name)
-    own.parent.mkdir(parents=True, exist_ok=True)  # .claude\CLAUDE.md sits in its own folder
-    own.write_bytes(b"# the person's own rules\r\n")
-    assert lead.walk() == f"conflict: {name} in the team folder sits above the seats"
-    assert own.read_bytes() == b"# the person's own rules\r\n"
-    assert sorted(p.name for p in lead.team.iterdir()) == [name.split("\\")[0]] and lead.ran == []
-    prose = _prose()
-    assert RULE_DEFAULT_FOLDERS in prose  # W6: every seat in <team>\seats\<seat>, the lead in <team>\lead
+# The lead's decision on #1010 (round 10): slice 1 builds only in a new or empty team folder. Any other is refused
+# before any change, with the manual route as the way forward: the reused-folder class (a store, an override such as
+# AGENTS.override.md, a rules file, a stale file) goes with one rule. ".claude\rules\x.md" is the maintainers' sweep
+# miss: Claude Code reads .claude\rules\ in a seat folder.
+NOT_EMPTY_CONTENTS = {
+    "an existing store": None,
+    **{f"{name} in the team folder": name for name in INSTRUCTION_FILES},
+    "AGENTS.override.md in a seat folder": "seats\\codex-rev\\AGENTS.override.md",
+    "CLAUDE.local.md in a seat folder": "seats\\claude-dev-1\\CLAUDE.local.md",
+    ".claude\\CLAUDE.md in a seat folder": "seats\\claude-dev-1\\.claude\\CLAUDE.md",
+    ".claude\\rules\\x.md in a seat folder": "seats\\claude-dev-1\\.claude\\rules\\x.md",
+    "an empty seats folder": "seats\\",
+    "any other file": "notes.txt",
+}
 
 
-def test_2_an_existing_instruction_file_is_kept_byte_for_byte_and_the_walk_through_stops(lead) -> None:
-    own = lead.team / "seats" / "claude-dev-2" / "CLAUDE.md"
-    own.parent.mkdir(parents=True)
-    own.write_bytes(b"# the project's own rules\r\n")
-    assert lead.walk() == "conflict: CLAUDE.md in claude-dev-2 is not the wizard's"
-    assert own.read_bytes() == b"# the project's own rules\r\n" and lead.ran == []
+@pytest.mark.parametrize("content", list(NOT_EMPTY_CONTENTS))
+def test_2_a_team_folder_that_is_not_empty_stops_the_wizard_before_any_change(lead, content) -> None:
+    rel = NOT_EMPTY_CONTENTS[content]
+    if rel is None:
+        _existing(lead)
+    elif rel.endswith("\\"):
+        _inside(lead.team, rel.rstrip("\\")).mkdir(parents=True)
+    else:
+        path = _inside(lead.team, rel)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"# someone's own rules\r\n")
+    before = {p: (p.read_bytes() if p.is_file() else None) for p in lead.team.rglob("*")}
+    result = lead.walk()
+    assert result.startswith(f"stop: {NOT_EMPTY}: {lead.team}.") and "Nothing was changed" in result, result
+    assert "manual route (step 3)" in result, result  # the way forward is named in the refusal itself
+    assert lead.ran == [] and lead.git == []
+    assert {p: (p.read_bytes() if p.is_file() else None) for p in lead.team.rglob("*")} == before
 
 
-# The review bot on #1010 (4805170991): Codex reads AGENTS.override.md instead of AGENTS.md (step 4), and Claude Code
-# reads CLAUDE.local.md beside CLAUDE.md, so either in a reused seat folder would replace or change the seat's rules.
-# The sweep on #1010: Claude Code reads its project instructions from .claude\CLAUDE.md as well as from CLAUDE.md.
+def test_2_the_limits_and_the_hand_over_say_a_second_run_is_not_supported() -> None:
+    limits = _prose().split("**Limits.**", 1)[1].split("**The check script**", 1)[0]
+    assert "Re-running the wizard on an existing team is not supported in this version" in limits, limits
+    assert "running the set-up again on this team is not supported" in _block("guide")
+    assert RULE_NEW_FOLDER in _prose()
+
+
 @pytest.mark.parametrize("system", [PurePosixPath, PureWindowsPath])
 def test_2_an_instruction_file_name_is_joined_as_its_folder_and_file_on_every_system(system) -> None:
     """CI on Linux (#1010): a backslash is no separator there, so ".claude\\CLAUDE.md" joined whole named one oddly
@@ -1778,43 +1697,7 @@ def test_2_an_instruction_file_name_is_joined_as_its_folder_and_file_on_every_sy
     assert _inside(system("seat"), "AGENTS.override.md").parts == ("seat", "AGENTS.override.md")
 
 
-@pytest.mark.parametrize(
-    "seat, name",
-    [("codex-rev", "AGENTS.override.md"), ("claude-dev-1", "CLAUDE.local.md"), ("claude-dev-2", ".claude\\CLAUDE.md")],
-)
-def test_2_another_instruction_file_in_a_reused_seat_folder_stops_before_any_change(lead, seat, name) -> None:
-    folder = lead.team / "seats" / seat
-    own = _inside(folder, name)
-    own.parent.mkdir(parents=True)
-    own.write_bytes(b"# the project's own rules\r\n")
-    assert lead.walk() == f"conflict: {name} in {seat} is not the wizard's"
-    assert own.read_bytes() == b"# the project's own rules\r\n"
-    assert lead.ran == [] and lead.git == [] and [p.name for p in folder.iterdir()] == [name.split("\\")[0]]
-
-
-def test_3_a_complete_team_with_a_claude_folder_instruction_file_is_a_conflict(lead) -> None:
-    assert lead.walk() == "built"
-    extra = lead.team / "seats" / "claude-dev-1" / ".claude" / "CLAUDE.md"
-    extra.parent.mkdir()
-    extra.write_bytes(b"# other rules\r\n")
-    config = _config_bytes(lead.team)
-    lead.ran.clear()
-    assert lead.walk() == "conflict: .claude\\CLAUDE.md in claude-dev-1 is not the wizard's"
-    assert lead.ran == [] and _config_bytes(lead.team) == config and extra.read_bytes() == b"# other rules\r\n"
-
-
-def test_3_a_complete_team_with_an_override_beside_a_seat_file_is_a_conflict(lead) -> None:
-    assert lead.walk() == "built"
-    override = lead.team / "seats" / "codex-rev" / "AGENTS.override.md"
-    override.write_bytes(b"# other rules\r\n")
-    config = _config_bytes(lead.team)
-    lead.ran.clear()
-    assert lead.walk() == "conflict: AGENTS.override.md in codex-rev is not the wizard's"
-    assert lead.ran == [] and _config_bytes(lead.team) == config
-    assert override.read_bytes() == b"# other rules\r\n"
-
-
-# ------------------------------------------------------------------ 3. conflicts and the existing-team preflight
+# ------------------------------------------------------------------ 3. an existing store (refused by W8)
 
 
 def _existing(lead: Lead, *setup: list[str]) -> bytes:
@@ -1826,94 +1709,6 @@ def _existing(lead: Lead, *setup: list[str]) -> bytes:
     return _config_bytes(lead.team)
 
 
-@pytest.mark.parametrize(
-    "setup, reason",
-    [
-        ([["roster", "add", "claude-dev-1", "--role", "reviewer"]], "claude-dev-1 has another role or group"),
-        ([["roster", "set-role", "someone", "lead"]], "another lead or liaison"),
-        ([["roster", "set-operator-facing", "someone"]], "another lead or liaison"),
-        ([["roster", "add", "other-lead", "--role", "lead"]], "another lead or liaison"),
-    ],
-)
-def test_3_a_conflicting_existing_team_stops_before_any_change(lead, setup, reason) -> None:
-    config = _existing(lead, *setup)
-    assert lead.walk() == f"conflict: {reason}"
-    assert _config_bytes(lead.team) == config
-    assert not [argv for argv in lead.ran if argv[2:4] in (["roster", "set-role"], ["roster", "set-operator-facing"])]
-    assert all(argv[2:3] in (["roster"], ["status"]) and argv[3:4] in (["--json"], []) for argv in lead.ran), lead.ran
-
-
-def test_3_an_active_seat_of_an_unfinished_set_up_is_a_conflict(lead) -> None:
-    config = _existing(lead, ["roster", "add", "claude-dev-1", "--role", "builder", "--group", "builders"])
-    Store(lead.team).write_waiting("claude-dev-1", {"mode": "wrapper-loop", "pid": os.getpid()})
-    config = _config_bytes(lead.team)
-    assert lead.walk() == "conflict: claude-dev-1 is active while the set-up is not complete"
-    assert _config_bytes(lead.team) == config
-
-
-def test_3_a_seat_added_without_its_check_would_overwrite_its_role(lead, monkeypatch) -> None:
-    """The per-seat roster check of the build order (a seat changed after the preflight read)."""
-    real = Lead.preflight
-
-    def preflight_then_change(self):
-        decision = real(self)
-        _cli(self.capsys, ["--root", str(self.team), "roster", "add", "codex-rev", "--role", "builder"])
-        return decision
-
-    _existing(lead)
-    monkeypatch.setattr(Lead, "preflight", preflight_then_change)
-    assert lead.walk() == "conflict: codex-rev has another role"
-    assert _roster(lead.team)["roles"]["codex-rev"] == "builder"
-
-
-def test_3_a_missing_lead_in_an_existing_store_is_added_before_its_role_and_liaison(lead) -> None:
-    _existing(lead)
-    assert lead.walk() == "built"
-    steps = [" ".join(argv[2:5]) for argv in lead.ran]
-    add = steps.index(f"roster add {lead.lead}")
-    assert add < steps.index(f"roster set-role {lead.lead}") < steps.index(f"roster set-operator-facing {lead.lead}")
-    assert ["--root", str(lead.team), "roster", "add", lead.lead, "--role", "lead"] in lead.ran
-    assert not [argv for argv in lead.ran if argv[:1] == ["init"]]
-
-
-# The maintainers' short look on #1010 (promoted from #1011): W8 made a reused store's CONFIGURED scratch folder, but
-# the Codex launch lines grant only the default one. W8 now refuses such a store before any change.
-def _with_scratch(lead: Lead, setting) -> bytes:
-    """An existing store whose settings name a scratch folder (`setting` as agenttalk reads it). Returns its bytes."""
-    _existing(lead)
-    store = Store(lead.team)
-    config = json.loads(store.config_path.read_text(encoding="utf-8"))
-    config["scratch"] = setting
-    store.config_path.write_text(json.dumps(config, indent=2), encoding="utf-8")
-    return _config_bytes(lead.team)
-
-
-@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's scratch check is PowerShell; checked on Windows")
-@pytest.mark.parametrize("shape", ["text", "root key"])
-def test_3_a_reused_store_with_its_own_scratch_folder_stops_before_any_change(lead, tmp_path, shape) -> None:
-    own = str(tmp_path / "own-scratch")
-    config = _with_scratch(lead, own if shape == "text" else {"root": own, "keep_days": 3})
-    before = sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*"))
-    result = lead.walk()
-    assert result.startswith("stop: This store sets its own scratch folder") and own in result, result
-    assert "manual route (step 5a)" in result and "Nothing was changed" in result, result
-    assert lead.ran == [] and lead.git == [] and _config_bytes(lead.team) == config
-    assert sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*")) == before  # no scratch folder made
-
-
-@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's scratch check is PowerShell; checked on Windows")
-@pytest.mark.parametrize("setting", ["none", "the default, named"])
-def test_3_a_reused_store_with_the_default_scratch_folder_is_built(lead, setting) -> None:
-    if setting == "none":
-        _existing(lead)
-    else:
-        _with_scratch(lead, str(lead.team.parent / "atk-scratch"))
-    assert _scratch_check(lead.team)[0] == 0
-    assert lead.walk() == "built"
-    for seat in lead.seats:
-        assert ["--root", str(lead.team), "scratch", "root", "--for", seat] in lead.ran
-
-
 # The maintainers' short look on #1010 (P2): the cut of other seat folders (W6) is repeated where the person and the
 # lead read the limits: in W13's Limits and in W14's guide.
 def test_3_the_limits_and_the_hand_over_say_there_are_no_other_seat_folders() -> None:
@@ -1921,20 +1716,6 @@ def test_3_the_limits_and_the_hand_over_say_there_are_no_other_seat_folders() ->
     assert "The wizard offers no other seat folder" in limits and "manual route (step 3d)" in limits, limits
     guide = _block("guide")
     assert "offers no other folder for a seat" in guide and "step 3d" in guide, guide
-
-
-def test_3_the_limits_name_the_refused_scratch_folder_and_the_manual_route() -> None:
-    limits = _prose().split("**Limits.**", 1)[1].split("**The check script**", 1)[0]
-    assert "A reused store that sets its own scratch folder" in limits and "manual route (step 5a)" in limits, limits
-
-
-def test_3_an_already_complete_team_with_running_seats_has_nothing_to_do(lead) -> None:
-    assert lead.walk() == "built"
-    for seat in lead.seats:
-        Store(lead.team).write_waiting(seat, {"mode": "wrapper-loop", "pid": os.getpid()})
-    config = _config_bytes(lead.team)
-    assert lead.walk() == "nothing to do"
-    assert _config_bytes(lead.team) == config
 
 
 # ------------------------------------------------------------------ 4. an existing store, in the folder and above it
@@ -1951,7 +1732,7 @@ def test_4_a_store_above_the_team_folder_is_found_offered_and_never_moved(lead, 
     rc, out = lead.run(next(line for line in facts if line.endswith("whoami")))
     assert re.search(rf"^root:\s+{re.escape(str(parent))}$", out, re.M), out
     prose = _prose()
-    assert "use that store for the team, or choose another folder that is not inside it" in prose
+    assert "choose a new or empty team folder that is not inside that store" in prose
     assert "Never move or delete a store, and never use `init --force`" in prose
     init = next(line for line in _lines("build") if " init " in line)
     rc, out = lead.run(init)
