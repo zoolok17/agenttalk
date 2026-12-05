@@ -964,12 +964,13 @@ foreach ($Path in $Parents + $Homes + @($Seats | ForEach-Object { Join-Path $Scr
         throw "A folder is an ordinary file, not a folder: $Path. Nothing was started; the file was not moved or removed."
     }
 }
-# The files this script writes may not be links to another place or exist as folders: the run lock, and each seat's
-# pid record and logs. A link is never followed.
-$Writes = @((Join-Path $Team '.agenttalk\start-team.lock')) + @($Seats | ForEach-Object { "$Team\pids\$($_.Name).pid"; "$Team\logs\$($_.Name).out.log"; "$Team\logs\$($_.Name).err.log" })
+# The files this script writes may not be links to another place (a reparse point, or a hard link: a file with a
+# second name elsewhere) or exist as folders: the run lock, and each seat's pid record, its staging copy (Write-Record
+# writes the record's .new copy first) and logs. A link is never followed.
+$Writes = @((Join-Path $Team '.agenttalk\start-team.lock')) + @($Seats | ForEach-Object { "$Team\pids\$($_.Name).pid"; "$Team\pids\$($_.Name).pid.new"; "$Team\logs\$($_.Name).out.log"; "$Team\logs\$($_.Name).err.log" })
 foreach ($Path in $Writes) {
     $Item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
-    if ($Item -and ($Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+    if ($Item -and (($Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -or $Item.LinkType -eq 'HardLink')) {
         throw "A file this script writes is a link to another place: $Path. Nothing was started; the link was not followed, removed or changed."
     }
     if (Test-Path -LiteralPath $Path -PathType Container) {
