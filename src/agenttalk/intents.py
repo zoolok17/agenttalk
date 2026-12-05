@@ -39,7 +39,7 @@ import time
 from typing import Callable
 
 from agenttalk import threads as th
-from agenttalk.store import CONTROL_KINDS, Store, _new_id
+from agenttalk.store import Store, _new_id
 
 EXECUTOR_MARKER = "dashboard_intent_v2"
 
@@ -270,14 +270,8 @@ def _roster(store: Store) -> tuple[list[str], dict, dict]:
 
 
 def resolve_reply_anchor(store: Store, actor: str, request_id: str):
-    """The latest validated non-control message addressed to ``actor`` in the
-    ``request_id`` thread - the same anchor rule as ``agenttalk reply
-    --to-request`` (cli._resolve_reply_anchor), narrowed to the executor's
-    needs. Returns the Message or None."""
-    matches = [m for m in store.messages_for(actor)
-               if (m.meta or {}).get("request_id") == request_id
-               and m.kind not in CONTROL_KINDS]
-    return matches[-1] if matches else None
+    """Select the current obligation using the same rule as reply --to-request."""
+    return th.reply_anchor(store.valid_messages(), actor, request_id)
 
 
 def _safe_prefixed_id(value: object, prefix: str) -> bool:
