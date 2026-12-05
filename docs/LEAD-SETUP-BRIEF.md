@@ -274,6 +274,10 @@ Ask each question with its proposed default. "Accept all defaults" is one answer
   notifications or a spending cap. In the files you write, every rule says either how it is enforced or "Instructions
   for assistants; not a technical restriction."
 - **For a single-vendor team,** "review by the other tool" reads as "review under the single-vendor rule" (W12).
+- **One reviewer, at least one builder.** The wizard builds a team with exactly one reviewer and at least one builder:
+  the review rule, W7's plan, W8's roles and the team policy's done check all need that reviewer. If your human asks
+  for a team without a reviewer, with more than one, or with no builder, say so before W7 and keep one reviewer and
+  at least one builder; the manual route (step 3) supports other shapes.
 
 ### W5. The work sizes and the risk rule
 

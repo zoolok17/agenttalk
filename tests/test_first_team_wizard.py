@@ -58,6 +58,7 @@ RULE_SCRATCH = "**A store with its own scratch folder stops the wizard.**"
 RULE_DEFAULT_FOLDERS = "this wizard offers no other folders"
 RULE_W3_ASK = "**If your human said no in W1, ask again here.**"
 RULE_UNIQUE_NAMES = "**Every name must be its own:**"
+RULE_ONE_REVIEWER = "**One reviewer, at least one builder.**"
 ROLES = {"builder": "builders", "reviewer": "reviewers"}
 # The owner's ten questions and defaults (plan revision 9, section 1.3), word for word.
 QUESTIONS = [
@@ -611,6 +612,11 @@ class Lead:
                 if name.casefold() in seen:
                     return f"stop: {seen[name.casefold()]} and {name} are the same name"
                 seen[name.casefold()] = name
+        if RULE_ONE_REVIEWER in _prose():  # W4: the team size the person asked for
+            reviewer = self.shape.get("Reviewer")
+            builders = [seat for seat in self.seats if seat != reviewer]
+            if reviewer not in self.seats or not builders:
+                return "stop: the wizard builds a team with exactly one reviewer and at least one builder"
         offered = _offered_modes()
         claude_seats = [seat for seat in self.seats if not seat.startswith("codex")]
         if claude_seats and offered is not None and self.mode.lower() not in [m.lower() for m in offered]:
@@ -1511,6 +1517,21 @@ def test_5_a_check_script_with_a_relative_team_folder_stops_before_status(tmp_pa
     code, out = _run(script, "", _script_env(tmp_path))  # the message printed whole, as the other script tests do
     assert code != 0 and FULL_PATH_REFUSAL in out and ": team one. Nothing was checked." in out, out
     assert not called.exists(), "status ran"
+
+
+# The review bot on #1010 (4809591208): a custom size without a reviewer (a lead and one builder) passed W4, but W7's
+# plan, W8's roles and the policy's done rule all need one reviewer. The wizard keeps one reviewer and one builder.
+@pytest.mark.parametrize(
+    "seats, reviewer", [("claude-lead, claude-dev-1", "none"), ("claude-lead, claude-rev", "claude-rev")]
+)
+def test_4_a_team_without_a_reviewer_or_a_builder_stops_before_any_change(capsys, tmp_path, seats, reviewer) -> None:
+    shape = {**_table("shapes")[2], "Seats": seats, "Reviewer": reviewer}
+    team = tmp_path / "team one"
+    team.mkdir()
+    lead = Lead(capsys, team, tmp_path / "skills", shape=shape)
+    assert lead.walk() == "stop: the wizard builds a team with exactly one reviewer and at least one builder"
+    assert lead.ran == [] and not (team / ".agenttalk").exists()
+    assert "the manual route (step 3) supports other shapes" in _prose()
 
 
 def test_6_the_team_folder_is_asked_for_as_a_full_path() -> None:
