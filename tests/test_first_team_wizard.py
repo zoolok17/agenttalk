@@ -1438,7 +1438,9 @@ def test_5_a_team_folder_that_is_a_link_stops_the_start_script_before_anything(l
     assert code != 0 and "A folder is a link to another place" in out and f"{link}." in out, out
     assert "Nothing was started" in out and "STAND-IN START" not in out, out
     looked = _lookups(log)
-    assert looked == [*_above(link), str(link)], looked  # the link, and nothing below it
+    temp = tmp_path / "temp"  # TEMP and TMP (the same folder here) are first looked at for a link on the way
+    temps = [*_above(temp), str(temp)] * 2
+    assert looked == [*temps, *_above(link), str(link)], looked  # then the link, and nothing below it
     assert _is_link(link) and _tree(real) == before
 
 
@@ -1573,7 +1575,9 @@ def test_5_a_start_script_inside_the_temporary_folder_stops_before_anything(lead
     env = {**_script_env(tmp_path), "LOOKUP_LOG": str(log), "TEMP": str(tmp_path)}  # the team folder is inside it
     code, out = _run(script, f"{status}; {START_STAND_IN}; {LOOKUP_SPY}", env)
     assert code != 0 and f"{TEMP_REFUSAL} TEMP ({tmp_path}) is, holds or sits inside {lead.team}." in out, out
-    assert "Nothing was started" in out and "STAND-IN START" not in out and _lookups(log) == [], out
+    assert "Nothing was started" in out and "STAND-IN START" not in out, out
+    # only TEMP's own folders were looked at (for a link on the way), nothing of the team
+    assert not [p for p in _lookups(log) if p.lower().startswith(str(lead.team).lower())], _lookups(log)
     assert not (lead.team / "logs").exists() and not (lead.team / "pids").exists()
 
 
@@ -3324,6 +3328,73 @@ def test_5_the_real_launch_starts_the_seat_or_in_a_folder_with_brackets_fails_an
     assert (lead.team / "pids" / "claude-dev-1.pid").read_text(encoding="utf-8") == started.group(1)
     assert (lead.team / "logs" / "claude-dev-1.out.log").is_file()
     assert (lead.team / "logs" / "claude-dev-1.err.log").is_file()
+
+
+# Our Codex reviewer on #1010: TEMP and TMP were compared by their spelling, so a TEMP that is a junction to the team
+# folder, or a short (8.3) name of it, passed. A spelling that may name another folder is now refused before comparing.
+TEMP_ALIAS = "cannot be compared with the team folder"
+ALIASES = [
+    "TEMP a junction to the team folder",
+    "TMP a junction to a seat's folder",
+    "TEMP under a linked parent",
+    "a short-name TEMP",
+    "a relative TEMP",
+]
+ALIAS_LINKS = ("temp-link", "tmp-link", "linked")
+
+
+def _alias(case: str, team: Path, tmp_path: Path) -> tuple[str, str, str]:
+    """Makes the case's junctions in the test's own folder. Returns (variable, value, the reason the refusal names)."""
+    if case == "TEMP a junction to the team folder":
+        link = tmp_path / "temp-link"
+        _junction(link, team)
+        return "TEMP", str(link), f"it is or passes through a link ({link})"
+    if case == "TMP a junction to a seat's folder":
+        link = tmp_path / "tmp-link"
+        _junction(link, team / "seats" / "claude-dev-1")
+        return "TMP", str(link), f"it is or passes through a link ({link})"
+    if case == "TEMP under a linked parent":
+        link = tmp_path / "linked"
+        _junction(link, tmp_path / "real")
+        (tmp_path / "real" / "temp").mkdir()
+        return "TEMP", str(link / "temp"), f"it is or passes through a link ({link})"
+    if case == "a short-name TEMP":
+        return "TEMP", str(tmp_path / "TEMPFO~1"), "it is a short (8.3) name"
+    return "TEMP", "temp", "it is not a full path"
+
+
+def _inside_a_link(looked: list[str], tmp_path: Path) -> list[str]:
+    links = [str(tmp_path / name).lower() + "\\" for name in ALIAS_LINKS]
+    return [path for path in looked if any(path.lower().startswith(link) for link in links)]
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's folder check is PowerShell; checked on Windows")
+@pytest.mark.parametrize("case", ALIASES)
+def test_2_a_temporary_folder_that_may_name_another_folder_stops_the_wizard_before_any_change(
+    lead, tmp_path, case
+) -> None:
+    name, value, why = _alias(case, lead.team, tmp_path)
+    lead.spy_env = {**_script_env(tmp_path), "LOOKUP_LOG": str(tmp_path / "lookups.log"), name: value}
+    result = lead.walk()
+    assert result.startswith(f"stop: The temporary folder {name} ({value}) {TEMP_ALIAS}: {why}."), result
+    assert "Nothing was changed" in result and lead.ran == [] and lead.git == [], result
+    assert not (lead.team / ".agenttalk").exists() and _inside_a_link(lead.looked, tmp_path) == [], lead.looked
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+@pytest.mark.parametrize("case", ALIASES)
+def test_5_a_temporary_folder_that_may_name_another_folder_stops_the_start_script_before_anything(
+    lead, tmp_path, case
+) -> None:
+    script, status = _lock_script(lead, tmp_path)
+    name, value, why = _alias(case, lead.team, tmp_path)
+    log = tmp_path / "lookups.log"
+    env = {**_script_env(tmp_path), "LOOKUP_LOG": str(log), name: value}
+    code, out = _run(script, f"{status}; {START_STAND_IN}; {LOOKUP_SPY}", env)
+    assert code != 0 and f"The temporary folder {name} ({value}) {TEMP_ALIAS}: {why}." in out, out
+    assert "Nothing was started" in out and "STAND-IN START" not in out, out
+    assert not (lead.team / "logs").exists() and not (lead.team / "pids").exists()
+    assert _inside_a_link(_lookups(log), tmp_path) == [], _lookups(log)
 
 
 PARSE = r"""
