@@ -427,7 +427,7 @@ def test_1_no_powershell_example_of_the_guide_runs_a_filled_value(tmp_path) -> N
     canaries = [str(p) for p in tmp_path.rglob(f"{CANARY}*")]
     assert not canaries and not (REPO / CANARY).exists(), canaries
     assert not problems, problems
-    assert len(ran) == 24, ran  # every block of the guide that takes a value (27 blocks, 3 take none)
+    assert len(ran) == 25, ran  # every block of the guide that takes a value (28 blocks, 3 take none)
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's commands are PowerShell; checked on Windows")
@@ -531,6 +531,9 @@ class Lead:
         self.temp.mkdir(exist_ok=True)
         self.renamed_after_build = False  # a team folder that got a [ or ] after W8: only the start script can see it
         self.long_ok = False  # True only in the length rule's own test: elsewhere a length stop skips (_too_long)
+        self.git_path = GIT  # W1's full path of Git, as the lead fills <git>
+        self.env_changes: dict = {}  # the lead's terminal differs from the tests' own (None: the variable is not set)
+        self.trials = 0  # how often W8's Git trial ran
 
     def role(self, seat: str) -> str:
         return "reviewer" if seat == self.shape["Reviewer"] else "builder"
@@ -543,16 +546,34 @@ class Lead:
         it runs under LOOKUP_SPY, and the folders it looked up are added to `looked`."""
         folders = {seat: self.folders.get(seat, str(self.folder(seat))) for seat in self.seats}
         if self.spy_env is None:
-            # PATHEXT too: without it PowerShell does not run subst.exe as a program, and the TEMP check refuses
-            pathext = os.environ.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD"
-            env = {**os.environ, "PATHEXT": pathext, "TEMP": str(self.temp), "TMP": str(self.temp)}
-            return _folder_check(self.team, folders, env=env, long_ok=self.long_ok, lead=self.lead)
+            return _folder_check(self.team, folders, env=self.terminal_env(), long_ok=self.long_ok, lead=self.lead)
         before = "; ".join(part for part in (LOOKUP_SPY, self.check_stand_ins) if part)
         code, out = _folder_check(self.team, folders, before, self.spy_env, long_ok=self.long_ok, lead=self.lead)
         log = Path(self.spy_env["LOOKUP_LOG"])
         self.looked += _lookups(log)
         log.unlink(missing_ok=True)
         return code, out
+
+    def terminal_env(self) -> dict:
+        """The lead's terminal: the tests' environment with the temporary folders beside the team folder, and
+        `env_changes` on top. PATHEXT too: without it PowerShell does not run subst.exe, and the TEMP check refuses."""
+        pathext = os.environ.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD"
+        env = {**os.environ, "PATHEXT": pathext, "TEMP": str(self.temp), "TMP": str(self.temp), **self.env_changes}
+        return {name: value for name, value in env.items() if value is not None}
+
+    def git_trial(self) -> tuple[int, str]:
+        """W8's Git trial, filled with the lead's Git and run by the real PowerShell in the lead's terminal."""
+        self.trials += 1
+        script = _fill(_block("git-trial"), _script_values({"git": self.git_path}))
+        command = f"try {{ {script} }} catch {{ [Console]::Error.WriteLine($_.Exception.Message); exit 1 }}"
+        run = subprocess.run(  # noqa: S603
+            ["pwsh", "-NoProfile", "-NonInteractive", "-Command", command],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            env=self.terminal_env(),
+        )
+        return run.returncode, run.stdout + run.stderr
 
     def look(self, path: Path) -> Path:
         """A lookup the lead makes itself inside the team folder, recorded in `looked`."""
@@ -637,6 +658,11 @@ class Lead:
                 return "stop: " + (refusal.group(1).replace("$Team", str(self.team)) if refusal else NOT_EMPTY)
             elif SCRATCH_NOT_EMPTY in _block("folder-check") and _holds_anything(self.team.parent / "atk-scratch"):
                 return f"stop: {SCRATCH_NOT_EMPTY}: {self.team.parent / 'atk-scratch'}"  # one team per parent (W6)
+        codex = any(seat.startswith("codex") for seat in self.seats)
+        if RULE_GIT_TRIAL in prose and codex and WINDOWS_PWSH and not self.renamed_after_build:  # then W8's Git trial
+            code, out = self.git_trial()
+            if code != 0:
+                return "stop: " + out.strip()
         existed = self.look(self.team / ".agenttalk").is_dir()
         add_lead = False
         section = _section()
@@ -682,7 +708,7 @@ class Lead:
         for seat in self.seats:
             if not seat.startswith("codex"):
                 continue
-            values = _script_values({"git": GIT, "codex seat folder": str(self.folder(seat))})
+            values = _script_values({"git": self.git_path, "codex seat folder": str(self.folder(seat))})
             argv = _ps_words(_fill(check, values))
             assert argv[0] == "&", check
             self.git.append(argv[1:])
@@ -1267,6 +1293,106 @@ def test_2_a_codex_seat_folder_already_inside_a_git_work_tree_gets_no_repository
     assert not (team / "seats" / "codex-rev" / ".git").exists()
     assert _in_work_tree(team / "seats" / "codex-rev")
     assert not [argv for argv in lead.git if argv[-1:] == ["init"]], lead.git
+
+
+# The review bot on #1010 (4816557702), #1011 item 11 (plan revision 6): a Git that cannot really work was noticed
+# only by W8's last step, after the store, roster, scratch and files existed, and every retry was then refused. Git can
+# answer its version and still fail real work. Before any change, a team with a Codex seat makes a throwaway repository
+# inside TMP (or TEMP when TMP is not set: the values the folder check looked at), asks Git about it and removes it.
+RULE_GIT_TRIAL = "**Then, for a team with a Codex seat, try Git.**"
+GIT_TRIAL_FAILED = "Git cannot work in a new repository"
+
+
+def _probes(folder: Path) -> list[str]:
+    return [p.name for p in folder.glob("atk-git-probe-*")] if folder.is_dir() else []
+
+
+def _unchanged(lead: Lead) -> None:
+    """Nothing of the team was made: an empty team folder, no scratch root, no agenttalk and no Git step run."""
+    assert _tree(lead.team) == [] and not (lead.team.parent / "atk-scratch").exists()
+    assert lead.ran == [] and lead.git == [] and _probes(lead.temp) == []
+
+
+def _bad_git(tmp_path: Path, behaviour: str) -> str:
+    return str(_stand_ins(tmp_path / "bin", {"git": behaviour}) / "git.cmd")
+
+
+BAD_GITS = {
+    "a Git that answers its version but fails a repository command": "answers",
+    "a Git whose version check fails": "fails",
+    "a Git that is missing": "missing",
+    "a real Git with a malformed setting (GIT_CONFIG_COUNT)": "malformed",
+}
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's Git trial is PowerShell; checked on Windows")
+@pytest.mark.parametrize("case", list(BAD_GITS))
+def test_2_a_git_that_cannot_work_stops_a_codex_team_before_any_change(lead, tmp_path, case) -> None:
+    behaviour = BAD_GITS[case]
+    if behaviour in ("answers", "fails"):
+        lead.git_path = _bad_git(tmp_path, behaviour)
+    elif behaviour == "missing":
+        lead.git_path = str(tmp_path / "no-git" / "git.exe")
+    else:
+        lead.env_changes = {"GIT_CONFIG_COUNT": "x"}  # --version still answers; every repository command fails
+    result = lead.walk()
+    assert result.startswith(f"stop: {GIT_TRIAL_FAILED}") and "Nothing was changed" in result, result
+    assert lead.trials == 1
+    _unchanged(lead)
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's Git trial is PowerShell; checked on Windows")
+def test_2_the_git_trial_runs_in_tmp_or_else_temp_and_its_folder_is_removed(lead, tmp_path) -> None:
+    lead.git_path = _bad_git(tmp_path, "answers")  # it records the folder it was asked to make
+    calls = tmp_path / "bin" / "calls.log"
+    temp = tmp_path / "only-temp"
+    temp.mkdir()
+    lead.env_changes = {"TMP": None, "TEMP": str(temp)}
+    assert lead.walk().startswith(f"stop: {GIT_TRIAL_FAILED}")
+    [made] = [json.loads(line) for line in calls.read_text(encoding="utf-8").splitlines() if '"init"' in line]
+    assert Path(made[-1]).parent == temp and Path(made[-1]).name.startswith("atk-git-probe-"), made
+    assert _probes(temp) == [] and not Path(made[-1]).exists()
+    _unchanged(lead)
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's Git trial is PowerShell; checked on Windows")
+def test_2_without_tmp_and_temp_the_git_trial_stops_before_it_makes_anything(lead, tmp_path) -> None:
+    """Revision 6's case: with neither set, Windows' own temporary folder follows USERPROFILE, which the folder check
+    never looked at (it can be the team folder itself). The trial uses only TMP or TEMP, so it stops before Git runs.
+    USERPROFILE is a separate empty folder here: PowerShell itself writes its startup data there, so as the team folder
+    the folder check would refuse it as not empty before the trial."""
+    home = tmp_path / "home"
+    home.mkdir()
+    lead.git_path = _bad_git(tmp_path, "answers")  # it records every call
+    lead.env_changes = {"TMP": None, "TEMP": None, "USERPROFILE": str(home)}
+    result = lead.walk()
+    assert result.startswith("stop: Neither TMP nor TEMP is set") and "Nothing was changed" in result, result
+    assert not (tmp_path / "bin" / "calls.log").exists() and _probes(home) == []  # Git never ran
+    _unchanged(lead)
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's folder check is PowerShell; checked on Windows")
+def test_2_a_tmp_inside_the_team_stops_the_folder_check_before_the_git_trial(lead, tmp_path) -> None:
+    lead.git_path = _bad_git(tmp_path, "answers")
+    (lead.team / "tmp").mkdir()  # the person's TMP (PowerShell would make it anyway when it starts)
+    lead.env_changes = {"TMP": str(lead.team / "tmp")}
+    result = lead.walk()
+    assert result.startswith("stop: The temporary folder TMP") and "is, holds or sits inside" in result, result
+    assert lead.trials == 0 and not (tmp_path / "bin" / "calls.log").exists()  # the trial never ran
+    assert _tree(lead.team) == ["tmp"] and lead.ran == [] and lead.git == []
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's Git trial is PowerShell; checked on Windows")
+@pytest.mark.parametrize("shape_index, git", [(0, "a working Git"), (2, "a broken Git")])
+def test_2_a_working_git_builds_a_codex_team_and_a_claude_only_team_needs_no_trial(
+    shape_index, git, tmp_path, capsys
+) -> None:
+    (tmp_path / "team one").mkdir()
+    lead = Lead(capsys, tmp_path / "team one", tmp_path / "skills", shape=_table("shapes")[shape_index])
+    if git == "a broken Git":
+        lead.git_path = _bad_git(tmp_path, "answers")
+    assert lead.walk() == "built"
+    assert lead.trials == (1 if shape_index == 0 else 0) and _probes(lead.temp) == []  # removed after it passed
 
 
 def _folder_check(

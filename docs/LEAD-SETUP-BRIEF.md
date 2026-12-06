@@ -539,6 +539,31 @@ if ((Test-Path -LiteralPath $Scratch -PathType Container) -and @(Get-ChildItem -
 'The folders do not overlap: ' + ($Full.Values -join '; ')
 ```
 
+**Then, for a team with a Codex seat, try Git.** Git can answer its version and still fail at real work, and W8's last
+step needs it after the store exists. Run this block right after the folder check, in the same terminal, with W1's
+full path of Git for `<git>`: it makes a throwaway repository in a new folder inside the temporary folder that the
+folder check looked at (`TMP`, or `TEMP` when `TMP` is not set), asks Git whether it is a repository and for its
+status, and removes the folder whether the trial passes or fails. If neither is set, or the trial fails, it stops:
+tell your human what it says and change nothing. Skip this block for a team without a Codex seat.
+
+<!-- wizard:git-trial -->
+```powershell
+# Only the temporary folder the folder check looked at: TMP, or TEMP when TMP is not set (Windows' own order).
+$TrialParent = @($env:TMP, $env:TEMP | Where-Object { $_ })[0]
+if (-not $TrialParent) { throw "Neither TMP nor TEMP is set, so Git could not be tried before the team is built. Nothing was changed; set TMP to a folder of your own outside the team folder, run the folder check again, then this trial." }
+$Trial = Join-Path $TrialParent ('atk-git-probe-' + [guid]::NewGuid().ToString('N'))
+$Why = $null
+$global:LASTEXITCODE = -1
+try {
+    $null = & '<git>' init --quiet $Trial 2>&1
+    if ($LASTEXITCODE -ne 0) { $Why = "git init failed (exit $LASTEXITCODE)" }
+    elseif ((& '<git>' -C $Trial rev-parse --is-inside-work-tree 2>$null) -ne 'true') { $Why = 'git rev-parse did not find the new repository' }
+    else { $null = & '<git>' -C $Trial status --porcelain 2>&1; if ($LASTEXITCODE -ne 0) { $Why = "git status failed (exit $LASTEXITCODE)" } }
+} catch { $Why = "Git could not be run ($($_.Exception.Message))" } finally { Remove-Item -LiteralPath $Trial -Recurse -Force -ErrorAction SilentlyContinue }
+if ($Why) { throw "Git cannot work in a new repository: $Why. Nothing was changed; fix Git, or give the full path of a Git that works, then run this trial again." }
+'Git works in a new repository.'
+```
+
 **Then build, in this order.**
 
 <!-- wizard:build -->
