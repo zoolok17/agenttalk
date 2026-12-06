@@ -473,12 +473,12 @@ and the B2a row in section 9. Branch: `feat/work-board-b2a`.
 | Verdicts | Case-insensitive GO/FIX/HOLD for read/delta/sweep and done for design/build/fix. `verdict_issue` explicitly reports `verdict missing` or `unrecognized verdict`; READY/NOT READY have no aliases. Native review status must agree with a recognized verdict. Missing status is never invented. |
 | Draft parity | Body-only task drafts keep their existing `status=done` but cannot supply a verdict. They publish the same missing-verdict marker as a CLI task-response with status=done and no verdict. No body parsing. Native review drafts remain unavailable because their typed evidence cannot be carried by this channel. |
 | Replacement | Same-root/item/cycle dispatch target, original authority or current lead/liaison, fresh request ID, no self/cycle/branch. Recheck under the existing publication mutex excludes competing branches. Repository/check-policy metadata is inherited; conflicting replacement policy refuses. Old requests, declined replies and outstanding execution remain history. |
+| Skills | Identical universal protocol section in Claude/Codex lead twins. Later vendor, escalation-flag, gate-isolation and cancellation capabilities are explicitly conditional on their slices shipping. |
 
 Replacing a dispatch does not cancel its old request. If the old work must stop,
 its requester must separately run `agenttalk rescind --to-request <old>`.
 The thread and check views identify an unambiguous open replacement as a reminder;
 they do not change whether the old request is owed or current.
-| Skills | Identical universal protocol section in Claude/Codex lead twins. Later vendor, escalation-flag, gate-isolation and cancellation capabilities are explicitly conditional on their slices shipping. |
 
 Interpretations and boundaries: unknown/retired verdict vocabulary is published
 as diagnostic evidence, not silently aliased or inferred from prose. Publication

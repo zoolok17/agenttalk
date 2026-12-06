@@ -588,7 +588,10 @@ def _replacement_notes(messages, agent):
         else:
             if node != rid and is_open(openers[node][0]):
                 end = openers[node][0]
-                if end.recipient == agent:
+                if copies[0].sender == agent:
+                    notes[rid] = (f"replaced by {pc.meta_text(node)} for {pc.line(end.recipient)} "
+                                  "(not cancelled; rescind it if the old work must stop)")
+                elif end.recipient == agent:
                     notes[rid] = (f"replaced by {pc.meta_text(node)} "
                                   "(not cancelled; ask the requester or answer the new request)")
                 else:

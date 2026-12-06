@@ -64,7 +64,10 @@ def test_replacement_still_owed_and_current(bus, capsys):
     rows = threads.derive_threads(bus.valid_messages(), agent="worker", cursor="", closed_rids=set())
     assert next(row for row in rows if row.request_id == "tk-old").state == "owed-inbound"
     assert run(bus, "check", "--for", "worker", "--to-request", "tk-old") == 0
-    assert "replaced by tk-new (not cancelled; ask the requester or answer the new request)" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "replaced by tk-new (not cancelled; ask the requester or answer the new request)" in output
+    note = next(line for line in output.splitlines() if "replaced by" in line)
+    assert all(word not in note.lower() for word in ("superseded", "rescinded"))
     assert run(bus, "check", "--for", "worker", "--to-request", "tk-new") == 0
     assert "current" in capsys.readouterr().out
     assert_json_contract(bus, capsys)
@@ -103,6 +106,26 @@ def test_replacement_to_other_seat_and_hidden_row(bus, capsys):
     assert run(bus, "check", "--for", "worker", "--to-request", "tk-old") == 0
     assert "replaced by tk-new for reviewer (not cancelled; ask the requester)" in capsys.readouterr().out
     assert_json_contract(bus, capsys)
+
+
+def test_requester_sees_action_for_old_work(bus, capsys):
+    send(bus, "tk-old")
+    send(bus, "tk-new", "reviewer", supersedes="tk-old")
+    assert run(bus, "threads", "--for", "lead") == 0
+    out = capsys.readouterr().out
+    line = next(line for line in out.splitlines() if "tk-old" in line)
+    assert "replaced by tk-new for reviewer (not cancelled; rescind it if the old work must stop)" in line
+    assert "ask the requester" not in line
+
+
+def test_work_board_b2a_table_keeps_skills_row_and_reminder():
+    path = Path(__file__).resolve().parents[1] / "docs/STEP-WORK-BOARD.md"
+    text = path.read_text(encoding="utf-8")
+    table = text.split("| Contract | Implementation / evidence |", 1)[1]
+    rows, reminder = table.split("\n\n", 1)
+    assert len([line for line in rows.splitlines() if line.startswith("|")]) == 8
+    assert rows.splitlines()[-1].startswith("| Skills |")
+    assert reminder.startswith("Replacing a dispatch does not cancel its old request.")
 
 
 def test_chain_reaches_open_end_even_if_replacement_acknowledged(bus, capsys):
