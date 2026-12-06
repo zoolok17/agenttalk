@@ -12,6 +12,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A first-team wizard: your assistant sets up the first team with you in one guided conversation (#866).** Before,
+  a newcomer had two routes that collided: the README's "Get started" ran `init --here`, and the lead set-up brief then
+  ran its own `init --path`, which refused with a nested-store error. Now "Get started" sends you one way: start
+  Claude Code or Codex in the folder where the team should live, tell it that it is the human-facing lead, and ask it
+  to run the brief's new section "Run the first-team wizard". The lead asks before it runs any outside program to
+  check versions (version commands only: no conversation with a model, no sign-in or credential file read), asks which
+  of Claude Code and Codex you can use signed in, asks ten team questions that each come with a proposed default,
+  and shows you every command, file and launch line. It changes nothing before you say yes. It then builds the team
+  with the existing commands, never writes over an instruction file, and never moves an existing store or uses
+  `init --force`. With only one of the two assistants, it proposes a Claude-only or Codex-only team, reviewed under
+  the single-vendor rule and marked "not verified". To stop one seat, it relays your decision with
+  `release --relay-human` and tells you exactly what `status` shows, without claiming that the seat has stopped. It is
+  made for Windows with PowerShell 7. Technical details: `docs/LEAD-SETUP-BRIEF.md`, section "Run the first-team
+  wizard" (steps W1 to W14, with the templates and the start and check scripts); no product code changed; each lead
+  skill points to the section, and the two user manuals now stop at the README's new lead-in line.
 - **A first project profile for agenttalk itself, and four skills that point to it.** The profile (`docs/profile/PROJECT-PROFILE.md`) says how the code is organised, where a new piece of code should go and which part may use which, lists the known breaches, and says for whom the code is written; every row is still a proposal until the maintainer confirms it. `craft-code`, `review-code`, `refactor-code` and `definition-of-done` now ask a builder to read a project's profile, if it has one, before adding a new function, class, module or cross-area import, and a reviewer to cite it; changes to documentation or tests only are left out. Nothing checks it automatically yet. Technical: new shared reference `_shared/references/project-profile.md`, pinned with the skill text under PINNING; one new test file.
 
 ### Changed
