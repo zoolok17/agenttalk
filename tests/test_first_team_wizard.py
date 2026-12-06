@@ -414,6 +414,8 @@ def test_1_no_powershell_example_of_the_guide_runs_a_filled_value(tmp_path) -> N
             encoding="utf-8",
             timeout=120,
         )
+        if TOO_LONG in run.stderr:  # the folder check's length rule refused before the values reached their lines
+            _too_long(values["team"])
         calls = log.read_text(encoding="utf-8") + run.stdout  # a block that runs no program shows its values itself
         ran.append(start)
         mangled = [line for line in calls.splitlines() if "wizard-canary" in line and hostile not in line]
@@ -464,6 +466,9 @@ def test_1_a_filled_value_is_never_read_as_powershell(tmp_path) -> None:
     )
     out = run.stdout + run.stderr
     assert not [str(p) for p in tmp_path.rglob("wizard-canary*")] and not (REPO / "wizard-canary").exists(), out
+    past_w6 = len(str(team)) + PATH_ROOM + 2 * len("claude-dev-1") + len("\\seats\\") > 259
+    if past_w6 and "agenttalk: not initialized" in out:  # Windows could not make the store's files in a team past W6
+        _too_long(team)
     for version in STAND_IN.values():
         assert version in out, out
     assert re.search(rf"^root:\s+{re.escape(str(team))}$", out, re.M), out  # Set-Location went to the exact folder
@@ -524,6 +529,7 @@ class Lead:
         self.temp = team.parent / "temp"  # W8's folder check runs with this temporary folder, beside the team folder
         self.temp.mkdir(exist_ok=True)
         self.renamed_after_build = False  # a team folder that got a [ or ] after W8: only the start script can see it
+        self.long_ok = False  # True only in the length rule's own test: elsewhere a length stop skips (_too_long)
 
     def role(self, seat: str) -> str:
         return "reviewer" if seat == self.shape["Reviewer"] else "builder"
@@ -539,9 +545,9 @@ class Lead:
             # PATHEXT too: without it PowerShell does not run subst.exe as a program, and the TEMP check refuses
             pathext = os.environ.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD"
             env = {**os.environ, "PATHEXT": pathext, "TEMP": str(self.temp), "TMP": str(self.temp)}
-            return _folder_check(self.team, folders, env=env)
+            return _folder_check(self.team, folders, env=env, long_ok=self.long_ok)
         before = "; ".join(part for part in (LOOKUP_SPY, self.check_stand_ins) if part)
-        code, out = _folder_check(self.team, folders, before, self.spy_env)
+        code, out = _folder_check(self.team, folders, before, self.spy_env, long_ok=self.long_ok)
         log = Path(self.spy_env["LOOKUP_LOG"])
         self.looked += _lookups(log)
         log.unlink(missing_ok=True)
@@ -610,6 +616,8 @@ class Lead:
             folders = [self.team, self.team / "lead", *(self.folder(seat) for seat in self.seats)]
             long = [folder for folder in folders if len(str(folder)) + room > 259]
             if long:
+                if not self.long_ok:
+                    _too_long(long[0])
                 return f"stop: the folder {long[0]} is too long for what the team builds in it"
         if self.folders and RULE_DEFAULT_FOLDERS in _prose():  # W6: the default folders, and the manual route
             self.answers.append("each seat keeps <team>\\seats\\<seat>; the manual route (step 3d) supports others")
@@ -1204,9 +1212,11 @@ def test_2_a_codex_seat_folder_already_inside_a_git_work_tree_gets_no_repository
     assert not [argv for argv in lead.git if argv[-1:] == ["init"]], lead.git
 
 
-def _folder_check(team: Path, folders: dict, before: str = "", env: dict | None = None) -> tuple[int, str]:
+def _folder_check(
+    team: Path, folders: dict, before: str = "", env: dict | None = None, *, long_ok: bool = False
+) -> tuple[int, str]:
     """W8's folder-check block, filled (one line per seat) and run by the real PowerShell, after `before` (stand-ins).
-    Returns (exit, output)."""
+    Returns (exit, output). A refusal by the length rule skips the test unless `long_ok` (see _too_long)."""
     lines = []
     for line in _lines("folder-check"):
         if "<seat>" in line:
@@ -1222,6 +1232,8 @@ def _folder_check(team: Path, folders: dict, before: str = "", env: dict | None 
         timeout=120,
         env=env,
     )
+    if not long_ok and TOO_LONG in run.stderr:
+        _too_long(team)
     return run.returncode, run.stdout + run.stderr
 
 
@@ -1506,6 +1518,15 @@ def test_2_a_relative_team_folder_stops_the_wizard_before_any_lookup(lead, tmp_p
 # and the store's files in the team folder (up to about 61 plus a seat's name), so 70 plus the longest seat name.
 RULE_PATH_LENGTH = "**Not too long:**"
 PATH_ROOM = 70
+TOO_LONG = "cannot be used: it is too long"  # W8's folder check, refusing a team folder past the length rule
+
+
+def _too_long(folder) -> None:
+    """W6 and W8 apply the length rule before the bracket rule, the overlap, temporary-folder and new-or-empty checks
+    and the build. Where the test's temporary folder alone takes the team past it (macOS gives pytest about 140
+    characters), that folder and not the test would decide the outcome, so the test is skipped there, never passed on
+    the length stop. Only the length rule's own test (`Lead.long_ok`) expects the stop."""
+    pytest.skip(f"the test's temporary folder is too long for the team folder's length rule: {folder}")
 
 
 @pytest.mark.parametrize("over", [0, 1], ids=["at the limit", "one character over"])
@@ -1521,6 +1542,7 @@ def test_2_a_team_folder_too_long_for_what_the_team_builds_stops_the_wizard_befo
     team = tmp_path / ("t" * (name + over))
     assert len(str(team)) == limit + over
     lead = Lead(capsys, team, tmp_path / "skills")
+    lead.long_ok = True
     result = lead.walk()
     if not over:
         assert result == "built", result  # at the limit W8 builds the team, Git and the store included
@@ -1830,7 +1852,9 @@ NO_BRACKETS = (
 RULE_NO_BRACKETS = "no `[` or `]` anywhere in its path"
 
 
-@pytest.mark.parametrize("where", ["crash [blue]", "a [1] folder\\team one"])
+# Short on purpose: W6's length rule comes first, and macOS gives pytest a temporary folder of about 140 characters
+# (CI run 47588926752 stopped "a [1] folder\team one" on the length rule there). A longer one skips (_too_long).
+@pytest.mark.parametrize("where", ["crash [blue]", "a [1]\\team one"])
 def test_2_a_team_folder_with_a_bracket_in_its_path_stops_the_wizard_before_any_change(where, tmp_path, capsys) -> None:
     team = _inside(tmp_path, where)
     team.parent.mkdir(parents=True, exist_ok=True)  # the model's temporary folder sits beside the team folder
