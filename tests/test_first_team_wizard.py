@@ -399,6 +399,7 @@ def test_1_no_powershell_example_of_the_guide_runs_a_filled_value(tmp_path) -> N
         block = tmp_path / f"block-{start}.ps1"
         if "start-team.lock" in code:
             (team / ".agenttalk").mkdir(exist_ok=True)  # the start script runs after W8 made the store
+            Path(paths["seat folder"]).mkdir(exist_ok=True)  # and the seat's folder
         block.write_text(filled, encoding="utf-8")
         log = tmp_path / f"calls-{start}.log"
         log.write_text("", encoding="utf-8")
@@ -3488,6 +3489,22 @@ def test_5_a_file_at_the_last_seats_folder_stops_the_start_script_before_any_fol
     assert last.read_bytes() == b"an ordinary file\r\n"
 
 
+# The review bot on #1010 (4810988146): a seat's folder that was moved or deleted passed every check (a missing path
+# is no link and no file), so the seats before it started and the run failed at that seat's own launch. W8 makes every
+# seat's folder, so the start script now requires each one to exist as a folder before anything is made or launched.
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+@pytest.mark.parametrize("which", [0, -1])
+def test_5_a_missing_seat_folder_stops_the_start_script_before_any_folder_or_launch(lead, tmp_path, which) -> None:
+    script, status = _lock_script(lead, tmp_path)
+    missing = lead.team / "seats" / lead.seats[which]
+    shutil.rmtree(missing)
+    code, out = _run(script, f"{status}; {START_STAND_IN}", _script_env(tmp_path))
+    assert code != 0 and f"A seat's folder is missing: {missing}." in out, out
+    assert "Nothing was started" in out and "STAND-IN START" not in out, out
+    assert not (lead.team / "logs").exists() and not (lead.team / "pids").exists()  # no runtime folder made
+    assert not missing.exists()  # the script does not make it: an empty folder would lack the seat's instructions
+
+
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
 @pytest.mark.parametrize("lead", ["crash [blue]"], indirect=True)
 def test_5_a_starting_record_in_a_folder_with_brackets_stops_the_next_run(lead, tmp_path) -> None:
@@ -3576,6 +3593,7 @@ def test_5_the_start_script_repeats_the_folder_check_before_any_launch(folder, l
     """A folder that overlaps another seat's, the lead's or the team folder stops the run before its first launch."""
     chosen = folder.replace("{team}", str(lead.team))
     script, status = _lock_script(lead, tmp_path, folders={"codex-rev": chosen})
+    Path(chosen).mkdir(parents=True, exist_ok=True)  # W8 makes each seat's folder
     code, out = _run(script, f"{status}; {START_STAND_IN}", _script_env(tmp_path))
     assert code != 0 and "The folders overlap" in out and "codex-rev" in out and chosen in out, out
     assert "Nothing was started" in out and "STAND-IN START" not in out and " started (pid " not in out, out

@@ -1087,6 +1087,13 @@ foreach ($Path in $Writes) {
         throw "A file this script writes is a folder: $Path. Nothing was started; the folder was not moved or removed."
     }
 }
+# Each seat's folder must exist (W8 made it, with the seat's instructions): a seat launched in a missing folder would
+# fail only at its own launch, after the seats before it had started. This script never makes a seat's folder.
+foreach ($Path in @($Seats | ForEach-Object { $_.Cwd })) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Container)) {
+        throw "A seat's folder is missing: $Path. Nothing was started; put the seat's folder back, with its instruction file, then run this script again."
+    }
+}
 # Every path is read as itself (-LiteralPath, or .NET): a [ or ] in a folder name is not a pattern.
 foreach ($dir in (Join-Path $Team 'logs'), (Join-Path $Team 'pids'), $Scratch) { [void][System.IO.Directory]::CreateDirectory($dir) }
 # Every seat is checked before any starts, and a seat starts only when its absence is proven: never started with no
