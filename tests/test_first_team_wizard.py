@@ -1017,6 +1017,8 @@ def test_1_the_facts_show_the_module_path_and_the_store_in_or_above_the_team_fol
         if line.startswith("Set-Location"):
             monkeypatch.chdir(_location(line, inner))
             continue
+        if "agenttalk --version" in line:
+            continue  # W1 ran it (a yes in W1)
         outputs.append(lead.run(line)[1])
     assert "module path" in outputs[0]
     assert re.search(rf"^root:\s+{re.escape(str(lead.team))}$", outputs[1], re.M), outputs[1]
@@ -1024,15 +1026,67 @@ def test_1_the_facts_show_the_module_path_and_the_store_in_or_above_the_team_fol
 
 # The owner's rule "checks only after a yes": after a no in W1, W3's lines start agenttalk only after a new yes.
 def _w3(lead: Lead, monkeypatch, *, w1_yes: bool, w3_yes: bool) -> str:
-    """W3 as the lead follows the text: its lines run after W1's yes, or after W3's own yes when W1 got a no."""
+    """W3 as the lead follows the text: its lines run after W1's yes, or after W3's own yes when W1 got a no. Its
+    version line runs only after a no in W1 (W1 ran it otherwise), first, and stops W3 unless W2's rule is met."""
     if not w1_yes and RULE_W3_ASK in _prose() and not w3_yes:
         return "stopped"
     for line in _lines("facts"):
         if line.startswith("Set-Location"):
             monkeypatch.chdir(_location(line, lead.team))
             continue
+        if "agenttalk --version" in line:
+            if w1_yes:
+                continue
+            rc, out = lead.run(line)
+            if _w2(out if rc == 0 else None) == "stopped":
+                return "stopped at the version"
+            continue
         lead.run(line)
     return "ran"
+
+
+# The review bot on #1010 (4814267621), #1011 item 10: W2 only reported a version other than the README's release and
+# went on; an older agenttalk made the store and then failed, and every retry was refused. The version must be the
+# README's release exactly: older, newer, failed, empty or unreadable all stop, at W2, or first in W3 after a no in W1.
+RULE_EXACT_VERSION = "**The version must be that release exactly:**"
+RELEASE = re.search(r"agenttalk\.git@v(\d+\.\d+\.\d+)\"", README.read_text(encoding="utf-8")).group(1)
+
+
+def _w2(answer: str | None) -> str:
+    """W2 as the lead follows the text, with what `agenttalk --version` printed (None: the command failed)."""
+    if RULE_EXACT_VERSION in _prose() and (answer is None or answer.strip() != f"agenttalk {RELEASE}"):
+        return "stopped"
+    return "go on"
+
+
+MINOR = int(RELEASE.split(".")[1])
+VERSIONS = {
+    "older": f"agenttalk 0.{MINOR - 1}.0",
+    "newer": f"agenttalk 0.{MINOR + 1}.0",
+    "unreadable": f"agenttalk version {RELEASE}",
+    "empty": "",
+    "failed": None,
+    "the README's release": f"agenttalk {RELEASE}",
+}
+
+
+@pytest.mark.parametrize("case", list(VERSIONS))
+def test_1_w2_goes_on_only_with_exactly_the_readmes_release(case) -> None:
+    assert _w2(VERSIONS[case]) == ("go on" if case == "the README's release" else "stopped")
+    prompt = _prose().split("I need to run agenttalk", 1)[1].split(",", 1)[0]
+    assert prompt.strip() == "three times", prompt  # W3's request names its three commands
+    assert ["--version", "doctor", "whoami"] == [line.split()[-1] for line in _lines("facts")[1:]]
+
+
+@pytest.mark.parametrize("case", [case for case in VERSIONS if case not in ("empty", "failed")])
+def test_1_after_a_no_in_w1_w3_runs_the_version_first_and_stops_on_any_other_release(lead, monkeypatch, case) -> None:
+    monkeypatch.setattr(cli, "__version__", VERSIONS[case].removeprefix("agenttalk "))  # what this agenttalk prints
+    result = _w3(lead, monkeypatch, w1_yes=False, w3_yes=True)
+    if case == "the README's release":
+        assert result == "ran" and [argv[-1] for argv in lead.ran] == ["--version", "doctor", "whoami"], lead.ran
+        return
+    assert result == "stopped at the version" and lead.ran == [["--version"]], lead.ran  # only the version ran
+    assert _tree(lead.team) == []  # the team folder is unchanged
 
 
 @pytest.mark.parametrize(
@@ -1046,8 +1100,10 @@ def test_1_after_a_no_in_w1_w3_runs_agenttalk_only_after_its_own_yes(lead, monke
         assert lead.ran == []  # no program ran
         prose = _prose()
         assert "If the answer is no again, run nothing and stop the wizard here" in prose
-    else:  # exactly W3's two agenttalk lines, and nothing else
+    elif w1_yes:  # exactly W3's two agenttalk lines (W1 ran the version), and nothing else
         assert [argv[-1] for argv in lead.ran] == ["doctor", "whoami"], lead.ran
+    else:  # after a no in W1: the version first, then the two
+        assert [argv[-1] for argv in lead.ran] == ["--version", "doctor", "whoami"], lead.ran
     assert not (lead.team / ".agenttalk").exists()  # W3 only reads
 
 

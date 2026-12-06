@@ -213,8 +213,13 @@ What you propose depends on the confirmed assistants:
 > **Tell your human:** "Which README did you install agenttalk from? Please give me the README file, or copy me its
 > install line."
 
-- The install line names the release, for example `@v0.106.0`. Compare that release with the version
-  `agenttalk --version` printed.
+- The install line names the release, for example `@v0.106.0`. **The version must be that release exactly:**
+  `agenttalk --version` must print `agenttalk` and the release without its leading `v` (`agenttalk 0.106.0` for
+  `@v0.106.0`). An older or a newer version stops the wizard at this step, and so does a version command that failed,
+  printed nothing or printed anything else: tell your human which release the README names and what the command
+  answered, and that installing that release is their step. Change nothing.
+- If your human declined W1's checks, W3 runs the version command first and makes this comparison there, before its
+  other two commands.
 - Never fetch anything to find out.
 - **No README and no install line, or two that disagree:** say that the comparison was not possible and stop the
   wizard at this step. Do not use the package's own version, or the tested-versions list of this brief, in its place.
@@ -226,8 +231,8 @@ What you propose depends on the confirmed assistants:
 
 **If your human said no in W1, ask again here.** These lines start agenttalk:
 
-> **Tell your human:** "To see where agenttalk runs and whether a team store already exists, I need to run agenttalk
-> twice, with the commands below. It only reads. May I?"
+> **Tell your human:** "To check agenttalk's version against the README, see where agenttalk runs and whether a team
+> store already exists, I need to run agenttalk three times, with the commands below. It only reads. May I?"
 
 If the answer is no again, run nothing and stop the wizard here: tell your human that the wizard cannot go on without
 these facts, and that the manual route (step 1 on) sets up a team by hand.
@@ -235,11 +240,14 @@ these facts, and that the manual route (step 1 on) sets up a team by hand.
 <!-- wizard:facts -->
 ```powershell
 Set-Location -LiteralPath '<team>'
+& $env:AGENTTALK_PY -I -m agenttalk --version
 & $env:AGENTTALK_PY -I -m agenttalk doctor
 & $env:AGENTTALK_PY -I -m agenttalk whoami
 ```
 
 - Run them in the team folder or, if it does not exist yet, in its nearest existing parent folder.
+- **The version line runs here only if your human declined it in W1** (otherwise W1 ran it and W2 compared it): run
+  it first and compare as W2 says; if the version is not the README's release, stop there, before the other two.
 - `doctor` prints the `module path`: where this agenttalk runs from. Ask your human whether that is the environment
   they meant.
 - `whoami` prints the `root` of a store that already exists in or above that folder. "not initialized" means there
