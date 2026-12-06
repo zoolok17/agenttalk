@@ -1381,6 +1381,29 @@ def test_2_without_tmp_and_temp_the_git_trial_stops_before_it_makes_anything(lea
     _unchanged(lead)
 
 
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's Git trial is PowerShell; checked on Windows")
+def test_2_with_the_empty_team_as_profile_and_no_tmp_or_temp_the_git_trial_stops_before_git_runs(
+    lead, tmp_path
+) -> None:
+    """Revision 6's exact case (the Codex reviewer on #1011 slice 1, P2): TMP and TEMP cleared, and USERPROFILE at the
+    empty team folder, where Windows' own temporary folder then falls back. Both are set inside the PowerShell that
+    runs the real folder check and then the trial, after it started: PowerShell writes its startup data into the
+    profile it starts with, so the team folder could not be that profile from the start."""
+    git = _bad_git(tmp_path, "answers")  # it records every call
+    team = str(lead.team).replace("'", "''")
+    fallback = (
+        f"[Environment]::SetEnvironmentVariable('USERPROFILE', '{team}'); "
+        "[Environment]::SetEnvironmentVariable('TMP', $null); [Environment]::SetEnvironmentVariable('TEMP', $null)"
+    )
+    trial = _fill(_block("git-trial"), _script_values({"git": git}))
+    folders = {seat: str(lead.folder(seat)) for seat in lead.seats}
+    code, out = _folder_check(lead.team, folders, fallback, lead.terminal_env(), lead=lead.lead, after=trial)
+    assert code != 0 and "The folders do not overlap" in out, out  # the real folder check ran, and passed
+    assert "Neither TMP nor TEMP is set" in out and "Nothing was changed" in out, out
+    assert not (tmp_path / "bin" / "calls.log").exists()  # Git never ran
+    assert _tree(lead.team) == [] and not (lead.team.parent / "atk-scratch").exists()
+
+
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's folder check is PowerShell; checked on Windows")
 def test_2_a_tmp_inside_the_team_stops_the_folder_check_before_the_git_trial(lead, tmp_path) -> None:
     lead.git_path = _bad_git(tmp_path, "answers")
@@ -1444,9 +1467,11 @@ def _folder_check(
     *,
     long_ok: bool = False,
     lead: str = "claude-lead",
+    after: str = "",
 ) -> tuple[int, str]:
-    """W8's folder-check block, filled (one line per seat) and run by the real PowerShell, after `before` (stand-ins).
-    Returns (exit, output). Unless `long_ok`, a team past the computed length rule never runs it (see _too_long)."""
+    """W8's folder-check block, filled (one line per seat) and run by the real PowerShell, after `before` (stand-ins)
+    and followed by `after` in the same process (W8's next block). Returns (exit, output). Unless `long_ok`, a team past
+    the computed length rule never runs it (see _too_long)."""
     if not long_ok:
         _room_for(team, [*folders, lead])
     lines = []
@@ -1455,7 +1480,7 @@ def _folder_check(
             lines += [_fill(line, _script_values({"seat": seat, "seat folder": str(f)})) for seat, f in folders.items()]
         else:
             lines.append(_fill(line, _script_values({"team": str(team), "lead": lead})))
-    script = "\n".join(lines)
+    script = "\n".join([*lines, after])
     command = f"{before}; try {{ {script} }} catch {{ [Console]::Error.WriteLine($_.Exception.Message); exit 1 }}"
     run = subprocess.run(
         ["pwsh", "-NoProfile", "-NonInteractive", "-Command", command],  # noqa: S603
