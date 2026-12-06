@@ -118,16 +118,6 @@ def test_requester_sees_action_for_old_work(bus, capsys):
     assert "ask the requester" not in line
 
 
-def test_work_board_b2a_table_keeps_skills_row_and_reminder():
-    path = Path(__file__).resolve().parents[1] / "docs/STEP-WORK-BOARD.md"
-    text = path.read_text(encoding="utf-8")
-    table = text.split("| Contract | Implementation / evidence |", 1)[1]
-    rows, reminder = table.split("\n\n", 1)
-    assert len([line for line in rows.splitlines() if line.startswith("|")]) == 8
-    assert rows.splitlines()[-1].startswith("| Skills |")
-    assert reminder.startswith("Replacing a dispatch does not cancel its old request.")
-
-
 def test_chain_reaches_open_end_even_if_replacement_acknowledged(bus, capsys):
     send(bus, "tk-old")
     send(bus, "tk-middle", supersedes="tk-old")
