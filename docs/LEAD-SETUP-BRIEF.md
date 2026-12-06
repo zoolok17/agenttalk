@@ -311,8 +311,8 @@ Ask each question with its proposed default. "Accept all defaults" is one answer
   hide that a temporary folder every Codex seat may write in holds the team. The seat folders, your folder and the
   scratch root sit under the team folder or beside it, so they follow it. **Not too long:** each folder of the
   team, with what is built inside it, must fit in Windows' 259 characters: W8 adds 70 characters and the longest
-  seat name to each folder's full path (room for Git's own files in a seat's folder and the store's files in the team
-  folder), which with the default names allows a team folder of up to 158 characters;
+  seat name, yours included, to each folder's full path (room for Git's own files in a seat's folder and the store's
+  files in the team folder), which with the default names allows a team folder of up to 158 characters;
 - the seat names (by default from W1a's table). Each seat works in `<team>\seats\<seat>` and you in `<team>\lead`:
   this wizard offers no other folders. If your human wants another folder for a seat, say that the manual route
   supports it (step 3d) and keep the default. Claude Code reads the instruction file of every folder above the one it
@@ -465,7 +465,8 @@ $Full = [ordered]@{}
 foreach ($Name in $Folders.Keys) { $Full[$Name] = [System.IO.Path]::GetFullPath($Folders[$Name]).TrimEnd('\', '/') + '\' }
 # Not too long (W6): the team folder, with room for its deepest folder (a seat's, \seats\ and the longest seat name)
 # and for what is built inside each folder (Git's own files, the store's files): 70 characters and the longest name.
-$Longest = (@($Seats | ForEach-Object { $_.Length }) | Measure-Object -Maximum).Maximum
+# The longest name is taken over every seat the team builds, yours included: the store writes files named after you.
+$Longest = (@(@($Seats) + '<lead>' | ForEach-Object { $_.Length }) | Measure-Object -Maximum).Maximum
 $Why = Get-PathProblem $Team -SkipLinks -Room (70 + $Longest + '\seats\'.Length + $Longest)
 if ($Why) { throw "The team folder $Team cannot be used: $Why. Nothing was changed; choose a team folder with a shorter full path (W6)." }
 $Overlaps = foreach ($A in $Full.Keys) {

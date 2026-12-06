@@ -392,7 +392,7 @@ def test_1_no_powershell_example_of_the_guide_runs_a_filled_value(tmp_path) -> N
             hostile = HOSTILE.replace("[1] ", "")
             values["team"] = str(tmp_path / f"t {hostile}")
             values["seat folder"] = str(tmp_path / f"seat {hostile}")
-            _room_for(values["team"], [names["seat"]])  # the block applies the length rule before its last line
+            _room_for(values["team"], [names["seat"], names["lead"]])  # the block's length rule, before its last line
         filled = _fill(code, {key: value.replace("'", "''") for key, value in values.items()})
         # beside the team folder: W8 builds only in a new or empty one, and the scripts carry its path written in
         block = tmp_path / f"block-{start}.ps1"
@@ -436,7 +436,7 @@ def test_1_a_filled_value_is_never_read_as_powershell(tmp_path) -> None:
     gets exactly the value given."""
     tools = _stand_ins(tmp_path / f"tools {HOSTILE}", dict.fromkeys(STAND_IN, "answers"))
     team = tmp_path / f"t {HOSTILE}"
-    _room_for(team, ["claude-dev-1"])  # the store's message files need the room the length rule keeps (Windows' 260)
+    _room_for(team, ["claude-dev-1", "claude-lead"])  # the store's files need the room the length rule keeps
     team.mkdir()
     (team / "start-team.ps1").write_text("Write-Output 'START STAND-IN RAN'\n", encoding="utf-8")
     reason = f"paused {HOSTILE}"
@@ -545,9 +545,9 @@ class Lead:
             # PATHEXT too: without it PowerShell does not run subst.exe as a program, and the TEMP check refuses
             pathext = os.environ.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD"
             env = {**os.environ, "PATHEXT": pathext, "TEMP": str(self.temp), "TMP": str(self.temp)}
-            return _folder_check(self.team, folders, env=env, long_ok=self.long_ok)
+            return _folder_check(self.team, folders, env=env, long_ok=self.long_ok, lead=self.lead)
         before = "; ".join(part for part in (LOOKUP_SPY, self.check_stand_ins) if part)
-        code, out = _folder_check(self.team, folders, before, self.spy_env, long_ok=self.long_ok)
+        code, out = _folder_check(self.team, folders, before, self.spy_env, long_ok=self.long_ok, lead=self.lead)
         log = Path(self.spy_env["LOOKUP_LOG"])
         self.looked += _lookups(log)
         log.unlink(missing_ok=True)
@@ -612,7 +612,7 @@ class Lead:
         if claude_seats and offered is not None and self.mode.lower() not in [m.lower() for m in offered]:
             return f"stop: the wizard offers only {', '.join(offered)}"
         if RULE_PATH_LENGTH in _prose():  # W6: every folder of the team, with the room built below it, within 259
-            room = PATH_ROOM + max(len(seat) for seat in self.seats)
+            room = PATH_ROOM + max(len(seat) for seat in [self.lead, *self.seats])  # the lead's name too
             folders = [self.team, self.team / "lead", *(self.folder(seat) for seat in self.seats)]
             long = [folder for folder in folders if len(str(folder)) + room > 259]
             if long:
@@ -1213,18 +1213,24 @@ def test_2_a_codex_seat_folder_already_inside_a_git_work_tree_gets_no_repository
 
 
 def _folder_check(
-    team: Path, folders: dict, before: str = "", env: dict | None = None, *, long_ok: bool = False
+    team: Path,
+    folders: dict,
+    before: str = "",
+    env: dict | None = None,
+    *,
+    long_ok: bool = False,
+    lead: str = "claude-lead",
 ) -> tuple[int, str]:
     """W8's folder-check block, filled (one line per seat) and run by the real PowerShell, after `before` (stand-ins).
     Returns (exit, output). Unless `long_ok`, a team past the computed length rule never runs it (see _too_long)."""
     if not long_ok:
-        _room_for(team, folders)
+        _room_for(team, [*folders, lead])
     lines = []
     for line in _lines("folder-check"):
         if "<seat>" in line:
             lines += [_fill(line, _script_values({"seat": seat, "seat folder": str(f)})) for seat, f in folders.items()]
         else:
-            lines.append(_fill(line, _script_values({"team": str(team)})))
+            lines.append(_fill(line, _script_values({"team": str(team), "lead": lead})))
     script = "\n".join(lines)
     command = f"{before}; try {{ {script} }} catch {{ [Console]::Error.WriteLine($_.Exception.Message); exit 1 }}"
     run = subprocess.run(
@@ -1585,6 +1591,29 @@ def test_2_a_team_folder_too_long_for_what_the_team_builds_stops_the_wizard_befo
         code, out = lead.folder_check()
         assert code != 0 and "too long" in out and "Nothing was changed" in out, out
         assert not team.exists()
+
+
+# The review bot on #1010 (4816019949): W8 took the longest name over the workers only, so a custom roster whose lead
+# has the longest name passed near the limit; init then failed writing .agenttalk\state\<lead>.cursor after it had
+# made the store, and the folder was no longer empty for a second try. The maximum now covers every seat, the lead too.
+def test_2_a_long_lead_name_counts_in_the_length_rule_before_any_change(tmp_path, capsys) -> None:
+    lead_name, workers = "l" * 64, ["a", "b"]  # the longest name the product allows, and the shortest
+    shape = {**_table("shapes")[0], "Seats": ", ".join([lead_name, *workers]), "Reviewer": "b"}
+    limit = 259 - PATH_ROOM - 1 - len("\\seats\\") - 1  # what the workers' names alone would allow: 180
+    name = limit - len(str(tmp_path)) - 1
+    if name < 1:
+        _too_long(tmp_path)  # no team folder of `limit` characters fits below it
+    team = tmp_path / ("t" * name)
+    assert len(str(team)) == limit and not _past_length_rule(team, workers), team
+    lead = Lead(capsys, team, tmp_path / "skills", shape=shape)
+    lead.long_ok = True
+    assert lead.walk() == f"stop: the folder {team} is too long for what the team builds in it"  # W6, before W7
+    assert not team.exists() and lead.ran == [] and lead.git == []
+    assert "adds 70 characters and the longest seat name, yours included," in " ".join(_prose().split())
+    if WINDOWS_PWSH:  # and W8's folder check, before any change
+        code, out = lead.folder_check()
+        assert code != 0 and f"The team folder {team} cannot be used: it is too long" in out, out
+        assert "Nothing was changed" in out and not team.exists(), out
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
