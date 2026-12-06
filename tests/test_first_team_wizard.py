@@ -700,25 +700,34 @@ class Lead:
                 continue
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8")
-        self.codex_folders()
-        return "built"
+        return self.codex_folders() or "built"
 
-    def codex_folders(self) -> None:
-        """W8's last step: each Codex seat's folder becomes a Git repository unless it is inside one already."""
+    def codex_folders(self) -> str | None:
+        """W8's last step: each Codex seat's folder becomes a Git repository unless it is inside one already. Under the
+        exit-status rule a check counts only with `true` and exit status 0, and after init it must pass or W8 stops."""
         check, init = _lines("codex-git")
+        exit_rule = RULE_SEAT_GIT_EXIT in _prose()
         for seat in self.seats:
             if not seat.startswith("codex"):
                 continue
             values = _script_values({"git": self.git_path, "codex seat folder": str(self.folder(seat))})
-            argv = _ps_words(_fill(check, values))
-            assert argv[0] == "&", check
+            if self.inside_repository(check, values, exit_rule):
+                continue
+            argv = _ps_words(_fill(init, values))
             self.git.append(argv[1:])
-            inside = subprocess.run(argv[1:], capture_output=True, text=True, timeout=60)  # noqa: S603
-            if inside.stdout.strip() != "true":
-                argv = _ps_words(_fill(init, values))
-                self.git.append(argv[1:])
-                done = subprocess.run(argv[1:], capture_output=True, text=True, timeout=60)  # noqa: S603
-                assert done.returncode == 0, done.stdout + done.stderr
+            done = subprocess.run(argv[1:], capture_output=True, text=True, timeout=60)  # noqa: S603
+            assert exit_rule or done.returncode == 0, done.stdout + done.stderr
+            if exit_rule and not self.inside_repository(check, values, exit_rule):
+                return f"stop: Git could not make {seat}'s repository"
+        return None
+
+    def inside_repository(self, check: str, values: dict, exit_rule: bool) -> bool:
+        """W8's check line, run as written: `true`, and (under the exit-status rule) exit status 0."""
+        argv = _ps_words(_fill(check, values))
+        assert argv[0] == "&", check
+        self.git.append(argv[1:])
+        run = subprocess.run(argv[1:], capture_output=True, text=True, timeout=60)  # noqa: S603
+        return run.stdout.strip() == "true" and (run.returncode == 0 or not exit_rule)
 
 
 GIT = shutil.which("git") or "git"
@@ -1394,6 +1403,37 @@ def test_2_a_working_git_builds_a_codex_team_and_a_claude_only_team_needs_no_tri
         lead.git_path = _bad_git(tmp_path, "answers")
     assert lead.walk() == "built"
     assert lead.trials == (1 if shape_index == 0 else 0) and _probes(lead.temp) == []  # removed after it passed
+
+
+# The Codex reviewer on #1011 slice 1 (P1): the trial took `true` from git rev-parse without its exit status, so a Git
+# that prints true and exits 1 passed; W8's later check skipped init the same way, and the Codex seat had no repository
+# while the team folder, no longer empty, refused every retry. Each Git command must exit 0 and print what is expected.
+RULE_SEAT_GIT_EXIT = "and its exit status (`$LASTEXITCODE`) is 0**"
+
+
+def _true_but_failing_rev_parse(tmp_path: Path) -> str:
+    """A Git wrapper that hands every command to the real Git, except rev-parse: it prints true and exits 1."""
+    fake = tmp_path / "faulty-git.cmd"
+    lines = ["@echo off", 'if "%3"=="rev-parse" goto bad', f'"{GIT}" %*', "exit /b %errorlevel%", ":bad", "echo true"]
+    fake.write_text("\r\n".join([*lines, "exit /b 1", ""]), encoding="utf-8")
+    return str(fake)
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's Git trial is PowerShell; checked on Windows")
+def test_2_a_git_that_prints_true_but_fails_stops_the_git_trial_before_any_change(lead, tmp_path) -> None:
+    lead.git_path = _true_but_failing_rev_parse(tmp_path)
+    result = lead.walk()
+    assert result.startswith(f"stop: {GIT_TRIAL_FAILED}: git rev-parse did not confirm the new repository"), result
+    _unchanged(lead)
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's Git trial is PowerShell; checked on Windows")
+def test_2_w8s_codex_git_step_counts_only_true_with_exit_status_0_and_checks_again_after_init(lead, tmp_path) -> None:
+    """The later check on its own (the trial passed, then Git broke): W8's last step, on the seat's new folder."""
+    (lead.team / "seats" / "codex-rev").mkdir(parents=True)  # as W8 made it before its last step
+    lead.git_path = _true_but_failing_rev_parse(tmp_path)
+    assert lead.codex_folders() == "stop: Git could not make codex-rev's repository"
+    assert [argv[-1] for argv in lead.git] == ["--is-inside-work-tree", "init", "--is-inside-work-tree"], lead.git
 
 
 def _folder_check(

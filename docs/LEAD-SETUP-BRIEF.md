@@ -554,11 +554,18 @@ if (-not $TrialParent) { throw "Neither TMP nor TEMP is set, so Git could not be
 $Trial = Join-Path $TrialParent ('atk-git-probe-' + [guid]::NewGuid().ToString('N'))
 $Why = $null
 $global:LASTEXITCODE = -1
+# Each Git command must succeed (exit status 0) and print what a new, empty repository prints; anything else stops.
 try {
     $null = & '<git>' init --quiet $Trial 2>&1
     if ($LASTEXITCODE -ne 0) { $Why = "git init failed (exit $LASTEXITCODE)" }
-    elseif ((& '<git>' -C $Trial rev-parse --is-inside-work-tree 2>$null) -ne 'true') { $Why = 'git rev-parse did not find the new repository' }
-    else { $null = & '<git>' -C $Trial status --porcelain 2>&1; if ($LASTEXITCODE -ne 0) { $Why = "git status failed (exit $LASTEXITCODE)" } }
+    else {
+        $Inside = & '<git>' -C $Trial rev-parse --is-inside-work-tree 2>$null
+        if ($LASTEXITCODE -ne 0 -or $Inside -ne 'true') { $Why = "git rev-parse did not confirm the new repository (exit $LASTEXITCODE)" }
+        else {
+            $Status = & '<git>' -C $Trial status --porcelain 2>$null
+            if ($LASTEXITCODE -ne 0 -or $Status) { $Why = "git status did not report a clean new repository (exit $LASTEXITCODE)" }
+        }
+    }
 } catch { $Why = "Git could not be run ($($_.Exception.Message))" } finally { Remove-Item -LiteralPath $Trial -Recurse -Force -ErrorAction SilentlyContinue }
 if ($Why) { throw "Git cannot work in a new repository: $Why. Nothing was changed; fix Git, or give the full path of a Git that works, then run this trial again." }
 'Git works in a new repository.'
@@ -593,8 +600,10 @@ if ($Why) { throw "Git cannot work in a new repository: $Why. Nothing was change
 
 **Last, make each Codex seat's folder a Git repository,** before anything starts. Codex works only inside a Git
 repository: in any other folder a wrapped Codex seat stops on its first message with `wrapper config-blocked`. For
-each Codex seat, with `<codex seat folder>` its folder, run the first line; run the second only if the first did not
-print `true` (outside a Git repository it prints an error instead):
+each Codex seat, with `<codex seat folder>` its folder, run the first line. The folder is already inside a Git
+repository only if it prints `true` **and its exit status (`$LASTEXITCODE`) is 0** (outside a repository it prints an
+error instead); otherwise run the second line, then the first again, which must now print `true` with exit status 0.
+If it still does not, stop: tell your human that Git could not make the seat's repository, and start nothing.
 
 <!-- wizard:codex-git -->
 ```powershell
