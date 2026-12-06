@@ -503,7 +503,7 @@ def _ensure_in_roster(name: str, roster: list[str] | None, *, label: str) -> Non
         sys.exit(2)
 
 
-def _thread_row_for(store: Store, agent: str, rid: str):
+def _thread_row_for(store: Store, agent: str, rid: str, messages=None):
     """The derived thread row for one rid from ``agent``'s perspective,
     computed ACK-INDEPENDENTLY (empty ``closed_rids``).
 
@@ -514,12 +514,87 @@ def _thread_row_for(store: Store, agent: str, rid: str):
     derivation is a pure function; no cursor/threadstate writes.
     """
     rows = th.derive_threads(
-        store.valid_messages(), agent=agent, cursor="", closed_rids=set(),
+        store.valid_messages() if messages is None else messages, agent=agent, cursor="", closed_rids=set(),
     )
     for t in rows:
         if t.request_id == rid:
             return t
     return None
+
+
+def _replacement_notes(messages, agent):
+    """Find unambiguous open replacement chains without using a seat's acknowledgements."""
+    from agenttalk import work_tags
+
+    openers = {}
+    children = {}
+    for message in messages:
+        if message.kind not in work_tags.OPENERS:
+            continue
+        rid = message.meta.get("request_id")
+        if isinstance(rid, str):
+            openers.setdefault(rid, []).append(message)
+        target = message.meta.get("supersedes")
+        if isinstance(target, str):
+            children.setdefault(target, []).append(message)
+    rows_by_recipient = {}
+
+    def is_open(opener):
+        recipient = opener.recipient
+        if recipient not in rows_by_recipient:
+            rows_by_recipient[recipient] = {
+                row.request_id: row for row in th.derive_threads(
+                    messages, agent=recipient, cursor="\uffff", closed_rids=set())
+            }
+        row = rows_by_recipient[recipient].get(opener.meta.get("request_id"))
+        return row is not None and row.state in ("owed-inbound", "open-outbound")
+
+    notes = {}
+    for rid, copies in openers.items():
+        if (rid not in children or len(copies) != 1
+                or agent not in (copies[0].sender, copies[0].recipient) or not is_open(copies[0])):
+            continue
+        ancestor, ancestors = copies[0], {rid}
+        while ancestor.meta.get("supersedes") is not None:
+            parent = ancestor.meta["supersedes"]
+            if (not isinstance(parent, str) or parent in ancestors or len(openers.get(parent, [])) != 1
+                    or len(children.get(parent, [])) != 1):
+                break
+            try:
+                work_tags.replacement_target(ancestor.meta, openers[parent])
+            except (TypeError, ValueError):
+                break
+            ancestors.add(parent)
+            ancestor = openers[parent][0]
+        else:
+            ancestor = None
+        if ancestor is not None:
+            continue
+        node, seen = rid, {rid}
+        while node in children:
+            successors = children[node]
+            if len(successors) != 1:
+                break
+            next_opener = successors[0]
+            next_id = next_opener.meta.get("request_id")
+            if not isinstance(next_id, str) or next_id in seen or len(openers.get(next_id, [])) != 1:
+                break
+            try:
+                work_tags.replacement_target(next_opener.meta, openers.get(node, []))
+            except (TypeError, ValueError):
+                break
+            node = next_id
+            seen.add(node)
+        else:
+            if node != rid and is_open(openers[node][0]):
+                end = openers[node][0]
+                if end.recipient == agent:
+                    notes[rid] = (f"replaced by {pc.meta_text(node)} "
+                                  "(not cancelled; ask the requester or answer the new request)")
+                else:
+                    notes[rid] = (f"replaced by {pc.meta_text(node)} for {pc.line(end.recipient)} "
+                                  "(not cancelled; ask the requester)")
+    return notes
 
 
 def _reply_in_flight(store: Store, t) -> bool:
@@ -1695,8 +1770,9 @@ def cmd_threads(args: argparse.Namespace) -> int:
     store = _get_store(args)
     cfg = store.load_config()
     agent = _resolve_self(args.agent, roster=cfg.get("agents") or [])
+    messages = store.valid_messages()
     all_rows = th.derive_threads(
-        store.valid_messages(), agent=agent, cursor=store.cursor(agent),
+        messages, agent=agent, cursor=store.cursor(agent),
         closed_rids=_closed_rids(store, agent),
         retired=set(store.retired_agents()),
     )
@@ -1736,6 +1812,7 @@ def cmd_threads(args: argparse.Namespace) -> int:
         "closed": "closed       ",
         "closed-superseded": "SUPERSEDED   ",
     }
+    replacement_notes = _replacement_notes(messages, agent)
     for t in shown:
         age = _format_age(t.age_seconds) if t.age_seconds is not None else "?"
         flag = " (unread)" if t.unread else ""
@@ -1756,6 +1833,8 @@ def cmd_threads(args: argparse.Namespace) -> int:
             extra += f"  operator={t.operator_state}"
         if t.state == "open-outbound" and _reply_in_flight(store, t):
             extra += "  (reply in flight)"
+        if t.request_id in replacement_notes:
+            extra += f"  {replacement_notes[t.request_id]}"
         print(
             f"  [{label.get(t.state, t.state)}] {pc.meta_text(t.request_id):<16} "
             f"{t.opener_kind:<15} peer={pc.line(t.peer):<10} age={age:<8}{subj}{flag}{bcast}{extra}"
@@ -2688,7 +2767,8 @@ def cmd_check(args: argparse.Namespace) -> int:
     store = _get_store(args)
     agent = _resolve_self(args.agent, roster=store.load_config().get("agents") or [])
     rid = args.to_request
-    row = _thread_row_for(store, agent, rid)
+    messages = store.valid_messages()
+    row = _thread_row_for(store, agent, rid, messages)
     if row is None:
         if args.json:
             print(json.dumps({"request_id": rid, "state": "unknown",
@@ -2753,6 +2833,9 @@ def cmd_check(args: argparse.Namespace) -> int:
             print(f"pre-epoch   {pc.meta_text(rid)}")
         else:
             print(f"hold        {pc.meta_text(rid)}")
+        note = _replacement_notes(messages, agent).get(rid)
+        if note:
+            print(f"  {note}")
         if epoch_state == "previous-epoch":
             print(f"  this request predates the current global epoch "
                   f"({epoch_obj['current_epoch']}) — do NOT act on it; re-ask "
@@ -11193,7 +11276,12 @@ def cmd_task(args: argparse.Namespace) -> int:
         subject=args.subject or "",
         meta=meta,
     )
-    minted_id = _after_durable_write(True, minted_id, force_notice)
+    replacement_notice = (
+        f"Replacing a request does not cancel it. If the old work must stop, its requester should run "
+        f"rescind --to-request {pc.meta_text(meta['supersedes'])}.\n"
+        if meta.get("supersedes") else None
+    )
+    minted_id = _after_durable_write(True, minted_id, force_notice, replacement_notice)
     _print_autogen_request_id("task", minted_id, quiet=args.quiet)
     if not args.quiet:
         print(render(msg, header=f"AGENTTALK :: TASK  {msg.sender} -> {msg.recipient}"))
