@@ -218,25 +218,32 @@ This also makes `python` and `pip` in that terminal the ones in `agenttalk-env`.
 
 The steps below show PowerShell; on Linux or macOS, replace `& $env:AGENTTALK_PY` with `"$AGENTTALK_PY"`.
 
-Then, in your project's top folder:
+Then set up the team with the first-team wizard:
 
-1. Name the seats: `& $env:AGENTTALK_PY -I -m agenttalk init --here --agents claude-dev,codex-rev`.
-2. In each terminal, set that seat's name before you start the assistant, for example
-   `$env:AGENTTALK_SELF = 'claude-dev'` in PowerShell, or
-   `export AGENTTALK_SELF=claude-dev` in bash or zsh.
-3. For Codex, read what `& $env:AGENTTALK_PY -I -m agenttalk codex-config --enable` allows, then run it.
-4. Start one assistant and tell it to add itself as the lead. Start the other and tell
-   it to join as a reviewer and wait for the lead.
-5. Ask the lead to hand a piece of work to the other assistant for review.
+- **On Windows, with PowerShell 7 (`pwsh`),** use the first-team wizard as the steps below say. It needs
+  PowerShell 7: it does not run in the older Windows PowerShell 5.1.
+- **On Linux and macOS,** the wizard does not apply. Start Claude Code or Codex in the folder where the team should
+  live, give it the brief, and ask it to follow the brief's manual route from "Step 1. Decide where the team runs"
+  on; its step 5c writes the start script for Linux and macOS.
 
-This two-terminal pair is the simplest first try. For a bigger team you still start
-only one assistant, the lead. The lead adds the teammates to the roster and writes a
-start script that runs each of them in the background, and you run that script once.
+1. Start Claude Code or Codex in the folder where the team should live.
+2. Tell it that it is the human-facing lead, give it the brief, and ask it to run the brief's section
+   "Run the first-team wizard".
+3. Answer its questions. Each comes with a proposed default, and "accept all defaults" is one answer. It shows you
+   every command, file and launch line, and changes nothing before you say yes.
+4. Keep this README at hand: the wizard asks for its install line, to compare the release with the one you installed.
+
+Do not run `agenttalk init` in that folder first: the wizard creates the team's store itself, and it builds a team
+only in a new or empty team folder. If the folder already holds a store, or anything else, it stops before any change;
+to set up, repair or change an existing team, follow the brief's manual route (step 3) instead. If you have only one
+of Claude Code and Codex, the wizard proposes a team of that one assistant.
+
+To try agenttalk by hand instead, with two terminals and no wizard, see [Quick setup](#2-quick-setup).
 [Start one agent as a self-guiding lead](#start-one-agent-as-a-self-guiding-lead) and
-[Run a team unattended](#run-a-team-unattended) explain how; the supervisor is an
+[Run a team unattended](#run-a-team-unattended) explain the manual route for a bigger team; the supervisor is an
 optional extra on Windows.
 
-[Quick setup](#2-quick-setup) explains each step. After that, [Use
+Once the team runs, [Use
 cases](#3-use-cases) shows the shapes a team grows into,
 [the migration method](#4-in-depth-how-a-migration-works) describes the flagship use,
 and [the technical reference](#5-technical-reference-and-faq) has the command tables
@@ -1268,7 +1275,7 @@ command for the full set.
 | --- | --- |
 | `send` | Point-to-point message. `--kind`, `--to`, `--await-reply`. `--kind task`/`rescind`/`end` are refused here — use their dedicated commands. |
 | `task` | A lead work order (#163). Gated at write time: sender must be the roster's sole `role=lead` or its `operator_facing` liaison (live config, not the caller's claim); the RECIPIENT is checked against the fixed version that first understood `task` (0.88.0) — other seats do not matter — and the send is refused if it predates that floor unless `--force`. `broadcast --kind task` checks only the seats that get a copy. Recipient replies `reply --kind task-response --meta status=accepted\|declined\|done`. |
-| `reply` | Answer the latest (or a specific, via `--to-id`/`--to-request`) received message. A task response or review result to a rescinded request is refused with exit 3. `--na` for a non-substantive close (rejected on `review-request`/`proposal`/`task` threads, which need a typed response). |
+| `reply` | Answer the latest received message, or use `--to-request` to answer the current obligation in a thread. Use `--to-id` to answer a specific message. A task response or review result to a rescinded request is refused with exit 3. `--na` is for a non-substantive close (rejected on `review-request`/`proposal`/`task` threads, which need a typed response). |
 | `broadcast` | Fan-out to `--to-group`/`--to-role`/`--all`; `--resume` recovers a partial fan-out. |
 | `wait` | Block for the next message. `--to-request` scopes to one thread; `--timeout 0` waits forever. |
 | `recv` / `drain` | Read without blocking; `drain` consumes everything currently queued. |
