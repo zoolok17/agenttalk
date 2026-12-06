@@ -389,6 +389,7 @@ def test_1_no_powershell_example_of_the_guide_runs_a_filled_value(tmp_path) -> N
             hostile = HOSTILE.replace("[1] ", "")
             values["team"] = str(tmp_path / f"t {hostile}")
             values["seat folder"] = str(tmp_path / f"seat {hostile}")
+            _room_for(values["team"], [names["seat"]])  # the block applies the length rule before its last line
         filled = _fill(code, {key: value.replace("'", "''") for key, value in values.items()})
         # beside the team folder: W8 builds only in a new or empty one, and the scripts carry its path written in
         block = tmp_path / f"block-{start}.ps1"
@@ -414,8 +415,6 @@ def test_1_no_powershell_example_of_the_guide_runs_a_filled_value(tmp_path) -> N
             encoding="utf-8",
             timeout=120,
         )
-        if TOO_LONG in run.stderr:  # the folder check's length rule refused before the values reached their lines
-            _too_long(values["team"])
         calls = log.read_text(encoding="utf-8") + run.stdout  # a block that runs no program shows its values itself
         ran.append(start)
         mangled = [line for line in calls.splitlines() if "wizard-canary" in line and hostile not in line]
@@ -434,6 +433,7 @@ def test_1_a_filled_value_is_never_read_as_powershell(tmp_path) -> None:
     gets exactly the value given."""
     tools = _stand_ins(tmp_path / f"tools {HOSTILE}", dict.fromkeys(STAND_IN, "answers"))
     team = tmp_path / f"t {HOSTILE}"
+    _room_for(team, ["claude-dev-1"])  # the store's message files need the room the length rule keeps (Windows' 260)
     team.mkdir()
     (team / "start-team.ps1").write_text("Write-Output 'START STAND-IN RAN'\n", encoding="utf-8")
     reason = f"paused {HOSTILE}"
@@ -466,9 +466,6 @@ def test_1_a_filled_value_is_never_read_as_powershell(tmp_path) -> None:
     )
     out = run.stdout + run.stderr
     assert not [str(p) for p in tmp_path.rglob("wizard-canary*")] and not (REPO / "wizard-canary").exists(), out
-    past_w6 = len(str(team)) + PATH_ROOM + 2 * len("claude-dev-1") + len("\\seats\\") > 259
-    if past_w6 and "agenttalk: not initialized" in out:  # Windows could not make the store's files in a team past W6
-        _too_long(team)
     for version in STAND_IN.values():
         assert version in out, out
     assert re.search(rf"^root:\s+{re.escape(str(team))}$", out, re.M), out  # Set-Location went to the exact folder
@@ -1216,7 +1213,9 @@ def _folder_check(
     team: Path, folders: dict, before: str = "", env: dict | None = None, *, long_ok: bool = False
 ) -> tuple[int, str]:
     """W8's folder-check block, filled (one line per seat) and run by the real PowerShell, after `before` (stand-ins).
-    Returns (exit, output). A refusal by the length rule skips the test unless `long_ok` (see _too_long)."""
+    Returns (exit, output). Unless `long_ok`, a team past the computed length rule never runs it (see _too_long)."""
+    if not long_ok:
+        _room_for(team, folders)
     lines = []
     for line in _lines("folder-check"):
         if "<seat>" in line:
@@ -1232,8 +1231,6 @@ def _folder_check(
         timeout=120,
         env=env,
     )
-    if not long_ok and TOO_LONG in run.stderr:
-        _too_long(team)
     return run.returncode, run.stdout + run.stderr
 
 
@@ -1518,15 +1515,46 @@ def test_2_a_relative_team_folder_stops_the_wizard_before_any_lookup(lead, tmp_p
 # and the store's files in the team folder (up to about 61 plus a seat's name), so 70 plus the longest seat name.
 RULE_PATH_LENGTH = "**Not too long:**"
 PATH_ROOM = 70
-TOO_LONG = "cannot be used: it is too long"  # W8's folder check, refusing a team folder past the length rule
+# The maintainers' guard on #1010: a test may skip for a too-long temporary folder only off Windows. On Windows, where
+# the guide runs, it must run, so there a temporary folder that takes its team past the length rule fails the test.
+SKIP_WHEN_TOO_LONG = sys.platform != "win32"
+
+
+def _past_length_rule(team, seats) -> bool:
+    """W8's length rule for the team folder, computed from the test's own path and seat names before anything runs:
+    the path and room for its deepest folder (\\seats\\ and the longest name) and what is built in it within 259."""
+    longest = max((len(seat) for seat in seats), default=0)
+    return len(str(team)) + PATH_ROOM + longest + len("\\seats\\") + longest > 259
 
 
 def _too_long(folder) -> None:
     """W6 and W8 apply the length rule before the bracket rule, the overlap, temporary-folder and new-or-empty checks
-    and the build. Where the test's temporary folder alone takes the team past it (macOS gives pytest about 140
-    characters), that folder and not the test would decide the outcome, so the test is skipped there, never passed on
-    the length stop. Only the length rule's own test (`Lead.long_ok`) expects the stop."""
-    pytest.skip(f"the test's temporary folder is too long for the team folder's length rule: {folder}")
+    and the build. Where the computed length of the test's own team folder is past it, the test's temporary folder
+    and not the test would decide the outcome (macOS gives pytest about 140 characters): the test skips off Windows
+    and fails on Windows, never passed on the length stop. Only the length rule's own test (`Lead.long_ok`) expects
+    the stop. Never decided from a refusal's text: a wrong length refusal on a path that fits fails its test."""
+    reason = f"the test's temporary folder is too long for the team folder's length rule: {folder}"
+    if not SKIP_WHEN_TOO_LONG:
+        pytest.fail(f"{reason} (on Windows this test must run: give pytest a shorter --basetemp)")
+    pytest.skip(reason)
+
+
+def _room_for(team, seats) -> None:
+    if _past_length_rule(team, seats):
+        _too_long(team)
+
+
+@pytest.mark.parametrize("windows", [True, False], ids=["on Windows", "off Windows"])
+def test_0_a_team_past_the_length_rule_fails_on_windows_and_skips_only_elsewhere(windows, monkeypatch) -> None:
+    monkeypatch.setattr(sys.modules[__name__], "SKIP_WHEN_TOO_LONG", not windows)
+    seats = ["claude-dev-1", "codex-rev"]
+    at_limit = "C:\\" + "t" * 155
+    assert len(at_limit) == 158  # the guide's limit for these seats
+    _room_for(at_limit, seats)  # fits: no skip and no failure, on either platform
+    _room_for(at_limit + "tt", seats[1:])  # two characters longer, but with the shorter seat name alone it fits
+    with pytest.raises(pytest.fail.Exception if windows else pytest.skip.Exception, match="too long") as stopped:
+        _room_for(at_limit + "t", seats)
+    assert at_limit + "t" in str(stopped.value)
 
 
 @pytest.mark.parametrize("over", [0, 1], ids=["at the limit", "one character over"])
@@ -1538,7 +1566,7 @@ def test_2_a_team_folder_too_long_for_what_the_team_builds_stops_the_wizard_befo
     limit = 259 - PATH_ROOM - longest - len("\\seats\\") - longest  # the longest folder is a seat's
     name = limit - len(str(tmp_path)) - 1
     if name < 1:
-        pytest.skip(f"the test's temporary folder is too long to name a team folder of {limit} characters")
+        _too_long(tmp_path)  # no team folder of `limit` characters fits below it
     team = tmp_path / ("t" * (name + over))
     assert len(str(team)) == limit + over
     lead = Lead(capsys, team, tmp_path / "skills")
