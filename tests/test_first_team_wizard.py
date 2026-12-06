@@ -183,7 +183,10 @@ def _cli(capsys, argv: list[str]) -> tuple[int, str]:
 
 # A value a person gives or the wizard finds may hold anything Windows allows in a folder name. Between double quotes
 # PowerShell would run the $(...), read $m as a variable and `t as a tab; between single quotes it is text.
-HOSTILE = "[1] $(New-Item wizard-canary) `t $m O'B"  # short: the store's message paths must stay under 260
+# Short on purpose (ni is New-Item's own alias): a team folder named with it stays at least 20 characters inside the
+# length rule on the Windows CI test folder (#1010: about 115 characters; the longest such team is 136).
+CANARY = "zc"  # the file the $(...) would make if a value ever ran
+HOSTILE = f"[1] $(ni {CANARY})`t $m'"
 
 
 # --- the whole guide: every PowerShell example that takes a filled-in value (the maintainers' final read) ------------
@@ -417,11 +420,11 @@ def test_1_no_powershell_example_of_the_guide_runs_a_filled_value(tmp_path) -> N
         )
         calls = log.read_text(encoding="utf-8") + run.stdout  # a block that runs no program shows its values itself
         ran.append(start)
-        mangled = [line for line in calls.splitlines() if "wizard-canary" in line and hostile not in line]
+        mangled = [line for line in calls.splitlines() if f"(ni {CANARY})" in line and hostile not in line]
         if mangled or hostile not in calls:
             problems.append(f"block at line {start}: {mangled or 'no filled value reached a command'}\n{run.stderr}")
-    canaries = [str(p) for p in tmp_path.rglob("wizard-canary*")]
-    assert not canaries and not (REPO / "wizard-canary").exists(), canaries
+    canaries = [str(p) for p in tmp_path.rglob(f"{CANARY}*")]
+    assert not canaries and not (REPO / CANARY).exists(), canaries
     assert not problems, problems
     assert len(ran) == 24, ran  # every block of the guide that takes a value (27 blocks, 3 take none)
 
@@ -465,7 +468,7 @@ def test_1_a_filled_value_is_never_read_as_powershell(tmp_path) -> None:
         timeout=300,
     )
     out = run.stdout + run.stderr
-    assert not [str(p) for p in tmp_path.rglob("wizard-canary*")] and not (REPO / "wizard-canary").exists(), out
+    assert not [str(p) for p in tmp_path.rglob(f"{CANARY}*")] and not (REPO / CANARY).exists(), out
     for version in STAND_IN.values():
         assert version in out, out
     assert re.search(rf"^root:\s+{re.escape(str(team))}$", out, re.M), out  # Set-Location went to the exact folder
@@ -985,7 +988,7 @@ def test_1_install_skills_shows_its_destinations_first_and_installs_only_into_th
 
 def test_1_release_needs_the_relay_mode_and_reaches_only_its_own_store(lead, tmp_path) -> None:
     assert lead.walk() == "built"
-    other = tmp_path / "parent two" / "team two"  # one wizard team per parent folder (W6)
+    other = tmp_path / "two" / "team two"  # one wizard team per parent folder (W6); short, for the length rule
     other.mkdir(parents=True)
     assert Lead(lead.capsys, other, tmp_path / "skills-two").walk() == "built"
     [line] = _lines("release")
@@ -1421,7 +1424,7 @@ def _link_at(where: str, lead: Lead, tmp_path: Path) -> tuple[Path, Path]:
     real = tmp_path / "real-parent"
     real.mkdir()
     shutil.move(str(lead.team), str(real / lead.team.name))
-    link = tmp_path / "linked-parent"
+    link = tmp_path / "link"  # short: the team behind it stays well inside the length rule (#1010)
     _junction(link, real)
     lead.team = link / lead.team.name
     return link, real
@@ -4560,7 +4563,7 @@ def test_9_starting_the_lead_again_sets_its_agenttalk_python_and_path(shape_inde
     )
     assert run.returncode == 0, run.stdout + run.stderr
     assert run.stdout.splitlines() == [str(python), str(python.parent), lead, str(team / "lead")], run.stdout
-    assert not list(tmp_path.rglob("wizard-canary*")), run.stdout  # nothing in a value ran
+    assert not list(tmp_path.rglob(f"{CANARY}*")), run.stdout  # nothing in a value ran
 
 
 # The Codex reviewer on #1010 (round 11, P1): a plain python.org install keeps python.exe in its own folder and the
