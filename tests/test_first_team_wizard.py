@@ -2063,6 +2063,8 @@ NOT_EMPTY_CONTENTS = {
     ".claude\\rules\\x.md in a seat folder": "seats\\claude-dev-1\\.claude\\rules\\x.md",
     "an empty seats folder": "seats\\",
     "any other file": "notes.txt",
+    # #1011 items 1 and 2 (control case): a start script an earlier wizard run left behind is refused like any file.
+    "an old wizard's start script": "start-team.ps1",
 }
 
 
