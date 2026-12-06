@@ -379,7 +379,10 @@ any seat, or for you, to widen a permission.
 ### W8. Build, only after the yes
 
 **Before anything else, check the folders.** Run this block with one `$Folders['<seat>']` line for each
-seat, with `<team>\seats\<seat>` in place of `<seat folder>`. It stops if a folder above the team folder, the team
+seat, with `<team>\seats\<seat>` in place of `<seat folder>`. **Git's repository settings:** it stops first if one of
+agenttalk's own Git repository settings (the block names them) is set in your terminal, even empty, because Git
+would then work on the repository it names instead of each seat's own; it names the setting, never its value, and
+your human clears it before you run the check again. It stops if a folder above the team folder, the team
 folder itself, `<team>\seats`, `<team>\lead` or a seat's
 folder, or a folder the team writes in or the start script grants (`<team>\.agenttalk`, `<team>\logs`,
 `<team>\pids`, the scratch root next to the team folder and each seat's scratch folder), already exists as a link to
@@ -388,6 +391,11 @@ never follow, remove or change a link.
 
 <!-- wizard:folder-check -->
 ```powershell
+# Git's repository settings (agenttalk's own list): one of them set, even empty, sends Git to another repository than
+# each seat's own, in W8's Git step and in every seat the start script starts. Only its name is shown, never its value.
+foreach ($Name in 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES') {
+    if (@([Environment]::GetEnvironmentVariables().Keys) -contains $Name) { throw "$Name is set, so Git would work on the repository it names instead of each seat's own. Nothing was changed; clear $Name in this terminal (Remove-Item -LiteralPath Env:$Name), then run this check again." }
+}
 # The team folder must be a full path (W6); any other value is refused before anything is looked at.
 $Team = '<team>'
 if (-not [System.IO.Path]::IsPathFullyQualified($Team) -or $Team -match '^[\\/]{2}[?.][\\/]' -or @($Team -split '[\\/]') -contains '.' -or @($Team -split '[\\/]') -contains '..') {
@@ -778,7 +786,8 @@ the process list or that process's command line cannot be read: the script names
 checked before any starts, so a stop leaves nothing started. Only one run works at a time: it holds a team-wide
 lock (`.agenttalk\start-team.lock`) from its first look at `status` until it has recorded the last seat it started,
 and a second run meanwhile stops at once and starts nothing; the system frees the lock when a run ends, even if it
-crashed. It reads every path as itself, so a `[` or `]` in a folder name hides no record. There is no stop
+crashed. It reads every path as itself, so a `[` or `]` in a folder name hides no record. Like W8, it stops before
+any Git command or launch if one of agenttalk's own Git repository settings is set, even empty. There is no stop
 script: stopping is W11. Fill `<agenttalk python>` with exactly the full path that `$env:AGENTTALK_PY` names, the
 Python W1 ran `agenttalk --version` with; never build it from a folder (a plain Python install keeps `python.exe` in
 its own folder, an environment in its `Scripts` folder). Fill `<claude>`, `<codex>`, `<git>` (W1's full path of Git) and `<mode>` too. Before the first launch the script
@@ -845,6 +854,11 @@ $env:AGENTTALK_PY = $Py
 Remove-Item -LiteralPath Env:AGENTTALK_SELF -ErrorAction SilentlyContinue
 # wrap reads AGENTTALK_CODEX before the Codex path on a seat's own line: an inherited one could start another Codex.
 Remove-Item -LiteralPath Env:AGENTTALK_CODEX -ErrorAction SilentlyContinue
+# Git's repository settings (agenttalk's own list, as in W8): one of them set, even empty, sends each seat's Git to
+# another repository. Refused before any Git command or launch; only its name is shown, never its value.
+foreach ($Name in 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES') {
+    if (@([Environment]::GetEnvironmentVariables().Keys) -contains $Name) { throw "$Name is set, so Git would work on the repository it names instead of each seat's own. Nothing was started; clear $Name (Remove-Item -LiteralPath Env:$Name), then run this script again." }
+}
 
 function Q([string]$s) { '"' + $s + '"' }
 

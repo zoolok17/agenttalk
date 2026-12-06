@@ -29,6 +29,7 @@ import pytest
 
 from agenttalk import cli
 from agenttalk import acceptance_registry
+from agenttalk.git_index_safety import GIT_REPOSITORY_OVERRIDES
 from agenttalk.store import RESERVED_NEW_AGENT_NAMES, Store, refuse_reserved_new_agent_name, validate_agent_name
 
 REPO = Path(__file__).resolve().parents[1]
@@ -2537,6 +2538,62 @@ def test_5_an_inherited_agenttalk_codex_never_reaches_a_seat(lead, tmp_path) -> 
     starts = [line for line in out.splitlines() if line.startswith("STAND-IN START")]
     assert code == 0 and len(starts) == len(lead.seats), out
     assert all("codex-env=[]" in line for line in starts), starts
+
+
+# The review bot on #1010 (4814267616), #1011 item 9: a Git repository setting in the person's terminal (GIT_DIR or
+# another of agenttalk's own list) sends Git to another repository, so W8's "is this folder a repository?" said yes for
+# an empty seat folder and the seat worked in that other project. W8 and the start script both refuse it, even empty,
+# and name the setting, never its value. Both written lists are the product's own.
+GIT_SETTINGS = [(name, "set") for name in GIT_REPOSITORY_OVERRIDES] + [("GIT_DIR", "empty")]
+
+
+def _override_names(block: str) -> tuple[str, ...]:
+    [names] = re.findall(r"foreach \(\$Name in ((?:'GIT_\w+'(?:, )?)+)\)", block)
+    return tuple(re.findall(r"'(GIT_\w+)'", names))
+
+
+def _other_repository(tmp_path: Path) -> tuple[Path, dict]:
+    other = tmp_path / "other"
+    made = subprocess.run([GIT, "init", "--quiet", str(other)], capture_output=True, text=True, timeout=60)  # noqa: S603
+    assert made.returncode == 0, made.stderr
+    return other, {p: p.read_bytes() for p in other.rglob("*") if p.is_file()}
+
+
+def test_2_w8_and_the_start_script_refuse_exactly_agenttalks_git_repository_settings() -> None:
+    assert _override_names(_block("folder-check")) == GIT_REPOSITORY_OVERRIDES
+    assert _override_names(_block("start-script")) == GIT_REPOSITORY_OVERRIDES
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's folder check is PowerShell; checked on Windows")
+@pytest.mark.parametrize("name, how", GIT_SETTINGS, ids=[f"{name} {how}" for name, how in GIT_SETTINGS])
+def test_2_a_git_repository_setting_stops_w8_before_any_change(lead, tmp_path, monkeypatch, name, how) -> None:
+    other, before = _other_repository(tmp_path)
+    value = str(other / ".git") if how == "set" else ""  # Windows hands an empty value on to the check (it says "set")
+    monkeypatch.setenv(name, value)
+    result = lead.walk()
+    assert result.startswith(f"stop: {name} is set, so Git would work on the repository it names"), result
+    assert "Nothing was changed" in result and (not value or value not in result), result  # the name, never the value
+    assert lead.ran == [] and lead.git == [] and _tree(lead.team) == []
+    assert {p: p.read_bytes() for p in other.rglob("*") if p.is_file()} == before
+    monkeypatch.delenv(name)
+    assert lead.walk() == "built"  # once it is cleared, a retry builds
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+@pytest.mark.parametrize("name, how", GIT_SETTINGS, ids=[f"{name} {how}" for name, how in GIT_SETTINGS])
+def test_5_a_git_repository_setting_stops_the_start_script_before_any_git_command_or_launch(
+    lead, tmp_path, name, how
+) -> None:
+    script, status = _lock_script(lead, tmp_path)
+    other, before = _other_repository(tmp_path)
+    value = str(other / ".git") if how == "set" else ""
+    code, out = _run(script, f"{status}; {START_STAND_IN}", {**_script_env(tmp_path), name: value})
+    assert code != 0 and f"{name} is set, so Git would work on the repository it names" in out, out
+    assert "Nothing was started" in out and "STAND-IN START" not in out and (not value or value not in out), out
+    assert not (lead.team / "logs").exists() and not (lead.team / "pids").exists()  # before its lock, status and Git
+    assert {p: p.read_bytes() for p in other.rglob("*") if p.is_file()} == before
+    code, out = _run(script, f"{status}; {START_STAND_IN}", _script_env(tmp_path))
+    assert code == 0 and out.count("STAND-IN START") == len(lead.seats), out  # once it is cleared, every seat starts
 
 
 # The review bot on #1010 (4812945258), as the maintainers decided: the Codex sandbox runs Git as another Windows
