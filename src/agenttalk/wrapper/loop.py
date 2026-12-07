@@ -205,6 +205,7 @@ class DriveOutcome:
     bus_action_attempted: bool = False
     bus_action_infra: bool = False
     bus_action_rejected: bool = False
+    context_delivered: bool = False
     # #202 D1: a SELF-INFLICTED interruption (the per-turn watchdog killed the
     # child's tree) is a first-class fact - set structurally at every make_drive
     # failure-return site under sig["watchdog"], never sniffed from the summary
@@ -403,7 +404,8 @@ def _notify_reply_refusal(store, *, agent: str, record: dict, draft: Path,
         return
 
 
-def _notify_stray_reply_draft(store, *, agent: str, draft: Path) -> None:
+def _notify_stray_reply_draft(store, *, agent: str, draft: Path,
+                              digest: str | None = None, reason: str = "unresolved") -> bool:
     """#wrapper-reply-channels increment C: tell the lead about ONE orphaned
     draft. Best-effort, never raises - mirrors :func:`_notify_reply_refusal`'s
     own never-raise contract and target resolution exactly (same reasoning:
@@ -419,17 +421,10 @@ def _notify_stray_reply_draft(store, *, agent: str, draft: Path) -> None:
         inbound_id = draft.stem
         target = store.operator_facing() or store.sole_lead()
         if not target or target == agent:
-            return  # unroutable - same fail-open as the refusal notice
+            return False
         body = (
-            f"[stray-draft] agent {agent} has an orphaned reply draft for message "
-            f"{pc.meta_text(inbound_id)} that was never delivered by any turn - the turn that "
-            "wrote it committed without ever publishing it, and nothing has "
-            "revisited it since. Draft: " + pc.line(str(draft)) + "  "
-            "This is exactly the failure mode #201/#wrapper-reply-channels increment A "
-            "closed for kind=task; a stray draft for another kind may signal a similar "
-            "gap, or simply an attempt that was superseded by a CLI reply without this "
-            "increment's own dedupe recognizing it. Inspect the file directly - its "
-            "content is the child's own unpublished answer."
+            f"[stray-draft] agent {pc.meta_text(agent)} has an {reason} reply draft for message "
+            f"{pc.meta_text(inbound_id)}. Inspect the unpublished draft: " + pc.line(str(draft))
         )
         meta = {
             "needs_operator": "true",
@@ -438,10 +433,14 @@ def _notify_stray_reply_draft(store, *, agent: str, draft: Path) -> None:
             "srd_draft_path": str(draft),
             "request_id": "esc-" + uuid.uuid4().hex[:12],
         }
+        if digest is not None:
+            meta["srd_sha256"] = digest
+            meta["srd_reason"] = reason
         store.send(sender=agent, recipient=target, kind="question",
                    subject="stray reply draft notice", body=body, meta=meta)
+        return True
     except Exception:  # noqa: BLE001 - a notification must never crash the loop
-        return
+        return False
 
 
 def _report_stray_reply_drafts(store, agent: str, record: dict) -> list[str]:
@@ -466,11 +465,12 @@ def _report_stray_reply_drafts(store, agent: str, record: dict) -> list[str]:
     for draft in strays:
         warnings.append(f"stray_reply_draft:{draft.stem}")
         notified_path = reply_transport.stray_draft_notified_path(draft)
-        if notified_path.exists():
+        from . import unsent_drafts
+        if not unsent_drafts.notify_unknown(store, agent, draft):
             continue
-        _notify_stray_reply_draft(store, agent=agent, draft=draft)
         try:
-            notified_path.write_text(_iso_now(), encoding="utf-8")
+            if not notified_path.exists():
+                notified_path.write_text(_iso_now(), encoding="utf-8")
         except OSError:
             pass  # best-effort dedupe only - a missed write just re-notifies next tick
     return warnings
@@ -896,6 +896,10 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
     wait_token = (
         wrapper_generation or gate_generation or uuid.uuid4().hex
     ) if manage_waiting else None
+    from . import unsent_drafts
+    reminder_owner = uuid.uuid4().hex
+    if only_request_id is None:
+        unsent_drafts.register_owner(reminder_owner)
     try:
         if wait_token is not None:
             store.write_waiting(agent, {
@@ -945,11 +949,14 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
             capacity_refresh=capacity_refresh,
             capacity_interval_seconds=capacity_interval_seconds,
             commit_gate=commit_gate,
+            reminder_owner=reminder_owner,
             now_iso=now_iso,
             on_message_disposed=on_message_disposed,
             usage_limit_park=(usage_park.enabled() if usage_limit_park is None
                               else bool(usage_limit_park)))
     finally:
+        if only_request_id is None:
+            unsent_drafts.unregister_owner(reminder_owner)
         if wait_token is not None:
             store.clear_waiting_if_token(agent, wait_token)
 
@@ -980,6 +987,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                     capacity_refresh: Callable[[], None] | None,
                     capacity_interval_seconds: float,
                     commit_gate,
+                    reminder_owner: str,
                     on_idle_poll: Callable[[], None] | None = None,
                     now_iso: Callable[[], str],
                     wrapper_generation: str | None = None,
@@ -1586,6 +1594,24 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         except Exception:  # noqa: BLE001 - a doubt never stands the wrapper down
             return False
 
+    from . import unsent_drafts
+
+    reminder_scan = unsent_drafts.ReminderScan(store, agent)
+    reminder_warnings: list[str] = []
+    reminder_started = False
+
+    def _scan_reminders(record: dict | None, monotonic: float | None):
+        current = record.get("id") if isinstance(record, dict) else None
+        current = current if isinstance(current, str) else None
+        if monotonic is None:
+            if not reply_transport.stray_reply_drafts(store, agent, exclude_id=current):
+                return [], []
+            monotonic = clock()
+        wall = _iso_epoch(now_iso())
+        if wall is None:
+            return reminder_scan.unknown_clock(current_id=current)
+        return reminder_scan.scan(current_id=current, wall=wall, monotonic=monotonic)
+
     while True:
         if max_polls is not None and polls >= max_polls:
             return turns
@@ -1596,6 +1622,12 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         record = _await_lock(
             LOCK_CONTENTION_PHASE_ADMISSION, recv_api.next_record, store, agent)
         now = clock()
+        if not reminder_started:
+            current = record.get("id") if isinstance(record, dict) else None
+            if reply_transport.stray_reply_drafts(store, agent, exclude_id=current):
+                _guard_advance()
+                reminder_warnings, _ = _scan_reminders(record, now)
+            reminder_started = True
         if marker_head is not None and (record is None or record.get("id") != marker_head):
             _drop_marker()                  # the parked head was consumed or is gone
         if held_head_id is not None and (record is None or record.get("id") != held_head_id):
@@ -1609,6 +1641,12 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             # not make a request wait for hours.
             on_idle_poll()
         if record is None:
+            if last_hb is None or (now - last_hb) >= heartbeat_interval:
+                if reply_transport.stray_reply_drafts(store, agent):
+                    _guard_advance()
+                    reminder_warnings, _ = _scan_reminders(None, now)
+                else:
+                    reminder_warnings = []
             # IDLE. First consult the proactive CADENCE hook (WP3): it gates due-ness
             # itself and, when due, drives at most ONE synthetic sweep turn - WITHOUT
             # ever advancing the cursor / recording an attempt / dead-lettering (this
@@ -1630,7 +1668,10 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             if last_hb is None or (now - last_hb) >= heartbeat_interval:
                 stamp()
                 if on_health_idle is not None:
-                    on_health_idle()
+                    if reminder_warnings:
+                        on_health_idle(warnings=reminder_warnings)
+                    else:
+                        on_health_idle()
                 last_hb = now
                 _maybe_refresh_capacity(now)
             sleep(cur_sleep)
@@ -2383,12 +2424,27 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         # WRITE-AHEAD: count + mark in_progress BEFORE drive() so a crash mid-turn
         # still costs a durable attempt on relaunch. EXACTLY one attempt per drive().
         record = _with_reply_draft(store, agent, record)
+        attempt_id = uuid.uuid4().hex[:12]
+        offered = None
+        reminder_warnings, candidates = _scan_reminders(record, None)
+        for old_draft, old_digest in candidates:
+            if unsent_drafts.offer(store, agent, old_draft, old_digest, attempt_id, owner_id=reminder_owner):
+                offered = (old_draft, old_digest)
+                record = dict(record)
+                record["unsent_task_draft"] = {"task_id": old_draft.stem, "path": str(old_draft), "sha256": old_digest}
+                break
         if usage_probe is not None:
             _drop_marker()                  # change the parked view before the probe starts
-        store.record_attempt_start(agent, record, attempt_id=uuid.uuid4().hex[:12],
+        store.record_attempt_start(agent, record, attempt_id=attempt_id,
                                    at=now_iso(),
                                    **({} if usage_probe is None else {"usage_probe": usage_probe}))
         outcome = _as_outcome(drive(record))
+        if offered is not None:
+            old_draft, old_digest = offered
+            settled = unsent_drafts.finish(store, agent, old_draft, old_digest, attempt_id,
+                                           delivered=outcome.context_delivered, clean=outcome.ok)
+            if settled == "ignored":
+                unsent_drafts.notify(store, agent, old_draft, old_digest, "ignored")
         # #201: a CLEAN turn's child-written draft is published by the wrapper
         # itself BEFORE the landed-check below, which then finds and commits it
         # through the same proof machinery as a child-delivered reply. A dirty
@@ -2404,7 +2460,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             # #wrapper-reply-channels increment C: disk-based on every clean
             # turn, regardless of THIS turn's own kind - a stray from a past
             # turn must surface even while the current turn is unrelated.
-            stray_draft_warnings = _report_stray_reply_drafts(store, agent, record)
+            stray_draft_warnings, _ = _scan_reminders(record, None)
         if commit_gate is not None and legacy_gate_resolution is not None:
             landed = _await_lock(
                 LOCK_CONTENTION_PHASE_FINALIZATION,
@@ -2503,6 +2559,13 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 fail_sleep = min(max_idle_interval, fail_sleep * 2.0)
                 continue
             _disposed(record, site="plain_commit", counted_turn=True)
+            if on_health_idle is not None and (draft_reason_code is not None or stray_draft_warnings):
+                health_kwargs = {}
+                if draft_reason_code is not None:
+                    health_kwargs["reason_code"] = draft_reason_code
+                if stray_draft_warnings:
+                    health_kwargs["warnings"] = stray_draft_warnings
+                on_health_idle(**health_kwargs)
             store.clear_attempt(agent, head_id)
             store.gc_attempts_below(agent, store.cursor(agent))
             # #7-fix-7: a clean retry that writes no live draft and sends no
