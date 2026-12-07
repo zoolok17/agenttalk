@@ -566,7 +566,10 @@ try {
             if ($LASTEXITCODE -ne 0 -or $Status) { $Why = "git status did not report a clean new repository (exit $LASTEXITCODE)" }
         }
     }
-} catch { $Why = "Git could not be run ($($_.Exception.Message))" } finally { Remove-Item -LiteralPath $Trial -Recurse -Force -ErrorAction SilentlyContinue }
+} catch { $Why = "Git could not be run ($($_.Exception.Message))" } finally {
+    Remove-Item -LiteralPath $Trial -Recurse -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $Trial) { throw "The Git trial folder could not be removed. Remove the remaining folder: $Trial" }
+}
 if ($Why) { throw "Git cannot work in a new repository: $Why. Nothing was changed; fix Git, or give the full path of a Git that works, then run this trial again." }
 'Git works in a new repository.'
 ```

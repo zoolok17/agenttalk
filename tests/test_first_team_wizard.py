@@ -1329,6 +1329,38 @@ def _bad_git(tmp_path: Path, behaviour: str) -> str:
     return str(_stand_ins(tmp_path / "bin", {"git": behaviour}) / "git.cmd")
 
 
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's Git trial is PowerShell; checked on Windows")
+@pytest.mark.parametrize("fails", [False, True], ids=["passes", "fails"])
+def test_2_git_trial_stops_when_cleanup_leaves_a_folder(lead, tmp_path, fails) -> None:
+    git = GIT
+    if fails:
+        wrapper = tmp_path / "g.cmd"
+        wrapper.write_text(
+            f'@echo off\r\nif "%3"=="status" exit /b 7\r\n"{GIT}" %*\r\nexit /b %errorlevel%\r\n',
+            encoding="utf-8",
+        )
+        git = str(wrapper)
+    trial = _fill(_block("git-trial"), _script_values({"git": git}))
+    script = tmp_path / "t.ps1"
+    script.write_text(
+        "function Remove-Item { param($LiteralPath, [switch]$Recurse, [switch]$Force, $ErrorAction) }\n"
+        f"try {{ {trial} }} catch {{ [Console]::Error.WriteLine($_.Exception.Message); exit 1 }}\n",
+        encoding="utf-8",
+    )
+    run = subprocess.run(  # noqa: S603
+        ["pwsh", "-NoProfile", "-NonInteractive", "-File", str(script)],
+        env=lead.terminal_env(),
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    out = run.stdout + run.stderr
+    [folder] = _probes(lead.temp)
+    assert run.returncode != 0 and str(lead.temp / folder) in out, out
+    assert "remove" in out.lower() and "Nothing was changed" not in out, out
+    assert "Git works in a new repository" not in out and _tree(lead.team) == [], out
+
+
 BAD_GITS = {
     "a Git that answers its version but fails a repository command": "answers",
     "a Git whose version check fails": "fails",
