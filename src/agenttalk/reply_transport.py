@@ -203,8 +203,8 @@ def landed_reply_exists(store: "Store", *, agent: str, record: dict) -> bool:
     `agenttalk reply` itself publishes strictly before the wrapper's
     end-of-turn check, so a match here means the wrapper must NOT publish the
     draft too. Matches by exact ``in_reply_to`` OR by the thread request_id —
-    the CLI channel anchors ``--to-request`` to the LATEST thread message, so
-    a reply to a nudge carrying the same request_id must also count. Both
+    a reply can explicitly target a later nudge carrying the same request_id,
+    which must also count. Both
     matches are bounded to messages AFTER this inbound (``since_id``), so an
     answer to an EARLIER question on the same thread never suppresses this
     one's draft. ``composing`` pings never close a thread and are excluded.

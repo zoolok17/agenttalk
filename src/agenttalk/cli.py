@@ -14012,6 +14012,7 @@ def cmd_codex_config(args: argparse.Namespace) -> int:
 
 def _resolve_reply_anchor(
     inbox: list[Message], sender: str, args: argparse.Namespace,
+    messages: list[Message] | None = None,
 ) -> tuple[object | None, str | None]:
     """Pick the message a `reply` is anchored to.
 
@@ -14022,8 +14023,8 @@ def _resolve_reply_anchor(
     - ``--to-id <message_id>``: the specific received message with that
       id. It MUST be addressed to ``sender`` (validated inbox only) —
       you can't reply to a message that wasn't sent to you.
-    - ``--to-request <request_id>``: the latest non-control received
-      message in that correlation thread.
+    - ``--to-request <request_id>``: the received message that last handed
+      this seat the current obligation, falling back to the latest match.
     - neither: the most recent received non-control message (legacy).
 
     Returns ``(message, None)`` on success or ``(None, reason)`` so the
@@ -14040,13 +14041,9 @@ def _resolve_reply_anchor(
             f"is addressed to {sender}."
         )
     if to_request:
-        matches = [
-            m for m in inbox
-            if (m.meta or {}).get("request_id") == to_request
-            and m.kind not in CONTROL_KINDS
-        ]
-        if matches:
-            return matches[-1], None
+        anchor = th.reply_anchor(messages if messages is not None else inbox, sender, to_request)
+        if anchor:
+            return anchor, None
         return None, (
             f"--to-request {pc.meta_text(to_request)}: no validated message addressed to "
             f"{sender} carries that request_id."
@@ -14076,7 +14073,7 @@ def cmd_reply(args: argparse.Namespace) -> int:
     # Share the validated history with the reminder; do not scan it again.
     messages = store.valid_messages()
     inbox = [m for m in messages if m.recipient == sender]
-    anchor, err = _resolve_reply_anchor(inbox, sender, args)
+    anchor, err = _resolve_reply_anchor(inbox, sender, args, messages)
     if anchor is None:
         sys.stderr.write(f"agenttalk reply: {err}\n")
         return 2
@@ -21430,7 +21427,7 @@ def build_parser() -> argparse.ArgumentParser:
                                  "to you). Use when several threads are open so "
                                  "you echo the right request_id.")
     anchor_grp.add_argument("--to-request", dest="to_request",
-                            help="Anchor to the latest received message in this "
+                            help="Answer the current obligation in this "
                                  "correlation thread (by request_id).")
     prpl.add_argument("--kind", default=None,
                       help="Message kind (default: message; see `agenttalk send --help`)")

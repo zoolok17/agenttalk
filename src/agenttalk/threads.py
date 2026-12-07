@@ -629,6 +629,39 @@ def _replay_step(opener: Message, m: Message, requester: str, responder: str, ba
     return False, ball, terminal
 
 
+def reply_anchor(messages: list[Message], agent: str, request_id: str) -> Message | None:
+    """Select the received message that most recently handed this seat the move.
+
+    The input must be the validated history. Broadcasts, superseded requests,
+    and threads without a usable opener retain the previous newest-message rule.
+    """
+    group = sorted((m for m in messages if (m.meta or {}).get("request_id") == request_id), key=lambda m: m.id)
+    matches = [m for m in group if m.recipient == agent and m.kind not in CONTROL_KINDS]
+    if not matches:
+        return None
+    fallback = matches[-1]
+    opener = next((m for m in group if m.kind in OPENER_KINDS), None)
+    if opener is None or agent not in (opener.sender, opener.recipient):
+        return fallback
+    if (opener.meta or {}).get("broadcast_id"):
+        return fallback
+    if _find_superseding_rescind(group, opener.sender, opener.id) is not None:
+        return fallback
+    if any((m.meta or {}).get("supersedes") == request_id and m.kind in OPENER_KINDS for m in messages):
+        return fallback
+    requester, responder = opener.sender, opener.recipient
+    anchor = opener if responder == agent else None
+    ball, terminal = responder, False
+    for m in group:
+        if m.id <= opener.id or m.kind in CONTROL_KINDS or m.kind == "rescind":
+            continue
+        old_ball, old_terminal = ball, terminal
+        moved, ball, terminal = _replay_step(opener, m, requester, responder, ball, terminal)
+        if moved and m.recipient == agent and ball == agent and (old_terminal or old_ball != agent):
+            anchor = m
+    return anchor or fallback
+
+
 def terminal_responses(messages: list[Message], requester: str, *,
                        grouped: dict[str, list[Message]] | None = None,
                        retired: set[str] | None = None) -> dict[str, tuple[Message, Message]]:

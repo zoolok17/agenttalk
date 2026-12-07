@@ -476,9 +476,8 @@ def test_refused_draft_is_preserved_observably(tmp_path) -> None:
 
 
 def test_reply_to_thread_nudge_suppresses_the_draft(tmp_path) -> None:
-    # Cold review minor 5: the CLI channel anchors --to-request to the LATEST
-    # thread message, so a child reply to a nudge (same request_id, different
-    # in_reply_to) must still count as landed for dedupe.
+    # A child may explicitly reply to a nudge. Its same-request reply must
+    # still count as landed for draft deduplication.
     s = _store(tmp_path)
     s.send(sender="alpha", recipient="beta", kind="question", body="q?",
            meta={"request_id": "q-nudge"})

@@ -22,7 +22,8 @@ find them, run `python -I -m agenttalk doctor` in the project's top folder (a wr
 code; `python -I -m agenttalk doctor --json` gives the same path as `agenttalk_module_path`. The guides
 are under that path:
 
-- `docs/LEAD-SETUP-BRIEF.md`: setting up a first team.
+- `docs/LEAD-SETUP-BRIEF.md`: setting up a first team. When your human asks you to set one up, run its section
+  "Run the first-team wizard".
 - `docs/LEAD-GUIDE.md`: running a team with the supervisor.
 - `docs/playbook/index.md`: the team playbook, the standing rules and why each exists.
 - `docs/supervisor-tutorial.md` and `docs/supervisor-hosting.md`: the supervisor, and
