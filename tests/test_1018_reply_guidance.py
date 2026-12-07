@@ -485,3 +485,20 @@ def test_a_rescinded_review_request_gets_no_form_to_follow(task, capsys, command
     # the hint is right: a review-result to it is refused too (exit 3), checked here rather than assumed
     assert _main(task, *target, "--kind", "review-result", "--meta", "status=rejected", "--meta", "verdict=FIX") == 3
     assert not task.messages_for("lead")
+
+
+def test_review_hint_only_for_a_request_addressed_to_the_answering_seat(tmp_path, capsys):
+    store = Store(tmp_path)
+    store.init(["lead", "worker", "observer"])
+    store.set_role("lead", "lead")
+    store.send(
+        sender="lead",
+        recipient="observer",
+        kind="review-request",
+        body="review",
+        meta={"request_id": "rq-other", "work_item": "sample", "stage": "read"},
+    )
+    to_lead = ["send", "--from", "worker", "--to", "lead", "--meta", "request_id=rq-other"]
+    assert _main(store, *to_lead, "--kind", "task-response", "--meta", "status=rejected") == 2
+    error = capsys.readouterr().err
+    assert "A task reply takes" in error and "--kind review-result" not in error
