@@ -4850,7 +4850,15 @@ def _plan(shape: dict) -> str:
 
 def _guide(shape: dict, team: Path) -> str:
     lead = shape["Seats"].split(",")[0].strip()
-    text = _fill(_block("guide"), {"shape": shape["Team"], "mark": shape["Mark"], "team": str(team), "lead": lead})
+    assistant = "Codex" if _codex_lead(shape) else "Claude Code"
+    values = {
+        "shape": shape["Team"],
+        "mark": shape["Mark"],
+        "team": str(team),
+        "lead": lead,
+        "lead assistant": assistant,
+    }
+    text = _fill(_block("guide"), values)
     if _codex_lead(shape):
         text += "\n" + _block("codex-lead-note")
     return text if shape["Mark"] != "none" else text.replace(f" ({shape['Mark']})", "")
@@ -4992,6 +5000,24 @@ def test_9_the_lead_knows_its_seat_name_for_every_agenttalk_command(shape_index,
     start_again = next(line for line in guide.splitlines() if line.startswith("Start me again"))
     assert f"Set-Location -LiteralPath '{team}\\lead'" in start_again, start_again
     assert f"$env:AGENTTALK_SELF = '{lead}'" in start_again, start_again
+
+
+# #1011 item 3: the hand-over had a "Start it" line and a "Start me again" line but no step after a reboot that said
+# which assistant to start as the lead, where, and in what order. One line now does: the lead first (the same
+# assistant, in <team>\lead, with the fresh-shell recipe of "Start me again"), then the workers' start script, then a
+# check. Both lines it points to stay in the hand-over.
+@pytest.mark.parametrize("shape_index", [0, 1, 2, 3])
+def test_6_the_hand_over_says_what_to_do_after_a_reboot_in_order(shape_index, tmp_path) -> None:
+    shape = _table("shapes")[shape_index]
+    guide = _guide(shape, tmp_path / "t")
+    lines = guide.splitlines()
+    [reboot] = [line for line in lines if line.startswith("After a reboot")]
+    assistant = "Codex" if _codex_lead(shape) else "Claude Code"
+    lead = f"start me again ({assistant}, in {tmp_path / 't' / 'lead'}"
+    assert lead in reboot, reboot  # the lead first: its assistant and its own folder
+    assert reboot.index(lead) < reboot.index('the line "Start it"') < reboot.index("ask me to check the team"), reboot
+    assert len([line for line in lines if line.startswith(("Start it:", "Start me again:"))]) == 2, guide  # both kept
+    assert "after a reboot" not in next(line for line in lines if line.startswith("Start it:"))  # said once, in order
 
 
 # The review bot on #1010 (4810988125): after a reboot, in a new terminal, the restart line set only the folder and
