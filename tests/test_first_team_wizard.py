@@ -1814,6 +1814,42 @@ def _bytes(folder: Path) -> dict:
     return {str(p): (p.read_bytes() if p.is_file() else None) for p in sorted(folder.rglob("*"))}
 
 
+# The Codex reviewer on #1011 slice 2 (P2): the block looked things up before the team folder's path had been checked,
+# so a network path (a real lookup can contact a remote share), a relative path or another unsupported one was looked
+# at. It now checks the path first, as W8 does, and refuses such a path before its first lookup.
+REFUSED_TEAMS = {
+    "a network path": "\\\\example.invalid\\share\\team",
+    "a relative path": "team",
+    "a drive without a root": "C:team",
+    "a path from the current drive's root": "\\team",
+    "a .. part": "C:\\a\\..\\team",
+    "a short 8.3 name": "C:\\PROGRA~1\\team",
+    "a trailing backslash": "C:\\a\\team\\",
+}
+LOOKUP_STOP = (
+    "function global:Get-Item { [CmdletBinding()] param([string]$LiteralPath, [switch]$Force) "
+    "Write-Host 'LOOKUP_INVOKED'; throw 'stopped before any lookup' }"
+)
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the files-above block is PowerShell; checked on Windows")
+@pytest.mark.parametrize("case", list(REFUSED_TEAMS))
+def test_2_the_files_above_block_refuses_an_unsupported_team_path_before_any_lookup(case, tmp_path) -> None:
+    team = REFUSED_TEAMS[case]
+    script = _fill(_block("files-above"), _script_values({"team": team}))
+    command = f"{LOOKUP_STOP}; try {{ {script} }} catch {{ [Console]::Error.WriteLine($_.Exception.Message); exit 1 }}"
+    run = subprocess.run(  # noqa: S603
+        ["pwsh", "-NoProfile", "-NonInteractive", "-Command", command],
+        env=_script_env(tmp_path),
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    out = run.stdout + run.stderr
+    assert run.returncode != 0 and "LOOKUP_INVOKED" not in out, out  # nothing was looked up
+    assert f"The team folder {team} cannot be used" in out and "Nothing was looked up" in out, out
+
+
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the files-above block is PowerShell; checked on Windows")
 def test_2_instruction_files_above_the_team_folder_are_listed_and_nothing_changes(tmp_path) -> None:
     a, b = tmp_path / "a", tmp_path / "a" / "b"
