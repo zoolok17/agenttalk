@@ -544,7 +544,7 @@ step needs it after the store exists. Run this block right after the folder chec
 full path of Git for `<git>`: it makes a throwaway repository in a new folder inside the temporary folder that the
 folder check looked at (`TMP`, or `TEMP` when `TMP` is not set), asks Git whether it is a repository and for its
 status, and tries to remove the folder whether the trial passes or fails. If neither is set, the trial fails, or the folder cannot be removed, it stops:
-tell your human what it says and change nothing. Skip this block for a team without a Codex seat.
+tell your human what it says and change nothing else. Skip this block for a team without a Codex seat.
 
 <!-- wizard:git-trial -->
 ```powershell
@@ -578,6 +578,9 @@ if ($Why) { throw "Git cannot work in a new repository: $Why. Nothing was change
 ```
 
 **Then build, in this order.**
+
+**Each command must exit 0.** If any command exits non-zero, stop, tell your human which command failed and its exit
+status, and start nothing.
 
 <!-- wizard:build -->
 ```powershell

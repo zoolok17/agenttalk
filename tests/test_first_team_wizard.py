@@ -54,6 +54,7 @@ RULE_LEAD_FOLDER = "your own block as the instruction file in your own folder, `
 INSTRUCTION_FILES = ("CLAUDE.md", ".claude\\CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "AGENTS.override.md")
 RULE_MODES = "**The wizard offers only these modes:**"
 RULE_FOLDER_CHECK = "**Before anything else, check the folders.**"
+RULE_BUILD_EXIT = "**Each command must exit 0.**"
 RULE_NEW_FOLDER = "**the team folder must be new or empty:**"
 NOT_EMPTY = "The team folder is not empty"
 RULE_DEFAULT_FOLDERS = "this wizard offers no other folders"
@@ -667,15 +668,24 @@ class Lead:
         existed = self.look(self.team / ".agenttalk").is_dir()
         add_lead = False
         section = _section()
+
+        def checked(line, **values):
+            rc, _ = self.run(line, **values)
+            if rc != 0 and RULE_BUILD_EXIT in prose:
+                argv = _argv(line, self.values(**values))
+                command = " ".join((argv[2:] if argv[:1] == ["--root"] else argv)[:2])
+                return f"stop: {command} failed (exit {rc}); start nothing"
+            return None
+
         for line in _lines("build"):
             if " init " in line:
                 if not existed:
-                    rc, out = self.run(line)
-                    assert rc == 0, out
+                    if stop := checked(line):
+                        return stop
             elif "roster add <lead> --role lead" in line:
                 if add_lead:
-                    rc, out = self.run(line)
-                    assert rc == 0, out
+                    if stop := checked(line):
+                        return stop
             elif "<seat>" in line:
                 for seat in self.seats:
                     role = self.role(seat)
@@ -684,11 +694,11 @@ class Lead:
                         current = (rows.get("roles") or {}).get(seat)
                         if seat in rows.get("agents", []) and current not in (None, role):
                             return f"conflict: {seat} has another role"
-                    rc, out = self.run(line, seat=seat, role=role, group=ROLES[role])
-                    assert rc == 0, out
+                    if stop := checked(line, seat=seat, role=role, group=ROLES[role]):
+                        return stop
             else:
-                rc, out = self.run(line)
-                assert rc == 0, out
+                if stop := checked(line):
+                    return stop
         for path, text in self.files().items():
             if path.exists():
                 if RULE_FILES in section:
@@ -967,6 +977,28 @@ def lead(request, tmp_path, capsys):
 
 
 # ------------------------------------------------------------------ 1. every command line runs, with its result checked
+
+
+@pytest.mark.parametrize("failed, label", [(" init --path ", "init"), (" roster set-role ", "roster set-role")])
+def test_1_failed_build_command_stops_with_its_status(lead, monkeypatch, failed, label) -> None:
+    called = []
+    original = lead.run
+
+    def fail_one(line, **values):
+        called.append(line)
+        if failed in line:
+            return 7, "test failure"
+        return original(line, **values)
+
+    monkeypatch.setattr(lead, "run", fail_one)
+    result = lead.walk()
+    assert result.startswith("stop:") and label in result and "7" in result
+    assert failed in called[-1] and not (lead.team / "TEAM-POLICY.md").exists()
+    assert not lead.git
+
+
+def test_1_trial_cleanup_stop_says_to_change_nothing_else() -> None:
+    assert "tell your human what it says and change nothing else" in _prose()
 
 
 def test_1_every_agenttalk_line_of_the_wizard_is_in_a_block_these_tests_run() -> None:
