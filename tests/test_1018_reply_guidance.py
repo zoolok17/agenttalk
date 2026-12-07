@@ -73,8 +73,8 @@ def test_hint_uses_inherited_stage_and_preserves_stored_issue(task, capsys, stag
     assert saved.meta["verdict_issue"] == "unrecognized verdict"
     assert work_tags.reply_verdict("task-response", stage, "done", raw)[1] == "unrecognized verdict"
     assert stage in output.err
-    for accepted in ["GO", "FIX", "HOLD"] if stage in work_tags.REVIEWS else ["done"]:
-        assert accepted in output.err
+    accepted = "GO, FIX and HOLD" if stage in work_tags.REVIEWS else "done"
+    assert f"which takes {accepted}." in output.err
 
 
 def test_unknown_stage_hint_does_not_claim_done_is_accepted():
@@ -191,6 +191,32 @@ def test_shared_status_error_is_unchanged():
     with pytest.raises(ValueError, match="task-response status must be one of") as error:
         gates.validate_response_status("task-response", {"status": "rejected"})
     assert "status=done" not in str(error.value)
+
+
+@pytest.mark.parametrize("kind", ["review-result", "proposal-response"])
+def test_other_response_status_refusals_do_not_include_task_guidance(task, capsys, kind):
+    opener = _opener(task, "read")
+    result = cli.main(
+        [
+            "--root",
+            str(task.root),
+            "reply",
+            "--from",
+            "worker",
+            "--to-id",
+            opener.id,
+            "--kind",
+            kind,
+            "-m",
+            "result",
+            "--meta",
+            "status=done",
+        ]
+    )
+    error = capsys.readouterr().err
+    assert result == 2 and f"{kind} status must be one of" in error
+    assert "A task reply takes" not in error
+    assert not task.messages_for("lead")
 
 
 def test_quiet_reply_keeps_stdout_empty_and_board_rejects_verdict(task, capsys):
