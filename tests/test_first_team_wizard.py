@@ -797,7 +797,10 @@ def _render_files(
     claude: str = "C:\\tools\\claude.exe",
     codex: str = "C:\\tools\\codex.exe",
     folders: dict | None = None,
+    answers: dict | None = None,
 ) -> dict[Path, str]:
+    """The files W13 writes, with the W4 defaults unless `answers` gives the person's own answers."""
+    answers = {**_defaults(), **(answers or {})}
     names = [name.strip() for name in shape["Seats"].split(",")]
     folders = {seat: Path((folders or {}).get(seat, team / "seats" / seat)) for seat in names[1:]}
     lead, seats = names[0], names[1:]
@@ -813,7 +816,7 @@ def _render_files(
         "shape": shape["Team"],
         "mark": shape["Mark"],
         "assistants": assistants[shape["Team"]],
-        **_defaults(),
+        **answers,
     }
     policy = _fill(_with_block(_block("team-policy"), shape), mark)
     if shape["Mark"] == "none":
@@ -824,9 +827,8 @@ def _render_files(
     )
     for seat in seats:
         role = "reviewer" if seat == shape["Reviewer"] else "builder"
-        files[folders[seat] / _instruction_name(seat)] = (
-            _fill(_with_block(_block("seat-block"), shape), {"seat": seat, "role": role, "team": str(team)}) + "\n"
-        )
+        values = {"seat": seat, "role": role, "team": str(team), "freedom": answers["freedom"]}
+        files[folders[seat] / _instruction_name(seat)] = _fill(_with_block(_block("seat-block"), shape), values) + "\n"
     files[team / "start-team.ps1"] = _start_script(
         seats, team=team, python=python, claude=claude, codex=codex, mode=mode, folders=folders
     )
@@ -4603,6 +4605,27 @@ def test_7_the_team_policy_keeps_the_agreed_work_sizes_triggers_and_risk_list(sh
     assert not missing, missing
     assert flat.index("Risk beats size") < flat.index(LABEL)  # the label covers the work-size rules too
     assert "W5" not in policy and "W12" not in policy  # the policy names no step of the wizard a seat never sees
+
+
+# #1011 item 6 (the review bot on #1010, 4799524984): each seat's block carried the default "ask first before ..."
+# wording even when the person gave a stricter W4 answer, so a seat held two rules and could follow the looser one. The
+# block now carries the person's own answer, the same as the policy's "Without asking" line.
+STRICTER = "Ask first before any change outside your own folder, and before deleting any file"
+
+
+@pytest.mark.parametrize("answer", ["the default", "a stricter answer"])
+@pytest.mark.parametrize("shape_index", [0, 1, 2, 3])
+def test_7_the_agreed_freedom_answer_reaches_every_seat_block(answer, shape_index, tmp_path) -> None:
+    shape = _table("shapes")[shape_index]
+    default = _defaults()["freedom"]
+    freedom = default if answer == "the default" else STRICTER
+    files = _render_files(tmp_path / "t", shape, "auto", answers={"freedom": freedom})
+    assert f"- Without asking: {freedom}" in files[tmp_path / "t" / "TEAM-POLICY.md"]
+    for seat in [name.strip() for name in shape["Seats"].split(",")][1:]:
+        block = " ".join(files[tmp_path / "t" / "seats" / seat / _instruction_name(seat)].split())
+        assert f"Without asking, as the team agreed: {freedom}." in block, block
+        if answer != "the default":  # the default's permission wording does not survive beside the stricter answer
+            assert default not in block and "ask first before installs" not in block.lower(), block
 
 
 # The review bot on #1010: Codex's workspace-write sandbox also lets a seat write in the computer's temporary folders

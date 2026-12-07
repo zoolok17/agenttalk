@@ -732,7 +732,8 @@ The lead is a Codex lead, which is not verified. agenttalk codex-config is not p
 
 Fill every `<...>`, and write each file only where none exists (W8). For a single-vendor team, replace the line
 `<single-vendor block>` with the single-vendor block below; for a mixed team, delete that line. Leave out the
-`(<mark>)` when the mark is "none". The policy's work
+`(<mark>)` when the mark is "none". `<freedom>` in each seat's block is your human's own W4 answer, word for word the
+policy's "Without asking" line: a seat never keeps the default when your human chose a stricter one. The policy's work
 sizes are W5's, word for word; where your human changed a size, a step, a trigger or the risk list in W5, write their
 version in its place.
 
@@ -797,8 +798,7 @@ Instructions for assistants; not a technical restriction.
 ## Team rules (from TEAM-POLICY.md)
 
 You are <seat> (<role>) on this team. Read `<team>\TEAM-POLICY.md`; it is authoritative. Work inside your own folder
-and your scratch folder; ask first before installs, sign-ins, spending money, deleting anything but your own
-leftovers, publishing or merging.
+and your scratch folder. Without asking, as the team agreed: <freedom>.
 Instructions for assistants; not a technical restriction.
 <single-vendor block>
 ```
