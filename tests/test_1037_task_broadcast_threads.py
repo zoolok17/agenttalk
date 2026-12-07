@@ -5,11 +5,13 @@ shape (audience, responded, pending), where a member has responded only when its
 lead's result (``terminal_responses``) appears only when every delivered member has finished.
 """
 
+import json
 import time
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from agenttalk import checkpoint, cli, coordination_stall, threads
+from agenttalk import checkpoint, cli, coordination_stall, deadman, doctor, lead_loop_cadence, lead_relay, threads, web
 from agenttalk.store import Store
 from agenttalk.wrapper import recv_api
 
@@ -163,9 +165,148 @@ READERS = {
     "coordination stall": lambda s: coordination_stall._thread_rows(
         s, s.valid_messages(), "beta", threads.datetime.now(threads.timezone.utc)),
     "checkpoint": lambda s: checkpoint._collect_bus_state(s, "beta", deadline=time.monotonic() + 60),
+    "lead-loop cadence": lambda s: lead_loop_cadence.build_cadence_snapshot(
+        s, "beta", now_epoch=time.time())["threads"],
 }
 
 
 @pytest.mark.parametrize("reader", READERS)
 def test_every_row_reader_sees_the_later_member_row(team, reader):
     assert RID in repr(READERS[reader](team))
+
+
+# --- the rest of the row readers (#1037 fix round): every caller of derive_threads, terminal_responses and
+# _thread_row_for at 7af77fd8. The usual state: alpha has finished, beta still owes, and everybody has read everything.
+def alpha_finished(store):
+    done = answer(store, "alpha", status="done")
+    for seat in ("lead", "alpha", "beta", "gamma"):
+        store.advance_cursor(seat, done.id)
+    return done
+
+
+def json_of(store, capsys, *args):
+    capsys.readouterr()
+    assert run(store.root, *args, "--json") == 0
+    return json.loads(capsys.readouterr().out)
+
+
+def test_compaction_keeps_the_request_while_a_later_member_owes_it(team):
+    alpha_finished(team)
+    floor = cli._compute_keep_floor(team, team.load_config(), keep_count=0, keep_age_days=0)[2]
+    assert floor["thread"] == min(m.id for m in team.valid_messages())
+
+
+def test_a_later_member_answer_warns_the_sender_until_read(team):
+    answer(team, "beta", status="done")
+    assert [w for w in cli._thread_warnings(team, team.load_config()) if w.startswith("lead: 1 unconsumed")]
+
+
+def test_sync_whoami_composing_and_cadence_show_the_later_member_obligation(team, capsys):
+    alpha_finished(team)
+    assert RID in [t["request_id"] for t in json_of(team, capsys, "sync", "--for", "beta")["threads"]]
+    assert json_of(team, capsys, "whoami", "--for", "beta")["owed"] == 1
+    assert run(team.root, "composing", "--from", "beta", "--to-request", RID, "--quiet") == 0
+
+
+def test_a_scoped_wait_of_a_later_member_wakes_on_the_rescind(team, capsys):
+    assert run(team.root, "rescind", "--from", "lead", "--to-request", RID, "-m", "stop", "--quiet") == 0
+    assert run(team.root, "wait", "--for", "beta", "--to-request", RID, "--timeout", "1") == 3
+
+
+def test_the_mail_age_alarm_names_the_later_member_obligation(team):
+    alpha_finished(team)
+    later = datetime.now(timezone.utc) + timedelta(hours=1)
+    stale = deadman.check(team, threshold_seconds=60, now=later)[1]["buckets"]["stale_obligation"]
+    assert [(item["agent"], item["request_id"]) for item in stale] == [("beta", RID)]
+
+
+def test_doctor_counts_the_sender_row_as_open_work(team, monkeypatch):
+    alpha_finished(team)
+    assert doctor._check_lead_unarmed(team).data["legacy"] == [{"agent": "lead", "open_work": 1}]
+    monkeypatch.setattr(doctor, "_STALE_TASK_SECONDS", 0.0)
+    assert [s["request_id"] for s in doctor._check_declined_lead_tasks(team).data["stale"]] == [RID]
+
+
+def test_the_dashboard_shows_the_request_as_open(team):
+    alpha_finished(team)
+    rows = web._derive_root_thread_sets(team, team.valid_messages(), team.load_config()["agents"], None)
+    assert RID in repr(rows.active) and RID not in repr(rows.terminal)
+
+
+def test_a_relay_waits_for_every_delivered_member(team):
+    team.send(sender="gamma", recipient="lead", kind="message", body="tell me", meta={"waiting_on": RID})
+    alpha_finished(team)
+    assert lead_relay.derive(team.valid_messages(), "lead") == []
+    last = answer(team, "beta", status="done")
+    assert [(o.seat, o.request_id, o.result_id, o.state) for o in lead_relay.derive(team.valid_messages(), "lead")] == [
+        ("gamma", RID, last.id, lead_relay.OWED)]
+
+
+def test_an_operator_answer_to_the_later_member_row_is_refused_as_not_an_escalation(team):
+    assert threads.resolve_operator_answer_target(team, "beta", RID).denial_code == "not_operator"
+
+
+UNCHANGED = {  # readers that look only at proposals, escalations or question broadcasts: nothing new for a task
+    "pre-send decision notice": lambda s: cli._owed_decision_notice(s, "beta", "lead", None),
+    "pending operator questions": lambda s: threads.pending_operator_questions(s, s.valid_messages()),
+    "dead-letter notices": lambda s: cli._pending_dead_letter_notices(s, agent="lead", msg_id="none"),
+}
+
+
+@pytest.mark.parametrize("reader", UNCHANGED)
+def test_readers_that_do_not_change_for_a_task_broadcast(team, reader):
+    alpha_finished(team)
+    assert not UNCHANGED[reader](team)
+
+
+def test_a_later_member_reply_gets_no_unread_question_reminder(team, capsys):
+    assert run(team.root, "reply", "--from", "beta", "--to-request", RID, "--kind", "task-response",
+               "--meta", "status=done", "-m", "done", "--quiet") == 0
+    assert "still marked unread" not in capsys.readouterr().err
+
+
+# --- three members, delivery by group and by role, and a fan-out that stops after some copies (#1037 fix round)
+def failing_send(k):
+    calls, original = {"n": 0}, Store.send
+
+    def send(self, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == k:
+            raise OSError("disk full (injected)")
+        return original(self, **kwargs)
+
+    return send
+
+
+@pytest.mark.parametrize("target, fail_at", [(["--to-role", "builder"], None), (["--to-group", "crew"], None),
+                                             (["--all"], 3)], ids=["three-by-role", "three-by-group", "partial"])
+def test_audience_pending_and_result_follow_the_copies_actually_delivered(tmp_path, capsys, monkeypatch,
+                                                                          target, fail_at):
+    store = Store(tmp_path)
+    seats = ["alpha", "beta", "delta", "gamma"]
+    store.init(["lead", *seats])
+    store.set_role("lead", "lead")
+    for seat in seats[:3]:
+        store.set_role(seat, "builder")
+    store.set_group("crew", seats[:3])
+    for seat in seats:
+        store.write_health(seat, {"state": "running", "agenttalk_version": "0.88.0"})
+    if fail_at:
+        monkeypatch.setattr(Store, "send", failing_send(fail_at))
+    code = run(tmp_path, "broadcast", "--from", "lead", *target, "--kind", "task", "--meta", f"request_id={RID}",
+               "-m", "work", "--quiet")
+    monkeypatch.undo()
+    delivered = sorted(m.recipient for m in store.valid_messages() if m.kind == "task")
+    assert (code, len(delivered)) == ((5, 2) if fail_at else (0, 3))
+    assert sender_view(store) == ("open-outbound", delivered, [], delivered)
+    for seat in delivered:
+        assert (row(store, seat).state, row(store, seat).opener_recipient) == ("owed-inbound", seat)
+    for seat in sorted(set(seats) - set(delivered)):
+        assert row(store, seat) is None
+        answer(store, seat, status="done")  # an undelivered seat cannot finish the request
+    for seat in delivered[:-1]:
+        answer(store, seat, status="done")
+    assert result(store) is None and sender_view(store)[2:] == (delivered[:-1], delivered[-1:])
+    last = answer(store, delivered[-1], status="done")
+    assert result(store) == (min(store.valid_messages(), key=lambda m: m.id), last)
+    assert sender_view(store, cursor=last.id) == ("closed", delivered, delivered, [])
