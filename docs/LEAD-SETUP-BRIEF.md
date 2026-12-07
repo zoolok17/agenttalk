@@ -1828,7 +1828,8 @@ gives a strict seat. Step 10a has all three.
 
 **Codex seat flags.** Use `-a never -s workspace-write -C <the seat's folder>`.
 `-a never` stops Codex asking for approval, which nobody is there to give.
-`-s workspace-write` lets it write only inside its folder. **Add
+`-s workspace-write` lets it write in its own folder, in each folder added with `--add-dir`
+and in the computer's temporary folders (step 10). **Add
 `--add-dir <team>/.agenttalk`.** Without it, a Codex seat in its own clone cannot
 write its reply into the store, and it parks with "Permission denied". **Add the
 scratch folder too** (`--add-dir <team-parent>/atk-scratch`): rule 2 of step 4 has the seat

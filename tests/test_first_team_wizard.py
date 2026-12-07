@@ -4639,9 +4639,11 @@ def test_7_no_text_claims_a_codex_seat_writes_only_in_its_own_folders(shape_inde
     policy = _render_files(tmp_path / "t", shape, "auto")[tmp_path / "t" / "TEAM-POLICY.md"]
     flat = " ".join(policy.split())
     assert TEMP_FOLDERS in flat and "Leave nothing sensitive in a temporary folder." in flat, flat
-    section = " ".join(_section().split())
+    guide = " ".join(BRIEF.read_text(encoding="utf-8").split())  # #1011 item 7: the whole guide, the manual route too
     for claim in ("write only inside", "writes only inside", "write only in their", "writes only in its"):
-        assert claim not in section, claim
+        assert claim not in guide, claim
+    flags = guide.split("**Codex seat flags.**", 1)[1][:400]  # the manual route names all three places
+    assert "in its own folder, in each folder added with `--add-dir` and in the computer's temporary folders" in flags
     prose = _prose()
     assert f"a Codex seat can also write in {TEMP_FOLDERS}" in prose  # W7: the plan says it
     assert TEMP_FOLDERS in prose.split("What the launch lines allow", 1)[1][:400]  # W13
