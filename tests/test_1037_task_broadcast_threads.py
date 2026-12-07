@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from agenttalk import checkpoint, cli, coordination_stall, deadman, doctor, lead_loop_cadence, lead_relay, threads, web
+from agenttalk import store as store_mod
 from agenttalk.store import Store
 from agenttalk.wrapper import recv_api
 
@@ -404,3 +405,64 @@ def test_a_member_reasked_after_finishing_and_then_retired_no_longer_blocks_the_
     owed = lead_relay.derive(team.valid_messages(), "lead", retired=retired)
     assert [(o.seat, o.request_id, o.result_id, o.state) for o in owed] == [
         ("gamma", RID, alpha_done.id, lead_relay.OWED)]
+
+
+class _Clock(datetime):
+    """The store's clock, shifted: messages sent while ``offset`` is negative are stamped in the past."""
+
+    offset = timedelta(0)
+
+    @classmethod
+    def now(cls, tz=None):
+        return datetime.now(tz) + cls.offset
+
+
+def old_task_broadcast(tmp_path, monkeypatch):
+    """lead's task broadcast to alpha and beta, stamped 40 minutes ago; the clock is back to now on return."""
+    monkeypatch.setattr(store_mod, "datetime", _Clock)
+    monkeypatch.setattr(store_mod, "_last_id_dt", None)
+    _Clock.offset = timedelta(minutes=-40)
+    store = Store(tmp_path)
+    store.init(["lead", "alpha", "beta"])
+    store.set_role("lead", "lead")
+    for seat in ("alpha", "beta"):
+        store.write_health(seat, {"state": "running", "agenttalk_version": "0.88.0"})
+    assert run(tmp_path, "broadcast", "--from", "lead", "--all", "--kind", "task", "--meta", f"request_id={RID}",
+               "-m", "old work", "--quiet") == 0
+    return store
+
+
+def stale_signals(store):
+    """The sender row, the lead's 'awaiting' warnings and doctor's stale task entries for RID, all read."""
+    for m in store.valid_messages():
+        store.advance_cursor("lead", m.id)
+    lead = row(store, "lead", cursor=store.cursor("lead"))
+    awaiting = [w for w in cli._thread_warnings(store, store.load_config()) if w.startswith("lead:") and RID in w]
+    declined = doctor._check_declined_lead_tasks(store)
+    stale = [s for s in (declined.data["stale"] if declined else []) if s["request_id"] == RID]
+    return lead, awaiting, stale
+
+
+def test_a_reask_of_an_old_task_broadcast_ages_from_the_reask(tmp_path, monkeypatch):
+    """The review bot's P2 on #1042: an old task broadcast is finished by both members, then the lead re-asks beta.
+    The sender row ages from that re-ask, not from the old copies, so it is not reported stale at once."""
+    store = old_task_broadcast(tmp_path, monkeypatch)
+    for seat in ("alpha", "beta"):
+        answer(store, seat, status="done")
+    _Clock.offset = timedelta(0)
+    reask = store.send(sender="lead", recipient="beta", kind="task", body="again", meta={"request_id": RID})
+    lead, awaiting, stale = stale_signals(store)
+    assert (lead.state, lead.pending, lead.last_msg_id) == ("open-outbound", ["beta"], reask.id)
+    assert lead.age_seconds < 60
+    assert awaiting == [] and stale == []
+
+
+def test_a_never_answered_member_of_an_old_task_broadcast_still_ages_from_its_copy(tmp_path, monkeypatch):
+    store = old_task_broadcast(tmp_path, monkeypatch)
+    answer(store, "alpha", status="done")
+    _Clock.offset = timedelta(0)
+    lead, awaiting, stale = stale_signals(store)
+    copies = [m.id for m in store.valid_messages() if m.kind == "task"]
+    assert (lead.state, lead.pending) == ("open-outbound", ["beta"]) and lead.last_msg_id in copies
+    assert lead.age_seconds > 1800
+    assert awaiting and stale
