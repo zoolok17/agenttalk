@@ -14231,6 +14231,9 @@ def cmd_reply(args: argparse.Namespace) -> int:
                 meta=meta,
             )
             published = True
+    except store_mod.RescindedResponseRefused as exc:
+        sys.stderr.write(f"agenttalk reply: {exc}.\n")
+        return 3
     except ValueError as exc:
         sys.stderr.write(f"agenttalk reply: {exc}.\n")
         return 2
@@ -17524,6 +17527,9 @@ def cmd_dead_letter(args: argparse.Namespace) -> int:
                     advice = attention + _requeue_route(args, orig)
             sys.stderr.write(f"agenttalk dead-letter requeue: {pc.line(str(e))} {advice}\n")
             return 2
+        except store_mod.RescindedResponseRefused as e:
+            sys.stderr.write(f"agenttalk dead-letter requeue: {pc.line(str(e))}\n")
+            return 3
         except (ValueError, FileNotFoundError) as e:
             sys.stderr.write(f"agenttalk dead-letter requeue: {pc.line(str(e))}\n")
             return 2
@@ -19467,6 +19473,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     presc = sub.add_parser(
         "rescind",
+        description="Withdraw a request. Later task responses and review results are refused with exit 3.",
         help="Mark one of your own tracked requests as no-longer-current. "
              "Transcript-visible; the thread becomes closed-superseded, a "
              "peer blocked in `wait --to-request` wakes with exit 3, and "
@@ -21398,6 +21405,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     prpl = sub.add_parser(
         "reply",
+        description="Reply to a message. A task response or review result to a rescinded request "
+        "is refused with exit 3.",
         help="Reply to the most recent received message. Auto-derives "
              "recipient (= sender of last message) and echoes request_id "
              "for correlation. Use --meta to override / extend defaults.",
@@ -21949,6 +21958,9 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         sys.stderr.write("\nagenttalk: interrupted\n")
         return 130
+    except store_mod.RescindedResponseRefused as e:
+        sys.stderr.write(f"agenttalk: {e}\n")
+        return 3
     except (ValueError, FileNotFoundError, OSError) as e:
         sys.stderr.write(f"agenttalk: {e}\n")
         return 2

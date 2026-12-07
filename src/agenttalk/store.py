@@ -1059,6 +1059,10 @@ class PreparedMessageRefused(ValueError):
     """The prepared payload no longer belongs to this send."""
 
 
+class RescindedResponseRefused(ValueError):
+    """A typed response cannot be published after its request was rescinded."""
+
+
 class RequeueRefused(ValueError):
     """A requeue refused because the dead letter was already requeued. ``retry`` is a failed copy that may be
     retried instead, or None; the caller adds the advice, after the lock is released."""
@@ -4059,6 +4063,31 @@ class Store:
                     recipient=recipient,
                     allow_reserved_sender=_allow_reserved_sender,
                 )
+                if kind in ("task-response", "review-result"):
+                    from agenttalk import threads as _threads
+
+                    history = self.valid_messages()
+                    anchor = next((m for m in history if m.id == meta.get("in_reply_to")), None)
+                    response_rid = meta.get("request_id") or (anchor.meta.get("request_id") if anchor else None)
+                    opener_kind = {"task-response": "task", "review-result": "review-request"}[kind]
+                    openers = [
+                        m
+                        for m in history
+                        if m.kind == opener_kind
+                        and m.sender == recipient
+                        and m.recipient == sender
+                        and response_rid
+                        and m.meta.get("request_id") == response_rid
+                    ]
+                    if openers:
+                        opener = min(openers, key=lambda m: m.id)
+                        group = [m for m in history if m.meta.get("request_id") == response_rid]
+                        rescind = _threads._find_superseding_rescind(group, opener.sender, opener.id)
+                        if rescind is not None:
+                            raise RescindedResponseRefused(
+                                f"request {pc.meta_text(response_rid)} was rescinded by "
+                                f"{pc.meta_text(rescind.sender)} at {pc.meta_text(rescind.ts)}; nothing was published"
+                            )
                 rid = meta.get("request_id")
                 if _refuse_live_request and kind in work_tags.OPENERS and rid:
                     copies = [

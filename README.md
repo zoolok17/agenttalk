@@ -1275,7 +1275,7 @@ command for the full set.
 | --- | --- |
 | `send` | Point-to-point message. `--kind`, `--to`, `--await-reply`. `--kind task`/`rescind`/`end` are refused here — use their dedicated commands. |
 | `task` | A lead work order (#163). Gated at write time: sender must be the roster's sole `role=lead` or its `operator_facing` liaison (live config, not the caller's claim); the RECIPIENT is checked against the fixed version that first understood `task` (0.88.0) — other seats do not matter — and the send is refused if it predates that floor unless `--force`. `broadcast --kind task` checks only the seats that get a copy. Recipient replies `reply --kind task-response --meta status=accepted\|declined\|done`. |
-| `reply` | Answer the latest received message, or use `--to-request` to answer the current obligation in a thread. Use `--to-id` to answer a specific message. `--na` is for a non-substantive close (rejected on `review-request`/`proposal`/`task` threads, which need a typed response). |
+| `reply` | Answer the latest received message, or use `--to-request` to answer the current obligation in a thread. Use `--to-id` to answer a specific message. A task response or review result to a rescinded request is refused with exit 3. `--na` is for a non-substantive close (rejected on `review-request`/`proposal`/`task` threads, which need a typed response). |
 | `broadcast` | Fan-out to `--to-group`/`--to-role`/`--all`; `--resume` recovers a partial fan-out. |
 | `wait` | Block for the next message. `--to-request` scopes to one thread; `--timeout 0` waits forever. |
 | `recv` / `drain` | Read without blocking; `drain` consumes everything currently queued. |
@@ -1347,7 +1347,7 @@ typed-evidence shape at the milestone level.
 | `escalate` | Route a question to the operator-facing liaison. |
 | `attention` | Operator attention queue. |
 | `overview [--json] [--enable-budget]` | One read-only screen, in plain words: what needs attention, who is waiting for whom, and how each agent is doing, built from the same data as the dashboard. It never moves a cursor, changes the store or starts work. Paid-model spend appears only with `--enable-budget`. In a seat, `/agenttalk` (Claude Code) or `$agenttalk` (Codex) runs it. |
-| `rescind` | Supersede a request so a stale answer can't quietly close it. |
+| `rescind` | Withdraw a request. Later task responses and review results are refused with exit 3. |
 | `barrier` | Epoch barrier operations. |
 | `relay` | Relay between agents/liaison. |
 | `prune` | Housekeeping over stale state. |

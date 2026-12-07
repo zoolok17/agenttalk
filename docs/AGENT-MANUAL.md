@@ -23,7 +23,7 @@ Membership, roles, the operator-facing liaison, and group makeup change over tim
 - `send` - one message to one agent (`--from --to --kind --subject --meta --message/--file`).
 - `recv` / `drain` - read your queued messages; `drain` = `recv --ack` (advances the cursor to newest).
 - `wait` - block until a new message arrives, then print it (the listen-loop primitive).
-- `reply` - without an anchor, answer the most recent received message; use `--to-request` for the current obligation in a thread, or `--to-id` for one specific message. If a task is re-sent before its first answer, one of the two deliveries has no landed proof.
+- `reply` - without an anchor, answer the most recent received message; use `--to-request` for the current obligation in a thread, or `--to-id` for one specific message. If a task is re-sent before its first answer, one of the two deliveries has no landed proof. A task response or review result to a rescinded request is refused with exit 3.
 - `ack` - advance your cursor, or close a thread with `--to-request`.
 - `broadcast` - fan out one message to a group/role/`--all`.
 - `threads --for $SELF` - see open request/reply threads (reply-waiting / owed-inbound / open-outbound / closed). Run before declaring done or going idle.
@@ -75,7 +75,7 @@ An unmarked or unauthorized `release`/`end` (including a bare peer `end`) is **r
 When you need operator input and an operator-facing liaison exists, **escalate** - do not answer the user from your own window. `escalate --from $SELF -m "..."` mints an `esc-` request_id and routes to the operator-facing liaison (else the sole lead), refusing (exit 2) if none resolves.
 
 ### Rescind, not prose-retract
-To withdraw one of your own tracked requests/proposals, use `rescind --from $SELF --to-request <id>` (thread becomes closed-superseded). Never "retract" in prose.
+To withdraw one of your own tracked requests/proposals, use `rescind --from $SELF --to-request <id>` (thread becomes closed-superseded). Later task responses and review results to a rescinded request are refused; a refused wrapper draft is preserved for inspection. Never "retract" in prose.
 
 ### Check before irreversible actions
 Before an irreversible action gated on a request, run `check --for $SELF --to-request <id> --epoch --gates` (exit 0 = current, 3 = superseded, rescinded, sent before the latest epoch barrier, or a gate at HOLD -> HOLD, 4 = unknown). Without `--epoch` the check ignores epoch barriers, and without `--gates` it does not consult assurance gates, so always include both.
