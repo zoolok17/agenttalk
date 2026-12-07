@@ -384,3 +384,23 @@ def test_a_member_last_activity_is_its_own_not_another_member_answer(team):
     beta = next(t for t in rows if t.request_id == RID)
     assert (beta.state, beta.last_msg_id) == ("owed-inbound", beta_copy.id)
     assert beta.age_seconds == 300.0
+
+
+def test_a_member_reasked_after_finishing_and_then_retired_no_longer_blocks_the_result(team):
+    """The review bot's P2 on #1042: alpha and beta finish (a result exists), the lead re-asks beta on the same
+    request, then beta retires. Beta's earlier answer no longer stands (the re-ask reopened it) and beta can never
+    answer again, so retirement excuses it: the result comes back as alpha's finished answer, the first point at
+    which the request was complete, and a waiting relay can finish."""
+    team.send(sender="gamma", recipient="lead", kind="message", body="tell me", meta={"waiting_on": RID})
+    alpha_done = answer(team, "alpha", status="done")
+    beta_done = answer(team, "beta", status="done")
+    assert result(team)[1] == beta_done
+    team.send(sender="lead", recipient="beta", kind="task", body="again", meta={"request_id": RID})  # a re-ask
+    assert result(team) is None
+    team.retire_agent("beta")
+    assert result(team) == (min(team.valid_messages(), key=lambda m: m.id), alpha_done)
+    assert sender_view(team, cursor=max(m.id for m in team.valid_messages()))[2:] == (["alpha"], [])
+    retired = set(team.retired_agents())
+    owed = lead_relay.derive(team.valid_messages(), "lead", retired=retired)
+    assert [(o.seat, o.request_id, o.result_id, o.state) for o in owed] == [
+        ("gamma", RID, alpha_done.id, lead_relay.OWED)]
