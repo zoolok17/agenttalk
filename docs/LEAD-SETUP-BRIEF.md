@@ -636,8 +636,8 @@ The set-up is done when:
 
 1. **Each seat replies under its own name on this team's store:** send each seat a fresh request in `<team>`; the
    matching reply comes from that seat, and no other store receives it.
-2. **Starting again creates no duplicate seat:** after a second run of the start script each seat has exactly one
-   running wrapper, the roster, roles and files are unchanged, and a second run of this wizard stops before any change (the team folder is not empty, W8).
+2. **Starting again creates no duplicate seat:** after a second run of the start script each seat it starts has
+   exactly one running wrapper (you are not one of them: your human started you, so you have none), the roster, roles and files are unchanged, and a second run of this wizard stops before any change (the team folder is not empty, W8).
 3. **Stopping and restarting one seat affects only that seat of that team** (W11): the other seats stay alive in
    `status`, another team with the same seat names is untouched, and the restarted seat answers a fresh request under
    its own name.

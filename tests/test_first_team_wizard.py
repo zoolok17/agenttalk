@@ -5027,6 +5027,23 @@ def test_9_the_lead_knows_its_seat_name_for_every_agenttalk_command(shape_index,
     assert f"$env:AGENTTALK_SELF = '{lead}'" in start_again, start_again
 
 
+# #1011 item 8 (the review bot on #1010, 4801861992): W10 asked that "each seat has exactly one running wrapper",
+# but the lead is started by the person and has no wrapper, so the check could never pass as written. It now counts
+# only the seats the start script starts, and names the lead as the one without a wrapper.
+RULE_WRAPPER_COUNT = "each seat it starts has exactly one running wrapper (you are not one of them"
+
+
+@pytest.mark.parametrize("shape_index", [0, 1, 2, 3])
+def test_6_the_done_check_counts_wrappers_only_for_the_seats_the_start_script_starts(shape_index, tmp_path) -> None:
+    shape = _table("shapes")[shape_index]
+    lead, *workers = [name.strip() for name in shape["Seats"].split(",")]
+    script = _render_files(tmp_path / "t", shape, "auto")[tmp_path / "t" / "start-team.ps1"]
+    started = re.findall(r"^Add-Seat '([^']+)'", script, re.M)
+    assert sorted(started) == sorted(workers) and lead not in started, started  # the seats a wrapper is counted for
+    prose = _prose()
+    assert RULE_WRAPPER_COUNT in prose and "each seat has exactly one running wrapper" not in prose
+
+
 # #1011 item 3: the hand-over had a "Start it" line and a "Start me again" line but no step after a reboot that said
 # which assistant to start as the lead, where, and in what order. One line now does: the lead first (the same
 # assistant, in <team>\lead, with the fresh-shell recipe of "Start me again"), then the workers' start script, then a
