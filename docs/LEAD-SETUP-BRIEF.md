@@ -543,7 +543,7 @@ if ((Test-Path -LiteralPath $Scratch -PathType Container) -and @(Get-ChildItem -
 step needs it after the store exists. Run this block right after the folder check, in the same terminal, with W1's
 full path of Git for `<git>`: it makes a throwaway repository in a new folder inside the temporary folder that the
 folder check looked at (`TMP`, or `TEMP` when `TMP` is not set), asks Git whether it is a repository and for its
-status, and removes the folder whether the trial passes or fails. If neither is set, or the trial fails, it stops:
+status, and tries to remove the folder whether the trial passes or fails. If neither is set, the trial fails, or the folder cannot be removed, it stops:
 tell your human what it says and change nothing. Skip this block for a team without a Codex seat.
 
 <!-- wizard:git-trial -->
@@ -568,7 +568,10 @@ try {
     }
 } catch { $Why = "Git could not be run ($($_.Exception.Message))" } finally {
     Remove-Item -LiteralPath $Trial -Recurse -Force -ErrorAction SilentlyContinue
-    if (Test-Path -LiteralPath $Trial) { throw "The Git trial folder could not be removed. Remove the remaining folder: $Trial" }
+    if (Test-Path -LiteralPath $Trial) {
+        if ($Why) { $Why = "Git trial failed: $Why. " }
+        throw "${Why}The Git trial folder could not be removed. Remove the remaining folder: $Trial"
+    }
 }
 if ($Why) { throw "Git cannot work in a new repository: $Why. Nothing was changed; fix Git, or give the full path of a Git that works, then run this trial again." }
 'Git works in a new repository.'

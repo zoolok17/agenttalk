@@ -1359,6 +1359,9 @@ def test_2_git_trial_stops_when_cleanup_leaves_a_folder(lead, tmp_path, fails) -
     assert run.returncode != 0 and str(lead.temp / folder) in out, out
     assert "remove" in out.lower() and "Nothing was changed" not in out, out
     assert "Git works in a new repository" not in out and _tree(lead.team) == [], out
+    if fails:
+        assert "git status did not report a clean new repository (exit 7)" in out, out
+    assert "or the folder cannot be removed" in " ".join(_prose().split())
 
 
 BAD_GITS = {
