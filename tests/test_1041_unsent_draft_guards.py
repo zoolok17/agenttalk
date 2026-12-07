@@ -171,6 +171,22 @@ def test_notice_without_operator_recipient_is_not_sent(task_draft, monkeypatch, 
     assert not [m for m in store.valid_messages() if m.meta.get("stray_reply_draft") == "true"]
 
 
+@pytest.mark.parametrize("recipient", [None, "builder"])
+def test_unknown_draft_without_other_recipient_is_not_notified(tmp_path, monkeypatch, recipient):
+    store = Store(tmp_path)
+    store.init(["lead", "builder"])
+    question = store.send(sender="lead", recipient="builder", kind="question", body="question")
+    draft = reply_transport.reply_draft_path(store, "builder", question.id)
+    draft.parent.mkdir(parents=True, exist_ok=True)
+    draft.write_text("unsent", encoding="utf-8")
+    assert unsent_drafts.eligible_task(store, "builder", draft) is None
+    monkeypatch.setattr(store, "operator_facing", lambda: recipient)
+    monkeypatch.setattr(store, "sole_lead", lambda: None)
+    monkeypatch.setattr(loop, "_notify_stray_reply_draft", lambda *a, **k: pytest.fail("notification attempted"))
+    assert not unsent_drafts.notify_unknown(store, "builder", draft)
+    assert not [m for m in store.valid_messages() if m.meta.get("stray_reply_draft") == "true"]
+
+
 def test_changed_draft_is_rechecked_before_offer(task_draft):
     store, _, draft = task_draft
     digest = unsent_drafts.discover(store, "builder", draft, now=1000)["sha256"]
