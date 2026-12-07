@@ -421,6 +421,9 @@ Write out, before you change anything:
 - the two lines of W3's files-above block. When they name a file, say that every Claude seat and you will also read
   it, and that your human decides: move it themselves, choose another team folder, or go on with it. When they name a
   place that was not checked, say so; it is not "none found". Never move, edit or overwrite such a file yourself.
+  **Whenever the team folder changes before the yes, run W3's files-above block again** for the new folder (in W6, or
+  here when your human chooses another one), and put its two new lines in the plan in place of the old ones: the list
+  of another folder never goes into the plan.
 
 <!-- wizard:plan -->
 ```text

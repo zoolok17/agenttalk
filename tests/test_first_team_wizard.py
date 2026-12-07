@@ -1871,6 +1871,29 @@ def test_2_instruction_files_above_the_team_folder_are_listed_and_nothing_change
     assert empty == {"found": [], "unchecked": []}, empty
 
 
+# The Codex reviewer on #1011 slice 2 (P2): W6 chooses the team folder after W3, and W7 offers another one after the
+# list, but nothing ran W3 again, so the plan could carry the list of another folder. The lead now scans again
+# whenever the team folder changes before the yes, and the plan carries the list of the folder chosen last.
+RULE_RESCAN = "**Whenever the team folder changes before the yes, run W3's files-above block again**"
+
+
+def _plan_files_above(chosen: list[Path], tmp_path: Path) -> dict:
+    """The plan's <files above> as the lead fills it after the team folder was, in turn, each of `chosen`: W3 scanned
+    the first; under the rescan rule the lead scans each new one again and keeps the last list."""
+    return _files_above(chosen[-1] if RULE_RESCAN in _prose() else chosen[0], tmp_path)[0]
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the files-above block is PowerShell; checked on Windows")
+def test_7_the_plan_carries_the_files_above_list_of_the_team_folder_chosen_last(tmp_path) -> None:
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    (second / "CLAUDE.md").write_text("someone's own rules\n", encoding="utf-8")
+    assert _files_above(first / "team", tmp_path)[0] == {"found": [], "unchecked": []}  # what W3 showed first
+    chosen = [first / "team", second / "team"]  # then the person chose a team folder in the second parent
+    assert _plan_files_above(chosen, tmp_path) == {"found": [str(second / "CLAUDE.md")], "unchecked": []}
+
+
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the files-above block is PowerShell; checked on Windows")
 @pytest.mark.parametrize("where", ["a folder above the team folder", "a .claude folder above it"])
 def test_2_a_link_above_the_team_folder_is_listed_as_not_checked_and_never_followed(where, tmp_path) -> None:
