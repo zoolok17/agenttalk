@@ -14252,6 +14252,9 @@ def cmd_reply(args: argparse.Namespace) -> int:
                 meta=meta,
             )
             published = True
+    except store_mod.RescindedResponseRefused as exc:
+        sys.stderr.write(f"agenttalk reply: {exc}.\n")
+        return 3
     except ValueError as exc:
         sys.stderr.write(f"agenttalk reply: {exc}.\n")
         return 2
@@ -15724,6 +15727,7 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
                     supervisor_launch_nonce: str | None = None,
                     lifecycle_log: object | None = None,
                     reply_shell: str = "powershell",
+                    draft_reply_shell: str | None = None,
                     reply_invocation: str | None = None,
                     source: bool = False,
                     turn_events: bool = False) -> int:
@@ -15882,6 +15886,7 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
             min_interval=min_interval, render=render, heartbeat=heartbeat,
             persist=lambda st: wsession.save_session(store, agent, st),
             reply_shell=reply_shell,
+            draft_reply_shell=draft_reply_shell,
             reply_invocation=reply_invocation,
             source=source,
             turn_watchdog=turn_watchdog,
@@ -16841,6 +16846,9 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
                 None,
             ),
             reply_shell=reply_shell,
+            draft_reply_shell=(None if _wprompt.strict_reply_required(args.cli, argv) and not reply_invocation
+                               else _sup.resolve_draft_reply_shell(
+                                   sup_cfg, cfg_agent, cli=args.cli, strict=bool(reply_invocation))),
             reply_invocation=reply_invocation,
             source=runtime_mode == "source",
             turn_events=_turn_events_wanted(args),
@@ -17546,6 +17554,9 @@ def cmd_dead_letter(args: argparse.Namespace) -> int:
                     advice = attention + _requeue_route(args, orig)
             sys.stderr.write(f"agenttalk dead-letter requeue: {pc.line(str(e))} {advice}\n")
             return 2
+        except store_mod.RescindedResponseRefused as e:
+            sys.stderr.write(f"agenttalk dead-letter requeue: {pc.line(str(e))}\n")
+            return 3
         except (ValueError, FileNotFoundError) as e:
             sys.stderr.write(f"agenttalk dead-letter requeue: {pc.line(str(e))}\n")
             return 2
@@ -19489,6 +19500,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     presc = sub.add_parser(
         "rescind",
+        description="Withdraw a request. Later task responses and review results are refused with exit 3.",
         help="Mark one of your own tracked requests as no-longer-current. "
              "Transcript-visible; the thread becomes closed-superseded, a "
              "peer blocked in `wait --to-request` wakes with exit 3, and "
@@ -21420,6 +21432,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     prpl = sub.add_parser(
         "reply",
+        description="Reply to a message. A task response or review result to a rescinded request "
+        "is refused with exit 3.",
         help="Reply to the most recent received message. Auto-derives "
              "recipient (= sender of last message) and echoes request_id "
              "for correlation. Use --meta to override / extend defaults.",
@@ -21971,6 +21985,9 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         sys.stderr.write("\nagenttalk: interrupted\n")
         return 130
+    except store_mod.RescindedResponseRefused as e:
+        sys.stderr.write(f"agenttalk: {e}\n")
+        return 3
     except (ValueError, FileNotFoundError, OSError) as e:
         sys.stderr.write(f"agenttalk: {e}\n")
         return 2

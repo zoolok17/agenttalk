@@ -59,6 +59,27 @@ def _exact_path_note(path: object) -> list[str]:
     ]
 
 
+def quote_reply_argument(value: str, dialect: str) -> str | None:
+    """Return one literal shell argument, or no command for unsafe evidence."""
+    if not isinstance(value, str) or any(unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") for c in value):
+        return None
+    if dialect == "powershell":
+        for quote in "'\u2018\u2019\u201a\u201b":
+            value = value.replace(quote, quote * 2)
+        return "'" + value + "'"
+    if dialect == "bash":
+        return "'" + value.replace("'", "'\\''") + "'"
+    return None
+
+
+def strict_reply_required(cli: str, argv: list[str]) -> bool:
+    if cli != "claude":
+        return False
+    modes = [argv[i + 1] for i, arg in enumerate(argv[:-1]) if arg == "--permission-mode"]
+    modes += [arg.split("=", 1)[1] for arg in argv if arg.startswith("--permission-mode=")]
+    return bool(modes) and any(mode != "bypassPermissions" for mode in modes)
+
+
 def strict_reply_invocation(cli: str, argv: list[str], agenttalk_py: object, *, source: bool = False) -> str | None:
     """The bash invocation with the interpreter's literal path, for a Claude seat launched in a permission mode
     other than ``bypassPermissions`` (#822); None keeps the usual forms.
@@ -70,11 +91,9 @@ def strict_reply_invocation(cli: str, argv: list[str], agenttalk_py: object, *, 
     for it, keeps the usual form."""
     if cli != "claude" or not isinstance(agenttalk_py, str):
         return None
-    modes = [argv[i + 1] for i, arg in enumerate(argv[:-1]) if arg == "--permission-mode"]
-    modes += [arg.split("=", 1)[1] for arg in argv if arg.startswith("--permission-mode=")]
     # Any mode but bypass gets the written-out path: it runs in bypass too, so a launch that names two modes
     # can only lose the byte-identical text, never the reply.
-    if not modes or all(mode == "bypassPermissions" for mode in modes):
+    if not strict_reply_required(cli, argv):
         return None
     if not os.path.isabs(agenttalk_py) or not os.path.isfile(agenttalk_py):
         return None
@@ -353,6 +372,30 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
         out += ["== LESSONS TO CHECK ==", lessons]
     if relay_notice:
         out += [relay_notice, ""]
+    reminder = record.get("unsent_task_draft")
+    if isinstance(reminder, dict):
+        task_id, draft_path = reminder.get("task_id"), reminder.get("path")
+        out += [
+            "== UNSENT TASK DRAFT ==",
+            "This is advice from a snapshot. Inspect the older draft and send it only if it is a completed "
+            "answer, adding any required task metadata. Still handle the current message.",
+            f"Draft: {pc.line(str(draft_path))}",
+        ]
+        dialect = "bash" if reply_invocation else reminder.get("dialect", reply_shell)
+        values = [seat, task_id, draft_path]
+        quoted = [quote_reply_argument(v, dialect) for v in values]
+        if all(q is not None for q in quoted):
+            if reply_invocation:
+                invocation = reply_invocation
+            elif dialect == "bash":
+                invocation = '"$AGENTTALK_PY"' + ("" if source else " -I") + " -m agenttalk"
+            else:
+                invocation = '& "$env:AGENTTALK_PY" -m agenttalk'
+            out.append(f"  {invocation} reply --from {quoted[0]} --to-id {quoted[1]} "
+                       f"--kind 'task-response' --file {quoted[2]} --meta 'status=done'")
+        else:
+            out.append("No ready command is shown because the shell or path is not safely known.")
+        out.append("")
     owed = record.get("owed_action")
     if isinstance(owed, dict):
         out += [
@@ -409,7 +452,8 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
                 f"  {_shown_path(reply_draft['path'])}",
             ] + _exact_path_note(reply_draft["path"]) + [
                 "If your harness can run shell commands you may INSTEAD use the reply "
-                "command below. Use ONE channel, never both.",
+                "command below. Use ONE channel for THIS inbound message, never both; an older task draft "
+                "is a separate obligation.",
             ]
         out += ["== HOW TO REPLY TO THIS MESSAGE" + (" ==" if anchor is None else " (exact form) ==")]
         if anchor is None:
