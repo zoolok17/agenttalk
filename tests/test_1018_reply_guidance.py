@@ -502,3 +502,16 @@ def test_review_hint_only_for_a_request_addressed_to_the_answering_seat(tmp_path
     assert _main(store, *to_lead, "--kind", "task-response", "--meta", "status=rejected") == 2
     error = capsys.readouterr().err
     assert "A task reply takes" in error and "--kind review-result" not in error
+
+
+def test_send_by_in_reply_to_to_another_seat_keeps_the_task_line(tmp_path, capsys):
+    # the in_reply_to anchor gives only the request id: the hint checks the seat the send really goes to (#1040)
+    store = Store(tmp_path)
+    store.init(["lead", "worker", "observer"])
+    store.set_role("lead", "lead")
+    opener = _review_request(store, "rq-wrong-seat")
+    to_observer = ["send", "--from", "worker", "--to", "observer", "--meta", f"in_reply_to={opener.id}"]
+    assert _main(store, *to_observer, "--kind", "task-response", "--meta", "status=rejected") == 2
+    error = capsys.readouterr().err
+    assert "A task reply takes" in error and "--kind review-result" not in error
+    assert not store.messages_for("observer")
