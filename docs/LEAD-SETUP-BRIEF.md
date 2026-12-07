@@ -259,6 +259,49 @@ Set-Location -LiteralPath '<team>'
   check which folders outside that account's own profile it can write to (another drive's root can be writable for
   every account). This wizard reports and checks nothing about it.
 
+**Instruction files above the team folder.** Claude Code also reads instruction files in every folder above the one
+it starts in, so a file above `<team>` reaches every Claude seat and you. Run this block; it only looks (it opens,
+moves or changes no file and starts no program) and you carry the two lines it prints into the plan (W7). From the
+drive down, it looks in each folder above `<team>` for `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`,
+`.claude\CLAUDE.md` and `.claude\rules` (Codex reads an `AGENTS.md` above only when a seat's Git repository starts
+above it; that is from the vendors' documentation, not checked here). Like W8 it follows no link: a link, and a place
+it could not read, is listed as not checked, and for a folder on the way, so is everything below it; neither is "none
+found". Finding a file does not stop the wizard. This is not proof that every instruction or setting a tool reads was
+found: your human's own user-wide settings, and anything a tool reads from elsewhere, are not looked at.
+
+<!-- wizard:files-above -->
+```powershell
+$Team = '<team>'
+$Found = @(); $Unchecked = @()
+# What is at a path, without following a link: none, link, unreadable or there.
+function Get-Kind([string]$Path) {
+    $Item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue -ErrorVariable Problem
+    if ($Problem -and $Problem[0].Exception -isnot [System.Management.Automation.ItemNotFoundException]) { return 'unreadable' }
+    if (-not $Item) { return 'none' }
+    if ($Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { return 'link' }
+    'there'
+}
+$Above = @()
+for ($Up = [System.IO.Path]::GetDirectoryName($Team); $Up; $Up = [System.IO.Path]::GetDirectoryName($Up)) { $Above = @($Up) + $Above }
+foreach ($Folder in $Above) {
+    $Kind = Get-Kind $Folder
+    if ($Kind -eq 'none') { break }  # a missing folder: nothing below it exists either
+    if ($Kind -ne 'there') { $Unchecked += "$Folder ($(if ($Kind -eq 'link') { 'a link, not followed' } else { 'it could not be read' }), and nothing below it was looked at)"; break }
+    $Claude = 'none'
+    foreach ($Name in 'CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', '.claude', '.claude\CLAUDE.md', '.claude\rules') {
+        if ($Name -like '.claude\*' -and $Claude -ne 'there') { continue }
+        $Path = Join-Path $Folder $Name
+        $Kind = Get-Kind $Path
+        if ($Name -eq '.claude') { $Claude = $Kind }
+        if ($Kind -eq 'link') { $Unchecked += "$Path (a link, not followed)" }
+        elseif ($Kind -eq 'unreadable') { $Unchecked += "$Path (it could not be read)" }
+        elseif ($Kind -eq 'there' -and $Name -ne '.claude') { $Found += $Path }
+    }
+}
+"Instruction files above $($Team): " + $(if ($Found) { $Found -join '; ' } else { 'none found' })
+'Not checked: ' + $(if ($Unchecked) { $Unchecked -join '; ' } else { 'nothing' })
+```
+
 ### W4. The ten team questions
 
 Ask each question with its proposed default. "Accept all defaults" is one answer.
@@ -363,7 +406,10 @@ Write out, before you change anything:
 - the exact launch line of each seat, with its full program path and, for a Claude seat, its `--permission-mode`,
   and what that line allows (a Codex seat can also write in the computer's temporary folders: say so);
 - for any team other than the mixed one, the words "not verified" next to the team's shape;
-- for a single-vendor team, the review rule of W12, including the approval line.
+- for a single-vendor team, the review rule of W12, including the approval line;
+- the two lines of W3's files-above block. When they name a file, say that every Claude seat and you will also read
+  it, and that your human decides: move it themselves, choose another team folder, or go on with it. When they name a
+  place that was not checked, say so; it is not "none found". Never move, edit or overwrite such a file yourself.
 
 <!-- wizard:plan -->
 ```text
@@ -376,12 +422,14 @@ Commands, in order: <commands>
 Files: <files>
 Folders a seat may write to: <folders>
 Launch lines: <launch lines>
+Instruction files above the team folder: <files above>
 Nothing is set up and nothing is started until you say yes.
 ```
 
 Leave out the `(<mark>)` when the mark is "none". `<review rule>` is "review by the other tool" for a mixed team, and the
 single-vendor block of W13 for a single-vendor team. `<notes>` is the Codex-lead note of W12 for a team with a Codex
-lead, and "none" otherwise. Then wait for your human's yes. A yes to the plan is not permission for
+lead, and "none" otherwise. `<files above>` is the two lines of W3's files-above block, with your human's decision
+when they name a file or a place that was not checked. Then wait for your human's yes. A yes to the plan is not permission for
 any seat, or for you, to widen a permission.
 
 ### W8. Build, only after the yes

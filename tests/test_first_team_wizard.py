@@ -428,7 +428,7 @@ def test_1_no_powershell_example_of_the_guide_runs_a_filled_value(tmp_path) -> N
     canaries = [str(p) for p in tmp_path.rglob(f"{CANARY}*")]
     assert not canaries and not (REPO / CANARY).exists(), canaries
     assert not problems, problems
-    assert len(ran) == 25, ran  # every block of the guide that takes a value (28 blocks, 3 take none)
+    assert len(ran) == 26, ran  # every block of the guide that takes a value (29 blocks, 3 take none)
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's commands are PowerShell; checked on Windows")
@@ -1738,6 +1738,104 @@ LOOKUP_SPY = (
 
 def _lookups(log: Path) -> list[str]:
     return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+
+
+# #1011 item 5 (the review bot on #1010, 4799524963; the maintainers' read 7443947344): Claude Code reads instruction
+# files in every folder above the one it starts in, so a file above the team folder reached every Claude seat and the
+# lead, and nothing said so. W3 now lists them, read only, from the drive down, following no link; a link or a place it
+# could not read is listed as not checked, never as "none found"; W7's plan carries both lines and the person decides.
+DENY_SPY = (
+    "function global:Get-Item { [CmdletBinding()] param([string]$LiteralPath, [switch]$Force) "
+    "[System.IO.File]::AppendAllText($env:LOOKUP_LOG, $LiteralPath + [Environment]::NewLine); "
+    "if ($LiteralPath -eq $env:DENY_PATH) { $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new("
+    "[System.UnauthorizedAccessException]::new('Access is denied.'), 'Denied', 'PermissionDenied', $LiteralPath)); "
+    "return } Microsoft.PowerShell.Management\\Get-Item -LiteralPath $LiteralPath -Force:$Force }"
+)
+
+
+def _files_above(team: Path, tmp_path: Path, deny: Path | None = None) -> tuple[dict, list[str]]:
+    """W3's files-above block, filled with `team` and run by the real PowerShell under a lookup spy that refuses
+    `deny` as unreadable. Returns its two lists (only what lies in `tmp_path`) and every path it looked up."""
+    log = tmp_path / "lookups.log"
+    env = {**_script_env(tmp_path), "LOOKUP_LOG": str(log), "DENY_PATH": str(deny or "")}
+    script = _fill(_block("files-above"), _script_values({"team": str(team)}))
+    run = subprocess.run(  # noqa: S603
+        ["pwsh", "-NoProfile", "-NonInteractive", "-Command", f"{DENY_SPY}; {script}"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
+    lines = dict(line.split(": ", 1) for line in run.stdout.splitlines() if ": " in line)
+    found = lines[f"Instruction files above {team}"].split("; ")  # the first line names the team folder
+    unchecked = lines["Not checked"].split("; ")
+    mine = {"found": [p for p in found if p.startswith(str(tmp_path))]}
+    mine["unchecked"] = [p for p in unchecked if p.startswith(str(tmp_path))]
+    return mine, _lookups(log)
+
+
+def _bytes(folder: Path) -> dict:
+    return {str(p): (p.read_bytes() if p.is_file() else None) for p in sorted(folder.rglob("*"))}
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the files-above block is PowerShell; checked on Windows")
+def test_2_instruction_files_above_the_team_folder_are_listed_and_nothing_changes(tmp_path) -> None:
+    a, b = tmp_path / "a", tmp_path / "a" / "b"
+    for rel in ("a\\CLAUDE.md", "a\\AGENTS.md", "a\\b\\CLAUDE.local.md", "a\\b\\.claude\\CLAUDE.md"):
+        path = _inside(tmp_path, rel)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("someone's own rules\n", encoding="utf-8")
+    (b / ".claude" / "rules").mkdir()
+    (b / ".claude" / "rules" / "x.md").write_text("a rule\n", encoding="utf-8")
+    before = _bytes(a)
+    result, _ = _files_above(b / "team", tmp_path)
+    names = ["CLAUDE.md", "AGENTS.md", "b\\CLAUDE.local.md", "b\\.claude\\CLAUDE.md", "b\\.claude\\rules"]
+    assert result == {"found": [str(_inside(a, name)) for name in names], "unchecked": []}, result  # drive down
+    assert _bytes(a) == before and not (b / "team").exists()  # only looked: no file opened, moved or made
+    plan = _block("plan")
+    assert "Instruction files above the team folder: <files above>" in plan  # W7 carries both lines
+    assert "and that your human decides: move it themselves, choose another team folder, or go on" in _prose()
+    empty, _ = _files_above(tmp_path / "x" / "team", tmp_path)  # control: nothing above (in this test's folder)
+    assert empty == {"found": [], "unchecked": []}, empty
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the files-above block is PowerShell; checked on Windows")
+@pytest.mark.parametrize("where", ["a folder above the team folder", "a .claude folder above it"])
+def test_2_a_link_above_the_team_folder_is_listed_as_not_checked_and_never_followed(where, tmp_path) -> None:
+    a = tmp_path / "a"
+    if where == "a folder above the team folder":
+        (tmp_path / "real" / "b").mkdir(parents=True)
+        (tmp_path / "real" / "CLAUDE.md").write_text("rules\n", encoding="utf-8")
+        _junction(a, tmp_path / "real")
+        result, looked = _files_above(a / "b" / "team", tmp_path)
+        assert result == {"found": [], "unchecked": [f"{a} (a link, not followed, and nothing below it was looked at)"]}
+    else:
+        (a / "CLAUDE.md").parent.mkdir(parents=True)
+        (a / "CLAUDE.md").write_text("rules\n", encoding="utf-8")
+        (tmp_path / "real-claude" / "CLAUDE.md").parent.mkdir(parents=True)
+        (tmp_path / "real-claude" / "CLAUDE.md").write_text("rules\n", encoding="utf-8")
+        _junction(a / ".claude", tmp_path / "real-claude")
+        result, looked = _files_above(a / "team", tmp_path)
+        assert result == {"found": [str(a / "CLAUDE.md")], "unchecked": [f"{a / '.claude'} (a link, not followed)"]}
+    link = a if where == "a folder above the team folder" else a / ".claude"
+    assert not [path for path in looked if path.startswith(f"{link}\\")], looked  # nothing below the link
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the files-above block is PowerShell; checked on Windows")
+@pytest.mark.parametrize("where", ["a folder above the team folder", "a file above it"])
+def test_2_a_place_above_the_team_folder_that_cannot_be_read_is_not_checked_not_none(where, tmp_path) -> None:
+    a = tmp_path / "a"
+    (a / "b").mkdir(parents=True)
+    (a / "CLAUDE.md").write_text("rules\n", encoding="utf-8")
+    (a / "b" / "AGENTS.md").write_text("rules\n", encoding="utf-8")
+    if where == "a folder above the team folder":
+        result, _ = _files_above(a / "b" / "team", tmp_path, deny=a)
+        assert result == {"found": [], "unchecked": [f"{a} (it could not be read, and nothing below it was looked at)"]}
+    else:
+        result, _ = _files_above(a / "b" / "team", tmp_path, deny=a / "CLAUDE.md")
+        found, unchecked = [str(a / "b" / "AGENTS.md")], [f"{a / 'CLAUDE.md'} (it could not be read)"]
+        assert result == {"found": found, "unchecked": unchecked}, result
 
 
 # The review bot on #1010: the check started at <team>\seats and never looked at <team> itself, so a team folder that
