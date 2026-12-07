@@ -916,7 +916,9 @@ def derive_threads(
         # already handled the thread and existing closure paths stay
         # untouched. The barrier is unaffected — `check --to-request`
         # computes supersession from the log, not from view labels.
-        superseding = _find_superseding_rescind(group, requester, opener.id)
+        # A task broadcast is rescinded as one request (#1042): anchored to its first copy, as the sender's row and
+        # the lead's result are, so a copy delivered later (by --resume) is superseded too.
+        superseding = _find_superseding_rescind(group, requester, copies[0].id if copies else opener.id)
         if superseding is not None and rid not in closed_rids:
             state = "closed-superseded"
 
