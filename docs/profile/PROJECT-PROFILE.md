@@ -119,7 +119,7 @@ from one at the top of the file; this version does not record that. "Lines" are 
 Rows 4 and 10 are one import seen by two rules. In the first trial a reviewer would have acted on 7 of its 21 breaches,
 not on 4, and was unsure on 10; those judgements are in the trial's files, not repeated here.
 
-Modules that no area names: none (checked against the 129 modules of master). Rows `observed` cannot become `confirmed`
+Modules that no area names: none (checked against the 130 modules of master). Rows `observed` cannot become `confirmed`
 without a written reason.
 
 ## Reader note

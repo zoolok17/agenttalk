@@ -38,6 +38,8 @@ def rank(root: Path, path: Path) -> int:
         return 80
     if relative.startswith("state/lane-") and relative.endswith(".cleanup.lock"):
         return 90
+    if relative.startswith("state/") and relative.endswith(".unsent-drafts.lock"):
+        return 95
     if relative.startswith("closes/"):
         return 120
     if relative.endswith(".lead-loop-lease.lock"):

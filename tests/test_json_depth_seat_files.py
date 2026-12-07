@@ -409,9 +409,10 @@ NOT_COVERED = {
     ".waiting.lock": "a lock file; its small owner record is read with a 4,096-byte limit",
     ".lead-loop-lease.lock": "a lock file; its small owner record is read with a 4,096-byte limit",
     ".lead-routine.lock": "a lock file; its small owner record is read with a 4,096-byte limit",
+    ".unsent-drafts.lock": "a lock file; its small owner record is read with a 4,096-byte limit",
     'folder "codex-home"': "the seat's own Codex home folder, not agenttalk state",
     'folder "drafts"': "the wrapper's own reply drafts and ledger, with their own rebuild path",
-    'folder "reply-drafts"': "reply drafts are Markdown, not JSON",
+    'folder "reply-drafts"': "drafts are Markdown; their bounded recovery records have separate tests",
     "folder _te.default_turn_events_root(store.root)": "turn events: left out; the optional journal has its own "
     "stream readers, which skip a too-deep streams.jsonl line instead of switching the journal off "
     "(#997, covered in test_turn_events.py)",
