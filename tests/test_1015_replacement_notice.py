@@ -241,7 +241,7 @@ def test_notice_after_success_even_quiet_and_not_after_refusal(bus, capsys):
     published = next(m for m in bus.valid_messages() if m.meta.get("supersedes") == "tk-old")
     assert out.out == published.meta["request_id"] + "\n"
     assert "Replacing a request does not cancel it." in out.err
-    assert "rescind --to-request tk-old." in out.err
+    assert "`agenttalk rescind --to-request tk-old`." in out.err
     assert "Replacing a request" not in out.out
     assert run(bus, *args) != 0
     out = capsys.readouterr()

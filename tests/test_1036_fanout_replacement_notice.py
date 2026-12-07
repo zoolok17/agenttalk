@@ -1,6 +1,8 @@
 """Replacement reminders also cover task fan-outs."""
 
 import json
+import re
+import shlex
 from dataclasses import replace
 
 import pytest
@@ -93,7 +95,27 @@ def test_broadcast_replacement_notice_follows_durable_write(bus, capsys, monkeyp
     assert len(written) == (0 if outcome == "none" else 1)
     assert output.err.count("Replacing a request does not cancel it.") == bool(written)
     if written:
-        assert "rescind --to-request old." in output.err
+        assert "`agenttalk rescind --to-request old`." in output.err
+
+
+@pytest.mark.parametrize("sender", ["task", "broadcast"])
+def test_printed_rescind_command_can_cancel_old_request(bus, capsys, monkeypatch, sender):
+    assert task(bus, "old") == 0
+    capsys.readouterr()
+    if sender == "task":
+        assert task(bus, "new", "worker", "--supersedes", "old") == 0
+    else:
+        assert fanout(bus, "new", "--meta", "supersedes=old", "--to-role", "worker") == 0
+    notice = capsys.readouterr().err
+    match = re.search(r"`([^`]+)`\.", notice)
+    assert match, notice
+    argv = shlex.split(match.group(1))
+    assert argv[0] == "agenttalk" and argv[1:] == ["rescind", "--to-request", "old"]
+    monkeypatch.setenv("AGENTTALK_SELF", "lead")
+    assert cli.main(["--root", str(bus.root), *argv[1:]]) == 0
+    capsys.readouterr()
+    assert run(bus, "check", "--for", "worker", "--to-request", "old", "--json") == 3
+    assert json.loads(capsys.readouterr().out)["state"] == "superseded"
 
 
 def test_replaced_fanout_reminder_for_each_member_and_requester(bus, capsys):
