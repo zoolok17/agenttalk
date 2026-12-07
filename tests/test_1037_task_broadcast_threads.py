@@ -350,3 +350,25 @@ def test_audience_pending_and_result_follow_the_copies_actually_delivered(tmp_pa
     last = answer(store, delivered[-1], status="done")
     assert result(store) == (min(store.valid_messages(), key=lambda m: m.id), last)
     assert sender_view(store, cursor=last.id) == ("closed", delivered, delivered, [])
+
+
+def test_a_copy_resumed_after_the_rescind_is_superseded_too(tmp_path, capsys, monkeypatch):
+    """The review bot's P1 on #1042: a partial fan-out is rescinded, then --resume delivers the missing copy. The
+    rescind covers the whole request, so the late copy's member owes nothing: its row is closed-superseded and its
+    check exits 3, like every other row of the request."""
+    store = Store(tmp_path)
+    store.init(["lead", "alpha", "beta"])
+    store.set_role("lead", "lead")
+    for seat in ("alpha", "beta"):
+        store.write_health(seat, {"state": "running", "agenttalk_version": "0.88.0"})
+    monkeypatch.setattr(Store, "send", failing_send(2))
+    assert run(tmp_path, "broadcast", "--from", "lead", "--all", "--kind", "task", "--meta", f"request_id={RID}",
+               "-m", "work", "--quiet") == 5
+    monkeypatch.undo()
+    assert run(tmp_path, "rescind", "--from", "lead", "--to-request", RID, "-m", "stop", "--quiet") == 0
+    assert run(tmp_path, "broadcast", "--from", "lead", "--resume", RID, "--quiet") == 0
+    assert sorted(m.recipient for m in store.valid_messages() if m.kind == "task") == ["alpha", "beta"]
+    assert {seat: row(store, seat).state for seat in ("lead", "alpha", "beta")} == dict.fromkeys(
+        ("lead", "alpha", "beta"), "closed-superseded")
+    assert run(tmp_path, "check", "--for", "beta", "--to-request", RID) == 3
+    assert result(store) is None
