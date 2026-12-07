@@ -986,18 +986,12 @@ _SHORT_FOLDERS: dict = {}
 
 
 @pytest.fixture
-def tmp_path(tmp_path_factory, request) -> Path:
-    """This file's tmp_path: the next fresh short folder in pytest's base folder (one allocator per process)."""
+def tmp_path(tmp_path_factory) -> Path:
+    """This file's tmp_path: the next fresh short folder in pytest's base folder (one allocator per process). The run
+    reports the base's length and the room a team folder name has once, also under xdist (conftest.py's summary)."""
     base = tmp_path_factory.getbasetemp()
     if base not in _SHORT_FOLDERS:
         _SHORT_FOLDERS[base] = ShortFolders(base)
-        reporter = request.config.pluginmanager.get_plugin("terminalreporter")  # absent in an xdist worker
-        if reporter is not None:  # once per run: the base's length and the room a team folder name has
-            folder = len(str(base / "w000"))
-            reporter.write_line(
-                f"wizard tests: base folder {len(str(base))} characters, each case's folder {folder}; "
-                f"a team folder named in it has {158 - folder - 1} characters within the 158 limit"
-            )
     return _SHORT_FOLDERS[base].make()
 
 
