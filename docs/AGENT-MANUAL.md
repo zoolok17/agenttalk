@@ -23,7 +23,7 @@ Membership, roles, the operator-facing liaison, and group makeup change over tim
 - `send` - one message to one agent (`--from --to --kind --subject --meta --message/--file`).
 - `recv` / `drain` - read your queued messages; `drain` = `recv --ack` (advances the cursor to newest).
 - `wait` - block until a new message arrives, then print it (the listen-loop primitive).
-- `reply` - without an anchor, answer the most recent received message; use `--to-request` for the current obligation in a thread, or `--to-id` for one specific message. If a task is re-sent before its first answer, one of the two deliveries has no landed proof. A task response or review result to a rescinded request is refused with exit 3.
+- `reply` - without an anchor, answer the most recent received message; use `--to-request` for the current obligation in a thread, or `--to-id` for one specific message. A broadcast member's `--to-request` answer targets the newest message received from the broadcaster. If a task is re-sent before its first answer, one of the two deliveries has no landed proof. A task response or review result to a rescinded request is refused with exit 3.
 - `ack` - advance your cursor, or close a thread with `--to-request`.
 - `broadcast` - fan out one message to a group/role/`--all`.
 - `threads --for $SELF` - see open request/reply threads (reply-waiting / owed-inbound / open-outbound / closed). Run before declaring done or going idle.

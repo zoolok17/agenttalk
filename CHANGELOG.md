@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A broadcast member's `reply --to-request` now answers the newest message received from the broadcaster, even when another member sent a later side note (#1031).
+
 - **Acceptance reads original Git objects (#887).** Project verification ignores replacement refs and legacy graft files when reading files and history. Shallow clones still work; identity mismatch guidance now notes shallow history. Plans prepared with replacement refs or grafts must be prepared again.
 
 - **Agent startup and supervisor checks now share the gateway's model name (#1009).** Before, changing
