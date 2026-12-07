@@ -376,21 +376,47 @@ def test_lead_skill_twins_name_read_stage():
 
 # #1039: the last round on the hint. The send path finds the review request too, and the hint names only the
 # status/verdict pairs a review-result accepts (work_tags.REVIEW_PAIRS); following any of them is accepted.
-EVIDENCE = ["risk_class=none", "release_blocker=no", "tests_referenced=t", "tests_executed=t",
-            "evidence=e", "residual_risk=none", "na_reason=a test review"]
+EVIDENCE = [
+    "risk_class=none",
+    "release_blocker=no",
+    "tests_referenced=t",
+    "tests_executed=t",
+    "evidence=e",
+    "residual_risk=none",
+    "na_reason=a test review",
+]
 HINT_PAIR = r"--meta status=([\w-]+) --meta verdict=(\w+)"
 
 
 def _review_request(store, rid):
-    return store.send(sender="lead", recipient="worker", kind="review-request", body="review",
-                      meta={"request_id": rid, "work_item": "sample", "stage": "read"})
+    return store.send(
+        sender="lead",
+        recipient="worker",
+        kind="review-request",
+        body="review",
+        meta={"request_id": rid, "work_item": "sample", "stage": "read"},
+    )
 
 
 def _answer(store, command, rid, kind, *metadata):
-    target = ["send", "--from", "worker", "--to", "lead", "--meta", f"request_id={rid}"] if command == "send" else [
-        "reply", "--from", "worker", "--to-request", rid]
-    return cli.main(["--root", str(store.root), *target, "--kind", kind, "-m", "review", "--quiet",
-                     *[part for item in metadata for part in ("--meta", item)]])
+    target = (
+        ["send", "--from", "worker", "--to", "lead", "--meta", f"request_id={rid}"]
+        if command == "send"
+        else ["reply", "--from", "worker", "--to-request", rid]
+    )
+    return cli.main(
+        [
+            "--root",
+            str(store.root),
+            *target,
+            "--kind",
+            kind,
+            "-m",
+            "review",
+            "--quiet",
+            *[part for item in metadata for part in ("--meta", item)],
+        ]
+    )
 
 
 def test_send_answering_a_review_request_by_request_id_suggests_review_result(task, capsys):
@@ -413,5 +439,15 @@ def test_review_hint_names_only_accepted_pairs_and_each_one_is_accepted(task, ca
     for number, (status, verdict) in enumerate(sorted(pairs)):
         rid = f"rq-pair-{number}"
         _review_request(task, rid)
-        assert _answer(task, command, rid, "review-result", f"status={status}", f"verdict={verdict}",
-                       *(EVIDENCE if status == "approved" else [])) == 0, (status, verdict, capsys.readouterr().err)
+        assert (
+            _answer(
+                task,
+                command,
+                rid,
+                "review-result",
+                f"status={status}",
+                f"verdict={verdict}",
+                *(EVIDENCE if status == "approved" else []),
+            )
+            == 0
+        ), (status, verdict, capsys.readouterr().err)
