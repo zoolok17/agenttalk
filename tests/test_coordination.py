@@ -1381,7 +1381,8 @@ def test_additivity_task_broadcast_rows_1037(tmp_path: Path, capsys) -> None:
     for kind, rid in (("question", "q-b"), ("task", "t-b")):
         assert _run(["broadcast", "--from", "lead", "--all", "--kind", kind, "--meta", f"request_id={rid}",
                      "-m", "x", "--quiet"], root) == 0
-    rows = {t["request_id"]: t for t in _json_of(["threads", "--for", "lead", "--all", "--json"], root, capsys)["threads"]}
+    lead_rows = _json_of(["threads", "--for", "lead", "--all", "--json"], root, capsys)["threads"]
+    rows = {t["request_id"]: t for t in lead_rows}
     assert set(rows["t-b"]) == set(rows["q-b"]) and rows["t-b"]["audience"] == ["w1", "w2"]
     for seat in ("w1", "w2"):
         mine = _json_of(["threads", "--for", seat, "--all", "--json"], root, capsys)["threads"]

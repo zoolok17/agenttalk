@@ -464,6 +464,51 @@ def _broadcast_responses(group: list[Message], openers: list[Message]) -> tuple[
     return responded, last_na, responses
 
 
+def _task_copies(group: list[Message]) -> list[Message]:
+    """The delivered copies of a task broadcast, one per member, oldest first (#1037); empty for any other request.
+
+    The request is a task broadcast when its first opener is a task carrying a ``broadcast_id``; its copies are the
+    tasks from that sender with that ``broadcast_id``. A note, or a task from another seat, is never a copy."""
+    first = next((m for m in group if m.kind in OPENER_KINDS), None)
+    bid = (first.meta or {}).get("broadcast_id") if first is not None and first.kind == "task" else None
+    if not bid:
+        return []
+    copies: dict[str, Message] = {}
+    for m in group:
+        if m.kind == "task" and m.sender == first.sender and (m.meta or {}).get("broadcast_id") == bid:
+            copies.setdefault(m.recipient, m)
+    return sorted(copies.values(), key=lambda m: m.id)
+
+
+def _task_broadcast_replay(group: list[Message], copies: list[Message]):
+    """Each member's own task replay over its own copy (#1037): ``(finished, last_na, events, timeline)``.
+
+    ``finished``: the members whose replay has ended (done, declined, a verdict without a status; never accepted or
+    chatter). ``events``: the members' replay events to the sender (what may wake it). ``timeline``: every replay
+    event with the finished set right after it, for the lead's result."""
+    sender = copies[0].sender
+    by_member = {c.recipient: c for c in copies}
+    ball = {member: member for member in by_member}
+    ended = dict.fromkeys(by_member, False)
+    last_na: dict[str, bool] = {}
+    events: list[Message] = []
+    timeline: list[tuple[Message, frozenset[str]]] = []
+    for m in group:
+        member = m.recipient if m.sender == sender else m.sender
+        copy = by_member.get(member)
+        if copy is None or m.id <= copy.id or m.kind in CONTROL_KINDS or m.kind == "rescind":
+            continue
+        moved, ball[member], ended[member] = _replay_step(copy, m, sender, member, ball[member], ended[member])
+        if moved:
+            if ended[member]:
+                last_na[member] = _is_na(m)
+            if m.recipient == sender:
+                events.append(m)
+            timeline.append((m, frozenset(who for who, done in ended.items() if done)))
+    finished = {who for who, done in ended.items() if done}
+    return finished, {who: na for who, na in last_na.items() if who in finished}, events, timeline
+
+
 def _derive_broadcast(
     rid: str,
     group: list[Message],
@@ -474,6 +519,7 @@ def _derive_broadcast(
     now: datetime,
     forced_closed: bool = False,
     retired: set[str] | None = None,
+    task_replay: tuple | None = None,
 ) -> Thread | None:
     """Derive the multi-party thread for a broadcast (fan-out) correlation.
 
@@ -483,7 +529,8 @@ def _derive_broadcast(
     the broadcaster echoing ``rid``. ``forced_closed`` (the agent
     explicitly ack'd the thread) overrides the computed state to
     ``closed``. Returns ``None`` if ``agent`` is neither the broadcaster
-    nor an audience member.
+    nor an audience member. ``task_replay`` (a task broadcast's sender row,
+    #1037) replaces the question count with each member's own task replay.
     """
     sender = openers[0].sender
     audience = sorted({m.recipient for m in openers})
@@ -491,7 +538,7 @@ def _derive_broadcast(
     audience_label = (openers[0].meta or {}).get("audience") or "all"
     first_opener_id = min(m.id for m in openers)
 
-    responded, last_na, responses = _broadcast_responses(group, openers)
+    responded, last_na, responses = task_replay or _broadcast_responses(group, openers)
     responded_na = {who for who, na in last_na.items() if na}
     retired = retired or set()
     # 0.18.0: a retired audience member can never reply, so it is not an owed
@@ -675,7 +722,8 @@ def terminal_responses(messages: list[Message], requester: str, *,
     (the re-ask rule is ``_replay_step``, shared with ``derive_threads``). A request the requester rescinded
     has no result (``_find_superseding_rescind``, the same supersession rule), and a broadcast has one only when
     every non-retired audience member has replied (``_broadcast_responses``, the same completion rule); its
-    result is the reply that completed it.
+    result is the reply that completed it. A task broadcast has one only when every delivered member's own task
+    replay has ended (``_task_broadcast_replay``, #1037).
     ``messages`` MUST be the roster+signature-validated set (``Store.valid_messages()``).
     """
     groups = grouped if grouped is not None else group_messages_by_request_id(messages)
@@ -704,6 +752,22 @@ def terminal_responses(messages: list[Message], requester: str, *,
                         completing = reply
                         break
                 found[rid] = (min(bcast, key=lambda m: m.id), completing)
+            continue
+        copies = _task_copies(group)
+        if copies:  # a task broadcast (#1037): a result only when every delivered member's own task has ended
+            if copies[0].sender != requester or _find_superseding_rescind(group, requester, copies[0].id):
+                continue
+            timeline = _task_broadcast_replay(group, copies)[3]
+            # as for a question: retirement stands in only for a member that never finished
+            excused = retired - {who for _, done in timeline for who in done}
+            completing = None
+            for m, done in timeline:
+                if not done or any(c.recipient not in done and c.recipient not in excused for c in copies):
+                    completing = None
+                elif completing is None:
+                    completing = m
+            if completing is not None:
+                found[rid] = (copies[0], completing)
             continue
         opener = next((m for m in group if m.kind in OPENER_KINDS), None)
         if opener is None or opener.sender != requester:
@@ -761,10 +825,9 @@ def derive_threads(
     threads: list[Thread] = []
     for rid, group in groups.items():
         # Broadcast (multi-party) thread: question copies carrying a
-        # broadcast_id. Gate PRECISELY — `agenttalk broadcast` only ever
-        # fans out questions (message/note broadcasts aren't openers) and
-        # always sets broadcast_id, so this matches real broadcasts and
-        # nothing else. Keying on `audience` alone would misroute a plain
+        # broadcast_id (a task broadcast follows below, #1037). Gate
+        # PRECISELY — `agenttalk broadcast` always sets broadcast_id, so
+        # this matches real broadcasts and nothing else. Keying on `audience` alone would misroute a plain
         # `send --kind review-request --meta audience=...` into the
         # multi-party path (where a review-result wouldn't close it).
         bcast_openers = [
@@ -779,7 +842,17 @@ def derive_threads(
             if t is not None:
                 threads.append(t)
             continue
-        opener = next((m for m in group if m.kind in OPENER_KINDS), None)
+        # A task broadcast (#1037): the sender gets one combined row, counted from each member's own task replay;
+        # each member gets its own row below, replayed from its own copy.
+        copies = _task_copies(group)
+        if copies and agent == copies[0].sender:
+            threads.append(_derive_broadcast(
+                rid, group, copies, agent=agent, cursor=cursor, now=now, forced_closed=(rid in closed_rids),
+                retired=retired, task_replay=_task_broadcast_replay(group, copies)[:3],
+            ))
+            continue
+        opener = next((c for c in copies if c.recipient == agent), None) or next(
+            (m for m in group if m.kind in OPENER_KINDS), None)
         if opener is None:
             # Orphan responses (opener in an archived/older session, or a
             # bare reply that never had an opener) — nothing to track.
