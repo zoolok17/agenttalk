@@ -2308,21 +2308,28 @@ def _register_await_reply(store: Store, record: dict | None, *, quiet: bool) -> 
 _THREAD_LOOKUP = "list the threads with: agenttalk threads --json"
 
 
-def _validate_response_status_with_guidance(kind, meta, *, messages=None, anchor=None, sender=None):
+def _validate_response_status_with_guidance(kind, meta, *, messages=None, anchor=None, sender=None, store=None,
+                                            recipient=None):
+    """``anchor`` (reply) or ``recipient`` (send, #1039) names the seat this answers; ``store`` reads the history
+    only when a refusal needs the hint."""
     try:
         gate_mod.validate_response_status(kind, meta)
     except ValueError as exc:
         if kind != "task-response":
             raise
-        if anchor is not None and anchor.meta.get("request_id") == meta.get("request_id"):
+        rid = meta.get("request_id")
+        requester = anchor.sender if anchor is not None and anchor.meta.get("request_id") == rid else recipient
+        if requester is not None:
             from agenttalk import work_tags
 
-            rid = meta.get("request_id")
+            if messages is None and store is not None and rid:
+                messages = store.valid_messages()
             try:
                 copies = work_tags._opener(messages, rid) if rid else [anchor]
             except (TypeError, ValueError):
                 copies = []
-            if any(m.kind == "review-request" and m.recipient == sender and m.sender == anchor.sender for m in copies):
+            if any(m.kind == "review-request" and m.recipient == sender and m.sender == requester
+                   for m in copies if m is not None):
                 raise ValueError(
                     f"{exc}\nThis review request needs --kind review-result: use --meta status=approved "
                     "or --meta status=rejected, with --meta verdict=FIX (or GO or HOLD)."
@@ -2402,7 +2409,7 @@ def cmd_send(args: argparse.Namespace) -> int:
         enabled=bool(getattr(args, "await_reply", False)),
     )
     _warn_missing_request_id(args.kind, meta)
-    _validate_response_status_with_guidance(args.kind, meta)
+    _validate_response_status_with_guidance(args.kind, meta, store=store, recipient=recipient, sender=sender)
     gate_mod.validate_review_result_evidence(args.kind, meta)
     owed_notice = _owed_decision_notice(store, sender, recipient, meta.get("request_id"))
     msg = store.send(

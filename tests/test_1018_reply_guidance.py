@@ -370,3 +370,26 @@ def test_lead_skill_twins_name_read_stage():
         lines.append(next(line for line in body.splitlines() if line.startswith("Reviews (stages")))
     assert lines[0] == lines[1]
     assert "stage=read" in lines[0]
+
+
+# #1039: the last round on the hint. The send path finds the review request too, so a task-response to a review
+# request answered by request id gets the review-result form there as well.
+def _review_request(store, rid):
+    return store.send(sender="lead", recipient="worker", kind="review-request", body="review",
+                      meta={"request_id": rid, "work_item": "sample", "stage": "read"})
+
+
+def _answer(store, command, rid, kind, *metadata):
+    target = ["send", "--from", "worker", "--to", "lead", "--meta", f"request_id={rid}"] if command == "send" else [
+        "reply", "--from", "worker", "--to-request", rid]
+    return cli.main(["--root", str(store.root), *target, "--kind", kind, "-m", "review", "--quiet",
+                     *[part for item in metadata for part in ("--meta", item)]])
+
+
+def test_send_answering_a_review_request_by_request_id_suggests_review_result(task, capsys):
+    _review_request(task, "rq-send")
+    assert _answer(task, "send", "rq-send", "task-response", "status=rejected") == 2
+    error = capsys.readouterr().err
+    assert "--kind review-result" in error and "A task reply takes" not in error
+    assert not task.messages_for("lead")
+    assert _answer(task, "send", "rq-send", "review-result", "status=rejected", "verdict=FIX") == 0
