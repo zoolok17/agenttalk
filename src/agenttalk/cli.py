@@ -2740,6 +2740,10 @@ def _validate_response_status_with_guidance(kind, meta, *, messages=None, anchor
         if kind != "task-response":
             raise
         rid = meta.get("request_id")
+        if anchor is None and meta.get("in_reply_to") and store is not None:  # a send correlated by message id (#1040)
+            messages = store.valid_messages() if messages is None else messages
+            anchor = next((m for m in messages if m.id == meta["in_reply_to"]), None)
+            rid = rid or (anchor.meta.get("request_id") if anchor is not None else None)
         requester = anchor.sender if anchor is not None and anchor.meta.get("request_id") == rid else recipient
         if requester is not None:
             from agenttalk import work_tags

@@ -451,3 +451,18 @@ def test_review_hint_names_only_accepted_pairs_and_each_one_is_accepted(task, ca
             )
             == 0
         ), (status, verdict, capsys.readouterr().err)
+
+
+# #1040: two more cases where the hint led to a refused retry, and the rule that the hint follows the seat answered.
+def _main(store, *args):
+    return cli.main(["--root", str(store.root), *args, "-m", "review", "--quiet"])
+
+
+def test_send_correlated_only_by_in_reply_to_suggests_review_result(task, capsys):
+    opener = _review_request(task, "rq-irt")
+    to_lead = ["send", "--from", "worker", "--to", "lead", "--meta", f"in_reply_to={opener.id}"]
+    assert _main(task, *to_lead, "--kind", "task-response", "--meta", "status=rejected") == 2
+    error = capsys.readouterr().err
+    assert "--kind review-result" in error and "A task reply takes" not in error
+    assert not task.messages_for("lead")
+    assert _main(task, *to_lead, "--kind", "review-result", "--meta", "status=rejected", "--meta", "verdict=FIX") == 0
