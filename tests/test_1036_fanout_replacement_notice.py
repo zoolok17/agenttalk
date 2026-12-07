@@ -1,0 +1,171 @@
+"""Replacement reminders also cover task fan-outs."""
+
+import json
+from dataclasses import replace
+
+import pytest
+
+from agenttalk import cli
+from agenttalk.store import Store
+
+
+@pytest.fixture
+def bus(tmp_path):
+    store = Store(tmp_path)
+    store.init(["lead", "worker", "reviewer"])
+    store.set_role("lead", "lead")
+    store.set_role("worker", "worker")
+    store.set_role("reviewer", "reviewer")
+    for member in ("worker", "reviewer"):
+        store.write_health(member, {"state": "running", "agenttalk_version": "0.88.0"})
+    return store
+
+
+def run(bus, *args):
+    try:
+        return cli.main(["--root", str(bus.root), *args])
+    except SystemExit as exc:
+        return exc.code
+
+
+def task(bus, rid, recipient="worker", *extra):
+    return run(
+        bus,
+        "task",
+        "--from",
+        "lead",
+        "--to",
+        recipient,
+        "--work-item",
+        "sample",
+        "--stage",
+        "build",
+        "--meta",
+        "request_id=" + rid,
+        "-m",
+        "work",
+        "--quiet",
+        *extra,
+    )
+
+
+def fanout(bus, rid, *extra):
+    return run(
+        bus,
+        "broadcast",
+        "--from",
+        "lead",
+        "--kind",
+        "task",
+        "--meta",
+        "request_id=" + rid,
+        "--meta",
+        "work_item=sample",
+        "--meta",
+        "stage=build",
+        "-m",
+        "work",
+        "--quiet",
+        *extra,
+    )
+
+
+@pytest.mark.parametrize("outcome", ["success", "partial", "none"])
+def test_broadcast_replacement_notice_follows_durable_write(bus, capsys, monkeypatch, outcome):
+    assert task(bus, "old") == 0
+    capsys.readouterr()
+    if outcome != "success":
+        original = Store.send
+        calls = []
+
+        def send_with_failure(self, **kwargs):
+            calls.append(kwargs["recipient"])
+            if len(calls) == (2 if outcome == "partial" else 1):
+                raise OSError("injected publication failure")
+            return original(self, **kwargs)
+
+        monkeypatch.setattr(Store, "send", send_with_failure)
+    audience = ("--to-role", "worker") if outcome == "success" else ("--all",)
+    rc = fanout(bus, "new", "--meta", "supersedes=old", *audience)
+    output = capsys.readouterr()
+    assert rc == (0 if outcome == "success" else 5)
+    written = [m for m in bus.valid_messages() if m.meta.get("request_id") == "new"]
+    assert len(written) == (0 if outcome == "none" else 1)
+    assert output.err.count("Replacing a request does not cancel it.") == bool(written)
+    if written:
+        assert "rescind --to-request old." in output.err
+
+
+def test_replaced_fanout_reminder_for_each_member_and_requester(bus, capsys):
+    assert fanout(bus, "old", "--all") == 0
+    copies = [m for m in bus.valid_messages() if m.meta.get("request_id") == "old"]
+    assert {m.recipient for m in copies} == {"worker", "reviewer"}
+    baseline = {}
+    for viewer in ("worker", "reviewer", "lead"):
+        code = run(bus, "check", "--for", viewer, "--to-request", "old", "--json")
+        baseline[viewer] = (code, json.loads(capsys.readouterr().out))
+    assert task(bus, "new", "worker", "--supersedes", "old") == 0
+    capsys.readouterr()
+    for viewer in ("worker", "reviewer", "lead"):
+        assert run(bus, "check", "--for", viewer, "--to-request", "old") == baseline[viewer][0]
+        output = capsys.readouterr().out
+        assert "replaced by new" in output
+        if viewer == "reviewer":
+            assert "for worker" in output and "answer the new request" not in output
+        assert run(bus, "threads", "--for", viewer, "--all") == 0
+        assert "replaced by new" in capsys.readouterr().out
+        assert run(bus, "check", "--for", viewer, "--to-request", "old", "--json") == baseline[viewer][0]
+        assert json.loads(capsys.readouterr().out) == baseline[viewer][1]
+
+
+def test_fanout_reminder_tracks_chain_until_end_is_answered(bus, capsys):
+    assert fanout(bus, "old", "--all") == 0
+    assert task(bus, "middle", "worker", "--supersedes", "old") == 0
+    assert task(bus, "end", "reviewer", "--supersedes", "middle") == 0
+    capsys.readouterr()
+    assert run(bus, "check", "--for", "worker", "--to-request", "old") == 0
+    output = capsys.readouterr().out
+    assert "replaced by end for reviewer" in output and "answer the new request" not in output
+    assert run(bus, "check", "--for", "reviewer", "--to-request", "old") == 4
+    assert "replaced by end (not cancelled; ask the requester or answer the new request)" in capsys.readouterr().out
+    assert (
+        run(
+            bus,
+            "reply",
+            "--from",
+            "reviewer",
+            "--to-request",
+            "end",
+            "--kind",
+            "task-response",
+            "--meta",
+            "status=done",
+            "-m",
+            "done",
+            "--quiet",
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert run(bus, "check", "--for", "worker", "--to-request", "old") == 0
+    assert "replaced by" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("mismatch", ["sender", "recipient", "metadata"])
+def test_ambiguous_fanout_never_shows_reminder(bus, monkeypatch, mismatch):
+    assert fanout(bus, "old", "--all") == 0
+    assert task(bus, "new", "worker", "--supersedes", "old") == 0
+    messages = bus.valid_messages()
+    copies = [m for m in messages if m.meta.get("request_id") == "old"]
+    altered = replace(
+        copies[1],
+        **(
+            {"sender": "reviewer"}
+            if mismatch == "sender"
+            else {"recipient": copies[0].recipient}
+            if mismatch == "recipient"
+            else {"meta": {**copies[1].meta, "stage": "fix"}}
+        ),
+    )
+    monkeypatch.setattr(Store, "valid_messages", lambda self: [altered if m.id == altered.id else m for m in messages])
+    assert "old" not in cli._replacement_notes(bus.valid_messages(), "worker")
