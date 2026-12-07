@@ -602,8 +602,10 @@ if ($Why) { throw "Git cannot work in a new repository: $Why. Nothing was change
 repository: in any other folder a wrapped Codex seat stops on its first message with `wrapper config-blocked`. For
 each Codex seat, with `<codex seat folder>` its folder, run the first line. The folder is already inside a Git
 repository only if it prints `true` **and its exit status (`$LASTEXITCODE`) is 0** (outside a repository it prints an
-error instead); otherwise run the second line, then the first again, which must now print `true` with exit status 0.
-If it still does not, stop: tell your human that Git could not make the seat's repository, and start nothing.
+error instead); otherwise run the second line, which **must itself exit 0**: if it does not, stop, tell your human
+that `git init` failed for that seat's folder and with which exit status, and start nothing (a failed `init` can leave
+a repository that the first line still accepts). Then run the first line again, which must now print `true` with exit
+status 0. If it still does not, stop: tell your human that Git could not make the seat's repository, and start nothing.
 
 <!-- wizard:codex-git -->
 ```powershell

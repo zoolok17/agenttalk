@@ -717,6 +717,8 @@ class Lead:
             self.git.append(argv[1:])
             done = subprocess.run(argv[1:], capture_output=True, text=True, timeout=60)  # noqa: S603
             assert exit_rule or done.returncode == 0, done.stdout + done.stderr
+            if RULE_SEAT_INIT_EXIT in _prose() and done.returncode != 0:
+                return f"stop: git init failed for {seat}'s folder (exit {done.returncode})"
             if exit_rule and not self.inside_repository(check, values, exit_rule):
                 return f"stop: Git could not make {seat}'s repository"
         return None
@@ -1457,6 +1459,26 @@ def test_2_w8s_codex_git_step_counts_only_true_with_exit_status_0_and_checks_aga
     lead.git_path = _true_but_failing_rev_parse(tmp_path)
     assert lead.codex_folders() == "stop: Git could not make codex-rev's repository"
     assert [argv[-1] for argv in lead.git] == ["--is-inside-work-tree", "init", "--is-inside-work-tree"], lead.git
+
+
+# The Codex reviewer on #1011 slice 1 (round 2, P1): W8's Codex step accepted the check after init without asking
+# whether init itself succeeded. A failed init can leave a repository that rev-parse accepts (true, exit 0) while
+# git status fails on its corrupt index, so the wizard reported the team built with an unusable Codex seat.
+RULE_SEAT_INIT_EXIT = "which **must itself exit 0**"
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's Git trial is PowerShell; checked on Windows")
+def test_2_a_failed_git_init_in_a_codex_seat_folder_stops_w8_even_when_the_check_then_passes(lead, tmp_path) -> None:
+    fake = tmp_path / "faulty-init.cmd"  # the reviewer's wrapper: real Git, but the seat's init corrupts and fails
+    lines = ["@echo off", 'if "%3"=="init" goto bad', f'"{GIT}" %*', "exit /b %errorlevel%", ":bad", f'"{GIT}" %*']
+    fake.write_text("\r\n".join([*lines, 'echo corrupt>"%~2\\.git\\index"', "exit /b 1", ""]), encoding="utf-8")
+    lead.git_path = str(fake)  # the trial's own init (git init --quiet <folder>) goes to the real Git and passes
+    assert lead.walk() == "stop: git init failed for codex-rev's folder (exit 1)"
+    assert lead.trials == 1 and lead.git[-1][-1] == "init"  # stopped at once: no check after the failed init
+    seat = lead.team / "seats" / "codex-rev"
+    accepted = subprocess.run([GIT, "-C", str(seat), "rev-parse", "--is-inside-work-tree"], capture_output=True)  # noqa: S603
+    assert accepted.returncode == 0 and accepted.stdout.strip() == b"true"  # what the check alone would have taken
+    assert subprocess.run([GIT, "-C", str(seat), "status"], capture_output=True).returncode != 0  # noqa: S603
 
 
 def _folder_check(
