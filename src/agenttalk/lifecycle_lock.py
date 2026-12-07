@@ -62,6 +62,7 @@ _SAFE_UNKNOWN_DETAILS = frozenset({
     "lock metadata contains a duplicate key",
     "lock metadata JSON is corrupt",
     "lock metadata exceeds its fixed bound",
+    "lock parent is unavailable",
     "lock parent must be a plain directory",
     "lock artifact must be a plain single-link regular file",
     "lock artifact pathname changed during open",
@@ -487,7 +488,7 @@ def _validate_parent(path: Path) -> None:
     try:
         value = os.lstat(path)
     except OSError as exc:
-        raise ValueError(f"lock parent is unavailable: {exc}") from exc
+        raise ValueError("lock parent is unavailable") from exc
     if not stat.S_ISDIR(value.st_mode) or stat.S_ISLNK(value.st_mode) or _is_reparse(value):
         raise ValueError("lock parent must be a plain directory")
 
@@ -701,7 +702,10 @@ class CrossProcessLifecycleLock:
         if record is not None and record.get("state") == "held":
             if self._classify_recorded_owner(record) == "same":
                 raise LifecycleLockContended(record)
-            raise self._unknown("the recorded lifecycle lock holder is gone or unobservable", recovery=True)
+            raise self._unknown(
+                "the recorded lifecycle lock holder is gone or unobservable; a takeover may be under way",
+                recovery=True,
+            )
         raise self._unknown(
             "another lifecycle operation may be starting or finishing, or the lock information may be unreadable"
         )

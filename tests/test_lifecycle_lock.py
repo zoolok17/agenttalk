@@ -981,12 +981,16 @@ def test_986_unreadable_metadata_keeps_reason_not_exception(tmp_path, monkeypatc
     path = tmp_path / "private-lock"
     lock = module.CrossProcessLifecycleLock(path, authority=_AUTHORITY, timeout_seconds=0)
 
-    def fail_open(*args, **kwargs):
+    calls = []
+
+    def fail_lstat(*args, **kwargs):
+        calls.append(args[0])
         raise OSError(f"private-marker-986: {path}")
 
-    monkeypatch.setattr(module.os, "open", fail_open)
+    monkeypatch.setattr(module.os, "lstat", fail_lstat)
     with pytest.raises(module.LifecycleLockUnknown) as exc_info:
         lock._read_record_path()
+    assert calls == [path]
     message = str(exc_info.value)
     assert "lock metadata is corrupt or unreadable" in message
     assert "private-marker-986" not in message and str(path) not in message
@@ -1003,7 +1007,29 @@ def test_986_unobservable_holder_has_recovery_advice(tmp_path, monkeypatch, clas
         lock._raise_wait_outcome({"state": "held"}, None)
     message = str(exc_info.value)
     assert "holder" in message and "remove" in message
+    assert "takeover may be under way" in message
+    assert "confirm no lifecycle operation is running" in message
     assert str(path) in message
+
+
+def test_986_unavailable_parent_keeps_reason_not_exception(tmp_path, monkeypatch):
+    from agenttalk import lifecycle_lock as module
+
+    path = tmp_path / "private-parent" / "lock"
+    lock = module.CrossProcessLifecycleLock(path, authority=_AUTHORITY, timeout_seconds=0)
+    calls = []
+
+    def fail_lstat(*args, **kwargs):
+        calls.append(args[0])
+        raise OSError(f"private-marker-parent: {path}")
+
+    monkeypatch.setattr(module.os, "lstat", fail_lstat)
+    with pytest.raises(module.LifecycleLockUnknown) as exc_info:
+        lock._open_artifact()
+    assert calls == [path.parent]
+    message = str(exc_info.value)
+    assert "lock parent is unavailable" in message
+    assert "private-marker-parent" not in message and str(path) not in message
 
 
 def test_986_changelog_mentions_narrower_error_text():
