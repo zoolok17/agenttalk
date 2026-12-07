@@ -149,15 +149,45 @@ def test_startup_scan_runs_before_idle_poll(task_draft):
     assert any(m.meta.get("srd_message_id") == task.id for m in seen)
 
 
-def test_second_old_draft_for_same_request_is_not_selected(task_draft):
-    store, task, draft = task_draft
-    other = store.send(sender="lead", recipient="builder", kind="task", body="other", meta={"request_id": "task-1"})
+def test_second_broadcast_copy_for_same_seat_is_not_selected(tmp_path):
+    store = Store(tmp_path)
+    store.init(["lead", "builder"])
+    store.set_role("lead", "lead")
+    meta = {"request_id": "task-broadcast", "broadcast_id": "task-broadcast"}
+    first = store.send(sender="lead", recipient="builder", kind="task", body="work", meta=meta)
+    other = store.send(sender="lead", recipient="builder", kind="task", body="work", meta=meta)
+    first, other = sorted([first, other], key=lambda message: message.id)
+    draft = reply_transport.reply_draft_path(store, "builder", first.id)
+    draft.parent.mkdir(parents=True, exist_ok=True)
+    draft.write_text("first", encoding="utf-8")
     second = reply_transport.reply_draft_path(store, "builder", other.id)
     second.write_text("second", encoding="utf-8")
     warnings, candidates = unsent_drafts.ReminderScan(store, "builder").scan(current_id=None, wall=1000, monotonic=0)
     assert (draft, unsent_drafts.discover(store, "builder", draft, now=1000)["sha256"]) in candidates
     assert all(path != second for path, _ in candidates)
-    assert f"unsent_task_draft:{task.id}" in warnings
+    assert f"unsent_task_draft:{first.id}" in warnings
+
+
+def test_later_broadcast_copy_stays_ineligible_after_reopening(tmp_path):
+    store = Store(tmp_path)
+    store.init(["lead", "builder"])
+    store.set_role("lead", "lead")
+    meta = {"request_id": "task-broadcast", "broadcast_id": "task-broadcast"}
+    first = store.send(sender="lead", recipient="builder", kind="task", body="work", meta=meta)
+    store.send(
+        sender="builder",
+        recipient="lead",
+        kind="task-response",
+        body="done",
+        meta={"request_id": "task-broadcast", "in_reply_to": first.id, "status": "done"},
+    )
+    second = store.send(sender="lead", recipient="builder", kind="task", body="work", meta=meta)
+    assert first.id < second.id
+    draft = reply_transport.reply_draft_path(store, "builder", second.id)
+    draft.parent.mkdir(parents=True, exist_ok=True)
+    draft.write_text("later copy", encoding="utf-8")
+    _, candidates = unsent_drafts.ReminderScan(store, "builder").scan(current_id=None, wall=1000, monotonic=0)
+    assert not candidates
 
 
 @pytest.mark.parametrize("recipient", [None, "builder"])
@@ -191,6 +221,19 @@ def test_changed_draft_is_rechecked_before_offer(task_draft):
     store, _, draft = task_draft
     digest = unsent_drafts.discover(store, "builder", draft, now=1000)["sha256"]
     draft.write_text("changed", encoding="utf-8")
+    assert not unsent_drafts.offer(store, "builder", draft, digest, "aaaaaaaaaaaa")
+
+
+def test_answered_task_is_rechecked_before_offer(task_draft):
+    store, task, draft = task_draft
+    digest = unsent_drafts.discover(store, "builder", draft, now=1000)["sha256"]
+    store.send(
+        sender="builder",
+        recipient="lead",
+        kind="task-response",
+        body="done",
+        meta={"request_id": "task-1", "in_reply_to": task.id, "status": "done"},
+    )
     assert not unsent_drafts.offer(store, "builder", draft, digest, "aaaaaaaaaaaa")
 
 
