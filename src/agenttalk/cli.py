@@ -2308,12 +2308,25 @@ def _register_await_reply(store: Store, record: dict | None, *, quiet: bool) -> 
 _THREAD_LOOKUP = "list the threads with: agenttalk threads --json"
 
 
-def _validate_response_status_with_guidance(kind, meta):
+def _validate_response_status_with_guidance(kind, meta, *, messages=None, anchor=None, sender=None):
     try:
         gate_mod.validate_response_status(kind, meta)
     except ValueError as exc:
         if kind != "task-response":
             raise
+        if anchor is not None and anchor.meta.get("request_id") == meta.get("request_id"):
+            from agenttalk import work_tags
+
+            rid = meta.get("request_id")
+            try:
+                copies = work_tags._opener(messages, rid) if rid else [anchor]
+            except (TypeError, ValueError):
+                copies = []
+            if any(m.kind == "review-request" and m.recipient == sender and m.sender == anchor.sender for m in copies):
+                raise ValueError(
+                    f"{exc}\nThis review request needs --kind review-result: use --meta status=approved "
+                    "or --meta status=rejected, with --meta verdict=FIX (or GO or HOLD)."
+                ) from None
         raise ValueError(
             f"{exc}\nA task reply takes status accepted, declined or done. For a review task, "
             "answer --meta status=done --meta verdict=FIX (or GO or HOLD); "
@@ -14228,7 +14241,7 @@ def cmd_reply(args: argparse.Namespace) -> int:
         rid = pc.meta_text(meta["request_id"]) if "request_id" in meta else "(none)"
         print(f"(dry-run) reply {sender} -> {anchor.sender}  thread={rid}  kind={kind}; nothing sent.")
         return 0
-    _validate_response_status_with_guidance(kind, meta)
+    _validate_response_status_with_guidance(kind, meta, messages=messages, anchor=anchor, sender=sender)
     gate_mod.validate_review_result_evidence(kind, meta)
     try:
         if operation_nonce is not None:

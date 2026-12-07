@@ -63,6 +63,69 @@ def test_task_reply_with_review_status_shows_accepted_review_form(task, capsys):
     assert "status=done" in error and "verdict=FIX" in error
 
 
+@pytest.mark.parametrize("anchor_type", ["request", "followup"])
+def test_bad_task_status_on_review_request_suggests_review_result(task, capsys, anchor_type):
+    opener = task.send(
+        sender="lead", recipient="worker", kind="review-request", body="review", meta={"request_id": "rq-test"}
+    )
+    anchor = opener
+    if anchor_type == "followup":
+        anchor = task.send(
+            sender="lead", recipient="worker", kind="message", body="more", meta={"request_id": "rq-test"}
+        )
+    selector = ["--to-request", "rq-test"] if anchor_type == "request" else ["--to-id", anchor.id]
+    result = cli.main(
+        [
+            "--root",
+            str(task.root),
+            "reply",
+            "--from",
+            "worker",
+            *selector,
+            "--kind",
+            "task-response",
+            "-m",
+            "review",
+            "--meta",
+            "status=rejected",
+        ]
+    )
+    error = capsys.readouterr().err
+    assert result == 2
+    assert "--kind review-result" in error and "status=rejected" in error and "verdict=FIX" in error
+    assert "status=approved" in error and "A task reply takes" not in error and "status=done" not in error
+    assert not task.messages_for("lead")
+    result = cli.main(
+        [
+            "--root",
+            str(task.root),
+            "reply",
+            "--from",
+            "worker",
+            *selector,
+            "--kind",
+            "review-result",
+            "-m",
+            "review",
+            "--meta",
+            "status=rejected",
+            "--meta",
+            "verdict=FIX",
+        ]
+    )
+    assert result == 0
+
+
+def test_bad_task_status_without_opener_keeps_task_hint(task, capsys):
+    anchor = task.send(
+        sender="lead", recipient="worker", kind="message", body="more", meta={"request_id": "rq-missing"}
+    )
+    assert _reply(task, anchor, "status=rejected") == 2
+    error = capsys.readouterr().err
+    assert "A task reply takes" in error and "status=done" in error
+    assert "--kind review-result" not in error
+
+
 @pytest.mark.parametrize("stage", work_tags.STAGES)
 def test_hint_uses_inherited_stage_and_preserves_stored_issue(task, capsys, stage):
     opener = _opener(task, stage)
