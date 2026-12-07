@@ -481,13 +481,15 @@ def _task_copies(group: list[Message]) -> list[Message]:
 
 
 def _task_broadcast_replay(group: list[Message], copies: list[Message]):
-    """Each member's own task replay over its own copy (#1037): ``(finished, last_na, events, timeline)``.
+    """Each member's own task replay over its own copy (#1037): ``(finished, last_na, events, timeline, handed)``.
 
     ``finished``: the members whose replay has ended (done, declined, a verdict without a status; never accepted or
     chatter). ``events``: the members' replay events to the sender (what may wake it). ``timeline``: every replay
-    event with the finished set right after it, for the lead's result."""
+    event with the finished set right after it, for the lead's result. ``handed``: per member, the newest message
+    that handed it the task, its copy or a later re-ask (#1042), for the sender row's age."""
     sender = copies[0].sender
     by_member = {c.recipient: c for c in copies}
+    handed = dict(by_member)
     ball = {member: member for member in by_member}
     ended = dict.fromkeys(by_member, False)
     last_na: dict[str, bool] = {}
@@ -504,9 +506,11 @@ def _task_broadcast_replay(group: list[Message], copies: list[Message]):
                 last_na[member] = _is_na(m)
             if m.recipient == sender:
                 events.append(m)
+            else:
+                handed[member] = m  # a re-ask hands the task over again
             timeline.append((m, frozenset(who for who, done in ended.items() if done)))
     finished = {who for who, done in ended.items() if done}
-    return finished, {who: na for who, na in last_na.items() if who in finished}, events, timeline
+    return finished, {who: na for who, na in last_na.items() if who in finished}, events, timeline, handed
 
 
 def _derive_broadcast(
@@ -538,7 +542,7 @@ def _derive_broadcast(
     audience_label = (openers[0].meta or {}).get("audience") or "all"
     first_opener_id = min(m.id for m in openers)
 
-    responded, last_na, responses = task_replay or _broadcast_responses(group, openers)
+    responded, last_na, responses = task_replay[:3] if task_replay else _broadcast_responses(group, openers)
     responded_na = {who for who, na in last_na.items() if na}
     retired = retired or set()
     # 0.18.0: a retired audience member can never reply, so it is not an owed
@@ -574,8 +578,11 @@ def _derive_broadcast(
             # Age from the BROADCAST itself (oldest opener), not the latest
             # partial reply — otherwise a half-answered broadcast whose
             # remaining members go silent would never trip the stale-thread
-            # warning (its age would reset on every reply received).
-            last = min(openers, key=lambda m: m.id)
+            # warning (its age would reset on every reply received). A task
+            # broadcast ages from the newest hand-over to each still-pending
+            # member, so a re-ask after the batch is not stale at once (#1042).
+            last = (min((task_replay[4][who] for who in pending), key=lambda m: m.id) if task_replay
+                    else min(openers, key=lambda m: m.id))
         else:
             state = "closed"
             last = group[-1]
@@ -757,7 +764,7 @@ def terminal_responses(messages: list[Message], requester: str, *,
         if copies:  # a task broadcast (#1037): a result only when every delivered member's own task has ended
             if copies[0].sender != requester or _find_superseding_rescind(group, requester, copies[0].id):
                 continue
-            finished, _, _, timeline = _task_broadcast_replay(group, copies)
+            finished, _, _, timeline, _ = _task_broadcast_replay(group, copies)
             # as for a question, retirement stands in only for a member without a standing answer: one whose task has
             # ended keeps its answer, so the completing answer cannot move; one re-asked after finishing has none
             # (#1042), so retirement excuses it like a member that never answered
@@ -850,7 +857,7 @@ def derive_threads(
         if copies and agent == copies[0].sender:
             threads.append(_derive_broadcast(
                 rid, group, copies, agent=agent, cursor=cursor, now=now, forced_closed=(rid in closed_rids),
-                retired=retired, task_replay=_task_broadcast_replay(group, copies)[:3],
+                retired=retired, task_replay=_task_broadcast_replay(group, copies),
             ))
             continue
         opener = next((c for c in copies if c.recipient == agent), None) or next(
