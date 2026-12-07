@@ -33,6 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Wrapped seats can see an older unsent task draft on a later turn (#1015).** Before, a completed draft written during a later turn could stay unsent while the operator received an alert. Now a continuous wrapper can remind the seat on its next eligible ordinary turn, so the seat can inspect and send the completed answer itself. The reminder is snapshot advice; unknown evidence gets no ready command. An ignored draft or one unresolved for 30 minutes can still prompt an operator notice. A same-turn draft written alongside an accepted reply remains a superseded trace, and a later broadcast recipient's draft still falls back to an operator notice.
 
+- **Replacement work stays open (#1015).** Thread and currentness views now point to an open replacement while reminding you that the old request remains open. A replacement task also reminds its requester to rescind the old request if the old work must stop.
+
 - **Acceptance reads original Git objects (#887).** Project verification ignores replacement refs and legacy graft files when reading files and history. Shallow clones still work; identity mismatch guidance now notes shallow history. Plans prepared with replacement refs or grafts must be prepared again.
 
 - **Agent startup and supervisor checks now share the gateway's model name (#1009).** Before, changing
