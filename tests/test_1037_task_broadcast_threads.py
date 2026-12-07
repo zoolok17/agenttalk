@@ -242,6 +242,25 @@ def test_a_relay_waits_for_every_delivered_member(team):
         ("gamma", RID, last.id, lead_relay.OWED)]
 
 
+def test_a_relay_publication_agrees_with_derive_under_its_lock(team):
+    """The relay's own publication check (inside the publication lock, lead_relay._publish_once) on the task broadcast:
+    it refuses the first member's answer, as derive owes nothing yet, and publishes the completing one."""
+    team.send(sender="gamma", recipient="lead", kind="message", body="tell me", meta={"waiting_on": RID})
+    first = alpha_finished(team)
+    before = len(team.valid_messages())
+    with pytest.raises(lead_relay.RelayRefused, match="is not a finished result"):  # the locked precheck itself
+        lead_relay.publish_handoff(team, "lead", "gamma", result_id=first.id, body="go on")
+    assert len(team.valid_messages()) == before  # nothing was sent
+    assert lead_relay.derive(team.valid_messages(), "lead") == []  # and derive agrees: nothing owed yet
+    last = answer(team, "beta", status="done")
+    owed = lead_relay.derive(team.valid_messages(), "lead")
+    assert [(o.seat, o.result_id, o.state) for o in owed] == [("gamma", last.id, lead_relay.OWED)]
+    sent, created = lead_relay.publish_handoff(team, "lead", "gamma", result_id=last.id, body="go on")
+    assert created and (sent.recipient, sent.meta["relay_of"], sent.meta["relay_request"]) == ("gamma", last.id, RID)
+    closed = lead_relay.derive(team.valid_messages(), "lead")
+    assert [(o.seat, o.result_id, o.state) for o in closed] == [("gamma", last.id, lead_relay.CLOSED_FORWARDED)]
+
+
 def test_an_operator_answer_to_the_later_member_row_is_refused_as_not_an_escalation(team):
     assert threads.resolve_operator_answer_target(team, "beta", RID).denial_code == "not_operator"
 
@@ -257,6 +276,27 @@ UNCHANGED = {  # readers that look only at proposals, escalations or question br
 def test_readers_that_do_not_change_for_a_task_broadcast(team, reader):
     alpha_finished(team)
     assert not UNCHANGED[reader](team)
+
+
+def test_a_dead_letter_notice_of_the_later_member_reads_the_sender_row(team, monkeypatch):
+    """A real dead-letter notice, as the wrapper sends it, for the later member's copy: the reader builds the notice
+    recipient's rows over the task-broadcast history (cli._pending_dead_letter_notices) and finds the notice pending,
+    while the sender's row it read for the request is the one combined row."""
+    copy = next(m for m in team.valid_messages() if m.kind == "task" and m.recipient == "beta")
+    notice = team.send(sender="beta", recipient="lead", kind="question", subject="dead-letter notice",
+                       body="[dead-letter] agent beta DEAD-LETTERED message " + copy.id,
+                       meta={"needs_operator": "true", "dead_letter": "true", "dl_msg_id": copy.id,
+                             "dl_disposed": "true", "request_id": "esc-0123456789ab"})
+    real, seen = threads.derive_threads, {}
+
+    def spy(messages, **kwargs):
+        seen[kwargs["agent"]] = real(messages, **kwargs)
+        return seen[kwargs["agent"]]
+
+    monkeypatch.setattr(threads, "derive_threads", spy)
+    assert [n.id for n in cli._pending_dead_letter_notices(team, agent="beta", msg_id=copy.id)] == [notice.id]
+    sender = next(t for t in seen["lead"] if t.request_id == RID)  # the rows the reader itself built
+    assert (sender.is_broadcast, sender.audience, sender.pending) == (True, ["alpha", "beta"], ["alpha", "beta"])
 
 
 def test_a_later_member_reply_gets_no_unread_question_reminder(team, capsys):
