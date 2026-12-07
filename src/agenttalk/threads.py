@@ -922,7 +922,10 @@ def derive_threads(
         if superseding is not None and rid not in closed_rids:
             state = "closed-superseded"
 
-        last = group[-1]
+        # A task broadcast member's last activity is its own (#1042): its copy and its exchange with the sender, as
+        # for a question broadcast member, never another member's answer.
+        mine = [m for m in group if m.recipient == agent or (m.sender == agent and m.recipient == requester)]
+        last = mine[-1] if copies and mine else group[-1]
         ts = _parse_ts(last.ts)
         age = (now - ts).total_seconds() if ts is not None else None
         unread = any(m.recipient == agent and m.id > cursor for m in group)
