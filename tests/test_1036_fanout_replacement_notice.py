@@ -151,6 +151,31 @@ def test_fanout_reminder_tracks_chain_until_end_is_answered(bus, capsys):
     assert "replaced by" not in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("mismatched", [False, True], ids=["matching", "mismatched"])
+def test_chain_end_requires_matching_fanout_copies(bus, capsys, monkeypatch, mismatched):
+    assert fanout(bus, "old", "--all") == 0
+    assert task(bus, "middle", "worker", "--supersedes", "old") == 0
+    # #1038 currently stops a replacement broadcast after its first copy. Create
+    # the end dispatch through the CLI, then attach its replacement edge in the
+    # validated-message view, as for the existing ambiguous-copy tests below.
+    assert fanout(bus, "end", "--all") == 0
+    messages = bus.valid_messages()
+    ends = [m for m in messages if m.meta.get("request_id") == "end"]
+    assert {m.recipient for m in ends} == {"worker", "reviewer"}
+    patched = {
+        m.id: replace(m, meta={**m.meta, "supersedes": "middle", **({"stage": "fix"} if mismatched and i == 1 else {})})
+        for i, m in enumerate(ends)
+    }
+    monkeypatch.setattr(Store, "valid_messages", lambda self: [patched.get(m.id, m) for m in messages])
+    capsys.readouterr()
+    for viewer in ("lead", "worker", "reviewer"):
+        for command in (("threads", "--for", viewer, "--all"), ("check", "--for", viewer, "--to-request", "old")):
+            run(bus, *command)
+            out = capsys.readouterr().out
+            assert ("replaced by end" in out) is not mismatched, (viewer, command, out)
+            assert "replaced by middle" not in out
+
+
 @pytest.mark.parametrize("mismatch", ["sender", "recipient", "metadata"])
 def test_ambiguous_fanout_never_shows_reminder(bus, monkeypatch, mismatch):
     assert fanout(bus, "old", "--all") == 0
