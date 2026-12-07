@@ -475,6 +475,11 @@ and the B2a row in section 9. Branch: `feat/work-board-b2a`.
 | Replacement | Same-root/item/cycle dispatch target, original authority or current lead/liaison, fresh request ID, no self/cycle/branch. Recheck under the existing publication mutex excludes competing branches. Repository/check-policy metadata is inherited; conflicting replacement policy refuses. Old requests, declined replies and outstanding execution remain history. |
 | Skills | Identical universal protocol section in Claude/Codex lead twins. Later vendor, escalation-flag, gate-isolation and cancellation capabilities are explicitly conditional on their slices shipping. |
 
+Replacing a dispatch does not cancel its old request. If the old work must stop,
+its requester must separately run `agenttalk rescind --to-request <old>`.
+The thread and check views identify an unambiguous open replacement as a reminder;
+they do not change whether the old request is owed or current.
+
 Interpretations and boundaries: unknown/retired verdict vocabulary is published
 as diagnostic evidence, not silently aliased or inferred from prose. Publication
 does not turn a status=done message with a missing verdict into board success;

@@ -46,6 +46,7 @@ carry `supersedes=<old request id>`; similar subjects never prove replacement.
 Supersedes does not cancel execution. Never-answered dispatches are outstanding
 too. Cancellation is requester-only; show the blocker reason:
 "outstanding task from an earlier requester; current lead cannot cancel yet".
+When a replacement cancels the old work, rescind the old request.
 
 Pin candidate `work_head` and approved repository alias before review. Dispatch
 intended parallel reads before interpreting GO: only dispatched reads are known.
