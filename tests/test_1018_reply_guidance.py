@@ -1,5 +1,7 @@
 """Reply diagnostics should show the accepted form for the work being answered."""
 
+import re
+
 import pytest
 
 from agenttalk import cli, gates, work_board, work_tags
@@ -372,8 +374,13 @@ def test_lead_skill_twins_name_read_stage():
     assert "stage=read" in lines[0]
 
 
-# #1039: the last round on the hint. The send path finds the review request too, so a task-response to a review
-# request answered by request id gets the review-result form there as well.
+# #1039: the last round on the hint. The send path finds the review request too, and the hint names only the
+# status/verdict pairs a review-result accepts (work_tags.REVIEW_PAIRS); following any of them is accepted.
+EVIDENCE = ["risk_class=none", "release_blocker=no", "tests_referenced=t", "tests_executed=t",
+            "evidence=e", "residual_risk=none", "na_reason=a test review"]
+HINT_PAIR = r"--meta status=([\w-]+) --meta verdict=(\w+)"
+
+
 def _review_request(store, rid):
     return store.send(sender="lead", recipient="worker", kind="review-request", body="review",
                       meta={"request_id": rid, "work_item": "sample", "stage": "read"})
@@ -393,3 +400,18 @@ def test_send_answering_a_review_request_by_request_id_suggests_review_result(ta
     assert "--kind review-result" in error and "A task reply takes" not in error
     assert not task.messages_for("lead")
     assert _answer(task, "send", "rq-send", "review-result", "status=rejected", "verdict=FIX") == 0
+
+
+@pytest.mark.parametrize("command", ["reply", "send"])
+def test_review_hint_names_only_accepted_pairs_and_each_one_is_accepted(task, capsys, command):
+    _review_request(task, "rq-hint")
+    assert _answer(task, command, "rq-hint", "task-response", "status=rejected") == 2
+    error = capsys.readouterr().err
+    pairs = set(re.findall(HINT_PAIR, error))
+    assert pairs == work_tags.REVIEW_PAIRS and ("rejected", "GO") not in pairs
+    assert "status=approved also needs the typed evidence fields" in error
+    for number, (status, verdict) in enumerate(sorted(pairs)):
+        rid = f"rq-pair-{number}"
+        _review_request(task, rid)
+        assert _answer(task, command, rid, "review-result", f"status={status}", f"verdict={verdict}",
+                       *(EVIDENCE if status == "approved" else [])) == 0, (status, verdict, capsys.readouterr().err)

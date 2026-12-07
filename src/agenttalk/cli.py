@@ -2330,9 +2330,11 @@ def _validate_response_status_with_guidance(kind, meta, *, messages=None, anchor
                 copies = []
             if any(m.kind == "review-request" and m.recipient == sender and m.sender == requester
                    for m in copies if m is not None):
+                pairs = ", ".join(f"--meta status={s} --meta verdict={v}" for s, v in sorted(work_tags.REVIEW_PAIRS))
                 raise ValueError(
-                    f"{exc}\nThis review request needs --kind review-result: use --meta status=approved "
-                    "or --meta status=rejected, with --meta verdict=FIX (or GO or HOLD)."
+                    f"{exc}\nThis review request needs --kind review-result with one of these pairs: {pairs}. "
+                    "status=approved also needs the typed evidence fields: risk_class, release_blocker, "
+                    "tests_referenced, tests_executed, residual_risk, and evidence or artifacts."
                 ) from None
         raise ValueError(
             f"{exc}\nA task reply takes status accepted, declined or done. For a review task, "
