@@ -40,3 +40,13 @@ def test_api_state_keeps_the_broadcast_row_after_one_answer_is_read(tmp_path, ca
     assert progress == [(RID, kind, "lead", ["alpha", "beta"], ["alpha"], ["beta"])], root["broadcasts"]
     (row,) = [r for r in root["threads"] if r["request_id"] == RID]
     assert row.get("is_broadcast") is True, row
+
+
+def test_plain_task_keeps_the_ball_holder_view(tmp_path):
+    store = Store(tmp_path)
+    store.init(["lead", "alpha"])
+    store.send(sender="lead", recipient="alpha", kind="task", body="work", meta={"request_id": RID})
+    (root,) = web.build_state([web.RootDescriptor(store=store, label="root")])["roots"]
+    (row,) = [r for r in root["threads"] if r["request_id"] == RID]
+    assert (row["state"], row["next_owner"]) == ("owed-inbound", "alpha")
+    assert not row.get("is_broadcast") and root["broadcasts"] == []
