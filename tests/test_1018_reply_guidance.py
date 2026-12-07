@@ -466,3 +466,22 @@ def test_send_correlated_only_by_in_reply_to_suggests_review_result(task, capsys
     assert "--kind review-result" in error and "A task reply takes" not in error
     assert not task.messages_for("lead")
     assert _main(task, *to_lead, "--kind", "review-result", "--meta", "status=rejected", "--meta", "verdict=FIX") == 0
+
+
+@pytest.mark.parametrize("command", ["reply", "send"])
+def test_a_rescinded_review_request_gets_no_form_to_follow(task, capsys, command):
+    opener = _review_request(task, "rq-gone")
+    assert cli.main(["--root", str(task.root), "rescind", "--from", "lead", "--to-request", "rq-gone", "--quiet"]) == 0
+    target = (
+        ["reply", "--from", "worker", "--to-id", opener.id]
+        if command == "reply"
+        else ["send", "--from", "worker", "--to", "lead", "--meta", "request_id=rq-gone"]
+    )
+    assert _main(task, *target, "--kind", "task-response", "--meta", "status=rejected") == 2
+    error = capsys.readouterr().err
+    assert "was rescinded" in error and "nothing to answer" in error
+    assert "--kind review-result" not in error and "A task reply takes" not in error
+    assert not task.messages_for("lead")
+    # the hint is right: a review-result to it is refused too (exit 3), checked here rather than assumed
+    assert _main(task, *target, "--kind", "review-result", "--meta", "status=rejected", "--meta", "verdict=FIX") == 3
+    assert not task.messages_for("lead")

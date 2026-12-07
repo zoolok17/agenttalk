@@ -2754,8 +2754,17 @@ def _validate_response_status_with_guidance(kind, meta, *, messages=None, anchor
                 copies = work_tags._opener(messages, rid) if rid else [anchor]
             except (TypeError, ValueError):
                 copies = []
-            if any(m.kind == "review-request" and m.recipient == sender and m.sender == requester
-                   for m in copies if m is not None):
+            review = next((m for m in copies if m is not None and m.kind == "review-request"
+                           and m.recipient == sender and m.sender == requester), None)
+            if review is not None:
+                # a rescinded request refuses every answer (exit 3): offer no form to follow (#1040)
+                group = [m for m in messages or [] if m.meta.get("request_id") == review.meta.get("request_id")]
+                rescind = th._find_superseding_rescind(group, review.sender, review.id)
+                if rescind is not None:
+                    raise ValueError(
+                        f"{exc}\nThis review request was rescinded by {pc.meta_text(rescind.sender)}: there is "
+                        "nothing to answer, and any answer to it is refused."
+                    ) from None
                 raise ValueError(f"{exc}\n{_review_request_hint()}") from None
         raise ValueError(
             f"{exc}\nA task reply takes status accepted, declined or done. For a review task, "
