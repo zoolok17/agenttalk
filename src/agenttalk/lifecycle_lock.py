@@ -44,7 +44,7 @@ _LOCAL_LOCKS_GUARD = threading.Lock()
 _LOCAL_LOCKS: dict[str, threading.Lock] = {}
 
 
-# Only fixed diagnostics belong in messages; exception text may contain private paths.
+# Only known exception diagnostics are safe; other exception text may contain private paths.
 _SAFE_UNKNOWN_DETAILS = frozenset({
     "lock metadata is not an object",
     "lock metadata schema is corrupt",
@@ -118,11 +118,15 @@ class LifecycleLockUnknown(LifecycleLockError):
         self.path = path
         self.detail = detail
         advice = (
-            "confirm no lifecycle operation is running, then remove the lock file and retry"
+            f"confirm no lifecycle operation is running, then remove the lock file {path} and retry"
             if recovery else "wait for any lifecycle operation to finish, then retry"
         )
-        shown = detail if detail in _SAFE_UNKNOWN_DETAILS else "the lifecycle lock could not be checked"
-        super().__init__(f"{self.reason_code}: {shown}; {advice}")
+        super().__init__(f"{self.reason_code}: {detail}; {advice}")
+
+
+def _safe_exception_detail(exc: Exception) -> str:
+    detail = str(exc)
+    return detail if detail in _SAFE_UNKNOWN_DETAILS else "the lifecycle lock could not be checked"
 
 
 def _utc_now() -> str:
@@ -565,7 +569,7 @@ class CrossProcessLifecycleLock:
             self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             _validate_parent(self.path.parent)
         except (OSError, ValueError) as exc:
-            raise self._unknown(str(exc)) from exc
+            raise self._unknown(_safe_exception_detail(exc)) from exc
         flags = os.O_RDWR | getattr(os, "O_BINARY", 0) | getattr(os, "O_CLOEXEC", 0)
         nofollow = getattr(os, "O_NOFOLLOW", 0)
         created = False
@@ -581,12 +585,12 @@ class CrossProcessLifecycleLock:
                 _validate_artifact_stat(before)
                 fd = os.open(self.path, flags | nofollow)
             except (OSError, ValueError) as exc:
-                raise self._unknown(str(exc)) from exc
+                raise self._unknown(_safe_exception_detail(exc)) from exc
         except OSError as exc:
             if fd >= 0:
                 with contextlib.suppress(OSError):
                     os.close(fd)
-            raise self._unknown(f"lock artifact could not be created: {exc}") from exc
+            raise self._unknown("lock artifact could not be created") from exc
         try:
             opened = os.fstat(fd)
             current = os.lstat(self.path)
@@ -597,7 +601,7 @@ class CrossProcessLifecycleLock:
             return fd, created, opened
         except (OSError, ValueError) as exc:
             os.close(fd)
-            raise self._unknown(str(exc)) from exc
+            raise self._unknown(_safe_exception_detail(exc)) from exc
 
     def _recheck_artifact(self, opened: os.stat_result) -> None:
         try:
@@ -609,7 +613,7 @@ class CrossProcessLifecycleLock:
             if current.st_size != _ARTIFACT_BYTES:
                 raise ValueError("lock artifact length is corrupt")
         except (OSError, ValueError) as exc:
-            raise self._unknown(str(exc)) from exc
+            raise self._unknown(_safe_exception_detail(exc)) from exc
 
     def _read_record_fd(self, fd: int) -> dict:
         try:
@@ -622,7 +626,7 @@ class CrossProcessLifecycleLock:
                 raw.extend(chunk)
             return _decode_record(bytes(raw), self.authority)
         except (OSError, ValueError) as exc:
-            raise self._unknown(str(exc)) from exc
+            raise self._unknown(_safe_exception_detail(exc)) from exc
 
     def _read_record_path(self) -> dict:
         flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_CLOEXEC", 0)
@@ -647,7 +651,7 @@ class CrossProcessLifecycleLock:
                 os.close(fd)
             return _decode_record(bytes(raw), self.authority)
         except (OSError, ValueError) as exc:
-            raise self._unknown(f"lock metadata is corrupt or unreadable: {exc}") from exc
+            raise self._unknown("lock metadata is corrupt or unreadable") from exc
 
     def _write_record_fd(self, fd: int, opened: os.stat_result, value: dict) -> None:
         self._recheck_artifact(opened)
@@ -662,7 +666,7 @@ class CrossProcessLifecycleLock:
                 written += count
             os.fsync(fd)
         except (OSError, ValueError) as exc:
-            raise self._unknown(f"lock metadata write failed: {exc}") from exc
+            raise self._unknown("lock metadata write failed") from exc
         self._recheck_artifact(opened)
 
     def _held_record(self, operation: str, identity: ProcessIdentity) -> dict:
@@ -697,6 +701,7 @@ class CrossProcessLifecycleLock:
         if record is not None and record.get("state") == "held":
             if self._classify_recorded_owner(record) == "same":
                 raise LifecycleLockContended(record)
+            raise self._unknown("the recorded lifecycle lock holder is gone or unobservable", recovery=True)
         raise self._unknown(
             "another lifecycle operation may be starting or finishing, or the lock information may be unreadable"
         )
@@ -730,7 +735,7 @@ class CrossProcessLifecycleLock:
                         os_locked = _try_os_lock(fd)
                     except OSError as exc:
                         raise self._unknown(
-                            f"kernel lock acquisition failed: {exc}"
+                            "kernel lock acquisition failed"
                         ) from exc
                 if os_locked:
                     try:
@@ -747,7 +752,7 @@ class CrossProcessLifecycleLock:
                             _unlock_os(fd)
                         except OSError as unlock_exc:
                             raise self._unknown(
-                                f"kernel lock release failed: {unlock_exc}"
+                                "kernel lock release failed"
                             ) from unlock_exc
                         os_locked = False
                         if time.monotonic() >= deadline:
@@ -780,7 +785,7 @@ class CrossProcessLifecycleLock:
                     try:
                         os_locked = _try_os_lock(fd)
                     except OSError as exc:
-                        raise self._unknown(f"kernel lock acquisition failed: {exc}") from exc
+                        raise self._unknown("kernel lock acquisition failed") from exc
                     if os_locked:
                         continue
                     try:
@@ -814,9 +819,9 @@ class CrossProcessLifecycleLock:
                     if os_locked:
                         _unlock_os(fd)
                         os_locked = False
-                except OSError as exc:
+                except OSError:
                     release_error = release_error or self._unknown(
-                        f"kernel lock release failed: {exc}"
+                        "kernel lock release failed"
                     )
                 if release_error is not None:
                     raise release_error

@@ -348,7 +348,10 @@ def test_gateway_cli_runtime_rebind_final_probe_copy_failure_is_named_unknown(
         ),
         (
             lambda path: ovh_gateway_service.GatewayLifecycleUnknown(
-                ovh_gateway_service.LifecycleLockUnknown(path, "metadata is corrupt")
+                ovh_gateway_service.LifecycleLockUnknown(
+                    path, "another lifecycle operation may be starting or finishing, "
+                    "or the lock information may be unreadable"
+                )
             ),
             "gateway_lifecycle_unknown",
             3,
@@ -390,6 +393,11 @@ def test_gateway_cli_runtime_rebind_surfaces_typed_lifecycle_refusal(
     assert output.err.startswith(
         f"agenttalk gateway runtime-rebind: {reason}: "
     )
+    if reason == "gateway_lifecycle_unknown":
+        assert "another lifecycle operation may be starting or finishing" in output.err
+        assert "wait for any lifecycle operation to finish, then retry" in output.err
+        assert "remove" not in output.err
+        assert str(root / ".agenttalk" / "gateway" / "lifecycle.lock") not in output.err
 
 
 def test_gateway_cli_rejects_caller_supplied_actual_reconciliation(

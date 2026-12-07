@@ -673,7 +673,7 @@ def test_lifecycle_lock_refuses_corrupt_artifact_as_unknown(
     message = str(exc_info.value).casefold()
     assert "corrupt" in message
     assert "confirm no lifecycle operation is running" in message
-    assert str(lock_path).casefold() not in message
+    assert str(lock_path).casefold() in message
     assert "remove" in message
     assert lock_path.read_bytes() == corrupt
     if b'"process_identity"' in corrupt_payload:
@@ -973,3 +973,39 @@ def test_986_unknown_io_failure_does_not_print_paths_or_details(tmp_path, monkey
     message = str(exc_info.value).lower()
     assert "private-marker-986" not in message and str(path).lower() not in message
     assert "remove" not in message
+
+
+def test_986_unreadable_metadata_keeps_reason_not_exception(tmp_path, monkeypatch):
+    from agenttalk import lifecycle_lock as module
+
+    path = tmp_path / "private-lock"
+    lock = module.CrossProcessLifecycleLock(path, authority=_AUTHORITY, timeout_seconds=0)
+
+    def fail_open(*args, **kwargs):
+        raise OSError(f"private-marker-986: {path}")
+
+    monkeypatch.setattr(module.os, "open", fail_open)
+    with pytest.raises(module.LifecycleLockUnknown) as exc_info:
+        lock._read_record_path()
+    message = str(exc_info.value)
+    assert "lock metadata is corrupt or unreadable" in message
+    assert "private-marker-986" not in message and str(path) not in message
+
+
+@pytest.mark.parametrize("classification", ["gone", "reused", "unknown"])
+def test_986_unobservable_holder_has_recovery_advice(tmp_path, monkeypatch, classification):
+    from agenttalk import lifecycle_lock as module
+
+    path = tmp_path / "lock"
+    lock = module.CrossProcessLifecycleLock(path, authority=_AUTHORITY, timeout_seconds=0)
+    monkeypatch.setattr(lock, "_classify_recorded_owner", lambda record: classification)
+    with pytest.raises(module.LifecycleLockUnknown) as exc_info:
+        lock._raise_wait_outcome({"state": "held"}, None)
+    message = str(exc_info.value)
+    assert "holder" in message and "remove" in message
+    assert str(path) in message
+
+
+def test_986_changelog_mentions_narrower_error_text():
+    text = (Path(__file__).resolve().parents[1] / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert "exception details and private paths" in text

@@ -1,1 +1,1 @@
-- **A waiting gateway service operation is told to wait and retry while another one is still changing the lock (#986).** When a gateway service operation is still changing its lock, a waiting operation now says to wait and retry.
+- **A waiting gateway service operation is told to wait and retry while another one is still changing the lock (#986).** When a gateway service operation is still changing its lock, a waiting operation now says to wait and retry. Error messages omit exception details and private paths except the lock file path when removal is advised.
