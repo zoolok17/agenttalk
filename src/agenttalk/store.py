@@ -28,6 +28,7 @@ import secrets
 import shutil
 import stat
 import string
+import sys
 import threading
 import time
 import unicodedata
@@ -4178,6 +4179,28 @@ class Store:
                 clear_terminal_awaits(self, request_id)
             except Exception as exc:  # noqa: BLE001 - observational cleanup only
                 _ = exc
+        try:
+            from agenttalk import lead_relay
+
+            waiting = list(dict.fromkeys(lead_relay._csv(msg.meta.get("waiting_on"))))
+            if waiting:
+                live = lead_relay.live_opener_ids(self.valid_messages())
+                missing = [value for value in waiting if value not in live]
+                if missing and sys.stderr is None:
+                    raise RuntimeError("standard error unavailable")
+                for value in missing[:lead_relay.NOTICE_LIMIT]:
+                    print(f"agenttalk: warning: waiting_on value {pc.meta_text(value)} was not found in live history "
+                          "(not opened yet, archived, or not a request id); waiting_on asks the recipient for a "
+                          "later decision on the recipient's own request.", file=sys.stderr)
+                if len(missing) > lead_relay.NOTICE_LIMIT:
+                    print(f"agenttalk: warning: {len(missing) - lead_relay.NOTICE_LIMIT} more waiting_on values "
+                          "omitted.", file=sys.stderr)
+        except Exception:  # noqa: BLE001 - best effort after durable publication
+            try:
+                if sys.stderr is not None:
+                    print("agenttalk: warning: could not check waiting_on against live history.", file=sys.stderr)
+            except Exception:  # noqa: BLE001, S110 - stderr may also be unavailable
+                pass
         return msg
 
     def _operation_intent_path(self, sender: str, operation_nonce: str) -> Path:

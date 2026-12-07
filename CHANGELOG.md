@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A warning helps spot a missing waiting request (#1022).** Before, a `waiting_on` value with no live request was accepted silently and could leave an unresolved reminder. Now the message still sends and a warning points out values not found in live history; an unopened or archived request can also cause the warning.
+
 - **A first-team wizard: your assistant sets up the first team with you in one guided conversation (#866).** Before,
   a newcomer had two routes that collided: the README's "Get started" ran `init --here`, and the lead set-up brief then
   ran its own `init --path`, which refused with a nested-store error. Now "Get started" sends you one way: start

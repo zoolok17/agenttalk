@@ -575,6 +575,7 @@ inventing one.
    owing that seat the decision. Agenttalk shows it as "OWED RELAY" after every command
    that reads your messages and on every turn of a wrapped lead, and reminds you again
    (after 10 minutes, then at 2, 4 and 8 times that, then daily) until you close it.
+   Use `waiting_on` to ask the recipient for a later decision on the recipient's own request; it is not a batch label and is not needed to receive the answer to your own question.
    Closing is one command that sends once, so running it again is safe:
    ```bash
    python -I -m agenttalk relay result --result-id <result id> --to <seat> -m "<the decision>"
