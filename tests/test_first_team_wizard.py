@@ -185,7 +185,7 @@ def _cli(capsys, argv: list[str]) -> tuple[int, str]:
 # A value a person gives or the wizard finds may hold anything Windows allows in a folder name. Between double quotes
 # PowerShell would run the $(...), read $m as a variable and `t as a tab; between single quotes it is text.
 # Short on purpose (ni is New-Item's own alias): a team folder named with it stays at least 20 characters inside the
-# length rule on the Windows CI test folder (#1010: about 115 characters; the longest such team is 136).
+# length rule on the Windows CI test folder (#1011 item 13: 88 characters; the longest such team is 109).
 CANARY = "zc"  # the file the $(...) would make if a value ever ran
 HOSTILE = f"[1] $(ni {CANARY})`t $m'"
 
@@ -953,6 +953,64 @@ def test_0_the_env_helper_makes_an_environment_on_a_plain_python(tmp_path) -> No
     made = []
     env = _agenttalk_env(str(tmp_path / "base"), str(tmp_path / "base"), tmp_path / "new", create=made.append)
     assert env == tmp_path / "new" and made == [tmp_path / "new"]
+
+
+# #1011 item 13: pytest names each case's tmp_path after the test (up to 31 characters), so the room left for its team
+# folder depended on the runner and on the test's name. Every case now gets its own fresh folder with a fixed-width
+# name, w000 to wfff, right in pytest's base folder: on the Windows CI base (83 characters, no xdist) a case's folder
+# is 88 characters, not up to 115. Cases that need two teams in one parent keep it: both are in their case's folder.
+SHORT_FOLDERS = 0x1000  # w000 to wfff
+
+
+class ShortFolders:
+    """Fixed-width folder names, w000 to wfff, each made new in one base folder and never shared."""
+
+    def __init__(self, base: Path, first: int = 0) -> None:
+        self.base, self.next = base, first
+
+    def make(self) -> Path:
+        while self.next < SHORT_FOLDERS:
+            folder = self.base / f"w{self.next:03x}"
+            self.next += 1
+            try:
+                folder.mkdir(exist_ok=False)
+            except FileExistsError:
+                continue  # an earlier case's (or run's) folder: never shared
+            return folder
+        raise RuntimeError(f"no short test folder is left in {self.base}: w000 to wfff are all taken")
+
+
+_SHORT_FOLDERS: dict = {}
+
+
+@pytest.fixture
+def tmp_path(tmp_path_factory, request) -> Path:
+    """This file's tmp_path: the next fresh short folder in pytest's base folder (one allocator per process)."""
+    base = tmp_path_factory.getbasetemp()
+    if base not in _SHORT_FOLDERS:
+        _SHORT_FOLDERS[base] = ShortFolders(base)
+        reporter = request.config.pluginmanager.get_plugin("terminalreporter")  # absent in an xdist worker
+        if reporter is not None:  # once per run: the base's length and the room a team folder name has
+            folder = len(str(base / "w000"))
+            reporter.write_line(
+                f"wizard tests: base folder {len(str(base))} characters, each case's folder {folder}; "
+                f"a team folder named in it has {158 - folder - 1} characters within the 158 limit"
+            )
+    return _SHORT_FOLDERS[base].make()
+
+
+def test_0_each_case_gets_its_own_short_folder_of_one_width_and_the_allocator_stops_clearly_at_the_end(
+    tmp_path,
+) -> None:
+    folders = ShortFolders(tmp_path, first=0xF)
+    assert [folders.make().name, folders.make().name] == ["w00f", "w010"]  # the width holds where a digit is gained
+    (tmp_path / "w011").mkdir()  # already there: never shared, the next one is made
+    assert folders.make().name == "w012"
+    last = ShortFolders(tmp_path, first=0xFFF)
+    assert last.make().name == "wfff"
+    with pytest.raises(RuntimeError, match="no short test folder is left .* w000 to wfff are all taken"):
+        last.make()
+    assert re.fullmatch(r"w[0-9a-f]{3}", tmp_path.name), tmp_path  # this case's own folder came from it too
 
 
 @pytest.fixture
