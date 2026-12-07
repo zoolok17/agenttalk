@@ -479,11 +479,12 @@ foreach ($Path in $Writes) {
 }
 $Full = [ordered]@{}
 foreach ($Name in $Folders.Keys) { $Full[$Name] = [System.IO.Path]::GetFullPath($Folders[$Name]).TrimEnd('\', '/') + '\' }
-# Not too long (W6): the team folder, with room for its deepest folder (a seat's, \seats\ and the longest seat name)
-# and for what is built inside each folder (Git's own files, the store's files): 70 characters and the longest name.
-# The longest name is taken over every seat the team builds, yours included: the store writes files named after you.
+# Not too long (W6): the team folder, with room for its deepest folder (a worker's, \seats\ and the longest worker
+# name, or your \lead) and for what is built inside each folder (Git's own files, the store's files): 70 characters
+# and the longest name, taken over every seat the team builds, yours included: the store writes files named after you.
 $Longest = (@(@($Seats) + '<lead>' | ForEach-Object { $_.Length }) | Measure-Object -Maximum).Maximum
-$Why = Get-PathProblem $Team -SkipLinks -Room (70 + $Longest + '\seats\'.Length + $Longest)
+$LongestWorker = (@($Seats | ForEach-Object { $_.Length }) | Measure-Object -Maximum).Maximum
+$Why = Get-PathProblem $Team -SkipLinks -Room (70 + $Longest + [Math]::Max('\seats\'.Length + $LongestWorker, '\lead'.Length))
 if ($Why) { throw "The team folder $Team cannot be used: $Why. Nothing was changed; choose a team folder with a shorter full path (W6)." }
 $Overlaps = foreach ($A in $Full.Keys) {
     foreach ($B in $Full.Keys) {

@@ -393,7 +393,7 @@ def test_1_no_powershell_example_of_the_guide_runs_a_filled_value(tmp_path) -> N
             hostile = HOSTILE.replace("[1] ", "")
             values["team"] = str(tmp_path / f"t {hostile}")
             values["seat folder"] = str(tmp_path / f"seat {hostile}")
-            _room_for(values["team"], [names["seat"], names["lead"]])  # the block's length rule, before its last line
+            _room_for(values["team"], [names["seat"]], names["lead"])  # the block's length rule, before its last line
         filled = _fill(code, {key: value.replace("'", "''") for key, value in values.items()})
         # beside the team folder: W8 builds only in a new or empty one, and the scripts carry its path written in
         block = tmp_path / f"block-{start}.ps1"
@@ -438,7 +438,7 @@ def test_1_a_filled_value_is_never_read_as_powershell(tmp_path) -> None:
     gets exactly the value given."""
     tools = _stand_ins(tmp_path / f"tools {HOSTILE}", dict.fromkeys(STAND_IN, "answers"))
     team = tmp_path / f"t {HOSTILE}"
-    _room_for(team, ["claude-dev-1", "claude-lead"])  # the store's files need the room the length rule keeps
+    _room_for(team, ["claude-dev-1"], "claude-lead")  # the store's files need the room the length rule keeps
     team.mkdir()
     (team / "start-team.ps1").write_text("Write-Output 'START STAND-IN RAN'\n", encoding="utf-8")
     reason = f"paused {HOSTILE}"
@@ -1553,7 +1553,7 @@ def _folder_check(
     and followed by `after` in the same process (W8's next block). Returns (exit, output). Unless `long_ok`, a team past
     the computed length rule never runs it (see _too_long)."""
     if not long_ok:
-        _room_for(team, [*folders, lead])
+        _room_for(team, list(folders), lead)
     lines = []
     for line in _lines("folder-check"):
         if "<seat>" in line:
@@ -1858,11 +1858,13 @@ PATH_ROOM = 70
 SKIP_WHEN_TOO_LONG = sys.platform != "win32"
 
 
-def _past_length_rule(team, seats) -> bool:
+def _past_length_rule(team, workers, lead: str = "") -> bool:
     """W8's length rule for the team folder, computed from the test's own path and seat names before anything runs:
-    the path and room for its deepest folder (\\seats\\ and the longest name) and what is built in it within 259."""
-    longest = max((len(seat) for seat in seats), default=0)
-    return len(str(team)) + PATH_ROOM + longest + len("\\seats\\") + longest > 259
+    the path, its deepest real folder (\\seats\\ and the longest worker name, or \\lead) and room for what is built in
+    it (70 and the longest name, the lead's included) within 259 (#1011 item 12)."""
+    worker = max((len(seat) for seat in workers), default=0)
+    longest = max(worker, len(lead))
+    return len(str(team)) + PATH_ROOM + longest + max(len("\\seats\\") + worker, len("\\lead")) > 259
 
 
 def _too_long(folder) -> None:
@@ -1877,8 +1879,8 @@ def _too_long(folder) -> None:
     pytest.skip(reason)
 
 
-def _room_for(team, seats) -> None:
-    if _past_length_rule(team, seats):
+def _room_for(team, workers, lead: str = "") -> None:
+    if _past_length_rule(team, workers, lead):
         _too_long(team)
 
 
@@ -1893,6 +1895,36 @@ def test_0_a_team_past_the_length_rule_fails_on_windows_and_skips_only_elsewhere
     with pytest.raises(pytest.fail.Exception if windows else pytest.skip.Exception, match="too long") as stopped:
         _room_for(at_limit + "t", seats)
     assert at_limit + "t" in str(stopped.value)
+
+
+# #1011 item 12: with a lead longer than every worker, W8 counted the lead's name twice (as if a seat's folder had it),
+# so it refused a team folder the plan (W6) had accepted. W8 measures the deepest real folder (\seats\ and the longest
+# worker name, or \lead) plus room for the longest name, the lead's included; the tests' own precheck does the same.
+LENGTH_CASES = {
+    "a lead longer than the workers": ("l" * 20, ["a1", "b12"]),
+    "a lead as long as the longest worker": ("l" * 12, ["w" * 12, "b"]),
+    "a lead shorter than the workers": ("ll", ["w" * 12, "b"]),
+}
+
+
+@pytest.mark.parametrize("over", [0, 1], ids=["259 in all", "260 in all"])
+@pytest.mark.parametrize("case", list(LENGTH_CASES))
+def test_2_the_length_rule_takes_the_deepest_real_folder_and_the_longest_name_the_leads_included(
+    case, over, tmp_path
+) -> None:
+    lead, workers = LENGTH_CASES[case]
+    worker = max(len(name) for name in workers)
+    limit = 259 - PATH_ROOM - max(worker, len(lead)) - len("\\seats\\") - worker  # the deepest folder is a worker's
+    name = limit - len(str(tmp_path)) - 1
+    if name < 1:
+        _too_long(tmp_path)  # no team folder of `limit` characters fits below it
+    team = tmp_path / ("t" * (name + over))
+    assert len(str(team)) == limit + over
+    assert _past_length_rule(team, workers, lead) == bool(over)  # the tests' own precheck: 259 fits, 260 does not
+    if WINDOWS_PWSH:  # and W8's own block, as written
+        folders = {seat: str(team / "seats" / seat) for seat in workers}
+        code, out = _folder_check(team, folders, env=_script_env(tmp_path), long_ok=True, lead=lead)
+        assert ("cannot be used: it is too long" in out) == bool(over) and (code != 0) == bool(over), out
 
 
 @pytest.mark.parametrize("over", [0, 1], ids=["at the limit", "one character over"])
