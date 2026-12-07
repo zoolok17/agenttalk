@@ -757,9 +757,11 @@ def terminal_responses(messages: list[Message], requester: str, *,
         if copies:  # a task broadcast (#1037): a result only when every delivered member's own task has ended
             if copies[0].sender != requester or _find_superseding_rescind(group, requester, copies[0].id):
                 continue
-            timeline = _task_broadcast_replay(group, copies)[3]
-            # as for a question: retirement stands in only for a member that never finished
-            excused = retired - {who for _, done in timeline for who in done}
+            finished, _, _, timeline = _task_broadcast_replay(group, copies)
+            # as for a question, retirement stands in only for a member without a standing answer: one whose task has
+            # ended keeps its answer, so the completing answer cannot move; one re-asked after finishing has none
+            # (#1042), so retirement excuses it like a member that never answered
+            excused = retired - finished
             completing = None
             for m, done in timeline:
                 if not done or any(c.recipient not in done and c.recipient not in excused for c in copies):
