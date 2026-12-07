@@ -372,3 +372,15 @@ def test_a_copy_resumed_after_the_rescind_is_superseded_too(tmp_path, capsys, mo
         ("lead", "alpha", "beta"), "closed-superseded")
     assert run(tmp_path, "check", "--for", "beta", "--to-request", RID) == 3
     assert result(store) is None
+
+
+def test_a_member_last_activity_is_its_own_not_another_member_answer(team):
+    """The review bot's P2 on #1042: alpha's answer is not part of beta's thread, so it neither becomes beta's last
+    activity nor resets beta's age (which feeds the stale-obligation alarms)."""
+    beta_copy = next(m for m in team.valid_messages() if m.kind == "task" and m.recipient == "beta")
+    answer(team, "alpha", status="done")
+    now = datetime.fromisoformat(beta_copy.ts.replace("Z", "+00:00")) + timedelta(minutes=5)
+    rows = threads.derive_threads(team.valid_messages(), agent="beta", cursor="", now=now)
+    beta = next(t for t in rows if t.request_id == RID)
+    assert (beta.state, beta.last_msg_id) == ("owed-inbound", beta_copy.id)
+    assert beta.age_seconds == 300.0
