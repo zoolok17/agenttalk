@@ -4215,7 +4215,8 @@ class Store:
             try:
                 if sys.stderr is not None:
                     _write_waiting_warning("agenttalk: warning: could not check waiting_on against live history.")
-            except Exception:  # noqa: BLE001, S110 - stderr may also be unavailable
+            # stderr may also be unavailable.
+            except Exception:  # noqa: BLE001, S110  # nosec B110
                 pass
         return msg
 
