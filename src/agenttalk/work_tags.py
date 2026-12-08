@@ -281,6 +281,22 @@ def reply_verdict(kind, stage, status, raw):
     return canonical, None
 
 
+def verdict_hint(stage, raw):
+    """Describe the stage's accepted verdicts without changing stored metadata."""
+    if stage not in STAGES:
+        return (
+            f"verdict {_quoted(str(raw))} does not fit unknown stage {_quoted(str(stage))}. "
+            "The reply was sent; its verdict is stored as unrecognized."
+        )
+    accepted = "GO, FIX and HOLD" if stage in REVIEWS else "done"
+    reviews = ", ".join(s for s in STAGES if s in REVIEWS)
+    return (
+        f"verdict {_quoted(str(raw))} does not fit stage {_quoted(str(stage))}, which takes {accepted}. "
+        f"GO, FIX and HOLD are review verdicts, for stages {reviews}. "
+        "The reply was sent; its verdict is stored as unrecognized."
+    )
+
+
 def normalize(store, sender, recipient, kind, meta):
     reject_vendor_override(meta)
     result = validate_field_formats(meta, kind=kind)
