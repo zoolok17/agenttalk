@@ -48,7 +48,7 @@ def closed_pipe():
     pytest.skip("a write to a pipe whose reader is closed does not fail on this platform")
 
 
-def run_child(tmp_path, mode, *, base_bytes=0):
+def run_child(tmp_path, mode, *, base_bytes=0, flags=(), unbuffered_env=False, open_pipe=False):
     script = tmp_path / "child.py"
     script.write_text(CHILD, encoding="utf-8")
     logs = tmp_path / "logs"
@@ -62,10 +62,13 @@ def run_child(tmp_path, mode, *, base_bytes=0):
         wrapper_logs.ENV_MAX_BYTES: str(MAX_BYTES),
         wrapper_logs.ENV_SEGMENT_COUNT: str(SEGMENTS),
     }
-    write_end = closed_pipe()
+    env.pop("PYTHONUNBUFFERED", None)
+    if unbuffered_env:
+        env["PYTHONUNBUFFERED"] = "1"
+    write_end = subprocess.PIPE if open_pipe else closed_pipe()
     try:
         return logs, subprocess.run(  # noqa: S603 - this interpreter, a script the test wrote, no shell
-            [sys.executable, str(script), mode],
+            [sys.executable, *flags, str(script), mode],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=write_end,
@@ -74,7 +77,8 @@ def run_child(tmp_path, mode, *, base_bytes=0):
             check=False,
         )
     finally:
-        os.close(write_end)
+        if not open_pipe:
+            os.close(write_end)
 
 
 @pytest.mark.parametrize(
@@ -91,6 +95,22 @@ def test_the_child_keeps_its_own_exit_code_when_stderr_is_a_closed_pipe(tmp_path
     logs, child = run_child(tmp_path, mode, base_bytes=base_bytes)
     assert (logs / ".committed").exists(), "the tee was not installed in the child"  # the installer's own marker
     assert child.returncode == OWN_EXIT, f"{mode}: exit {child.returncode}, expected the child's own {OWN_EXIT}"
+
+
+UNBUFFERED = {"-u": {"flags": ["-u"]}, "PYTHONUNBUFFERED=1": {"unbuffered_env": True}}
+
+
+@pytest.mark.parametrize("how", list(UNBUFFERED))
+def test_an_unbuffered_stderr_still_receives_the_line_byte_for_byte(tmp_path, how):
+    """The review of ef8379fd: under -u or PYTHONUNBUFFERED, stderr's buffer is itself a raw stream (no .raw). The tee
+    must write to it directly, the same raw way, not forward nothing; an open pipe gets the line byte for byte."""
+    _, child = run_child(tmp_path, "line", open_pipe=True, **UNBUFFERED[how])
+    assert (child.returncode, child.stderr) == (OWN_EXIT, b"an ordinary diagnostic line\n")
+
+
+def test_an_unbuffered_stderr_over_a_closed_pipe_keeps_the_childs_exit_code(tmp_path):
+    _, child = run_child(tmp_path, "line", flags=["-u"])
+    assert child.returncode == OWN_EXIT
 
 
 def test_bytes_queued_before_the_tee_are_not_cleared_a_known_limit(tmp_path):

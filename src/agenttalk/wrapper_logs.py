@@ -252,8 +252,11 @@ class BoundedStreamTee:
         # #1050: the installed stderr forwards below its buffered layer, through the raw writer, so a refused write
         # leaves nothing behind for Python to flush again at exit (exit 120). A buffered original without a raw
         # writer forwards nothing rather than queue bytes it may never write; a bufferless one keeps .write().
-        self._raw = getattr(getattr(original, "buffer", None), "raw", None) if raw_original else None
-        self._raw_only = raw_original and getattr(original, "buffer", None) is not None
+        # Under -u or PYTHONUNBUFFERED the buffer is itself raw (a FileIO, no .raw): it is written to directly.
+        buffer = getattr(original, "buffer", None)
+        unbuffered = buffer if isinstance(buffer, io.RawIOBase) else None
+        self._raw = getattr(buffer, "raw", unbuffered) if raw_original else None
+        self._raw_only = raw_original and buffer is not None
         self.base_path = Path(base_path)
         self.max_bytes = int(max_bytes)
         self.segment_count = int(segment_count)
