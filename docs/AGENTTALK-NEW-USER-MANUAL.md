@@ -585,7 +585,9 @@ and sends nothing more, so send new work under a new request id. A hand re-send 
 dead-letter requeue of such a copy is refused the same way. A batch that is already
 complete still has nothing to resume (exit `0`). If the rescind lands while a fresh
 broadcast is still sending, that broadcast stops with exit `5`, and `--resume` then
-exits `3`.
+exits `3`. To broadcast cancelled work again, use a new request id: a broadcast uses its
+request id as its batch id, so a cancelled id stays cancelled for broadcasts, and the same
+broadcast run again also exits `3` before sending anything. A plain task re-ask still works.
 
 ### Proposals and consults
 

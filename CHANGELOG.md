@@ -67,7 +67,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--resume` exits 3 with "agenttalk broadcast: this batch was cancelled; new work needs a new request." and, if it
   had already sent a copy, the delivered and missed lists. An answer to a copy stored before this fix is refused too
   (exit 3). A complete batch still has nothing to resume, and a plain task under the same request id is still a new
-  ask.
+  ask. A broadcast uses its request id as its batch id, so running the same broadcast again after the rescind is
+  refused the same way (exit 3, before any copy is sent): use a new request id to broadcast that work again.
 - **A task broadcast now gives every seat that got a copy its own thread (#1037).** Before, only the first seat had
   one: every later seat saw nothing in `threads`, owed nothing, and its `check --to-request` answered "unknown" (exit
   4), so it could never pass the pre-action check. The sender's view also followed the first seat only, and the
