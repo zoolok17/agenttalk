@@ -56,7 +56,8 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
     """#1011 item 13: once per run, when the first-team wizard's tests ran, the room their short case folders leave a
     team folder under the guide's 158-character rule. Only the process that reports runs this hook: the run itself,
     or under xdist its controller (a worker has no terminal), so the line is printed exactly once either way."""
-    reports = [r for found in terminalreporter.stats.values() for r in found if hasattr(r, "nodeid")]
+    # only the reports of tests that ran (they have a phase); the deselected items are in the stats too
+    reports = [r for found in terminalreporter.stats.values() for r in found if hasattr(r, "when")]
     if not any(WIZARD_TESTS in r.nodeid for r in reports):
         return
     base = config._tmp_path_factory.getbasetemp()
