@@ -336,7 +336,8 @@ Ask each question with its proposed default. "Accept all defaults" is one answer
 | Which assistants will the team use? | The detected answer (W1a): both, Claude only, or Codex only. Only assistants whose signed-in use the person confirmed; "unknown" is never the default |
 
 - **"Accept all defaults"** covers these ten questions and the work sizes (W5). It never confirms an assistant's
-  signed-in use (W1a). It does not cover the Claude permission mode, the folders, the paths or the README.
+  signed-in use (W1a). It does not cover the Claude permission mode, the model-company table (W6), the folders, the
+  paths or the README.
 - **"Clean up their own leftovers"** means only the seat's own disposable files. A janitor report or an old log is
   not permission to delete anyone else's files.
 - **What is enforced and what is not.** agenttalk has usage readings (`agenttalk capacity refresh` and
@@ -407,7 +408,16 @@ Ask each question with its proposed default. "Accept all defaults" is one answer
   its letters: `manual` and `default` wait for a person, `plan` may neither change a file nor run a command,
   `acceptEdits` was never shown to let a seat reply, and `dontAsk` needs the strict profile of step 10a. If your human
   wants another mode, say why it is not offered, point to the manual route (step 10a has a strict profile), and stop
-  before any change.
+  before any change;
+- **each seat's model company, in one table.** Show one row per seat, yours included: the seat, its tool and the
+  company you propose, the tool's own: `anthropic` for Claude Code, `openai` for Codex. **Your human confirms the whole
+  table once, explicitly:** "accept all defaults" never confirms it, and nothing is built without it. The answers are
+  `anthropic`, `openai`, `alibaba`, `other` or `unverified`. When your human is unsure, or gives any other answer, the
+  row is `unverified`, never a guess. W8 records each row, so every order carries it (`assignee_model_vendors`). An
+  answer is your human's word, not proof of the provider, and it can go stale; the manual route corrects it
+  (`roster set-model-vendor`, step 3b). **One company behind both tools is one vendor:** when the confirmed table
+  names the same company for a Claude Code seat and a Codex seat, the team is single-vendor, W12's rule applies and
+  the team is "not verified"; the plan says so before the yes.
 
 ### W7. The plan, then wait for a yes
 
@@ -434,6 +444,7 @@ Write out, before you change anything:
 Team: <shape> (<mark>)
 Seats: <seats>
 Reviewer: <reviewer>
+Model companies: <companies>
 Review rule: <review rule>
 Notes: <notes>
 Commands, in order: <commands>
@@ -444,7 +455,8 @@ Instruction files above the team folder: <files above>
 Nothing is set up and nothing is started until you say yes.
 ```
 
-Leave out the `(<mark>)` when the mark is "none". `<review rule>` is "review by the other tool" for a mixed team, and the
+Leave out the `(<mark>)` when the mark is "none". `<companies>` is W6's confirmed table, each seat and yours with its
+company. `<review rule>` is "review by the other tool" for a mixed team, and the
 single-vendor block of W13 for a single-vendor team. `<notes>` is the Codex-lead note of W12 for a team with a Codex
 lead, and "none" otherwise. `<files above>` is the two lines of W3's files-above block, with your human's decision
 when they name a file or a place that was not checked. Then wait for your human's yes. A yes to the plan is not permission for
@@ -654,14 +666,17 @@ status, and start nothing.
 & $env:AGENTTALK_PY -I -m agenttalk init --path '<team>' --agents <lead>
 & $env:AGENTTALK_PY -I -m agenttalk --root '<team>' roster set-role <lead> lead
 & $env:AGENTTALK_PY -I -m agenttalk --root '<team>' roster set-operator-facing <lead>
+& $env:AGENTTALK_PY -I -m agenttalk --root '<team>' roster set-model-vendor <lead> <vendor>
 & $env:AGENTTALK_PY -I -m agenttalk --root '<team>' roster add <seat> --role <role> --group <group>
+& $env:AGENTTALK_PY -I -m agenttalk --root '<team>' roster set-model-vendor <seat> <vendor>
 & $env:AGENTTALK_PY -I -m agenttalk --root '<team>' scratch root --for <seat>
 & $env:AGENTTALK_PY -I -m agenttalk install-skills --dry-run
 & $env:AGENTTALK_PY -I -m agenttalk install-skills
 ```
 
-- Repeat the `roster add <seat>` and `scratch root` lines for each seat. Builders get `--role builder --group
-  builders`, the reviewer `--role reviewer --group reviewers`.
+- Repeat the `roster add <seat>`, `set-model-vendor <seat>` and `scratch root` lines for each seat. Builders get
+  `--role builder --group builders`, the reviewer `--role reviewer --group reviewers`. `<vendor>` is the company of
+  W6's confirmed table: the seat's on its line, yours on your own.
 - Show your human what `install-skills --dry-run` would install, and where, before you run it for real. Never add
   `--force`: a skill your human edited is kept.
 - **Then the files,** from the templates in W13: `TEAM-POLICY.md` and the two scripts in the team folder, your own
@@ -777,7 +792,8 @@ is not part of it.
 
 ### W12. A single-vendor team (Claude only or Codex only)
 
-- **The shapes** are in W1a's table: the same size as the default team, all seats on one assistant.
+- **The shapes** are in W1a's table: the same size as the default team, all seats on one assistant. A team with both
+  assistants is single-vendor too when W6's confirmed table names one company behind both tools.
 - **Reviews follow the single-vendor rule** of
   [`docs/ROLES-SKILLS-PROCEDURES.md`](https://github.com/zoolok17/agenttalk/blob/v0.106.0/docs/ROLES-SKILLS-PROCEDURES.md)
   (section 4.3): every read is a
