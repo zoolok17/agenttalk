@@ -788,15 +788,25 @@ def _proposed(seat: str) -> str:  # W6 proposes the tool's own company
     return "openai" if seat.startswith("codex") else "anthropic"
 
 
-def _single_vendor(shape: dict, companies: dict | None = None) -> bool:
-    """One tool only, or (W6) the confirmed table names one company for a Claude Code seat and a Codex seat."""
+# Where the guide hands out the single-vendor branch, each place's own instruction for a mixed team whose confirmed
+# companies match (W6): the plan's mark (W7), the plan's review rule (W7), and the files' blocks and mark (W13).
+SAME_COMPANY = {
+    "plan mark": "and for a mixed one whose confirmed companies match (W6), the words",
+    "review rule": '"review by the other tool" only for a mixed team whose companies differ',
+    "files": "a mixed one whose confirmed companies match included (W6), replace the line",
+}
+
+
+def _single_vendor(shape: dict, companies: dict | None = None, place: str = "files") -> bool:
+    """One tool only, or (W6) the confirmed table names one company for a Claude Code seat and a Codex seat and
+    `place`'s own instruction gives such a team the single-vendor branch."""
     named = [{c for s, c in (companies or {}).items() if s.startswith("codex") == codex} for codex in (False, True)]
     one_company = RULE_ONE_COMPANY in _prose() and bool(named[0] & named[1] - {"other", "unverified"})
-    return shape["Team"] in ("Claude only", "Codex only") or one_company
+    return shape["Team"] in ("Claude only", "Codex only") or (one_company and SAME_COMPANY[place] in _prose())
 
 
-def _with_block(template: str, shape: dict, companies: dict | None = None) -> str:
-    if _single_vendor(shape, companies):
+def _with_block(template: str, shape: dict, companies: dict | None = None, place: str = "files") -> str:
+    if _single_vendor(shape, companies, place):
         block = _fill(_block("single-vendor-block"), {"shape": shape["Team"], "reviewer": shape["Reviewer"]})
         return template.replace("<single-vendor block>", block)
     return template.replace("<single-vendor block>\n", "").replace("<single-vendor block>", "")
@@ -1170,7 +1180,8 @@ def test_1_an_unsure_answer_is_recorded_as_unverified_never_a_guess(answer, lead
 
 
 def test_7_one_company_behind_both_tools_makes_the_team_single_vendor_before_the_yes(tmp_path, capsys) -> None:
-    """The maintainers' decision: one provider behind two tools is one vendor, so W12 applies (the plan says so)."""
+    """The maintainers' decision: one provider behind two tools is one vendor, so W12 applies. W7 (the plan's mark and
+    review rule) and W13 (every block and the mark) each say so themselves, once; the helpers follow each place."""
     shape = _table("shapes")[0]
     companies = dict.fromkeys((name.strip() for name in shape["Seats"].split(",")), "anthropic")
     plan = _plan(shape, companies)
@@ -1180,7 +1191,12 @@ def test_7_one_company_behind_both_tools_makes_the_team_single_vendor_before_the
     team.mkdir()
     lead = Lead(capsys, team, tmp_path / "skills", shape=shape, companies=companies)
     assert lead.walk() == "built" and _roster(team)["model_vendor"]["codex-rev"] == "anthropic"
-    assert "Reviews on this single-vendor team" in (team / "TEAM-POLICY.md").read_text(encoding="utf-8")
+    blocks = [_lead_folder(team) / _instruction_name(lead.lead)]
+    blocks += [team / "seats" / seat / _instruction_name(seat) for seat in lead.seats]
+    for path in [team / "TEAM-POLICY.md", *blocks]:
+        assert "Reviews on this single-vendor team" in path.read_text(encoding="utf-8"), path
+    assert "(not verified)" in (team / "TEAM-POLICY.md").read_text(encoding="utf-8")
+    assert [_prose().count(phrase) for phrase in SAME_COMPANY.values()] == [1, 1, 1]  # each place says it itself, once
 
 
 def test_1_install_skills_shows_its_destinations_first_and_installs_only_into_them(lead) -> None:
@@ -5187,8 +5203,8 @@ def _codex_lead(shape: dict) -> bool:
 def _plan(shape: dict, companies: dict | None = None) -> str:
     names = [name.strip() for name in shape["Seats"].split(",")]
     companies = {name: _proposed(name) for name in names} | (companies or {})
-    single = _single_vendor(shape, companies)
-    mark = "not verified" if single else shape["Mark"]
+    single = _single_vendor(shape, companies, "review rule")  # each by its own W7 instruction
+    mark = "not verified" if _single_vendor(shape, companies, "plan mark") else shape["Mark"]
     note = _block("codex-lead-note") if _codex_lead(shape) else "none"
     text = _fill(
         _block("plan"),
@@ -5199,7 +5215,7 @@ def _plan(shape: dict, companies: dict | None = None) -> str:
             "reviewer": shape["Reviewer"],
             "companies": ", ".join(f"{name}: {companies[name]}" for name in names),
             "notes": note,
-            "review rule": _with_block("<single-vendor block>", shape, companies)
+            "review rule": _with_block("<single-vendor block>", shape, companies, "review rule")
             if single
             else "review by the other tool",
         },
