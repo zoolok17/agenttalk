@@ -11484,6 +11484,7 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
         resume_force_notice = check_task_dispatch(proto.kind, audience=to_send)
         sent_resume: list = []
         failure: Exception | None = None
+        cancelled = False
         for r in to_send:
             try:
                 msg = store.send(
@@ -11492,6 +11493,9 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
                     meta={k: v for k, v in proto.meta.items() if k != "assignee_model_vendors"},
                     _dispatch_vendors=vendors,
                 )
+            except store_mod.CancelledBroadcastRefused:  # #1043: before the catch-all, so it is never exit 5
+                cancelled = True
+                break
             except Exception as e:  # noqa: BLE001 - account every failure
                 failure = e
                 break
@@ -11501,7 +11505,7 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
         # of them durably - `existing` (already-durable from an earlier call)
         # never substitutes for that (#297/#326 recast).
         _after_durable_write(bool(sent_resume), None, resume_force_notice)
-        if failure is not None:
+        if failure is not None or cancelled:
             delivered = sorted(existing | {m.recipient for m in sent_resume})
             # still_missed = ACTIVE recipients we failed to (re)send; retired
             # names are reported under `dropped`, never as a partial-failure.
@@ -11510,13 +11514,18 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
                         "missed": still_missed}
             if dropped:
                 manifest["dropped"] = sorted(dropped)
-            if getattr(args, "json", False):
+            if cancelled and (not sent_resume or (args.quiet and not getattr(args, "json", False))):
+                pass  # nothing sent by this call, or quiet: only the line below
+            elif getattr(args, "json", False):
                 print(json.dumps(manifest, indent=2))
             else:
                 print(f"delivered=[{', '.join(delivered)}]")
                 print(f"missed=[{', '.join(still_missed)}]")
                 if dropped:
                     print(f"dropped=[{', '.join(sorted(dropped))}]  (retired)")
+            if cancelled:
+                sys.stderr.write("agenttalk broadcast: this batch was cancelled; new work needs a new request.\n")
+                return 3
             sys.stderr.write(
                 f"agenttalk broadcast: resume of {resume} STILL partial - "
                 f"copy for {still_missed[0]!r} failed: {failure}\n")

@@ -1063,6 +1063,10 @@ class RescindedResponseRefused(ValueError):
     """A typed response cannot be published after its request was rescinded."""
 
 
+class CancelledBroadcastRefused(RescindedResponseRefused):
+    """A new copy of a broadcast whose requester rescinded the request after the broadcast's first copy (#1043)."""
+
+
 class RequeueRefused(ValueError):
     """A requeue refused because the dead letter was already requeued. ``retry`` is a failed copy that may be
     retried instead, or None; the caller adds the advice, after the lock is released."""
@@ -3863,6 +3867,28 @@ class Store:
                 f"recipient '{recipient}' not in registered bus principals {sorted(principals)}"
             )
 
+    def _refuse_cancelled_broadcast(self, sender: str, kind: str, meta: dict) -> None:
+        """#1043: refuse a new task or review-request copy of a broadcast once its requester rescinded the request
+        after that broadcast's first valid copy. Called under the publication lock, so a rescind and a copy are
+        ordered there. A new broadcast id, a plain task or another requester is a new ask and is not refused."""
+        from agenttalk import threads as _threads
+        from agenttalk import work_tags
+
+        bid, rid = meta.get("broadcast_id"), meta.get("request_id")
+        if kind not in work_tags.OPENERS or not bid or not rid:
+            return
+
+        group = [m for m in self.valid_messages() if m.meta.get("request_id") == rid]
+        first = min((m for m in group if m.kind == kind and m.sender == sender and m.meta.get("broadcast_id") == bid),
+                    key=lambda m: m.id, default=None)
+        rescind = _threads._find_superseding_rescind(group, sender, first.id) if first is not None else None
+        if rescind is not None:
+            raise CancelledBroadcastRefused(
+                f"request {pc.meta_text(rid)} was rescinded by {pc.meta_text(rescind.sender)} at "
+                f"{pc.meta_text(rescind.ts)}, so broadcast {pc.meta_text(bid)} was cancelled; nothing was published. "
+                "New work needs a new request id"
+            )
+
     def send(
         self,
         *,
@@ -4081,6 +4107,13 @@ class Store:
                     ]
                     if openers:
                         opener = min(openers, key=lambda m: m.id)
+                        bid = opener.meta.get("broadcast_id")
+                        if bid:  # #1043: a broadcast is cancelled from its first valid copy, for every member
+                            opener = min(
+                                (m for m in history if m.kind == opener_kind and m.sender == recipient
+                                 and m.meta.get("request_id") == response_rid and m.meta.get("broadcast_id") == bid),
+                                key=lambda m: m.id,
+                            )
                         group = [m for m in history if m.meta.get("request_id") == response_rid]
                         rescind = _threads._find_superseding_rescind(group, opener.sender, opener.id)
                         if rescind is not None:
@@ -4089,6 +4122,7 @@ class Store:
                                 f"{pc.meta_text(rescind.sender)} at {pc.meta_text(rescind.ts)}; nothing was published"
                             )
                 rid = meta.get("request_id")
+                self._refuse_cancelled_broadcast(sender, kind, meta)  # every opener copy, whatever the flag below
                 if _refuse_live_request and kind in work_tags.OPENERS and rid:
                     copies = [
                         m
