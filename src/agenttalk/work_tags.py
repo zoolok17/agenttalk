@@ -158,9 +158,12 @@ def _replacement_copies(meta, sender, kind, recipient, messages, body, subject):
                 or m.meta.get("audience_resolved") != audience or m.recipient not in seats
                 or m.recipient == recipient):
             return []
-        if body is not None and (m.body != body or m.subject != subject or
-                                 opener_fields(m)[2] != {k: v for k, v in meta.items() if k not in COPY_ONLY_META}):
-            return []
+        if body is not None:
+            ignored = COPY_ONLY_META | {"signature_version", "signature_alg", "key_id"}
+            if (m.body != body or m.subject != subject or
+                    {k: v for k, v in m.meta.items() if k not in ignored} !=
+                    {k: v for k, v in meta.items() if k not in ignored}):
+                return []
     if len({m.recipient for m in copies}) != len(copies):
         return []
     return copies
