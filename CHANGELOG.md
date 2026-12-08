@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **A changed check or workflow is now examined for ways to pass without doing its job (#TBD).** Before, the
+- **A changed check or workflow is now examined for ways to pass without doing its job (#1047).** Before, the
   coding skills asked whether tests fail when the code breaks, but not whether a changed check, gate or workflow step
   could be satisfied, by mistake or by a shortcut, while the real goal stayed unmet. Now `craft-code` asks the
   builder of such a change to look for one plausible way to get a passing result without the outcome. If the change
