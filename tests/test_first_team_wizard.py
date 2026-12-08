@@ -5262,13 +5262,17 @@ def test_6_the_done_check_counts_wrappers_only_for_the_seats_the_start_script_st
 # assistant, in <team>\lead, with the fresh-shell recipe of "Start me again"), then the workers' start script, then a
 # check. Both lines it points to stay in the hand-over.
 @pytest.mark.parametrize("shape_index", [0, 1, 2, 3])
-def test_6_the_hand_over_says_what_to_do_after_a_reboot_in_order(shape_index, tmp_path) -> None:
+@pytest.mark.parametrize(
+    "parent", [PureWindowsPath("C:/teams"), PurePosixPath("/home/me/teams")], ids=["windows", "posix"]
+)
+def test_6_the_hand_over_says_what_to_do_after_a_reboot_in_order(shape_index, parent) -> None:
     shape = _table("shapes")[shape_index]
-    guide = _guide(shape, tmp_path / "t")
+    team = parent / "t"  # the guide only fills text, so either path flavour runs on any system
+    guide = _guide(shape, team)
     lines = guide.splitlines()
     [reboot] = [line for line in lines if line.startswith("After a reboot")]
     assistant = "Codex" if _codex_lead(shape) else "Claude Code"
-    lead = f"start me again ({assistant}, in {tmp_path / 't' / 'lead'}"
+    lead = f"start me again ({assistant}, in {team}\\lead"  # as the guide writes it, <team>\lead, on every system
     assert lead in reboot, reboot  # the lead first: its assistant and its own folder
     assert reboot.index(lead) < reboot.index('the line "Start it"') < reboot.index("ask me to check the team"), reboot
     assert len([line for line in lines if line.startswith(("Start it:", "Start me again:"))]) == 2, guide  # both kept
