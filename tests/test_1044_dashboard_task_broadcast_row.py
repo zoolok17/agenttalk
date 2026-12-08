@@ -40,6 +40,22 @@ def test_api_state_keeps_the_broadcast_row_after_one_answer_is_read(tmp_path, ca
     assert progress == [(RID, kind, "lead", ["alpha", "beta"], ["alpha"], ["beta"])], root["broadcasts"]
     (row,) = [r for r in root["threads"] if r["request_id"] == RID]
     assert row.get("is_broadcast") is True, row
+    if kind == "question":
+        assert (row["state"], row["next_owner"]) == ("owed-inbound", "beta")
+
+
+def test_one_seat_task_broadcast_keeps_aggregate_row(tmp_path):
+    store = Store(tmp_path)
+    store.init(["lead", "alpha"])
+    store.set_role("lead", "lead")
+    store.write_health("alpha", {"state": "running", "agenttalk_version": "0.88.0"})
+    assert run(tmp_path, "broadcast", "--from", "lead", "--all", "--kind", "task", "--meta", f"request_id={RID}",
+               "-m", "work", "--quiet") == 0
+    (root,) = web.build_state([web.RootDescriptor(store=store, label="root")])["roots"]
+    (row,) = [r for r in root["threads"] if r["request_id"] == RID]
+    assert (row["state"], row["next_owner"], row["is_broadcast"]) == ("open-outbound", ["alpha"], True)
+    (broadcast,) = root["broadcasts"]
+    assert (broadcast["audience"], broadcast["responded"], broadcast["pending"]) == (["alpha"], [], ["alpha"])
 
 
 def test_plain_task_keeps_the_ball_holder_view(tmp_path):

@@ -1239,7 +1239,7 @@ def _derive_root_thread_sets(
     collapses to ONE row per request_id using the ball-holder rule
     (research D5):
 
-    1. prefer the requester's non-terminal broadcast view, which carries
+    1. prefer the requester's non-terminal task broadcast view, which carries
        the whole audience and its progress;
     2. otherwise prefer a non-terminal view whose ``next_owner`` is the viewing
        agent itself — the ball-holder's own perspective;
@@ -1291,7 +1291,7 @@ def _derive_root_thread_sets(
         opener = openers.get(rid)
         requester = opener.sender if opener is not None else None
         chosen: tuple[str, Thread] | None = next(
-            ((a, t) for a, t in open_pairs if a == requester and t.is_broadcast), None,
+            ((a, t) for a, t in open_pairs if a == requester and t.is_broadcast and t.opener_kind == "task"), None,
         )
         for a, t in open_pairs:  # rule 2: the ball-holder's own view
             if chosen is None and getattr(t, "next_owner", None) == a:
