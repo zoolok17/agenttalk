@@ -772,8 +772,7 @@ Never say that the seat stopped. Never offer a restart, or run the start script,
 read, drain or acknowledge the seat's messages to change its count: its held work is kept. Give no instruction to
 end processes. When your human has started the seat again, check it with a fresh request that must be answered under
 its own name. If the start script then says it could not confirm that a seat stopped, or that an earlier start may
-have launched it, give your human its message; only your human may run it again with `-ConfirmStopped` (W13). The emergency mode of `release` is never this wizard's choice, and the PID-based stop script of step 5
-is not part of it.
+have launched it, give your human its message; only your human may run it again with `-ConfirmStopped` (W13). The emergency mode of `release` is never this wizard's choice.
 
 ### W12. A single-vendor team (Claude only or Codex only)
 
@@ -1326,7 +1325,7 @@ a second copy: the script writes the record before it launches the seat, first a
 process number once the launch returns, so a run that ends during a launch leaves a record that stops the next run.
 
 Start these seats only with this start script: not by hand with `agenttalk wrap`, not with `agenttalk supervise`, and
-not with the manual route's step-5b script. A seat started another way leaves no PID record; if it also leaves no
+not with the manual route's start script. A seat started another way leaves no PID record; if it also leaves no
 heartbeat it looks never-started, and this script could start a second copy.
 
 **Limits.** Use the team folder from one computer at a time. The PID check sees only the processes on the computer
@@ -1865,7 +1864,7 @@ the flags in the start script, so this is only for a Codex lead.
 
 ## Step 5. Write the start script
 
-You write the script. Your human runs it (once to start, and again after a reboot). It starts the dashboard and every
+You write the script. Your human runs it (once to start, and again after a reboot). It starts every
 wrapped seat in the background, with **no window**, writes each one's **process id
 (PID)** to a file, and sends each one's output to a log file. Running it a second
 time starts nothing twice.
@@ -1940,10 +1939,10 @@ them only.
 
 Save as `<team>\start-team.ps1`. It was run in PowerShell 7 with a team folder whose
 name has a space in it, and run twice to check it starts nothing twice. Fill in `<env>`
-and the port; edit the two `Start-Seat` lines to match your seats.
+and edit the `Start-Seat` lines to match your seats.
 
 ```powershell
-# start-team.ps1 - starts the dashboard and every wrapped seat of this team, hidden.
+# start-team.ps1 - starts every wrapped seat of this team, hidden.
 # Safe to run again: anything that is already running is left alone.
 $ErrorActionPreference = 'Stop'
 
@@ -1952,7 +1951,6 @@ $Py   = '<env>\Scripts\python.exe'          # the Python that has agenttalk (abs
 $Claude = '<full path of claude.exe>'       # from: (Get-Command claude).Source
 $Codex  = 'codex'                           # see the note below the script
 $Scratch = Join-Path (Split-Path $Team -Parent) 'atk-scratch'   # where the seats' scratch folders live
-$DashboardPort = 8765                       # a free port on this computer
 
 New-Item -ItemType Directory -Force "$Team\logs", "$Team\pids", "$Team\inbox", $Scratch | Out-Null
 $env:AGENTTALK_ROOT = $Team                 # which team's store
@@ -1986,11 +1984,6 @@ function Start-Seat([string]$Name, [string]$Cli, [string]$Cwd, [string[]]$CliCom
     Start-Hidden $Name $Cwd $argList
 }
 
-# the dashboard (read-only, this computer only)
-if (Test-Running 'dashboard' '*agenttalk*dashboard*') { Write-Host 'dashboard is already running' }
-else { Start-Hidden 'dashboard' $Team @('-m', 'agenttalk', 'dashboard', '--store', (Q $Team), '--port', "$DashboardPort") }
-
-# one line per seat: name, which CLI, the seat's own folder, the CLI program and its flags, then wrapper flags
 Start-Seat 'builder-1' 'claude' "$Team\seats\builder-1" @((Q $Claude)) @('--model', 'sonnet', '--effort', 'medium')
 Start-Seat 'builder-2' 'claude' "$Team\seats\builder-2" @((Q $Claude)) @('--model', 'sonnet', '--effort', 'medium')
 # Codex's sandbox runs as another Windows account, so git may say "dubious ownership" in this clone
@@ -1999,46 +1992,9 @@ Start-Seat 'reviewer'  'codex'  "$Team\seats\reviewer"  @((Q $Codex), '-a', 'nev
 Remove-Item Env:GIT_CONFIG_COUNT, Env:GIT_CONFIG_KEY_0, Env:GIT_CONFIG_VALUE_0 -ErrorAction SilentlyContinue
 ```
 
-Run the scripts from the team folder as `.\start-team.ps1` and `.\stop-seat.ps1 <name>`, or
-with the full path (a PowerShell script in the current folder needs the `.\`). If PowerShell
-refuses to run them with a message about its execution policy, tell your human what it said
-and let them decide; do not change the policy yourself.
-
-Save a matching `<team>\stop-seat.ps1`. It stops **one seat and everything under it**: it
-first checks that the PID in the file still belongs to that seat, then stops that PID's
-children (deepest first) and the PID itself. Stopping only the wrapper is not enough: in
-the checks, a command the assistant was running (a long `ping`) kept running after the
-wrapper alone was stopped, and was gone when the whole tree was stopped. There is a second
-reason on Windows: an environment's `Scripts\python.exe` is a small launcher that starts the
-real Python as its child. So the PID that `Start-Process` writes to the file is the launcher's,
-not that of the process doing the work (for the dashboard, not the one that listens on its
-port). Stopping the whole tree stops both.
-
-```powershell
-# stop-seat.ps1 <name> [pattern]  - stops one wrapped seat and everything under it, by its exact PID
-param([Parameter(Mandatory)][string]$Name, [string]$Pattern = "*agenttalk*wrap*--for $Name *")
-$Team = $PSScriptRoot
-$pidFile = "$Team\pids\$Name.pid"
-if (-not (Test-Path $pidFile)) { "no pid file for $Name"; return }
-$id = [int](Get-Content $pidFile)
-$proc = Get-CimInstance Win32_Process -Filter "ProcessId=$id" -ErrorAction SilentlyContinue
-if ($proc -and $proc.CommandLine -like $Pattern) {
-    $all = Get-CimInstance Win32_Process
-    $below = New-Object System.Collections.ArrayList
-    $queue = New-Object System.Collections.Queue
-    $queue.Enqueue($id)
-    while ($queue.Count -gt 0) {                       # everything below this exact PID
-        $parent = $queue.Dequeue()
-        foreach ($p in ($all | Where-Object { $_.ParentProcessId -eq $parent })) { [void]$below.Add($p); $queue.Enqueue([int]$p.ProcessId) }
-    }
-    $below.Reverse()                                   # deepest first
-    foreach ($p in $below) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
-    Stop-Process -Id $id -Force
-    "stopped $Name (pid $id and $($below.Count) process(es) below it)"
-}
-else { "pid $id is not the process of $Name; nothing killed" }
-Remove-Item $pidFile
-```
+Run the start script from the team folder as `.\start-team.ps1`, or use its full path (a PowerShell
+script in the current folder needs the `.\`). If PowerShell refuses it because of its execution
+policy, tell your human what it said and let them decide; do not change the policy yourself.
 
 On Windows, Codex is an npm program with shims (`codex.cmd`, `codex.ps1`) in front of a
 native `codex.exe`. In the check, a seat started with the bare name `codex` replied, and so
@@ -2046,29 +2002,24 @@ did one started with the full path of the native `codex.exe` (found under the np
 a seat started with the full path of `claude.exe` also replied. Use the bare name for Codex
 unless a seat reports "executable not found", and then use the full native path.
 
-To stop the dashboard, run it with the second argument: `.\stop-seat.ps1 dashboard
-"*agenttalk*dashboard*"`. A command that a seat started and detached from its own process
-tree is not covered, so after a stop look at what is left (`Get-CimInstance Win32_Process`).
-
 ### 5c. The Linux and macOS script
 
 *Run on Linux by a fresh assistant (see the last section); not yet on macOS.* Logs are
 appended to, so a restart does not wipe an earlier error. Save as
-`<team>/start-team.sh`, and make both scripts of this section executable:
-`chmod +x "<team>/start-team.sh" "<team>/stop-seat.sh"`. Run them from the team folder as
-`./start-team.sh` and `./stop-seat.sh <name>`, or with the full path (a shell does not look
+`<team>/start-team.sh`, and make it executable:
+`chmod +x "<team>/start-team.sh"`. Run it from the team folder as
+`./start-team.sh`, or with the full path (a shell does not look
 in the current folder for a command).
 
 ```sh
 #!/bin/sh
-# start-team.sh - starts the dashboard and every wrapped seat, in the background.
+# start-team.sh - starts every wrapped seat, in the background.
 # Safe to run again: anything already running is left alone.
 set -eu
 TEAM="$(cd "$(dirname "$0")" && pwd)"       # the team folder; it holds .agenttalk
 PY="<env>/bin/python"                       # the Python that has agenttalk (absolute path)
 CLAUDE_BIN="<full path of claude>"          # from: command -v claude  (often $HOME/.local/bin/claude)
 CODEX_BIN="<full path of codex>"            # from: command -v codex
-DASHBOARD_PORT=8765                         # a free port on this computer
 SCRATCH="$(dirname "$TEAM")/atk-scratch"    # where the seats' scratch folders live
 
 mkdir -p "$TEAM/logs" "$TEAM/pids" "$TEAM/inbox" "$SCRATCH"
@@ -2083,8 +2034,7 @@ start_hidden() {                            # start_hidden <name> <folder> <args
     name=$1; cwd=$2; shift 2
     # cd and nohup are separate commands on purpose: "cd && nohup ... &" would record the PID of a
     # helper shell, not of the program. The small python line makes the program the leader of its
-    # own process group first (same PID after the exec), so that stop-seat.sh can end the seat and
-    # everything under it.
+    # own process group first (same PID after the exec).
     ( cd "$cwd" || exit 1
       nohup "$PY" -c 'import os, sys; os.setsid(); os.execv(sys.argv[1], sys.argv[1:])' "$PY" "$@" \
           >> "$TEAM/logs/$name.out.log" 2>> "$TEAM/logs/$name.err.log" < /dev/null &
@@ -2098,40 +2048,10 @@ start_seat() {                              # start_seat <name> <claude|codex> <
     start_hidden "$name" "$cwd" -I -m agenttalk wrap --for "$name" --cli "$cli" --loop "$@"
 }
 
-if running dashboard "agenttalk dashboard"; then echo "dashboard is already running"
-else start_hidden dashboard "$TEAM" -I -m agenttalk dashboard --store "$TEAM" --port "$DASHBOARD_PORT"; fi
-
 start_seat builder-1 claude "$TEAM/seats/builder-1" --model sonnet --effort medium -- "$CLAUDE_BIN"
 start_seat builder-2 claude "$TEAM/seats/builder-2" --model sonnet --effort medium -- "$CLAUDE_BIN"
 start_seat reviewer  codex  "$TEAM/seats/reviewer"  --effort high -- "$CODEX_BIN" -a never -s workspace-write -C "$TEAM/seats/reviewer" --add-dir "$TEAM/.agenttalk" --add-dir "$SCRATCH"
 ```
-
-And `<team>/stop-seat.sh <name>`:
-
-```sh
-#!/bin/sh
-# stop-seat.sh <name> [text]  - stops one wrapped seat and everything in its process group
-TEAM="$(cd "$(dirname "$0")" && pwd)"; name=$1; want=${2:-"wrap --for $name "}; f="$TEAM/pids/$name.pid"
-[ -f "$f" ] || { echo "no pid file for $name"; exit 0; }
-pid=$(cat "$f")
-if ps -p "$pid" -o command= | grep -q "$want"; then
-    # "kill -s SIG -- -PID" is the POSIX form; it works in dash, bash and zsh ("kill -TERM -- -PID" does not in dash)
-    kill -s TERM -- "-$pid"                                # the whole group, not just the wrapper
-    i=0; while pgrep -g "$pid" > /dev/null 2>&1 && [ "$i" -lt 10 ]; do sleep 1; i=$((i + 1)); done
-    if pgrep -g "$pid" > /dev/null 2>&1; then kill -s KILL -- "-$pid"; sleep 1; fi
-    if pgrep -g "$pid" > /dev/null 2>&1; then echo "FAILED to stop $name: processes of group $pid are still running"; exit 1; fi
-    echo "stopped $name (process group $pid)"
-else echo "pid $pid is not the process of $name; nothing killed"; fi
-rm -f "$f"
-```
-
-To stop the dashboard: `./stop-seat.sh dashboard "agenttalk dashboard"`. A command that a seat
-started and detached into a session of its own is not in the group, so after a stop look at
-what is left (`pgrep -g <pid>` for the group, `ps` for the rest). The script prints
-`FAILED to stop` and exits with 1 if anything of the group is still running, so it never
-claims a stop it did not make. *The group stop was run on Ubuntu (where `sh` is dash) with a
-stand-in seat that had a child and a grandchild; it has not been run on macOS. On Windows the
-equivalent tree stop was run with a seat that had a long-running command under it.*
 
 ### 5d. Check, then hand over
 
@@ -2165,18 +2085,15 @@ equivalent tree stop was run with a seat that had a long-running command under i
 4. Look at `<team>\logs`: each seat's `.out.log` should have grown.
 
 > **Tell your human:** "To start the team, run the start script in the team folder once
-> (`.\start-team.ps1` on Windows, `./start-team.sh` on Linux or macOS). It starts the dashboard and every seat in the background, with no
-> window. **After a reboot nothing starts itself, so run it again.** After you update
-> Claude Code or Codex, ask me to restart the seats, because a running seat keeps
-> using the old version. To stop one seat I use its exact process number from the
-> `pids` folder. I never stop things by program name."
+> (`.\start-team.ps1` on Windows, `./start-team.sh` on Linux or macOS). It starts the seats in
+> the background. Start the dashboard in its own window as in step 9. **After a reboot nothing
+> starts itself, so run the start script again.** After an update, ask me to restart the seats."
 
-**Rules for stopping a seat.** Stopping a seat ends everything it is running, including
-a command in the middle of a turn, so stop an idle seat when you can (`status` shows
-`idle_waiting`). Stop a seat only by the PID in its file (as the stop script does). Never stop programs by name or by a pattern (`Stop-Process -Name`,
-`pkill`, `killall`): other assistants on the same computer would die too. After
-stopping a seat, the team's `status` keeps showing it as `idle_waiting` until its
-last heartbeat ages out (confirmed on Linux), so look at `last_seen`, not only the word.
+**Rules for stopping a seat.** Your human decides; relay their decision and reason through
+`release --relay-human` as in W11. Sending is not stopping: the seat exits on its own, and
+status alone never proves an exit. Before a restart, your human confirms it ended. A hung seat
+has no supplied tool; your human ends it by hand. If an exit cannot be established, do not
+restart the seat: a second copy could run beside it.
 
 ## Step 6. Your rhythm as lead
 
@@ -2279,8 +2196,9 @@ checked. (`agenttalk reset` exists, but it clears the
 whole team's messages and state: never use it for this.) A wrapped seat gets a new
 conversation when its **model or effort changes**; with the same settings it resumes its
 old one (checked both ways). To start
-fresh: make sure it has no unfinished work, stop it by PID, change its `--effort`
-one step in the start script (for example `medium` to `high`), and run the script.
+fresh: make sure it has no unfinished work, relay your human's decision as in W11, and wait until
+your human confirms it ended. Change its `--effort` one step in the start script (for example
+`medium` to `high`), then run the script.
 Reset because the seat is mixing up tasks or citing something already corrected, not
 just because a task ended.
 
@@ -2464,8 +2382,9 @@ each session.
 
 ## Step 9. The dashboard
 
-The start script already starts it. It shows the team in a web page: who is up, which
-requests are open, and the recent messages.
+Start it in its own terminal window with `agenttalk dashboard --store '<team>' --port 8765`.
+It shows the team in a web page: who is up, which requests are open, and the recent messages.
+To stop it, closing that window stops the dashboard.
 
 - Open `http://127.0.0.1:<port>/dashboard` (the classic view) or
   `http://127.0.0.1:<port>/v2` (the console preview). Both need JavaScript. The raw data
@@ -2475,9 +2394,7 @@ requests are open, and the recent messages.
   tunnel with the same port on both ends (`-L 8765:127.0.0.1:8765`).
 - It is **read-only** unless you start it with `--enable-actions`. Leave that off.
 - The default port is 8765. Another agenttalk team on the same computer would
-  clash with it; choose a free port in the script.
-- Without the script, start it by hand with
-  `agenttalk dashboard --store '<team>' --port 8765`. The `agenttalk start` command
+  clash with it; choose a free port in the command. The `agenttalk start` command
   also starts a supervisor if one was set up, which this brief leaves out. Use
   `dashboard`.
 
@@ -2986,11 +2903,12 @@ works from a fresh shell; and your human knows how to start, stop and restart.
 - **A frozen assistant can look busy forever.** While a seat works, its status shows a
   working health state, even if the assistant inside is stuck. Check the **log file**:
   `<team>/logs/<seat>.out.log` should keep growing during a turn. If a seat shows
-  `working_turn` and its log has not changed for a long time, stop it by PID and start it
-  again. Its conversation is kept. Check `threads` afterwards, and send the order
-  again if it was lost.
-- **After a Claude Code or Codex update, restart the seats.** Stop each by PID and run
-  the start script.
+  `working_turn` and its log has not changed for a long time, tell your human. Follow W11:
+  relay their decision. A hung seat has no supplied tool; your human ends it by hand.
+  Restart only after your human confirms it ended; if the exit cannot be established, wait.
+  Check `threads` afterwards, and send the order again if it was lost.
+- **After a Claude Code or Codex update, restart the seats.** Follow W11 for each seat.
+  When each has processed its release and your human confirms it ended, run the start script.
 - **Nothing restarts after a reboot.** Run the start script.
 - **A seat is "parked" (health `errored_ambiguous`).** The seat could not do something
   for a reason that will not fix itself, so it stopped and wrote you a question named
@@ -3059,15 +2977,15 @@ wrapped Claude seat and a hidden wrapped Codex seat: `init`; the roster commands
 `wait` and `drain` (to a file); `send` and `task`; `ack`; `relay operator-answer`;
 `request-restart`; `knowledge publish`, `search`, `curate verify` and `onboard`; `backup` (with the recovery folder on the same drive, see issue #505);
 `doctor`; `check`; `scratch store`; `install-skills --dry-run`; `codex-config --status`;
-`wrap --loop` with `--model` and `--effort`; `dashboard`; the PowerShell start and stop
-scripts exactly as printed above (run twice, restarted, in a folder whose name has a space,
+`wrap --loop` with `--model` and `--effort`; `dashboard`; earlier PowerShell start and stop
+scripts (run twice, restarted, in a folder whose name has a space,
 with the full path of `claude.exe`); the background `wait` written to a file; and `CLAUDE.md` and
 `AGENTS.md` files read by a seat (an earlier check; the rules now go in the local files of
 step 4, which are covered by the later paragraph above).
 
 **Added after the second review of the pull request** (Windows): a Codex seat with and without the
 scratch folder as an extra writable folder (`Access is denied` without it); the Windows start and
-stop scripts as printed, with four seats, the scratch folder, a quoted Codex path and the unique
+stop scripts in that earlier version, with four seats, the scratch folder, a quoted Codex path and the unique
 inbox file names; and the sh snippets for the unique inbox files, in a Windows Git Bash shell.
 
 **Added after a review of the pull request** (Windows, with a wrapped Codex seat and a wrapped
@@ -3078,13 +2996,13 @@ log` and `git status` there ("dubious ownership" without the git setting above, 
 with it); a stop of the wrapper alone against a stop of its whole process tree, with a long
 `ping` running under a Claude seat; a review request with the four tags (a wrong pair was
 refused); the two Codex temporary-folder setting names (found in the program), and a Codex
-seat started with them; and the Windows start and stop scripts exactly as printed above, with
+seat started with them; and the earlier Windows start and stop scripts, with
 four seats and the dashboard (start twice, stop each with its whole tree, nothing left).
 
 **Run on Linux** by a fresh assistant that followed the brief from the start on Ubuntu with
 Claude Code, with two wrapped Claude seats and the agenttalk environment made with
 `--copies`: the install, `init`, the roster, `backup` (with the recovery folder on the same
-disk), the `sh` start and stop scripts (including a start from a minimal shell), the
+disk), the earlier `sh` start and stop scripts (including a start from a minimal shell), the
 dashboard (loopback only), work orders, a review and a final read, lessons and curating,
 `check` (exit codes 0, 3 and 4), `rescind`, `relay operator-answer`, `capacity`, and
 `free -m`. Not covered there: Codex (it was not installed, so no review came from another
@@ -3105,8 +3023,8 @@ Windows machine with Claude Code 2.1.325. The statements about how
 `dontAsk`, settings files and rule patterns work are from Claude Code's documentation, read on
 2026-11-19 and linked where they are used. The two example start-script lines were written for
 this brief and not run. The reply-draft folder was read from agenttalk's code. The notes in step
-4 (the user account's own Claude instructions) and step 5b (the launcher's PID on Windows) come
-from the #823 report. "What rules cannot catch", the space before `*`, the exact `branch` rules,
+4 (the user account's own Claude instructions) come from the #823 report. "What rules cannot catch",
+the space before `*`, the exact `branch` rules,
 the `transcript` deny, `--setting-sources` and `--append-system-prompt-file` in the launch line,
 `scratch root` in the shorter agenttalk list and the advice on cloud sign-ins come from
 agenttalk's own reviews of the page, not from the reporting team. The git options

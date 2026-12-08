@@ -4784,6 +4784,30 @@ def test_6_the_release_section_asks_nothing_that_would_read_or_drain_held_work()
 # ------------------------------------------------------------------ 7. the documentation
 
 
+def test_7_manual_route_uses_relay_and_keeps_dashboard_in_its_own_window() -> None:
+    guide = BRIEF.read_text(encoding="utf-8")
+    flat = " ".join(guide.split())
+    for obsolete in ("stop-seat.ps1", "stop-seat.sh", "stop it by PID", "Stop each by PID"):
+        assert obsolete not in guide
+    for required in (
+        "release --relay-human",
+        "the seat exits on its own",
+        "status alone never proves an exit",
+        "your human confirms it ended",
+        "A hung seat has no supplied tool",
+        "your human ends it by hand",
+        "closing that window stops the dashboard",
+    ):
+        assert required in flat, required
+    for heading in ("## Step 5.", "## Step 6.", "## Step 12."):
+        section = " ".join(guide.split(heading, 1)[1].split("\n## ", 1)[0].split())
+        assert "W11" in section, heading
+        assert "your human confirms it ended" in section, heading
+    manual = guide.split("## Step 5.", 1)[1].split("\n## ", 1)[0]
+    assert "Start-Hidden 'dashboard'" not in manual
+    assert "start_hidden dashboard" not in manual
+
+
 def test_7_the_ten_questions_and_their_defaults_are_the_owners() -> None:
     rows = _table("questions")
     assert [(row["Question"], row["Proposed default"]) for row in rows[:9]] == QUESTIONS
