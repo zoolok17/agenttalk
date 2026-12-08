@@ -263,7 +263,8 @@ Set-Location -LiteralPath '<team>'
 it starts in, so a file above `<team>` reaches every Claude seat and you. Run this block; it only looks (it opens,
 moves or changes no file and starts no program) and you carry the two lines it prints into the plan (W7). It checks
 the team folder's path first, as W8 does: a path that is not a full path on a local drive written the way Windows
-writes it (a relative or network path, a `.` or `..` part, a short 8.3 name, a network drive) is refused before
+writes it (a relative or network path, a `.` or `..` part, a short 8.3 name, a network drive or a drive whose kind
+could not be checked) is refused before
 anything is looked up, so a network share is never contacted. From the drive down, it looks in each folder above `<team>` for `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`,
 `.claude\CLAUDE.md` and `.claude\rules` (Codex reads an `AGENTS.md` above only when a seat's Git repository starts
 above it; that is from the vendors' documentation, not checked here). Like W8 it follows no link: a link, and a place
@@ -277,11 +278,14 @@ $Team = '<team>'
 # The team folder's path first, as W6 asks and W8 checks, before anything is looked up: a full path on a local drive,
 # written the way Windows writes it. Nothing is resolved and no link is followed; a network path is never touched.
 $Parts = @($Team -split '[\\/]')
+# The drive's kind must be known, as in W8: a drive Windows does not report (or a failed query) is never looked at.
+$Drive = try { Get-PSDrive -Name $Team.Substring(0, 1) -PSProvider FileSystem -ErrorAction Stop } catch { $null }
 $Why = if (-not [System.IO.Path]::IsPathFullyQualified($Team) -or $Team -match '^[\\/]') { 'it is not a full path on a drive' }
     elseif ($Parts -contains '.' -or $Parts -contains '..') { 'it has a . or .. part' }
     elseif ($Parts -match '~') { 'it is a short (8.3) name' }
     elseif ($Team -match '[\\/]$' -or $Team -ne [System.IO.Path]::GetFullPath($Team)) { 'it is not written the way Windows writes a full path' }
-    elseif ("$((Get-PSDrive -Name $Team.Substring(0, 1) -PSProvider FileSystem -ErrorAction SilentlyContinue).DisplayRoot)" -match '^[\\/]{2}') { 'it is on a network drive' }
+    elseif (-not $Drive) { 'the kind of its drive could not be checked' }
+    elseif ("$($Drive.DisplayRoot)" -match '^[\\/]{2}') { 'it is on a network drive' }
 if ($Why) { throw "The team folder $Team cannot be used: $Why. Nothing was looked up; give the team folder's full, long path on a local drive (W6)." }
 $Found = @(); $Unchecked = @()
 # What is at a path, without following a link: none, link, unreadable or there.

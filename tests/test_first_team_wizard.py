@@ -1844,6 +1844,33 @@ def test_2_the_files_above_block_refuses_an_unsupported_team_path_before_any_loo
     assert f"The team folder {team} cannot be used" in out and "Nothing was looked up" in out, out
 
 
+# The maintainers' read of #1011 slice 2 (P2): the block took a drive Windows did not report (Get-PSDrive gave
+# nothing) as safe and looked it up; W8 refuses that drive. The block now needs the drive's kind before any lookup.
+DRIVE_STUBS = {
+    "Get-PSDrive gives nothing": "function global:Get-PSDrive { param($Name, $PSProvider, $ErrorAction) }",
+    "Get-PSDrive fails": "function global:Get-PSDrive { param($Name, $PSProvider, $ErrorAction) throw 'query failed' }",
+}
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the files-above block is PowerShell; checked on Windows")
+@pytest.mark.parametrize("case", list(DRIVE_STUBS))
+def test_2_the_files_above_block_refuses_a_drive_whose_kind_it_cannot_check_before_any_lookup(case, tmp_path) -> None:
+    script = _fill(_block("files-above"), _script_values({"team": "Z:\\team"}))
+    stubs = f"{DRIVE_STUBS[case]}; {LOOKUP_STOP}"
+    command = f"{stubs}; try {{ {script} }} catch {{ [Console]::Error.WriteLine($_.Exception.Message); exit 1 }}"
+    run = subprocess.run(  # noqa: S603
+        ["pwsh", "-NoProfile", "-NonInteractive", "-Command", command],
+        env=_script_env(tmp_path),
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    out = run.stdout + run.stderr
+    assert run.returncode != 0 and "LOOKUP_INVOKED" not in out, out  # nothing was looked up
+    assert "The team folder Z:\\team cannot be used: the kind of its drive could not be checked" in out, out
+    assert "Nothing was looked up" in out, out
+
+
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the files-above block is PowerShell; checked on Windows")
 def test_2_instruction_files_above_the_team_folder_are_listed_and_nothing_changes(tmp_path) -> None:
     a, b = tmp_path / "a", tmp_path / "a" / "b"
