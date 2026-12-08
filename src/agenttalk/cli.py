@@ -20790,7 +20790,9 @@ def build_parser() -> argparse.ArgumentParser:
                       help="Recover a PARTIAL fan-out: re-send the missing "
                            "frozen copies of this batch id (kind/subject/"
                            "body/meta come from the original copies). "
-                           "Broadcaster-only; takes no body/kind overrides.")
+                           "Broadcaster-only; takes no body/kind overrides. "
+                           "A task or review-request batch whose request was "
+                           "rescinded is refused (exit 3): new work needs a new request.")
     pbc.add_argument("--force", action="store_true", help="Override old or unknown task-kind support refusal.")
     pbc.add_argument("--kind", default="message",
                      choices=["message", "note", "question", "task", "review-request"],
