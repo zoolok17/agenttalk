@@ -4804,8 +4804,16 @@ def test_7_manual_route_uses_relay_and_keeps_dashboard_in_its_own_window() -> No
         assert "W11" in section, heading
         assert "your human confirms it ended" in section, heading
     manual = guide.split("## Step 5.", 1)[1].split("\n## ", 1)[0]
+    assert "If an exit cannot be established, do not restart the seat" in " ".join(manual.split())
     assert "Start-Hidden 'dashboard'" not in manual
     assert "start_hidden dashboard" not in manual
+    step_12 = guide.split("## Step 12.", 1)[1].split("\n## ", 1)[0]
+    bullets = step_12.split("\n- ")
+    frozen = " ".join(next(b for b in bullets if "A frozen assistant can look busy forever" in b).split())
+    updated = " ".join(next(b for b in bullets if "After a Claude Code or Codex update" in b).split())
+    assert "your human confirms it ended" in frozen
+    assert "cannot be established" in frozen
+    assert "your human confirms it ended" in updated
 
 
 def test_7_the_ten_questions_and_their_defaults_are_the_owners() -> None:
