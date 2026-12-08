@@ -503,7 +503,7 @@ def _ensure_in_roster(name: str, roster: list[str] | None, *, label: str) -> Non
         sys.exit(2)
 
 
-def _thread_row_for(store: Store, agent: str, rid: str):
+def _thread_row_for(store: Store, agent: str, rid: str, messages=None):
     """The derived thread row for one rid from ``agent``'s perspective,
     computed ACK-INDEPENDENTLY (empty ``closed_rids``).
 
@@ -514,12 +514,90 @@ def _thread_row_for(store: Store, agent: str, rid: str):
     derivation is a pure function; no cursor/threadstate writes.
     """
     rows = th.derive_threads(
-        store.valid_messages(), agent=agent, cursor="", closed_rids=set(),
+        store.valid_messages() if messages is None else messages, agent=agent, cursor="", closed_rids=set(),
     )
     for t in rows:
         if t.request_id == rid:
             return t
     return None
+
+
+def _replacement_notes(messages, agent):
+    """Find unambiguous open replacement chains without using a seat's acknowledgements."""
+    from agenttalk import work_tags
+
+    openers = {}
+    children = {}
+    for message in messages:
+        if message.kind not in work_tags.OPENERS:
+            continue
+        rid = message.meta.get("request_id")
+        if isinstance(rid, str):
+            openers.setdefault(rid, []).append(message)
+        target = message.meta.get("supersedes")
+        if isinstance(target, str):
+            children.setdefault(target, []).append(message)
+    rows_by_recipient = {}
+
+    def is_open(opener):
+        recipient = opener.recipient
+        if recipient not in rows_by_recipient:
+            rows_by_recipient[recipient] = {
+                row.request_id: row for row in th.derive_threads(
+                    messages, agent=recipient, cursor="\uffff", closed_rids=set())
+            }
+        row = rows_by_recipient[recipient].get(opener.meta.get("request_id"))
+        return row is not None and row.state in ("owed-inbound", "open-outbound")
+
+    notes = {}
+    for rid, copies in openers.items():
+        if (rid not in children or len(copies) != 1
+                or agent not in (copies[0].sender, copies[0].recipient) or not is_open(copies[0])):
+            continue
+        ancestor, ancestors = copies[0], {rid}
+        while ancestor.meta.get("supersedes") is not None:
+            parent = ancestor.meta["supersedes"]
+            if (not isinstance(parent, str) or parent in ancestors or len(openers.get(parent, [])) != 1
+                    or len(children.get(parent, [])) != 1):
+                break
+            try:
+                work_tags.replacement_target(ancestor.meta, openers[parent])
+            except (TypeError, ValueError):
+                break
+            ancestors.add(parent)
+            ancestor = openers[parent][0]
+        else:
+            ancestor = None
+        if ancestor is not None:
+            continue
+        node, seen = rid, {rid}
+        while node in children:
+            successors = children[node]
+            if len(successors) != 1:
+                break
+            next_opener = successors[0]
+            next_id = next_opener.meta.get("request_id")
+            if not isinstance(next_id, str) or next_id in seen or len(openers.get(next_id, [])) != 1:
+                break
+            try:
+                work_tags.replacement_target(next_opener.meta, openers.get(node, []))
+            except (TypeError, ValueError):
+                break
+            node = next_id
+            seen.add(node)
+        else:
+            if node != rid and is_open(openers[node][0]):
+                end = openers[node][0]
+                if copies[0].sender == agent:
+                    notes[rid] = (f"replaced by {pc.meta_text(node)} for {pc.line(end.recipient)} "
+                                  "(not cancelled; rescind it if the old work must stop)")
+                elif end.recipient == agent:
+                    notes[rid] = (f"replaced by {pc.meta_text(node)} "
+                                  "(not cancelled; ask the requester or answer the new request)")
+                else:
+                    notes[rid] = (f"replaced by {pc.meta_text(node)} for {pc.line(end.recipient)} "
+                                  "(not cancelled; ask the requester)")
+    return notes
 
 
 def _reply_in_flight(store: Store, t) -> bool:
@@ -1695,8 +1773,9 @@ def cmd_threads(args: argparse.Namespace) -> int:
     store = _get_store(args)
     cfg = store.load_config()
     agent = _resolve_self(args.agent, roster=cfg.get("agents") or [])
+    messages = store.valid_messages()
     all_rows = th.derive_threads(
-        store.valid_messages(), agent=agent, cursor=store.cursor(agent),
+        messages, agent=agent, cursor=store.cursor(agent),
         closed_rids=_closed_rids(store, agent),
         retired=set(store.retired_agents()),
     )
@@ -1736,6 +1815,7 @@ def cmd_threads(args: argparse.Namespace) -> int:
         "closed": "closed       ",
         "closed-superseded": "SUPERSEDED   ",
     }
+    replacement_notes = _replacement_notes(messages, agent)
     for t in shown:
         age = _format_age(t.age_seconds) if t.age_seconds is not None else "?"
         flag = " (unread)" if t.unread else ""
@@ -1756,6 +1836,8 @@ def cmd_threads(args: argparse.Namespace) -> int:
             extra += f"  operator={t.operator_state}"
         if t.state == "open-outbound" and _reply_in_flight(store, t):
             extra += "  (reply in flight)"
+        if t.request_id in replacement_notes:
+            extra += f"  {replacement_notes[t.request_id]}"
         print(
             f"  [{label.get(t.state, t.state)}] {pc.meta_text(t.request_id):<16} "
             f"{t.opener_kind:<15} peer={pc.line(t.peer):<10} age={age:<8}{subj}{flag}{bcast}{extra}"
@@ -2308,6 +2390,48 @@ def _register_await_reply(store: Store, record: dict | None, *, quiet: bool) -> 
 _THREAD_LOOKUP = "list the threads with: agenttalk threads --json"
 
 
+def _validate_response_status_with_guidance(kind, meta, *, messages=None, anchor=None, sender=None, store=None,
+                                            recipient=None):
+    """``anchor`` (reply) or ``recipient`` (send, #1039) names the seat this answers; ``store`` reads the history
+    only when a refusal needs the hint."""
+    try:
+        gate_mod.validate_response_status(kind, meta)
+    except ValueError as exc:
+        if kind != "task-response":
+            raise
+        rid = meta.get("request_id")
+        requester = anchor.sender if anchor is not None and anchor.meta.get("request_id") == rid else recipient
+        if requester is not None:
+            from agenttalk import work_tags
+
+            if messages is None and store is not None and rid:
+                messages = store.valid_messages()
+            try:
+                copies = work_tags._opener(messages, rid) if rid else [anchor]
+            except (TypeError, ValueError):
+                copies = []
+            if any(m.kind == "review-request" and m.recipient == sender and m.sender == requester
+                   for m in copies if m is not None):
+                pairs = ", ".join(f"--meta status={s} --meta verdict={v}" for s, v in sorted(work_tags.REVIEW_PAIRS))
+                raise ValueError(
+                    f"{exc}\nThis review request needs --kind review-result with one of these pairs: {pairs}. "
+                    "status=approved also needs the typed evidence fields: risk_class, release_blocker, "
+                    "tests_referenced, tests_executed, residual_risk, and evidence or artifacts."
+                ) from None
+        raise ValueError(
+            f"{exc}\nA task reply takes status accepted, declined or done. For a review task, "
+            "answer --meta status=done --meta verdict=FIX (or GO or HOLD); "
+            "for design, build or fix, verdict=done."
+        ) from None
+
+
+def _warn_unrecognized_task_verdict(msg):
+    from agenttalk import work_tags
+
+    if msg.kind == "task-response" and msg.meta.get("verdict_issue") == "unrecognized verdict":
+        sys.stderr.write(work_tags.verdict_hint(msg.meta.get("stage"), msg.meta.get("verdict")) + "\n")
+
+
 def cmd_send(args: argparse.Namespace) -> int:
     # rescind/end have dedicated commands that handle multi-recipient fan-out
     # and anchoring; a hand-rolled `send --kind rescind` would only address one
@@ -2369,7 +2493,7 @@ def cmd_send(args: argparse.Namespace) -> int:
         enabled=bool(getattr(args, "await_reply", False)),
     )
     _warn_missing_request_id(args.kind, meta)
-    gate_mod.validate_response_status(args.kind, meta)
+    _validate_response_status_with_guidance(args.kind, meta, store=store, recipient=recipient, sender=sender)
     gate_mod.validate_review_result_evidence(args.kind, meta)
     owed_notice = _owed_decision_notice(store, sender, recipient, meta.get("request_id"))
     msg = store.send(
@@ -2380,6 +2504,7 @@ def cmd_send(args: argparse.Namespace) -> int:
         subject=args.subject or "",
         meta=meta,
     )
+    _warn_unrecognized_task_verdict(msg)
     minted_id = _after_durable_write(True, minted_id, owed_notice)
     _print_autogen_request_id(args.kind, minted_id, quiet=args.quiet)
     if not args.quiet:
@@ -2688,7 +2813,8 @@ def cmd_check(args: argparse.Namespace) -> int:
     store = _get_store(args)
     agent = _resolve_self(args.agent, roster=store.load_config().get("agents") or [])
     rid = args.to_request
-    row = _thread_row_for(store, agent, rid)
+    messages = store.valid_messages()
+    row = _thread_row_for(store, agent, rid, messages)
     if row is None:
         if args.json:
             print(json.dumps({"request_id": rid, "state": "unknown",
@@ -2753,6 +2879,9 @@ def cmd_check(args: argparse.Namespace) -> int:
             print(f"pre-epoch   {pc.meta_text(rid)}")
         else:
             print(f"hold        {pc.meta_text(rid)}")
+        note = _replacement_notes(messages, agent).get(rid)
+        if note:
+            print(f"  {note}")
         if epoch_state == "previous-epoch":
             print(f"  this request predates the current global epoch "
                   f"({epoch_obj['current_epoch']}) — do NOT act on it; re-ask "
@@ -11193,7 +11322,12 @@ def cmd_task(args: argparse.Namespace) -> int:
         subject=args.subject or "",
         meta=meta,
     )
-    minted_id = _after_durable_write(True, minted_id, force_notice)
+    replacement_notice = (
+        f"Replacing a request does not cancel it. If the old work must stop, its requester should run "
+        f"rescind --to-request {pc.meta_text(meta['supersedes'])}.\n"
+        if meta.get("supersedes") else None
+    )
+    minted_id = _after_durable_write(True, minted_id, force_notice, replacement_notice)
     _print_autogen_request_id("task", minted_id, quiet=args.quiet)
     if not args.quiet:
         print(render(msg, header=f"AGENTTALK :: TASK  {msg.sender} -> {msg.recipient}"))
@@ -14207,7 +14341,7 @@ def cmd_reply(args: argparse.Namespace) -> int:
         rid = pc.meta_text(meta["request_id"]) if "request_id" in meta else "(none)"
         print(f"(dry-run) reply {sender} -> {anchor.sender}  thread={rid}  kind={kind}; nothing sent.")
         return 0
-    gate_mod.validate_response_status(kind, meta)
+    _validate_response_status_with_guidance(kind, meta, messages=messages, anchor=anchor, sender=sender)
     gate_mod.validate_review_result_evidence(kind, meta)
     try:
         if operation_nonce is not None:
@@ -14242,6 +14376,7 @@ def cmd_reply(args: argparse.Namespace) -> int:
             print(f"(reply operation already recorded: id={msg.id})")
         _print_autogen_request_id(kind, minted_id, quiet=args.quiet)
         return 0
+    _warn_unrecognized_task_verdict(msg)
     rows = th.derive_threads(
         messages, agent=sender, cursor=store.cursor(sender),
         closed_rids=_closed_rids(store, sender), retired=set(store.retired_agents()),
@@ -15705,6 +15840,7 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
                     supervisor_launch_nonce: str | None = None,
                     lifecycle_log: object | None = None,
                     reply_shell: str = "powershell",
+                    draft_reply_shell: str | None = None,
                     reply_invocation: str | None = None,
                     source: bool = False,
                     turn_events: bool = False) -> int:
@@ -15863,6 +15999,7 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
             min_interval=min_interval, render=render, heartbeat=heartbeat,
             persist=lambda st: wsession.save_session(store, agent, st),
             reply_shell=reply_shell,
+            draft_reply_shell=draft_reply_shell,
             reply_invocation=reply_invocation,
             source=source,
             turn_watchdog=turn_watchdog,
@@ -16822,6 +16959,9 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
                 None,
             ),
             reply_shell=reply_shell,
+            draft_reply_shell=(None if _wprompt.strict_reply_required(args.cli, argv) and not reply_invocation
+                               else _sup.resolve_draft_reply_shell(
+                                   sup_cfg, cfg_agent, cli=args.cli, strict=bool(reply_invocation))),
             reply_invocation=reply_invocation,
             source=runtime_mode == "source",
             turn_events=_turn_events_wanted(args),

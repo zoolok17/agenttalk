@@ -793,6 +793,20 @@ _REPLY_SHELLS = frozenset({"bash", "powershell"})
 _REPLY_SHELL_DEFAULT_BY_CLI = {"claude": "bash", "codex": "powershell", "qwen": "bash"}
 
 
+def resolve_draft_reply_shell(config: dict, cfg_agent: dict, *, cli: str, strict: bool = False) -> str | None:
+    """Resolve a known dialect for a ready draft command, preserving uncertainty."""
+    if strict:
+        return "bash"
+    for source in (cfg_agent, config):
+        if isinstance(source, dict) and "reply_shell" in source:
+            raw = source["reply_shell"]
+            if not isinstance(raw, str):
+                return None
+            normalized = raw.strip().lower()
+            return normalized if normalized in _REPLY_SHELLS else None
+    return _REPLY_SHELL_DEFAULT_BY_CLI.get(cli)
+
+
 def resolve_reply_shell(config: dict, cfg_agent: dict, *, cli: str) -> str:
     """Resolve which shell form the wrapper renders its CLI-invocation prose
     in. Per-agent ``reply_shell`` wins over the global setting, which wins

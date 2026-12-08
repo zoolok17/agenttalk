@@ -33,6 +33,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A broadcast member's `reply --to-request` now answers the newest message received from the broadcaster, even when another member sent a later side note (#1031).
 
+- **Wrapped seats can see an older unsent task draft on a later turn (#1015).** Before, a completed draft written during a later turn could stay unsent while the operator received an alert. Now a continuous wrapper can remind the seat on its next eligible ordinary turn, so the seat can inspect and send the completed answer itself. The reminder is snapshot advice; unknown evidence gets no ready command. An ignored draft or one unresolved for 30 minutes can still prompt an operator notice. A same-turn draft written alongside an accepted reply remains a superseded trace, and a later broadcast recipient's draft still falls back to an operator notice.
+
+- **Replacement work stays open (#1015).** Thread and currentness views now point to an open replacement while reminding you that the old request remains open. A replacement task also reminds its requester to rescind the old request if the old work must stop.
+
 - **Acceptance reads original Git objects (#887).** Project verification ignores replacement refs and legacy graft files when reading files and history. Shallow clones still work; identity mismatch guidance now notes shallow history. Plans prepared with replacement refs or grafts must be prepared again.
 
 - **Agent startup and supervisor checks now share the gateway's model name (#1009).** Before, changing
@@ -57,6 +61,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The run IDs and the projection are recorded in `windows_timeout_reason`; see `docs/DEV-GATE.md`.
 
 ### Fixed
+
+- **A task broadcast now gives every seat that got a copy its own thread (#1037).** Before, only the first seat had
+  one: every later seat saw nothing in `threads`, owed nothing, and its `check --to-request` answered "unknown" (exit
+  4), so it could never pass the pre-action check. The sender's view also followed the first seat only, and the
+  lead's result showed the request as answered as soon as that first seat said done. Now each seat that got a copy
+  has its own thread, which only its own answer closes. The sender sees one row for the request, shaped like a
+  question broadcast's, with who was sent a copy, who has finished and who is still owed. A seat has finished when
+  it answers done or declined, or gives a verdict without a status; "accepted" can show the sender that an answer
+  arrived but does not count, and other messages never do. The lead's result comes only when every seat that got a
+  copy has finished. A rescind closes every seat's thread and leaves no result. You will notice: a later seat can no
+  longer answer a task broadcast with `reply --na` (a task needs a typed answer, as for any task), and the sender's
+  `threads --json` row for a task broadcast now carries `is_broadcast`, `audience`, `responded` and `pending`.
+  Technical details: `threads._task_copies` and `_task_broadcast_replay`, used by `derive_threads` and
+  `terminal_responses`; nothing new is stored.
 
 - The turn journal keeps recording when a stream history line is too deeply nested to read (#997).
 
