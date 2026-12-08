@@ -79,6 +79,24 @@ def _question(store: Store, rid: str = "q-1", **meta):
     )
 
 
+def _seed_historical_review(store: Store, request_id: str, inbound_id: str):
+    """Write an old post-rescind record without invoking today's publisher."""
+    from agenttalk import store as store_mod
+
+    message = store_mod.Message(
+        id=store_mod._new_id(),
+        ts=store_mod._now_iso(),
+        sender="beta",
+        recipient="alpha",
+        kind="review-result",
+        body="HOLD",
+        meta={"status": "rejected", "request_id": request_id, "in_reply_to": inbound_id},
+    )
+    store._reserve_message_publication_sequence(message.id, store.valid_messages())
+    (store.messages_dir / (message.id + ".json")).write_text(json.dumps(message.to_dict()), encoding="utf-8")
+    return message
+
+
 def _record(store: Store, rid: str | None = None, *, agent: str = "beta") -> dict:
     record = recv_api.next_record(store, agent, scoped_request_id=rid)
     assert record is not None
@@ -8394,17 +8412,7 @@ def test_reconstructed_order_cannot_commit_post_rescind_landed_response(
         body="withdrawn before the answer landed",
         meta={"request_id": request_id},
     )
-    store.send(
-        sender="beta",
-        recipient="alpha",
-        kind="review-result",
-        body="HOLD",
-        meta={
-            "status": "rejected",
-            "request_id": request_id,
-            "in_reply_to": inbound.id,
-        },
-    )
+    _seed_historical_review(store, request_id, inbound.id)
 
     order_path = store.state_dir / "message-publication-order.json"
     anchor_path = store.state_dir / "message-publication-order.anchor.json"
@@ -11135,17 +11143,16 @@ def test_requester_rescind_blocks_landed_response_proof(
             meta={"request_id": request_id, **rescind_meta},
         )
 
-    store.send(
-        sender="beta",
-        recipient="alpha",
-        kind="review-result",
-        body="HOLD",
-        meta={
-            "status": "rejected",
-            "request_id": request_id,
-            "in_reply_to": inbound.id,
-        },
-    )
+    if rescind_meta is None:
+        store.send(
+            sender="beta",
+            recipient="alpha",
+            kind="review-result",
+            body="HOLD",
+            meta={"status": "rejected", "request_id": request_id, "in_reply_to": inbound.id},
+        )
+    else:
+        _seed_historical_review(store, request_id, inbound.id)
 
     result = gate.resolve_landed_response(record)
     assert (result.proof is not None) is expect_proof

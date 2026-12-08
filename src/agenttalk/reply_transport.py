@@ -10,7 +10,11 @@ design review caught). This module is the single copy of those rules:
 """
 from __future__ import annotations
 
+import hashlib
+import os
+import re
 import secrets
+import stat
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -132,6 +136,18 @@ def reply_draft_dir(store: "Store", agent: str) -> Path:
     return store.state_dir / "reply-drafts" / agent
 
 
+def _plain_draft_directory(store: "Store", agent: str) -> bool:
+    directory = reply_draft_dir(store, agent)
+    try:
+        for parent in (store.state_dir, directory.parent, directory):
+            info = parent.lstat()
+            if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & 1024:
+                return False
+        return True
+    except OSError:
+        return False
+
+
 def stray_reply_drafts(
     store: "Store", agent: str, *, exclude_id: str | None = None,
 ) -> list[Path]:
@@ -160,13 +176,15 @@ def stray_reply_drafts(
     """
     directory = reply_draft_dir(store, agent)
     try:
+        if not _plain_draft_directory(store, agent):
+            return []
         candidates = sorted(directory.glob("*.md"))
     except OSError:
         return []
     return [
         path for path in candidates
         if len(path.suffixes) == 1 and path.stem != exclude_id
-        and not superseded_sidecar_path(path).exists()
+        and not _superseded_covers_draft(path)
     ]
 
 
@@ -185,8 +203,8 @@ def landed_reply_exists(store: "Store", *, agent: str, record: dict) -> bool:
     `agenttalk reply` itself publishes strictly before the wrapper's
     end-of-turn check, so a match here means the wrapper must NOT publish the
     draft too. Matches by exact ``in_reply_to`` OR by the thread request_id —
-    the CLI channel anchors ``--to-request`` to the LATEST thread message, so
-    a reply to a nudge carrying the same request_id must also count. Both
+    a reply can explicitly target a later nudge carrying the same request_id,
+    which must also count. Both
     matches are bounded to messages AFTER this inbound (``since_id``), so an
     answer to an EARLIER question on the same thread never suppresses this
     one's draft. ``composing`` pings never close a thread and are excluded.
@@ -300,7 +318,60 @@ def superseded_sidecar_path(draft_path: Path) -> Path:
     return draft_path.with_suffix(".superseded.md")
 
 
-def write_superseded_note(draft_path: Path, *, at: str) -> Path | None:
+def _read_bounded_regular(path: Path, limit: int) -> bytes | None:
+    """Read bounded bytes only when the opened file is the same plain file checked."""
+    try:
+        before = path.lstat()
+        if (not stat.S_ISREG(before.st_mode) or before.st_size > limit
+                or getattr(before, "st_file_attributes", 0) & 1024 or before.st_nlink != 1):
+            return None
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        fd = os.open(path, flags)
+        try:
+            opened, after = os.fstat(fd), path.lstat()
+            if (not stat.S_ISREG(opened.st_mode) or not stat.S_ISREG(after.st_mode)
+                    or getattr(after, "st_file_attributes", 0) & 1024
+                    or opened.st_nlink != 1 or after.st_nlink != 1
+                    or any(getattr(before, k) != getattr(current, k) for current in (opened, after)
+                           for k in ("st_dev", "st_ino", "st_mode"))):
+                return None
+            with os.fdopen(fd, "rb", closefd=False) as stream:
+                raw = stream.read(limit + 1)
+            return raw if len(raw) <= limit else None
+        finally:
+            os.close(fd)
+    except (OSError, ValueError):
+        return None
+
+
+def _draft_hash(draft_path: Path) -> str | None:
+    raw = _read_bounded_regular(draft_path, MAX_DRAFT_BYTES)
+    return hashlib.sha256(raw).hexdigest() if raw is not None else None
+
+
+def _superseded_covers_draft(draft_path: Path) -> bool:
+    sidecar = superseded_sidecar_path(draft_path)
+    try:
+        sidecar.lstat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    raw = _read_bounded_regular(sidecar, MAX_DRAFT_BYTES)
+    if raw is None:
+        return True
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeError:
+        return True
+    match = re.search(r"(?m)^draft-sha256: ([0-9a-f]{64})$", text)
+    if match is None:
+        return True  # legacy or damaged markers remain conservative
+    digest = _draft_hash(draft_path)
+    return digest is None or digest == match.group(1)
+
+
+def write_superseded_note(draft_path: Path, *, at: str, digest: str | None = None) -> Path | None:
     """Best-effort write of the supersession note beside the LIVE draft.
 
     Never raises: exactly like :func:`write_refused_reason`, a failure to
@@ -313,8 +384,14 @@ def write_superseded_note(draft_path: Path, *, at: str) -> Path | None:
         "wrapper's end-of-turn draft-delivery check ran. This draft was left "
         "unpublished, in place, to avoid double-posting."
     )
+    digest = digest if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest) else _draft_hash(draft_path)
+    if digest is not None:
+        note += f"\ndraft-sha256: {digest}\n"
     try:
-        target.write_text(note, encoding="utf-8")
+        from agenttalk.store import _atomic_write_text
+        if target.is_symlink():
+            return None
+        _atomic_write_text(target, note)
     except OSError:
         return None
     return target
