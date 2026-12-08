@@ -60,6 +60,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Replacement task broadcasts now reach every member and can resume after an interrupted delivery (#1038).
+
 - **A task broadcast now gives every seat that got a copy its own thread (#1037).** Before, only the first seat had
   one: every later seat saw nothing in `threads`, owed nothing, and its `check --to-request` answered "unknown" (exit
   4), so it could never pass the pre-action check. The sender's view also followed the first seat only, and the
