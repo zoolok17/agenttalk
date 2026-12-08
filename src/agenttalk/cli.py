@@ -11336,6 +11336,9 @@ def cmd_task(args: argparse.Namespace) -> int:
     return 0
 
 
+_BROADCAST_CANCELLED = "agenttalk broadcast: this batch was cancelled; new work needs a new request.\n"
+
+
 def cmd_broadcast(args: argparse.Namespace) -> int:
     """Send one message to a whole group (or `--all`) via fan-out.
 
@@ -11524,7 +11527,7 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
                 if dropped:
                     print(f"dropped=[{', '.join(sorted(dropped))}]  (retired)")
             if cancelled:
-                sys.stderr.write("agenttalk broadcast: this batch was cancelled; new work needs a new request.\n")
+                sys.stderr.write(_BROADCAST_CANCELLED)
                 return 3
             sys.stderr.write(
                 f"agenttalk broadcast: resume of {resume} STILL partial - "
@@ -11695,6 +11698,12 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
                 kind=args.kind, subject=args.subject or "", meta=meta,
                 _dispatch_vendors=vendors,
             )
+        except store_mod.CancelledBroadcastRefused as e:
+            if not sent:  # #1043: the batch id is the cancelled request id; a re-run meets the same refusal
+                sys.stderr.write(_BROADCAST_CANCELLED)
+                return 3
+            failure = e  # after a copy landed: the partial fan-out below (exit 5)
+            break
         except Exception as e:  # noqa: BLE001 — any failure must be accounted
             failure = e
             break
