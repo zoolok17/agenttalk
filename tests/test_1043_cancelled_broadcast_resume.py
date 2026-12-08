@@ -107,21 +107,26 @@ def test_a_complete_batch_that_was_rescinded_still_has_nothing_to_resume(store, 
     assert capsys.readouterr().out == f"(batch {bid} complete - nothing to resume)\n"
 
 
-@pytest.mark.parametrize("flags", [[], ["--quiet"], ["--json"]], ids=["plain", "quiet", "json"])
-def test_a_rescind_between_two_resumed_copies_stops_the_second(store, monkeypatch, capsys, flags):
-    """The race seam: beta's copy is published; gamma's is prepared, then the rescind lands before gamma's send takes
-    the publication lock. The lock orders them: gamma's copy is refused, and the output says what was delivered."""
-    bid = fan_out(store, monkeypatch)
+def rescind_when_prepared(store, monkeypatch, seat):
+    """The race seam: the rescind lands after ``seat``'s task copy is prepared, before its send takes the locks."""
     real = store_mod._write_text_exclusive
 
     def prepared(path, payload, *args, **kwargs):
         identity = real(path, payload, *args, **kwargs)
         record = json.loads(payload)
-        if record.get("kind") == "task" and record.get("to") == "gamma":
-            rescind(store)  # after gamma's copy was prepared, before its publication lock
+        if record.get("kind") == "task" and record.get("to") == seat:
+            rescind(store)
         return identity
 
     monkeypatch.setattr(store_mod, "_write_text_exclusive", prepared)
+
+
+@pytest.mark.parametrize("flags", [[], ["--quiet"], ["--json"]], ids=["plain", "quiet", "json"])
+def test_a_rescind_between_two_resumed_copies_stops_the_second(store, monkeypatch, capsys, flags):
+    """The race seam: beta's copy is published; gamma's is prepared, then the rescind lands before gamma's send takes
+    the publication lock. The lock orders them: gamma's copy is refused, and the output says what was delivered."""
+    bid = fan_out(store, monkeypatch)
+    rescind_when_prepared(store, monkeypatch, "gamma")
     capsys.readouterr()
     assert resume(store, bid, *flags) == 3
     out, err = capsys.readouterr()
@@ -130,6 +135,27 @@ def test_a_rescind_between_two_resumed_copies_stops_the_second(store, monkeypatc
     manifest = {"batch_id": bid, "delivered": ["alpha", "beta"], "missed": ["gamma"]}
     shown = {"plain": "delivered=[alpha, beta]\nmissed=[gamma]\n", "quiet": "", "json": json.dumps(manifest, indent=2)}
     assert out.strip() == shown[(flags or ["--plain"])[0].lstrip("-")].strip()
+
+
+# ------------------------------------------------------------------------------------------- a fresh broadcast
+@pytest.mark.parametrize("flags", [[], ["--quiet"], ["--json"]], ids=["plain", "quiet", "json"])
+def test_a_fresh_broadcast_of_a_cancelled_request_id_is_refused_before_any_copy(store, monkeypatch, capsys, flags):
+    """A broadcast reuses its request id as its batch id, so the same fresh broadcast after the rescind is the
+    cancelled batch: exit 3 and the fixed line, as for the resume, and never advice to run it again."""
+    fan_out(store, monkeypatch)
+    rescind(store)
+    before = copies(store)
+    capsys.readouterr()
+    assert run(store, *[a for a in BROADCAST if a != "--quiet"], "--kind", "task", "-m", "work", *flags) == 3
+    assert capsys.readouterr() == ("", CANCELLED)
+    assert copies(store) == before
+
+
+def test_a_rescind_during_a_fresh_broadcast_after_a_copy_landed_is_still_partial(store, monkeypatch, capsys):
+    rescind_when_prepared(store, monkeypatch, "beta")  # alpha's copy landed; the rescind comes before beta's
+    assert run(store, *BROADCAST, "--kind", "task", "-m", "work") == 5
+    assert "PARTIAL fan-out" in capsys.readouterr().err
+    assert [m.recipient for m in copies(store)] == ["alpha"]
 
 
 # ------------------------------------------------------------------------------------------- every other way in
