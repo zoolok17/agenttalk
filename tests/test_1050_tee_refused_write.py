@@ -6,6 +6,7 @@ exits 120 instead of its own code. An in-process test cannot see this (pytest's 
 each case runs the tee, installed the way the wrapper installs it, in a child process whose stderr is such a pipe.
 """
 
+import io
 import os
 import subprocess
 import sys
@@ -24,6 +25,8 @@ import sys
 
 from agenttalk import wrapper_logs
 
+if sys.argv[1] == "queued-before":
+    sys.stderr.write("queued before the tee, no newline")
 with wrapper_logs.installed_standard_streams_from_environment(expected_nonce={NONCE!r}):
     if sys.argv[1] == "line":
         sys.stderr.write("an ordinary diagnostic line\\n")
@@ -88,3 +91,106 @@ def test_the_child_keeps_its_own_exit_code_when_stderr_is_a_closed_pipe(tmp_path
     logs, child = run_child(tmp_path, mode, base_bytes=base_bytes)
     assert (logs / ".committed").exists(), "the tee was not installed in the child"  # the installer's own marker
     assert child.returncode == OWN_EXIT, f"{mode}: exit {child.returncode}, expected the child's own {OWN_EXIT}"
+
+
+def test_bytes_queued_before_the_tee_are_not_cleared_a_known_limit(tmp_path):
+    """The plan's stated limit: stderr text queued before the tee is installed (no newline, so not yet flushed) meets
+    the installation's own flush, which fails on the closed pipe and leaves it queued; the raw path never touched those
+    bytes, so Python still fails to flush them at exit (120). The fix clears only what the tee itself forwards."""
+    _, child = run_child(tmp_path, "queued-before")
+    assert child.returncode == 120
+
+
+# ------------------------------------------------------------------ in process: the raw path, below the buffered layer
+class Raw(io.RawIOBase):
+    """A raw writer that keeps what it took: at most `step` bytes a call, or `refuse` (raised, or 0 / None returned).
+    Once it has refused, it is never asked again: a second call means bytes were queued (and would loop forever)."""
+
+    def __init__(self, step=None, refuse="no"):
+        self.got, self.calls, self.step, self.refuse = bytearray(), 0, step, refuse
+
+    def writable(self):
+        return True
+
+    def write(self, data):
+        self.calls += 1
+        if self.refuse != "no" and self.calls > 1:
+            raise OSError("asked again for refused bytes")
+        if isinstance(self.refuse, BaseException):
+            raise self.refuse
+        if self.refuse != "no":
+            return self.refuse
+        taken = bytes(data[: self.step or len(data)])
+        self.got += taken
+        return len(taken)
+
+
+def tee_over(tmp_path, original, *, base_bytes=0, raw=True):
+    (tmp_path / "stderr.log").write_bytes(b"x" * base_bytes)
+    return wrapper_logs.BoundedStreamTee(
+        original, tmp_path / "stderr.log", max_bytes=4096, segment_count=4, raw_original=raw
+    )  # each segment 1024 bytes: forwarded up to 1024, the tail ring holds 3072
+
+
+def text_over(raw):
+    return io.TextIOWrapper(io.BufferedWriter(raw), encoding="utf-8", line_buffering=True)
+
+
+def tail_bytes(tmp_path):
+    return b"".join(
+        (tmp_path / f"stderr.log.{n}").read_bytes() for n in (1, 2, 3) if (tmp_path / f"stderr.log.{n}").exists()
+    )
+
+
+@pytest.mark.parametrize("size", [100, 1024, 3000], ids=["below-the-cap", "at-the-cap", "over-the-cap"])
+def test_the_raw_path_forwards_up_to_the_cap_at_once_and_the_tail_keeps_every_byte(tmp_path, size):
+    raw = Raw()
+    tee = tee_over(tmp_path, text_over(raw))
+    text = "x" * (size - 1) + "\n"
+    tee.write(text)  # no flush anywhere: what reached the raw writer is already visible (I4)
+    assert bytes(raw.got) == text.encode()[:1024]
+    tee.write("more\n")
+    assert len(raw.got) == min(size + 5, 1024)  # the cap holds across writes
+    assert tail_bytes(tmp_path) == (text + "more\n").encode()  # written first and complete
+
+
+def test_a_newline_reaches_a_real_file_without_any_flush(tmp_path):
+    original = (tmp_path / "real-stderr.txt").open("w", encoding="utf-8", buffering=1)
+    tee = tee_over(tmp_path, original)
+    tee.write("final diagnostic\n")
+    assert (tmp_path / "real-stderr.txt").read_bytes() == b"final diagnostic\n"  # LF kept, no CRLF expansion
+    original.close()
+
+
+def test_the_cap_never_splits_a_utf8_code_point(tmp_path):
+    raw = Raw()
+    tee_over(tmp_path, text_over(raw), base_bytes=1).write("é" * 600)  # 1023 bytes left: an odd boundary
+    assert bytes(raw.got).decode("utf-8") == "é" * 511
+
+
+def test_short_writes_are_continued_until_every_byte_is_taken(tmp_path):
+    raw = Raw(step=3)
+    tee_over(tmp_path, text_over(raw)).write("a short-write line\n")
+    assert bytes(raw.got) == b"a short-write line\n" and raw.calls == 7
+
+
+@pytest.mark.parametrize("refuse", [BrokenPipeError(), OSError("closed"), ValueError("closed file"), 0, None])
+def test_a_refused_write_stops_and_leaves_nothing_in_the_buffer(tmp_path, refuse):
+    raw = Raw(refuse=refuse)
+    original = text_over(raw)
+    tee = tee_over(tmp_path, original)
+    tee.write("refused line\n")
+    assert raw.calls == 1  # one try, no loop on a refusal or on no progress
+    original.flush()  # what Python does at exit: nothing was queued, so nothing is written again
+    assert raw.calls == 1 and tail_bytes(tmp_path) == b"refused line\n"
+
+
+def test_stdout_and_bufferless_streams_keep_their_own_path(tmp_path):
+    raw = Raw()
+    tee_over(tmp_path, text_over(raw), raw=False).write("stdout line\n")  # stdout: through the buffer, as before
+    assert bytes(raw.got) == b"stdout line\n" and raw.calls == 1
+    double = io.StringIO()
+    other = tmp_path / "b"
+    other.mkdir()
+    tee_over(other, double).write("double line\n")  # a bufferless test double keeps .write()
+    assert double.getvalue() == "double line\n"

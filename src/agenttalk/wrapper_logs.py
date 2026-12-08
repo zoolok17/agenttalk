@@ -242,12 +242,18 @@ class BoundedStreamTee:
         max_bytes: int = WRAPPER_LOG_MAX_BYTES,
         segment_count: int = WRAPPER_LOG_SEGMENT_COUNT,
         resume: bool = False,
+        raw_original: bool = False,
     ) -> None:
         if max_bytes < _MIN_MAX_BYTES or max_bytes > _MAX_MAX_BYTES:
             raise ValueError("max_bytes is outside the supported bound")
         if segment_count < _MIN_SEGMENTS or segment_count > _MAX_SEGMENTS:
             raise ValueError("segment_count is outside the supported bound")
         self._original = original
+        # #1050: the installed stderr forwards below its buffered layer, through the raw writer, so a refused write
+        # leaves nothing behind for Python to flush again at exit (exit 120). A buffered original without a raw
+        # writer forwards nothing rather than queue bytes it may never write; a bufferless one keeps .write().
+        self._raw = getattr(getattr(original, "buffer", None), "raw", None) if raw_original else None
+        self._raw_only = raw_original and getattr(original, "buffer", None) is not None
         self.base_path = Path(base_path)
         self.max_bytes = int(max_bytes)
         self.segment_count = int(segment_count)
@@ -517,6 +523,9 @@ class BoundedStreamTee:
         encoded = text.encode("utf-8", "replace")
         if bounded:
             self._forward_remaining -= len(encoded)
+        if self._raw_only:
+            self._write_raw(encoded)
+            return
         try:
             # Writing through self._original's own .write() would let its text
             # mode translate "\n" to the platform line separator (CRLF on
@@ -544,6 +553,19 @@ class BoundedStreamTee:
                 self._original.write(text)
         except (OSError, ValueError):
             pass
+
+    def _write_raw(self, encoded: bytes) -> None:
+        """Forward through the raw writer: immediate (I4 holds without a flush), short writes continued, and a
+        refusal or a write that makes no progress ends it. Nothing is ever left in the original's buffer."""
+        remaining = memoryview(encoded)
+        while remaining and self._raw is not None:
+            try:
+                written = self._raw.write(remaining)
+            except (OSError, ValueError):  # BrokenPipeError is an OSError
+                return
+            if not written:  # 0 or None: no progress
+                return
+            remaining = remaining[written:]
 
     def write(self, value: object) -> int:
         if self._closed:
@@ -642,6 +664,7 @@ def installed_standard_streams_from_environment(
         stderr_path,
         max_bytes=max_bytes,
         segment_count=segment_count,
+        raw_original=True,  # #1050: stderr only; stdout keeps its buffered path
     )
     sys.stdout = stdout
     sys.stderr = stderr
