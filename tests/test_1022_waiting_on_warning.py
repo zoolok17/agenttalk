@@ -92,6 +92,22 @@ def test_only_nonempty_waiting_references_add_one_history_read(bus, monkeypatch)
     assert len(calls) == ordinary + 1
 
 
+def test_no_waiting_reference_skips_opener_lookup(bus, monkeypatch):
+    original = relay.live_opener_ids
+    calls = []
+
+    def count(messages):
+        calls.append(None)
+        return original(messages)
+
+    monkeypatch.setattr(relay, "live_opener_ids", count)
+    for meta in ({}, {"waiting_on": ""}, {"waiting_on": " , "}):
+        bus.send(sender="builder", recipient="lead", body="ordinary", meta=meta)
+    assert calls == []
+    bus.send(sender="builder", recipient="lead", body="waiting", meta={"waiting_on": "R"})
+    assert len(calls) == 1
+
+
 @pytest.mark.parametrize("kind", ["task", "question", "proposal", "review-request"])
 def test_warning_matches_derive_for_openers_from_other_seats(bus, capsys, kind):
     bus.send(sender="reviewer", recipient="lead", kind=kind, body="open", meta={"request_id": "R"})
@@ -104,7 +120,7 @@ def test_warning_matches_derive_for_openers_from_other_seats(bus, capsys, kind):
 
 def test_open_and_completed_requests_are_found(bus, capsys):
     bus.send(sender="lead", recipient="reviewer", kind="review-request", body="review", meta={"request_id": "R"})
-    bus.send(sender="builder", recipient="lead", body="wait", meta={"waiting_on": "R"})
+    declaration = bus.send(sender="builder", recipient="lead", body="wait", meta={"waiting_on": "R"})
     assert capsys.readouterr().err == ""
     bus.send(
         sender="reviewer",
@@ -113,6 +129,8 @@ def test_open_and_completed_requests_are_found(bus, capsys):
         body="GO",
         meta={"request_id": "R", "status": "approved"},
     )
+    (ob,) = relay.derive(bus.valid_messages(), "lead")
+    assert (ob.state, ob.declaration_id) == (relay.OWED, declaration.id)
     bus.send(sender="builder", recipient="lead", body="wait again", meta={"waiting_on": "R"})
     assert capsys.readouterr().err == ""
     (ob,) = relay.derive(bus.valid_messages(), "lead")

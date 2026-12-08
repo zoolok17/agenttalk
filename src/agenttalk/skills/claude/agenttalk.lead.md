@@ -576,7 +576,6 @@ inventing one.
    owing that seat the decision. Agenttalk shows it as "OWED RELAY" after every command
    that reads your messages and on every turn of a wrapped lead, and reminds you again
    (after 10 minutes, then at 2, 4 and 8 times that, then daily) until you close it.
-   Use `waiting_on` to ask the recipient for a later decision on the recipient's own request; it is not a batch label and is not needed to receive the answer to your own question.
    Closing is one command that sends once, so running it again is safe:
    ```powershell
    agenttalk relay result --result-id <result id> --to <seat> -m "<the decision>"
@@ -591,6 +590,9 @@ inventing one.
    it. Record that you did this part of the routine with
    `agenttalk lead-routine complete --part relay`: that is your own word and is kept
    next to, never over, what the automatic sweep recorded for the same part.
+   Use `waiting_on` to ask the recipient for a later decision on the recipient's own
+   request; it is not a batch label and is not needed to receive the answer to your
+   own question.
    Two more limits. Only `relay result` closes a hand-off: a message you write by hand,
    even one that mentions the result, closes nothing. And the command checks that the result
    is current at the moment it looks, not at the moment it sends: a reply that re-opens
