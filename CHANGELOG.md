@@ -12,14 +12,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **A check or workflow that is changed now has to say how it could pass without doing its job (#TBD).** Before, the
+- **A changed check or workflow is now examined for ways to pass without doing its job (#TBD).** Before, the
   coding skills asked whether tests fail when the code breaks, but not whether a changed check, gate or workflow step
   could be satisfied, by mistake or by a shortcut, while the real goal stayed unmet. Now `craft-code` asks the
-  builder of such a change to name one plausible way to get a passing result without the outcome, and to make the
-  correct way the simpler one or add one proportionate check; `review-code` asks the reviewer to look for that way in
-  the changed code. Where no tool can enforce the outcome, the remaining judgment is written down, and a refusal
-  must still let legitimate work through and say how to proceed. It applies only to the changed check or workflow,
-  adds no new step, field or review round, and changes no product code. Technical: one bullet each in
+  builder of such a change to look for one plausible way to get a passing result without the outcome. If the change
+  already closes it, or none is found after a bounded look, the builder says what was inspected; otherwise the
+  correct way is made the simpler one, or one proportionate check is added. `review-code` asks the reviewer to look
+  for the same, and to report a finding only for a path that can be shown and was left open. Where no tool can
+  enforce the outcome, the remaining judgment is written down, which is an accepted result, and a refusal must still
+  let legitimate work through and say how to proceed. It applies only to the changed check or workflow, adds no new
+  step, field or review round, and changes no product code. Technical: one bullet each in
   `skills/devkit/craft-code/SKILL.md` (WHILE) and `skills/devkit/review-code/SKILL.md` (VERIFY).
 - **A first-team wizard: your assistant sets up the first team with you in one guided conversation (#866).** Before,
   a newcomer had two routes that collided: the README's "Get started" ran `init --here`, and the lead set-up brief then
