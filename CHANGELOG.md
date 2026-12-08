@@ -68,8 +68,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   had already sent a copy, the delivered and missed lists. An answer to a copy stored before this fix is refused too
   (exit 3). A complete batch still has nothing to resume, and a plain task under the same request id is still a new
   ask. A broadcast uses its request id as its batch id, so the same request id stays cancelled for broadcasts of the
-  same kind: a rescinded task broadcast cannot be broadcast again as a task under its id (exit 3, before any copy is
-  sent), so use a new request id for that work; a broadcast of another kind is a different request.
+  same kind from the same requester: a rescinded task broadcast cannot be broadcast again as a task by the same sender
+  under its id (exit 3, before any copy is sent), so use a new request id for that work; a broadcast of another kind
+  or from another requester is a different request.
 - **A task broadcast now gives every seat that got a copy its own thread (#1037).** Before, only the first seat had
   one: every later seat saw nothing in `threads`, owed nothing, and its `check --to-request` answered "unknown" (exit
   4), so it could never pass the pre-action check. The sender's view also followed the first seat only, and the

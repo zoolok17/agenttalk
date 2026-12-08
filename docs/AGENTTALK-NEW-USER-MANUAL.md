@@ -587,9 +587,10 @@ complete still has nothing to resume (exit `0`). If the rescind lands while a fr
 broadcast is still sending, that broadcast stops with exit `5`, and `--resume` then
 exits `3`. To broadcast cancelled work again, use a new request id: a broadcast uses its
 request id as its batch id, so a cancelled id stays cancelled for broadcasts of the same
-kind. A task broadcast under that id, once rescinded, cannot be broadcast again as a task
-under it (it exits `3` before sending anything); a broadcast of another kind is a different
-request, and a plain task re-ask still works.
+kind from the same requester. A task broadcast under that id, once rescinded, cannot be
+broadcast again as a task by the same sender under it (it exits `3` before sending
+anything); a broadcast of another kind or from another requester is a different request,
+and a plain task re-ask still works.
 
 ### Proposals and consults
 
