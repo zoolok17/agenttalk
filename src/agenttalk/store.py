@@ -56,6 +56,23 @@ else:
 
 logger = logging.getLogger(__name__)
 
+
+def _write_waiting_warning(text):
+    stream = sys.stderr
+    if stream is None:
+        raise OSError("standard error unavailable")
+    raw = getattr(getattr(stream, "buffer", None), "raw", None)
+    if raw is None:
+        print(text, file=stream)
+        return
+    data = (text + os.linesep).encode(stream.encoding or "utf-8", errors=stream.errors or "strict")
+    while data:
+        written = raw.write(data)
+        if not written:
+            raise OSError("standard error did not accept output")
+        data = data[written:]
+
+
 DIRNAME = ".agenttalk"
 
 # A folder that agenttalk's own commands must stay inside, when set: a test run or a
@@ -4186,19 +4203,18 @@ class Store:
             if waiting:
                 live = lead_relay.live_opener_ids(self.valid_messages())
                 missing = [value for value in waiting if value not in live]
-                if missing and sys.stderr is None:
-                    raise RuntimeError("standard error unavailable")
                 for value in missing[:lead_relay.NOTICE_LIMIT]:
-                    print(f"agenttalk: warning: waiting_on value {pc.meta_text(value)} was not found in live history "
-                          "(not opened yet, archived, or not a request id); waiting_on asks the recipient for a "
-                          "later decision on the recipient's own request.", file=sys.stderr)
+                    _write_waiting_warning(
+                        f"agenttalk: warning: waiting_on value {pc.meta_text(value)} was not found in live history "
+                        "(not opened yet, archived, or not a request id); waiting_on asks the recipient for a "
+                        "later decision on the recipient's own request.")
                 if len(missing) > lead_relay.NOTICE_LIMIT:
-                    print(f"agenttalk: warning: {len(missing) - lead_relay.NOTICE_LIMIT} more waiting_on values "
-                          "omitted.", file=sys.stderr)
+                    _write_waiting_warning(f"agenttalk: warning: {len(missing) - lead_relay.NOTICE_LIMIT} more "
+                                           "waiting_on values omitted.")
         except Exception:  # noqa: BLE001 - best effort after durable publication
             try:
                 if sys.stderr is not None:
-                    print("agenttalk: warning: could not check waiting_on against live history.", file=sys.stderr)
+                    _write_waiting_warning("agenttalk: warning: could not check waiting_on against live history.")
             except Exception:  # noqa: BLE001, S110 - stderr may also be unavailable
                 pass
         return msg

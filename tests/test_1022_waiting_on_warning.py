@@ -3,7 +3,9 @@
 from pathlib import Path
 import hashlib
 import json
+import os
 import random
+import subprocess
 import sys
 
 import pytest
@@ -74,6 +76,70 @@ def test_unavailable_stderr_does_not_undo_send(bus, monkeypatch, capsys):
     msg = bus.send(sender="builder", recipient="lead", body="wait", meta={"waiting_on": "R"})
     assert msg in bus.valid_messages()
     assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize(
+    "destination",
+    [
+        "closed_pipe",
+        "readable",
+        pytest.param("dev_full", marks=pytest.mark.skipif(sys.platform != "linux", reason="Linux /dev/full only")),
+    ],
+)
+def test_warning_write_failure_keeps_child_send_success(bus, tmp_path, destination):
+    env = {
+        "PATH": os.defpath,
+        "PYTHONPATH": str(Path(cli.__file__).resolve().parent.parent),
+        "LOCALAPPDATA": str(tmp_path / "local"),
+        "HOME": str(tmp_path),
+        "TEMP": str(tmp_path),
+        "TMP": str(tmp_path),
+        "ATK_FAKE_SECRET": "made-up-test-secret",
+    }
+    if os.name == "nt":
+        env.update({"SystemRoot": "C:\\Windows", "SystemDrive": "C:", "ComSpec": "C:\\Windows\\System32\\cmd.exe"})
+    if destination == "closed_pipe":
+        reader, writer = os.pipe()
+        os.close(reader)
+        target = os.fdopen(writer, "wb", buffering=0)
+    elif destination == "dev_full":
+        target = open("/dev/full", "wb", buffering=0)
+    else:
+        target = (tmp_path / "stderr.txt").open("w+b")
+    with target:
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "agenttalk",
+                "--root",
+                str(bus.root),
+                "send",
+                "--from",
+                "builder",
+                "--to",
+                "lead",
+                "-m",
+                "child send",
+                "--meta",
+                "waiting_on=missing",
+            ],
+            stdout=subprocess.PIPE,
+            stderr=target,
+            env=env,
+            check=False,
+            timeout=60,
+        )
+        if destination == "readable":
+            target.seek(0)
+            assert target.read().decode() == (
+                "agenttalk: warning: waiting_on value missing was not found in live history "
+                "(not opened yet, archived, or not a request id); waiting_on asks the recipient for a "
+                "later decision on the recipient's own request." + os.linesep
+            )
+    assert any(message.body == "child send" for message in bus.valid_messages())
+    assert result.returncode == 0
+    assert b"made-up-test-secret" not in result.stdout
 
 
 def test_only_nonempty_waiting_references_add_one_history_read(bus, monkeypatch):
