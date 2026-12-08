@@ -175,15 +175,29 @@ def test_a_hand_re_send_of_a_cancelled_copy_is_refused(store, monkeypatch):
     assert copies(store) == before
 
 
-@pytest.mark.parametrize("ask", ["a plain task", "a new broadcast id"])
+ASKS = ["a plain task", "a new broadcast id", "another kind", "another requester", "a new request id"]
+
+
+@pytest.mark.parametrize("ask", ASKS)
 def test_a_new_ask_on_the_same_request_is_not_refused(store, monkeypatch, ask):
+    """Only a broadcast of the same kind from the same requester under the cancelled id is refused."""
     fan_out(store, monkeypatch)
     rescind(store)
     first = copies(store)[0]
     if ask == "a plain task":
         again(store, first, drop=("broadcast_id", "audience", "audience_resolved"))
-    else:
+    elif ask == "a new broadcast id":
         again(store, first, broadcast_id="bc-new")
+    elif ask == "another kind":  # a review request under the same id is another request
+        assert run(store, *BROADCAST, "--kind", "review-request", "-m", "read it") == 0
+    elif ask == "another requester":
+        given = {k: v for k, v in first.meta.items() if k != "assignee_model_vendors"}
+        store.send(sender="gamma", recipient="beta", kind="task", body="work", meta=given)
+    else:
+        new = [a.replace(RID, "rq-new") for a in BROADCAST]
+        assert run(store, *new, "--kind", "task", "-m", "work") == 0
+        assert len([m for m in store.valid_messages() if m.meta.get("request_id") == "rq-new"]) == 3
+        return
     assert len(copies(store)) > 1
 
 
