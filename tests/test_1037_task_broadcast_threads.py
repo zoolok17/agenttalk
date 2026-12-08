@@ -367,7 +367,9 @@ def test_a_copy_resumed_after_the_rescind_is_superseded_too(tmp_path, capsys, mo
                "-m", "work", "--quiet") == 5
     monkeypatch.undo()
     assert run(tmp_path, "rescind", "--from", "lead", "--to-request", RID, "-m", "stop", "--quiet") == 0
-    assert run(tmp_path, "broadcast", "--from", "lead", "--resume", RID, "--quiet") == 0
+    with monkeypatch.context() as before_1043:  # #1043 refuses this resume now; the history from before stays
+        before_1043.setattr(Store, "_refuse_cancelled_broadcast", lambda *args, **kwargs: None, raising=False)
+        assert run(tmp_path, "broadcast", "--from", "lead", "--resume", RID, "--quiet") == 0
     assert sorted(m.recipient for m in store.valid_messages() if m.kind == "task") == ["alpha", "beta"]
     assert {seat: row(store, seat).state for seat in ("lead", "alpha", "beta")} == dict.fromkeys(
         ("lead", "alpha", "beta"), "closed-superseded")
