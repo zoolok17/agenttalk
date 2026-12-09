@@ -148,7 +148,8 @@ def test_fanout_reminder_tracks_chain_until_end_is_answered(bus, capsys):
     assert run(bus, "check", "--for", "worker", "--to-request", "old") == 0
     output = capsys.readouterr().out
     assert "replaced by end for reviewer" in output and "answer the new request" not in output
-    assert run(bus, "check", "--for", "reviewer", "--to-request", "old") == 4
+    # #1037: every seat that got a copy of a task broadcast has its own thread, so this is 0, no longer 4 (unknown)
+    assert run(bus, "check", "--for", "reviewer", "--to-request", "old") == 0
     assert "replaced by end (not cancelled; ask the requester or answer the new request)" in capsys.readouterr().out
     assert (
         run(
