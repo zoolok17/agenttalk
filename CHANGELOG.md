@@ -23,6 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   let legitimate work through and say how to proceed. It applies only to the changed check or workflow, adds no new
   step, field or review round, and changes no product code. Technical: one bullet each in
   `skills/devkit/craft-code/SKILL.md` (WHILE) and `skills/devkit/review-code/SKILL.md` (VERIFY).
+- **A warning helps spot a missing waiting request (#1022).** Before, a `waiting_on` value with no live request was
+  accepted silently and could leave an unresolved reminder. Now the message still sends and a warning points out values
+  not found in live history; an unopened or archived request can also cause the warning.
+
 - **A first-team wizard: your assistant sets up the first team with you in one guided conversation (#866).** Before,
   a newcomer had two routes that collided: the README's "Get started" ran `init --here`, and the lead set-up brief then
   ran its own `init --path`, which refused with a nested-store error. Now "Get started" sends you one way: start
@@ -70,6 +74,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The run IDs and the projection are recorded in `windows_timeout_reason`; see `docs/DEV-GATE.md`.
 
 ### Fixed
+
+- **A replacement task broadcast reaches every seat (#1038).** Before, only the first seat got the replacement and
+  `--resume` failed. Now every seat gets its copy, and an interrupted delivery can be resumed.
+
+- **A task broadcast now gives every seat that got a copy its own thread (#1037).** Before, only the first seat had
+  one: every later seat saw nothing in `threads`, owed nothing, and its `check --to-request` answered "unknown" (exit
+  4), so it could never pass the pre-action check. The sender's view also followed the first seat only, and the
+  lead's result showed the request as answered as soon as that first seat said done. Now each seat that got a copy
+  has its own thread, which only its own answer closes. The sender sees one row for the request, shaped like a
+  question broadcast's, with who was sent a copy, who has finished and who is still owed. A seat has finished when
+  it answers done or declined, or gives a verdict without a status; "accepted" can show the sender that an answer
+  arrived but does not count, and other messages never do. The lead's result comes only when every seat that got a
+  copy has finished. A rescind closes every seat's thread and leaves no result. You will notice: a later seat can no
+  longer answer a task broadcast with `reply --na` (a task needs a typed answer, as for any task), and the sender's
+  `threads --json` row for a task broadcast now carries `is_broadcast`, `audience`, `responded` and `pending`.
+  Technical details: `threads._task_copies` and `_task_broadcast_replay`, used by `derive_threads` and
+  `terminal_responses`; nothing new is stored.
 
 - The turn journal keeps recording when a stream history line is too deeply nested to read (#997).
 

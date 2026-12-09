@@ -1371,6 +1371,24 @@ def test_additivity_gates_extended_0150(tmp_path: Path, capsys) -> None:
     assert set(shown_status) == set(status) | {"root", "project_id"}
 
 
+def test_additivity_task_broadcast_rows_1037(tmp_path: Path, capsys) -> None:
+    # #1037: the sender's row of a task broadcast has exactly a question broadcast's keys; each member's row (the
+    # later member's too) keeps the pairwise baseline and nothing else.
+    root = _init_team(tmp_path, "lead,w1,w2")
+    assert _run(["roster", "set-role", "lead", "lead"], root) == 0
+    for seat in ("w1", "w2"):
+        Store(root).write_health(seat, {"state": "running", "agenttalk_version": "0.88.0"})
+    for kind, rid in (("question", "q-b"), ("task", "t-b")):
+        assert _run(["broadcast", "--from", "lead", "--all", "--kind", kind, "--meta", f"request_id={rid}",
+                     "-m", "x", "--quiet"], root) == 0
+    lead_rows = _json_of(["threads", "--for", "lead", "--all", "--json"], root, capsys)["threads"]
+    rows = {t["request_id"]: t for t in lead_rows}
+    assert set(rows["t-b"]) == set(rows["q-b"]) and rows["t-b"]["audience"] == ["w1", "w2"]
+    for seat in ("w1", "w2"):
+        mine = _json_of(["threads", "--for", seat, "--all", "--json"], root, capsys)["threads"]
+        assert [set(t) for t in mine if t["request_id"] == "t-b"] == [_OPEN_THREAD_KEYS], seat
+
+
 def test_partial_fanout_warning_suppressed_by_rescind_e2e(tmp_path: Path, capsys,
                                                           monkeypatch) -> None:
     # T016 alternate resolution: rescinding the bid suppresses the
