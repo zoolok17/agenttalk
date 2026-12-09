@@ -28,6 +28,7 @@ import secrets
 import shutil
 import stat
 import string
+import sys
 import threading
 import time
 import unicodedata
@@ -54,6 +55,23 @@ else:
     import fcntl
 
 logger = logging.getLogger(__name__)
+
+
+def _write_waiting_warning(text):
+    stream = sys.stderr
+    if stream is None:
+        raise OSError("standard error unavailable")
+    raw = getattr(getattr(stream, "buffer", None), "raw", None)
+    if raw is None:
+        print(text, file=stream)
+        return
+    data = (text + os.linesep).encode(stream.encoding or "utf-8", errors=stream.errors or "strict")
+    while data:
+        written = raw.write(data)
+        if not written:
+            raise OSError("standard error did not accept output")
+        data = data[written:]
+
 
 DIRNAME = ".agenttalk"
 
@@ -4111,6 +4129,7 @@ class Store:
                 if "supersedes" in meta and kind in work_tags.OPENERS:
                     work_tags.validate_replacement(
                         meta, sender, self.valid_messages(), (self.sole_lead(), self.operator_facing()),
+                        kind=kind, recipient=recipient, body=body, subject=subject,
                     )
                 if meta.get("external_deliverable") is True and kind in work_tags.OPENERS:
                     work_tags._external_opener(self, sender, kind, meta)
@@ -4178,6 +4197,28 @@ class Store:
                 clear_terminal_awaits(self, request_id)
             except Exception as exc:  # noqa: BLE001 - observational cleanup only
                 _ = exc
+        try:
+            from agenttalk import lead_relay
+
+            waiting = list(dict.fromkeys(lead_relay._csv(msg.meta.get("waiting_on"))))
+            if waiting:
+                live = lead_relay.live_opener_ids(self.valid_messages())
+                missing = [value for value in waiting if value not in live]
+                for value in missing[:lead_relay.NOTICE_LIMIT]:
+                    _write_waiting_warning(
+                        f"agenttalk: warning: waiting_on value {pc.meta_text(value)} was not found in live history "
+                        "(not opened yet, archived, or not a request id); waiting_on asks the recipient for a "
+                        "later decision on the recipient's own request.")
+                if len(missing) > lead_relay.NOTICE_LIMIT:
+                    _write_waiting_warning(f"agenttalk: warning: {len(missing) - lead_relay.NOTICE_LIMIT} more "
+                                           "waiting_on values omitted.")
+        except Exception:  # noqa: BLE001 - best effort after durable publication
+            try:
+                if sys.stderr is not None:
+                    _write_waiting_warning("agenttalk: warning: could not check waiting_on against live history.")
+            # stderr may also be unavailable.
+            except Exception:  # noqa: BLE001, S110  # nosec B110
+                pass
         return msg
 
     def _operation_intent_path(self, sender: str, operation_nonce: str) -> Path:
