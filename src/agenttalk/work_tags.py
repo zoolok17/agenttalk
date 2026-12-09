@@ -257,13 +257,23 @@ def external_declaration(kind, meta):
             gates = json.loads(gates)
         except ValueError:
             gates = None  # same validated refusal as a non-array value
-    if (not isinstance(gates, list) or len(gates) > 64
-            or any(not isinstance(g, str) or not re.fullmatch(r"[a-z0-9-]{1,24}", g) for g in gates)):
-        raise ValueError("external deliverable requires an explicit check-key array (at most 64 keys)")
+    if not isinstance(gates, list):
+        raise ValueError("external deliverable check keys must be an array")
+    if len(gates) > 64:
+        raise ValueError("external deliverable check keys must contain at most 64 entries")
+    for position, gate in enumerate(gates, 1):
+        if not isinstance(gate, str):
+            raise ValueError(f"check key at position {position} must be a string")
+        if not re.fullmatch(r"[a-z0-9-]{1,24}", gate):
+            label = f"'{gate}'" if re.fullmatch(r"[A-Za-z0-9._-]{1,40}", gate) else f"at position {position}"
+            raise ValueError(
+                f"check key {label} is invalid: use lowercase letters, digits and hyphens, 1 to 24 characters"
+            )
     reason = meta.get("no_gates_reason")
-    if (gates and reason is not None) or (not gates and (
-            not isinstance(reason, str) or not reason.strip() or len(reason) > 1024)):
-        raise ValueError("empty checks require a bounded no_gates_reason; nonempty checks forbid it")
+    if gates and reason is not None:
+        raise ValueError("nonempty checks forbid no_gates_reason")
+    if not gates and (not isinstance(reason, str) or not reason.strip() or len(reason) > 1024):
+        raise ValueError("empty checks require a nonblank no_gates_reason of at most 1024 characters")
 
 
 REVIEW_PAIRS = frozenset({("approved", "GO"), ("rejected", "FIX"), ("rejected", "HOLD"), ("needs-info", "HOLD")})
