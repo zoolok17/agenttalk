@@ -109,8 +109,8 @@ existing convention still wins over the map; **correctness and security always w
 
 ## 4. The map, and the three rows every map has
 
-The map is the merged project-profile format, `docs/profile/PROJECT-PROFILE.md` in the project's own repository
-(or the path the brief names): areas `A`, placement `P`, dependency `D`, known violations `V`, a reader note and
+The map is the merged project-profile format, the file `PROJECT-PROFILE.md` in the folder `docs/profile/` of the project's own
+repository (or the path the brief names): areas `A`, placement `P`, dependency `D`, known violations `V`, a reader note and
 exceptions, owned by the project and confirmed by its named maintainer. There is no second format. The rows below are
 added to it. Only **confirmed** rows bind; an `inferred` or `disputed` row is advice.
 
@@ -181,8 +181,8 @@ and (ii) the second reader's check covers **that row's final text**, on its prop
 cleared and redone, advisory meanwhile. *Drop*: removed with a note. *Half-right or wrong*: corrected, dropped, or kept
 `disputed`; never confirmed as it stands.
 
-**The target-rules record.** When a person proposes a rule for code that does not exist yet, the wizard creates
-`docs/profile/CHOICES.md` if it is absent (a repository with no profile and no choices file is the normal case), and
+**The target-rules record.** When a person proposes a rule for code that does not exist yet, the wizard creates the
+file `CHOICES.md` next to it if it is absent (a repository with no profile and no choices file is the normal case), and
 adds one entry per rule: its id `T1..`, the final text, who decided (the Git identity and the person's words), the
 date and the requirement it follows from. The block below does this and commits only that file. The map row's source
 then reads `target: T<n> blob <id>`, with the record's blob id at the commit that adds it; a correction is a new entry
