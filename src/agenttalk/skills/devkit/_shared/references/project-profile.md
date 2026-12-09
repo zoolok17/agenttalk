@@ -70,6 +70,19 @@ inside existing functions, documentation-only changes and test-only changes are 
   Reviewers catch these as they do today.
 - A language with no configured checker is reported as "not checked", never as "compliant".
 
+## Access, input and stored data (the X rows), and the access duty
+Every map made by the project-setup wizard (`docs/PROJECT-SETUP-WIZARD.md`) also carries three rows in the same table
+form: **X1** who may see or change what (allowed caller, resource and operation; where identity is established and where
+each entry point checks; entry points where the check is unknown), **X2** where input is checked, **X3** where a change to
+stored data begins and ends. A row may say `not applicable: <true reason>`, never "none, deliberately" for access; an
+unknown access policy is an open question that blocks only the exposure it affects. Older confirmed maps without X rows
+stay valid. A row for a rule about code that does not exist yet has the source `target: T<n> blob <id>`, which names an
+entry of `docs/profile/CHOICES.md`; without that record it cannot be confirmed. **The access duty needs no profile:** a
+change that adds or alters an entry point or a way to reach data carries `access: <allowed caller, resource, operation>;
+<where the check lives>; <allowed test>; <refused test>` or `access: not applicable: <true reason>`; the reviewer lists the
+exposures from the code. For new code a confirmed placement or dependency row wins over "match the surrounding code";
+every other convention still wins; correctness and security win over both.
+
 ## A pinned profile and a newer one
 The brief pins the profile by path and blob id when the task is assigned (the same way as an
 overlay). If the profile on the target branch has changed since, the builder works to the

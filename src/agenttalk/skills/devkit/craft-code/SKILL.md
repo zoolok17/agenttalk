@@ -38,6 +38,7 @@ Work the checklist top to bottom; don't skip the AFTER gate.
       error-handling pattern, formatter/linter config, and test layout. Match them —
       inconsistency is the top agent failure mode.
 - [ ] If the project has a profile ([profile reference](../_shared/references/project-profile.md)) and your change adds production behaviour (a new function, class, module or cross-area import), read its placement and dependency rows first and write one handoff line: `placement: <row id>` or `profile silent: <what is missing>`. Edits inside existing functions, documentation-only and test-only changes skip this. The code's existing conventions win over the profile's reader note.
+- [ ] If your change adds or alters an entry point or a way to reach data (a route or command, a query or branch in a dispatcher, a changed lookup, a new returned field, a changed filter), with or without a profile, write one handoff line: `access: <allowed caller, resource, operation>; <where the check lives>; <allowed case tested>; <refused case tested>` or `access: not applicable: <true reason>`. With no answer you have an unknown policy: stop work on that exposure only and ask the lead or the person; never waive it. Existing access checks stay ([rules](../_shared/references/project-profile.md)).
 - [ ] Search for code that already does part of the job and **reuse/extend it**
       rather than adding a parallel implementation.
 - [ ] Find the project's build/test/lint commands in `AGENTS.md` / `CLAUDE.md`

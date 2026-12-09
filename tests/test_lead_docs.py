@@ -20,6 +20,7 @@ REPO = Path(__file__).resolve().parents[1]
 # Named literally, so CI runs these tests whenever one of the pages changes (scripts/ci_scope.py).
 SHIPPED_PAGES = (
     "docs/LEAD-SETUP-BRIEF.md",
+    "docs/PROJECT-SETUP-WIZARD.md",
     "docs/LEAD-GUIDE.md",
     "docs/playbook/index.md",
     "docs/playbook/build-and-test.md",
@@ -35,7 +36,7 @@ SHIPPED_PAGES = (
     "docs/supervisor-hosting.md",
     "docs/USER-MANUAL.md",
 )
-LEAD_PAGES = SHIPPED_PAGES[:12]  # the brief, the guide and the playbook; the rest are where they send a lead
+LEAD_PAGES = SHIPPED_PAGES[:13]  # the brief, the guide and the playbook; the rest are where they send a lead
 LEAD_SKILLS = ("skills/claude/agenttalk.lead.md", "skills/codex/agenttalk-lead/SKILL.md")
 VERSION = re.search(r'^version = "([^"]+)"', (REPO / "pyproject.toml").read_text(encoding="utf-8"), re.M).group(1)
 TAG = f"https://github.com/zoolok17/agenttalk/blob/v{VERSION}/"
@@ -212,3 +213,10 @@ def test_a_wheel_built_from_the_sdist_carries_the_pages_and_doctor_finds_them_of
     for page in sorted(set(DOCS_PATH.findall(sections[0]))):
         assert (module / page).read_bytes() == expected["agenttalk/" + page], page
     assert not (module / "docs" / "SECURE-CODING.md").exists()
+    # The project-setup wizard page (slice 1) is found the same way, and every template and block it carries is in it.
+    wizard = module / "docs" / "PROJECT-SETUP-WIZARD.md"
+    assert wizard.read_bytes() == expected["agenttalk/docs/PROJECT-SETUP-WIZARD.md"]
+    assert "docs/PROJECT-SETUP-WIZARD.md" in sections[0]  # both lead skills name it among the lead documents
+    marked = re.findall(r"<!-- project-setup:([a-z-]+) -->", wizard.read_text(encoding="utf-8"))
+    assert {"handover", "target-rule", "confirm-check", "template-map", "template-reader-brief", "template-answers",
+            "template-route-note", "template-approval", "template-journal"} <= set(marked)
