@@ -200,6 +200,9 @@ What you propose depends on the confirmed assistants:
   you are Codex. Your own seat is never in the start script, because your human started you. A Codex lead is "not
   verified" (W12), so a mixed team that Codex runs carries that mark. If you are not among the confirmed assistants,
   the table has no row for it: say so and stop before any change.
+- **Mixed only with confirmed, different companies:** a team with both assistants takes the mixed team's branch only
+  when W6's table confirms every seat's company and no company is named for both tools; otherwise, an `unverified` row
+  included, it takes the single-vendor branch (W12).
 
 - **Only one confirmed:** say so plainly, for example "Codex: signed-in use confirmed by you. Claude Code: program
   found; signed-in use unknown." Then let your human choose: build the single-vendor team (proposed; see W12), or stop
@@ -417,7 +420,9 @@ Ask each question with its proposed default. "Accept all defaults" is one answer
   answer is your human's word, not proof of the provider, and it can go stale; the manual route corrects it
   (`roster set-model-vendor`, step 3b). **One company behind both tools is one vendor:** when the confirmed table
   names the same company for a Claude Code seat and a Codex seat, the team is single-vendor, W12's rule applies and
-  the team is "not verified"; the plan says so before the yes.
+  the team is "not verified"; the plan says so before the yes. **An unconfirmed company may be the same one:** a row
+  that is `unverified`, or `other` named for both tools, counts as maybe the same company, so the team is
+  single-vendor too. To leave that branch, your human confirms the companies, and you redo the plan.
 
 ### W7. The plan, then wait for a yes
 
@@ -430,10 +435,10 @@ Write out, before you change anything:
 - every folder any seat may write to (each seat's own is `<team>\seats\<seat>`, yours `<team>\lead`);
 - the exact launch line of each seat, with its full program path and, for a Claude seat, its `--permission-mode`,
   and what that line allows (a Codex seat can also write in the computer's temporary folders: say so);
-- for any team other than the mixed one, and for a mixed one whose confirmed companies match (W6), the words "not
-  verified" next to the team's shape;
-- for a single-vendor team, a mixed one with matching companies included, the review rule of W12, including the
-  approval line;
+- for any team other than the mixed one, and for a mixed one whose companies are not confirmed different (W6), the words
+  "not verified" next to the team's shape;
+- for a single-vendor team, a mixed one whose companies are not confirmed different included, the review rule of W12,
+  including the approval line;
 - the two lines of W3's files-above block. When they name a file, say that every Claude seat and you will also read
   it, and that your human decides: move it themselves, choose another team folder, or go on with it. When they name a
   place that was not checked, say so; it is not "none found". Never move, edit or overwrite such a file yourself.
@@ -458,8 +463,9 @@ Nothing is set up and nothing is started until you say yes.
 ```
 
 Leave out the `(<mark>)` when the mark is "none". `<companies>` is W6's confirmed table, each seat and yours with its
-company. `<review rule>` is "review by the other tool" only for a mixed team whose companies differ, and the
-single-vendor block of W13 for a single-vendor team, also a mixed one whose companies match. `<notes>` is the Codex-lead note of W12 for a team with a Codex
+company. `<review rule>` is "review by the other tool" only for a mixed team whose companies are all confirmed and
+differ, and the single-vendor block of W13 for a single-vendor team, also a mixed one with a matching or `unverified`
+company. `<notes>` is the Codex-lead note of W12 for a team with a Codex
 lead, and "none" otherwise. `<files above>` is the two lines of W3's files-above block, with your human's decision
 when they name a file or a place that was not checked. Then wait for your human's yes. A yes to the plan is not permission for
 any seat, or for you, to widen a permission.
@@ -795,7 +801,8 @@ is not part of it.
 ### W12. A single-vendor team (Claude only or Codex only)
 
 - **The shapes** are in W1a's table: the same size as the default team, all seats on one assistant. A team with both
-  assistants is single-vendor too when W6's confirmed table names one company behind both tools.
+  assistants is single-vendor too when W6's table does not confirm different companies: one company behind both
+  tools, or any `unverified` row (W6 says how to leave this branch).
 - **Reviews follow the single-vendor rule** of
   [`docs/ROLES-SKILLS-PROCEDURES.md`](https://github.com/zoolok17/agenttalk/blob/v0.106.0/docs/ROLES-SKILLS-PROCEDURES.md)
   (section 4.3): every read is a
@@ -824,9 +831,9 @@ The lead is a Codex lead, which is not verified. agenttalk codex-config is not p
 ### W13. The templates
 
 Fill every `<...>`, and write each file only where none exists (W8). For a single-vendor team, a mixed one whose
-confirmed companies match included (W6), replace the line `<single-vendor block>` with the single-vendor block below in
-every file; delete that line only for a mixed team whose companies differ. The mark is the plan's: "not verified" for
-a mixed team whose companies match. Leave out the `(<mark>)` when the mark is "none". `<freedom>` in each seat's block is your human's own W4 answer, word for word the
+companies are not confirmed different included (W6), replace the line `<single-vendor block>` with the single-vendor
+block below in every file; delete that line only for a mixed team whose companies are all confirmed and differ. The
+mark is the plan's: "not verified" for a mixed team whose companies are not confirmed different. Leave out the `(<mark>)` when the mark is "none". `<freedom>` in each seat's block is your human's own W4 answer, word for word the
 policy's "Without asking" line: a seat never keeps the default when your human chose a stricter one. The policy's work
 sizes are W5's, word for word; where your human changed a size, a step, a trigger or the risk list in W5, write their
 version in its place.
@@ -1434,7 +1441,7 @@ Stop one seat: tell me, with your reason. I relay it and report what status show
 A check fails: tell me what you saw. I read status and the seat's log, and say what I found and what I propose.
 ```
 
-The mark is the plan's (W7: "not verified" for a mixed team whose companies match). Leave out the `(<mark>)` when the
+The mark is the plan's (W7: "not verified" for a mixed team whose companies are not confirmed different). Leave out the `(<mark>)` when the
 mark is "none", and add the Codex-lead note of W12 for a team with a Codex lead. Fill `<agenttalk python>` in the guide with the same full path as in the start script (W13), and `<lead assistant>`
 with the assistant you are: Claude Code or Codex.
 

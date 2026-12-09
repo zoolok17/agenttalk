@@ -26,7 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `release --relay-human` and tells you exactly what `status` shows, without claiming that the seat has stopped. It
   shows you a table of the company whose model runs behind each seat, yours included, and records it only after you
   confirm that table yourself ("accept all defaults" does not; "not sure" is recorded as unverified), so every order
-  shows it; when one company runs behind both tools, the team counts as single-vendor. It is
+  shows it; when one company runs behind both tools, or a seat's company is unverified (it may be the same one), the
+  team counts as single-vendor until you confirm different companies. It is
   made for Windows with PowerShell 7. Technical details: `docs/LEAD-SETUP-BRIEF.md`, section "Run the first-team
   wizard" (steps W1 to W14, with the templates and the start and check scripts); no product code changed; each lead
   skill points to the section, and the two user manuals now stop at the README's new lead-in line.
