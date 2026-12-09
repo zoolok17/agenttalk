@@ -307,11 +307,11 @@ def test_an_ignored_name_that_the_checkout_would_overwrite_is_refused_and_kept(m
     assert (world.seat / "notes.txt").read_bytes() == b"the seat's own ignored notes"
 
 
-POINTS = ["backup-claimed", "backup", "journal", "rename", "fetch", "checkout", "exclude", "done"]
+POINTS = ["backup-claimed", "backup", "journal-part", "journal", "rename", "fetch", "checkout", "exclude", "done"]
 
 
 def _points(kind: str, tracked: tuple) -> list[str]:
-    return (["init"] if kind == "claude" else []) + POINTS[:4] + ["fetch", "checkout", "exclude"] + (
+    return (["init"] if kind == "claude" else []) + POINTS[:5] + ["fetch", "checkout", "exclude"] + (
         ["compose-claimed", "compose-written", "compose"] if kind == "codex" and tracked else []) + ["done"]
 
 
@@ -431,6 +431,57 @@ def test_a_finished_record_is_not_trusted_when_the_seat_has_changed_and_another_
     _refused(world, world.run(Delivered=newer, Approved=newer, MapBlob=world.map_blob), before, "work order")
     (world.seat / world.team).write_bytes(world.w8 + b"x")
     _refused(world, world.run(), world.snapshot(), "team file")  # .done exists; it is read again and fails
+
+
+def _damaged_index(world: World) -> None:
+    (world.seat / ".git" / "index").write_bytes(b"interrupted index write")
+
+
+@needs_pwsh
+@pytest.mark.parametrize("kind", ["claude", "codex"])
+def test_a_folder_check_that_fails_is_a_refusal_never_a_clean_folder(make, kind):
+    world = make(kind, tracked=("AGENTS.md",))
+    _ok(world.run())
+    _damaged_index(world)  # `git status` now exits 128 with nothing printed
+    before = world.snapshot()
+    done = world.run()
+    _refused(world, done, before, "git exit")
+    assert "nothing to do" not in done.stdout.lower() and "verified" not in done.stdout.lower()
+    if kind == "codex":  # an initial seat: the file-list query fails too, and nothing may move first
+        initial = make(kind, tracked=("AGENTS.md",))
+        _damaged_index(initial)
+        before = initial.snapshot()
+        _refused(initial, initial.run(), before, "git exit")
+        assert (initial.seat / initial.orig).read_bytes() == initial.w8 and not (initial.seat / initial.team).exists()
+
+
+@needs_pwsh
+def test_a_temporary_file_the_wizard_never_claimed_is_refused_and_one_it_claimed_is_resumed(make):
+    for leftover, content in (("handover-builder-1.json.new", b"someone else's notes"),
+                              ("handover-builder-1.done.new", b"someone else's notes")):
+        world = make("claude")
+        (world.scratch / leftover).write_bytes(content)
+        before = world.snapshot()
+        _refused(world, world.run(), before, leftover)
+    for content in (b"", "match"):  # empty, or a byte prefix of what the wizard would write: still never claimed
+        world = make("codex", tracked=("AGENTS.md",))
+        _crash(world, "exclude")  # stopped before the wizard claimed the composition name
+        data = _expected_team_file(world)[:12] if content == "match" else content
+        (world.seat / "AGENTS.override.md.compose").write_bytes(data)
+        before = world.snapshot()
+        _refused(world, world.run(), before, ".compose")
+        assert (world.seat / "AGENTS.override.md.compose").read_bytes() == data
+
+
+@needs_pwsh
+def test_a_journal_write_cut_short_midway_resumes_with_both_rule_sets_intact(make):
+    world = make("claude")
+    _crash(world, "journal-part")
+    cut = world.scratch / "handover-builder-1.json.new"
+    assert 0 < len(cut.read_bytes()) < 100 and (world.seat / world.orig).read_bytes() == world.w8
+    _ok(world.run())
+    assert world.files(world.seat, skip_git=True)[world.team] == world.w8
+    assert json.loads((world.scratch / "handover-builder-1.json").read_text(encoding="utf-8"))["steps"]
 
 
 @needs_pwsh

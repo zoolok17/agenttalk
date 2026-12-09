@@ -342,6 +342,10 @@ modes `auto` and `bypassPermissions` go on.
    that exists and is not a byte prefix of what would be written is somebody else's and is refused, never rewritten),
    writes it, checks the override still equals the saved bytes, and replaces **only that verified override** with it:
    the one narrow exception to "never overwrite".
+   The same holds for the temporary names of the journal and the completion record: the wizard writes a claim marker
+   (new files only) in the scratch folder before it first uses a name, and a file at such a name **without** its marker
+   is somebody else's and is refused, whatever it holds. Every observation of the seat (status, file lists, `HEAD`) must
+   succeed before its output is used; an unreadable seat is refused before any change.
 6. **Verify, and repeat the same checks whenever the record is read.** `handover-<seat>.done` stores the hashes but is
    never trusted alone: every run observes the seat again (team bytes, the project part, `HEAD`, the file inventory,
    the map blob; the hidden team file is checked on its own, because `git status` shows no line for it).
@@ -420,6 +424,7 @@ $JournalPath = Join-Path $Scratch "handover-$Name.json"; $DonePath = Join-Path $
 $Base = @('-c', "core.hooksPath=$(Join-Path $Scratch 'no-hooks')", '-c', 'core.fsmonitor=false', '--no-optional-locks')
 
 function GitAt([string]$Dir, [string[]]$Rest) { $Out = & $Git @Base -C $Dir @Rest 2>$null; $script:Code = $LASTEXITCODE; $Out }
+function GitSeat([string[]]$Rest) { $Out = GitAt $SeatFull $Rest; if ($Code -ne 0) { Refuse "the seat cannot be read: git $($Rest[0]) failed (git exit $Code)" }; $Out }   # an observation that fails is no observation
 function GitBlob([string]$Spec) {   # the raw bytes Git stores, never a decoded string
     $P = [Diagnostics.Process]::new()
     $P.StartInfo = [Diagnostics.ProcessStartInfo]::new($Git)
@@ -441,7 +446,19 @@ function WriteNew([string]$Path, [byte[]]$Bytes, [string]$ClaimedPoint) {   # a 
     $Stream = [IO.File]::Open($Path, $Mode, 'Write', 'None')
     try { if ($ClaimedPoint) { Crash $ClaimedPoint }; $Stream.Write($Bytes, 0, $Bytes.Length); $Stream.Flush($true) } finally { $Stream.Dispose() }
 }
-function WriteAtomic([string]$Path, [string]$Text) { [IO.File]::WriteAllText("$Path.new", $Text, [Text.UTF8Encoding]::new($false)); [IO.File]::Move("$Path.new", $Path, $true) }
+function WriteAtomic([string]$Path, [string]$Text) {
+    $Bytes = [Text.UTF8Encoding]::new($false).GetBytes($Text)
+    if ($StopAfter -eq 'journal-part' -and $Path -eq $JournalPath) { [IO.File]::WriteAllBytes("$Path.new", [byte[]]$Bytes[0..16]); Crash 'journal-part' }
+    [IO.File]::WriteAllBytes("$Path.new", $Bytes); [IO.File]::Move("$Path.new", $Path, $true)
+}
+# A temporary name is the wizard's own only once a marker, written new in the scratch folder, says so; a file at that
+# name without the marker is somebody else's and is never rewritten, whatever it holds.
+function MarkerPath([string]$Tag) { Join-Path $Scratch "handover-$Name.$Tag.claim" }
+function Claim([string]$Tag, [string]$Target) {
+    if (Test-Path -LiteralPath (MarkerPath $Tag)) { return }
+    if (Test-Path -LiteralPath $Target) { Refuse "$Target exists and this wizard never claimed it, so it is not rewritten" }
+    WriteNew (MarkerPath $Tag) ([Text.Encoding]::UTF8.GetBytes("claimed $(Split-Path -Leaf $Target)`n")) ''
+}
 
 function SourceGit([string[]]$Rest) { $Out = & $Git @Base -C $Source @Rest 2>$null; $script:Code = $LASTEXITCODE; $Out }
 foreach ($Rev in $Delivered, $Approved) { $null = SourceGit 'cat-file', '-e', "$Rev^{commit}"; if ($Code -ne 0) { Refuse "$Rev is not a revision of the project" } }
@@ -451,6 +468,7 @@ foreach ($Rev in $Approved, $Delivered) { if ((SourceGit 'rev-parse', "${Rev}:$M
 $null = SourceGit 'diff', '--quiet', $Approved, $Delivered, '--', 'docs/profile'
 if ($Code -ne 0) { Refuse 'the delivered revision changes docs/profile after the approval' }
 $Tree = @(SourceGit '-c', 'core.quotePath=false', 'ls-tree', '-r', '--name-only', $Delivered)
+if ($Code -ne 0) { Refuse "the delivered revision's files cannot be listed (git exit $Code)" }
 $Reserved = 'claude.local.md', 'agents.override.md', 'agents.override.md.compose'
 foreach ($N in $Tree) { if ((Norm $N) -in $Reserved) { Refuse "the delivered revision tracks the reserved name '$N': a project that tracks it would collide with the team's rules, and nothing was moved" } }
 $TrackedOrig = $Tree | Where-Object { $_ -ieq $Orig } | Select-Object -First 1
@@ -460,12 +478,15 @@ function IsUnborn {
     $null = GitAt $SeatFull 'rev-parse', '--verify', '-q', 'HEAD'
     if ($Code -eq 0) { return $false }
     if ($Code -ne 1) { Refuse "the seat's repository cannot be read (git exit $Code)" }
-    (@(GitAt $SeatFull 'for-each-ref').Count -eq 0) -and (@(GitAt $SeatFull 'ls-files').Count -eq 0)
+    (@(GitSeat 'for-each-ref').Count -eq 0) -and (@(GitSeat 'ls-files').Count -eq 0)
 }
 function Observe {   # the whole check, from the seat itself; returns S0 to S5 or DONE, or refuses
     $HasOrig = Test-Path -LiteralPath $OrigPath -PathType Leaf
     $HasTeam = Test-Path -LiteralPath $TeamPath -PathType Leaf
     $HasRepo = Test-Path -LiteralPath $GitDir
+    foreach ($Own in @('journal', "$JournalPath.new"), @('done', "$DonePath.new"), @('compose', $ComposePath)) {
+        if ((Test-Path -LiteralPath $Own[1]) -and -not (Test-Path -LiteralPath (MarkerPath $Own[0]))) { Refuse "$($Own[1]) exists and this wizard never claimed it, so it is not rewritten" }
+    }
     if ($HasOrig -and $HasTeam -and (-not $HasRepo -or (IsUnborn))) { Refuse "both $Orig and $Team exist before the project is in place" }
     if (Test-Path -LiteralPath $W8Path) { $script:W8 = [IO.File]::ReadAllBytes($W8Path) }
     elseif ($HasOrig -and -not $HasTeam) { $script:W8 = [IO.File]::ReadAllBytes($OrigPath) }
@@ -504,16 +525,17 @@ function Observe {   # the whole check, from the seat itself; returns S0 to S5 o
         if (-not $HasRepo) { if ($Kind -ne 'claude') { Refuse 'a Codex seat folder has no repository' }; return 'S1' }
         return 'S2'
     }
-    $Head = GitAt $SeatFull 'rev-parse', '--verify', '-q', 'HEAD'
+    $Head = GitSeat 'rev-parse', '--verify', '-q', 'HEAD'
     if ($Head -ne $Delivered) { Refuse "HEAD is $Head, neither unborn nor the delivered revision $Delivered" }
     $null = GitAt $SeatFull 'symbolic-ref', '-q', 'HEAD'
+    if ($Code -gt 1) { Refuse "the seat cannot be read: git symbolic-ref failed (git exit $Code)" }
     if ($Code -eq 0) { Refuse 'HEAD is on a branch, not detached at the delivered revision' }
-    $Status = ((GitAt $SeatFull 'status', '--porcelain=v1', '-z', '--ignored', '-uall') -join "`n") -split "`0" | Where-Object { $_ }
+    $Status = ((GitSeat 'status', '--porcelain=v1', '-z', '--ignored', '-uall') -join "`n") -split "`0" | Where-Object { $_ }
     foreach ($Entry in $Status) {
         if ($Entry.Substring(3) -in $Team, $Compose -and $Entry.Substring(0, 2) -in '??', '!!') { continue }
         Refuse "the seat folder is not clean: git status shows '$Entry'"
     }
-    if ((GitAt $SeatFull 'rev-parse', "HEAD:$Map") -ne $MapBlob) { Refuse 'the map in the seat is not the pinned one' }
+    if ((GitSeat 'rev-parse', "HEAD:$Map") -ne $MapBlob) { Refuse 'the map in the seat is not the pinned one' }
     $Excluded = (Test-Path -LiteralPath $Exclude) -and ((Get-Content -LiteralPath $Exclude) -ccontains $Team)
     if (Test-Path -LiteralPath $ComposePath) {
         if (-not $Composed -or $IsComposed -or -not (IsPrefix ([IO.File]::ReadAllBytes($ComposePath)) $Composed)) { Refuse "$Compose is not this wizard's own leftover, so it is not rewritten" }
@@ -521,7 +543,7 @@ function Observe {   # the whole check, from the seat itself; returns S0 to S5 o
     if (-not $Excluded) { if (-not $IsW8 -or (Test-Path -LiteralPath $ComposePath)) { Refuse "the team file $Team and the exclude line do not fit one state" }; return 'S3' }
     if ($Composed) { if ($IsW8) { return 'S4' } } elseif (-not $IsW8) { Refuse "the team file $Team is not the recorded team bytes" }
     if ($Kind -eq 'claude') {
-        if ($TrackedOrig) { $null = GitAt $SeatFull 'diff', '--quiet', $Delivered, '--', $Orig; if ($Code -ne 0) { Refuse "$Orig differs from the delivered revision" } }
+        if ($TrackedOrig) { $null = GitAt $SeatFull 'diff', '--quiet', $Delivered, '--', $Orig; if ($Code -ne 0) { Refuse "$Orig differs from the delivered revision or cannot be compared (git exit $Code)" } }
         elseif ($HasOrig) { Refuse "$Orig exists but the project does not track it" }
     }
     'DONE'
@@ -540,6 +562,7 @@ function Run([string]$What, [string[]]$Rest) {
 
 $State = Observe
 if ($State -ne 'DONE') {
+    Claim 'journal' "$JournalPath.new"
     $Changed = $true
     if ($State -eq 'S0') {
         if (-not (Test-Path -LiteralPath $W8Path)) { WriteNew $W8New $W8 'backup-claimed'; [IO.File]::Move($W8New, $W8Path) }
@@ -565,6 +588,7 @@ if ($State -ne 'DONE') {
     }
     if ($Composed -and (Same ([IO.File]::ReadAllBytes($TeamPath)) $W8)) {
         Journal 'B.3 compose begins'
+        Claim 'compose' $ComposePath
         WriteNew $ComposePath $Composed 'compose-claimed'; Crash 'compose-written'
         if (-not (Same ([IO.File]::ReadAllBytes($TeamPath)) $W8) -or -not (Same ([IO.File]::ReadAllBytes($ComposePath)) $Composed)) { Refuse "$Team or $Compose changed while it was composed" }
         [IO.File]::Replace($ComposePath, $TeamPath, [NullString]::Value); Crash 'compose'; Journal 'B.3 composed'
@@ -574,7 +598,7 @@ if ($State -ne 'DONE') {
 $Record = [ordered]@{ seat = $Name; kind = $Kind; delivered = $Delivered; approved = $Approved; map_blob = $MapBlob; w8_sha256 = (Sha $W8); w8_length = $W8.Length; team_sha256 = (Sha ([IO.File]::ReadAllBytes($TeamPath))) } | ConvertTo-Json
 $Known = (Test-Path -LiteralPath $DonePath) -and ((Get-Content -LiteralPath $DonePath -Raw) -eq $Record)
 if ($Known -and -not $Changed) { "Seat ${Name}: nothing to do. Revision $Delivered is in place and verified."; exit 0 }
-WriteAtomic $DonePath $Record; Crash 'done'
+Claim 'done' "$DonePath.new"; WriteAtomic $DonePath $Record; Crash 'done'
 "Seat ${Name}: revision $Delivered is in place and verified."
 ```
 

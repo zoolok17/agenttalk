@@ -198,3 +198,11 @@ def test_the_skills_and_the_reference_carry_the_access_duty_and_the_reference_st
         assert words in reference, words
     version = re.search(r'^version = "(\d+)\.(\d+)', _read(ROOT / "pyproject.toml"), re.M)
     assert f'reviewed-against: "{version.group(1)}.{version.group(2)}"' in reference  # the stamp moves with the package
+
+
+def test_the_reference_gives_one_answer_about_which_rule_wins_for_new_code() -> None:
+    reference = " ".join(_read(REFERENCE).split())
+    general = "conventions win over the profile, except that for new code a confirmed placement or dependency row wins"
+    detail = "For new code a confirmed placement or dependency row wins over \"match the surrounding code\""
+    assert general in reference and detail in reference
+    assert "The code's own conventions win over the profile." not in reference  # the unqualified statement is gone

@@ -13,7 +13,7 @@ and is confirmed by a named person of the project. The skills stay general: they
 review". A project with no profile meets none of this.
 
 What stays the same under every profile: correctness, security and tests. The code's own
-conventions win over the profile.
+conventions win over the profile, except that for new code a confirmed placement or dependency row wins.
 
 ## Where it lives
 One folder in the project, `docs/profile/` by default. The brief (or the project overlay,
