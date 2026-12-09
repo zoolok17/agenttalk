@@ -103,6 +103,12 @@ def _meta(m: Message) -> dict:
     return m.meta if isinstance(m.meta, dict) else {}
 
 
+def live_opener_ids(messages: list[Message]) -> set[str]:
+    """Request ids with an opener in the validated live history."""
+    return {rid for m in messages if m.kind in OPENER_KINDS
+            if isinstance((rid := _meta(m).get("request_id")), str) and rid}
+
+
 def _decisions(messages: list[Message], lead: str) -> tuple[dict, dict, set]:
     """Return (latest declaration by (seat, rid), latest cancel id by (seat, rid), rids opened by another seat)."""
     declared: dict[tuple[str, str], Message] = {}
@@ -186,11 +192,10 @@ def derive(messages: list[Message], lead: str, *, retired: Iterable[str] = ()) -
     ``unresolved`` (the bus cannot tell an archived request from a typo)."""
     msgs = sorted(messages, key=lambda m: m.id)
     retired_set = set(retired)
-    declared, cancelled, foreign = _decisions(msgs, lead)
+    declared, cancelled, _foreign = _decisions(msgs, lead)
     results = _threads.terminal_responses(msgs, lead, retired=retired_set)
     closings, closings_by_request = _closings(msgs, lead)
-    openers = {rid for rid, group in _threads.group_messages_by_request_id(msgs).items()
-               if any(m.kind in OPENER_KINDS and m.sender == lead for m in group)}
+    openers = live_opener_ids(msgs)
     found: list[Obligation] = []
     for (seat, rid), decl in declared.items():
         cancel_id = cancelled.get((seat, rid))
@@ -210,7 +215,7 @@ def derive(messages: list[Message], lead: str, *, retired: Iterable[str] = ()) -
                 found.append(Obligation(lead, seat, rid, result.id, CLOSED_RECIPIENT_RETIRED, since, decl.id))
             else:
                 found.append(Obligation(lead, seat, rid, result.id, OWED, since, decl.id))
-        elif rid in openers or rid in foreign:
+        elif rid in openers:
             continue    # the result has not arrived yet (or the request is another seat's): nothing owed now
         else:
             note = _after(decl, closings.get(("unresolved", rid, seat, decl.id)))
