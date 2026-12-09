@@ -260,14 +260,18 @@ class BoundedStreamTee:
             os_stream = buffer is not None and buffer.fileno() is not None
         except (AttributeError, OSError, ValueError):  # the buffer does not expose a descriptor
             os_stream = False
-        unbuffered = buffer if isinstance(buffer, io.RawIOBase) else None
-        raw = getattr(buffer, "raw", unbuffered) if raw_original else None
-        # A closed FileIO still takes the raw path, dropping writes rather than re-queuing them.
-        if raw_original and isinstance(raw, io.FileIO):
-            os_stream = True
-        elif raw_original and isinstance(raw, io.RawIOBase):
-            with contextlib.suppress(OSError, ValueError):
-                os_stream = os_stream or raw.fileno() is not None
+        raw = None
+        if raw_original:
+            try:
+                raw = buffer if isinstance(buffer, io.RawIOBase) else buffer.raw
+                # A FileIO may hide its fileno but still be a real OS stream.
+                if isinstance(raw, io.FileIO):
+                    os_stream = True
+                elif isinstance(raw, io.RawIOBase):
+                    os_stream = os_stream or raw.fileno() is not None
+            except Exception:  # noqa: BLE001 - custom stream inspection must not prevent startup
+                raw = None
+                os_stream = False
         self._raw = raw if raw_original and os_stream else None
         self._raw_only = raw_original and os_stream
         self.base_path = Path(base_path)
@@ -579,7 +583,7 @@ class BoundedStreamTee:
                 written = self._raw.write(remaining)
             except (OSError, ValueError):  # BrokenPipeError is an OSError
                 return
-            if not written:  # 0 or None: no progress
+            if not isinstance(written, int) or written <= 0:  # no usable progress
                 return
             remaining = remaining[written:]
 
