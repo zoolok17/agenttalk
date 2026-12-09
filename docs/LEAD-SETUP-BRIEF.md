@@ -1937,9 +1937,10 @@ supervisor runs. (A wrapped Claude seat already defaults to bash.)
 Do not mix this script with the first-team wizard's start script for the same seats: start each seat with one of
 them only.
 
-Save as `<team>\start-team.ps1`. It was run in PowerShell 7 with a team folder whose
-name has a space in it, and run twice to check it starts nothing twice. Fill in `<env>`
-and edit the `Start-Seat` lines to match your seats.
+Save as `<team>\start-team.ps1`. An earlier version was run in PowerShell 7 with a team
+folder whose name has a space in it, and run twice to check it starts nothing twice. The
+script below has changed since that run. Fill in `<env>` and edit the `Start-Seat` lines
+to match your seats.
 
 ```powershell
 # start-team.ps1 - starts every wrapped seat of this team, hidden.
@@ -1984,6 +1985,7 @@ function Start-Seat([string]$Name, [string]$Cli, [string]$Cwd, [string[]]$CliCom
     Start-Hidden $Name $Cwd $argList
 }
 
+# One line per seat: edit these to match your team.
 Start-Seat 'builder-1' 'claude' "$Team\seats\builder-1" @((Q $Claude)) @('--model', 'sonnet', '--effort', 'medium')
 Start-Seat 'builder-2' 'claude' "$Team\seats\builder-2" @((Q $Claude)) @('--model', 'sonnet', '--effort', 'medium')
 # Codex's sandbox runs as another Windows account, so git may say "dubious ownership" in this clone
@@ -2004,7 +2006,8 @@ unless a seat reports "executable not found", and then use the full native path.
 
 ### 5c. The Linux and macOS script
 
-*Run on Linux by a fresh assistant (see the last section); not yet on macOS.* Logs are
+*An earlier version was run on Linux by a fresh assistant (see the last section); the
+script below has changed since that run and has not been run on macOS.* Logs are
 appended to, so a restart does not wipe an earlier error. Save as
 `<team>/start-team.sh`, and make it executable:
 `chmod +x "<team>/start-team.sh"`. Run it from the team folder as
@@ -2033,8 +2036,8 @@ running() {                                 # running <name> <text the command l
 start_hidden() {                            # start_hidden <name> <folder> <args for python>
     name=$1; cwd=$2; shift 2
     # cd and nohup are separate commands on purpose: "cd && nohup ... &" would record the PID of a
-    # helper shell, not of the program. The small python line makes the program the leader of its
-    # own process group first (same PID after the exec).
+    # helper shell, not of the program. The small python line uses setsid to give the program its own session and process group,
+    # separate from this shell; the program keeps the same PID after exec.
     ( cd "$cwd" || exit 1
       nohup "$PY" -c 'import os, sys; os.setsid(); os.execv(sys.argv[1], sys.argv[1:])' "$PY" "$@" \
           >> "$TEAM/logs/$name.out.log" 2>> "$TEAM/logs/$name.err.log" < /dev/null &
@@ -2086,14 +2089,27 @@ start_seat reviewer  codex  "$TEAM/seats/reviewer"  --effort high -- "$CODEX_BIN
 
 > **Tell your human:** "To start the team, run the start script in the team folder once
 > (`.\start-team.ps1` on Windows, `./start-team.sh` on Linux or macOS). It starts the seats in
-> the background. Start the dashboard in its own window as in step 9. **After a reboot nothing
-> starts itself, so run the start script again.** After an update, ask me to restart the seats."
+> the background. Start the dashboard in its own window as in step 9: on Windows use
+> `& '<env>\Scripts\python.exe' -I -m agenttalk dashboard --store '<team>' --port 8765`;
+> on Linux or macOS use `"<env>/bin/python" -I -m agenttalk dashboard --store "<team>" --port 8765`.
+> **After a reboot nothing starts itself, so run the start script again.** After an update, ask me
+> to restart the seats. To stop a seat, or the whole team, tell me which and why; I relay it,
+> and you decide when it may start again."
 
 **Rules for stopping a seat.** Your human decides; relay their decision and reason through
 `release --relay-human` as in W11. Sending is not stopping: the seat exits on its own, and
 status alone never proves an exit. Before a restart, your human confirms it ended. A hung seat
 has no supplied tool; your human ends it by hand. If an exit cannot be established, do not
-restart the seat: a second copy could run beside it.
+restart the seat: a second copy could run beside it. A release a frozen seat never read is
+still waiting in its inbox. After a restart, check with a fresh request as in W11; if the seat
+stood down, your human confirms it ended and starts it once more.
+
+If your human ends a seat by hand: never end programs by name or by a pattern
+(`Stop-Process -Name`, `pkill`, `killall`, or every Claude or Python entry in Task Manager),
+because other assistants on this computer, including me, would end too. Ending only the wrapper
+is not enough: the assistant under it, and a command it was running, can keep going. A program
+that a seat started and detached keeps running after a clean release: the clean exit does not
+end its process tree.
 
 ## Step 6. Your rhythm as lead
 
@@ -2382,7 +2398,10 @@ each session.
 
 ## Step 9. The dashboard
 
-Start it in its own terminal window with `agenttalk dashboard --store '<team>' --port 8765`.
+Start it in its own terminal window. On Windows use
+`& '<env>\Scripts\python.exe' -I -m agenttalk dashboard --store '<team>' --port 8765`.
+On Linux or macOS use
+`"<env>/bin/python" -I -m agenttalk dashboard --store "<team>" --port 8765`.
 It shows the team in a web page: who is up, which requests are open, and the recent messages.
 To stop it, closing that window stops the dashboard.
 
@@ -2904,8 +2923,14 @@ works from a fresh shell; and your human knows how to start, stop and restart.
   working health state, even if the assistant inside is stuck. Check the **log file**:
   `<team>/logs/<seat>.out.log` should keep growing during a turn. If a seat shows
   `working_turn` and its log has not changed for a long time, tell your human. Follow W11:
-  relay their decision. A hung seat has no supplied tool; your human ends it by hand.
-  Restart only after your human confirms it ended; if the exit cannot be established, wait.
+  relay their decision. A hung seat has no supplied tool; your human ends it by hand; follow
+  the safety line in step 5. Never end programs by name or pattern (`Stop-Process -Name`,
+  `pkill`, `killall`, or every Claude or Python entry in Task Manager): other assistants, including
+  me, would end too. Ending only the wrapper is not enough: the assistant under it and a command
+  it was running can keep going. Restart only after your human confirms it ended; if the exit
+  cannot be established, wait. A release the frozen seat never read is still waiting in its inbox: the
+  restarted seat can finish its old order, then read that release and stand down. Check with a
+  fresh request as in W11; if the seat stood down, your human confirms it ended and starts it once more.
   Check `threads` afterwards, and send the order again if it was lost.
 - **After a Claude Code or Codex update, restart the seats.** Follow W11 for each seat.
   When each has processed its release and your human confirms it ended, run the start script.
