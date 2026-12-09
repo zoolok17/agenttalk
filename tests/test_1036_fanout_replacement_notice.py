@@ -178,9 +178,9 @@ def test_fanout_reminder_tracks_chain_until_end_is_answered(bus, capsys):
 def test_chain_end_requires_matching_fanout_copies(bus, capsys, monkeypatch, mismatched):
     assert fanout(bus, "old", "--all") == 0
     assert task(bus, "middle", "worker", "--supersedes", "old") == 0
-    # #1038 currently stops a replacement broadcast after its first copy. Create
-    # the end dispatch through the CLI, then attach its replacement edge in the
-    # validated-message view, as for the existing ambiguous-copy tests below.
+    # The mismatched case needs end copies whose metadata differ, which one CLI broadcast
+    # cannot send. So both cases send end through the CLI without --supersedes, then attach
+    # its replacement edge in the validated-message view, as the ambiguous-copy tests below do.
     assert fanout(bus, "end", "--all") == 0
     messages = bus.valid_messages()
     ends = [m for m in messages if m.meta.get("request_id") == "end"]
