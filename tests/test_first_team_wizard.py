@@ -795,6 +795,7 @@ SAME_COMPANY = {
     "plan mark": "and for a mixed one whose companies are not confirmed different (W6), the words",
     "review rule": '"review by the other tool" only for a mixed team whose companies are all confirmed and differ',
     "files": "a mixed one whose companies are not confirmed different included (W6), replace the line",
+    "hand-over": 'The mark is the plan\'s (W7: "not verified" for a mixed team whose companies are not confirmed',
 }
 # The same rule said plainly where the branch is chosen in prose, and how to leave it (W6), each once.
 PLAIN = {
@@ -1220,7 +1221,9 @@ def test_7_companies_not_confirmed_different_make_the_team_single_vendor_before_
     for path in [team / "TEAM-POLICY.md", *blocks]:
         assert "Reviews on this single-vendor team" in path.read_text(encoding="utf-8"), path
     assert "(not verified)" in (team / "TEAM-POLICY.md").read_text(encoding="utf-8")
-    assert [_prose().count(phrase) for phrase in SAME_COMPANY.values()] == [1, 1, 1]  # each place says it itself, once
+    assert f"Your team: {shape['Team']} (not verified), in" in _guide(shape, team, companies)  # W14: the plan's mark
+    assert f"Your team: {shape['Team']}, in" in _guide(shape, team)  # all confirmed and different: no mark
+    assert [_prose().count(phrase) for phrase in SAME_COMPANY.values()] == [1] * 4  # each place says it itself, once
     assert {place: _prose().count(phrase) for place, phrase in PLAIN.items()} == dict.fromkeys(PLAIN, 1)
 
 
@@ -5248,12 +5251,14 @@ def _plan(shape: dict, companies: dict | None = None) -> str:
     return text if mark != "none" else text.replace(" (none)", "")
 
 
-def _guide(shape: dict, team: Path) -> str:
+def _guide(shape: dict, team: Path, companies: dict | None = None) -> str:
+    """W14's hand-over, its mark the plan's (W14 says so): "not verified" also for companies not confirmed different."""
     lead = shape["Seats"].split(",")[0].strip()
     assistant = "Codex" if _codex_lead(shape) else "Claude Code"
+    mark = "not verified" if _single_vendor(shape, companies, "hand-over") else shape["Mark"]
     values = {
         "shape": shape["Team"],
-        "mark": shape["Mark"],
+        "mark": mark,
         "team": str(team),
         "lead": lead,
         "lead assistant": assistant,
@@ -5261,7 +5266,7 @@ def _guide(shape: dict, team: Path) -> str:
     text = _fill(_block("guide"), values)
     if _codex_lead(shape):
         text += "\n" + _block("codex-lead-note")
-    return text if shape["Mark"] != "none" else text.replace(f" ({shape['Mark']})", "")
+    return text if mark != "none" else text.replace(" (none)", "")
 
 
 CASES = {
