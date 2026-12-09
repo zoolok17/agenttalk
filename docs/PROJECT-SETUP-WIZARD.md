@@ -316,9 +316,11 @@ This brief states no expected outcome. Do not run or build the project.
 If the person has no agenttalk team, the procedure ends at step 6: the confirmed map, the approval record and the
 approved revision. **It does not fall through to the hand-over.** If a later brief offers a hand-over for a map-only
 result, it must name its delivered revision explicitly. **For an existing project the delivered revision is the
-approved revision.** For a new project the same end applies after step 7 of section 10 when there is no team or no
-starter: a Python choice or the full check set ends with the map, the choices and the fixed sentence, and has no
-delivered revision.
+approved revision.** For a new project the procedure ends after step 7 of section 10 only when there is no starter: a
+Python choice, the full check set or any choice the starter does not support ends with the map, the choices and the
+fixed sentence, and has no delivered revision. **A supported Java choice without a team is not that case:** it
+completes the starter and its checks (step 8) and then skips seat preparation (step 9); the starter is the delivered
+revision, ready for a hand-over whenever a team exists.
 
 ## 9. The shared hand-over to the team's seats
 
@@ -656,8 +658,11 @@ the writing of the records. Save the block as `new-project.ps1` and the `starter
    `<approved>`**, which is **`<delivered>`**. It descends from `<approved>`, holds the same map blob and changes
    nothing under `docs/profile`. Then restore and run the checks (section 11). If the starter step finds that the map
    must change, the change goes through section 5 and a new `<approved>`.
-9. **Then the hand-over** (section 9) with `-Delivered` set to `<delivered>` and `-Approved` set to `<approved>`. For an
+9. **Then the hand-over, when there is a team** (section 9), with `-Delivered` set to `<delivered>` and `-Approved` set to `<approved>`. For an
    existing project the two are the same commit; for a new project they are not, and the seats receive the starter.
+
+**When there is no team.** Steps 1 to 8 are the same: the starter and its checks are completed and the starter commit is
+the delivered revision; only step 9 is skipped.
 
 **When the starter does not apply.** If the stage refuses (a Python choice, the full check set, or any choice the
 starter does not support), the procedure ends after step 7: the confirmed map, the choices record and the fixed
@@ -739,6 +744,7 @@ trap { Refuse "unexpected error: $($_.Exception.Message)" }
 foreach ($Setting in 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE') { if (Test-Path "env:$Setting") { Refuse "$Setting is set: Git would work on another repository than the new project's" } }
 $Base = @('-c', "core.hooksPath=$(Join-Path $Scratch 'no-hooks')", '-c', 'core.fsmonitor=false', '--no-optional-locks')
 function G([string[]]$Rest) { $Out = & $Git @Base -C $Folder @Rest 2>$null; $script:Code = $LASTEXITCODE; $Out }
+function GS([string[]]$Rest) { $Out = G $Rest; if ($Code -ne 0) { Refuse "the folder cannot be read: git $($Rest[0]) failed (git exit $Code)" }; $Out }   # a failed observation never authorizes a write
 function Must([string]$What, [string[]]$Rest) { $null = & $Git @Base -C $Folder @Rest 2>&1; if ($LASTEXITCODE -ne 0) { Refuse "$What failed (git exit $LASTEXITCODE)" } }
 function Full([string]$P) { [IO.Path]::GetFullPath($P).TrimEnd('\', '/') }
 function Inside([string]$Inner, [string]$Outer) { ((Full $Inner) + [IO.Path]::DirectorySeparatorChar).StartsWith((Full $Outer) + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) }
@@ -763,13 +769,6 @@ if ($Stage -in 'plan', 'init') {
         if (-not (Test-Path -LiteralPath $Folder -PathType Container) -or (Get-Item -LiteralPath $Folder -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { Refuse "$Folder is not a plain folder" }
         if (-not $Own -and @(Get-ChildItem -LiteralPath $Folder -Force).Count) { Refuse "the folder $Folder is not empty: choose a folder that is absent or empty" }
     }
-    $Up = $FolderFull; while ($Up -and -not (Test-Path -LiteralPath $Up)) { $Up = Split-Path $Up }
-    if (-not $Own -and $Up -and (& $Git -C $Up rev-parse --show-toplevel 2>$null)) { Refuse "the folder $Folder is inside another Git repository: choose a folder outside it" }
-    $Have = (& $Git -C $Scratch config --get user.name) -and (& $Git -C $Scratch config --get user.email)
-    if (-not $Have) {
-        if (-not $Name -or -not $Email) { Refuse 'Git has no name and email for you: ask the person for both (their own, not an invented one), then pass -Name and -Email; they are set for this project only' }
-        if ("$Name $Email" -match '(?i)\b(claude|codex|anthropic|openai|agenttalk|agent|bot)\b') { Refuse 'the name or email looks like an agent: the commits are the person''s, never an agent''s' }
-    }
 }
 
 if ($Stage -eq 'plan') {
@@ -777,21 +776,33 @@ if ($Stage -eq 'plan') {
     "PLAN (nothing has been written or run yet; say yes to this exact plan, or no and nothing is touched)"
     "Folder: $Folder (absent or empty, outside the team folder and the seat folders)"
     "Files: docs/profile/CHOICES.md, docs/profile/PROJECT-PROFILE.md, docs/profile/APPROVAL.md; then the starter: $Names"
-    "Programs: $Git (git init, add, commit, show); java under $JavaHome (its version); $Maven (clean, verify)"
+    "Programs: $Git (after your yes: rev-parse and config, which only read; then git init, add, commit, show); java under $JavaHome (its version); $Maven (clean, verify)"
     "Write locations: the project folder and, in it, the build's own target folder; $(Join-Path $Scratch 'm2') for Maven's downloads; the scratch folder"
     "It will download, through Maven from Maven Central, Spring Boot, JUnit, ArchUnit and the build plugins, into $(Join-Path $Scratch 'm2') (set with -Dmaven.repo.local, so your own Maven folder is untouched)"
     "Nothing is installed by the wizard: git, a JDK 17 or newer and Maven must already be there."
     exit 0
 }
 
-if ($Stage -eq 'init') {
+if ($Stage -eq 'init') {   # the first program runs here, after the person's yes to the plan
+    $Up = $FolderFull; while ($Up -and -not (Test-Path -LiteralPath $Up)) { $Up = Split-Path $Up }
+    if (-not $Own -and $Up) {
+        $Top = & $Git -C $Up rev-parse --show-toplevel 2>&1
+        if ($LASTEXITCODE -eq 0) { Refuse "the folder $Folder is inside another Git repository: choose a folder outside it" }
+        if ("$Top" -notmatch 'not a git repository') { Refuse "Git could not say whether $Folder is inside another repository (git exit $LASTEXITCODE)" }
+    }
+    $Where = if (Test-Path -LiteralPath (Join-Path $Folder '.git')) { $Folder } else { $Up }   # the identity that will be used, not the scratch folder's
+    function Cfg([string]$Key) { $Got = & $Git @Base -C $Where config --get $Key 2>$null; if ($LASTEXITCODE -gt 1) { Refuse "git config $Key failed (git exit $LASTEXITCODE)" }; "$Got".Trim() }
+    $Agent = '(?i)\b(claude|codex|anthropic|openai|agenttalk|agent|bot)\b'
+    $Set = [bool]($Name -or $Email)
+    if ($Set) { if (-not $Name -or -not $Email) { Refuse 'give both -Name and -Email, or neither' } }
+    else { $Name = Cfg 'user.name'; $Email = Cfg 'user.email' }
+    if (-not $Name -or -not $Email) { Refuse 'Git has no name and email for you: ask the person for both (their own, not an invented one), then pass -Name and -Email; they are set for this project only' }
+    if ("$Name $Email" -match $Agent) { Refuse 'the name or email looks like an agent, given or already in effect: the commits are the person''s, never an agent''s' }
     if (-not $Own) { [IO.File]::WriteAllText($Record, (@{ schema = 1; folder = $FolderFull } | ConvertTo-Json), [Text.UTF8Encoding]::new($false)) }
     $script:Changed = $true
     if (-not (Test-Path -LiteralPath (Join-Path $Folder '.git'))) { $null = & $Git @Base init --quiet --template= $Folder 2>&1; if ($LASTEXITCODE -ne 0) { Refuse "git init failed (git exit $LASTEXITCODE)" } }
     Crash 'init'
-    if (-not (G 'config', '--get', 'user.name') -or -not (G 'config', '--get', 'user.email')) {
-        Must 'setting the name' @('config', '--local', 'user.name', $Name); Must 'setting the email' @('config', '--local', 'user.email', $Email)
-    }
+    if ($Set) { Must 'setting the name' @('config', '--local', 'user.name', $Name); Must 'setting the email' @('config', '--local', 'user.email', $Email) }
     Crash 'identity'
     "The project folder $Folder is a Git repository, and its commits will be made as $(G 'config', '--get', 'user.name') <$(G 'config', '--get', 'user.email')>."
     exit 0
@@ -802,13 +813,30 @@ if (-not $Own -or -not (Test-Path -LiteralPath (Join-Path $Folder '.git'))) { Re
 foreach ($Id in $Proposed, $Approved) { if ($Id -and $Id -notmatch '^[0-9a-f]{40}$') { Refuse "'$Id' is not a full Git id" } }
 function Commit([string]$Message, [string[]]$Paths) {
     Must 'git add' (@('add', '--') + $Paths); Must 'git commit' (@('commit', '--quiet', '--no-verify', '-m', $Message))
-    (G 'rev-parse', 'HEAD')
+    (GS 'rev-parse', 'HEAD')
 }
-function Dirty { @((G 'status', '--porcelain=v1', '-uall') | ForEach-Object { $_.Substring(3) }) }
+function Dirty { @((GS 'status', '--porcelain=v1', '-uall') | ForEach-Object { $_.Substring(3) }) }
+function Parents([string]$Rev) { @((GS 'rev-list', '--parents', '-n', '1', $Rev) -split ' ' | Select-Object -Skip 1) }
+function CheckRecords([string]$ApprText, [string]$MapText, [string]$ChoicesText, [string]$ChoicesBlob) {   # the record is consistent; it cannot prove a person said yes
+    if ($ApprText -notmatch '(?m)^- Confirmed by \(named maintainer\): [^<\r\n]+, \d{4}-\d{2}-\d{2}\s*$') { Refuse 'the approval record names no maintainer with a date (Confirmed by (named maintainer): <name>, <YYYY-MM-DD>)' }
+    if ($ApprText -notmatch '(?m)^- Second reader''s result: [^<\s]') { Refuse 'the approval record holds no result of the second reader' }
+    if ($ApprText -notmatch '(?m)^- The person''s words: ".+"') { Refuse 'the approval record holds no words of the person' }
+    foreach ($Line in $MapText -split "`r?`n") {
+        if ($Line -match '^\| ([APDX]\d+) \|') { $Id = $Matches[1]; $Cells = @($Line.Trim().Trim('|') -split '\|' | ForEach-Object { $_.Trim() }); if ($Cells[-2] -ne 'confirmed') { Refuse "map row $Id is '$($Cells[-2])', not confirmed by the maintainer" } }
+        foreach ($Pin in [regex]::Matches($Line, 'choice: C\d+ blob ([0-9a-f]{40})')) { if ($Pin.Groups[1].Value -ne $ChoicesBlob) { Refuse 'the choices changed after they were proposed: the map pins another version of the choices record' } }
+    }
+    if ($MapText -notmatch 'choice: C\d+ blob [0-9a-f]{40}') { Refuse 'the map pins no version of the choices record' }
+    if ((Values $ChoicesText)['Checks answer'] -notin 'smaller set', 'full set') { Refuse 'the checks question has no answer (smaller set or full set): the person answers it on its own' }
+}
 
 if ($Stage -eq 'propose') {
     $null = G 'rev-parse', '--verify', '-q', 'HEAD'
-    if ($Code -eq 0) { Refuse 'a proposed commit already exists in this folder' }
+    if ($Code -eq 0) {   # cut short after the commit, before it was reported: say it again, but only for the wizard's own proposal
+        $Tree = (@(GS 'ls-tree', '-r', '--name-only', 'HEAD') | Sort-Object) -join ','
+        if (@(Parents 'HEAD').Count -ne 0 -or $Tree -ne (($Map, $Choices | Sort-Object) -join ',') -or @(Dirty).Count -ne 0) { Refuse 'a commit already exists in this folder and it is not the wizard''s own proposal, or there are changes since' }
+        "proposed $(GS 'rev-parse', 'HEAD') choices-blob $(GS 'rev-parse', "HEAD:$Choices")"; exit 0
+    }
+    if ($Code -ne 1) { Refuse "the folder's HEAD cannot be read (git exit $Code)" }
     foreach ($F in $Map, $Choices) { if (-not (Test-Path -LiteralPath (Join-Path $Folder $F))) { Refuse "$F is missing: write the choices record and the proposed map first" } }
     $Other = @(Get-ChildItem -LiteralPath $Folder -Force -Recurse -File | ForEach-Object { $_.FullName.Substring($FolderFull.Length + 1) -replace '\\', '/' } | Where-Object { $_ -notlike '.git/*' -and $_ -notlike 'docs/profile/*' })
     if ($Other) { Refuse "there is code or another file before the person has confirmed anything: $($Other -join ', ')" }
@@ -819,12 +847,17 @@ if ($Stage -eq 'propose') {
     $Blob = (G 'hash-object', '--', (Join-Path $Folder $Choices))
     [IO.File]::WriteAllText($MapPath, ([IO.File]::ReadAllText($MapPath).Replace('<choices-blob>', $Blob)), [Text.UTF8Encoding]::new($false))
     $script:Changed = $true
-    "proposed $(Commit 'profile: proposed map and choices' @($Map, $Choices)) choices-blob $Blob"
+    $Sha = Commit 'profile: proposed map and choices' @($Map, $Choices); Crash 'proposed'
+    "proposed $Sha choices-blob $Blob"
     exit 0
 }
 
 if ($Stage -eq 'approve') {
-    if ((G 'rev-parse', 'HEAD') -ne $Proposed) { Refuse 'HEAD is not the proposed commit' }
+    $Head = GS 'rev-parse', 'HEAD'; $Resumed = $Head -ne $Proposed
+    if ($Resumed) {   # cut short after the approval commit: it must be exactly one commit of docs/profile on the proposal
+        $Up = @(Parents 'HEAD'); if ($Up.Count -ne 1 -or $Up[0] -ne $Proposed -or @(GS 'diff', '--name-only', $Proposed, 'HEAD' | Where-Object { $_ -notlike 'docs/profile/*' }).Count) { Refuse 'HEAD is not the proposed commit, nor the approval on top of it' }
+        if (@(Dirty).Count) { Refuse 'the approval is committed but the folder has changes since' }
+    }
     if (-not (Test-Path -LiteralPath (Join-Path $Folder $Approval))) { Refuse "$Approval is missing: write the approval record (who, when, the proposed commit, the second reader's result, the person's words, review_independence) after the person's explicit yes" }
     $Text = [IO.File]::ReadAllText((Join-Path $Folder $Approval))
     if (-not $Text.Contains($Proposed)) { Refuse 'the approval record does not name the proposed commit' }
@@ -832,52 +865,64 @@ if ($Stage -eq 'approve') {
     $MapText = [IO.File]::ReadAllText((Join-Path $Folder $Map))
     foreach ($X in 'X1', 'X2', 'X3') { if ($MapText -notmatch "(?m)^\| $X \|") { Refuse "the map has no row $X" } }
     if ($MapText.Contains('<choices-blob>')) { Refuse 'the map still holds the <choices-blob> placeholder' }
+    CheckRecords $Text $MapText ([IO.File]::ReadAllText((Join-Path $Folder $Choices))) (GS 'hash-object', '--', (Join-Path $Folder $Choices))
     $Wrong = @(Dirty | Where-Object { $_ -notlike 'docs/profile/*' }); if ($Wrong) { Refuse "outside docs/profile there is: $($Wrong -join ', ')" }
-    $script:Changed = $true
-    "approved $(Commit 'profile: confirmed map and approval' @('docs/profile')) map-blob $(G 'rev-parse', "HEAD:$Map")"
+    if (-not $Resumed) { $script:Changed = $true; $null = Commit 'profile: confirmed map and approval' @('docs/profile'); Crash 'approved' }
+    "approved $(GS 'rev-parse', 'HEAD') map-blob $(GS 'rev-parse', "HEAD:$Map")"
     exit 0
 }
 
 # ---- starter: written from the template, as ONE commit on top of the approval, for supported choices only
 $null = G 'cat-file', '-e', "${Approved}:$Approval"
 if ($Code -ne 0) { Refuse "$Approved is not approved: it holds no $Approval" }
-$V = Values ((G 'show', "${Approved}:$Choices") -join "`n")
+$ChoicesText = (GS 'show', "${Approved}:$Choices") -join "`n"; $MapText = (GS 'show', "${Approved}:$Map") -join "`n"
+CheckRecords ((GS 'show', "${Approved}:$Approval") -join "`n") $MapText $ChoicesText (GS 'rev-parse', "${Approved}:$Choices")
+$V = Values $ChoicesText
 if ($V['Language'] -eq 'Python' -or $V['Checks answer'] -eq 'full set') { Refuse $NoStarter 5 }
 $Fits = [ordered]@{ Language = 'Java'; Framework = 'Spring Boot'; Build = 'Maven'; Tests = 'JUnit 5'; Split = 'one program' }
 foreach ($K in $Fits.Keys) { if ($V[$K] -ne $Fits[$K]) { Refuse "This starter does not support $($V[$K]); nothing was substituted." 5 } }
 if ($V['Database'] -notin 'none', 'H2') { Refuse "This starter does not support $($V['Database']); nothing was substituted." 5 }
 if ($V['Organisation'] -notin 'function-first', 'layers-only') { Refuse "This starter does not support $($V['Organisation']); nothing was substituted." 5 }
 if ($V['Chosen'] -ne 'spotless, archunit, junit' -or $V['Configured'] -ne 'spotless, archunit, junit') { Refuse "This starter does not support the checks $($V['Chosen']); nothing was substituted." 5 }
-$MapBlob = G 'rev-parse', "${Approved}:$Map"
-if (((G 'show', "${Approved}:$Map") -join "`n") -notmatch '(?m)^\| D1 \|[^\n]*service[^\n]*web') { Refuse 'the map has no rule D1 about the service layer and the web layer: the starter''s structure rule must come from the map' }
+$MapBlob = GS 'rev-parse', "${Approved}:$Map"
+if ($MapText -notmatch '(?m)^\| D1 \|[^\n]*service[^\n]*web') { Refuse 'the map has no rule D1 about the service layer and the web layer: the starter''s structure rule must come from the map' }
 $Files = Manifest
-$Paths = @($Files.Keys | ForEach-Object { $_.Replace('{{area_dir}}', $(if ($V['Organisation'] -eq 'layers-only') { '' } else { 'greeting/' })) })
-$Head = G 'rev-parse', 'HEAD'
+$Dep = if ($V['Database'] -eq 'H2') { "    <dependency>`n      <groupId>com.h2database</groupId>`n      <artifactId>h2</artifactId>`n      <scope>runtime</scope>`n    </dependency>`n" } else { '' }
+$Area = if ($V['Organisation'] -eq 'layers-only') { @('', '') } else { @('greeting/', 'greeting.') }
+$Bodies = [ordered]@{}   # what the starter is, from the approved choices only
+foreach ($Key in $Files.Keys) { $Bodies[$Key.Replace('{{area_dir}}', $Area[0])] = $Files[$Key].Replace('{{area_dir}}', $Area[0]).Replace('{{area_pkg}}', $Area[1]) -replace '(?m)^[ \t]*\{\{database\}\}\r?\n', $Dep }
+$Paths = @($Bodies.Keys)
 function Verify([string]$Delivered) {
     $null = G 'merge-base', '--is-ancestor', $Approved, $Delivered; if ($Code -ne 0) { Refuse 'the delivered revision does not descend from the approved one' 3 }
-    if ((G 'rev-parse', "${Delivered}:$Map") -ne $MapBlob) { Refuse 'the delivered revision has another map' 3 }
-    if (G 'diff', '--name-only', $Approved, $Delivered, '--', 'docs/profile') { Refuse 'the delivered revision changes docs/profile' 3 }
-    $Tree = @(G 'ls-tree', '-r', '--name-only', $Delivered); foreach ($P in $Paths) { if ($P -notin $Tree) { Refuse "the starter's $P is missing at $Delivered" 3 } }
+    if ((GS 'rev-parse', "${Delivered}:$Map") -ne $MapBlob) { Refuse 'the delivered revision has another map' 3 }
+    if (GS 'diff', '--name-only', $Approved, $Delivered, '--', 'docs/profile') { Refuse 'the delivered revision changes docs/profile' 3 }
+    $Tree = @(GS 'ls-tree', '-r', '--name-only', $Delivered); foreach ($P in $Paths) { if ($P -notin $Tree) { Refuse "the starter's $P is missing at $Delivered" 3 } }
     "delivered $Delivered approved $Approved map-blob $MapBlob"
 }
-if ($Head -ne $Approved) {
-    $Diff = @(G 'diff', '--name-only', $Approved, $Head); if (($Diff | Where-Object { $_ -notin $Paths }) -or -not $Diff) { Refuse 'HEAD is neither the approved commit nor the starter commit on top of it' }
+$Head = GS 'rev-parse', 'HEAD'
+if ($Head -ne $Approved) {   # in place already, or cut short after the commit: only the wizard's own single commit, with nothing changed since
+    $Up = @(Parents 'HEAD'); if ($Up.Count -ne 1 -or $Up[0] -ne $Approved) { Refuse 'HEAD is not the starter commit directly on top of the approved commit (another or an extra commit): not adopted as the delivered revision' }
+    foreach ($P in $Paths) { if ((((GS 'show', "HEAD:$P") -join "`n").TrimEnd("`n")) -ne $Bodies[$P].TrimEnd("`n")) { Refuse "$P in the commit is not the starter's own file: not adopted as the delivered revision" } }
+    if (@(GS 'diff', '--name-only', $Approved, 'HEAD' | Where-Object { $_ -notin $Paths }).Count) { Refuse 'the commit on top of the approval holds more than the starter' }
+    $Left = @(Dirty); if ($Left) { Refuse "the starter is committed but the folder has changes since: $($Left -join ', ')" }
     'The starter is in place: nothing to do.'; Verify $Head; exit 0
 }
 $Wrong = @(Dirty | Where-Object { $_ -notin $Paths }); if ($Wrong) { Refuse "the folder is not clean: $($Wrong -join ', ')" }
-$Dep = if ($V['Database'] -eq 'H2') { "    <dependency>`n      <groupId>com.h2database</groupId>`n      <artifactId>h2</artifactId>`n      <scope>runtime</scope>`n    </dependency>`n" } else { '' }
-$Area = if ($V['Organisation'] -eq 'layers-only') { @('', '') } else { @('greeting/', 'greeting.') }
-$Out = [ordered]@{}
-foreach ($Key in $Files.Keys) {
-    $Path = Join-Path $Folder ($Key.Replace('{{area_dir}}', $Area[0]))
-    $Body = $Files[$Key].Replace('{{area_dir}}', $Area[0]).Replace('{{area_pkg}}', $Area[1]) -replace '(?m)^[ \t]*\{\{database\}\}\r?\n', $Dep
-    if ((Test-Path -LiteralPath $Path) -and [IO.File]::ReadAllText($Path) -ne $Body) { Refuse "$Path already exists and is not the starter's own file" }
-    $Out[$Path] = $Body
-}
+foreach ($P in $Paths) { $Path = Join-Path $Folder $P; if ((Test-Path -LiteralPath $Path) -and [IO.File]::ReadAllText($Path) -ne $Bodies[$P]) { Refuse "$Path already exists and is not the starter's own file" } }
 $script:Changed = $true
-foreach ($Path in $Out.Keys) { New-Item -ItemType Directory -Force -Path (Split-Path $Path) | Out-Null; [IO.File]::WriteAllText($Path, $Out[$Path], [Text.UTF8Encoding]::new($false)) }
+$Staging = Join-Path $Folder '.git/wizard-stage'   # a file reaches its place only whole, by a rename inside the same volume
+if (Test-Path -LiteralPath $Staging) { Remove-Item -LiteralPath $Staging -Recurse -Force }
+foreach ($P in $Paths) {
+    $Tmp = Join-Path $Staging $P; New-Item -ItemType Directory -Force -Path (Split-Path $Tmp) | Out-Null
+    $Bytes = [Text.UTF8Encoding]::new($false).GetBytes($Bodies[$P])
+    if ($StopAfter -eq 'starter-part') { [IO.File]::WriteAllBytes($Tmp, [byte[]]$Bytes[0..39]); Crash 'starter-part' }
+    [IO.File]::WriteAllBytes($Tmp, $Bytes)
+}
+foreach ($P in $Paths) { $Path = Join-Path $Folder $P; if (-not (Test-Path -LiteralPath $Path)) { New-Item -ItemType Directory -Force -Path (Split-Path $Path) | Out-Null; [IO.File]::Move((Join-Path $Staging $P), $Path) } }
+Remove-Item -LiteralPath $Staging -Recurse -Force
 Crash 'starter-written'
-Verify (Commit 'starter: Java starter from the template' $Paths)
+$Sha = Commit 'starter: Java starter from the template' $Paths; Crash 'committed'
+Verify $Sha
 ```
 
 ## 11. The Java starter: what is supported, what must be installed

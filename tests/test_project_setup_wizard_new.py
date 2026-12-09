@@ -131,10 +131,19 @@ class New:
         }
         argv = [PWSH, "-NoProfile", "-NonInteractive", "-File", str(self.script)]
         for key, value in values.items():
-            argv += [f"-{key}", str(value)]
+            if value is not None:
+                argv += [f"-{key}", str(value)]
         if stop:
             argv += ["-StopAfter", stop]
         return subprocess.run(argv, env=self.env, capture_output=True, text=True, timeout=180)
+
+    def spy(self, fail: str = "") -> Path:
+        """A stand-in for git that logs every call, and fails any call that names `fail`."""
+        log, cmd = self.root / "git-calls.log", self.root / "spygit.cmd"
+        lines = ["@echo off", f'echo %*>> "{log}"']
+        lines += [f'for %%a in (%*) do if "%%a"=="{fail}" exit /b 128'] if fail else []
+        cmd.write_text("\r\n".join([*lines, f'"{shutil.which("git")}" %*']) + "\r\n", encoding="utf-8")
+        return cmd
 
     def git(self, *args: str) -> str:
         done = subprocess.run(["git", "-C", str(self.folder), *args], env=self.env, capture_output=True, text=True)
@@ -162,12 +171,14 @@ class New:
             f"| D1 | the service layer may not import the web layer | {status} | "
             "choice: C2 blob <choices-blob>; wrong if a service imports a web class |"
         )
-        return re.sub(r"(?m)^\| D1 \|.*$", lambda _m: row, _block("template-map")) + "\n"
+        text = re.sub(r"(?m)^\| D1 \|.*$", lambda _m: row, _block("template-map"))
+        return text.replace("| inferred |", f"| {status} |") + "\n"  # every row, as the maintainer confirms them
 
     def approval(self, proposed: str, independence: str = "same-vendor") -> None:
         self.write(
             "docs/profile/APPROVAL.md",
             f"# Approval of the project map\n- Proposed commit: {proposed}\n"
+            "- Confirmed by (named maintainer): Test Person, 2026-12-09\n"
             "- Second reader's result: all rows hold\n- The person's words: \"yes\"\n"
             f"- review_independence: {independence}\n",
         )
@@ -196,6 +207,9 @@ class New:
 @pytest.fixture
 def new(tmp_path_factory):
     return New(tmp_path_factory.mktemp("n"))
+
+
+needs_windows = pytest.mark.skipif(os.name != "nt", reason="the git stand-in is a .cmd file")
 
 
 def _refused(done: subprocess.CompletedProcess, words: str, code: int = 2) -> None:
@@ -545,3 +559,136 @@ def test_a_negative_check_that_passes_or_fails_for_another_reason_is_not_reporte
     )  # no import: the rule never fires
     passed = _check(new, check, negative=True)
     assert passed.returncode == 6 and "DID NOT FAIL" in passed.stderr
+
+
+# ---------- fix round 1: the decision, failed observations, identity, recovery, plan mode, the solo route
+
+
+def _row_inferred(n: New, blob: str) -> None:
+    n.write(MAP, re.sub(r"(?m)^(\| X1 \|.*)\| confirmed \|", r"\1| inferred |", (n.folder / MAP).read_text("utf-8")))
+
+
+def _no_line(start: str):
+    def cut(n: New, blob: str) -> None:
+        text = (n.folder / "docs/profile/APPROVAL.md").read_text("utf-8")
+        n.write("docs/profile/APPROVAL.md", "\n".join(ln for ln in text.splitlines() if not ln.startswith(start)))
+
+    return cut
+
+
+def _choices_changed(n: New, blob: str) -> None:
+    n.write(CHOICES, (n.folder / CHOICES).read_text("utf-8").replace("Reader level: 1", "Reader level: 3"))
+
+
+def _answer_cleared(n: New, blob: str) -> None:  # the pin follows the file, so only the answer is wrong
+    n.write(
+        CHOICES,
+        (n.folder / CHOICES).read_text("utf-8").replace("Checks answer: smaller set", "Checks answer: unanswered"),
+    )
+    n.write(MAP, (n.folder / MAP).read_text("utf-8").replace(blob, n.git("hash-object", "--", str(n.folder / CHOICES))))
+
+
+@needs_pwsh
+@pytest.mark.parametrize(
+    ("change", "words"),
+    [
+        (_row_inferred, "not confirmed"),
+        (_no_line("- Confirmed by"), "maintainer with a date"),
+        (_no_line("- Second reader"), "second reader"),
+        (_no_line("- The person"), "words of the person"),
+        (_choices_changed, "choices changed after they were proposed"),
+        (_answer_cleared, "checks question has no answer"),
+    ],
+    ids=["row-inferred", "no-maintainer", "no-reader-result", "no-words", "choices-changed", "answer-cleared"],
+)
+def test_approve_and_the_starter_each_refuse_an_incomplete_or_changed_decision(new, change, words):
+    proposed = new.start(Checks_answer="smaller set")
+    blob = new.git("rev-parse", f"{proposed}:{CHOICES}")
+    new.write(MAP, new.map("confirmed").replace("<choices-blob>", blob))
+    new.approval(proposed)
+    change(new, blob)
+    _refused(new.np("approve", Proposed=proposed), words)
+    assert new.git("rev-parse", "HEAD") == proposed
+    new.git("add", "docs/profile")  # the same decision committed by hand: the starter must not trust it either
+    new.git("commit", "-qm", "by hand")
+    _refused(new.np("starter", Approved=new.git("rev-parse", "HEAD")), words)
+    assert not (new.folder / "pom.xml").exists()
+
+
+@needs_pwsh
+@needs_windows
+def test_a_failed_git_observation_stops_the_starter_instead_of_authorizing_a_write(new):
+    approved = new.confirm(new.start(Checks_answer="smaller set"))
+    (new.folder / "notes.txt").write_text("mine", encoding="utf-8")
+    _refused(new.np("starter", Approved=approved, Git=new.spy(fail="status")), "git exit 128")
+    assert new.git("rev-parse", "HEAD") == approved and not (new.folder / "pom.xml").exists()
+
+
+@needs_pwsh
+@needs_windows
+def test_plan_mode_starts_no_program_at_all(new):
+    out = _ok(new.np("plan", Git=new.spy()))
+    assert "nothing has been written or run yet" in out
+    assert not (new.root / "git-calls.log").exists(), "not even a Git version or configuration query before the yes"
+    _ok(new.np("init", Git=new.spy()))
+    assert (new.root / "git-calls.log").exists(), "the Git reads happen at init, after the yes"
+
+
+@needs_pwsh
+def test_the_identity_in_effect_is_checked_never_set_empty_and_a_repeat_init_keeps_the_persons_own(tmp_path_factory):
+    agent = New(tmp_path_factory.mktemp("n"), person=False)
+    agent.config.write_text("[user]\n name = codex-bot\n email = bot@example.invalid\n", encoding="utf-8")
+    _refused(agent.np("init"), "agent")  # inherited, not given: still refused
+    assert not agent.folder.exists()
+    stray = New(tmp_path_factory.mktemp("n"), person=False)  # a valid identity local to the scratch folder only
+    subprocess.run(["git", "-C", str(stray.scratch), "init", "-q"], env=stray.env, check=True)
+    for key, value in (("user.name", "Scratch Person"), ("user.email", "s@example.invalid")):
+        subprocess.run(["git", "-C", str(stray.scratch), "config", key, value], env=stray.env, check=True)
+    _refused(stray.np("init"), "name and email")
+    assert not stray.folder.exists(), "no empty identity is set, no folder is made"
+    own = New(tmp_path_factory.mktemp("n"), person=False)
+    _ok(own.np("init", Name="Pat Doe", Email="pat@example.invalid"))
+    assert "Pat Doe" in _ok(own.np("init")), "the identity saved locally the first time is accepted again"
+
+
+@needs_pwsh
+def test_a_stage_cut_short_after_its_commit_resumes_and_later_edits_are_refused_not_adopted(new):
+    _ok(new.np("init"))
+    new.draft(Checks_answer="smaller set")
+    assert new.np("propose", stop="proposed").returncode == 99
+    proposed = re.search(r"proposed ([0-9a-f]{40})", _ok(new.np("propose"))).group(1)
+    assert proposed == new.git("rev-parse", "HEAD")
+    new.write(MAP, new.map("confirmed").replace("<choices-blob>", new.git("rev-parse", f"{proposed}:{CHOICES}")))
+    new.approval(proposed)
+    assert new.np("approve", stop="approved", Proposed=proposed).returncode == 99
+    approved = re.search(r"approved ([0-9a-f]{40})", _ok(new.np("approve", Proposed=proposed))).group(1)
+    assert approved == new.git("rev-parse", "HEAD")
+    assert new.np("starter", stop="committed", Approved=approved).returncode == 99
+    assert "nothing to do" in _ok(new.np("starter", Approved=approved))
+    (new.folder / MAP).write_text("an uncommitted correction", encoding="utf-8")
+    _refused(new.np("starter", Approved=approved), "changes since")
+    new.git("checkout", "--", MAP)
+    (new.folder / "pom.xml").write_text("edited by someone", encoding="utf-8")
+    new.git("commit", "-qam", "an extra commit")
+    _refused(new.np("starter", Approved=approved), "not adopted")
+
+
+@needs_pwsh
+def test_a_starter_file_cut_short_midway_never_reaches_its_place_and_the_run_resumes(new):
+    approved = new.confirm(new.start(Checks_answer="smaller set"))
+    assert new.np("starter", stop="starter-part", Approved=approved).returncode == 99
+    assert not (new.folder / "pom.xml").exists() and new.git("rev-parse", "HEAD") == approved
+    assert "delivered" in _ok(new.np("starter", Approved=approved))
+    assert (
+        "</project>" in (new.folder / "pom.xml").read_text(encoding="utf-8") and new.git("status", "--porcelain") == ""
+    )
+
+
+@needs_pwsh
+def test_a_supported_java_choice_without_a_team_still_gets_its_starter_and_skips_only_the_seats(new):
+    new.team = None
+    approved, delivered = new.deliver(Checks_answer="smaller set")
+    assert approved != delivered and "pom.xml" in new.tree(delivered)
+    flat = _flat(_text())
+    assert "ends after step 7 of section 10 only when there is no starter" in flat
+    assert "A supported Java choice without a team is not that case" in flat and "skips seat preparation" in flat
