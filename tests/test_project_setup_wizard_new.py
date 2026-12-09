@@ -588,6 +588,20 @@ def _answer_cleared(n: New, blob: str) -> None:  # the pin follows the file, so 
     n.write(MAP, (n.folder / MAP).read_text("utf-8").replace(blob, n.git("hash-object", "--", str(n.folder / CHOICES))))
 
 
+def _no_x_rows(n: New, blob: str) -> None:
+    text = (n.folder / MAP).read_text("utf-8")
+    n.write(MAP, "\n".join(ln for ln in text.splitlines() if not re.match(r"\| X\d \|", ln)) + "\n")
+
+
+def _placeholder_left(n: New, blob: str) -> None:
+    n.write(MAP, (n.folder / MAP).read_text("utf-8") + "\nleft over: choice: <choices-blob>\n")
+
+
+def _other_proposal(n: New, blob: str) -> None:
+    text = (n.folder / "docs/profile/APPROVAL.md").read_text("utf-8")
+    n.write("docs/profile/APPROVAL.md", re.sub(r"[0-9a-f]{40}", "a" * 40, text))
+
+
 @needs_pwsh
 @pytest.mark.parametrize(
     ("change", "words"),
@@ -598,8 +612,25 @@ def _answer_cleared(n: New, blob: str) -> None:  # the pin follows the file, so 
         (_no_line("- The person"), "words of the person"),
         (_choices_changed, "choices changed after they were proposed"),
         (_answer_cleared, "checks question has no answer"),
+        (_no_line("- review_independence"), "no review_independence"),
+        (_no_x_rows, "has no row X"),
+        (_other_proposal, "proposed commit"),
+        (_no_line("- Proposed commit"), "proposed commit"),
+        (_placeholder_left, "placeholder"),
     ],
-    ids=["row-inferred", "no-maintainer", "no-reader-result", "no-words", "choices-changed", "answer-cleared"],
+    ids=[
+        "row-inferred",
+        "no-maintainer",
+        "no-reader-result",
+        "no-words",
+        "choices-changed",
+        "answer-cleared",
+        "no-independence",
+        "no-x-rows",
+        "other-proposal",
+        "no-proposal-line",
+        "placeholder-left",
+    ],
 )
 def test_approve_and_the_starter_each_refuse_an_incomplete_or_changed_decision(new, change, words):
     proposed = new.start(Checks_answer="smaller set")
@@ -692,3 +723,95 @@ def test_a_supported_java_choice_without_a_team_still_gets_its_starter_and_skips
     flat = _flat(_text())
     assert "ends after step 7 of section 10 only when there is no starter" in flat
     assert "A supported Java choice without a team is not that case" in flat and "skips seat preparation" in flat
+
+
+# ---------- fix round 2: the named proposal, every Git exit, the staging claim, Git's words
+
+
+@needs_pwsh
+def test_choices_changed_with_the_map_repinned_to_match_are_refused_against_the_named_proposal(new):
+    proposed = new.start(Organisation="function-first", Checks_answer="smaller set")
+    new.write(CHOICES, (new.folder / CHOICES).read_text("utf-8").replace("function-first", "layers-only"))
+    repinned = new.git("hash-object", "--", str(new.folder / CHOICES))
+    assert repinned != new.git("rev-parse", f"{proposed}:{CHOICES}")
+    new.write(MAP, new.map("confirmed").replace("<choices-blob>", repinned))  # records agree with each other
+    new.approval(proposed)
+    _refused(new.np("approve", Proposed=proposed), "ask for a new proposal")
+    new.git("add", "docs/profile")
+    new.git("commit", "-qm", "by hand")
+    _refused(new.np("starter", Approved=new.git("rev-parse", "HEAD")), "ask for a new proposal")
+    assert not (new.folder / "pom.xml").exists()
+
+
+@needs_pwsh
+@needs_windows
+def test_a_failed_hash_of_the_choices_stops_the_proposal_before_any_commit(new):
+    _ok(new.np("init"))
+    new.draft(Checks_answer="smaller set")
+    _refused(new.np("propose", Git=new.spy(fail="hash-object")), "git exit 128")
+    assert "<choices-blob>" in (new.folder / MAP).read_text("utf-8")
+    assert (
+        subprocess.run(["git", "-C", str(new.folder), "rev-parse", "--verify", "-q", "HEAD"], env=new.env).returncode
+        == 1
+    )
+
+
+@needs_pwsh
+def test_the_staging_folder_is_claimed_before_use_and_only_what_the_run_recorded_is_removed(new):
+    approved = new.confirm(new.start(Checks_answer="smaller set"))
+    stage = new.folder / ".git" / "wizard-stage"
+    stage.mkdir()
+    (stage / "note.txt").write_text("somebody else's", encoding="utf-8")
+    _refused(new.np("starter", Approved=approved), "never claimed")
+    assert (stage / "note.txt").exists() and not (new.folder / "pom.xml").exists()
+    (stage / "note.txt").unlink()
+    stage.rmdir()
+    assert new.np("starter", stop="starter-part", Approved=approved).returncode == 99  # the real cut-short write
+    assert (stage / "pom.xml").stat().st_size == 40
+    (stage / "note.txt").write_text("somebody else's", encoding="utf-8")
+    _refused(new.np("starter", Approved=approved), "did not record")
+    assert (stage / "note.txt").exists() and (stage / "pom.xml").exists(), "kept, not cleared"
+    (stage / "note.txt").unlink()
+    assert "delivered" in _ok(new.np("starter", Approved=approved))
+    assert not stage.exists() and new.git("status", "--porcelain") == ""
+
+
+@needs_pwsh
+@needs_windows
+def test_the_not_inside_another_repository_check_asks_git_for_its_untranslated_words(tmp_path_factory):
+    new, other = New(tmp_path_factory.mktemp("n")), New(tmp_path_factory.mktemp("n"))
+    cmd = new.root / "germangit.cmd"
+    real, seen = shutil.which("git"), new.root / "env-seen.log"
+    for key in ("LC_ALL", "LANGUAGE"):
+        new.env.pop(key, None)
+    lines = [
+        "@echo off",
+        'echo %*| findstr /c:"--show-toplevel" >nul',
+        "if errorlevel 1 goto real",
+        'if "%LC_ALL%"=="C" if "%LANGUAGE%"=="C" goto real',
+        "echo fatal: Kein Git-Repository (oder irgendein Elternverzeichnis) 1>&2",
+        "exit /b 128",
+        ":real",
+        f'echo [%LC_ALL%][%LANGUAGE%]>> "{seen}"',
+        f'"{real}" %*',
+    ]
+    cmd.write_text("\r\n".join(lines) + "\r\n", encoding="utf-8")
+    _ok(new.np("init", Git=cmd))
+    calls = seen.read_text().splitlines()  # the first line is the one check, the rest ran without them
+    assert calls[0] == "[C][C]" and all(line == "[][]" for line in calls[1:]) and len(calls) > 1, calls
+    always = new.root / "always.cmd"  # Git's words that are not the known ones: still refused, nothing started
+    always.write_text("@echo off\r\necho fatal: Kein Git-Repository 1>&2\r\nexit /b 128\r\n", encoding="utf-8")
+    _refused(other.np("init", Git=always), "could not say")
+    assert not other.folder.exists()
+
+
+@needs_pwsh
+def test_approve_refuses_an_approval_that_names_another_commit_than_the_one_it_was_given(new):
+    proposed = new.start(Checks_answer="smaller set")
+    new.write("docs/profile/NOTE.md", "a note")
+    new.git("add", "docs/profile")
+    new.git("commit", "-qm", "a later commit on the proposal")
+    later = new.git("rev-parse", "HEAD")
+    new.write(MAP, new.map("confirmed").replace("<choices-blob>", new.git("rev-parse", f"{proposed}:{CHOICES}")))
+    new.approval(proposed)  # names the proposal, approve is told the later commit
+    _refused(new.np("approve", Proposed=later), "does not name the proposed commit")

@@ -104,6 +104,7 @@ existing convention still wins over the map; **correctness and security always w
 <!-- project-setup:template-approval -->
 ```markdown
 # Approval of the project map
+- Proposed commit: <the 40-character id of the proposal the person read>
 - Confirmed by (named maintainer): <name>, <date>
 - Map: docs/profile/PROJECT-PROFILE.md at blob <id>; source revision read: <sha>
 - Second reader's result: <holds / half-right / wrong per row, or the file of it>
@@ -786,9 +787,10 @@ if ($Stage -eq 'plan') {
 if ($Stage -eq 'init') {   # the first program runs here, after the person's yes to the plan
     $Up = $FolderFull; while ($Up -and -not (Test-Path -LiteralPath $Up)) { $Up = Split-Path $Up }
     if (-not $Own -and $Up) {
-        $Top = & $Git -C $Up rev-parse --show-toplevel 2>&1
-        if ($LASTEXITCODE -eq 0) { Refuse "the folder $Folder is inside another Git repository: choose a folder outside it" }
-        if ("$Top" -notmatch 'not a git repository') { Refuse "Git could not say whether $Folder is inside another repository (git exit $LASTEXITCODE)" }
+        $Was = @{}; foreach ($K in 'LC_ALL', 'LANGUAGE') { $Was[$K] = [Environment]::GetEnvironmentVariable($K); [Environment]::SetEnvironmentVariable($K, 'C') }   # Git's English words, for this one call only
+        try { $Top = & $Git -C $Up rev-parse --show-toplevel 2>&1; $Exit = $LASTEXITCODE } finally { foreach ($K in $Was.Keys) { [Environment]::SetEnvironmentVariable($K, $Was[$K]) } }
+        if ($Exit -eq 0) { Refuse "the folder $Folder is inside another Git repository: choose a folder outside it" }
+        if ("$Top" -notmatch 'not a git repository') { Refuse "Git could not say whether $Folder is inside another repository (git exit $Exit)" }
     }
     $Where = if (Test-Path -LiteralPath (Join-Path $Folder '.git')) { $Folder } else { $Up }   # the identity that will be used, not the scratch folder's
     function Cfg([string]$Key) { $Got = & $Git @Base -C $Where config --get $Key 2>$null; if ($LASTEXITCODE -gt 1) { Refuse "git config $Key failed (git exit $LASTEXITCODE)" }; "$Got".Trim() }
@@ -804,7 +806,7 @@ if ($Stage -eq 'init') {   # the first program runs here, after the person's yes
     Crash 'init'
     if ($Set) { Must 'setting the name' @('config', '--local', 'user.name', $Name); Must 'setting the email' @('config', '--local', 'user.email', $Email) }
     Crash 'identity'
-    "The project folder $Folder is a Git repository, and its commits will be made as $(G 'config', '--get', 'user.name') <$(G 'config', '--get', 'user.email')>."
+    "The project folder $Folder is a Git repository, and its commits will be made as $Name <$Email>."
     exit 0
 }
 
@@ -817,7 +819,12 @@ function Commit([string]$Message, [string[]]$Paths) {
 }
 function Dirty { @((GS 'status', '--porcelain=v1', '-uall') | ForEach-Object { $_.Substring(3) }) }
 function Parents([string]$Rev) { @((GS 'rev-list', '--parents', '-n', '1', $Rev) -split ' ' | Select-Object -Skip 1) }
-function CheckRecords([string]$ApprText, [string]$MapText, [string]$ChoicesText, [string]$ChoicesBlob) {   # the record is consistent; it cannot prove a person said yes
+function CheckRecords([string]$ApprText, [string]$MapText, [string]$ChoicesText, [string]$ChoicesBlob, [string]$ProposedId) {   # the one check approve and the starter share; it cannot prove a person said yes
+    $Named = [regex]::Match($ApprText, '(?m)^- Proposed commit: ([0-9a-f]{40})\s*$').Groups[1].Value
+    if (-not $Named -or ($ProposedId -and $Named -ne $ProposedId)) { Refuse 'the approval record does not name the proposed commit' }
+    if ($ApprText -notmatch '(?m)^- review_independence: (another-vendor|same-vendor)\s*$') { Refuse 'the approval record names no review_independence (another-vendor or same-vendor)' }
+    foreach ($X in 'X1', 'X2', 'X3') { if ($MapText -notmatch "(?m)^\| $X \|") { Refuse "the map has no row $X" } }
+    if ($MapText.Contains('<choices-blob>')) { Refuse 'the map still holds the <choices-blob> placeholder' }
     if ($ApprText -notmatch '(?m)^- Confirmed by \(named maintainer\): [^<\r\n]+, \d{4}-\d{2}-\d{2}\s*$') { Refuse 'the approval record names no maintainer with a date (Confirmed by (named maintainer): <name>, <YYYY-MM-DD>)' }
     if ($ApprText -notmatch '(?m)^- Second reader''s result: [^<\s]') { Refuse 'the approval record holds no result of the second reader' }
     if ($ApprText -notmatch '(?m)^- The person''s words: ".+"') { Refuse 'the approval record holds no words of the person' }
@@ -827,6 +834,8 @@ function CheckRecords([string]$ApprText, [string]$MapText, [string]$ChoicesText,
     }
     if ($MapText -notmatch 'choice: C\d+ blob [0-9a-f]{40}') { Refuse 'the map pins no version of the choices record' }
     if ((Values $ChoicesText)['Checks answer'] -notin 'smaller set', 'full set') { Refuse 'the checks question has no answer (smaller set or full set): the person answers it on its own' }
+    $null = G 'merge-base', '--is-ancestor', $Named, 'HEAD'; if ($Code -ne 0) { Refuse 'the approval names a proposed commit that is not in this folder''s history' }
+    if ($ChoicesBlob -ne (GS 'rev-parse', "${Named}:$Choices")) { Refuse 'the choices changed after they were proposed: the approval names a proposal with other choices, so ask for a new proposal and a new read' }
 }
 
 if ($Stage -eq 'propose') {
@@ -844,7 +853,7 @@ if ($Stage -eq 'propose') {
     foreach ($K in 'Language', 'Framework', 'Build', 'Database', 'Tests', 'Organisation', 'Split', 'Reader level', 'Chosen', 'Configured', 'Not configured') { if (-not $V[$K]) { Refuse "the choices record has no answer for '$K'" } }
     if ($V['Checks answer'] -notin 'smaller set', 'full set') { Refuse "the checks question has no answer ('$($V['Checks answer'])'): saying accept all defaults does not answer the checks question. Ask it on its own, show the full set and the three checks the starter configures, and write the person's answer: smaller set, or full set (the map without a starter)" }
     $MapPath = Join-Path $Folder $Map
-    $Blob = (G 'hash-object', '--', (Join-Path $Folder $Choices))
+    $Blob = GS 'hash-object', '--', (Join-Path $Folder $Choices)
     [IO.File]::WriteAllText($MapPath, ([IO.File]::ReadAllText($MapPath).Replace('<choices-blob>', $Blob)), [Text.UTF8Encoding]::new($false))
     $script:Changed = $true
     $Sha = Commit 'profile: proposed map and choices' @($Map, $Choices); Crash 'proposed'
@@ -860,12 +869,8 @@ if ($Stage -eq 'approve') {
     }
     if (-not (Test-Path -LiteralPath (Join-Path $Folder $Approval))) { Refuse "$Approval is missing: write the approval record (who, when, the proposed commit, the second reader's result, the person's words, review_independence) after the person's explicit yes" }
     $Text = [IO.File]::ReadAllText((Join-Path $Folder $Approval))
-    if (-not $Text.Contains($Proposed)) { Refuse 'the approval record does not name the proposed commit' }
-    if ($Text -notmatch '(?m)^- review_independence: (another-vendor|same-vendor)\s*$') { Refuse 'the approval record names no review_independence (another-vendor or same-vendor)' }
     $MapText = [IO.File]::ReadAllText((Join-Path $Folder $Map))
-    foreach ($X in 'X1', 'X2', 'X3') { if ($MapText -notmatch "(?m)^\| $X \|") { Refuse "the map has no row $X" } }
-    if ($MapText.Contains('<choices-blob>')) { Refuse 'the map still holds the <choices-blob> placeholder' }
-    CheckRecords $Text $MapText ([IO.File]::ReadAllText((Join-Path $Folder $Choices))) (GS 'hash-object', '--', (Join-Path $Folder $Choices))
+    CheckRecords $Text $MapText ([IO.File]::ReadAllText((Join-Path $Folder $Choices))) (GS 'hash-object', '--', (Join-Path $Folder $Choices)) $Proposed
     $Wrong = @(Dirty | Where-Object { $_ -notlike 'docs/profile/*' }); if ($Wrong) { Refuse "outside docs/profile there is: $($Wrong -join ', ')" }
     if (-not $Resumed) { $script:Changed = $true; $null = Commit 'profile: confirmed map and approval' @('docs/profile'); Crash 'approved' }
     "approved $(GS 'rev-parse', 'HEAD') map-blob $(GS 'rev-parse', "HEAD:$Map")"
@@ -876,7 +881,7 @@ if ($Stage -eq 'approve') {
 $null = G 'cat-file', '-e', "${Approved}:$Approval"
 if ($Code -ne 0) { Refuse "$Approved is not approved: it holds no $Approval" }
 $ChoicesText = (GS 'show', "${Approved}:$Choices") -join "`n"; $MapText = (GS 'show', "${Approved}:$Map") -join "`n"
-CheckRecords ((GS 'show', "${Approved}:$Approval") -join "`n") $MapText $ChoicesText (GS 'rev-parse', "${Approved}:$Choices")
+CheckRecords ((GS 'show', "${Approved}:$Approval") -join "`n") $MapText $ChoicesText (GS 'rev-parse', "${Approved}:$Choices") ''
 $V = Values $ChoicesText
 if ($V['Language'] -eq 'Python' -or $V['Checks answer'] -eq 'full set') { Refuse $NoStarter 5 }
 $Fits = [ordered]@{ Language = 'Java'; Framework = 'Spring Boot'; Build = 'Maven'; Tests = 'JUnit 5'; Split = 'one program' }
@@ -909,9 +914,22 @@ if ($Head -ne $Approved) {   # in place already, or cut short after the commit: 
 }
 $Wrong = @(Dirty | Where-Object { $_ -notin $Paths }); if ($Wrong) { Refuse "the folder is not clean: $($Wrong -join ', ')" }
 foreach ($P in $Paths) { $Path = Join-Path $Folder $P; if ((Test-Path -LiteralPath $Path) -and [IO.File]::ReadAllText($Path) -ne $Bodies[$P]) { Refuse "$Path already exists and is not the starter's own file" } }
-$script:Changed = $true
 $Staging = Join-Path $Folder '.git/wizard-stage'   # a file reaches its place only whole, by a rename inside the same volume
-if (Test-Path -LiteralPath $Staging) { Remove-Item -LiteralPath $Staging -Recurse -Force }
+$StageClaim = Join-Path $Scratch 'starter-stage.claim'   # the staging folder is the wizard's own only once this marker, written new, lists its files
+function ClearStage {   # removes only the files the marker lists, then the empty folders; anything else is somebody else's and stays
+    if (-not (Test-Path -LiteralPath $Staging)) { return }
+    if (-not (Test-Path -LiteralPath $StageClaim)) { Refuse "$Staging exists and this wizard never claimed it, so it is kept and not used" }
+    $Mine = @([IO.File]::ReadAllLines($StageClaim) | Select-Object -Skip 1)
+    $Odd = @(Get-ChildItem -LiteralPath $Staging -Recurse -File -Force | ForEach-Object { $_.FullName.Substring($Staging.Length + 1) -replace '\\', '/' } | Where-Object { $_ -notin $Mine })
+    if ($Odd) { Refuse "$Staging holds files this run did not record as its own, so it is kept: $($Odd -join ', ')" }
+    foreach ($P in $Mine) { Remove-Item -LiteralPath (Join-Path $Staging $P) -Force -ErrorAction SilentlyContinue }
+    foreach ($D in @(Get-ChildItem -LiteralPath $Staging -Recurse -Directory -Force | Sort-Object { $_.FullName.Length } -Descending) + (Get-Item -LiteralPath $Staging)) { Remove-Item -LiteralPath $D.FullName }
+}
+ClearStage   # the leftover of an interrupted run of this wizard, or a refusal
+$script:Changed = $true
+if (Test-Path -LiteralPath $StageClaim) { Remove-Item -LiteralPath $StageClaim -Force }
+$Stream = [IO.File]::Open($StageClaim, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+try { $Note = [Text.Encoding]::UTF8.GetBytes((@('staging of the starter') + $Paths) -join "`n"); $Stream.Write($Note, 0, $Note.Length) } finally { $Stream.Dispose() }
 foreach ($P in $Paths) {
     $Tmp = Join-Path $Staging $P; New-Item -ItemType Directory -Force -Path (Split-Path $Tmp) | Out-Null
     $Bytes = [Text.UTF8Encoding]::new($false).GetBytes($Bodies[$P])
@@ -919,7 +937,7 @@ foreach ($P in $Paths) {
     [IO.File]::WriteAllBytes($Tmp, $Bytes)
 }
 foreach ($P in $Paths) { $Path = Join-Path $Folder $P; if (-not (Test-Path -LiteralPath $Path)) { New-Item -ItemType Directory -Force -Path (Split-Path $Path) | Out-Null; [IO.File]::Move((Join-Path $Staging $P), $Path) } }
-Remove-Item -LiteralPath $Staging -Recurse -Force
+ClearStage; Remove-Item -LiteralPath $StageClaim -Force
 Crash 'starter-written'
 $Sha = Commit 'starter: Java starter from the template' $Paths; Crash 'committed'
 Verify $Sha
