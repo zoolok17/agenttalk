@@ -983,7 +983,8 @@ One starter ships in this release, a fixed template written by hand. Nothing els
 - **Installing is never done by the wizard.** The check block below reports a tool that is missing, or a JDK older than 17,
   as `MISSING TOOL` (exit 4) with where to get it. That is different from a rule that fails: **a missing tool fails as a
   missing tool, not as a broken rule.** Set `JAVA_HOME` only for the run, through the block's parameter; the machine's
-  setting is never changed.
+  setting is never changed. The block also clears `MAVEN_ARGS` and `MAVEN_OPTS` for its run, because an inherited `-fn` (fail
+  never) makes Maven exit 0 on a broken build, and it reports a pass only when the output shows that all three checks ran.
 - **The negative check.** A fixture outside the normal build holds one forbidden import. With `-Negative` the block adds it
   and the build must fail **for rule D1**, named in the output; a build that passes (exit 6) means the rule is not
   enforced, and a build that fails for another reason (exit 7) proves nothing.
@@ -1197,7 +1198,7 @@ only) and `{{database}}` (the H2 dependency, or nothing). The files use Unix lin
 ```powershell
 #Requires -Version 7
 # Runs the starter's configured checks, or with -Negative its negative check (a class that breaks rule D1 must fail the build FOR D1).
-# Exit 0 as it should be; 1 a configured check failed; 4 a tool is missing (never reported as a rule failure);
+# Exit 0 as it should be; 1 a configured check failed or did not run (a pass needs all three RAN lines); 4 a tool is missing (never reported as a rule failure);
 # 6 the negative check did not fail (the rule is not enforced); 7 it failed, but not for that rule.
 param(
     [Parameter(Mandatory)][string]$Project,
@@ -1217,6 +1218,7 @@ $Major = [int]$Matches[1]; if ($Major -eq 1) { $Major = [int]$Matches[2] }
 if ($Major -lt 17) { Missing "a JDK 17 or newer (this one is $Major)" 'https://adoptium.net' }
 if (-not (Test-Path -LiteralPath $Maven)) { Missing "Maven (not found at $Maven)" 'https://maven.apache.org' }
 $env:JAVA_HOME = $JavaHome
+$env:MAVEN_ARGS = $null; $env:MAVEN_OPTS = $null   # for this run only: an inherited -fn (fail never) would let a broken build exit 0
 $Goals = if ($Negative) { @('-Pnegative-fixture', 'clean', 'test') } else { @('clean', 'verify') }
 Push-Location $Project
 try { $Lines = @(& $Maven -B -ntp "-Dmaven.repo.local=$Repo" @Goals 2>&1 | ForEach-Object { "$_" }); $Code = $LASTEXITCODE } finally { Pop-Location }
@@ -1229,9 +1231,10 @@ if ($Negative) {
     [Console]::Error.WriteLine("NEGATIVE CHECK FAILED FOR ANOTHER REASON than rule ${Rule}. Log: $Log`n$Tail"); exit 7
 }
 if ($Code -ne 0) { [Console]::Error.WriteLine("A configured check failed (Maven exit $Code). Log: $Log`n$Tail"); exit 1 }
-if ($Text -match '--- spotless:[\d.]+:check') { 'RAN: spotless' }
-if ($Text -match 'Running com\.example\.app\.StructureRulesTest') { 'RAN: archunit' }
-if ($Text -match 'Tests run: \d+, Failures: 0, Errors: 0') { 'RAN: junit' }
+$Ran = [ordered]@{ spotless = '--- spotless:[\d.]+:check'; archunit = 'Running com\.example\.app\.StructureRulesTest'; junit = 'Tests run: \d+, Failures: 0, Errors: 0' }
+$Missed = @($Ran.Keys | Where-Object { $Text -notmatch $Ran[$_] })
+if ($Missed) { [Console]::Error.WriteLine("A configured check did not run: $($Missed -join ', '). Maven said it was fine, but a pass needs evidence that each check ran. Log: $Log`n$Tail"); exit 1 }
+foreach ($K in $Ran.Keys) { "RAN: $K" }
 'The configured checks passed.'
 ```
 
@@ -1249,7 +1252,7 @@ if ($Text -match 'Tests run: \d+, Failures: 0, Errors: 0') { 'RAN: junit' }
 
 - **Exit codes of the hand-over:** 0 done or nothing to do; 2 refused before any change; 3 refused after a change;
   99 only when a test stops the run on purpose with `-StopAfter`.
-- **Exit codes of the checks block:** 0 as it should be; 1 a configured check failed; 4 a tool is missing; 6 the
+- **Exit codes of the checks block:** 0 as it should be; 1 a configured check failed or did not run; 4 a tool is missing; 6 the
   negative check did not fail; 7 it failed for another reason than its rule.
 - **What this page leaves out:** a Python starter and any starter other than the Java one, a browser page for answering,
   any command or validator, checker settings generated from rows, scheduled drift checks, strict-mode seats, service maps

@@ -890,3 +890,24 @@ def test_a_filled_in_copy_of_the_pages_own_approval_template_passes_approve_and_
     new.write("docs/profile/APPROVAL.md", _filled_template(proposed, independence))
     approved = re.search(r"approved ([0-9a-f]{40})", _ok(new.np("approve", Proposed=proposed))).group(1)
     assert "delivered" in _ok(new.np("starter", Approved=approved))
+
+
+@needs_build_tools
+def test_an_inherited_fail_never_setting_cannot_fake_a_pass_on_a_broken_starter(tmp_path_factory):
+    new, check = _starter_project(tmp_path_factory)
+    (new.folder / "pom.xml").write_text("<project>", encoding="utf-8")  # Maven cannot even read it
+    new.env["MAVEN_ARGS"] = "-fn"  # "never fail the build": Maven exits 0 on any project result
+    done = _check(new, check)
+    assert done.returncode == 1 and "configured check failed" in done.stderr, f"{done.stdout}\n{done.stderr}"
+    assert "checks passed" not in done.stdout
+
+
+@needs_build_tools  # the JDK is real: only the Maven step is a stand-in
+@needs_windows
+def test_a_build_that_exits_zero_without_running_every_configured_check_is_not_a_pass(tmp_path_factory):
+    new, check = _starter_project(tmp_path_factory)
+    quiet = new.root / "quiet-mvn.cmd"
+    quiet.write_text("@echo off\r\necho BUILD SUCCESS\r\nexit /b 0\r\n", encoding="utf-8")
+    done = _check(new, check, maven=quiet, java=JAVA_HOME)
+    assert done.returncode == 1 and "spotless" in done.stderr and "did not run" in done.stderr, done.stderr
+    assert "checks passed" not in done.stdout
