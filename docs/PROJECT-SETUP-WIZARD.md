@@ -1,16 +1,17 @@
-# Run the project-setup wizard: an existing project
+# Run the project-setup wizard
 
-**In plain words:** this page tells your assistant how to help you with a project you already have. It reads the
-code, writes a short **map** of how the project is organised today, and has a second reader check that map against the
-code. You then say for each row of the map whether it is right. Agents will write new code to fit the rows you
-confirmed; they will not rearrange old code because of the map. If you have an agenttalk team, the assistant then puts
-the project into each seat's folder by one fixed procedure, so every builder and the reviewer work on the same revision
-and the same map. This release covers an existing project. Starting a new project, with a starter to build on, comes in
-a later release.
+**In plain words:** this page tells your assistant how to help you with a project: one you already have, or a new one.
+For an existing project it reads the code, writes a short **map** of how the project is organised today, and has a second
+reader check that map against the code. For a new project it asks how you want the code arranged, writes the map from
+your answers and, once you confirm, a small working Java starter to build on. Either way you say for each row of the map
+whether it is right, and agents then write new code to fit the rows you confirmed; they will not rearrange old code because
+of the map. If you have an agenttalk team, the assistant then puts the project into each seat's folder by one fixed
+procedure, so every builder and the reviewer work on the same revision and the same map.
 
 **Written for:** the AI assistant (Claude Code or Codex) of a person who says "run the project-setup wizard", and for
 that person. **Needs:** agenttalk as the README installs it, the assistant, and Git. No Java or Python tools, and no
-PowerShell 7, are needed to make a map. The hand-over to a team needs what the first-team wizard needs: Windows with
+PowerShell 7, are needed to make a map of an existing project. A new project with the Java starter also needs a JDK 17 or
+newer and Maven (section 11), and PowerShell 7 for the bootstrap block. The hand-over to a team needs what the first-team wizard needs: Windows with
 PowerShell 7, and Claude seats in the `auto` or `bypassPermissions` mode.
 **Finding this page:** the README's "Get started" names it. Once agenttalk is installed, run the installed Python's
 `-I -m agenttalk doctor`, take its `module path`, and open `docs/PROJECT-SETUP-WIZARD.md` beneath it. No command was
@@ -31,7 +32,8 @@ added.
   leaves the folder untouched.
 - It does not judge code quality, rearrange old code, or decide what the person must decide (section 5).
 - **Languages.** Java and Python are the languages the map covers. Other languages get the same questions, and the
-  checker row says "not checked". There is no starter in this release: the first starter (Java only) comes later.
+  checker row says "not checked". There is one starter in this release, for Java (section 11); a Python choice gets the
+  map without a starter.
 
 ## 2. Before anything is read: what the person is told
 
@@ -314,7 +316,9 @@ This brief states no expected outcome. Do not run or build the project.
 If the person has no agenttalk team, the procedure ends at step 6: the confirmed map, the approval record and the
 approved revision. **It does not fall through to the hand-over.** If a later brief offers a hand-over for a map-only
 result, it must name its delivered revision explicitly. **For an existing project the delivered revision is the
-approved revision.**
+approved revision.** For a new project the same end applies after step 7 of section 10 when there is no team or no
+starter: a Python choice or the full check set ends with the map, the choices and the fixed sentence, and has no
+delivered revision.
 
 ## 9. The shared hand-over to the team's seats
 
@@ -611,7 +615,552 @@ Claim 'done' "$DonePath.new"; WriteAtomic $DonePath $Record; Crash 'done'
 "Seat ${Name}: revision $Delivered is in place and verified."
 ```
 
-## 10. Technical detail
+## 10. A new project
+
+**In plain words:** you choose an empty folder and answer six groups of questions, each with a proposed answer: the
+stack, how the code is organised, one program or several, who must be able to read the code, which checking tools,
+and how tests are written. Your assistant writes your answers and a proposed map into the folder, a second reader
+checks them, and you confirm. Only then does the assistant write a small working Java starter that already passes its
+own checks. If you have a team, the lead then gives that starter to every seat (section 9). **One starter exists in
+this release: Java.** A Python choice, or any other choice the starter does not support, gets the map and your
+choices but no starter, and the wizard says so; it never writes a different starter in its place.
+
+The bootstrap block below does the parts that must be exact, one stage per run; the assistant does the asking and
+the writing of the records. Save the block as `new-project.ps1` and the `starter-java` block (section 11) as
+`starter-java.txt`.
+
+1. **Say where the reading happens**, as in section 2, and wait for the person's continue. A new project has no code to
+   read, but the answers are still sent to the assistant's provider.
+2. **Choose the folder and show the plan** (stage `plan`). The folder is one the person chooses **outside the team
+   folder and the seat folders**, absent or empty; otherwise the wizard stops and asks. The plan lists in plain words
+   and then exactly every file it will create, every program it will run with its path, every download and where each
+   thing may write (section 11). A declined plan leaves the folder untouched: the plan stage writes nothing.
+3. **Start the repository** (stage `init`): `git init`, with no hooks or templates copied. The Git name and email are
+   the person's own, taken from their Git configuration. If there are none, the wizard asks the person for both and
+   sets them **in this repository only, never globally**, and **never as an agent** or an invented name.
+4. **Ask the six groups**, one at a time, with the proposal of the choices template below. The person may answer any
+   group freely; the starter supports only part of the answers (section 11). Ask the reader question of section 4 as
+   written there. Then ask the **checks question** (section 11) on its own: saying "accept all defaults" never answers the
+   checks question, and the next stage refuses until the record holds the person's own answer.
+5. **Write the choices record and the proposed map**, every row `inferred`, and commit them (stage `propose`): the
+   commit holds nothing but `docs/profile`. The map's rules name the choices record's blob id, which the stage fills in.
+   For the Java starter the map must hold rule **D1**: the service layer may not import the web layer. The starter's
+   structure rule is named D1 and comes from that row.
+6. **Independent read** (section 6) on basis B (section 5) against the choices record and the other rows. Plant one
+   contradiction in the brief you give the reader; a reader that does not find it has not read the map.
+7. **Confirmation, locally.** After the read and the person's explicit yes, write the confirmed rows and the approval
+   record (template in section 3, with the proposed commit's id) and commit them (stage `approve`). **`<approved>` is the
+   commit that holds the confirmed map and the approval record.** Anyone who can write to the folder can change it;
+   the record is evidence, not a lock.
+8. **The starter** (stage `starter`), for supported choices only: the template is written, as **one commit on top of
+   `<approved>`**, which is **`<delivered>`**. It descends from `<approved>`, holds the same map blob and changes
+   nothing under `docs/profile`. Then restore and run the checks (section 11). If the starter step finds that the map
+   must change, the change goes through section 5 and a new `<approved>`.
+9. **Then the hand-over** (section 9) with `-Delivered` set to `<delivered>` and `-Approved` set to `<approved>`. For an
+   existing project the two are the same commit; for a new project they are not, and the seats receive the starter.
+
+**When the starter does not apply.** If the stage refuses (a Python choice, the full check set, or any choice the
+starter does not support), the procedure ends after step 7: the confirmed map, the choices record and the fixed
+sentence. For a Python choice or the full check set it is: *There is no starter for this stack yet; nothing was
+substituted.* For any other unsupported choice it is: *This starter does not support <choice>; nothing was substituted.*
+There is **no delivered revision**, so the procedure does not fall through to the hand-over. A confirmed combination
+the templates do not support is refused plainly, never replaced by the default. The default is never written instead of
+a confirmed choice. Exit code 5 says this.
+
+<!-- project-setup:template-choices -->
+```markdown
+# Choices for <project>
+
+Decided by: <the person's Git name and email>, <date>. A proposal below is only a proposal until the person has said yes to it.
+
+## C1 Stack
+- Language: Java
+- Framework: Spring Boot
+- Build: Maven
+- Database: none
+- Tests: JUnit 5
+
+## C2 Organisation
+- Organisation: function-first
+(function-first: a folder per function with layers inside it; layers-only: the layers alone, fine for a tool with fewer than about five functions)
+
+## C3 Split
+- Split: one program
+(one program with the functions as modules is the proposal; separate services need a stated reason, written here)
+
+## C4 Reader-based style
+- Reader level: 1
+(who is the least experienced person who may have to understand this code: 1 a newcomer to the language, 2 a working developer of this stack, 3 an expert)
+
+## C5 Checking tools
+- Full set: spotless, archunit, junit, dependency-check, secrets
+- Chosen: spotless, archunit, junit
+- Configured: spotless, archunit, junit
+- Not configured: dependency-check, secrets, spotbugs, coverage
+- Checks answer: unanswered
+(Show the full set and the three checks the starter configures. Ask: accept the smaller set, or keep the full set and get the map without a starter? Write "smaller set" or "full set". The map's checker row says "not assessed" for what is not configured, never "clean".)
+
+## C6 Testing policy
+- Policy: one test per behaviour and one per fixed bug, written failing first; coverage is a report, never a goal
+- Access (X1): for each added or changed entry point, one test of an allowed caller and one of a refused caller
+- Input (X2): one test that bad input is refused where X2 says
+- Transactions (X3): one test that a failure half-way leaves stored data unchanged
+```
+
+**The bootstrap block.** Run it once per stage; `-Team` is the team folder when there is one. Exit 0 is done or nothing
+to do, 2 a refusal before any change, 3 a refusal after a change (nothing more was changed), 5 no starter for the
+confirmed choices (the map and choices stand), 99 only when a test stops the run on purpose.
+
+<!-- project-setup:new-project -->
+```powershell
+#Requires -Version 7
+# The empty-folder bootstrap of a new project, one stage per run: plan | init | propose | approve | starter.
+# Exit 0 done or nothing to do; 2 refused before any change; 3 refused after a change (nothing more was changed);
+# 5 the starter does not support the confirmed choices (the map and choices stand, nothing was written); 99 only for tests.
+param(
+    [Parameter(Mandatory)][ValidateSet('plan', 'init', 'propose', 'approve', 'starter')][string]$Stage,
+    [Parameter(Mandatory)][string]$Folder,      # the new project's own folder: absent or empty
+    [Parameter(Mandatory)][string]$Scratch,     # the wizard's scratch folder, outside the project
+    [Parameter(Mandatory)][string]$Git,         # the full path of git
+    [string]$Team = '',                         # the team folder, when there is a team
+    [string]$Template = '',                     # the saved starter-java block
+    [string]$Name = '', [string]$Email = '',    # only when Git has no name and email of the person's own
+    [string]$Proposed = '', [string]$Approved = '',
+    [string]$Maven = '', [string]$JavaHome = '',  # named in the plan only
+    [string]$StopAfter = ''
+)
+$ErrorActionPreference = 'Stop'
+$Map = 'docs/profile/PROJECT-PROFILE.md'; $Choices = 'docs/profile/CHOICES.md'; $Approval = 'docs/profile/APPROVAL.md'
+$NoStarter = 'There is no starter for this stack yet; nothing was substituted.'
+$script:Changed = $false
+function Refuse([string]$Why, [int]$Code = 2) { if ($script:Changed -and $Code -eq 2) { $Code = 3 }; [Console]::Error.WriteLine("REFUSED: $Why"); exit $Code }
+function Crash([string]$Point) { if ($StopAfter -eq $Point) { [Console]::Error.WriteLine("simulated crash after $Point"); exit 99 } }
+trap { Refuse "unexpected error: $($_.Exception.Message)" }
+foreach ($Setting in 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE') { if (Test-Path "env:$Setting") { Refuse "$Setting is set: Git would work on another repository than the new project's" } }
+$Base = @('-c', "core.hooksPath=$(Join-Path $Scratch 'no-hooks')", '-c', 'core.fsmonitor=false', '--no-optional-locks')
+function G([string[]]$Rest) { $Out = & $Git @Base -C $Folder @Rest 2>$null; $script:Code = $LASTEXITCODE; $Out }
+function Must([string]$What, [string[]]$Rest) { $null = & $Git @Base -C $Folder @Rest 2>&1; if ($LASTEXITCODE -ne 0) { Refuse "$What failed (git exit $LASTEXITCODE)" } }
+function Full([string]$P) { [IO.Path]::GetFullPath($P).TrimEnd('\', '/') }
+function Inside([string]$Inner, [string]$Outer) { ((Full $Inner) + [IO.Path]::DirectorySeparatorChar).StartsWith((Full $Outer) + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) }
+function Values([string]$Text) { $V = @{}; foreach ($L in $Text -split "`r?`n") { if ($L -match '^- ([A-Za-z ]+): (.*)$') { $V[$Matches[1]] = $Matches[2].Trim() } }; $V }
+function Manifest {
+    if (-not $Template -or -not (Test-Path -LiteralPath $Template)) { Refuse 'the starter template is missing: save the starter-java block and pass it as -Template' }
+    $Files = [ordered]@{}
+    foreach ($M in [regex]::Matches(([IO.File]::ReadAllText($Template) -replace "`r`n", "`n"), '(?ms)^@@ file: ([^\n]*)\n(.*?)(?=^@@ file: |\z)')) {
+        $Body = $M.Groups[2].Value; if (-not $Body.EndsWith("`n")) { $Body += "`n" }
+        $Files[$M.Groups[1].Value.Trim()] = $Body
+    }
+    $Files
+}
+$FolderFull = Full $Folder; $Own = $false
+$Record = Join-Path $Scratch 'new-project.json'
+if (Test-Path -LiteralPath $Record) { $Own = (Get-Content -LiteralPath $Record -Raw | ConvertFrom-Json).folder -eq $FolderFull }
+
+if ($Stage -in 'plan', 'init') {
+    if ($Team -and ((Inside $Folder $Team) -or (Inside $Team $Folder))) { Refuse "the folder $Folder is the team folder, inside it (the seat folders are) or around it: choose a folder outside the team folder and the seat folders" }
+    if (Inside $Scratch $Folder) { Refuse "the scratch folder is inside the project folder $Folder" }
+    if (Test-Path -LiteralPath $Folder) {
+        if (-not (Test-Path -LiteralPath $Folder -PathType Container) -or (Get-Item -LiteralPath $Folder -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { Refuse "$Folder is not a plain folder" }
+        if (-not $Own -and @(Get-ChildItem -LiteralPath $Folder -Force).Count) { Refuse "the folder $Folder is not empty: choose a folder that is absent or empty" }
+    }
+    $Up = $FolderFull; while ($Up -and -not (Test-Path -LiteralPath $Up)) { $Up = Split-Path $Up }
+    if (-not $Own -and $Up -and (& $Git -C $Up rev-parse --show-toplevel 2>$null)) { Refuse "the folder $Folder is inside another Git repository: choose a folder outside it" }
+    $Have = (& $Git -C $Scratch config --get user.name) -and (& $Git -C $Scratch config --get user.email)
+    if (-not $Have) {
+        if (-not $Name -or -not $Email) { Refuse 'Git has no name and email for you: ask the person for both (their own, not an invented one), then pass -Name and -Email; they are set for this project only' }
+        if ("$Name $Email" -match '(?i)\b(claude|codex|anthropic|openai|agenttalk|agent|bot)\b') { Refuse 'the name or email looks like an agent: the commits are the person''s, never an agent''s' }
+    }
+}
+
+if ($Stage -eq 'plan') {
+    $Names = (Manifest).Keys -join ', '
+    "PLAN (nothing has been written or run yet; say yes to this exact plan, or no and nothing is touched)"
+    "Folder: $Folder (absent or empty, outside the team folder and the seat folders)"
+    "Files: docs/profile/CHOICES.md, docs/profile/PROJECT-PROFILE.md, docs/profile/APPROVAL.md; then the starter: $Names"
+    "Programs: $Git (git init, add, commit, show); java under $JavaHome (its version); $Maven (clean, verify)"
+    "Write locations: the project folder and, in it, the build's own target folder; $(Join-Path $Scratch 'm2') for Maven's downloads; the scratch folder"
+    "It will download, through Maven from Maven Central, Spring Boot, JUnit, ArchUnit and the build plugins, into $(Join-Path $Scratch 'm2') (set with -Dmaven.repo.local, so your own Maven folder is untouched)"
+    "Nothing is installed by the wizard: git, a JDK 17 or newer and Maven must already be there."
+    exit 0
+}
+
+if ($Stage -eq 'init') {
+    if (-not $Own) { [IO.File]::WriteAllText($Record, (@{ schema = 1; folder = $FolderFull } | ConvertTo-Json), [Text.UTF8Encoding]::new($false)) }
+    $script:Changed = $true
+    if (-not (Test-Path -LiteralPath (Join-Path $Folder '.git'))) { $null = & $Git @Base init --quiet --template= $Folder 2>&1; if ($LASTEXITCODE -ne 0) { Refuse "git init failed (git exit $LASTEXITCODE)" } }
+    Crash 'init'
+    if (-not (G 'config', '--get', 'user.name') -or -not (G 'config', '--get', 'user.email')) {
+        Must 'setting the name' @('config', '--local', 'user.name', $Name); Must 'setting the email' @('config', '--local', 'user.email', $Email)
+    }
+    Crash 'identity'
+    "The project folder $Folder is a Git repository, and its commits will be made as $(G 'config', '--get', 'user.name') <$(G 'config', '--get', 'user.email')>."
+    exit 0
+}
+
+# ---- every later stage works only in the folder this wizard started
+if (-not $Own -or -not (Test-Path -LiteralPath (Join-Path $Folder '.git'))) { Refuse "the folder $Folder was not started by this wizard (no record in $Scratch): run the init stage first" }
+foreach ($Id in $Proposed, $Approved) { if ($Id -and $Id -notmatch '^[0-9a-f]{40}$') { Refuse "'$Id' is not a full Git id" } }
+function Commit([string]$Message, [string[]]$Paths) {
+    Must 'git add' (@('add', '--') + $Paths); Must 'git commit' (@('commit', '--quiet', '--no-verify', '-m', $Message))
+    (G 'rev-parse', 'HEAD')
+}
+function Dirty { @((G 'status', '--porcelain=v1', '-uall') | ForEach-Object { $_.Substring(3) }) }
+
+if ($Stage -eq 'propose') {
+    $null = G 'rev-parse', '--verify', '-q', 'HEAD'
+    if ($Code -eq 0) { Refuse 'a proposed commit already exists in this folder' }
+    foreach ($F in $Map, $Choices) { if (-not (Test-Path -LiteralPath (Join-Path $Folder $F))) { Refuse "$F is missing: write the choices record and the proposed map first" } }
+    $Other = @(Get-ChildItem -LiteralPath $Folder -Force -Recurse -File | ForEach-Object { $_.FullName.Substring($FolderFull.Length + 1) -replace '\\', '/' } | Where-Object { $_ -notlike '.git/*' -and $_ -notlike 'docs/profile/*' })
+    if ($Other) { Refuse "there is code or another file before the person has confirmed anything: $($Other -join ', ')" }
+    $V = Values ([IO.File]::ReadAllText((Join-Path $Folder $Choices)))
+    foreach ($K in 'Language', 'Framework', 'Build', 'Database', 'Tests', 'Organisation', 'Split', 'Reader level', 'Chosen', 'Configured', 'Not configured') { if (-not $V[$K]) { Refuse "the choices record has no answer for '$K'" } }
+    if ($V['Checks answer'] -notin 'smaller set', 'full set') { Refuse "the checks question has no answer ('$($V['Checks answer'])'): saying accept all defaults does not answer the checks question. Ask it on its own, show the full set and the three checks the starter configures, and write the person's answer: smaller set, or full set (the map without a starter)" }
+    $MapPath = Join-Path $Folder $Map
+    $Blob = (G 'hash-object', '--', (Join-Path $Folder $Choices))
+    [IO.File]::WriteAllText($MapPath, ([IO.File]::ReadAllText($MapPath).Replace('<choices-blob>', $Blob)), [Text.UTF8Encoding]::new($false))
+    $script:Changed = $true
+    "proposed $(Commit 'profile: proposed map and choices' @($Map, $Choices)) choices-blob $Blob"
+    exit 0
+}
+
+if ($Stage -eq 'approve') {
+    if ((G 'rev-parse', 'HEAD') -ne $Proposed) { Refuse 'HEAD is not the proposed commit' }
+    if (-not (Test-Path -LiteralPath (Join-Path $Folder $Approval))) { Refuse "$Approval is missing: write the approval record (who, when, the proposed commit, the second reader's result, the person's words, review_independence) after the person's explicit yes" }
+    $Text = [IO.File]::ReadAllText((Join-Path $Folder $Approval))
+    if (-not $Text.Contains($Proposed)) { Refuse 'the approval record does not name the proposed commit' }
+    if ($Text -notmatch '(?m)^- review_independence: (another-vendor|same-vendor)\s*$') { Refuse 'the approval record names no review_independence (another-vendor or same-vendor)' }
+    $MapText = [IO.File]::ReadAllText((Join-Path $Folder $Map))
+    foreach ($X in 'X1', 'X2', 'X3') { if ($MapText -notmatch "(?m)^\| $X \|") { Refuse "the map has no row $X" } }
+    if ($MapText.Contains('<choices-blob>')) { Refuse 'the map still holds the <choices-blob> placeholder' }
+    $Wrong = @(Dirty | Where-Object { $_ -notlike 'docs/profile/*' }); if ($Wrong) { Refuse "outside docs/profile there is: $($Wrong -join ', ')" }
+    $script:Changed = $true
+    "approved $(Commit 'profile: confirmed map and approval' @('docs/profile')) map-blob $(G 'rev-parse', "HEAD:$Map")"
+    exit 0
+}
+
+# ---- starter: written from the template, as ONE commit on top of the approval, for supported choices only
+$null = G 'cat-file', '-e', "${Approved}:$Approval"
+if ($Code -ne 0) { Refuse "$Approved is not approved: it holds no $Approval" }
+$V = Values ((G 'show', "${Approved}:$Choices") -join "`n")
+if ($V['Language'] -eq 'Python' -or $V['Checks answer'] -eq 'full set') { Refuse $NoStarter 5 }
+$Fits = [ordered]@{ Language = 'Java'; Framework = 'Spring Boot'; Build = 'Maven'; Tests = 'JUnit 5'; Split = 'one program' }
+foreach ($K in $Fits.Keys) { if ($V[$K] -ne $Fits[$K]) { Refuse "This starter does not support $($V[$K]); nothing was substituted." 5 } }
+if ($V['Database'] -notin 'none', 'H2') { Refuse "This starter does not support $($V['Database']); nothing was substituted." 5 }
+if ($V['Organisation'] -notin 'function-first', 'layers-only') { Refuse "This starter does not support $($V['Organisation']); nothing was substituted." 5 }
+if ($V['Chosen'] -ne 'spotless, archunit, junit' -or $V['Configured'] -ne 'spotless, archunit, junit') { Refuse "This starter does not support the checks $($V['Chosen']); nothing was substituted." 5 }
+$MapBlob = G 'rev-parse', "${Approved}:$Map"
+if (((G 'show', "${Approved}:$Map") -join "`n") -notmatch '(?m)^\| D1 \|[^\n]*service[^\n]*web') { Refuse 'the map has no rule D1 about the service layer and the web layer: the starter''s structure rule must come from the map' }
+$Files = Manifest
+$Paths = @($Files.Keys | ForEach-Object { $_.Replace('{{area_dir}}', $(if ($V['Organisation'] -eq 'layers-only') { '' } else { 'greeting/' })) })
+$Head = G 'rev-parse', 'HEAD'
+function Verify([string]$Delivered) {
+    $null = G 'merge-base', '--is-ancestor', $Approved, $Delivered; if ($Code -ne 0) { Refuse 'the delivered revision does not descend from the approved one' 3 }
+    if ((G 'rev-parse', "${Delivered}:$Map") -ne $MapBlob) { Refuse 'the delivered revision has another map' 3 }
+    if (G 'diff', '--name-only', $Approved, $Delivered, '--', 'docs/profile') { Refuse 'the delivered revision changes docs/profile' 3 }
+    $Tree = @(G 'ls-tree', '-r', '--name-only', $Delivered); foreach ($P in $Paths) { if ($P -notin $Tree) { Refuse "the starter's $P is missing at $Delivered" 3 } }
+    "delivered $Delivered approved $Approved map-blob $MapBlob"
+}
+if ($Head -ne $Approved) {
+    $Diff = @(G 'diff', '--name-only', $Approved, $Head); if (($Diff | Where-Object { $_ -notin $Paths }) -or -not $Diff) { Refuse 'HEAD is neither the approved commit nor the starter commit on top of it' }
+    'The starter is in place: nothing to do.'; Verify $Head; exit 0
+}
+$Wrong = @(Dirty | Where-Object { $_ -notin $Paths }); if ($Wrong) { Refuse "the folder is not clean: $($Wrong -join ', ')" }
+$Dep = if ($V['Database'] -eq 'H2') { "    <dependency>`n      <groupId>com.h2database</groupId>`n      <artifactId>h2</artifactId>`n      <scope>runtime</scope>`n    </dependency>`n" } else { '' }
+$Area = if ($V['Organisation'] -eq 'layers-only') { @('', '') } else { @('greeting/', 'greeting.') }
+$Out = [ordered]@{}
+foreach ($Key in $Files.Keys) {
+    $Path = Join-Path $Folder ($Key.Replace('{{area_dir}}', $Area[0]))
+    $Body = $Files[$Key].Replace('{{area_dir}}', $Area[0]).Replace('{{area_pkg}}', $Area[1]) -replace '(?m)^[ \t]*\{\{database\}\}\r?\n', $Dep
+    if ((Test-Path -LiteralPath $Path) -and [IO.File]::ReadAllText($Path) -ne $Body) { Refuse "$Path already exists and is not the starter's own file" }
+    $Out[$Path] = $Body
+}
+$script:Changed = $true
+foreach ($Path in $Out.Keys) { New-Item -ItemType Directory -Force -Path (Split-Path $Path) | Out-Null; [IO.File]::WriteAllText($Path, $Out[$Path], [Text.UTF8Encoding]::new($false)) }
+Crash 'starter-written'
+Verify (Commit 'starter: Java starter from the template' $Paths)
+```
+
+## 11. The Java starter: what is supported, what must be installed
+
+One starter ships in this release, a fixed template written by hand. Nothing else is generated.
+
+| | Java starter |
+|---|---|
+| Supported choices | Java 17 or newer (the installed long-term-support JDK); Spring Boot; Maven; no database, or the embedded H2; JUnit 5; function-first with layers inside, or layers only; one program; any reader level |
+| Checks configured and run | format and style (Spotless), what-may-use-what rules (ArchUnit tests), tests (JUnit 5) |
+| Not configured | vulnerable libraries, secrets in the source, SpotBugs, coverage |
+| Person installs first | Git; A JDK 17 or newer; Maven |
+| Restored by an explicit plan step | Maven fetches Spring Boot, JUnit, ArchUnit and the build plugins, listed in the plan with their source, into a Maven repository folder the plan names in the scratch folder (set with `-Dmaven.repo.local`, so your own Maven folder is untouched) |
+| Written by the build | the project's own `target` folder; the plan lists it. Any other write location is a separate decision |
+| If a tool is missing | the wizard names it and where to get it, stops the starter step, keeps the map and the choices; after the person installs it, a rerun resumes |
+
+- **Not supported by the starter:** any other language (Python gets the fixed sentence of section 10), Gradle, another
+  framework, PostgreSQL, separate services, a second build tool, another test framework. Such a choice gets the map and
+  the choices record, no starter, and the sentence "This starter does not support <choice>; nothing was substituted."
+- **The checks question.** Before confirmation the wizard shows the full default set (format and style, the
+  what-may-use-what checker, the test runner, vulnerable libraries, secrets) and the three the starter configures, and asks
+  one question: accept the smaller set, or keep the full set and get the map without a starter. Saying "accept all
+  defaults" never answers the checks question; it needs its own yes. The choices record lists the checks chosen, those the
+  starter configures and those not configured; the three lists must equal the checks configured in the build and the checks
+  that ran. A check that is not configured is "not assessed", never "clean".
+- **The starter holds no data and no accounts** (one function). If the project will hold anyone's data, X1 is an open
+  question that blocks the first exposure.
+- **Installing is never done by the wizard.** The check block below reports a tool that is missing, or a JDK older than 17,
+  as `MISSING TOOL` (exit 4) with where to get it. That is different from a rule that fails: **a missing tool fails as a
+  missing tool, not as a broken rule.** Set `JAVA_HOME` only for the run, through the block's parameter; the machine's
+  setting is never changed.
+- **The negative check.** A fixture outside the normal build holds one forbidden import. With `-Negative` the block adds it
+  and the build must fail **for rule D1**, named in the output; a build that passes (exit 6) means the rule is not
+  enforced, and a build that fails for another reason (exit 7) proves nothing.
+
+<!-- project-setup:starter-java -->
+```text
+@@ file: pom.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-parent</artifactId>
+    <version>3.3.5</version>
+    <relativePath/>
+  </parent>
+  <groupId>com.example</groupId>
+  <artifactId>app</artifactId>
+  <version>0.0.1</version>
+  <properties>
+    <java.version>17</java.version>
+  </properties>
+  <dependencies>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-web</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-test</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>com.tngtech.archunit</groupId>
+      <artifactId>archunit-junit5</artifactId>
+      <version>1.3.0</version>
+      <scope>test</scope>
+    </dependency>
+    {{database}}
+  </dependencies>
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-maven-plugin</artifactId>
+      </plugin>
+      <plugin>
+        <groupId>com.diffplug.spotless</groupId>
+        <artifactId>spotless-maven-plugin</artifactId>
+        <version>2.43.0</version>
+        <configuration>
+          <lineEndings>UNIX</lineEndings>
+          <java>
+            <trimTrailingWhitespace/>
+            <endWithNewline/>
+            <indent><spaces>true</spaces><spacesPerTab>4</spacesPerTab></indent>
+          </java>
+        </configuration>
+        <executions>
+          <execution><goals><goal>check</goal></goals></execution>
+        </executions>
+      </plugin>
+    </plugins>
+  </build>
+  <profiles>
+    <profile>
+      <!-- The negative check: adds one class that breaks rule D1, so the structure test must fail for D1. -->
+      <id>negative-fixture</id>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.codehaus.mojo</groupId>
+            <artifactId>build-helper-maven-plugin</artifactId>
+            <version>3.6.0</version>
+            <executions>
+              <execution>
+                <phase>generate-test-sources</phase>
+                <goals><goal>add-test-source</goal></goals>
+                <configuration><sources><source>${project.basedir}/fixtures/forbidden-import/java</source></sources></configuration>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+  </profiles>
+</project>
+@@ file: .gitignore
+target/
+@@ file: .gitattributes
+* text=auto eol=lf
+@@ file: src/main/java/com/example/app/Application.java
+package com.example.app;
+
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+
+@SpringBootApplication
+public class Application {
+    public static void main(String[] args) {
+        SpringApplication.run(Application.class, args);
+    }
+}
+@@ file: src/main/java/com/example/app/{{area_dir}}service/GreetingService.java
+package com.example.app.{{area_pkg}}service;
+
+import org.springframework.stereotype.Service;
+
+@Service
+public class GreetingService {
+    /** The business rule. Input is checked here (row X2): a blank name is refused. */
+    public String greet(String name) {
+        if (name == null || name.isBlank()) {
+            throw new IllegalArgumentException("A name is required.");
+        }
+        return "Hello, " + name.strip() + "!";
+    }
+}
+@@ file: src/main/java/com/example/app/{{area_dir}}web/GreetingController.java
+package com.example.app.{{area_pkg}}web;
+
+import com.example.app.{{area_pkg}}service.GreetingService;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+class GreetingController {
+    private final GreetingService service;
+
+    GreetingController(GreetingService service) {
+        this.service = service;
+    }
+
+    @GetMapping("/greeting")
+    String greeting(@RequestParam(defaultValue = "world") String name) {
+        return service.greet(name);
+    }
+}
+@@ file: src/test/java/com/example/app/ApplicationTest.java
+package com.example.app;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.test.context.SpringBootTest;
+
+@SpringBootTest
+class ApplicationTest {
+    @Test
+    void theApplicationStarts() {}
+}
+@@ file: src/test/java/com/example/app/{{area_dir}}service/GreetingServiceTest.java
+package com.example.app.{{area_pkg}}service;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+import org.junit.jupiter.api.Test;
+
+class GreetingServiceTest {
+    private final GreetingService service = new GreetingService();
+
+    @Test
+    void greetsByName() {
+        assertEquals("Hello, Ada!", service.greet(" Ada "));
+    }
+
+    @Test
+    void refusesABlankName() {
+        assertThrows(IllegalArgumentException.class, () -> service.greet("  "));
+    }
+}
+@@ file: src/test/java/com/example/app/StructureRulesTest.java
+package com.example.app;
+
+import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
+
+import com.tngtech.archunit.junit.AnalyzeClasses;
+import com.tngtech.archunit.junit.ArchTest;
+import com.tngtech.archunit.lang.ArchRule;
+
+/** The what-may-use-what rules of the project map. The rule's name is the id of its map row. */
+@AnalyzeClasses(packages = "com.example.app")
+class StructureRulesTest {
+    @ArchTest
+    static final ArchRule D1 = noClasses()
+            .that().resideInAPackage("..service..")
+            .should().dependOnClassesThat().resideInAPackage("..web..")
+            .as("D1: the service layer may not use the web layer");
+}
+@@ file: fixtures/forbidden-import/java/com/example/app/fixture/service/BadService.java
+package com.example.app.fixture.service;
+
+import com.example.app.fixture.web.WebThing;
+
+/** Not part of the normal build. It uses the web layer from the service layer, which rule D1 forbids. */
+public class BadService {
+    WebThing thing = new WebThing();
+}
+@@ file: fixtures/forbidden-import/java/com/example/app/fixture/web/WebThing.java
+package com.example.app.fixture.web;
+
+public class WebThing {}
+```
+
+The starter's template carries `{{area_dir}}` and `{{area_pkg}}` (the folder and package of the function, empty for layers
+only) and `{{database}}` (the H2 dependency, or nothing). The files use Unix line endings and the pinned
+`.gitattributes` keeps them so on every seat, because Spotless refuses the other kind on a Windows checkout.
+
+<!-- project-setup:starter-check -->
+```powershell
+#Requires -Version 7
+# Runs the starter's configured checks, or with -Negative its negative check (a class that breaks rule D1 must fail the build FOR D1).
+# Exit 0 as it should be; 1 a configured check failed; 4 a tool is missing (never reported as a rule failure);
+# 6 the negative check did not fail (the rule is not enforced); 7 it failed, but not for that rule.
+param(
+    [Parameter(Mandatory)][string]$Project,
+    [Parameter(Mandatory)][string]$Maven,       # the full path of mvn (mvn.cmd on Windows)
+    [Parameter(Mandatory)][string]$JavaHome,    # a JDK 17 or newer; set for this run only, the machine's setting is not changed
+    [Parameter(Mandatory)][string]$Repo,        # Maven's repository folder named in the plan, never the person's own
+    [Parameter(Mandatory)][string]$Scratch,
+    [string]$Rule = 'D1',
+    [switch]$Negative
+)
+$ErrorActionPreference = 'Stop'
+function Missing([string]$What, [string]$Where) { [Console]::Error.WriteLine("MISSING TOOL: $What. The wizard does not install it; get it from $Where and run this again."); exit 4 }
+$Java = Join-Path (Join-Path $JavaHome 'bin') $(if ($IsWindows) { 'java.exe' } else { 'java' })
+if (-not (Test-Path -LiteralPath $Java)) { Missing "a JDK 17 or newer (no java under $JavaHome)" 'https://adoptium.net' }
+if ((& $Java -version 2>&1 | Select-Object -First 1) -notmatch 'version "(\d+)(?:\.(\d+))?') { Missing 'a JDK 17 or newer (its version cannot be read)' 'https://adoptium.net' }
+$Major = [int]$Matches[1]; if ($Major -eq 1) { $Major = [int]$Matches[2] }
+if ($Major -lt 17) { Missing "a JDK 17 or newer (this one is $Major)" 'https://adoptium.net' }
+if (-not (Test-Path -LiteralPath $Maven)) { Missing "Maven (not found at $Maven)" 'https://maven.apache.org' }
+$env:JAVA_HOME = $JavaHome
+$Goals = if ($Negative) { @('-Pnegative-fixture', 'clean', 'test') } else { @('clean', 'verify') }
+Push-Location $Project
+try { $Lines = @(& $Maven -B -ntp "-Dmaven.repo.local=$Repo" @Goals 2>&1 | ForEach-Object { "$_" }); $Code = $LASTEXITCODE } finally { Pop-Location }
+$Log = Join-Path $Scratch $(if ($Negative) { 'check-negative.log' } else { 'check.log' })
+Set-Content -LiteralPath $Log -Value $Lines
+$Text = $Lines -join "`n"; $Tail = ($Lines | Select-Object -Last 25) -join "`n"
+if ($Negative) {
+    if ($Code -eq 0) { [Console]::Error.WriteLine("NEGATIVE CHECK DID NOT FAIL: the forbidden import was not caught, so rule $Rule is not enforced. Log: $Log"); exit 6 }
+    if ($Text -match "Rule '$([regex]::Escape($Rule)):[^']*' was violated") { "The negative check failed for rule $Rule, as it should: $($Matches[0])"; exit 0 }
+    [Console]::Error.WriteLine("NEGATIVE CHECK FAILED FOR ANOTHER REASON than rule ${Rule}. Log: $Log`n$Tail"); exit 7
+}
+if ($Code -ne 0) { [Console]::Error.WriteLine("A configured check failed (Maven exit $Code). Log: $Log`n$Tail"); exit 1 }
+if ($Text -match '--- spotless:[\d.]+:check') { 'RAN: spotless' }
+if ($Text -match 'Running com\.example\.app\.StructureRulesTest') { 'RAN: archunit' }
+if ($Text -match 'Tests run: \d+, Failures: 0, Errors: 0') { 'RAN: junit' }
+'The configured checks passed.'
+```
+
+## 12. Technical detail
 
 - **Row ids:** `A`, `P`, `D`, `X`, `V`; target rules `T1..`. **Handoff lines:** `placement: <row id>` or `profile silent:
   <what>`; `access: <caller, resource, operation>; <check location>; <allowed test>; <refused test>` or `access: not
@@ -625,6 +1174,8 @@ Claim 'done' "$DonePath.new"; WriteAtomic $DonePath $Record; Crash 'done'
 
 - **Exit codes of the hand-over:** 0 done or nothing to do; 2 refused before any change; 3 refused after a change;
   99 only when a test stops the run on purpose with `-StopAfter`.
-- **What this page leaves out:** a new project and its starter, a browser page for answering, any command or validator,
-  checker settings generated from rows, scheduled drift checks, strict-mode seats, service maps and project-profile
-  manifests. The regular check "is the map still true" is a later addition.
+- **Exit codes of the checks block:** 0 as it should be; 1 a configured check failed; 4 a tool is missing; 6 the
+  negative check did not fail; 7 it failed for another reason than its rule.
+- **What this page leaves out:** a Python starter and any starter other than the Java one, a browser page for answering,
+  any command or validator, checker settings generated from rows, scheduled drift checks, strict-mode seats, service maps
+  and project-profile manifests. The regular check "is the map still true" is a later addition.

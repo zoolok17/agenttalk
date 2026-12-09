@@ -64,7 +64,7 @@ def test_the_page_opens_plainly_and_pins_the_promises_the_design_makes() -> None
     # the map route ends explicitly, and says what the delivered revision is
     assert "For an existing project the delivered revision is the approved revision" in flat
     assert "does not fall through to the hand-over" in flat
-    assert "Java and Python are the languages the map covers" in flat and "no starter in this release" in flat
+    assert "Java and Python are the languages the map covers" in flat and "one starter in this release" in flat
 
 
 def test_every_template_is_a_block_and_the_map_template_has_the_x_rows_and_the_998_columns() -> None:

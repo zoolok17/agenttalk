@@ -1,0 +1,547 @@
+"""The project-setup wizard, slice 2 (a new project, the Java starter): `docs/PROJECT-SETUP-WIZARD.md`.
+
+Like slice 1, the page is the program: these tests read its marked blocks and RUN them. The bootstrap block
+(plan, init, propose, approve, starter) runs on throwaway folders and Git setups; the starter template is written and
+checked by the page's own blocks, and the hand-over of slice 1 then gives it to each seat. Tests that need a JDK,
+Maven and the network (the starter's build, the negative check) run only with AGENTTALK_TEST_BUILD_TOOLS=1; all
+others need only PowerShell 7 and Git.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+from test_project_setup_wizard import MAP, PWSH, World, _block, _flat, _ok, _text, needs_pwsh
+
+BUILD_TOOLS = os.environ.get("AGENTTALK_TEST_BUILD_TOOLS") == "1"
+JAVA_HOME = Path(os.environ.get("AGENTTALK_TEST_JAVA_HOME", "C:/Users/Milos/.jdks/openjdk-22.0.1"))
+MAVEN = Path(
+    os.environ.get(
+        "AGENTTALK_TEST_MAVEN", "C:/Program Files/JetBrains/IntelliJ IDEA 2024.1.1/plugins/maven/lib/maven3/bin/mvn.cmd"
+    )
+)
+needs_build_tools = pytest.mark.skipif(
+    not (BUILD_TOOLS and JAVA_HOME.is_dir() and MAVEN.is_file()),
+    reason=(
+        "needs a JDK 17+, Maven and the network: set AGENTTALK_TEST_BUILD_TOOLS=1 "
+        "(paths: AGENTTALK_TEST_JAVA_HOME, AGENTTALK_TEST_MAVEN)"
+    ),
+)
+NO_STARTER = "There is no starter for this stack yet; nothing was substituted."
+SMALLER = ["spotless", "archunit", "junit"]
+CHOICES = "docs/profile/CHOICES.md"
+
+
+# ---------- the wording contract, the six groups
+
+
+def test_the_page_covers_a_new_project_and_pins_the_promises_the_design_makes() -> None:
+    flat = _flat(_text())
+    assert "A new project" in flat and "no starter in this release" not in flat
+    for words in (
+        "accept all defaults",
+        "never answers the checks question",
+        NO_STARTER,
+        "This starter does not support <choice>; nothing was substituted.",
+        "The default is never written instead of a confirmed choice",
+        "`<approved>` is the commit that holds the confirmed map",
+        "outside the team folder and the seat folders",
+        "Maven fetches",
+        "your own Maven folder is untouched",
+        "never globally",
+        "never as an agent",
+        "Installing is never done by the wizard",
+        "fails as a missing tool, not as a broken rule",
+    ):
+        assert words in flat, words
+    # the map-only branch ends there: it never reaches the hand-over with an undefined delivered revision
+    assert "does not fall through to the hand-over" in flat and "no delivered revision" in flat
+    for table_row in ("Java 17 or newer", "Spotless", "ArchUnit", "JUnit 5", "A JDK 17 or newer", "Not configured"):
+        assert table_row in _text(), table_row
+
+
+def test_the_choices_record_has_the_six_groups_with_proposals_and_leaves_the_checks_question_open() -> None:
+    record = _block("template-choices")
+    groups = re.findall(r"(?m)^## (C\d) (.+)$", record)
+    assert [g[0] for g in groups] == ["C1", "C2", "C3", "C4", "C5", "C6"]
+    assert [g[1].lower() for g in groups] == [
+        "stack",
+        "organisation",
+        "split",
+        "reader-based style",
+        "checking tools",
+        "testing policy",
+    ]
+    assert "- Checks answer: unanswered" in record  # "accept all defaults" cannot fill this in
+    assert _values(record)["Chosen"] == "spotless, archunit, junit"
+    assert "dependency-check" in _values(record)["Not configured"] and "secrets" in _values(record)["Not configured"]
+
+
+def test_the_starter_template_writes_both_layouts_with_the_rule_named_by_its_map_row() -> None:
+    template = _block("starter-java")
+    files = re.findall(r"(?m)^@@ file: (.+)$", template)
+    assert {"pom.xml", ".gitignore", ".gitattributes"} <= set(files)
+    assert any("{{area_dir}}service/GreetingService.java" in f for f in files) and "StructureRulesTest" in template
+    assert "D1: the service layer may not use the web layer" in template  # the rule's id is its map row's id
+    assert "<lineEndings>UNIX</lineEndings>" in template and "forbidden-import" in template
+    assert "Python" not in template  # one stack in this release
+
+
+def _values(record: str) -> dict[str, str]:
+    return {m.group(1): m.group(2).strip() for m in re.finditer(r"(?m)^- ([A-Za-z ]+): (.*)$", record)}
+
+
+# ---------- a world for the bootstrap block
+
+
+class New:
+    """An empty place to start a project in: a Git setup, a scratch folder and the bootstrap block."""
+
+    def __init__(self, root: Path, person: bool = True) -> None:
+        self.root, self.scratch, self.folder, self.team = root, root / "scratch", root / "my-project", root / "team"
+        self.scratch.mkdir()
+        (self.team / "seats" / "builder-1").mkdir(parents=True)
+        self.config = root / "gitconfig"
+        if person:
+            self.config.write_text(
+                "[user]\n name = Test Person\n email = test@example.invalid\n[init]\n defaultBranch = main\n",
+                encoding="utf-8",
+            )
+        self.env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("GIT_", "AGENTTALK_"))}
+        self.env.update(GIT_CONFIG_GLOBAL=str(self.config), GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")
+        self.script = root / "new-project.ps1"
+        self.script.write_text(_block("new-project"), encoding="utf-8")
+        self.template = root / "starter-java.txt"
+        self.template.write_text(_block("starter-java"), encoding="utf-8")
+
+    def np(self, stage: str, stop: str = "", **params: str) -> subprocess.CompletedProcess:
+        values = {
+            "Stage": stage,
+            "Folder": self.folder,
+            "Scratch": self.scratch,
+            "Git": shutil.which("git"),
+            "Team": self.team,
+            "Template": self.template,
+            **params,
+        }
+        argv = [PWSH, "-NoProfile", "-NonInteractive", "-File", str(self.script)]
+        for key, value in values.items():
+            argv += [f"-{key}", str(value)]
+        if stop:
+            argv += ["-StopAfter", stop]
+        return subprocess.run(argv, env=self.env, capture_output=True, text=True, timeout=180)
+
+    def git(self, *args: str) -> str:
+        done = subprocess.run(["git", "-C", str(self.folder), *args], env=self.env, capture_output=True, text=True)
+        assert done.returncode == 0, f"git {args}: {done.stderr}"
+        return done.stdout.strip()
+
+    def write(self, name: str, text: str) -> None:
+        path = self.folder / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8", newline="\n")
+
+    def draft(self, **change: str) -> None:
+        """The assistant's part: the choices record (the proposals, with the person's changes) and the map."""
+        record = _block("template-choices")
+        for old, new in change.items():
+            line = old.replace("_", " ")
+            assert f"- {line}:" in record, line
+            record = re.sub(rf"(?m)^- {re.escape(line)}: .*$", f"- {line}: {new}", record)
+        self.write(CHOICES, record + "\n")
+        self.write(MAP, self.map("inferred"))
+
+    @staticmethod
+    def map(status: str) -> str:
+        row = (
+            f"| D1 | the service layer may not import the web layer | {status} | "
+            "choice: C2 blob <choices-blob>; wrong if a service imports a web class |"
+        )
+        return re.sub(r"(?m)^\| D1 \|.*$", lambda _m: row, _block("template-map")) + "\n"
+
+    def approval(self, proposed: str, independence: str = "same-vendor") -> None:
+        self.write(
+            "docs/profile/APPROVAL.md",
+            f"# Approval of the project map\n- Proposed commit: {proposed}\n"
+            "- Second reader's result: all rows hold\n- The person's words: \"yes\"\n"
+            f"- review_independence: {independence}\n",
+        )
+
+    def start(self, **change: str) -> str:
+        """init, draft and propose; returns the proposed commit."""
+        _ok(self.np("init"))
+        self.draft(**change)
+        out = _ok(self.np("propose"))
+        return re.search(r"proposed ([0-9a-f]{40})", out).group(1)
+
+    def confirm(self, proposed: str) -> str:
+        self.write(MAP, self.map("confirmed").replace("<choices-blob>", self.git("rev-parse", f"{proposed}:{CHOICES}")))
+        self.approval(proposed)
+        return re.search(r"approved ([0-9a-f]{40})", _ok(self.np("approve", Proposed=proposed))).group(1)
+
+    def deliver(self, **change: str) -> tuple[str, str]:
+        approved = self.confirm(self.start(**change))
+        out = _ok(self.np("starter", Approved=approved))
+        return approved, re.search(r"delivered ([0-9a-f]{40})", out).group(1)
+
+    def tree(self, rev: str) -> list[str]:
+        return self.git("ls-tree", "-r", "--name-only", rev).splitlines()
+
+
+@pytest.fixture
+def new(tmp_path_factory):
+    return New(tmp_path_factory.mktemp("n"))
+
+
+def _refused(done: subprocess.CompletedProcess, words: str, code: int = 2) -> None:
+    assert done.returncode == code, f"exit {done.returncode}\n{done.stdout}\n{done.stderr}"
+    assert words in done.stderr, done.stderr
+
+
+# ---------- the plan, the folder and the identity (8.2 steps 1 to 3)
+
+
+@needs_pwsh
+def test_a_declined_plan_changes_nothing_and_the_plan_names_what_it_will_do(new):
+    out = _ok(new.np("plan", Maven="C:/tools/mvn.cmd", JavaHome="C:/jdk"))
+    for words in (
+        "docs/profile/CHOICES.md",
+        "docs/profile/APPROVAL.md",
+        "pom.xml",
+        "git init",
+        "-Dmaven.repo.local",
+        str(new.scratch / "m2"),
+        "target",
+        "C:/tools/mvn.cmd",
+        "download",
+        "Nothing is installed",
+    ):
+        assert words in out, words
+    assert not new.folder.exists() and list(new.scratch.iterdir()) == [], "a plan is only read and shown"
+
+
+@needs_pwsh
+@pytest.mark.parametrize("where", ["non-empty", "in-team", "seat", "team-inside"])
+def test_a_folder_that_is_not_empty_or_is_in_the_team_is_refused_and_nothing_is_written(new, where):
+    if where == "non-empty":
+        new.folder.mkdir()
+        (new.folder / "notes.txt").write_text("mine", encoding="utf-8")
+    elif where == "in-team":
+        new.folder = new.team / "my-project"
+    elif where == "seat":
+        new.folder = new.team / "seats" / "builder-1" / "project"
+    else:
+        new.folder = new.root
+    before = sorted(p.relative_to(new.root).as_posix() for p in new.root.rglob("*") if ".git" not in p.parts)
+    _refused(new.np("init"), "folder")
+    assert before == sorted(p.relative_to(new.root).as_posix() for p in new.root.rglob("*") if ".git" not in p.parts)
+    assert not (new.folder / ".git").exists() and not any(new.scratch.iterdir())
+
+
+@needs_pwsh
+def test_the_identity_is_the_persons_own_or_set_for_this_repository_only_never_an_agent(tmp_path_factory):
+    bare = New(tmp_path_factory.mktemp("n"), person=False)  # no Git name or email anywhere
+    _refused(bare.np("init"), "name and email")
+    assert not bare.folder.exists(), "nothing is created before the identity is known"
+    for agent in ("Claude", "codex-bot", "agenttalk"):
+        _refused(bare.np("init", Name=agent, Email="p@example.invalid"), "agent")
+    _ok(bare.np("init", Name="Pat Doe", Email="pat@example.invalid"))
+    assert bare.git("config", "--local", "user.name") == "Pat Doe"
+    assert not bare.config.exists(), "the person's global Git configuration is never written"
+    # the person's configuration is used when it exists, and nothing is added to the repository
+    own = New(tmp_path_factory.mktemp("n"))
+    _ok(own.np("init"))
+    assert (
+        subprocess.run(
+            ["git", "-C", str(own.folder), "config", "--local", "user.name"], capture_output=True, env=own.env
+        ).returncode
+        == 1
+    )
+
+
+# ---------- the checks question and the unsupported choices (2.7)
+
+
+@needs_pwsh
+def test_accept_all_defaults_stops_at_the_checks_question_until_it_gets_its_own_yes(new):
+    _ok(new.np("init"))
+    new.draft()  # every proposal as written: the question is not answered
+    _refused(new.np("propose"), "accept all defaults does not answer the checks question")
+    assert (
+        subprocess.run(["git", "-C", str(new.folder), "rev-parse", "HEAD"], capture_output=True, env=new.env).returncode
+        != 0
+    )
+    new.draft(Checks_answer="smaller set")
+    proposed = re.search(r"proposed ([0-9a-f]{40})", _ok(new.np("propose"))).group(1)
+    record = _values(new.git("show", f"{proposed}:{CHOICES}"))
+    assert record["Checks answer"] == "smaller set" and record["Chosen"] == record["Configured"] == ", ".join(SMALLER)
+
+
+@needs_pwsh
+@pytest.mark.parametrize(
+    ("change", "choice"),
+    [
+        ({"Build": "Gradle"}, "Gradle"),
+        ({"Database": "PostgreSQL"}, "PostgreSQL"),
+        ({"Framework": "Quarkus"}, "Quarkus"),
+        ({"Split": "separate services"}, "separate services"),
+        ({"Tests": "TestNG"}, "TestNG"),
+        ({"Organisation": "functions only"}, "functions only"),
+    ],
+    ids=lambda v: v if isinstance(v, str) else None,
+)
+def test_a_confirmed_choice_the_starter_does_not_support_is_refused_plainly_and_no_default_is_written(
+    new, change, choice
+):
+    approved = new.confirm(new.start(Checks_answer="smaller set", **change))
+    done = new.np("starter", Approved=approved)
+    _refused(done, f"This starter does not support {choice}; nothing was substituted.", code=5)
+    assert new.git("rev-parse", "HEAD") == approved and new.tree("HEAD") == sorted(new.tree("HEAD"))
+    assert not any(p for p in new.tree("HEAD") if not p.startswith("docs/profile/")), "no starter, no default"
+    assert not (new.folder / "pom.xml").exists()
+
+
+@needs_pwsh
+@pytest.mark.parametrize(
+    ("change", "what"),
+    [
+        ({"Language": "Python", "Framework": "FastAPI", "Build": "pyproject.toml", "Tests": "pytest"}, "python"),
+        ({"Checks_answer": "full set"}, "full set"),
+    ],
+)
+def test_a_python_choice_or_the_full_check_set_ends_with_the_map_and_the_choices_and_the_fixed_sentence(
+    new, change, what
+):
+    change = {"Checks_answer": "smaller set", **change}
+    approved = new.confirm(new.start(**change))
+    done = new.np("starter", Approved=approved)
+    _refused(done, NO_STARTER, code=5)
+    assert "delivered" not in done.stdout + done.stderr.replace("no delivered revision", ""), (
+        "there is no delivered revision"
+    )
+    assert new.git("rev-parse", "HEAD") == approved
+    assert sorted(new.tree("HEAD")) == sorted(["docs/profile/APPROVAL.md", CHOICES, MAP])
+
+
+# ---------- the order: confirmation before code, approved and delivered
+
+
+@needs_pwsh
+def test_nothing_but_the_profile_exists_until_the_person_has_confirmed_and_the_starter_refuses_before(new):
+    proposed = new.start(Checks_answer="smaller set")
+    assert sorted(new.tree(proposed)) == sorted([CHOICES, MAP]), "the proposed commit holds no code"
+    assert f"choice: C2 blob {new.git('rev-parse', f'{proposed}:{CHOICES}')}" in new.git("show", f"{proposed}:{MAP}")
+    _refused(new.np("starter", Approved=proposed), "not approved")
+    new.write(MAP, new.map("confirmed").replace("<choices-blob>", "0" * 40))
+    _refused(new.np("approve", Proposed=proposed), "APPROVAL.md")  # no approval record yet
+    new.approval(proposed, independence="")
+    _refused(new.np("approve", Proposed=proposed), "review_independence")
+    new.approval("f" * 40)
+    _refused(new.np("approve", Proposed=proposed), "proposed commit")
+    assert new.git("rev-parse", "HEAD") == proposed and not (new.folder / "pom.xml").exists()
+
+
+@needs_pwsh
+def test_code_written_before_the_person_confirmed_stops_the_proposal(new):
+    _ok(new.np("init"))
+    new.draft(Checks_answer="smaller set")
+    new.write("src/main/java/App.java", "class App {}")
+    _refused(new.np("propose"), "before the person has confirmed anything")
+    assert (
+        subprocess.run(["git", "-C", str(new.folder), "rev-parse", "HEAD"], capture_output=True, env=new.env).returncode
+        != 0
+    )
+
+
+@needs_pwsh
+@pytest.mark.parametrize("organisation", ["function-first", "layers-only"])
+def test_the_starter_descends_from_the_approval_with_the_same_map_and_nothing_changed_in_the_profile(new, organisation):
+    approved, delivered = new.deliver(Checks_answer="smaller set", Organisation=organisation)
+    assert approved != delivered and new.git("rev-parse", "HEAD") == delivered
+    subprocess.run(["git", "-C", str(new.folder), "merge-base", "--is-ancestor", approved, delivered], check=True)
+    assert new.git("rev-parse", f"{approved}:{MAP}") == new.git("rev-parse", f"{delivered}:{MAP}")
+    assert new.git("diff", "--name-only", approved, delivered, "--", "docs/profile") == ""
+    assert "docs/profile/APPROVAL.md" in new.tree(approved) and not any(p == "pom.xml" for p in new.tree(approved))
+    assert new.git("rev-list", "--parents", "-n", "1", delivered).split()[1] == approved, (
+        "one commit on top of the approval"
+    )
+    layout = "app/greeting/service/" if organisation == "function-first" else "app/service/"
+    assert any(layout in p for p in new.tree(delivered)) and "pom.xml" in new.tree(delivered)
+    assert {new.git("log", "-1", "--format=%an <%ae>", rev) for rev in (approved, delivered)} == {
+        "Test Person <test@example.invalid>"
+    }
+    assert new.git("status", "--porcelain") == ""
+    assert "nothing to do" in _ok(new.np("starter", Approved=approved)), "a rerun finds the starter in place"
+
+
+@needs_pwsh
+def test_a_run_cut_short_resumes_and_a_leftover_that_is_not_the_wizards_own_is_refused(new):
+    done = new.np("init", stop="init")
+    assert done.returncode == 99 and (new.folder / ".git").exists()
+    _ok(new.np("init"))  # the folder holds the wizard's own work, recorded before it was made: resume
+    new.draft(Checks_answer="smaller set")
+    proposed = re.search(r"proposed ([0-9a-f]{40})", _ok(new.np("propose"))).group(1)
+    approved = new.confirm(proposed)
+    assert new.np("starter", stop="starter-written", Approved=approved).returncode == 99
+    assert (new.folder / "pom.xml").exists() and new.git("rev-parse", "HEAD") == approved
+    (new.folder / "pom.xml").write_text("someone else's", encoding="utf-8")
+    _refused(new.np("starter", Approved=approved), "pom.xml")
+    (new.folder / "pom.xml").unlink()
+    delivered = re.search(r"delivered ([0-9a-f]{40})", _ok(new.np("starter", Approved=approved))).group(1)
+    assert new.git("rev-parse", "HEAD") == delivered and new.git("status", "--porcelain") == ""
+
+
+@needs_pwsh
+@pytest.mark.parametrize("kind", ["claude", "codex"])
+def test_every_seat_holds_the_starter_the_same_map_and_the_delivered_revision(tmp_path_factory, kind):
+    new = New(tmp_path_factory.mktemp("n"))
+    approved, delivered = new.deliver(Checks_answer="smaller set")
+    world = World(tmp_path_factory.mktemp("w"), kind)
+    world.source, world.sha, world.map_blob = new.folder, delivered, new.git("rev-parse", f"{delivered}:{MAP}")
+    from test_project_setup_wizard import script
+
+    script(world.root)
+    out = _ok(world.run(Approved=approved))
+    assert delivered in out
+    assert world.head(world.seat) == delivered and world.git(world.seat, "rev-parse", f"HEAD:{MAP}") == world.map_blob
+    for path in new.tree(delivered):
+        assert (world.seat / path).is_file(), path
+    assert (world.seat / world.team).read_bytes() == world.w8, "the team's rules are kept next to the project"
+
+
+# ---------- the checks of the starter, the negative check, the missing tool
+
+
+def _starter_project(tmp_path_factory, organisation: str = "function-first"):
+    new = New(tmp_path_factory.mktemp("n"))
+    new.deliver(Checks_answer="smaller set", Organisation=organisation)
+    check = new.root / "starter-check.ps1"
+    check.write_text(_block("starter-check"), encoding="utf-8")
+    return new, check
+
+
+def _check(new: New, check: Path, negative: bool = False, maven: Path = MAVEN, java: Path = JAVA_HOME):
+    argv = [
+        PWSH,
+        "-NoProfile",
+        "-NonInteractive",
+        "-File",
+        str(check),
+        "-Project",
+        str(new.folder),
+        "-Maven",
+        str(maven),
+        "-JavaHome",
+        str(java),
+        "-Repo",
+        str(m2()),
+        "-Scratch",
+        str(new.scratch),
+    ]
+    return subprocess.run(
+        argv + (["-Negative"] if negative else []), env=new.env, capture_output=True, text=True, timeout=900
+    )
+
+
+_M2: list[Path] = []
+
+
+def m2() -> Path:
+    """One Maven repository for the whole run, in a scratch folder, never the person's own."""
+    if not _M2:
+        base = Path(os.environ.get("AGENTTALK_SCRATCH") or Path(__file__).resolve().parents[1] / ".pytest_cache")
+        _M2.append(base / "project-setup-m2")
+    return _M2[0]
+
+
+@needs_pwsh
+@pytest.mark.parametrize("what", ["no-jdk", "no-maven"])
+def test_a_missing_tool_is_reported_as_a_missing_tool_not_as_a_broken_rule(tmp_path_factory, what):
+    new, check = _starter_project(tmp_path_factory)
+    done = (
+        _check(
+            new,
+            check,
+            negative=True,
+            maven=Path("C:/no/such/mvn.cmd"),
+            java=Path("C:/no/such/jdk") if what == "no-jdk" else JAVA_HOME,
+        )
+        if what == "no-jdk" or JAVA_HOME.is_dir()
+        else None
+    )
+    if done is None:
+        pytest.skip("a real JDK is needed to reach the Maven check")
+    assert (
+        done.returncode == 4
+        and "MISSING TOOL" in done.stderr
+        and ("JDK" if what == "no-jdk" else "Maven") in done.stderr
+    )
+    assert "D1" not in done.stdout + done.stderr, "a missing tool must never look like a rule failure"
+    assert not (new.folder / "target").exists()
+
+
+@needs_build_tools
+@pytest.mark.parametrize("organisation", ["function-first", "layers-only"])
+def test_the_configured_checks_pass_and_equal_the_choices_record_and_the_negative_fixture_fails_for_its_rule(
+    tmp_path_factory, organisation
+):
+    new, check = _starter_project(tmp_path_factory, organisation)
+    done = _check(new, check)
+    assert done.returncode == 0, f"{done.stdout}\n{done.stderr}"
+    ran = re.findall(r"(?m)^RAN: (\w+)", done.stdout)
+    pom = (new.folder / "pom.xml").read_text(encoding="utf-8")
+    configured = [
+        name
+        for name, marker in (
+            ("spotless", "spotless-maven-plugin"),
+            ("archunit", "archunit-junit5"),
+            ("junit", "spring-boot-starter-test"),
+        )
+        if marker in pom
+    ]
+    record = _values(new.git("show", f"HEAD:{CHOICES}"))
+    assert ran == configured == SMALLER == record["Configured"].split(", ") == record["Chosen"].split(", ")
+    assert new.git("status", "--porcelain") == "", "the build writes only the ignored target folder"
+    negative = _check(new, check, negative=True)
+    assert negative.returncode == 0, f"{negative.stdout}\n{negative.stderr}"
+    assert (
+        "failed for rule D1" in negative.stdout and "D1: the service layer may not use the web layer" in negative.stdout
+    )
+    assert any(p.startswith("fixtures/") and "BadService" in p for p in new.tree("HEAD")) and not any(
+        p.startswith("src/") and "Bad" in p for p in new.tree("HEAD")
+    )
+    assert new.git("status", "--porcelain") == ""
+    again = _check(new, check)  # the negative run left nothing behind that would break the normal one
+    assert again.returncode == 0, again.stdout
+
+
+@needs_build_tools
+def test_a_negative_check_that_passes_or_fails_for_another_reason_is_not_reported_as_the_rule_working(tmp_path_factory):
+    new, check = _starter_project(tmp_path_factory, "layers-only")
+    fixture = (
+        new.folder
+        / "fixtures"
+        / "forbidden-import"
+        / "java"
+        / "com"
+        / "example"
+        / "app"
+        / "fixture"
+        / "service"
+        / "BadService.java"
+    )
+    fixture.write_text(
+        fixture.read_text(encoding="utf-8") + "\nthis is not java\n", encoding="utf-8"
+    )  # fails to compile: not for D1
+    other = _check(new, check, negative=True)
+    assert other.returncode == 7 and "ANOTHER REASON" in other.stderr and "failed for rule" not in other.stdout
+    fixture.write_text(
+        "package com.example.app.fixture.service;\n\npublic class BadService {}\n", encoding="utf-8"
+    )  # no import: the rule never fires
+    passed = _check(new, check, negative=True)
+    assert passed.returncode == 6 and "DID NOT FAIL" in passed.stderr

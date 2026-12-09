@@ -219,4 +219,5 @@ def test_a_wheel_built_from_the_sdist_carries_the_pages_and_doctor_finds_them_of
     assert "docs/PROJECT-SETUP-WIZARD.md" in sections[0]  # both lead skills name it among the lead documents
     marked = re.findall(r"<!-- project-setup:([a-z-]+) -->", wizard.read_text(encoding="utf-8"))
     assert {"handover", "target-rule", "confirm-check", "template-map", "template-reader-brief", "template-answers",
-            "template-route-note", "template-approval", "template-journal"} <= set(marked)
+            "template-route-note", "template-approval", "template-journal", "new-project", "starter-java",
+            "starter-check", "template-choices"} <= set(marked)
