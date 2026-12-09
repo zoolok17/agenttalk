@@ -782,6 +782,7 @@ def _defaults() -> dict:
 RULE_COMPANY_TABLE = "**Your human confirms the whole table once, explicitly:**"
 RULE_UNSURE = "never a guess"
 RULE_ONE_COMPANY = "**One company behind both tools is one vendor:**"
+RULE_MAYBE_SAME = "**An unconfirmed company may be the same one:**"  # an unverified row, or other for both tools
 
 
 def _proposed(seat: str) -> str:  # W6 proposes the tool's own company
@@ -791,17 +792,26 @@ def _proposed(seat: str) -> str:  # W6 proposes the tool's own company
 # Where the guide hands out the single-vendor branch, each place's own instruction for a mixed team whose confirmed
 # companies match (W6): the plan's mark (W7), the plan's review rule (W7), and the files' blocks and mark (W13).
 SAME_COMPANY = {
-    "plan mark": "and for a mixed one whose confirmed companies match (W6), the words",
-    "review rule": '"review by the other tool" only for a mixed team whose companies differ',
-    "files": "a mixed one whose confirmed companies match included (W6), replace the line",
+    "plan mark": "and for a mixed one whose companies are not confirmed different (W6), the words",
+    "review rule": '"review by the other tool" only for a mixed team whose companies are all confirmed and differ',
+    "files": "a mixed one whose companies are not confirmed different included (W6), replace the line",
+}
+# The same rule said plainly where the branch is chosen in prose, and how to leave it (W6), each once.
+PLAIN = {
+    "W1a": "takes the mixed team's branch only when W6's table confirms every seat's company",
+    "W6": RULE_MAYBE_SAME,
+    "leave": "To leave that branch, your human confirms the companies, and you redo the plan.",
+    "W12": "single-vendor too when W6's table does not confirm different companies",
 }
 
 
 def _single_vendor(shape: dict, companies: dict | None = None, place: str = "files") -> bool:
-    """One tool only, or (W6) the confirmed table names one company for a Claude Code seat and a Codex seat and
-    `place`'s own instruction gives such a team the single-vendor branch."""
+    """One tool only, or (W6) the table does not confirm different companies for the Claude Code and Codex seats (the
+    same company, or one that may be: unverified, or other for both), and `place`'s own instruction says so."""
     named = [{c for s, c in (companies or {}).items() if s.startswith("codex") == codex} for codex in (False, True)]
-    one_company = RULE_ONE_COMPANY in _prose() and bool(named[0] & named[1] - {"other", "unverified"})
+    maybe = RULE_MAYBE_SAME in _prose()
+    same = named[0] & named[1] - {"unverified"} - (set() if maybe else {"other"})
+    one_company = RULE_ONE_COMPANY in _prose() and (bool(same) or (maybe and "unverified" in named[0] | named[1]))
     return shape["Team"] in ("Claude only", "Codex only") or (one_company and SAME_COMPANY[place] in _prose())
 
 
@@ -1179,24 +1189,39 @@ def test_1_an_unsure_answer_is_recorded_as_unverified_never_a_guess(answer, lead
     assert sentence and set(re.findall(r"`([a-z]+)`", sentence.group(1))) == work_tags.MODEL_VENDORS
 
 
-def test_7_one_company_behind_both_tools_makes_the_team_single_vendor_before_the_yes(tmp_path, capsys) -> None:
-    """The maintainers' decision: one provider behind two tools is one vendor, so W12 applies. W7 (the plan's mark and
-    review rule) and W13 (every block and the mark) each say so themselves, once; the helpers follow each place."""
+NOT_CONFIRMED_DIFFERENT = {  # changes to the proposed table that leave the companies not confirmed different
+    "one company for every seat": dict.fromkeys(
+        ["claude-lead", "claude-dev-1", "claude-dev-2", "codex-rev"], "anthropic"
+    ),
+    "the Codex reviewer unverified": {"codex-rev": "unverified"},  # the reviewer's probe on ec64fe5c
+    "a Claude builder unverified": {"claude-dev-1": "unverified"},
+    "other for both tools": {"claude-dev-1": "other", "codex-rev": "other"},
+}
+
+
+@pytest.mark.parametrize("case", list(NOT_CONFIRMED_DIFFERENT))
+def test_7_companies_not_confirmed_different_make_the_team_single_vendor_before_the_yes(case, tmp_path, capsys):
+    """The maintainers' decisions: one provider behind two tools is one vendor, and an unconfirmed company may be the
+    same one, so W12 applies until the person confirms different companies. W7 (the plan's mark and review rule) and
+    W13 (every block and the mark) each say so themselves, once; the helpers follow each place."""
     shape = _table("shapes")[0]
-    companies = dict.fromkeys((name.strip() for name in shape["Seats"].split(",")), "anthropic")
+    companies = {name.strip(): _proposed(name.strip()) for name in shape["Seats"].split(",")}
+    companies |= NOT_CONFIRMED_DIFFERENT[case]
     plan = _plan(shape, companies)
-    assert "(not verified)" in plan and "Reviews on this single-vendor team" in plan and "codex-rev: anthropic" in plan
-    assert "Reviews on this single-vendor team" not in _plan(shape)
+    assert "(not verified)" in plan and "Reviews on this single-vendor team" in plan, plan
+    assert f"codex-rev: {companies['codex-rev']}" in plan
+    assert "Reviews on this single-vendor team" not in _plan(shape)  # all confirmed and different: mixed
     team = tmp_path / "team one"
     team.mkdir()
     lead = Lead(capsys, team, tmp_path / "skills", shape=shape, companies=companies)
-    assert lead.walk() == "built" and _roster(team)["model_vendor"]["codex-rev"] == "anthropic"
+    assert lead.walk() == "built" and _roster(team)["model_vendor"]["codex-rev"] == companies["codex-rev"]
     blocks = [_lead_folder(team) / _instruction_name(lead.lead)]
     blocks += [team / "seats" / seat / _instruction_name(seat) for seat in lead.seats]
     for path in [team / "TEAM-POLICY.md", *blocks]:
         assert "Reviews on this single-vendor team" in path.read_text(encoding="utf-8"), path
     assert "(not verified)" in (team / "TEAM-POLICY.md").read_text(encoding="utf-8")
     assert [_prose().count(phrase) for phrase in SAME_COMPANY.values()] == [1, 1, 1]  # each place says it itself, once
+    assert {place: _prose().count(phrase) for place, phrase in PLAIN.items()} == dict.fromkeys(PLAIN, 1)
 
 
 def test_1_install_skills_shows_its_destinations_first_and_installs_only_into_them(lead) -> None:
