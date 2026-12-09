@@ -40,10 +40,43 @@ class HidingFileIO(io.FileIO):
         raise io.UnsupportedOperation("raw fileno is hidden")
 
 
-raw_type = HidingFileIO if sys.argv[1] == "hide-both" else io.FileIO
-raw = raw_type(2, "wb", closefd=False)
-writer = io.BufferedWriter(raw) if sys.argv[1] == "plain" else HidingWriter(raw)
-sys.stderr = io.TextIOWrapper(writer, encoding="utf-8", line_buffering=True)
+class NoRawBuffer:
+    def __init__(self):
+        self.writer = io.BufferedWriter(io.FileIO(2, "wb", closefd=False))
+
+    def fileno(self):
+        return self.writer.fileno()
+
+    def write(self, data):
+        return self.writer.write(data)
+
+    def flush(self):
+        self.writer.flush()
+
+
+class NoRawStderr:
+    encoding = "utf-8"
+    errors = "strict"
+    line_buffering = True
+
+    def __init__(self):
+        self.buffer = NoRawBuffer()
+
+    def write(self, text):
+        self.buffer.write(text.encode("utf-8"))
+        return len(text)
+
+    def flush(self):
+        self.buffer.flush()
+
+
+if sys.argv[1] == "no-raw":
+    sys.stderr = NoRawStderr()
+else:
+    raw_type = HidingFileIO if sys.argv[1] == "hide-both" else io.FileIO
+    raw = raw_type(2, "wb", closefd=False)
+    writer = io.BufferedWriter(raw) if sys.argv[1] == "plain" else HidingWriter(raw)
+    sys.stderr = io.TextIOWrapper(writer, encoding="utf-8", line_buffering=True)
 with wrapper_logs.installed_standard_streams_from_environment(expected_nonce={NONCE!r}):
     sys.stderr.write({LINE!r})
 sys.exit({OWN_EXIT})
@@ -210,9 +243,20 @@ def test_buffer_raw_property_failure_keeps_buffered_output(tmp_path, error, oute
     tee = wrapper_logs.BoundedStreamTee(stream, tmp_path / "stderr.log", raw_original=True)
     tee.write(LINE)
     stream.flush()
-    assert bytes(sink.data) == LINE.encode()
-    assert tee._raw is None and tee._raw_only is False
+    # AttributeError from a property is indistinguishable from a missing attribute.
+    if outer_fileno and error is AttributeError:
+        assert bytes(sink.data) == b""
+        assert tee._raw is None and tee._raw_only is True
+    else:
+        assert bytes(sink.data) == LINE.encode()
+        assert tee._raw is None and tee._raw_only is False
     stream.close()
+
+
+def test_a_buffer_without_raw_over_a_closed_pipe_keeps_child_exit_code(tmp_path):
+    logs, child = run_child(tmp_path, open_pipe=False, writer="no-raw")
+    assert (logs / ".committed").exists()
+    assert child.returncode == OWN_EXIT, f"exit {child.returncode}, expected the child's own {OWN_EXIT}"
 
 
 def test_hidden_fileno_on_fileio_subclass_keeps_child_exit_code(tmp_path):

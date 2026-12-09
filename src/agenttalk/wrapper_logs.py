@@ -263,7 +263,7 @@ class BoundedStreamTee:
         raw = None
         if raw_original:
             try:
-                raw = buffer if isinstance(buffer, io.RawIOBase) else buffer.raw
+                raw = buffer if isinstance(buffer, io.RawIOBase) else getattr(buffer, "raw", None)
                 # A FileIO may hide its fileno but still be a real OS stream.
                 if isinstance(raw, io.FileIO):
                     os_stream = True
