@@ -146,3 +146,23 @@ def test_pytest_capture_still_receives_the_text(tmp_path, capsys):
     with wrapper_logs.installed_standard_streams_from_environment(env_for(tmp_path), expected_nonce=NONCE):
         sys.stderr.write(LINE)
     assert capsys.readouterr().err == LINE
+
+
+def test_hidden_buffer_with_descriptor_raw_writes_immediately(tmp_path):
+    """A raw adapter with its own descriptor is selected even when the buffer hides it."""
+
+    class DescriptorRaw(_MemoryRaw):
+        def __init__(self, target):
+            super().__init__()
+            self.target = target
+
+        def fileno(self):
+            return self.target.fileno()
+
+    with (tmp_path / "descriptor").open("wb") as target:
+        sink = DescriptorRaw(target)
+        stream = io.TextIOWrapper(_HidingMemoryWriter(sink), encoding="utf-8")
+        tee = wrapper_logs.BoundedStreamTee(stream, tmp_path / "stderr.log", raw_original=True)
+        tee.write("without a newline")
+        assert bytes(sink.data) == b"without a newline"
+        stream.close()
