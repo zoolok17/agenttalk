@@ -36,7 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **The first-team wizard stops before any change when something would leave you with a half-built team, and its
-  checks and hand-over now match what the team can do (#PR).** Before, several problems were found only after the
+  checks and hand-over now match what the team can do (#1055).** Before, several problems were found only after the
   wizard had made the team's message store, and from then on every retry was refused, because the wizard builds only
   in an empty folder: an agenttalk version other than the README's release, a Git that answers its version but cannot
   really work, a Git setting in your terminal that sends Git to another project, and a lead name long enough to make
