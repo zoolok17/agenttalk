@@ -59,6 +59,16 @@ Spend effort top-down; a naming nit on broken data flow is wasted effort.
       remove each `executed` line's protection and see its command fail, and name the
       principle (`S<n>`) each finding breaks (see the last section of
       [`references/security.md`](references/security.md)).
+- [ ] **Misleading success** (only where the change adds or alters a check, gate,
+      validation or workflow step): look for one plausible way someone could follow the
+      visible instructions, or get a passing result, while the intended outcome is still
+      unmet; no guess about anyone's motive is needed. "Closed by the change" or "none found"
+      is a valid result: say what you inspected and why it covers the outcome. A path you can
+      show (quote the lines or run it) that the author closed neither with a simpler correct
+      default nor with a proportionate check is a finding. Where no tool can enforce the
+      outcome, list the remaining human judgment in `residual_risk`; that is a disposition,
+      not a defect. Check that a refusal still lets legitimate work through and says how to
+      proceed.
 - [ ] **Targeted performance** on hot paths only: N+1 queries, missing batching,
       unbounded caches/queues, leaked handles/connections across success AND error
       paths, obviously wrong complexity. Don't flag speculative micro-optimizations.
