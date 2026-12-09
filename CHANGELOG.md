@@ -12,6 +12,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A changed check or workflow is now examined for ways to pass without doing its job (#1047).** Before, the
+  coding skills asked whether tests fail when the code breaks, but not whether a changed check, gate or workflow step
+  could be satisfied, by mistake or by a shortcut, while the real goal stayed unmet. Now `craft-code` asks the
+  builder of such a change to look for one plausible way to get a passing result without the outcome. If the change
+  already closes it, or none is found after a bounded look, the builder says what was inspected; otherwise the
+  correct way is made the simpler one, or one proportionate check is added. `review-code` asks the reviewer to look
+  for the same, and to report a finding only for a path that can be shown and was left open. Where no tool can
+  enforce the outcome, the remaining judgment is written down, which is an accepted result, and a refusal must still
+  let legitimate work through and say how to proceed. It applies only to the changed check or workflow, adds no new
+  step, field or review round, and changes no product code. Technical: one bullet each in
+  `skills/devkit/craft-code/SKILL.md` (WHILE) and `skills/devkit/review-code/SKILL.md` (VERIFY).
 - **A warning helps spot a missing waiting request (#1022).** Before, a `waiting_on` value with no live request was
   accepted silently and could leave an unresolved reminder. Now the message still sends and a warning points out values
   not found in live history; an unopened or archived request can also cause the warning.
