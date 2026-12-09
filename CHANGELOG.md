@@ -35,6 +35,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The first-team wizard stops before any change when something would leave you with a half-built team, and its
+  checks and hand-over now match what the team can do (#1055).** Before, several problems were found only after the
+  wizard had made the team's message store, and from then on every retry was refused, because the wizard builds only
+  in an empty folder: an agenttalk version other than the README's release, a Git that answers its version but cannot
+  really work, a Git setting in your terminal that sends Git to another project, and a lead name long enough to make
+  the team folder too long. Now the wizard checks these first and stops before any change. It goes on only with
+  exactly the README's release. For a team with a Codex seat it first tries Git in a throwaway folder inside the
+  computer's temporary folder and removes that folder again. It stops on any of agenttalk's Git repository settings,
+  even an empty one, and names the setting but never its value; the team's start script does the same. Its length
+  check counts the deepest folder the team builds, your own name included. Each build command must now succeed, or
+  the wizard names the failed command and starts nothing, and the start script checks every seat's folder before it
+  starts any seat. Before the plan, a read-only check lists instruction files such as `CLAUDE.md` in the folders
+  above the team folder (Claude Code reads them too); it follows no link, reports a place it could not read as "not
+  checked", changes no file, and leaves the choice to you. Each seat's instructions now carry your own answer to
+  "what may agents do without asking", word for word. The guide names every place a Codex seat may write: its own
+  folder, the folders its launch line adds and the computer's temporary folders. The final check counts only the
+  seats the start script starts, not you, the lead. The hand-over says what to do after a reboot: first start the
+  lead, then the team, then ask the lead to check it. Technical details: `docs/LEAD-SETUP-BRIEF.md`, section "Run the
+  first-team wizard"; no product code changed.
 - **Wrapped seats can see an older unsent task draft on a later turn (#1015).** Before, a completed draft written during a later turn could stay unsent while the operator received an alert. Now a continuous wrapper can remind the seat on its next eligible ordinary turn, so the seat can inspect and send the completed answer itself. The reminder is snapshot advice; unknown evidence gets no ready command. An ignored draft or one unresolved for 30 minutes can still prompt an operator notice. A same-turn draft written alongside an accepted reply remains a superseded trace, and a later broadcast recipient's draft still falls back to an operator notice.
 
 - **Replacement work stays open (#1015).** Thread and currentness views now point to an open replacement while reminding you that the old request remains open. A replacement task also reminds its requester to rescind the old request if the old work must stop.

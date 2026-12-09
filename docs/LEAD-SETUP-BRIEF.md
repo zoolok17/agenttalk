@@ -213,8 +213,13 @@ What you propose depends on the confirmed assistants:
 > **Tell your human:** "Which README did you install agenttalk from? Please give me the README file, or copy me its
 > install line."
 
-- The install line names the release, for example `@v0.106.0`. Compare that release with the version
-  `agenttalk --version` printed.
+- The install line names the release, for example `@v0.106.0`. **The version must be that release exactly:**
+  `agenttalk --version` must print `agenttalk` and the release without its leading `v` (`agenttalk 0.106.0` for
+  `@v0.106.0`). An older or a newer version stops the wizard at this step, and so does a version command that failed,
+  printed nothing or printed anything else: tell your human which release the README names and what the command
+  answered, and that installing that release is their step. Change nothing.
+- If your human declined W1's checks, W3 runs the version command first and makes this comparison there, before its
+  other two commands.
 - Never fetch anything to find out.
 - **No README and no install line, or two that disagree:** say that the comparison was not possible and stop the
   wizard at this step. Do not use the package's own version, or the tested-versions list of this brief, in its place.
@@ -226,8 +231,8 @@ What you propose depends on the confirmed assistants:
 
 **If your human said no in W1, ask again here.** These lines start agenttalk:
 
-> **Tell your human:** "To see where agenttalk runs and whether a team store already exists, I need to run agenttalk
-> twice, with the commands below. It only reads. May I?"
+> **Tell your human:** "To check agenttalk's version against the README, see where agenttalk runs and whether a team
+> store already exists, I need to run agenttalk three times, with the commands below. It only reads. May I?"
 
 If the answer is no again, run nothing and stop the wizard here: tell your human that the wizard cannot go on without
 these facts, and that the manual route (step 1 on) sets up a team by hand.
@@ -235,11 +240,14 @@ these facts, and that the manual route (step 1 on) sets up a team by hand.
 <!-- wizard:facts -->
 ```powershell
 Set-Location -LiteralPath '<team>'
+& $env:AGENTTALK_PY -I -m agenttalk --version
 & $env:AGENTTALK_PY -I -m agenttalk doctor
 & $env:AGENTTALK_PY -I -m agenttalk whoami
 ```
 
 - Run them in the team folder or, if it does not exist yet, in its nearest existing parent folder.
+- **The version line runs here only if your human declined it in W1** (otherwise W1 ran it and W2 compared it): run
+  it first and compare as W2 says; if the version is not the README's release, stop there, before the other two.
 - `doctor` prints the `module path`: where this agenttalk runs from. Ask your human whether that is the environment
   they meant.
 - `whoami` prints the `root` of a store that already exists in or above that folder. "not initialized" means there
@@ -250,6 +258,64 @@ Set-Location -LiteralPath '<team>'
 - **A separate user account is not isolation by itself.** If the team runs in its own account, tell your human to
   check which folders outside that account's own profile it can write to (another drive's root can be writable for
   every account). This wizard reports and checks nothing about it.
+
+**Instruction files above the team folder.** Claude Code also reads instruction files in every folder above the one
+it starts in, so a file above `<team>` reaches every Claude seat and you. Run this block; it only looks (it opens,
+moves or changes no file and starts no program) and you carry the two lines it prints into the plan (W7). It checks
+the team folder's path first, as W8 does: a path that is not a full path on a local drive written the way Windows
+writes it (a relative or network path, a `.` or `..` part, a short 8.3 name, a network drive or a drive whose kind
+could not be checked) is refused before
+anything is looked up, so a network share is never contacted. From the drive down, it looks in each folder above `<team>` for `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`,
+`.claude\CLAUDE.md` and `.claude\rules` (Codex reads an `AGENTS.md` above only when a seat's Git repository starts
+above it; that is from the vendors' documentation, not checked here). Like W8 it follows no link: a link, and a place
+it could not read, is listed as not checked, and for a folder on the way, so is everything below it; neither is "none
+found". Finding a file does not stop the wizard. This is not proof that every instruction or setting a tool reads was
+found: your human's own user-wide settings, and anything a tool reads from elsewhere, are not looked at.
+
+<!-- wizard:files-above -->
+```powershell
+$Team = '<team>'
+# The team folder's path first, as W6 asks and W8 checks, before anything is looked up: a full path on a local drive,
+# written the way Windows writes it. Nothing is resolved and no link is followed; a network path is never touched.
+$Parts = @($Team -split '[\\/]')
+# The drive's kind must be known, as in W8: a drive Windows does not report (or a failed query) is never looked at.
+$Drive = try { Get-PSDrive -Name $Team.Substring(0, 1) -PSProvider FileSystem -ErrorAction Stop } catch { $null }
+$Why = if (-not [System.IO.Path]::IsPathFullyQualified($Team) -or $Team -match '^[\\/]') { 'it is not a full path on a drive' }
+    elseif ($Parts -contains '.' -or $Parts -contains '..') { 'it has a . or .. part' }
+    elseif ($Parts -match '~') { 'it is a short (8.3) name' }
+    elseif ($Team -match '[\\/]$' -or $Team -ne [System.IO.Path]::GetFullPath($Team)) { 'it is not written the way Windows writes a full path' }
+    elseif (-not $Drive) { 'the kind of its drive could not be checked' }
+    elseif ("$($Drive.DisplayRoot)" -match '^[\\/]{2}') { 'it is on a network drive' }
+if ($Why) { throw "The team folder $Team cannot be used: $Why. Nothing was looked up; give the team folder's full, long path on a local drive (W6)." }
+$Found = @(); $Unchecked = @()
+# What is at a path, without following a link: none, link, unreadable or there.
+function Get-Kind([string]$Path) {
+    $Item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue -ErrorVariable Problem
+    if ($Problem -and $Problem[0].Exception -isnot [System.Management.Automation.ItemNotFoundException]) { return 'unreadable' }
+    if (-not $Item) { return 'none' }
+    if ($Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { return 'link' }
+    'there'
+}
+$Above = @()
+for ($Up = [System.IO.Path]::GetDirectoryName($Team); $Up; $Up = [System.IO.Path]::GetDirectoryName($Up)) { $Above = @($Up) + $Above }
+foreach ($Folder in $Above) {
+    $Kind = Get-Kind $Folder
+    if ($Kind -eq 'none') { break }  # a missing folder: nothing below it exists either
+    if ($Kind -ne 'there') { $Unchecked += "$Folder ($(if ($Kind -eq 'link') { 'a link, not followed' } else { 'it could not be read' }), and nothing below it was looked at)"; break }
+    $Claude = 'none'
+    foreach ($Name in 'CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', '.claude', '.claude\CLAUDE.md', '.claude\rules') {
+        if ($Name -like '.claude\*' -and $Claude -ne 'there') { continue }
+        $Path = Join-Path $Folder $Name
+        $Kind = Get-Kind $Path
+        if ($Name -eq '.claude') { $Claude = $Kind }
+        if ($Kind -eq 'link') { $Unchecked += "$Path (a link, not followed)" }
+        elseif ($Kind -eq 'unreadable') { $Unchecked += "$Path (it could not be read)" }
+        elseif ($Kind -eq 'there' -and $Name -ne '.claude') { $Found += $Path }
+    }
+}
+"Instruction files above $($Team): " + $(if ($Found) { $Found -join '; ' } else { 'none found' })
+'Not checked: ' + $(if ($Unchecked) { $Unchecked -join '; ' } else { 'nothing' })
+```
 
 ### W4. The ten team questions
 
@@ -355,7 +421,13 @@ Write out, before you change anything:
 - the exact launch line of each seat, with its full program path and, for a Claude seat, its `--permission-mode`,
   and what that line allows (a Codex seat can also write in the computer's temporary folders: say so);
 - for any team other than the mixed one, the words "not verified" next to the team's shape;
-- for a single-vendor team, the review rule of W12, including the approval line.
+- for a single-vendor team, the review rule of W12, including the approval line;
+- the two lines of W3's files-above block. When they name a file, say that every Claude seat and you will also read
+  it, and that your human decides: move it themselves, choose another team folder, or go on with it. When they name a
+  place that was not checked, say so; it is not "none found". Never move, edit or overwrite such a file yourself.
+  **Whenever the team folder changes before the yes, run W3's files-above block again** for the new folder (in W6, or
+  here when your human chooses another one), and put its two new lines in the plan in place of the old ones: the list
+  of another folder never goes into the plan.
 
 <!-- wizard:plan -->
 ```text
@@ -368,18 +440,23 @@ Commands, in order: <commands>
 Files: <files>
 Folders a seat may write to: <folders>
 Launch lines: <launch lines>
+Instruction files above the team folder: <files above>
 Nothing is set up and nothing is started until you say yes.
 ```
 
 Leave out the `(<mark>)` when the mark is "none". `<review rule>` is "review by the other tool" for a mixed team, and the
 single-vendor block of W13 for a single-vendor team. `<notes>` is the Codex-lead note of W12 for a team with a Codex
-lead, and "none" otherwise. Then wait for your human's yes. A yes to the plan is not permission for
+lead, and "none" otherwise. `<files above>` is the two lines of W3's files-above block, with your human's decision
+when they name a file or a place that was not checked. Then wait for your human's yes. A yes to the plan is not permission for
 any seat, or for you, to widen a permission.
 
 ### W8. Build, only after the yes
 
 **Before anything else, check the folders.** Run this block with one `$Folders['<seat>']` line for each
-seat, with `<team>\seats\<seat>` in place of `<seat folder>`. It stops if a folder above the team folder, the team
+seat, with `<team>\seats\<seat>` in place of `<seat folder>`. **Git's repository settings:** it stops first if one of
+agenttalk's own Git repository settings (the block names them) is set in your terminal, even empty, because Git
+would then work on the repository it names instead of each seat's own; it names the setting, never its value, and
+your human clears it before you run the check again. It stops if a folder above the team folder, the team
 folder itself, `<team>\seats`, `<team>\lead` or a seat's
 folder, or a folder the team writes in or the start script grants (`<team>\.agenttalk`, `<team>\logs`,
 `<team>\pids`, the scratch root next to the team folder and each seat's scratch folder), already exists as a link to
@@ -388,6 +465,11 @@ never follow, remove or change a link.
 
 <!-- wizard:folder-check -->
 ```powershell
+# Git's repository settings (agenttalk's own list): one of them set, even empty, sends Git to another repository than
+# each seat's own, in W8's Git step and in every seat the start script starts. Only its name is shown, never its value.
+foreach ($Name in 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES') {
+    if (@([Environment]::GetEnvironmentVariables().Keys) -contains $Name) { throw "$Name is set, so Git would work on the repository it names instead of each seat's own. Nothing was changed; clear $Name in this terminal (Remove-Item -LiteralPath Env:$Name), then run this check again." }
+}
 # The team folder must be a full path (W6); any other value is refused before anything is looked at.
 $Team = '<team>'
 if (-not [System.IO.Path]::IsPathFullyQualified($Team) -or $Team -match '^[\\/]{2}[?.][\\/]' -or @($Team -split '[\\/]') -contains '.' -or @($Team -split '[\\/]') -contains '..') {
@@ -463,11 +545,12 @@ foreach ($Path in $Writes) {
 }
 $Full = [ordered]@{}
 foreach ($Name in $Folders.Keys) { $Full[$Name] = [System.IO.Path]::GetFullPath($Folders[$Name]).TrimEnd('\', '/') + '\' }
-# Not too long (W6): the team folder, with room for its deepest folder (a seat's, \seats\ and the longest seat name)
-# and for what is built inside each folder (Git's own files, the store's files): 70 characters and the longest name.
-# The longest name is taken over every seat the team builds, yours included: the store writes files named after you.
+# Not too long (W6): the team folder, with room for its deepest folder (a worker's, \seats\ and the longest worker
+# name, or your \lead) and for what is built inside each folder (Git's own files, the store's files): 70 characters
+# and the longest name, taken over every seat the team builds, yours included: the store writes files named after you.
 $Longest = (@(@($Seats) + '<lead>' | ForEach-Object { $_.Length }) | Measure-Object -Maximum).Maximum
-$Why = Get-PathProblem $Team -SkipLinks -Room (70 + $Longest + '\seats\'.Length + $Longest)
+$LongestWorker = (@($Seats | ForEach-Object { $_.Length }) | Measure-Object -Maximum).Maximum
+$Why = Get-PathProblem $Team -SkipLinks -Room (70 + $Longest + [Math]::Max('\seats\'.Length + $LongestWorker, '\lead'.Length))
 if ($Why) { throw "The team folder $Team cannot be used: $Why. Nothing was changed; choose a team folder with a shorter full path (W6)." }
 $Overlaps = foreach ($A in $Full.Keys) {
     foreach ($B in $Full.Keys) {
@@ -523,7 +606,48 @@ if ((Test-Path -LiteralPath $Scratch -PathType Container) -and @(Get-ChildItem -
 'The folders do not overlap: ' + ($Full.Values -join '; ')
 ```
 
+**Then, for a team with a Codex seat, try Git.** Git can answer its version and still fail at real work, and W8's last
+step needs it after the store exists. Run this block right after the folder check, in the same terminal, with W1's
+full path of Git for `<git>`: it makes a throwaway repository in a new folder inside the temporary folder that the
+folder check looked at (`TMP`, or `TEMP` when `TMP` is not set), asks Git whether it is a repository and for its
+status, and tries to remove the folder whether the trial passes or fails. If neither is set, the trial fails, or the folder cannot be removed, it stops:
+tell your human what it says and change nothing else. Skip this block for a team without a Codex seat.
+
+<!-- wizard:git-trial -->
+```powershell
+# Only the temporary folder the folder check looked at: TMP, or TEMP when TMP is not set (Windows' own order).
+$TrialParent = @($env:TMP, $env:TEMP | Where-Object { $_ })[0]
+if (-not $TrialParent) { throw "Neither TMP nor TEMP is set, so Git could not be tried before the team is built. Nothing was changed; set TMP to a folder of your own outside the team folder, run the folder check again, then this trial." }
+$Trial = Join-Path $TrialParent ('atk-git-probe-' + [guid]::NewGuid().ToString('N'))
+$Why = $null
+$global:LASTEXITCODE = -1
+# Each Git command must succeed (exit status 0) and print what a new, empty repository prints; anything else stops.
+try {
+    $null = & '<git>' init --quiet $Trial 2>&1
+    if ($LASTEXITCODE -ne 0) { $Why = "git init failed (exit $LASTEXITCODE)" }
+    else {
+        $Inside = & '<git>' -C $Trial rev-parse --is-inside-work-tree 2>$null
+        if ($LASTEXITCODE -ne 0 -or $Inside -ne 'true') { $Why = "git rev-parse did not confirm the new repository (exit $LASTEXITCODE)" }
+        else {
+            $Status = & '<git>' -C $Trial status --porcelain 2>$null
+            if ($LASTEXITCODE -ne 0 -or $Status) { $Why = "git status did not report a clean new repository (exit $LASTEXITCODE)" }
+        }
+    }
+} catch { $Why = "Git could not be run ($($_.Exception.Message))" } finally {
+    Remove-Item -LiteralPath $Trial -Recurse -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $Trial) {
+        if ($Why) { $Why = "Git trial failed: $Why. " }
+        throw "${Why}The Git trial folder could not be removed. Remove the remaining folder: $Trial"
+    }
+}
+if ($Why) { throw "Git cannot work in a new repository: $Why. Nothing was changed; fix Git, or give the full path of a Git that works, then run this trial again." }
+'Git works in a new repository.'
+```
+
 **Then build, in this order.**
+
+**Each command must exit 0.** If any command exits non-zero, stop, tell your human which command failed and its exit
+status, and start nothing.
 
 <!-- wizard:build -->
 ```powershell
@@ -552,8 +676,12 @@ if ((Test-Path -LiteralPath $Scratch -PathType Container) -and @(Get-ChildItem -
 
 **Last, make each Codex seat's folder a Git repository,** before anything starts. Codex works only inside a Git
 repository: in any other folder a wrapped Codex seat stops on its first message with `wrapper config-blocked`. For
-each Codex seat, with `<codex seat folder>` its folder, run the first line; run the second only if the first did not
-print `true` (outside a Git repository it prints an error instead):
+each Codex seat, with `<codex seat folder>` its folder, run the first line. The folder is already inside a Git
+repository only if it prints `true` **and its exit status (`$LASTEXITCODE`) is 0** (outside a repository it prints an
+error instead); otherwise run the second line, which **must itself exit 0**: if it does not, stop, tell your human
+that `git init` failed for that seat's folder and with which exit status, and start nothing (a failed `init` can leave
+a repository that the first line still accepts). Then run the first line again, which must now print `true` with exit
+status 0. If it still does not, stop: tell your human that Git could not make the seat's repository, and start nothing.
 
 <!-- wizard:codex-git -->
 ```powershell
@@ -583,8 +711,8 @@ The set-up is done when:
 
 1. **Each seat replies under its own name on this team's store:** send each seat a fresh request in `<team>`; the
    matching reply comes from that seat, and no other store receives it.
-2. **Starting again creates no duplicate seat:** after a second run of the start script each seat has exactly one
-   running wrapper, the roster, roles and files are unchanged, and a second run of this wizard stops before any change (the team folder is not empty, W8).
+2. **Starting again creates no duplicate seat:** after a second run of the start script each seat it starts has
+   exactly one running wrapper (you are not one of them: your human started you, so you have none), the roster, roles and files are unchanged, and a second run of this wizard stops before any change (the team folder is not empty, W8).
 3. **Stopping and restarting one seat affects only that seat of that team** (W11): the other seats stay alive in
    `status`, another team with the same seat names is untouched, and the restarted seat answers a fresh request under
    its own name.
@@ -679,7 +807,8 @@ The lead is a Codex lead, which is not verified. agenttalk codex-config is not p
 
 Fill every `<...>`, and write each file only where none exists (W8). For a single-vendor team, replace the line
 `<single-vendor block>` with the single-vendor block below; for a mixed team, delete that line. Leave out the
-`(<mark>)` when the mark is "none". The policy's work
+`(<mark>)` when the mark is "none". `<freedom>` in each seat's block is your human's own W4 answer, word for word the
+policy's "Without asking" line: a seat never keeps the default when your human chose a stricter one. The policy's work
 sizes are W5's, word for word; where your human changed a size, a step, a trigger or the risk list in W5, write their
 version in its place.
 
@@ -744,8 +873,7 @@ Instructions for assistants; not a technical restriction.
 ## Team rules (from TEAM-POLICY.md)
 
 You are <seat> (<role>) on this team. Read `<team>\TEAM-POLICY.md`; it is authoritative. Work inside your own folder
-and your scratch folder; ask first before installs, sign-ins, spending money, deleting anything but your own
-leftovers, publishing or merging.
+and your scratch folder. Without asking, as the team agreed: <freedom>.
 Instructions for assistants; not a technical restriction.
 <single-vendor block>
 ```
@@ -778,7 +906,8 @@ the process list or that process's command line cannot be read: the script names
 checked before any starts, so a stop leaves nothing started. Only one run works at a time: it holds a team-wide
 lock (`.agenttalk\start-team.lock`) from its first look at `status` until it has recorded the last seat it started,
 and a second run meanwhile stops at once and starts nothing; the system frees the lock when a run ends, even if it
-crashed. It reads every path as itself, so a `[` or `]` in a folder name hides no record. There is no stop
+crashed. It reads every path as itself, so a `[` or `]` in a folder name hides no record. Like W8, it stops before
+any Git command or launch if one of agenttalk's own Git repository settings is set, even empty. There is no stop
 script: stopping is W11. Fill `<agenttalk python>` with exactly the full path that `$env:AGENTTALK_PY` names, the
 Python W1 ran `agenttalk --version` with; never build it from a folder (a plain Python install keeps `python.exe` in
 its own folder, an environment in its `Scripts` folder). Fill `<claude>`, `<codex>`, `<git>` (W1's full path of Git) and `<mode>` too. Before the first launch the script
@@ -845,6 +974,11 @@ $env:AGENTTALK_PY = $Py
 Remove-Item -LiteralPath Env:AGENTTALK_SELF -ErrorAction SilentlyContinue
 # wrap reads AGENTTALK_CODEX before the Codex path on a seat's own line: an inherited one could start another Codex.
 Remove-Item -LiteralPath Env:AGENTTALK_CODEX -ErrorAction SilentlyContinue
+# Git's repository settings (agenttalk's own list, as in W8): one of them set, even empty, sends each seat's Git to
+# another repository. Refused before any Git command or launch; only its name is shown, never its value.
+foreach ($Name in 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES') {
+    if (@([Environment]::GetEnvironmentVariables().Keys) -contains $Name) { throw "$Name is set, so Git would work on the repository it names instead of each seat's own. Nothing was started; clear $Name (Remove-Item -LiteralPath Env:$Name), then run this script again." }
+}
 
 function Q([string]$s) { '"' + $s + '"' }
 
@@ -1038,6 +1172,13 @@ foreach ($Path in $Writes) {
     }
     if (Test-Path -LiteralPath $Path -PathType Container) {
         throw "A file this script writes is a folder: $Path. Nothing was started; the folder was not moved or removed."
+    }
+}
+# Each seat's folder must exist (W8 made it, with the seat's instructions): a seat launched in a missing folder would
+# fail only at its own launch, after the seats before it had started. This script never makes a seat's folder.
+foreach ($Path in @($Seats | ForEach-Object { $_.Cwd })) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Container)) {
+        throw "A seat's folder is missing: $Path. Nothing was started; put the seat's folder back, with its instruction file, then run this script again."
     }
 }
 # Every path is read as itself (-LiteralPath, or .NET): a [ or ] in a folder name is not a pattern.
@@ -1262,10 +1403,11 @@ Give your human this guide, filled in:
 <!-- wizard:guide -->
 ```text
 Your team: <shape> (<mark>), in <team>.
-Start it: run pwsh -NoProfile -File '<team>\start-team.ps1'. Run it again after a reboot; it starts nothing twice.
+Start it: run pwsh -NoProfile -File '<team>\start-team.ps1'. It starts nothing twice.
 Is a seat alive? Run pwsh -NoProfile -File '<team>\check-team.ps1': status shows that a seat is alive and when it last did something.
 Does it work? Ask me to send it a fresh question: an answer under its own name shows that it works.
 Start me again: in PowerShell, run Set-Location -LiteralPath '<team>\lead'; $env:AGENTTALK_PY = '<agenttalk python>'; $PyDir = Split-Path $env:AGENTTALK_PY; $env:PATH = ((@($PyDir, (Join-Path $PyDir 'Scripts')) | Where-Object { Test-Path -LiteralPath $_ -PathType Container }) -join ';') + ';' + $env:PATH; $env:AGENTTALK_SELF = '<lead>' and start me there, not in the team folder: my instructions are in that folder, agenttalk then knows me as <lead>, and I use the agenttalk this team was set up with. The line puts that Python's folder, and its Scripts folder when it has one, first on PATH, so both agenttalk and that Python's -m agenttalk work, in a virtual environment and in a plain Python install (a new terminal, after a reboot too, needs these lines again).
+After a reboot, in this order: first start me again (<lead assistant>, in <team>\lead, as the line "Start me again" says), then start the team with the line "Start it", then ask me to check the team. Messages wait in the store meanwhile, so nothing is lost; starting me first means I see questions at once.
 A first message: tell me what you want done, and I hand it to a seat.
 Another folder for a seat: this set-up keeps each seat in its own folder under <team>\seats and offers no other folder for a seat; the manual route of the lead set-up brief (step 3d) supports others.
 Set it up again or change it: running the set-up again on this team is not supported; to change the team, use the manual route of the lead set-up brief (step 3).
@@ -1274,7 +1416,8 @@ A check fails: tell me what you saw. I read status and the seat's log, and say w
 ```
 
 Leave out the `(<mark>)` when the mark is "none", and add the Codex-lead note of W12 for a team with a Codex lead.
-Fill `<agenttalk python>` in the guide with the same full path as in the start script (W13).
+Fill `<agenttalk python>` in the guide with the same full path as in the start script (W13), and `<lead assistant>`
+with the assistant you are: Claude Code or Codex.
 
 **Not part of this wizard:** installs, project set-up (a later wizard), a settings file that agenttalk reads, a
 non-interactive mode, a forced stop or any instruction to end processes, account creation, machine provisioning,
@@ -1760,7 +1903,8 @@ gives a strict seat. Step 10a has all three.
 
 **Codex seat flags.** Use `-a never -s workspace-write -C <the seat's folder>`.
 `-a never` stops Codex asking for approval, which nobody is there to give.
-`-s workspace-write` lets it write only inside its folder. **Add
+`-s workspace-write` lets it write in its own folder, in each folder added with `--add-dir`
+and in the computer's temporary folders (step 10). **Add
 `--add-dir <team>/.agenttalk`.** Without it, a Codex seat in its own clone cannot
 write its reply into the store, and it parks with "Permission denied". **Add the
 scratch folder too** (`--add-dir <team-parent>/atk-scratch`): rule 2 of step 4 has the seat
