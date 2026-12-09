@@ -49,6 +49,26 @@ def pytest_sessionfinish(session, exitstatus):
         session.doc_read_guard.reads = None
 
 
+WIZARD_TESTS = "test_first_team_wizard.py"
+
+
+def pytest_terminal_summary(terminalreporter, exitstatus, config):
+    """#1011 item 13: once per run, when the first-team wizard's tests ran, the room their short case folders leave a
+    team folder under the guide's 158-character rule. Only the process that reports runs this hook: the run itself,
+    or under xdist its controller (a worker has no terminal), so the line is printed exactly once either way."""
+    # only the reports of tests that ran (they have a phase); the deselected items are in the stats too
+    reports = [r for found in terminalreporter.stats.values() for r in found if hasattr(r, "when")]
+    if not any(WIZARD_TESTS in r.nodeid for r in reports):
+        return
+    base = config._tmp_path_factory.getbasetemp()
+    parallel = getattr(config.option, "numprocesses", None) and getattr(config.option, "dist", "no") != "no"
+    folder = len(str(base / "popen-gw0" / "w000" if parallel else base / "w000"))  # a worker's base is popen-gwN
+    terminalreporter.write_line(
+        f"wizard tests: base folder {len(str(base))} characters, each case's folder {folder}; "
+        f"a team folder named in it has {158 - folder - 1} characters within the 158 limit"
+    )
+
+
 @pytest.hookimpl(hookwrapper=True)
 def pytest_make_collect_report(collector):
     outcome = yield
