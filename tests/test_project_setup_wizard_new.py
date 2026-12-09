@@ -941,3 +941,10 @@ def test_a_correction_with_any_other_file_changed_is_still_refused(new):
         subprocess.run(["git", "-C", str(new.folder), "rev-parse", "--verify", "-q", "HEAD~1"], env=new.env).returncode
         == 1
     ), "no corrected proposal was committed"
+
+
+@needs_pwsh
+def test_a_proposal_cannot_be_redone_once_the_folder_holds_an_approval(new):
+    new.confirm(new.start(Checks_answer="smaller set"))
+    new.write(CHOICES, (new.folder / CHOICES).read_text("utf-8").replace("Reader level: 1", "Reader level: 3"))
+    _refused(new.np("propose"), "not the wizard's own proposal")
