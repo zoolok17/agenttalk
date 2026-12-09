@@ -806,3 +806,55 @@ def test_approve_refuses_an_approval_that_names_another_commit_than_the_one_it_w
     new.write(MAP, new.map("confirmed").replace("<choices-blob>", new.git("rev-parse", f"{proposed}:{CHOICES}")))
     new.approval(proposed)  # names the proposal, approve is told the later commit
     _refused(new.np("approve", Proposed=later), "does not name the proposed commit")
+
+
+def _cut_short(new: New) -> tuple[str, Path, Path]:
+    """A starter run cut short midway: the approved commit, its staging folder and its claim marker."""
+    approved = new.confirm(new.start(Checks_answer="smaller set"))
+    assert new.np("starter", stop="starter-part", Approved=approved).returncode == 99
+    (marker,) = new.scratch.glob("starter-stage*.claim")
+    return approved, new.folder / ".git" / "wizard-stage", marker
+
+
+@needs_pwsh
+@pytest.mark.parametrize("entry", ["../outside.txt", "ABSOLUTE"])
+def test_a_claim_marker_that_lists_a_path_outside_the_staging_folder_deletes_nothing(new, entry):
+    approved, stage, marker = _cut_short(new)
+    outside = new.folder / ".git" / "outside.txt" if entry != "ABSOLUTE" else new.root / "absolute-outside.txt"
+    outside.write_text("not the wizard's", encoding="utf-8")
+    listed = entry if entry != "ABSOLUTE" else str(outside)
+    marker.write_text("\n".join([*marker.read_text("utf-8").splitlines(), listed]), encoding="utf-8")
+    _refused(new.np("starter", Approved=approved), "not inside")
+    assert outside.exists() and (stage / "pom.xml").exists() and marker.exists()
+
+
+@needs_pwsh
+def test_a_claim_marker_that_names_another_folder_is_refused_and_kept(new):
+    approved, stage, marker = _cut_short(new)
+    lines = marker.read_text("utf-8").splitlines()
+    marker.write_text("\n".join(["/somebody/elses/project", *lines[1:]]), encoding="utf-8")
+    _refused(new.np("starter", Approved=approved), "does not name")
+    assert marker.exists() and (stage / "pom.xml").exists()
+
+
+@needs_pwsh
+def test_two_projects_sharing_one_scratch_folder_never_touch_each_others_marker_or_staging(tmp_path_factory):
+    first, second = New(tmp_path_factory.mktemp("n")), New(tmp_path_factory.mktemp("n"))
+    second.scratch = first.scratch  # one scratch folder for both
+    approved, stage, marker = _cut_short(first)
+    before = (marker.read_text("utf-8"), (stage / "pom.xml").read_bytes())
+    _approved, delivered = second.deliver(Checks_answer="smaller set")
+    assert delivered and "pom.xml" in second.tree(delivered)
+    assert (marker.read_text("utf-8"), (stage / "pom.xml").read_bytes()) == before
+    assert len(list(first.scratch.glob("starter-stage*.claim"))) == 1
+
+
+@needs_pwsh
+def test_a_leftover_claim_marker_of_another_folder_is_never_removed_even_without_a_staging_folder(new):
+    approved, stage, marker = _cut_short(new)
+    shutil.rmtree(stage)
+    marker.write_text(
+        "\n".join(["/somebody/elses/project", *marker.read_text("utf-8").splitlines()[1:]]), encoding="utf-8"
+    )
+    _refused(new.np("starter", Approved=approved), "does not name")
+    assert marker.exists()

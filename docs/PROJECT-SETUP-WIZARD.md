@@ -915,21 +915,30 @@ if ($Head -ne $Approved) {   # in place already, or cut short after the commit: 
 $Wrong = @(Dirty | Where-Object { $_ -notin $Paths }); if ($Wrong) { Refuse "the folder is not clean: $($Wrong -join ', ')" }
 foreach ($P in $Paths) { $Path = Join-Path $Folder $P; if ((Test-Path -LiteralPath $Path) -and [IO.File]::ReadAllText($Path) -ne $Bodies[$P]) { Refuse "$Path already exists and is not the starter's own file" } }
 $Staging = Join-Path $Folder '.git/wizard-stage'   # a file reaches its place only whole, by a rename inside the same volume
-$StageClaim = Join-Path $Scratch 'starter-stage.claim'   # the staging folder is the wizard's own only once this marker, written new, lists its files
+$StageClaim = Join-Path $Scratch ('starter-stage-' + [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($FolderFull.ToLowerInvariant()))).Substring(0, 12).ToLower() + '.claim')   # one marker per project; the staging folder is the wizard's own only once it, written new, names this folder and lists its files
+$StagingFull = [IO.Path]::GetFullPath($Staging)
+function ClaimedFiles {   # the marker's file list, only when it is this project's own and every entry stays inside the staging folder
+    $Lines = @([IO.File]::ReadAllLines($StageClaim))
+    if ($Lines.Count -eq 0 -or $Lines[0] -ne $FolderFull) { Refuse "$StageClaim does not name $FolderFull, so it is kept and not used" }
+    $Inside = $StagingFull.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+    $Files = @($Lines | Select-Object -Skip 1)
+    foreach ($P in $Files) { if (-not [IO.Path]::GetFullPath([IO.Path]::Combine($Staging, $P)).StartsWith($Inside, $(if ($IsWindows) { 'OrdinalIgnoreCase' } else { 'Ordinal' }))) { Refuse "$StageClaim lists '$P', which is not inside ${Staging}: nothing was deleted" } }
+    $Files
+}
 function ClearStage {   # removes only the files the marker lists, then the empty folders; anything else is somebody else's and stays
     if (-not (Test-Path -LiteralPath $Staging)) { return }
     if (-not (Test-Path -LiteralPath $StageClaim)) { Refuse "$Staging exists and this wizard never claimed it, so it is kept and not used" }
-    $Mine = @([IO.File]::ReadAllLines($StageClaim) | Select-Object -Skip 1)
+    $Mine = @(ClaimedFiles)
     $Odd = @(Get-ChildItem -LiteralPath $Staging -Recurse -File -Force | ForEach-Object { $_.FullName.Substring($Staging.Length + 1) -replace '\\', '/' } | Where-Object { $_ -notin $Mine })
     if ($Odd) { Refuse "$Staging holds files this run did not record as its own, so it is kept: $($Odd -join ', ')" }
     foreach ($P in $Mine) { Remove-Item -LiteralPath (Join-Path $Staging $P) -Force -ErrorAction SilentlyContinue }
     foreach ($D in @(Get-ChildItem -LiteralPath $Staging -Recurse -Directory -Force | Sort-Object { $_.FullName.Length } -Descending) + (Get-Item -LiteralPath $Staging)) { Remove-Item -LiteralPath $D.FullName }
 }
 ClearStage   # the leftover of an interrupted run of this wizard, or a refusal
+if (Test-Path -LiteralPath $StageClaim) { $null = ClaimedFiles; Remove-Item -LiteralPath $StageClaim -Force }   # only this project's own
 $script:Changed = $true
-if (Test-Path -LiteralPath $StageClaim) { Remove-Item -LiteralPath $StageClaim -Force }
 $Stream = [IO.File]::Open($StageClaim, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
-try { $Note = [Text.Encoding]::UTF8.GetBytes((@('staging of the starter') + $Paths) -join "`n"); $Stream.Write($Note, 0, $Note.Length) } finally { $Stream.Dispose() }
+try { $Note = [Text.Encoding]::UTF8.GetBytes((@($FolderFull) + $Paths) -join "`n"); $Stream.Write($Note, 0, $Note.Length) } finally { $Stream.Dispose() }
 foreach ($P in $Paths) {
     $Tmp = Join-Path $Staging $P; New-Item -ItemType Directory -Force -Path (Split-Path $Tmp) | Out-Null
     $Bytes = [Text.UTF8Encoding]::new($false).GetBytes($Bodies[$P])
