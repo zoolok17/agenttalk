@@ -213,6 +213,9 @@ Agenttalk shows it as an "OWED RELAY" block after `drain`, `recv --ack` and `wai
 and on every turn of a wrapped lead, and reminds you again until you close it with
 `relay result` (a decision, `--none-needed --reason`, or `--unresolved` when the
 request has left live history). The command sends once, so running it twice is safe.
+Use `waiting_on` to ask the recipient for a later decision on the recipient's own
+request; it is not a batch label and is not needed to receive the answer to your own
+question.
 
 What this does **not** promise: it is best effort and covers declared waiters only.
 A seat that never declared it waits is invisible: nothing is owed to it and
