@@ -5543,23 +5543,24 @@ def test_manual_dashboard_uses_full_environment_python_in_both_places() -> None:
         assert '"<env>/bin/python" -I -m agenttalk dashboard --store "<team>" --port 8765' in flat
 
 
-def _manual_stop_command(line: str) -> bool:
-    return bool(
-        re.search(
-            r"(?i)^\s*(?:stop-process\s+-(?:id|name)\b|taskkill\b|pkill\b|killall\b|"
-            r"kill\s+(?:-\d+\s+)?(?:\$|\d|\()|"
-            r"(?:stop|end|kill|terminate)\s+(?:it|the (?:seat|process|program))\s+"
-            r"(?:by|using)\s+(?:(?:its|the)\s+)?(?:pid|process (?:number|id)|name|pattern)\b)",
-            line,
-        )
+def _manual_stop_command(text: str) -> bool:
+    pattern = (
+        r"(?i)\b(?:stop-process\s+-(?:id|name)\b|taskkill\b|pkill\b|killall\b|"
+        r"kill\s+(?:-\w+\s+)?(?:\$|\d|\()|"
+        r"(?:stop(?:s|ped)?|end(?:s|ed)?|kill(?:s|ed)?|terminate(?:s|d)?)\s+"
+        r"(?:it|the (?:seat|process|program))\s+(?:by|using)\s+"
+        r"(?:(?:its|the)\s+)?(?:pid|process (?:number|id)|name|pattern)\b|"
+        r"(?:stop(?:s|ped)?|end(?:s|ed)?|kill(?:s|ed)?|terminate(?:s|d)?)\s+"
+        r"(?:every|all)\s+(?:python|claude)(?:\.exe)?\b)"
     )
+    sentences = re.split(r"(?<=[.!?])\s+", text.replace("`", ""))
+    return any(not re.search(r"(?i)\bnever\b", part) and re.search(pattern, part) for part in sentences)
 
 
 def test_manual_route_has_no_process_stop_commands() -> None:
     guide = BRIEF.read_text(encoding="utf-8").split("## Step 1.", 1)[1]
-    blocks = re.findall(r"```(?:powershell|sh)\n(.*?)```", guide, flags=re.DOTALL)
-    assert not [line for block in blocks for line in block.splitlines() if _manual_stop_command(line)]
-    assert not [line for line in guide.splitlines() if _manual_stop_command(line)]
+    paragraphs = re.split(r"\n\s*\n", guide)
+    assert not [paragraph for paragraph in paragraphs if _manual_stop_command(paragraph)]
     for command in (
         "Stop-Process -Id 12",
         "stop-process -Name python",
@@ -5572,6 +5573,24 @@ def test_manual_route_has_no_process_stop_commands() -> None:
         "Terminate the process using its name",
     ):
         assert _manual_stop_command(command), command
+
+
+@pytest.mark.parametrize(
+    "instruction",
+    [
+        "`Stop-Process -Id <pid>` ends it.",
+        "your human ends it with Stop-Process -Id <pid>; follow W11.",
+        "Your human ends every python.exe in Task Manager.",
+        "Stops it by its process number if needed.",
+    ],
+)
+def test_manual_stop_check_finds_instructions_in_guide_style(instruction: str) -> None:
+    assert _manual_stop_command(instruction)
+
+
+def test_manual_stop_check_exempts_only_the_never_sentence() -> None:
+    assert not _manual_stop_command("Never use Stop-Process -Name or pkill.")
+    assert _manual_stop_command("Never stop every program. Use Stop-Process -Id <pid> instead.")
 
 
 def test_manual_handover_and_script_notes_keep_their_context() -> None:
