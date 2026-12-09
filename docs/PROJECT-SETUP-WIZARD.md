@@ -927,16 +927,20 @@ $StageClaim = Join-Path $Scratch ('starter-stage-' + [Convert]::ToHexString([Sec
 $StagingFull = [IO.Path]::GetFullPath($Staging)
 function ClaimedFiles {   # the marker's file list, only when it is this project's own and every entry stays inside the staging folder
     $Lines = @([IO.File]::ReadAllLines($StageClaim))
-    if ($Lines.Count -eq 0 -or $Lines[0] -ne $FolderFull) { Refuse "$StageClaim does not name $FolderFull, so it is kept and not used" }
+    if ($Lines.Count -eq 0 -or -not [string]::Equals($Lines[0], $FolderFull, $(if ($IsWindows) { 'OrdinalIgnoreCase' } else { 'Ordinal' }))) { Refuse "$StageClaim does not name $FolderFull, so it is kept and not used" }
     $Inside = $StagingFull.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
     $Files = @($Lines | Select-Object -Skip 1)
     foreach ($P in $Files) { if (-not [IO.Path]::GetFullPath([IO.Path]::Combine($Staging, $P)).StartsWith($Inside, $(if ($IsWindows) { 'OrdinalIgnoreCase' } else { 'Ordinal' }))) { Refuse "$StageClaim lists '$P', which is not inside ${Staging}: nothing was deleted" } }
     $Files
 }
-function ClearStage {   # removes only the files the marker lists, then the empty folders; anything else is somebody else's and stays
+function ClearStage {   # removes only the files the marker lists, then the empty folders; anything else is somebody else's and stays.
+    # A link (junction or symlink) in the staging folder, or the folder itself, is refused before anything is deleted, because deleting through it
+    # would reach files outside. Limit: someone who can change the project's .git between this check and the delete is not defended against.
     if (-not (Test-Path -LiteralPath $Staging)) { return }
     if (-not (Test-Path -LiteralPath $StageClaim)) { Refuse "$Staging exists and this wizard never claimed it, so it is kept and not used" }
     $Mine = @(ClaimedFiles)
+    $Links = @((@(Get-Item -LiteralPath $Staging -Force) + @(Get-ChildItem -LiteralPath $Staging -Recurse -Force)) | Where-Object { $_.LinkType -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } | ForEach-Object { $_.FullName })
+    if ($Links) { Refuse "$Staging is or holds a link ($($Links -join ', ')), so it is kept and nothing was deleted" }
     $Odd = @(Get-ChildItem -LiteralPath $Staging -Recurse -File -Force | ForEach-Object { $_.FullName.Substring($Staging.Length + 1) -replace '\\', '/' } | Where-Object { $_ -notin $Mine })
     if ($Odd) { Refuse "$Staging holds files this run did not record as its own, so it is kept: $($Odd -join ', ')" }
     foreach ($P in $Mine) { Remove-Item -LiteralPath (Join-Path $Staging $P) -Force -ErrorAction SilentlyContinue }

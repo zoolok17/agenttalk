@@ -817,10 +817,13 @@ def _cut_short(new: New) -> tuple[str, Path, Path]:
 
 
 @needs_pwsh
-@pytest.mark.parametrize("entry", ["../outside.txt", "ABSOLUTE"])
+@pytest.mark.parametrize(
+    "entry", ["../outside.txt", "ABSOLUTE", "../wizard-stage-evil/victim.txt"]
+)  # the last: a sibling that shares the name's start
 def test_a_claim_marker_that_lists_a_path_outside_the_staging_folder_deletes_nothing(new, entry):
     approved, stage, marker = _cut_short(new)
-    outside = new.folder / ".git" / "outside.txt" if entry != "ABSOLUTE" else new.root / "absolute-outside.txt"
+    outside = Path(os.path.normpath(stage / entry)) if entry != "ABSOLUTE" else new.root / "absolute-outside.txt"
+    outside.parent.mkdir(exist_ok=True)
     outside.write_text("not the wizard's", encoding="utf-8")
     listed = entry if entry != "ABSOLUTE" else str(outside)
     marker.write_text("\n".join([*marker.read_text("utf-8").splitlines(), listed]), encoding="utf-8")
@@ -948,3 +951,57 @@ def test_a_proposal_cannot_be_redone_once_the_folder_holds_an_approval(new):
     new.confirm(new.start(Checks_answer="smaller set"))
     new.write(CHOICES, (new.folder / CHOICES).read_text("utf-8").replace("Reader level: 1", "Reader level: 3"))
     _refused(new.np("propose"), "not the wizard's own proposal")
+
+
+def _link(link: Path, target: Path) -> None:
+    """A directory link that reaches `target`: a junction on Windows (no privilege needed), a symlink elsewhere."""
+    if os.name == "nt":
+        done = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True, text=True)
+        made = done.returncode == 0
+    else:
+        try:
+            os.symlink(target, link, target_is_directory=True)
+            made = True
+        except OSError:
+            made = False
+    if not made:
+        pytest.skip("a directory link cannot be made on this machine (no privilege or no support)")
+
+
+@needs_pwsh
+def test_a_link_inside_the_staging_folder_never_gets_a_file_outside_it_deleted(new):
+    approved, stage, marker = _cut_short(new)
+    away = new.root / "away"
+    away.mkdir()
+    (away / "victim.txt").write_text("not the wizard's", encoding="utf-8")
+    _link(stage / "lnk", away)
+    marker.write_text("\n".join([*marker.read_text("utf-8").splitlines(), "lnk/victim.txt"]), encoding="utf-8")
+    _refused(new.np("starter", Approved=approved), "link")
+    assert (away / "victim.txt").exists() and marker.exists() and (stage / "pom.xml").exists()
+
+
+@needs_pwsh
+def test_a_staging_folder_that_is_itself_a_link_never_gets_the_files_behind_it_deleted(new):
+    approved, stage, marker = _cut_short(new)
+    away = new.root / "away"
+    away.mkdir()
+    for name in marker.read_text("utf-8").splitlines()[1:]:  # files named exactly like the marker's entries
+        (away / name).parent.mkdir(parents=True, exist_ok=True)
+        (away / name).write_text("not the wizard's", encoding="utf-8")
+    shutil.rmtree(stage)
+    _link(stage, away)
+    _refused(new.np("starter", Approved=approved), "link")
+    assert marker.exists() and all((away / n).exists() for n in marker.read_text("utf-8").splitlines()[1:])
+
+
+@needs_pwsh
+def test_the_marker_names_its_folder_in_exactly_the_files_own_case_where_names_are_case_sensitive(new):
+    approved, stage, marker = _cut_short(new)
+    lines = marker.read_text("utf-8").splitlines()
+    marker.write_text("\n".join([lines[0].swapcase(), *lines[1:]]), encoding="utf-8")
+    done = new.np("starter", Approved=approved)
+    if os.name == "nt":  # case-insensitive names: the same folder in other letters is the same folder
+        assert "delivered" in _ok(done)
+    else:
+        _refused(done, "does not name")
+        assert marker.exists()
