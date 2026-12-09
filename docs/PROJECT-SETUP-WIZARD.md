@@ -652,6 +652,9 @@ the writing of the records. Save the block as `new-project.ps1` and the `starter
    commit holds nothing but `docs/profile`. The map's rules name the choices record's blob id, which the stage fills in.
    For the Java starter the map must hold rule **D1**: the service layer may not import the web layer. The starter's
    structure rule is named D1 and comes from that row.
+   If a choice changes after this (the person, or the reader, changes it), edit the records and run `propose` again: it
+   commits a corrected proposal on top of the first, with every pin moved to the new choices, and only the newest one can be
+   approved. It refuses when anything outside those two files has changed.
 6. **Independent read** (section 6) on basis B (section 5) against the choices record and the other rows. Plant one
    contradiction in the brief you give the reader; a reader that does not find it has not read the map.
 7. **Confirmation, locally.** After the read and the person's explicit yes, write the confirmed rows and the approval
@@ -843,12 +846,13 @@ function CheckRecords([string]$ApprText, [string]$MapText, [string]$ChoicesText,
 
 if ($Stage -eq 'propose') {
     $null = G 'rev-parse', '--verify', '-q', 'HEAD'
-    if ($Code -eq 0) {   # cut short after the commit, before it was reported: say it again, but only for the wizard's own proposal
-        $Tree = (@(GS 'ls-tree', '-r', '--name-only', 'HEAD') | Sort-Object) -join ','
-        if (@(Parents 'HEAD').Count -ne 0 -or $Tree -ne (($Map, $Choices | Sort-Object) -join ',') -or @(Dirty).Count -ne 0) { Refuse 'a commit already exists in this folder and it is not the wizard''s own proposal, or there are changes since' }
-        "proposed $(GS 'rev-parse', 'HEAD') choices-blob $(GS 'rev-parse', "HEAD:$Choices")"; exit 0
+    if ($Code -ne 0 -and $Code -ne 1) { Refuse "the folder's HEAD cannot be read (git exit $Code)" }
+    $Again = $Code -eq 0   # a proposal is already committed: it is said again, or, when a record changed since, corrected
+    if ($Again) {
+        if (@(GS 'log', '--name-only', '--format=', 'HEAD') | Where-Object { $_ -and $_ -notin $Map, $Choices }) { Refuse 'a commit already exists in this folder and it is not the wizard''s own proposal' }
+        if (@(Dirty | Where-Object { $_ -notin $Map, $Choices }).Count) { Refuse "a correction changes only $Map and $Choices; there are changes outside them" }
+        if (@(Dirty).Count -eq 0) { "proposed $(GS 'rev-parse', 'HEAD') choices-blob $(GS 'rev-parse', "HEAD:$Choices")"; exit 0 }   # cut short after the commit: say it again
     }
-    if ($Code -ne 1) { Refuse "the folder's HEAD cannot be read (git exit $Code)" }
     foreach ($F in $Map, $Choices) { if (-not (Test-Path -LiteralPath (Join-Path $Folder $F))) { Refuse "$F is missing: write the choices record and the proposed map first" } }
     $Other = @(Get-ChildItem -LiteralPath $Folder -Force -Recurse -File | ForEach-Object { $_.FullName.Substring($FolderFull.Length + 1) -replace '\\', '/' } | Where-Object { $_ -notlike '.git/*' -and $_ -notlike 'docs/profile/*' })
     if ($Other) { Refuse "there is code or another file before the person has confirmed anything: $($Other -join ', ')" }
@@ -857,9 +861,10 @@ if ($Stage -eq 'propose') {
     if ($V['Checks answer'] -notin 'smaller set', 'full set') { Refuse "the checks question has no answer ('$($V['Checks answer'])'): saying accept all defaults does not answer the checks question. Ask it on its own, show the full set and the three checks the starter configures, and write the person's answer: smaller set, or full set (the map without a starter)" }
     $MapPath = Join-Path $Folder $Map
     $Blob = GS 'hash-object', '--', (Join-Path $Folder $Choices)
-    [IO.File]::WriteAllText($MapPath, ([IO.File]::ReadAllText($MapPath).Replace('<choices-blob>', $Blob)), [Text.UTF8Encoding]::new($false))
+    $Pinned = [regex]::Replace([IO.File]::ReadAllText($MapPath).Replace('<choices-blob>', $Blob), 'choice: (C\d+) blob [0-9a-f]{40}', "choice: `$1 blob $Blob")   # every pin follows the choices
+    [IO.File]::WriteAllText($MapPath, $Pinned, [Text.UTF8Encoding]::new($false))
     $script:Changed = $true
-    $Sha = Commit 'profile: proposed map and choices' @($Map, $Choices); Crash 'proposed'
+    $Sha = Commit $(if ($Again) { 'profile: corrected map and choices' } else { 'profile: proposed map and choices' }) @($Map, $Choices); Crash 'proposed'
     "proposed $Sha choices-blob $Blob"
     exit 0
 }

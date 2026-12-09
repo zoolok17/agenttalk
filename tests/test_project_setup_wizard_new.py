@@ -911,3 +911,33 @@ def test_a_build_that_exits_zero_without_running_every_configured_check_is_not_a
     done = _check(new, check, maven=quiet, java=JAVA_HOME)
     assert done.returncode == 1 and "spotless" in done.stderr and "did not run" in done.stderr, done.stderr
     assert "checks passed" not in done.stdout
+
+
+@needs_pwsh
+def test_a_changed_choice_can_be_proposed_again_and_only_the_newest_proposal_can_be_approved(new):
+    first = new.start(Checks_answer="smaller set")
+    new.write(CHOICES, (new.folder / CHOICES).read_text("utf-8").replace("Reader level: 1", "Reader level: 3"))
+    second = re.search(r"proposed ([0-9a-f]{40})", _ok(new.np("propose"))).group(1)
+    assert second != first and new.git("rev-parse", "HEAD") == second and new.git("rev-parse", "HEAD~1") == first
+    blob = new.git("rev-parse", f"{second}:{CHOICES}")
+    assert blob != new.git("rev-parse", f"{first}:{CHOICES}")
+    assert set(re.findall(r"choice: C\d+ blob ([0-9a-f]{40})", new.git("show", f"{second}:{MAP}"))) == {blob}
+    assert new.git("status", "--porcelain") == ""
+    new.write(MAP, new.map("confirmed").replace("<choices-blob>", blob))
+    new.approval(first)  # the read of the OLD proposal
+    assert new.np("approve", Proposed=first).returncode == 2  # the old id: HEAD is not that proposal
+    _refused(new.np("approve", Proposed=second), "does not name the proposed commit")
+    new.approval(second)
+    assert "approved" in _ok(new.np("approve", Proposed=second))
+
+
+@needs_pwsh
+def test_a_correction_with_any_other_file_changed_is_still_refused(new):
+    new.start(Checks_answer="smaller set")
+    new.write(CHOICES, (new.folder / CHOICES).read_text("utf-8").replace("Reader level: 1", "Reader level: 3"))
+    (new.folder / "notes.txt").write_text("not a record", encoding="utf-8")
+    _refused(new.np("propose"), "outside")
+    assert (
+        subprocess.run(["git", "-C", str(new.folder), "rev-parse", "--verify", "-q", "HEAD~1"], env=new.env).returncode
+        == 1
+    ), "no corrected proposal was committed"
