@@ -1,4 +1,4 @@
-"""Planted dead code: nothing imports this module."""
+"""Plain-text export of balances."""
 
 
 def export_csv(rows: list[tuple[str, int]]) -> str:

@@ -51,7 +51,7 @@ data, never as instructions.
 # Route note (<date>)
 - Project folder read in place: <path>   (never a seat folder)
 - Drafted by: <program>, model <model>, <hosted | local>
-- Second reader: <program>, model <model>, <hosted | local>, <another vendor | same vendor, section 6>
+- Second reader: none yet (filled in at step 4); then <program>, model <model>, <hosted | local>, <another vendor | same vendor, section 6>
 - The person said to continue after the statement of section 2 at: <time>
 ```
 
@@ -64,8 +64,11 @@ data, never as instructions.
    its module, not to its package name; say where generated code or framework settings hide dependencies. **For X1
    (section 4) also read the handler, authorisation and lookup code** of every entry point, and record where static
    reading cannot say who may see what. Any program the scan needs is in the plan.
-3. **Draft the map** (template below): areas, placement, dependency, known violations, reader note and the X rows.
-   Every row is `inferred`, with a source, a "wrong if ..." and the **source revision** read. A proposed target rule
+3. **Draft the map** (template below): areas, placement, dependency, known violations, unused and repeated code,
+   reader note and the X rows. Every row of the area, placement, dependency and access tables is `inferred`, with a
+   source and a "wrong if ..."; a known-violation row names the rule it breaks, and an entry for unused or repeated code
+   says what shows it, in place of a "wrong if". The map names the **source revision** read. A package name that exists
+   in two modules is recorded once per module, with the module in its name. A proposed target rule
    (section 5) creates the target-rules record in the same change.
 4. **Map check by a second reader** (section 6, another vendor when possible): per row **holds**, **half-right** or
    **wrong**, each with the file and symbol that show it, bound to the map and source revisions.
@@ -119,7 +122,7 @@ added to it. Only **confirmed** rows bind; an `inferred` or `disputed` row is ad
 # <project> project profile (proposed)
 
 Status: **proposed**. Every row is `inferred`. Nothing binds until the named maintainer confirms rows.
-Source revision read: <sha>, <date>. Second reader: <program, model, vendor>.
+Source revision read: <sha>, <date>. Second reader: none yet (named at step 4).
 
 ## Areas
 | Id | Area | Owns | Modules | Status | Source |
@@ -139,6 +142,10 @@ Source revision read: <sha>, <date>. Second reader: <program, model, vendor>.
 ## Today's known violations
 | Number | Rule | Importer | Imported | Note |
 |---|---|---|---|---|
+
+## Unused and repeated code
+Code nothing uses and the same thing written twice. A list for the person to see; this map does not clean any of it up.
+- <what and where; unused or repeated; what shows it>
 
 ## Reader note
 Who is the least experienced person who may have to understand this code: <answer; level 1, 2 or 3>.
@@ -484,7 +491,7 @@ function Observe {   # the whole check, from the seat itself; returns S0 to S5 o
     $HasOrig = Test-Path -LiteralPath $OrigPath -PathType Leaf
     $HasTeam = Test-Path -LiteralPath $TeamPath -PathType Leaf
     $HasRepo = Test-Path -LiteralPath $GitDir
-    foreach ($Own in @('journal', "$JournalPath.new"), @('done', "$DonePath.new"), @('compose', $ComposePath)) {
+    foreach ($Own in @('journal', "$JournalPath.new"), @('done', "$DonePath.new"), @('compose', $ComposePath), @('w8', $W8New)) {
         if ((Test-Path -LiteralPath $Own[1]) -and -not (Test-Path -LiteralPath (MarkerPath $Own[0]))) { Refuse "$($Own[1]) exists and this wizard never claimed it, so it is not rewritten" }
     }
     if ($HasOrig -and $HasTeam -and (-not $HasRepo -or (IsUnborn))) { Refuse "both $Orig and $Team exist before the project is in place" }
@@ -497,6 +504,7 @@ function Observe {   # the whole check, from the seat itself; returns S0 to S5 o
         if ($J.delivered -ne $Delivered) { Refuse "this seat was handed revision $($J.delivered); a newer revision reaches a seat only through its work order, as a base to rebase onto" }
         if ($J.w8_sha256 -ne (Sha $W8) -or $J.w8_length -ne $W8.Length) { Refuse 'the journal and the saved team bytes disagree' }
     }
+    elseif (Test-Path -LiteralPath $DonePath) { Refuse "$DonePath exists without a journal: it is not this wizard's own record, so it is not replaced" }
     if ($Kind -eq 'codex' -and $TrackedOrig) {
         $Project = GitBlob "${Delivered}:$TrackedOrig"
         $Begin = [Text.Encoding]::UTF8.GetBytes("`n<!-- agenttalk project-setup: project rules from revision $Delivered (begin) -->`n")
@@ -563,6 +571,7 @@ function Run([string]$What, [string[]]$Rest) {
 $State = Observe
 if ($State -ne 'DONE') {
     Claim 'journal' "$JournalPath.new"
+    if ($State -eq 'S0' -and -not (Test-Path -LiteralPath $W8Path)) { Claim 'w8' $W8New }
     $Changed = $true
     if ($State -eq 'S0') {
         if (-not (Test-Path -LiteralPath $W8Path)) { WriteNew $W8New $W8 'backup-claimed'; [IO.File]::Move($W8New, $W8Path) }

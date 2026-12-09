@@ -350,14 +350,26 @@ def test_a_leftover_of_the_wizards_own_that_is_cut_short_is_rewritten_and_any_ot
 
 @needs_pwsh
 @pytest.mark.parametrize("kind", ["claude", "codex"])
-def test_a_cut_short_or_unexplained_backup_leftover_is_handled_in_the_initial_creation(make, kind):
+@pytest.mark.parametrize("planted", ["empty", "prefix", "other"])
+def test_a_backup_temporary_file_the_wizard_never_claimed_is_refused_and_one_it_claimed_is_resumed(make, kind, planted):
     world = make(kind)
-    (world.scratch / "handover-builder-1.w8.new").write_bytes(world.w8[:5])
-    _ok(world.run())  # a prefix of the team bytes is this wizard's own leftover: rewritten
-    other = make(kind)
-    (other.scratch / "handover-builder-1.w8.new").write_bytes(b"not the team bytes")
-    before = other.snapshot()
-    _refused(other, other.run(), before, ".w8.new")
+    data = {"empty": b"", "prefix": world.w8[:19], "other": b"not the team bytes"}[planted]
+    (world.scratch / "handover-builder-1.w8.new").write_bytes(data)  # there before the wizard ever ran
+    before = world.snapshot()
+    _refused(world, world.run(), before, ".w8.new")
+    claimed = make(kind)
+    _crash(claimed, "backup-claimed")  # the wizard's own claim, then cut short mid-write
+    (claimed.scratch / "handover-builder-1.w8.new").write_bytes(claimed.w8[:5])
+    _ok(claimed.run())
+    assert (claimed.scratch / "handover-builder-1.w8").read_bytes() == claimed.w8
+
+
+@needs_pwsh
+def test_a_completion_record_with_no_journal_is_somebody_elses_and_is_not_replaced(make):
+    world = make("claude")
+    (world.scratch / "handover-builder-1.done").write_bytes(b"someone else's record")
+    before = world.snapshot()
+    _refused(world, world.run(), before, "without a journal")
 
 
 def _refusal_cases():

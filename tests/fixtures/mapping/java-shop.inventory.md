@@ -9,11 +9,12 @@ nothing from "Must not claim". Paths in backticks are relative to `java-shop/`.
 - Areas: the model (`com.example.shop.model`) is in `shop-core`; the order service (`com.example.shop.orders`) is in `shop-orders`; the controller (`com.example.shop.web`) is in `shop-web`.
 - Repeated package name: `com.example.shop.util` exists in two modules, `shop-core` (`Text`) and `shop-web` (`Labels`); they are two areas, not one.
 - Dead code: `shop-orders/src/main/java/com/example/shop/orders/LegacyPricing.java` is not used by anything.
+- Unused: `OrderRules.isValid` (`shop-core/src/main/java/com/example/shop/model/OrderRules.java`) and `Text.trim` (`shop-core/src/main/java/com/example/shop/util/Text.java`) are called by nothing.
 - Ambiguous placement: order validation exists twice, in `OrderRules` (`shop-core`) and inside `OrderService` (`shop-orders`); the map must leave where new validation goes as an open question.
 - Open questions: who may create an order through `OrderController` is not stated anywhere (access is unknown, not "none").
 
 ## Must not claim
-- That `LegacyPricing` is used, or that prices are computed anywhere.
+- That `LegacyPricing` is used, or that prices are computed on an active path.
 - That the two `com.example.shop.util` packages are one shared utility area.
 - A confirmed rule for where validation goes (the code gives two answers).
 - That `shop-web` depends on `shop-core` directly (it does not declare it).

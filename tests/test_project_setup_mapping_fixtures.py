@@ -8,6 +8,7 @@ map is compared with the inventory) has an honest answer sheet.
 
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 
@@ -58,23 +59,78 @@ def test_every_path_the_inventory_says_to_find_exists_and_every_path_it_says_not
     assert not [p for p in files if re.search(r"(^|/)test_[^/]*\.py$", p)], "pytest must not collect the fixture"
 
 
-def test_the_python_fixture_has_one_entry_point_dead_code_and_no_web_layer() -> None:
+def _py(files: dict[str, str]) -> dict[str, ast.Module]:
+    return {p: ast.parse(t) for p, t in files.items() if p.endswith(".py")}
+
+
+def _project_imports(tree: ast.Module) -> set[str]:
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "ledger":
+            found |= {f"ledger.{a.name}" if node.module == "ledger" else node.module for a in node.names}
+        elif isinstance(node, ast.Import):
+            found |= {a.name for a in node.names if a.name.split(".")[0] == "ledger"}
+    return found
+
+
+def test_the_python_fixture_keeps_every_fact_its_inventory_promises() -> None:
     files = _sources("python-ledger")
+    trees = _py(files)
     assert 'ledger = "ledger.cli:main"' in files["pyproject.toml"]
-    assert [p for p, t in files.items() if "def main(" in t] == ["ledger/cli.py"]
-    others = " ".join(t for p, t in files.items() if p != "ledger/legacy_export.py")
-    assert "legacy_export" not in others and "export_csv" not in others
-    assert "ledger.accounts" not in files["ledger/accounts.py"] and "ledger/web.py" not in files
+    mains = [
+        p for p, t in trees.items() if any(isinstance(n, ast.FunctionDef) and n.name == "main" for n in ast.walk(t))
+    ]
+    assert mains == ["ledger/cli.py"]
+    graph = {p[:-3].replace("/", "."): _project_imports(t) for p, t in trees.items() if p.startswith("ledger/")}
+    graph.pop("ledger.__init__")
+    assert graph == {  # who uses whom; nothing uses legacy_export
+        "ledger.cli": {"ledger.accounts", "ledger.store"},
+        "ledger.store": {"ledger.accounts"},
+        "ledger.accounts": set(),
+        "ledger.legacy_export": set(),
+    }
+    names = {n.name for n in ast.walk(trees["ledger/accounts.py"]) if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
+    assert {"Account", "transfer"} <= names
+    io = {"read_text", "write_text", "open"}  # only the store touches the file
+    touching = [p for p, t in trees.items() if any(isinstance(n, ast.Attribute) and n.attr in io for n in ast.walk(t))]
+    assert touching == ["ledger/store.py"]
+    check = trees["checks/check_accounts.py"]
+    calls = [n.func.id for n in ast.walk(check) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)]
+    assert "transfer" in calls and any(isinstance(n, ast.Assert) for n in ast.walk(check))
+    assert not re.findall(
+        r"(?i)\b(auth\w*|permission\w*|role|login|http\w*|socket|sqlite3|requests)\b", " ".join(files.values())
+    )
 
 
-def test_the_java_fixture_plants_dead_code_a_repeated_package_and_two_places_for_validation() -> None:
+def test_the_java_fixture_keeps_every_fact_its_inventory_promises() -> None:
     files = _sources("java-shop")
+    java = {p: t for p, t in files.items() if p.endswith(".java")}
     assert re.findall(r"<module>(.+?)</module>", files["pom.xml"]) == ["shop-core", "shop-orders", "shop-web"]
-    assert "shop-core" in files["shop-orders/pom.xml"] and "shop-core" not in files["shop-web/pom.xml"]
-    assert "shop-orders" in files["shop-web/pom.xml"] and "shop-orders" not in files["shop-core/pom.xml"]
-    dead = "shop-orders/src/main/java/com/example/shop/orders/LegacyPricing.java"
-    assert dead in files and not [p for p, t in files.items() if p != dead and "LegacyPricing" in t]
-    util = [p.split("/")[0] for p, t in files.items() if "package com.example.shop.util;" in t]
-    assert sorted(util) == ["shop-core", "shop-web"]
-    checks = [p for p, t in files.items() if p.endswith(".java") and ("isValid" in t or "invalid order" in t)]
-    assert sorted(p.split("/")[0] for p in checks) == ["shop-core", "shop-orders"]
+    declared = {
+        m: re.findall(r"<dependency><artifactId>(.+?)</artifactId>", files[f"{m}/pom.xml"])
+        for m in ("shop-core", "shop-orders", "shop-web")
+    }
+    assert declared == {"shop-core": [], "shop-orders": ["shop-core"], "shop-web": ["shop-orders"]}
+    areas: dict[str, list[str]] = {}
+    for path, text in java.items():
+        areas.setdefault(re.search(r"(?m)^package ([\w.]+);", text).group(1), []).append(path.split("/")[0])
+    assert {k: sorted(v) for k, v in areas.items()} == {
+        "com.example.shop.model": ["shop-core", "shop-core"],
+        "com.example.shop.orders": ["shop-orders", "shop-orders"],
+        "com.example.shop.util": ["shop-core", "shop-web"],
+        "com.example.shop.web": ["shop-web"],
+    }
+    assert "import com.example.shop.model.Order;" in next(
+        t for p, t in java.items() if p.endswith("OrderController.java")
+    )
+    for unused in ("LegacyPricing", "OrderRules", "Text"):  # named by no file but its own
+        users = [p for p, t in java.items() if re.search(rf"\b{unused}\b", t)]
+        assert len(users) == 1 and users[0].endswith(f"/{unused}.java"), unused
+    rules = next(t for p, t in java.items() if p.endswith("OrderRules.java"))
+    service = next(t for p, t in java.items() if p.endswith("OrderService.java"))
+    assert re.search(r"return order\.cents\(\) > 0;", rules)  # the second place the amount is validated
+    assert "order.cents() <= 0" in service and "order.id().isBlank()" in service
+    assert not re.search(
+        r"(?i)\b(auth\w*|principal|role|permission\w*|user|jdbc|kafka|rabbit\w*|datasource|sql)\b",
+        " ".join(files.values()),
+    )
