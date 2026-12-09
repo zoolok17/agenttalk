@@ -4129,6 +4129,7 @@ class Store:
                 if "supersedes" in meta and kind in work_tags.OPENERS:
                     work_tags.validate_replacement(
                         meta, sender, self.valid_messages(), (self.sole_lead(), self.operator_facing()),
+                        kind=kind, recipient=recipient, body=body, subject=subject,
                     )
                 if meta.get("external_deliverable") is True and kind in work_tags.OPENERS:
                     work_tags._external_opener(self, sender, kind, meta)
