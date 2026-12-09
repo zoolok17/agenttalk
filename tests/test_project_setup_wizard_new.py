@@ -9,6 +9,7 @@ others need only PowerShell 7 and Git.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -1005,3 +1006,60 @@ def test_the_marker_names_its_folder_in_exactly_the_files_own_case_where_names_a
     else:
         _refused(done, "does not name")
         assert marker.exists()
+
+
+# ---------- fix round 6: identity and content are compared ordinally (-eq and -ne ignore case, NUL and soft hyphen)
+
+_LOOKALIKES = {
+    "case": lambda text: text.swapcase(),
+    "soft-hyphen": lambda text: text.replace("<project", "<pro\u00adject", 1),
+}
+
+
+def _record(new: New, folder: str) -> None:
+    (new.scratch / "new-project.json").write_text(json.dumps({"schema": 1, "folder": folder}), encoding="utf-8")
+
+
+@needs_pwsh
+def test_a_committed_starter_file_that_differs_only_in_case_is_not_adopted(new):
+    approved = new.confirm(new.start(Checks_answer="smaller set"))
+    assert new.np("starter", stop="committed", Approved=approved).returncode == 99
+    pom = new.folder / "pom.xml"
+    pom.write_text(pom.read_text("utf-8").swapcase(), encoding="utf-8", newline="\n")
+    new.git("commit", "-q", "--amend", "-a", "--no-edit")
+    head = new.git("rev-parse", "HEAD")
+    _refused(new.np("starter", Approved=approved), "not adopted")
+    assert new.git("rev-parse", "HEAD") == head and pom.exists()
+
+
+@needs_pwsh
+@pytest.mark.parametrize("how", _LOOKALIKES)
+def test_an_existing_file_that_only_looks_like_the_starters_is_kept_not_replaced(new, how):
+    approved = new.confirm(new.start(Checks_answer="smaller set"))
+    assert new.np("starter", stop="committed", Approved=approved).returncode == 99
+    pom = new.folder / "pom.xml"
+    own = pom.read_bytes().decode("utf-8")
+    new.git("reset", "-q", "--hard", approved)  # the starter is gone; the person's own file takes its place
+    pom.write_bytes(_LOOKALIKES[how](own).encode("utf-8"))
+    before = pom.read_bytes()
+    assert before != own.encode("utf-8")
+    _refused(new.np("starter", Approved=approved), "already exists")
+    assert pom.read_bytes() == before
+
+
+@needs_pwsh
+def test_a_record_naming_the_folder_with_a_soft_hyphen_inserted_is_not_this_wizards_own(new):
+    _ok(new.np("init"))
+    _record(new, str(new.folder).replace("my-project", "my-pro\u00adject"))
+    _refused(new.np("plan"), "not empty")
+
+
+@needs_pwsh
+def test_a_record_naming_the_folder_in_other_letters_is_its_own_only_where_names_ignore_case(new):
+    _ok(new.np("init"))
+    _record(new, str(new.folder).replace("my-project", "MY-PROJECT"))
+    done = new.np("plan")
+    if os.name == "nt":  # case-insensitive names: the same folder in other letters is the same folder
+        _ok(done)
+    else:
+        _refused(done, "not empty")

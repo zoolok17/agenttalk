@@ -754,6 +754,9 @@ function G([string[]]$Rest) { $Out = & $Git @Base -C $Folder @Rest 2>$null; $scr
 function GS([string[]]$Rest) { $Out = G $Rest; if ($Code -ne 0) { Refuse "the folder cannot be read: git $($Rest[0]) failed (git exit $Code)" }; $Out }   # a failed observation never authorizes a write
 function Must([string]$What, [string[]]$Rest) { $null = & $Git @Base -C $Folder @Rest 2>&1; if ($LASTEXITCODE -ne 0) { Refuse "$What failed (git exit $LASTEXITCODE)" } }
 function Full([string]$P) { [IO.Path]::GetFullPath($P).TrimEnd('\', '/') }
+# -eq, -ne, -in and -notin compare by culture: they ignore case, and NUL and soft hyphen too. A comparison that decides identity or content is ordinal.
+function Exact([string]$A, [string]$B) { [string]::Equals($A, $B, 'Ordinal') }
+function Among([string]$A, [string[]]$Set) { [bool]@($Set | Where-Object { Exact $A $_ }) }
 function Inside([string]$Inner, [string]$Outer) { ((Full $Inner) + [IO.Path]::DirectorySeparatorChar).StartsWith((Full $Outer) + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) }
 function Values([string]$Text) { $V = @{}; foreach ($L in $Text -split "`r?`n") { if ($L -match '^- ([A-Za-z ]+): (.*)$') { $V[$Matches[1]] = $Matches[2].Trim() } }; $V }
 function Manifest {
@@ -767,7 +770,7 @@ function Manifest {
 }
 $FolderFull = Full $Folder; $Own = $false
 $Record = Join-Path $Scratch 'new-project.json'
-if (Test-Path -LiteralPath $Record) { $Own = (Get-Content -LiteralPath $Record -Raw | ConvertFrom-Json).folder -eq $FolderFull }
+if (Test-Path -LiteralPath $Record) { $Own = [string]::Equals((Get-Content -LiteralPath $Record -Raw | ConvertFrom-Json).folder, $FolderFull, $(if ($IsWindows) { 'OrdinalIgnoreCase' } else { 'Ordinal' })) }
 
 if ($Stage -in 'plan', 'init') {
     if ($Team -and ((Inside $Folder $Team) -or (Inside $Team $Folder))) { Refuse "the folder $Folder is the team folder, inside it (the seat folders are) or around it: choose a folder outside the team folder and the seat folders" }
@@ -849,8 +852,8 @@ if ($Stage -eq 'propose') {
     if ($Code -ne 0 -and $Code -ne 1) { Refuse "the folder's HEAD cannot be read (git exit $Code)" }
     $Again = $Code -eq 0   # a proposal is already committed: it is said again, or, when a record changed since, corrected
     if ($Again) {
-        if (@(GS 'log', '--name-only', '--format=', 'HEAD') | Where-Object { $_ -and $_ -notin $Map, $Choices }) { Refuse 'a commit already exists in this folder and it is not the wizard''s own proposal' }
-        if (@(Dirty | Where-Object { $_ -notin $Map, $Choices }).Count) { Refuse "a correction changes only $Map and $Choices; there are changes outside them" }
+        if (@(GS 'log', '--name-only', '--format=', 'HEAD') | Where-Object { $_ -and -not (Among $_ @($Map, $Choices)) }) { Refuse 'a commit already exists in this folder and it is not the wizard''s own proposal' }
+        if (@(Dirty | Where-Object { -not (Among $_ @($Map, $Choices)) }).Count) { Refuse "a correction changes only $Map and $Choices; there are changes outside them" }
         if (@(Dirty).Count -eq 0) { "proposed $(GS 'rev-parse', 'HEAD') choices-blob $(GS 'rev-parse', "HEAD:$Choices")"; exit 0 }   # cut short after the commit: say it again
     }
     foreach ($F in $Map, $Choices) { if (-not (Test-Path -LiteralPath (Join-Path $Folder $F))) { Refuse "$F is missing: write the choices record and the proposed map first" } }
@@ -915,13 +918,13 @@ function Verify([string]$Delivered) {
 $Head = GS 'rev-parse', 'HEAD'
 if ($Head -ne $Approved) {   # in place already, or cut short after the commit: only the wizard's own single commit, with nothing changed since
     $Up = @(Parents 'HEAD'); if ($Up.Count -ne 1 -or $Up[0] -ne $Approved) { Refuse 'HEAD is not the starter commit directly on top of the approved commit (another or an extra commit): not adopted as the delivered revision' }
-    foreach ($P in $Paths) { if ((((GS 'show', "HEAD:$P") -join "`n").TrimEnd("`n")) -ne $Bodies[$P].TrimEnd("`n")) { Refuse "$P in the commit is not the starter's own file: not adopted as the delivered revision" } }
-    if (@(GS 'diff', '--name-only', $Approved, 'HEAD' | Where-Object { $_ -notin $Paths }).Count) { Refuse 'the commit on top of the approval holds more than the starter' }
+    foreach ($P in $Paths) { if (-not (Exact (((GS 'show', "HEAD:$P") -join "`n").TrimEnd("`n")) $Bodies[$P].TrimEnd("`n"))) { Refuse "$P in the commit is not the starter's own file: not adopted as the delivered revision" } }
+    if (@(GS 'diff', '--name-only', $Approved, 'HEAD' | Where-Object { -not (Among $_ $Paths) }).Count) { Refuse 'the commit on top of the approval holds more than the starter' }
     $Left = @(Dirty); if ($Left) { Refuse "the starter is committed but the folder has changes since: $($Left -join ', ')" }
     'The starter is in place: nothing to do.'; Verify $Head; exit 0
 }
-$Wrong = @(Dirty | Where-Object { $_ -notin $Paths }); if ($Wrong) { Refuse "the folder is not clean: $($Wrong -join ', ')" }
-foreach ($P in $Paths) { $Path = Join-Path $Folder $P; if ((Test-Path -LiteralPath $Path) -and [IO.File]::ReadAllText($Path) -ne $Bodies[$P]) { Refuse "$Path already exists and is not the starter's own file" } }
+$Wrong = @(Dirty | Where-Object { -not (Among $_ $Paths) }); if ($Wrong) { Refuse "the folder is not clean: $($Wrong -join ', ')" }
+foreach ($P in $Paths) { $Path = Join-Path $Folder $P; if ((Test-Path -LiteralPath $Path) -and -not (Exact ([IO.File]::ReadAllText($Path)) $Bodies[$P])) { Refuse "$Path already exists and is not the starter's own file" } }
 $Staging = Join-Path $Folder '.git/wizard-stage'   # a file reaches its place only whole, by a rename inside the same volume
 $StageClaim = Join-Path $Scratch ('starter-stage-' + [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($FolderFull.ToLowerInvariant()))).Substring(0, 12).ToLower() + '.claim')   # one marker per project; the staging folder is the wizard's own only once it, written new, names this folder and lists its files
 $StagingFull = [IO.Path]::GetFullPath($Staging)
