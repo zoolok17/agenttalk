@@ -132,6 +132,9 @@ class Raw(io.RawIOBase):
     def writable(self):
         return True
 
+    def fileno(self):  # it stands for an operating-system stream (an in-memory sink keeps the buffered path)
+        return 99
+
     def write(self, data):
         self.calls += 1
         if self.refuse != "no" and self.calls > 1:
@@ -214,3 +217,43 @@ def test_stdout_and_bufferless_streams_keep_their_own_path(tmp_path):
     other.mkdir()
     tee_over(other, double).write("double line\n")  # a bufferless test double keeps .write()
     assert double.getvalue() == "double line\n"
+
+
+# ------------------------------------------------------------------ in-memory stderr: nothing to refuse, keeps the text
+def env_for(tmp_path):
+    return {
+        wrapper_logs.ENV_STDOUT_PATH: str(tmp_path / "stdout.log"),
+        wrapper_logs.ENV_STDERR_PATH: str(tmp_path / "stderr.log"),
+        wrapper_logs.ENV_LAUNCH_NONCE: NONCE,
+        wrapper_logs.ENV_MAX_BYTES: "4096",
+        wrapper_logs.ENV_SEGMENT_COUNT: "4",
+    }
+
+
+def test_working_stderr_over_bytesio_keeps_bytes(tmp_path, monkeypatch):
+    """The maintainers' read of e5be56ae: a BytesIO buffer is no operating-system stream, so it keeps the buffered
+    path; the bytes arrive as written (no CRLF translation)."""
+    sink = io.BytesIO()
+    stream = io.TextIOWrapper(sink, encoding="utf-8", line_buffering=True)
+    monkeypatch.setattr(sys, "stderr", stream)
+    with wrapper_logs.installed_standard_streams_from_environment(env_for(tmp_path), expected_nonce=NONCE):
+        sys.stderr.write("diagnostic é\r\n")
+    assert sink.getvalue() == b"diagnostic \xc3\xa9\r\n"
+    stream.close()
+
+
+def test_pytest_captured_stderr_keeps_diagnostic(tmp_path, capsys):
+    with wrapper_logs.installed_standard_streams_from_environment(env_for(tmp_path), expected_nonce=NONCE):
+        sys.stderr.write("diagnostic\n")
+    assert capsys.readouterr().err == "diagnostic\n"
+
+
+def test_a_capture_style_stderr_keeps_every_line(tmp_path, monkeypatch):
+    """Built the way pytest builds its capture stream (write_through, no newline translation)."""
+    stream = io.TextIOWrapper(io.BytesIO(), encoding="UTF-8", newline="", write_through=True)
+    monkeypatch.setattr(sys, "stderr", stream)
+    with wrapper_logs.installed_standard_streams_from_environment(env_for(tmp_path), expected_nonce=NONCE):
+        sys.stderr.write("first\n")
+        sys.stderr.write("second, no newline")
+    stream.flush()
+    assert stream.buffer.getvalue() == b"first\nsecond, no newline"
