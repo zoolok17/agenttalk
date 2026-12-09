@@ -604,3 +604,15 @@ def test_a_map_cannot_be_confirmed_without_its_x_rows_or_with_none_deliberately_
     world.commit({MAP: (text + "\n| P1 | a thing | here | confirmed | observed |\n").encode()}, "map")
     done = _check(world)
     assert done.returncode == 2 and "cannot be confirmed" in done.stderr and "X1" in done.stderr
+
+
+@needs_pwsh
+def test_the_target_rule_commit_runs_none_of_the_projects_hooks(tmp_path):
+    world = _repo_without_profile(tmp_path)
+    seen = tmp_path / "hooks-ran"
+    for hook in ("post-commit", "prepare-commit-msg", "post-index-change"):
+        path = world.source / ".git" / "hooks" / hook
+        path.write_text(f"#!/bin/sh\necho {hook} >> '{seen.as_posix()}'\n", encoding="utf-8", newline="\n")
+        path.chmod(0o755)
+    assert _record(world, "New services go under app/services.").startswith("T1 blob ")
+    assert not seen.exists(), seen.read_text(encoding="utf-8")

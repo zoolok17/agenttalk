@@ -858,3 +858,35 @@ def test_a_leftover_claim_marker_of_another_folder_is_never_removed_even_without
     )
     _refused(new.np("starter", Approved=approved), "does not name")
     assert marker.exists()
+
+
+# ---------- fix round 4: the actual approval template, corrections, Maven's failure settings, hooks
+
+
+def _filled_template(proposed: str, independence: str) -> str:
+    """The page's own template-approval block with every placeholder filled in, as the page tells an assistant to."""
+    text = _block("template-approval")
+    for old, value in (
+        ("<the 40-character id of the proposal the person read>", proposed),
+        ("<name>, <date>", "Test Person, 2026-12-09"),
+        ("<id>", "abc"),
+        ("<sha>", "def"),
+        ("<holds / half-right / wrong per row, or the file of it>", "all rows hold"),
+        ("<what they wrote when confirming>", "yes"),
+        ("<another-vendor | same-vendor>", independence),
+        ("<yes, quoted>", '"yes"'),
+    ):
+        assert old in text, old
+        text = text.replace(old, value)
+    assert not re.search(r"<[a-z]", text), "a placeholder is left"
+    return text + "\n"
+
+
+@needs_pwsh
+@pytest.mark.parametrize("independence", ["another-vendor", "same-vendor"])
+def test_a_filled_in_copy_of_the_pages_own_approval_template_passes_approve_and_the_starter(new, independence):
+    proposed = new.start(Checks_answer="smaller set")
+    new.write(MAP, new.map("confirmed").replace("<choices-blob>", new.git("rev-parse", f"{proposed}:{CHOICES}")))
+    new.write("docs/profile/APPROVAL.md", _filled_template(proposed, independence))
+    approved = re.search(r"approved ([0-9a-f]{40})", _ok(new.np("approve", Proposed=proposed))).group(1)
+    assert "delivered" in _ok(new.np("starter", Approved=approved))

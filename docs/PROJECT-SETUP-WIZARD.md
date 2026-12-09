@@ -109,7 +109,8 @@ existing convention still wins over the map; **correctness and security always w
 - Map: docs/profile/PROJECT-PROFILE.md at blob <id>; source revision read: <sha>
 - Second reader's result: <holds / half-right / wrong per row, or the file of it>
 - The person's words: "<what they wrote when confirming>"
-- review_independence: <another-vendor | same-vendor>   (same-vendor: open item "reread by another vendor when one is available")
+- review_independence: <another-vendor | same-vendor>
+  (with same-vendor, keep the open item "reread by another vendor when one is available")
 - Security and privacy rows (X1 and the statement's rows) confirmed on the solo route: the person's explicit recorded approval after the read: <yes, quoted>
 ```
 
@@ -208,11 +209,13 @@ param(
     [Parameter(Mandatory)][string]$Git,          # the full path of git
     [Parameter(Mandatory)][string]$Text,         # the rule, final words, one line
     [Parameter(Mandatory)][string]$Requirement,  # the stated choice or requirement it follows from
-    [Parameter(Mandatory)][string]$Words         # the person's own words when they decided
+    [Parameter(Mandatory)][string]$Words,        # the person's own words when they decided
+    [string]$Scratch = [IO.Path]::GetTempPath()  # where the empty hooks folder is named; nothing is written there
 )
 $ErrorActionPreference = 'Stop'
+$Base = @('-c', "core.hooksPath=$(Join-Path $Scratch 'no-hooks')", '-c', 'core.fsmonitor=false', '--no-optional-locks')   # the project's own hooks never run: --no-verify skips only two of them
 if (($Text + $Requirement + $Words) -match '[\r\n]') { throw 'Each value must be one line.' }
-$Who = (& $Git -C $Repo config user.name); $Mail = (& $Git -C $Repo config user.email)
+$Who = (& $Git @Base -C $Repo config user.name); $Mail = (& $Git @Base -C $Repo config user.email)
 if (-not $Who -or -not $Mail) { throw 'This repository has no Git name and email. Ask the person for both and set them in this repository only, never globally, never as an invented name.' }
 $Record = Join-Path (Join-Path (Join-Path $Repo 'docs') 'profile') 'CHOICES.md'
 if (-not (Test-Path -LiteralPath $Record)) {
@@ -221,12 +224,12 @@ if (-not (Test-Path -LiteralPath $Record)) {
 }
 $N = 1 + [regex]::Matches([IO.File]::ReadAllText($Record), '(?m)^## T\d+\r?$').Count
 [IO.File]::AppendAllText($Record, "`n## T$N`n- Rule: $Text`n- Decided by: $Who <$Mail>, in their words: `"$Words`"`n- Date: $(Get-Date -AsUTC -Format yyyy-MM-dd)`n- Follows from: $Requirement`n", [Text.UTF8Encoding]::new($false))
-& $Git -C $Repo add -- docs/profile/CHOICES.md
+& $Git @Base -C $Repo add -- docs/profile/CHOICES.md
 if ($LASTEXITCODE -ne 0) { throw 'git add failed' }
-& $Git -C $Repo commit --quiet --no-verify -m "profile: target rule T$N" -- docs/profile/CHOICES.md
+& $Git @Base -C $Repo commit --quiet --no-verify -m "profile: target rule T$N" -- docs/profile/CHOICES.md
 if ($LASTEXITCODE -ne 0) { throw 'git commit failed' }
-$Commit = (& $Git -C $Repo rev-parse HEAD)
-"T$N blob $(& $Git -C $Repo rev-parse "${Commit}:docs/profile/CHOICES.md") commit $Commit"
+$Commit = (& $Git @Base -C $Repo rev-parse HEAD)
+"T$N blob $(& $Git @Base -C $Repo rev-parse "${Commit}:docs/profile/CHOICES.md") commit $Commit"
 ```
 
 **The confirm check** is the mechanical part of "can this map be confirmed": X1 to X3 are present, X1 does not say "none,
