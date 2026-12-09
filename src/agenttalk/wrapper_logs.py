@@ -262,6 +262,7 @@ class BoundedStreamTee:
             os_stream = False
         unbuffered = buffer if isinstance(buffer, io.RawIOBase) else None
         raw = getattr(buffer, "raw", unbuffered) if raw_original else None
+        # A closed FileIO still takes the raw path, dropping writes rather than re-queuing them.
         if raw_original and isinstance(raw, io.FileIO):
             os_stream = True
         elif raw_original and isinstance(raw, io.RawIOBase):

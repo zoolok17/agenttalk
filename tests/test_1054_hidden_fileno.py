@@ -136,6 +136,8 @@ def test_a_hiding_writer_over_memory_still_receives_the_text(tmp_path, monkeypat
     stream = io.TextIOWrapper(_HidingMemoryWriter(sink), encoding="utf-8", line_buffering=True)
     monkeypatch.setattr(sys, "stderr", stream)
     with wrapper_logs.installed_standard_streams_from_environment(env_for(tmp_path), expected_nonce=NONCE):
+        assert sys.stderr._raw is None
+        assert sys.stderr._raw_only is False
         sys.stderr.write(LINE)
     stream.flush()
     assert bytes(sink.data) == LINE.encode()
