@@ -19,12 +19,8 @@ import pytest
 from test_project_setup_wizard import MAP, PWSH, World, _block, _flat, _ok, _text, needs_pwsh
 
 BUILD_TOOLS = os.environ.get("AGENTTALK_TEST_BUILD_TOOLS") == "1"
-JAVA_HOME = Path(os.environ.get("AGENTTALK_TEST_JAVA_HOME", "C:/Users/Milos/.jdks/openjdk-22.0.1"))
-MAVEN = Path(
-    os.environ.get(
-        "AGENTTALK_TEST_MAVEN", "C:/Program Files/JetBrains/IntelliJ IDEA 2024.1.1/plugins/maven/lib/maven3/bin/mvn.cmd"
-    )
-)
+JAVA_HOME = Path(os.environ.get("AGENTTALK_TEST_JAVA_HOME") or "unset-AGENTTALK_TEST_JAVA_HOME")  # no machine default
+MAVEN = Path(os.environ.get("AGENTTALK_TEST_MAVEN") or "unset-AGENTTALK_TEST_MAVEN")
 needs_build_tools = pytest.mark.skipif(
     not (BUILD_TOOLS and JAVA_HOME.is_dir() and MAVEN.is_file()),
     reason=(
@@ -474,26 +470,21 @@ def m2() -> Path:
 
 
 @needs_pwsh
-@pytest.mark.parametrize("what", ["no-jdk", "no-maven"])
+@pytest.mark.parametrize("what", ["no-jdk", "no-maven", "no-jdk-here", "no-maven-here", "no-jdk-drive"])
 def test_a_missing_tool_is_reported_as_a_missing_tool_not_as_a_broken_rule(tmp_path_factory, what):
     new, check = _starter_project(tmp_path_factory)
-    done = (
-        _check(
-            new,
-            check,
-            negative=True,
-            maven=Path("C:/no/such/mvn.cmd"),
-            java=Path("C:/no/such/jdk") if what == "no-jdk" else JAVA_HOME,
-        )
-        if what == "no-jdk" or JAVA_HOME.is_dir()
-        else None
+    here = tmp_path_factory.mktemp("none")  # a place that exists, holding nothing: the same on every OS
+    java = {"no-jdk": Path("C:/no/such/jdk"), "no-jdk-here": here / "jdk", "no-jdk-drive": Path("Q:/no/such/jdk")}.get(
+        what, JAVA_HOME
     )
-    if done is None:
-        pytest.skip("a real JDK is needed to reach the Maven check")
+    maven = here / ("mvn.cmd" if os.name == "nt" else "mvn") if what == "no-maven-here" else Path("C:/no/such/mvn.cmd")
+    if what in ("no-maven", "no-maven-here") and not JAVA_HOME.is_dir():
+        pytest.skip("a real JDK is needed to reach the Maven check (AGENTTALK_TEST_JAVA_HOME)")
+    done = _check(new, check, negative=True, maven=maven, java=java)
     assert (
         done.returncode == 4
         and "MISSING TOOL" in done.stderr
-        and ("JDK" if what == "no-jdk" else "Maven") in done.stderr
+        and ("Maven" if "maven" in what else "JDK") in done.stderr
     )
     assert "D1" not in done.stdout + done.stderr, "a missing tool must never look like a rule failure"
     assert not (new.folder / "target").exists()

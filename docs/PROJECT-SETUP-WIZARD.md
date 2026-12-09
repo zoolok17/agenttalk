@@ -1198,7 +1198,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 function Missing([string]$What, [string]$Where) { [Console]::Error.WriteLine("MISSING TOOL: $What. The wizard does not install it; get it from $Where and run this again."); exit 4 }
-$Java = Join-Path (Join-Path $JavaHome 'bin') $(if ($IsWindows) { 'java.exe' } else { 'java' })
+$Java = [IO.Path]::Combine($JavaHome, 'bin', $(if ($IsWindows) { 'java.exe' } else { 'java' }))   # not Join-Path: it throws on a drive that is not there
 if (-not (Test-Path -LiteralPath $Java)) { Missing "a JDK 17 or newer (no java under $JavaHome)" 'https://adoptium.net' }
 if ((& $Java -version 2>&1 | Select-Object -First 1) -notmatch 'version "(\d+)(?:\.(\d+))?') { Missing 'a JDK 17 or newer (its version cannot be read)' 'https://adoptium.net' }
 $Major = [int]$Matches[1]; if ($Major -eq 1) { $Major = [int]$Matches[2] }
