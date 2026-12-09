@@ -970,13 +970,17 @@ def _link(link: Path, target: Path) -> None:
 
 
 @needs_pwsh
-def test_a_link_inside_the_staging_folder_never_gets_a_file_outside_it_deleted(new):
+@pytest.mark.parametrize("hidden", [False, True])  # a hidden link is only seen when the listing asks for hidden items
+def test_a_link_inside_the_staging_folder_never_gets_a_file_outside_it_deleted(new, hidden):
     approved, stage, marker = _cut_short(new)
     away = new.root / "away"
     away.mkdir()
     (away / "victim.txt").write_text("not the wizard's", encoding="utf-8")
-    _link(stage / "lnk", away)
-    marker.write_text("\n".join([*marker.read_text("utf-8").splitlines(), "lnk/victim.txt"]), encoding="utf-8")
+    name = ".lnk" if hidden and os.name != "nt" else "lnk"
+    _link(stage / name, away)
+    if hidden and os.name == "nt":
+        subprocess.run(["attrib", "+h", "/L", str(stage / name)], check=True, capture_output=True)
+    marker.write_text("\n".join([*marker.read_text("utf-8").splitlines(), f"{name}/victim.txt"]), encoding="utf-8")
     _refused(new.np("starter", Approved=approved), "link")
     assert (away / "victim.txt").exists() and marker.exists() and (stage / "pom.xml").exists()
 
@@ -1063,3 +1067,74 @@ def test_a_record_naming_the_folder_in_other_letters_is_its_own_only_where_names
         _ok(done)
     else:
         _refused(done, "not empty")
+
+
+# ---------- fix round 7: a tool path that is no program, and a clean-up that fails halfway
+
+
+def _fake_jdk(root: Path, kind: str) -> Path:
+    """A JDK folder whose java is a folder or a text file: it exists, and it is no program."""
+    java = root / "jdk" / "bin" / ("java.exe" if os.name == "nt" else "java")
+    java.parent.mkdir(parents=True)
+    java.mkdir() if kind == "folder" else java.write_text("not a program", encoding="utf-8")
+    return root / "jdk"
+
+
+@needs_pwsh
+@pytest.mark.parametrize("kind", ["folder", "text"])
+def test_a_java_that_is_a_folder_or_no_program_is_a_missing_tool(tmp_path_factory, kind):
+    new, check = _starter_project(tmp_path_factory)
+    done = _check(new, check, negative=True, java=_fake_jdk(tmp_path_factory.mktemp("none"), kind))
+    assert done.returncode == 4 and "MISSING TOOL" in done.stderr and "JDK" in done.stderr
+
+
+@needs_pwsh
+@pytest.mark.parametrize("kind", ["folder", "not-executable", "failing-build"])
+def test_a_maven_that_is_a_folder_is_missing_but_one_whose_build_fails_is_exit_1(tmp_path_factory, kind):
+    if not JAVA_HOME.is_dir():
+        pytest.skip("a real JDK is needed to reach the Maven check (AGENTTALK_TEST_JAVA_HOME)")
+    new, check = _starter_project(tmp_path_factory)
+    here = tmp_path_factory.mktemp("none")
+    maven = here / ("mvn.cmd" if os.name == "nt" else "mvn")
+    if kind == "folder":
+        maven.mkdir()
+    elif kind == "not-executable":
+        if os.name == "nt":
+            pytest.skip("Windows starts any .cmd file as a script; only the other systems refuse to start a plain file")
+        maven.write_text("not a program", encoding="utf-8")
+    else:  # a stand-in that starts and fails, as a broken build does
+        maven.write_text("@exit /b 1\n" if os.name == "nt" else "#!/bin/sh\nexit 1\n", encoding="utf-8")
+        maven.chmod(0o755)
+    done = _check(new, check, maven=maven)
+    if kind != "failing-build":
+        assert done.returncode == 4 and "MISSING TOOL" in done.stderr and "Maven" in done.stderr
+    else:
+        assert done.returncode == 1 and "A configured check failed" in done.stderr and "MISSING" not in done.stderr
+
+
+@needs_pwsh
+def test_a_clean_up_that_fails_halfway_says_what_it_removed_keeps_its_marker_and_recovers(new):
+    approved, stage, marker = _cut_short(new)
+    gone, stuck = "first.txt", "sub/second.txt"  # a file that goes, then one that cannot
+    (stage / "sub").mkdir()
+    for name in (gone, stuck):
+        (stage / name).write_text("staged", encoding="utf-8")
+    marker.write_text("\n".join([*marker.read_text("utf-8").splitlines(), gone, stuck]), encoding="utf-8")
+    victim = stage / stuck
+    if os.name == "nt":
+        held = open(victim, "rb")  # an open file cannot be deleted on Windows
+    else:
+        if os.geteuid() == 0:
+            pytest.skip("a read-only folder does not stop the superuser")
+        victim.parent.chmod(0o555)
+    try:
+        done = new.np("starter", Approved=approved)
+        assert done.returncode == 3 and "Could not remove" in done.stderr and stuck in done.stderr, done.stderr
+        assert f"Removed: pom.xml, {gone}" in done.stderr
+        assert marker.exists() and victim.exists() and not (stage / gone).exists()
+    finally:
+        if os.name == "nt":
+            held.close()
+        else:
+            victim.parent.chmod(0o755)
+    assert "delivered" in _ok(new.np("starter", Approved=approved)) and not marker.exists()

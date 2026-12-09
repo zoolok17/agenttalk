@@ -946,7 +946,10 @@ function ClearStage {   # removes only the files the marker lists, then the empt
     if ($Links) { Refuse "$Staging is or holds a link ($($Links -join ', ')), so it is kept and nothing was deleted" }
     $Odd = @(Get-ChildItem -LiteralPath $Staging -Recurse -File -Force | ForEach-Object { $_.FullName.Substring($Staging.Length + 1) -replace '\\', '/' } | Where-Object { $_ -notin $Mine })
     if ($Odd) { Refuse "$Staging holds files this run did not record as its own, so it is kept: $($Odd -join ', ')" }
-    foreach ($P in $Mine) { Remove-Item -LiteralPath (Join-Path $Staging $P) -Force -ErrorAction SilentlyContinue }
+    $script:Changed = $true   # every refusal above promised no delete; from here a failure is reported as a change (exit 3), never as 'nothing changed'
+    $Gone = @(); $Stuck = @()
+    foreach ($P in $Mine) { $F = Join-Path $Staging $P; if (-not (Test-Path -LiteralPath $F)) { continue }; try { Remove-Item -LiteralPath $F -Force -ErrorAction Stop; $Gone += $P } catch { $Stuck += "$P ($($_.Exception.Message))" } }
+    if ($Stuck) { Refuse "$Staging could not be cleared. Removed: $(if ($Gone) { $Gone -join ', ' } else { 'nothing' }). Could not remove: $($Stuck -join '; '). The claim marker is kept; free the file and run again" }
     foreach ($D in @(Get-ChildItem -LiteralPath $Staging -Recurse -Directory -Force | Sort-Object { $_.FullName.Length } -Descending) + (Get-Item -LiteralPath $Staging)) { Remove-Item -LiteralPath $D.FullName }
 }
 ClearStage   # the leftover of an interrupted run of this wizard, or a refusal
@@ -1224,16 +1227,19 @@ param(
 $ErrorActionPreference = 'Stop'
 function Missing([string]$What, [string]$Where) { [Console]::Error.WriteLine("MISSING TOOL: $What. The wizard does not install it; get it from $Where and run this again."); exit 4 }
 $Java = [IO.Path]::Combine($JavaHome, 'bin', $(if ($IsWindows) { 'java.exe' } else { 'java' }))   # not Join-Path: it throws on a drive that is not there
-if (-not (Test-Path -LiteralPath $Java)) { Missing "a JDK 17 or newer (no java under $JavaHome)" 'https://adoptium.net' }
-if ((& $Java -version 2>&1 | Select-Object -First 1) -notmatch 'version "(\d+)(?:\.(\d+))?') { Missing 'a JDK 17 or newer (its version cannot be read)' 'https://adoptium.net' }
+if (-not (Test-Path -LiteralPath $Java -PathType Leaf)) { Missing "a JDK 17 or newer (no java program under $JavaHome)" 'https://adoptium.net' }
+$Said = try { & $Java -version 2>&1 | Select-Object -First 1 } catch { $null }   # a file that cannot be started is no java
+if ($Said -notmatch 'version "(\d+)(?:\.(\d+))?') { Missing 'a JDK 17 or newer (its version cannot be read)' 'https://adoptium.net' }
 $Major = [int]$Matches[1]; if ($Major -eq 1) { $Major = [int]$Matches[2] }
 if ($Major -lt 17) { Missing "a JDK 17 or newer (this one is $Major)" 'https://adoptium.net' }
-if (-not (Test-Path -LiteralPath $Maven)) { Missing "Maven (not found at $Maven)" 'https://maven.apache.org' }
+if (-not (Test-Path -LiteralPath $Maven -PathType Leaf)) { Missing "Maven (no program at $Maven)" 'https://maven.apache.org' }
 $env:JAVA_HOME = $JavaHome
 $env:MAVEN_ARGS = $null; $env:MAVEN_OPTS = $null   # for this run only: an inherited -fn (fail never) would let a broken build exit 0
 $Goals = if ($Negative) { @('-Pnegative-fixture', 'clean', 'test') } else { @('clean', 'verify') }
 Push-Location $Project
-try { $Lines = @(& $Maven -B -ntp "-Dmaven.repo.local=$Repo" @Goals 2>&1 | ForEach-Object { "$_" }); $Code = $LASTEXITCODE } finally { Pop-Location }
+try { $Lines = @(& $Maven -B -ntp "-Dmaven.repo.local=$Repo" @Goals 2>&1 | ForEach-Object { "$_" }); $Code = $LASTEXITCODE }
+catch { Missing "Maven (it cannot be started: $($_.Exception.Message))" 'https://maven.apache.org' }   # a build that ran and failed is exit 1 below
+finally { Pop-Location }
 $Log = Join-Path $Scratch $(if ($Negative) { 'check-negative.log' } else { 'check.log' })
 Set-Content -LiteralPath $Log -Value $Lines
 $Text = $Lines -join "`n"; $Tail = ($Lines | Select-Object -Last 25) -join "`n"
