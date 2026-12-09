@@ -1014,6 +1014,23 @@ def test_n15_opener_publication_invariants_are_audited_too():
         assert (item["row"], item["reason"]) == (2, "external deliverable requires bounded work_repo")
 
 
+def test_n15_a_historical_bad_check_key_is_audited_with_the_same_safe_wording():
+    """#1027 part 2: the board shows the publication refusal's cause, never a value that may be a path or a secret."""
+    secret, path = "synthetic-secret-1027", "synthetic-path-1027"
+    rule = "is invalid: use lowercase letters, digits and hyphens, 1 to 24 characters"
+    bus = Bus()
+    read = bus.task("tk-read", REVIEWER, "read", work_head=HEAD, **EXTERNAL)
+    bus.reply(read, verdict="GO")
+    for gates, expected in (('["apply-D5"]', f"check key 'apply-D5' {rule}"),
+                            (f'["unit", "C:\\\\{path}\\\\{secret}"]', f"check key at position 2 {rule}")):
+        meta = {k: v for k, v in read.meta.items() if k != "no_gates_reason"}
+        history = [replace(read, meta=dict(meta, required_gates=gates))] + bus.messages[1:]
+        item = next(i for i in W.reduce(history, lead=LEAD)["items"] if i["work_item"] == ITEM)
+        assert (item["row"], item["reason"]) == (2, expected)
+        shown = repr((item["reason"], item["issues"]))
+        assert secret not in shown and path not in shown
+
+
 def test_reduce_is_total_an_internal_fault_isolates_one_item(monkeypatch):
     bus = Bus()
     reviewed(bus)
