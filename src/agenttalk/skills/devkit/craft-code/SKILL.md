@@ -81,6 +81,17 @@ Work the checklist top to bottom; don't skip the AFTER gate.
 - [ ] **Design it twice**: for any non-trivial implementation, sketch one alternative
       and pick deliberately. Build in small increments and sanity-check each.
 
+- [ ] **Misleading success** (only for a check, gate, test, validation or workflow step
+      that you add or change): look for one plausible way someone could follow the visible
+      instructions, or get a passing result, while the intended outcome is still unmet (a
+      mistake, a stale input or a shortcut all count; no guess about anyone's motive is
+      needed). If your change already closes it, or you find none after a bounded look, say
+      in the handoff what you inspected and why it covers the outcome. If a gap is left, make
+      the correct path the simpler one or add one proportionate check on that outcome. If no
+      tool can enforce it, say in the handoff what still needs a person's judgment; that is a
+      valid result. A refusal your change adds must still let legitimate work through and say
+      how to proceed.
+
 ## AFTER — verify (mandatory gate, not optional)
 - [ ] Add the security lines to the handoff ([secure coding
       rules](../_shared/references/secure-coding.md), step 3): one form per line, and an

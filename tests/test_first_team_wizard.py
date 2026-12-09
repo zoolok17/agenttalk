@@ -29,6 +29,7 @@ import pytest
 
 from agenttalk import cli
 from agenttalk import acceptance_registry
+from agenttalk.git_index_safety import GIT_REPOSITORY_OVERRIDES
 from agenttalk.store import RESERVED_NEW_AGENT_NAMES, Store, refuse_reserved_new_agent_name, validate_agent_name
 
 REPO = Path(__file__).resolve().parents[1]
@@ -53,6 +54,7 @@ RULE_LEAD_FOLDER = "your own block as the instruction file in your own folder, `
 INSTRUCTION_FILES = ("CLAUDE.md", ".claude\\CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "AGENTS.override.md")
 RULE_MODES = "**The wizard offers only these modes:**"
 RULE_FOLDER_CHECK = "**Before anything else, check the folders.**"
+RULE_BUILD_EXIT = "**Each command must exit 0.**"
 RULE_NEW_FOLDER = "**the team folder must be new or empty:**"
 NOT_EMPTY = "The team folder is not empty"
 RULE_DEFAULT_FOLDERS = "this wizard offers no other folders"
@@ -184,7 +186,7 @@ def _cli(capsys, argv: list[str]) -> tuple[int, str]:
 # A value a person gives or the wizard finds may hold anything Windows allows in a folder name. Between double quotes
 # PowerShell would run the $(...), read $m as a variable and `t as a tab; between single quotes it is text.
 # Short on purpose (ni is New-Item's own alias): a team folder named with it stays at least 20 characters inside the
-# length rule on the Windows CI test folder (#1010: about 115 characters; the longest such team is 136).
+# length rule on the Windows CI test folder (#1011 item 13: 88 characters; the longest such team is 109).
 CANARY = "zc"  # the file the $(...) would make if a value ever ran
 HOSTILE = f"[1] $(ni {CANARY})`t $m'"
 
@@ -392,12 +394,13 @@ def test_1_no_powershell_example_of_the_guide_runs_a_filled_value(tmp_path) -> N
             hostile = HOSTILE.replace("[1] ", "")
             values["team"] = str(tmp_path / f"t {hostile}")
             values["seat folder"] = str(tmp_path / f"seat {hostile}")
-            _room_for(values["team"], [names["seat"], names["lead"]])  # the block's length rule, before its last line
+            _room_for(values["team"], [names["seat"]], names["lead"])  # the block's length rule, before its last line
         filled = _fill(code, {key: value.replace("'", "''") for key, value in values.items()})
         # beside the team folder: W8 builds only in a new or empty one, and the scripts carry its path written in
         block = tmp_path / f"block-{start}.ps1"
         if "start-team.lock" in code:
             (team / ".agenttalk").mkdir(exist_ok=True)  # the start script runs after W8 made the store
+            Path(paths["seat folder"]).mkdir(exist_ok=True)  # and the seat's folder
         block.write_text(filled, encoding="utf-8")
         log = tmp_path / f"calls-{start}.log"
         log.write_text("", encoding="utf-8")
@@ -426,7 +429,7 @@ def test_1_no_powershell_example_of_the_guide_runs_a_filled_value(tmp_path) -> N
     canaries = [str(p) for p in tmp_path.rglob(f"{CANARY}*")]
     assert not canaries and not (REPO / CANARY).exists(), canaries
     assert not problems, problems
-    assert len(ran) == 24, ran  # every block of the guide that takes a value (27 blocks, 3 take none)
+    assert len(ran) == 26, ran  # every block of the guide that takes a value (29 blocks, 3 take none)
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's commands are PowerShell; checked on Windows")
@@ -436,7 +439,7 @@ def test_1_a_filled_value_is_never_read_as_powershell(tmp_path) -> None:
     gets exactly the value given."""
     tools = _stand_ins(tmp_path / f"tools {HOSTILE}", dict.fromkeys(STAND_IN, "answers"))
     team = tmp_path / f"t {HOSTILE}"
-    _room_for(team, ["claude-dev-1", "claude-lead"])  # the store's files need the room the length rule keeps
+    _room_for(team, ["claude-dev-1"], "claude-lead")  # the store's files need the room the length rule keeps
     team.mkdir()
     (team / "start-team.ps1").write_text("Write-Output 'START STAND-IN RAN'\n", encoding="utf-8")
     reason = f"paused {HOSTILE}"
@@ -530,6 +533,9 @@ class Lead:
         self.temp.mkdir(exist_ok=True)
         self.renamed_after_build = False  # a team folder that got a [ or ] after W8: only the start script can see it
         self.long_ok = False  # True only in the length rule's own test: elsewhere a length stop skips (_too_long)
+        self.git_path = GIT  # W1's full path of Git, as the lead fills <git>
+        self.env_changes: dict = {}  # the lead's terminal differs from the tests' own (None: the variable is not set)
+        self.trials = 0  # how often W8's Git trial ran
 
     def role(self, seat: str) -> str:
         return "reviewer" if seat == self.shape["Reviewer"] else "builder"
@@ -542,16 +548,34 @@ class Lead:
         it runs under LOOKUP_SPY, and the folders it looked up are added to `looked`."""
         folders = {seat: self.folders.get(seat, str(self.folder(seat))) for seat in self.seats}
         if self.spy_env is None:
-            # PATHEXT too: without it PowerShell does not run subst.exe as a program, and the TEMP check refuses
-            pathext = os.environ.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD"
-            env = {**os.environ, "PATHEXT": pathext, "TEMP": str(self.temp), "TMP": str(self.temp)}
-            return _folder_check(self.team, folders, env=env, long_ok=self.long_ok, lead=self.lead)
+            return _folder_check(self.team, folders, env=self.terminal_env(), long_ok=self.long_ok, lead=self.lead)
         before = "; ".join(part for part in (LOOKUP_SPY, self.check_stand_ins) if part)
         code, out = _folder_check(self.team, folders, before, self.spy_env, long_ok=self.long_ok, lead=self.lead)
         log = Path(self.spy_env["LOOKUP_LOG"])
         self.looked += _lookups(log)
         log.unlink(missing_ok=True)
         return code, out
+
+    def terminal_env(self) -> dict:
+        """The lead's terminal: the tests' environment with the temporary folders beside the team folder, and
+        `env_changes` on top. PATHEXT too: without it PowerShell does not run subst.exe, and the TEMP check refuses."""
+        pathext = os.environ.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD"
+        env = {**os.environ, "PATHEXT": pathext, "TEMP": str(self.temp), "TMP": str(self.temp), **self.env_changes}
+        return {name: value for name, value in env.items() if value is not None}
+
+    def git_trial(self) -> tuple[int, str]:
+        """W8's Git trial, filled with the lead's Git and run by the real PowerShell in the lead's terminal."""
+        self.trials += 1
+        script = _fill(_block("git-trial"), _script_values({"git": self.git_path}))
+        command = f"try {{ {script} }} catch {{ [Console]::Error.WriteLine($_.Exception.Message); exit 1 }}"
+        run = subprocess.run(  # noqa: S603
+            ["pwsh", "-NoProfile", "-NonInteractive", "-Command", command],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            env=self.terminal_env(),
+        )
+        return run.returncode, run.stdout + run.stderr
 
     def look(self, path: Path) -> Path:
         """A lookup the lead makes itself inside the team folder, recorded in `looked`."""
@@ -636,18 +660,32 @@ class Lead:
                 return "stop: " + (refusal.group(1).replace("$Team", str(self.team)) if refusal else NOT_EMPTY)
             elif SCRATCH_NOT_EMPTY in _block("folder-check") and _holds_anything(self.team.parent / "atk-scratch"):
                 return f"stop: {SCRATCH_NOT_EMPTY}: {self.team.parent / 'atk-scratch'}"  # one team per parent (W6)
+        codex = any(seat.startswith("codex") for seat in self.seats)
+        if RULE_GIT_TRIAL in prose and codex and WINDOWS_PWSH and not self.renamed_after_build:  # then W8's Git trial
+            code, out = self.git_trial()
+            if code != 0:
+                return "stop: " + out.strip()
         existed = self.look(self.team / ".agenttalk").is_dir()
         add_lead = False
         section = _section()
+
+        def checked(line, **values):
+            rc, _ = self.run(line, **values)
+            if rc != 0 and RULE_BUILD_EXIT in prose:
+                argv = _argv(line, self.values(**values))
+                command = " ".join((argv[2:] if argv[:1] == ["--root"] else argv)[:2])
+                return f"stop: {command} failed (exit {rc}); start nothing"
+            return None
+
         for line in _lines("build"):
             if " init " in line:
                 if not existed:
-                    rc, out = self.run(line)
-                    assert rc == 0, out
+                    if stop := checked(line):
+                        return stop
             elif "roster add <lead> --role lead" in line:
                 if add_lead:
-                    rc, out = self.run(line)
-                    assert rc == 0, out
+                    if stop := checked(line):
+                        return stop
             elif "<seat>" in line:
                 for seat in self.seats:
                     role = self.role(seat)
@@ -656,11 +694,11 @@ class Lead:
                         current = (rows.get("roles") or {}).get(seat)
                         if seat in rows.get("agents", []) and current not in (None, role):
                             return f"conflict: {seat} has another role"
-                    rc, out = self.run(line, seat=seat, role=role, group=ROLES[role])
-                    assert rc == 0, out
+                    if stop := checked(line, seat=seat, role=role, group=ROLES[role]):
+                        return stop
             else:
-                rc, out = self.run(line)
-                assert rc == 0, out
+                if stop := checked(line):
+                    return stop
         for path, text in self.files().items():
             if path.exists():
                 if RULE_FILES in section:
@@ -672,25 +710,36 @@ class Lead:
                 continue
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8")
-        self.codex_folders()
-        return "built"
+        return self.codex_folders() or "built"
 
-    def codex_folders(self) -> None:
-        """W8's last step: each Codex seat's folder becomes a Git repository unless it is inside one already."""
+    def codex_folders(self) -> str | None:
+        """W8's last step: each Codex seat's folder becomes a Git repository unless it is inside one already. Under the
+        exit-status rule a check counts only with `true` and exit status 0, and after init it must pass or W8 stops."""
         check, init = _lines("codex-git")
+        exit_rule = RULE_SEAT_GIT_EXIT in _prose()
         for seat in self.seats:
             if not seat.startswith("codex"):
                 continue
-            values = _script_values({"git": GIT, "codex seat folder": str(self.folder(seat))})
-            argv = _ps_words(_fill(check, values))
-            assert argv[0] == "&", check
+            values = _script_values({"git": self.git_path, "codex seat folder": str(self.folder(seat))})
+            if self.inside_repository(check, values, exit_rule):
+                continue
+            argv = _ps_words(_fill(init, values))
             self.git.append(argv[1:])
-            inside = subprocess.run(argv[1:], capture_output=True, text=True, timeout=60)  # noqa: S603
-            if inside.stdout.strip() != "true":
-                argv = _ps_words(_fill(init, values))
-                self.git.append(argv[1:])
-                done = subprocess.run(argv[1:], capture_output=True, text=True, timeout=60)  # noqa: S603
-                assert done.returncode == 0, done.stdout + done.stderr
+            done = subprocess.run(argv[1:], capture_output=True, text=True, timeout=60)  # noqa: S603
+            assert exit_rule or done.returncode == 0, done.stdout + done.stderr
+            if RULE_SEAT_INIT_EXIT in _prose() and done.returncode != 0:
+                return f"stop: git init failed for {seat}'s folder (exit {done.returncode})"
+            if exit_rule and not self.inside_repository(check, values, exit_rule):
+                return f"stop: Git could not make {seat}'s repository"
+        return None
+
+    def inside_repository(self, check: str, values: dict, exit_rule: bool) -> bool:
+        """W8's check line, run as written: `true`, and (under the exit-status rule) exit status 0."""
+        argv = _ps_words(_fill(check, values))
+        assert argv[0] == "&", check
+        self.git.append(argv[1:])
+        run = subprocess.run(argv[1:], capture_output=True, text=True, timeout=60)  # noqa: S603
+        return run.stdout.strip() == "true" and (run.returncode == 0 or not exit_rule)
 
 
 GIT = shutil.which("git") or "git"
@@ -758,7 +807,10 @@ def _render_files(
     claude: str = "C:\\tools\\claude.exe",
     codex: str = "C:\\tools\\codex.exe",
     folders: dict | None = None,
+    answers: dict | None = None,
 ) -> dict[Path, str]:
+    """The files W13 writes, with the W4 defaults unless `answers` gives the person's own answers."""
+    answers = {**_defaults(), **(answers or {})}
     names = [name.strip() for name in shape["Seats"].split(",")]
     folders = {seat: Path((folders or {}).get(seat, team / "seats" / seat)) for seat in names[1:]}
     lead, seats = names[0], names[1:]
@@ -774,7 +826,7 @@ def _render_files(
         "shape": shape["Team"],
         "mark": shape["Mark"],
         "assistants": assistants[shape["Team"]],
-        **_defaults(),
+        **answers,
     }
     policy = _fill(_with_block(_block("team-policy"), shape), mark)
     if shape["Mark"] == "none":
@@ -785,9 +837,8 @@ def _render_files(
     )
     for seat in seats:
         role = "reviewer" if seat == shape["Reviewer"] else "builder"
-        files[folders[seat] / _instruction_name(seat)] = (
-            _fill(_with_block(_block("seat-block"), shape), {"seat": seat, "role": role, "team": str(team)}) + "\n"
-        )
+        values = {"seat": seat, "role": role, "team": str(team), "freedom": answers["freedom"]}
+        files[folders[seat] / _instruction_name(seat)] = _fill(_with_block(_block("seat-block"), shape), values) + "\n"
     files[team / "start-team.ps1"] = _start_script(
         seats, team=team, python=python, claude=claude, codex=codex, mode=mode, folders=folders
     )
@@ -916,6 +967,58 @@ def test_0_the_env_helper_makes_an_environment_on_a_plain_python(tmp_path) -> No
     assert env == tmp_path / "new" and made == [tmp_path / "new"]
 
 
+# #1011 item 13: pytest names each case's tmp_path after the test (up to 31 characters), so the room left for its team
+# folder depended on the runner and on the test's name. Every case now gets its own fresh folder with a fixed-width
+# name, w000 to wfff, right in pytest's base folder: on the Windows CI base (83 characters, no xdist) a case's folder
+# is 88 characters, not up to 115. Cases that need two teams in one parent keep it: both are in their case's folder.
+SHORT_FOLDERS = 0x1000  # w000 to wfff
+
+
+class ShortFolders:
+    """Fixed-width folder names, w000 to wfff, each made new in one base folder and never shared."""
+
+    def __init__(self, base: Path, first: int = 0) -> None:
+        self.base, self.next = base, first
+
+    def make(self) -> Path:
+        while self.next < SHORT_FOLDERS:
+            folder = self.base / f"w{self.next:03x}"
+            self.next += 1
+            try:
+                folder.mkdir(exist_ok=False)
+            except FileExistsError:
+                continue  # an earlier case's (or run's) folder: never shared
+            return folder
+        raise RuntimeError(f"no short test folder is left in {self.base}: w000 to wfff are all taken")
+
+
+_SHORT_FOLDERS: dict = {}
+
+
+@pytest.fixture
+def tmp_path(tmp_path_factory) -> Path:
+    """This file's tmp_path: the next fresh short folder in pytest's base folder (one allocator per process). The run
+    reports the base's length and the room a team folder name has once, also under xdist (conftest.py's summary)."""
+    base = tmp_path_factory.getbasetemp()
+    if base not in _SHORT_FOLDERS:
+        _SHORT_FOLDERS[base] = ShortFolders(base)
+    return _SHORT_FOLDERS[base].make()
+
+
+def test_0_each_case_gets_its_own_short_folder_of_one_width_and_the_allocator_stops_clearly_at_the_end(
+    tmp_path,
+) -> None:
+    folders = ShortFolders(tmp_path, first=0xF)
+    assert [folders.make().name, folders.make().name] == ["w00f", "w010"]  # the width holds where a digit is gained
+    (tmp_path / "w011").mkdir()  # already there: never shared, the next one is made
+    assert folders.make().name == "w012"
+    last = ShortFolders(tmp_path, first=0xFFF)
+    assert last.make().name == "wfff"
+    with pytest.raises(RuntimeError, match="no short test folder is left .* w000 to wfff are all taken"):
+        last.make()
+    assert re.fullmatch(r"w[0-9a-f]{3}", tmp_path.name), tmp_path  # this case's own folder came from it too
+
+
 @pytest.fixture
 def lead(request, tmp_path, capsys):
     team = tmp_path / getattr(request, "param", "team one")
@@ -928,6 +1031,28 @@ def lead(request, tmp_path, capsys):
 
 
 # ------------------------------------------------------------------ 1. every command line runs, with its result checked
+
+
+@pytest.mark.parametrize("failed, label", [(" init --path ", "init"), (" roster set-role ", "roster set-role")])
+def test_1_failed_build_command_stops_with_its_status(lead, monkeypatch, failed, label) -> None:
+    called = []
+    original = lead.run
+
+    def fail_one(line, **values):
+        called.append(line)
+        if failed in line:
+            return 7, "test failure"
+        return original(line, **values)
+
+    monkeypatch.setattr(lead, "run", fail_one)
+    result = lead.walk()
+    assert result.startswith("stop:") and label in result and "7" in result
+    assert failed in called[-1] and not (lead.team / "TEAM-POLICY.md").exists()
+    assert not lead.git
+
+
+def test_1_trial_cleanup_stop_says_to_change_nothing_else() -> None:
+    assert "tell your human what it says and change nothing else" in _prose()
 
 
 def test_1_every_agenttalk_line_of_the_wizard_is_in_a_block_these_tests_run() -> None:
@@ -1016,6 +1141,8 @@ def test_1_the_facts_show_the_module_path_and_the_store_in_or_above_the_team_fol
         if line.startswith("Set-Location"):
             monkeypatch.chdir(_location(line, inner))
             continue
+        if "agenttalk --version" in line:
+            continue  # W1 ran it (a yes in W1)
         outputs.append(lead.run(line)[1])
     assert "module path" in outputs[0]
     assert re.search(rf"^root:\s+{re.escape(str(lead.team))}$", outputs[1], re.M), outputs[1]
@@ -1023,15 +1150,67 @@ def test_1_the_facts_show_the_module_path_and_the_store_in_or_above_the_team_fol
 
 # The owner's rule "checks only after a yes": after a no in W1, W3's lines start agenttalk only after a new yes.
 def _w3(lead: Lead, monkeypatch, *, w1_yes: bool, w3_yes: bool) -> str:
-    """W3 as the lead follows the text: its lines run after W1's yes, or after W3's own yes when W1 got a no."""
+    """W3 as the lead follows the text: its lines run after W1's yes, or after W3's own yes when W1 got a no. Its
+    version line runs only after a no in W1 (W1 ran it otherwise), first, and stops W3 unless W2's rule is met."""
     if not w1_yes and RULE_W3_ASK in _prose() and not w3_yes:
         return "stopped"
     for line in _lines("facts"):
         if line.startswith("Set-Location"):
             monkeypatch.chdir(_location(line, lead.team))
             continue
+        if "agenttalk --version" in line:
+            if w1_yes:
+                continue
+            rc, out = lead.run(line)
+            if _w2(out if rc == 0 else None) == "stopped":
+                return "stopped at the version"
+            continue
         lead.run(line)
     return "ran"
+
+
+# The review bot on #1010 (4814267621), #1011 item 10: W2 only reported a version other than the README's release and
+# went on; an older agenttalk made the store and then failed, and every retry was refused. The version must be the
+# README's release exactly: older, newer, failed, empty or unreadable all stop, at W2, or first in W3 after a no in W1.
+RULE_EXACT_VERSION = "**The version must be that release exactly:**"
+RELEASE = re.search(r"agenttalk\.git@v(\d+\.\d+\.\d+)\"", README.read_text(encoding="utf-8")).group(1)
+
+
+def _w2(answer: str | None) -> str:
+    """W2 as the lead follows the text, with what `agenttalk --version` printed (None: the command failed)."""
+    if RULE_EXACT_VERSION in _prose() and (answer is None or answer.strip() != f"agenttalk {RELEASE}"):
+        return "stopped"
+    return "go on"
+
+
+MINOR = int(RELEASE.split(".")[1])
+VERSIONS = {
+    "older": f"agenttalk 0.{MINOR - 1}.0",
+    "newer": f"agenttalk 0.{MINOR + 1}.0",
+    "unreadable": f"agenttalk version {RELEASE}",
+    "empty": "",
+    "failed": None,
+    "the README's release": f"agenttalk {RELEASE}",
+}
+
+
+@pytest.mark.parametrize("case", list(VERSIONS))
+def test_1_w2_goes_on_only_with_exactly_the_readmes_release(case) -> None:
+    assert _w2(VERSIONS[case]) == ("go on" if case == "the README's release" else "stopped")
+    prompt = _prose().split("I need to run agenttalk", 1)[1].split(",", 1)[0]
+    assert prompt.strip() == "three times", prompt  # W3's request names its three commands
+    assert ["--version", "doctor", "whoami"] == [line.split()[-1] for line in _lines("facts")[1:]]
+
+
+@pytest.mark.parametrize("case", [case for case in VERSIONS if case not in ("empty", "failed")])
+def test_1_after_a_no_in_w1_w3_runs_the_version_first_and_stops_on_any_other_release(lead, monkeypatch, case) -> None:
+    monkeypatch.setattr(cli, "__version__", VERSIONS[case].removeprefix("agenttalk "))  # what this agenttalk prints
+    result = _w3(lead, monkeypatch, w1_yes=False, w3_yes=True)
+    if case == "the README's release":
+        assert result == "ran" and [argv[-1] for argv in lead.ran] == ["--version", "doctor", "whoami"], lead.ran
+        return
+    assert result == "stopped at the version" and lead.ran == [["--version"]], lead.ran  # only the version ran
+    assert _tree(lead.team) == []  # the team folder is unchanged
 
 
 @pytest.mark.parametrize(
@@ -1045,8 +1224,10 @@ def test_1_after_a_no_in_w1_w3_runs_agenttalk_only_after_its_own_yes(lead, monke
         assert lead.ran == []  # no program ran
         prose = _prose()
         assert "If the answer is no again, run nothing and stop the wizard here" in prose
-    else:  # exactly W3's two agenttalk lines, and nothing else
+    elif w1_yes:  # exactly W3's two agenttalk lines (W1 ran the version), and nothing else
         assert [argv[-1] for argv in lead.ran] == ["doctor", "whoami"], lead.ran
+    else:  # after a no in W1: the version first, then the two
+        assert [argv[-1] for argv in lead.ran] == ["--version", "doctor", "whoami"], lead.ran
     assert not (lead.team / ".agenttalk").exists()  # W3 only reads
 
 
@@ -1212,6 +1393,215 @@ def test_2_a_codex_seat_folder_already_inside_a_git_work_tree_gets_no_repository
     assert not [argv for argv in lead.git if argv[-1:] == ["init"]], lead.git
 
 
+# The review bot on #1010 (4816557702), #1011 item 11 (plan revision 6): a Git that cannot really work was noticed
+# only by W8's last step, after the store, roster, scratch and files existed, and every retry was then refused. Git can
+# answer its version and still fail real work. Before any change, a team with a Codex seat makes a throwaway repository
+# inside TMP (or TEMP when TMP is not set: the values the folder check looked at), asks Git about it and removes it.
+RULE_GIT_TRIAL = "**Then, for a team with a Codex seat, try Git.**"
+GIT_TRIAL_FAILED = "Git cannot work in a new repository"
+
+
+def _probes(folder: Path) -> list[str]:
+    return [p.name for p in folder.glob("atk-git-probe-*")] if folder.is_dir() else []
+
+
+def _unchanged(lead: Lead) -> None:
+    """Nothing of the team was made: an empty team folder, no scratch root, no agenttalk and no Git step run."""
+    assert _tree(lead.team) == [] and not (lead.team.parent / "atk-scratch").exists()
+    assert lead.ran == [] and lead.git == [] and _probes(lead.temp) == []
+
+
+def _bad_git(tmp_path: Path, behaviour: str) -> str:
+    return str(_stand_ins(tmp_path / "bin", {"git": behaviour}) / "git.cmd")
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's Git trial is PowerShell; checked on Windows")
+@pytest.mark.parametrize("fails", [False, True], ids=["passes", "fails"])
+def test_2_git_trial_stops_when_cleanup_leaves_a_folder(lead, tmp_path, fails) -> None:
+    git = GIT
+    if fails:
+        wrapper = tmp_path / "g.cmd"
+        wrapper.write_text(
+            f'@echo off\r\nif "%3"=="status" exit /b 7\r\n"{GIT}" %*\r\nexit /b %errorlevel%\r\n',
+            encoding="utf-8",
+        )
+        git = str(wrapper)
+    trial = _fill(_block("git-trial"), _script_values({"git": git}))
+    script = tmp_path / "t.ps1"
+    script.write_text(
+        "function Remove-Item { param($LiteralPath, [switch]$Recurse, [switch]$Force, $ErrorAction) }\n"
+        f"try {{ {trial} }} catch {{ [Console]::Error.WriteLine($_.Exception.Message); exit 1 }}\n",
+        encoding="utf-8",
+    )
+    run = subprocess.run(  # noqa: S603
+        ["pwsh", "-NoProfile", "-NonInteractive", "-File", str(script)],
+        env=lead.terminal_env(),
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    out = run.stdout + run.stderr
+    [folder] = _probes(lead.temp)
+    assert run.returncode != 0 and str(lead.temp / folder) in out, out
+    assert "remove" in out.lower() and "Nothing was changed" not in out, out
+    assert "Git works in a new repository" not in out and _tree(lead.team) == [], out
+    if fails:
+        assert "git status did not report a clean new repository (exit 7)" in out, out
+    assert "or the folder cannot be removed" in " ".join(_prose().split())
+
+
+BAD_GITS = {
+    "a Git that answers its version but fails a repository command": "answers",
+    "a Git whose version check fails": "fails",
+    "a Git that is missing": "missing",
+    "a real Git with a malformed setting (GIT_CONFIG_COUNT)": "malformed",
+}
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's Git trial is PowerShell; checked on Windows")
+@pytest.mark.parametrize("case", list(BAD_GITS))
+def test_2_a_git_that_cannot_work_stops_a_codex_team_before_any_change(lead, tmp_path, case) -> None:
+    behaviour = BAD_GITS[case]
+    if behaviour in ("answers", "fails"):
+        lead.git_path = _bad_git(tmp_path, behaviour)
+    elif behaviour == "missing":
+        lead.git_path = str(tmp_path / "no-git" / "git.exe")
+    else:
+        lead.env_changes = {"GIT_CONFIG_COUNT": "x"}  # --version still answers; every repository command fails
+    result = lead.walk()
+    assert result.startswith(f"stop: {GIT_TRIAL_FAILED}") and "Nothing was changed" in result, result
+    assert lead.trials == 1
+    _unchanged(lead)
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's Git trial is PowerShell; checked on Windows")
+def test_2_the_git_trial_runs_in_tmp_or_else_temp_and_its_folder_is_removed(lead, tmp_path) -> None:
+    lead.git_path = _bad_git(tmp_path, "answers")  # it records the folder it was asked to make
+    calls = tmp_path / "bin" / "calls.log"
+    temp = tmp_path / "only-temp"
+    temp.mkdir()
+    lead.env_changes = {"TMP": None, "TEMP": str(temp)}
+    assert lead.walk().startswith(f"stop: {GIT_TRIAL_FAILED}")
+    [made] = [json.loads(line) for line in calls.read_text(encoding="utf-8").splitlines() if '"init"' in line]
+    assert Path(made[-1]).parent == temp and Path(made[-1]).name.startswith("atk-git-probe-"), made
+    assert _probes(temp) == [] and not Path(made[-1]).exists()
+    _unchanged(lead)
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's Git trial is PowerShell; checked on Windows")
+def test_2_without_tmp_and_temp_the_git_trial_stops_before_it_makes_anything(lead, tmp_path) -> None:
+    """Revision 6's case: with neither set, Windows' own temporary folder follows USERPROFILE, which the folder check
+    never looked at (it can be the team folder itself). The trial uses only TMP or TEMP, so it stops before Git runs.
+    USERPROFILE is a separate empty folder here: PowerShell itself writes its startup data there, so as the team folder
+    the folder check would refuse it as not empty before the trial."""
+    home = tmp_path / "home"
+    home.mkdir()
+    lead.git_path = _bad_git(tmp_path, "answers")  # it records every call
+    lead.env_changes = {"TMP": None, "TEMP": None, "USERPROFILE": str(home)}
+    result = lead.walk()
+    assert result.startswith("stop: Neither TMP nor TEMP is set") and "Nothing was changed" in result, result
+    assert not (tmp_path / "bin" / "calls.log").exists() and _probes(home) == []  # Git never ran
+    _unchanged(lead)
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's Git trial is PowerShell; checked on Windows")
+def test_2_with_the_empty_team_as_profile_and_no_tmp_or_temp_the_git_trial_stops_before_git_runs(
+    lead, tmp_path
+) -> None:
+    """Revision 6's exact case (the Codex reviewer on #1011 slice 1, P2): TMP and TEMP cleared, and USERPROFILE at the
+    empty team folder, where Windows' own temporary folder then falls back. Both are set inside the PowerShell that
+    runs the real folder check and then the trial, after it started: PowerShell writes its startup data into the
+    profile it starts with, so the team folder could not be that profile from the start."""
+    git = _bad_git(tmp_path, "answers")  # it records every call
+    team = str(lead.team).replace("'", "''")
+    fallback = (
+        f"[Environment]::SetEnvironmentVariable('USERPROFILE', '{team}'); "
+        "[Environment]::SetEnvironmentVariable('TMP', $null); [Environment]::SetEnvironmentVariable('TEMP', $null)"
+    )
+    trial = _fill(_block("git-trial"), _script_values({"git": git}))
+    folders = {seat: str(lead.folder(seat)) for seat in lead.seats}
+    code, out = _folder_check(lead.team, folders, fallback, lead.terminal_env(), lead=lead.lead, after=trial)
+    assert code != 0 and "The folders do not overlap" in out, out  # the real folder check ran, and passed
+    assert "Neither TMP nor TEMP is set" in out and "Nothing was changed" in out, out
+    assert not (tmp_path / "bin" / "calls.log").exists()  # Git never ran
+    assert _tree(lead.team) == [] and not (lead.team.parent / "atk-scratch").exists()
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's folder check is PowerShell; checked on Windows")
+def test_2_a_tmp_inside_the_team_stops_the_folder_check_before_the_git_trial(lead, tmp_path) -> None:
+    lead.git_path = _bad_git(tmp_path, "answers")
+    (lead.team / "tmp").mkdir()  # the person's TMP (PowerShell would make it anyway when it starts)
+    lead.env_changes = {"TMP": str(lead.team / "tmp")}
+    result = lead.walk()
+    assert result.startswith("stop: The temporary folder TMP") and "is, holds or sits inside" in result, result
+    assert lead.trials == 0 and not (tmp_path / "bin" / "calls.log").exists()  # the trial never ran
+    assert _tree(lead.team) == ["tmp"] and lead.ran == [] and lead.git == []
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's Git trial is PowerShell; checked on Windows")
+@pytest.mark.parametrize("shape_index, git", [(0, "a working Git"), (2, "a broken Git")])
+def test_2_a_working_git_builds_a_codex_team_and_a_claude_only_team_needs_no_trial(
+    shape_index, git, tmp_path, capsys
+) -> None:
+    (tmp_path / "team one").mkdir()
+    lead = Lead(capsys, tmp_path / "team one", tmp_path / "skills", shape=_table("shapes")[shape_index])
+    if git == "a broken Git":
+        lead.git_path = _bad_git(tmp_path, "answers")
+    assert lead.walk() == "built"
+    assert lead.trials == (1 if shape_index == 0 else 0) and _probes(lead.temp) == []  # removed after it passed
+
+
+# The Codex reviewer on #1011 slice 1 (P1): the trial took `true` from git rev-parse without its exit status, so a Git
+# that prints true and exits 1 passed; W8's later check skipped init the same way, and the Codex seat had no repository
+# while the team folder, no longer empty, refused every retry. Each Git command must exit 0 and print what is expected.
+RULE_SEAT_GIT_EXIT = "and its exit status (`$LASTEXITCODE`) is 0**"
+
+
+def _true_but_failing_rev_parse(tmp_path: Path) -> str:
+    """A Git wrapper that hands every command to the real Git, except rev-parse: it prints true and exits 1."""
+    fake = tmp_path / "faulty-git.cmd"
+    lines = ["@echo off", 'if "%3"=="rev-parse" goto bad', f'"{GIT}" %*', "exit /b %errorlevel%", ":bad", "echo true"]
+    fake.write_text("\r\n".join([*lines, "exit /b 1", ""]), encoding="utf-8")
+    return str(fake)
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's Git trial is PowerShell; checked on Windows")
+def test_2_a_git_that_prints_true_but_fails_stops_the_git_trial_before_any_change(lead, tmp_path) -> None:
+    lead.git_path = _true_but_failing_rev_parse(tmp_path)
+    result = lead.walk()
+    assert result.startswith(f"stop: {GIT_TRIAL_FAILED}: git rev-parse did not confirm the new repository"), result
+    _unchanged(lead)
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's Git trial is PowerShell; checked on Windows")
+def test_2_w8s_codex_git_step_counts_only_true_with_exit_status_0_and_checks_again_after_init(lead, tmp_path) -> None:
+    """The later check on its own (the trial passed, then Git broke): W8's last step, on the seat's new folder."""
+    (lead.team / "seats" / "codex-rev").mkdir(parents=True)  # as W8 made it before its last step
+    lead.git_path = _true_but_failing_rev_parse(tmp_path)
+    assert lead.codex_folders() == "stop: Git could not make codex-rev's repository"
+    assert [argv[-1] for argv in lead.git] == ["--is-inside-work-tree", "init", "--is-inside-work-tree"], lead.git
+
+
+# The Codex reviewer on #1011 slice 1 (round 2, P1): W8's Codex step accepted the check after init without asking
+# whether init itself succeeded. A failed init can leave a repository that rev-parse accepts (true, exit 0) while
+# git status fails on its corrupt index, so the wizard reported the team built with an unusable Codex seat.
+RULE_SEAT_INIT_EXIT = "which **must itself exit 0**"
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's Git trial is PowerShell; checked on Windows")
+def test_2_a_failed_git_init_in_a_codex_seat_folder_stops_w8_even_when_the_check_then_passes(lead, tmp_path) -> None:
+    fake = tmp_path / "faulty-init.cmd"  # the reviewer's wrapper: real Git, but the seat's init corrupts and fails
+    lines = ["@echo off", 'if "%3"=="init" goto bad', f'"{GIT}" %*', "exit /b %errorlevel%", ":bad", f'"{GIT}" %*']
+    fake.write_text("\r\n".join([*lines, 'echo corrupt>"%~2\\.git\\index"', "exit /b 1", ""]), encoding="utf-8")
+    lead.git_path = str(fake)  # the trial's own init (git init --quiet <folder>) goes to the real Git and passes
+    assert lead.walk() == "stop: git init failed for codex-rev's folder (exit 1)"
+    assert lead.trials == 1 and lead.git[-1][-1] == "init"  # stopped at once: no check after the failed init
+    seat = lead.team / "seats" / "codex-rev"
+    accepted = subprocess.run([GIT, "-C", str(seat), "rev-parse", "--is-inside-work-tree"], capture_output=True)  # noqa: S603
+    assert accepted.returncode == 0 and accepted.stdout.strip() == b"true"  # what the check alone would have taken
+    assert subprocess.run([GIT, "-C", str(seat), "status"], capture_output=True).returncode != 0  # noqa: S603
+
+
 def _folder_check(
     team: Path,
     folders: dict,
@@ -1220,18 +1610,20 @@ def _folder_check(
     *,
     long_ok: bool = False,
     lead: str = "claude-lead",
+    after: str = "",
 ) -> tuple[int, str]:
-    """W8's folder-check block, filled (one line per seat) and run by the real PowerShell, after `before` (stand-ins).
-    Returns (exit, output). Unless `long_ok`, a team past the computed length rule never runs it (see _too_long)."""
+    """W8's folder-check block, filled (one line per seat) and run by the real PowerShell, after `before` (stand-ins)
+    and followed by `after` in the same process (W8's next block). Returns (exit, output). Unless `long_ok`, a team past
+    the computed length rule never runs it (see _too_long)."""
     if not long_ok:
-        _room_for(team, [*folders, lead])
+        _room_for(team, list(folders), lead)
     lines = []
     for line in _lines("folder-check"):
         if "<seat>" in line:
             lines += [_fill(line, _script_values({"seat": seat, "seat folder": str(f)})) for seat, f in folders.items()]
         else:
             lines.append(_fill(line, _script_values({"team": str(team), "lead": lead})))
-    script = "\n".join(lines)
+    script = "\n".join([*lines, after])
     command = f"{before}; try {{ {script} }} catch {{ [Console]::Error.WriteLine($_.Exception.Message); exit 1 }}"
     run = subprocess.run(
         ["pwsh", "-NoProfile", "-NonInteractive", "-Command", command],  # noqa: S603
@@ -1409,6 +1801,190 @@ def _lookups(log: Path) -> list[str]:
     return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
 
 
+# #1011 item 5 (the review bot on #1010, 4799524963; the maintainers' read 7443947344): Claude Code reads instruction
+# files in every folder above the one it starts in, so a file above the team folder reached every Claude seat and the
+# lead, and nothing said so. W3 now lists them, read only, from the drive down, following no link; a link or a place it
+# could not read is listed as not checked, never as "none found"; W7's plan carries both lines and the person decides.
+DENY_SPY = (
+    "function global:Get-Item { [CmdletBinding()] param([string]$LiteralPath, [switch]$Force) "
+    "[System.IO.File]::AppendAllText($env:LOOKUP_LOG, $LiteralPath + [Environment]::NewLine); "
+    "if ($LiteralPath -eq $env:DENY_PATH) { $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new("
+    "[System.UnauthorizedAccessException]::new('Access is denied.'), 'Denied', 'PermissionDenied', $LiteralPath)); "
+    "return } Microsoft.PowerShell.Management\\Get-Item -LiteralPath $LiteralPath -Force:$Force }"
+)
+
+
+def _files_above(team: Path, tmp_path: Path, deny: Path | None = None) -> tuple[dict, list[str]]:
+    """W3's files-above block, filled with `team` and run by the real PowerShell under a lookup spy that refuses
+    `deny` as unreadable. Returns its two lists (only what lies in `tmp_path`) and every path it looked up."""
+    log = tmp_path / "lookups.log"
+    env = {**_script_env(tmp_path), "LOOKUP_LOG": str(log), "DENY_PATH": str(deny or "")}
+    script = _fill(_block("files-above"), _script_values({"team": str(team)}))
+    run = subprocess.run(  # noqa: S603
+        ["pwsh", "-NoProfile", "-NonInteractive", "-Command", f"{DENY_SPY}; {script}"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
+    lines = dict(line.split(": ", 1) for line in run.stdout.splitlines() if ": " in line)
+    found = lines[f"Instruction files above {team}"].split("; ")  # the first line names the team folder
+    unchecked = lines["Not checked"].split("; ")
+    mine = {"found": [p for p in found if p.startswith(str(tmp_path))]}
+    mine["unchecked"] = [p for p in unchecked if p.startswith(str(tmp_path))]
+    return mine, _lookups(log)
+
+
+def _bytes(folder: Path) -> dict:
+    return {str(p): (p.read_bytes() if p.is_file() else None) for p in sorted(folder.rglob("*"))}
+
+
+# The Codex reviewer on #1011 slice 2 (P2): the block looked things up before the team folder's path had been checked,
+# so a network path (a real lookup can contact a remote share), a relative path or another unsupported one was looked
+# at. It now checks the path first, as W8 does, and refuses such a path before its first lookup.
+REFUSED_TEAMS = {
+    "a network path": "\\\\example.invalid\\share\\team",
+    "a relative path": "team",
+    "a drive without a root": "C:team",
+    "a path from the current drive's root": "\\team",
+    "a .. part": "C:\\a\\..\\team",
+    "a short 8.3 name": "C:\\PROGRA~1\\team",
+    "a trailing backslash": "C:\\a\\team\\",
+}
+LOOKUP_STOP = (
+    "function global:Get-Item { [CmdletBinding()] param([string]$LiteralPath, [switch]$Force) "
+    "Write-Host 'LOOKUP_INVOKED'; throw 'stopped before any lookup' }"
+)
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the files-above block is PowerShell; checked on Windows")
+@pytest.mark.parametrize("case", list(REFUSED_TEAMS))
+def test_2_the_files_above_block_refuses_an_unsupported_team_path_before_any_lookup(case, tmp_path) -> None:
+    team = REFUSED_TEAMS[case]
+    script = _fill(_block("files-above"), _script_values({"team": team}))
+    command = f"{LOOKUP_STOP}; try {{ {script} }} catch {{ [Console]::Error.WriteLine($_.Exception.Message); exit 1 }}"
+    run = subprocess.run(  # noqa: S603
+        ["pwsh", "-NoProfile", "-NonInteractive", "-Command", command],
+        env=_script_env(tmp_path),
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    out = run.stdout + run.stderr
+    assert run.returncode != 0 and "LOOKUP_INVOKED" not in out, out  # nothing was looked up
+    assert f"The team folder {team} cannot be used" in out and "Nothing was looked up" in out, out
+
+
+# The maintainers' read of #1011 slice 2 (P2): the block took a drive Windows did not report (Get-PSDrive gave
+# nothing) as safe and looked it up; W8 refuses that drive. The block now needs the drive's kind before any lookup.
+DRIVE_STUBS = {
+    "Get-PSDrive gives nothing": "function global:Get-PSDrive { param($Name, $PSProvider, $ErrorAction) }",
+    "Get-PSDrive fails": "function global:Get-PSDrive { param($Name, $PSProvider, $ErrorAction) throw 'query failed' }",
+}
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the files-above block is PowerShell; checked on Windows")
+@pytest.mark.parametrize("case", list(DRIVE_STUBS))
+def test_2_the_files_above_block_refuses_a_drive_whose_kind_it_cannot_check_before_any_lookup(case, tmp_path) -> None:
+    script = _fill(_block("files-above"), _script_values({"team": "Z:\\team"}))
+    stubs = f"{DRIVE_STUBS[case]}; {LOOKUP_STOP}"
+    command = f"{stubs}; try {{ {script} }} catch {{ [Console]::Error.WriteLine($_.Exception.Message); exit 1 }}"
+    run = subprocess.run(  # noqa: S603
+        ["pwsh", "-NoProfile", "-NonInteractive", "-Command", command],
+        env=_script_env(tmp_path),
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    out = run.stdout + run.stderr
+    assert run.returncode != 0 and "LOOKUP_INVOKED" not in out, out  # nothing was looked up
+    assert "The team folder Z:\\team cannot be used: the kind of its drive could not be checked" in out, out
+    assert "Nothing was looked up" in out, out
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the files-above block is PowerShell; checked on Windows")
+def test_2_instruction_files_above_the_team_folder_are_listed_and_nothing_changes(tmp_path) -> None:
+    a, b = tmp_path / "a", tmp_path / "a" / "b"
+    for rel in ("a\\CLAUDE.md", "a\\AGENTS.md", "a\\b\\CLAUDE.local.md", "a\\b\\.claude\\CLAUDE.md"):
+        path = _inside(tmp_path, rel)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("someone's own rules\n", encoding="utf-8")
+    (b / ".claude" / "rules").mkdir()
+    (b / ".claude" / "rules" / "x.md").write_text("a rule\n", encoding="utf-8")
+    before = _bytes(a)
+    result, _ = _files_above(b / "team", tmp_path)
+    names = ["CLAUDE.md", "AGENTS.md", "b\\CLAUDE.local.md", "b\\.claude\\CLAUDE.md", "b\\.claude\\rules"]
+    assert result == {"found": [str(_inside(a, name)) for name in names], "unchecked": []}, result  # drive down
+    assert _bytes(a) == before and not (b / "team").exists()  # only looked: no file opened, moved or made
+    plan = _block("plan")
+    assert "Instruction files above the team folder: <files above>" in plan  # W7 carries both lines
+    assert "and that your human decides: move it themselves, choose another team folder, or go on" in _prose()
+    empty, _ = _files_above(tmp_path / "x" / "team", tmp_path)  # control: nothing above (in this test's folder)
+    assert empty == {"found": [], "unchecked": []}, empty
+
+
+# The Codex reviewer on #1011 slice 2 (P2): W6 chooses the team folder after W3, and W7 offers another one after the
+# list, but nothing ran W3 again, so the plan could carry the list of another folder. The lead now scans again
+# whenever the team folder changes before the yes, and the plan carries the list of the folder chosen last.
+RULE_RESCAN = "**Whenever the team folder changes before the yes, run W3's files-above block again**"
+
+
+def _plan_files_above(chosen: list[Path], tmp_path: Path) -> dict:
+    """The plan's <files above> as the lead fills it after the team folder was, in turn, each of `chosen`: W3 scanned
+    the first; under the rescan rule the lead scans each new one again and keeps the last list."""
+    return _files_above(chosen[-1] if RULE_RESCAN in _prose() else chosen[0], tmp_path)[0]
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the files-above block is PowerShell; checked on Windows")
+def test_7_the_plan_carries_the_files_above_list_of_the_team_folder_chosen_last(tmp_path) -> None:
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    (second / "CLAUDE.md").write_text("someone's own rules\n", encoding="utf-8")
+    assert _files_above(first / "team", tmp_path)[0] == {"found": [], "unchecked": []}  # what W3 showed first
+    chosen = [first / "team", second / "team"]  # then the person chose a team folder in the second parent
+    assert _plan_files_above(chosen, tmp_path) == {"found": [str(second / "CLAUDE.md")], "unchecked": []}
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the files-above block is PowerShell; checked on Windows")
+@pytest.mark.parametrize("where", ["a folder above the team folder", "a .claude folder above it"])
+def test_2_a_link_above_the_team_folder_is_listed_as_not_checked_and_never_followed(where, tmp_path) -> None:
+    a = tmp_path / "a"
+    if where == "a folder above the team folder":
+        (tmp_path / "real" / "b").mkdir(parents=True)
+        (tmp_path / "real" / "CLAUDE.md").write_text("rules\n", encoding="utf-8")
+        _junction(a, tmp_path / "real")
+        result, looked = _files_above(a / "b" / "team", tmp_path)
+        assert result == {"found": [], "unchecked": [f"{a} (a link, not followed, and nothing below it was looked at)"]}
+    else:
+        (a / "CLAUDE.md").parent.mkdir(parents=True)
+        (a / "CLAUDE.md").write_text("rules\n", encoding="utf-8")
+        (tmp_path / "real-claude" / "CLAUDE.md").parent.mkdir(parents=True)
+        (tmp_path / "real-claude" / "CLAUDE.md").write_text("rules\n", encoding="utf-8")
+        _junction(a / ".claude", tmp_path / "real-claude")
+        result, looked = _files_above(a / "team", tmp_path)
+        assert result == {"found": [str(a / "CLAUDE.md")], "unchecked": [f"{a / '.claude'} (a link, not followed)"]}
+    link = a if where == "a folder above the team folder" else a / ".claude"
+    assert not [path for path in looked if path.startswith(f"{link}\\")], looked  # nothing below the link
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the files-above block is PowerShell; checked on Windows")
+@pytest.mark.parametrize("where", ["a folder above the team folder", "a file above it"])
+def test_2_a_place_above_the_team_folder_that_cannot_be_read_is_not_checked_not_none(where, tmp_path) -> None:
+    a = tmp_path / "a"
+    (a / "b").mkdir(parents=True)
+    (a / "CLAUDE.md").write_text("rules\n", encoding="utf-8")
+    (a / "b" / "AGENTS.md").write_text("rules\n", encoding="utf-8")
+    if where == "a folder above the team folder":
+        result, _ = _files_above(a / "b" / "team", tmp_path, deny=a)
+        assert result == {"found": [], "unchecked": [f"{a} (it could not be read, and nothing below it was looked at)"]}
+    else:
+        result, _ = _files_above(a / "b" / "team", tmp_path, deny=a / "CLAUDE.md")
+        found, unchecked = [str(a / "b" / "AGENTS.md")], [f"{a / 'CLAUDE.md'} (it could not be read)"]
+        assert result == {"found": found, "unchecked": unchecked}, result
+
+
 # The review bot on #1010: the check started at <team>\seats and never looked at <team> itself, so a team folder that
 # is a link was followed. Both checks now look at the team folder first. The Codex reviewer on #1010: W8 then still
 # looked for the instruction files inside the team folder before that check; the folder check now comes first in W8.
@@ -1529,11 +2105,13 @@ PATH_ROOM = 70
 SKIP_WHEN_TOO_LONG = sys.platform != "win32"
 
 
-def _past_length_rule(team, seats) -> bool:
+def _past_length_rule(team, workers, lead: str = "") -> bool:
     """W8's length rule for the team folder, computed from the test's own path and seat names before anything runs:
-    the path and room for its deepest folder (\\seats\\ and the longest name) and what is built in it within 259."""
-    longest = max((len(seat) for seat in seats), default=0)
-    return len(str(team)) + PATH_ROOM + longest + len("\\seats\\") + longest > 259
+    the path, its deepest real folder (\\seats\\ and the longest worker name, or \\lead) and room for what is built in
+    it (70 and the longest name, the lead's included) within 259 (#1011 item 12)."""
+    worker = max((len(seat) for seat in workers), default=0)
+    longest = max(worker, len(lead))
+    return len(str(team)) + PATH_ROOM + longest + max(len("\\seats\\") + worker, len("\\lead")) > 259
 
 
 def _too_long(folder) -> None:
@@ -1548,8 +2126,8 @@ def _too_long(folder) -> None:
     pytest.skip(reason)
 
 
-def _room_for(team, seats) -> None:
-    if _past_length_rule(team, seats):
+def _room_for(team, workers, lead: str = "") -> None:
+    if _past_length_rule(team, workers, lead):
         _too_long(team)
 
 
@@ -1564,6 +2142,36 @@ def test_0_a_team_past_the_length_rule_fails_on_windows_and_skips_only_elsewhere
     with pytest.raises(pytest.fail.Exception if windows else pytest.skip.Exception, match="too long") as stopped:
         _room_for(at_limit + "t", seats)
     assert at_limit + "t" in str(stopped.value)
+
+
+# #1011 item 12: with a lead longer than every worker, W8 counted the lead's name twice (as if a seat's folder had it),
+# so it refused a team folder the plan (W6) had accepted. W8 measures the deepest real folder (\seats\ and the longest
+# worker name, or \lead) plus room for the longest name, the lead's included; the tests' own precheck does the same.
+LENGTH_CASES = {
+    "a lead longer than the workers": ("l" * 20, ["a1", "b12"]),
+    "a lead as long as the longest worker": ("l" * 12, ["w" * 12, "b"]),
+    "a lead shorter than the workers": ("ll", ["w" * 12, "b"]),
+}
+
+
+@pytest.mark.parametrize("over", [0, 1], ids=["259 in all", "260 in all"])
+@pytest.mark.parametrize("case", list(LENGTH_CASES))
+def test_2_the_length_rule_takes_the_deepest_real_folder_and_the_longest_name_the_leads_included(
+    case, over, tmp_path
+) -> None:
+    lead, workers = LENGTH_CASES[case]
+    worker = max(len(name) for name in workers)
+    limit = 259 - PATH_ROOM - max(worker, len(lead)) - len("\\seats\\") - worker  # the deepest folder is a worker's
+    name = limit - len(str(tmp_path)) - 1
+    if name < 1:
+        _too_long(tmp_path)  # no team folder of `limit` characters fits below it
+    team = tmp_path / ("t" * (name + over))
+    assert len(str(team)) == limit + over
+    assert _past_length_rule(team, workers, lead) == bool(over)  # the tests' own precheck: 259 fits, 260 does not
+    if WINDOWS_PWSH:  # and W8's own block, as written
+        folders = {seat: str(team / "seats" / seat) for seat in workers}
+        code, out = _folder_check(team, folders, env=_script_env(tmp_path), long_ok=True, lead=lead)
+        assert ("cannot be used: it is too long" in out) == bool(over) and (code != 0) == bool(over), out
 
 
 @pytest.mark.parametrize("over", [0, 1], ids=["at the limit", "one character over"])
@@ -1880,6 +2488,8 @@ NOT_EMPTY_CONTENTS = {
     ".claude\\rules\\x.md in a seat folder": "seats\\claude-dev-1\\.claude\\rules\\x.md",
     "an empty seats folder": "seats\\",
     "any other file": "notes.txt",
+    # #1011 items 1 and 2 (control case): a start script an earlier wizard run left behind is refused like any file.
+    "an old wizard's start script": "start-team.ps1",
 }
 
 
@@ -2537,6 +3147,62 @@ def test_5_an_inherited_agenttalk_codex_never_reaches_a_seat(lead, tmp_path) -> 
     starts = [line for line in out.splitlines() if line.startswith("STAND-IN START")]
     assert code == 0 and len(starts) == len(lead.seats), out
     assert all("codex-env=[]" in line for line in starts), starts
+
+
+# The review bot on #1010 (4814267616), #1011 item 9: a Git repository setting in the person's terminal (GIT_DIR or
+# another of agenttalk's own list) sends Git to another repository, so W8's "is this folder a repository?" said yes for
+# an empty seat folder and the seat worked in that other project. W8 and the start script both refuse it, even empty,
+# and name the setting, never its value. Both written lists are the product's own.
+GIT_SETTINGS = [(name, "set") for name in GIT_REPOSITORY_OVERRIDES] + [("GIT_DIR", "empty")]
+
+
+def _override_names(block: str) -> tuple[str, ...]:
+    [names] = re.findall(r"foreach \(\$Name in ((?:'GIT_\w+'(?:, )?)+)\)", block)
+    return tuple(re.findall(r"'(GIT_\w+)'", names))
+
+
+def _other_repository(tmp_path: Path) -> tuple[Path, dict]:
+    other = tmp_path / "other"
+    made = subprocess.run([GIT, "init", "--quiet", str(other)], capture_output=True, text=True, timeout=60)  # noqa: S603
+    assert made.returncode == 0, made.stderr
+    return other, {p: p.read_bytes() for p in other.rglob("*") if p.is_file()}
+
+
+def test_2_w8_and_the_start_script_refuse_exactly_agenttalks_git_repository_settings() -> None:
+    assert _override_names(_block("folder-check")) == GIT_REPOSITORY_OVERRIDES
+    assert _override_names(_block("start-script")) == GIT_REPOSITORY_OVERRIDES
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's folder check is PowerShell; checked on Windows")
+@pytest.mark.parametrize("name, how", GIT_SETTINGS, ids=[f"{name} {how}" for name, how in GIT_SETTINGS])
+def test_2_a_git_repository_setting_stops_w8_before_any_change(lead, tmp_path, monkeypatch, name, how) -> None:
+    other, before = _other_repository(tmp_path)
+    value = str(other / ".git") if how == "set" else ""  # Windows hands an empty value on to the check (it says "set")
+    monkeypatch.setenv(name, value)
+    result = lead.walk()
+    assert result.startswith(f"stop: {name} is set, so Git would work on the repository it names"), result
+    assert "Nothing was changed" in result and (not value or value not in result), result  # the name, never the value
+    assert lead.ran == [] and lead.git == [] and _tree(lead.team) == []
+    assert {p: p.read_bytes() for p in other.rglob("*") if p.is_file()} == before
+    monkeypatch.delenv(name)
+    assert lead.walk() == "built"  # once it is cleared, a retry builds
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+@pytest.mark.parametrize("name, how", GIT_SETTINGS, ids=[f"{name} {how}" for name, how in GIT_SETTINGS])
+def test_5_a_git_repository_setting_stops_the_start_script_before_any_git_command_or_launch(
+    lead, tmp_path, name, how
+) -> None:
+    script, status = _lock_script(lead, tmp_path)
+    other, before = _other_repository(tmp_path)
+    value = str(other / ".git") if how == "set" else ""
+    code, out = _run(script, f"{status}; {START_STAND_IN}", {**_script_env(tmp_path), name: value})
+    assert code != 0 and f"{name} is set, so Git would work on the repository it names" in out, out
+    assert "Nothing was started" in out and "STAND-IN START" not in out and (not value or value not in out), out
+    assert not (lead.team / "logs").exists() and not (lead.team / "pids").exists()  # before its lock, status and Git
+    assert {p: p.read_bytes() for p in other.rglob("*") if p.is_file()} == before
+    code, out = _run(script, f"{status}; {START_STAND_IN}", _script_env(tmp_path))
+    assert code == 0 and out.count("STAND-IN START") == len(lead.seats), out  # once it is cleared, every seat starts
 
 
 # The review bot on #1010 (4812945258), as the maintainers decided: the Codex sandbox runs Git as another Windows
@@ -3247,6 +3913,22 @@ def test_5_a_file_at_the_last_seats_folder_stops_the_start_script_before_any_fol
     assert last.read_bytes() == b"an ordinary file\r\n"
 
 
+# The review bot on #1010 (4810988146): a seat's folder that was moved or deleted passed every check (a missing path
+# is no link and no file), so the seats before it started and the run failed at that seat's own launch. W8 makes every
+# seat's folder, so the start script now requires each one to exist as a folder before anything is made or launched.
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+@pytest.mark.parametrize("which", [0, -1])
+def test_5_a_missing_seat_folder_stops_the_start_script_before_any_folder_or_launch(lead, tmp_path, which) -> None:
+    script, status = _lock_script(lead, tmp_path)
+    missing = lead.team / "seats" / lead.seats[which]
+    shutil.rmtree(missing)
+    code, out = _run(script, f"{status}; {START_STAND_IN}", _script_env(tmp_path))
+    assert code != 0 and f"A seat's folder is missing: {missing}." in out, out
+    assert "Nothing was started" in out and "STAND-IN START" not in out, out
+    assert not (lead.team / "logs").exists() and not (lead.team / "pids").exists()  # no runtime folder made
+    assert not missing.exists()  # the script does not make it: an empty folder would lack the seat's instructions
+
+
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
 @pytest.mark.parametrize("lead", ["crash [blue]"], indirect=True)
 def test_5_a_starting_record_in_a_folder_with_brackets_stops_the_next_run(lead, tmp_path) -> None:
@@ -3335,6 +4017,7 @@ def test_5_the_start_script_repeats_the_folder_check_before_any_launch(folder, l
     """A folder that overlaps another seat's, the lead's or the team folder stops the run before its first launch."""
     chosen = folder.replace("{team}", str(lead.team))
     script, status = _lock_script(lead, tmp_path, folders={"codex-rev": chosen})
+    Path(chosen).mkdir(parents=True, exist_ok=True)  # W8 makes each seat's folder
     code, out = _run(script, f"{status}; {START_STAND_IN}", _script_env(tmp_path))
     assert code != 0 and "The folders overlap" in out and "codex-rev" in out and chosen in out, out
     assert "Nothing was started" in out and "STAND-IN START" not in out and " started (pid " not in out, out
@@ -4169,6 +4852,27 @@ def test_7_the_team_policy_keeps_the_agreed_work_sizes_triggers_and_risk_list(sh
     assert "W5" not in policy and "W12" not in policy  # the policy names no step of the wizard a seat never sees
 
 
+# #1011 item 6 (the review bot on #1010, 4799524984): each seat's block carried the default "ask first before ..."
+# wording even when the person gave a stricter W4 answer, so a seat held two rules and could follow the looser one. The
+# block now carries the person's own answer, the same as the policy's "Without asking" line.
+STRICTER = "Ask first before any change outside your own folder, and before deleting any file"
+
+
+@pytest.mark.parametrize("answer", ["the default", "a stricter answer"])
+@pytest.mark.parametrize("shape_index", [0, 1, 2, 3])
+def test_7_the_agreed_freedom_answer_reaches_every_seat_block(answer, shape_index, tmp_path) -> None:
+    shape = _table("shapes")[shape_index]
+    default = _defaults()["freedom"]
+    freedom = default if answer == "the default" else STRICTER
+    files = _render_files(tmp_path / "t", shape, "auto", answers={"freedom": freedom})
+    assert f"- Without asking: {freedom}" in files[tmp_path / "t" / "TEAM-POLICY.md"]
+    for seat in [name.strip() for name in shape["Seats"].split(",")][1:]:
+        block = " ".join(files[tmp_path / "t" / "seats" / seat / _instruction_name(seat)].split())
+        assert f"Without asking, as the team agreed: {freedom}." in block, block
+        if answer != "the default":  # the default's permission wording does not survive beside the stricter answer
+            assert default not in block and "ask first before installs" not in block.lower(), block
+
+
 # The review bot on #1010: Codex's workspace-write sandbox also lets a seat write in the computer's temporary folders
 # (step 10 records it), so neither the policy nor the plan may say a Codex seat writes only in its own folders.
 TEMP_FOLDERS = "the computer's temporary folders"
@@ -4180,9 +4884,11 @@ def test_7_no_text_claims_a_codex_seat_writes_only_in_its_own_folders(shape_inde
     policy = _render_files(tmp_path / "t", shape, "auto")[tmp_path / "t" / "TEAM-POLICY.md"]
     flat = " ".join(policy.split())
     assert TEMP_FOLDERS in flat and "Leave nothing sensitive in a temporary folder." in flat, flat
-    section = " ".join(_section().split())
+    guide = " ".join(BRIEF.read_text(encoding="utf-8").split())  # #1011 item 7: the whole guide, the manual route too
     for claim in ("write only inside", "writes only inside", "write only in their", "writes only in its"):
-        assert claim not in section, claim
+        assert claim not in guide, claim
+    flags = guide.split("**Codex seat flags.**", 1)[1][:400]  # the manual route names all three places
+    assert "in its own folder, in each folder added with `--add-dir` and in the computer's temporary folders" in flags
     prose = _prose()
     assert f"a Codex seat can also write in {TEMP_FOLDERS}" in prose  # W7: the plan says it
     assert TEMP_FOLDERS in prose.split("What the launch lines allow", 1)[1][:400]  # W13
@@ -4414,7 +5120,15 @@ def _plan(shape: dict) -> str:
 
 def _guide(shape: dict, team: Path) -> str:
     lead = shape["Seats"].split(",")[0].strip()
-    text = _fill(_block("guide"), {"shape": shape["Team"], "mark": shape["Mark"], "team": str(team), "lead": lead})
+    assistant = "Codex" if _codex_lead(shape) else "Claude Code"
+    values = {
+        "shape": shape["Team"],
+        "mark": shape["Mark"],
+        "team": str(team),
+        "lead": lead,
+        "lead assistant": assistant,
+    }
+    text = _fill(_block("guide"), values)
     if _codex_lead(shape):
         text += "\n" + _block("codex-lead-note")
     return text if shape["Mark"] != "none" else text.replace(f" ({shape['Mark']})", "")
@@ -4556,6 +5270,45 @@ def test_9_the_lead_knows_its_seat_name_for_every_agenttalk_command(shape_index,
     start_again = next(line for line in guide.splitlines() if line.startswith("Start me again"))
     assert f"Set-Location -LiteralPath '{team}\\lead'" in start_again, start_again
     assert f"$env:AGENTTALK_SELF = '{lead}'" in start_again, start_again
+
+
+# #1011 item 8 (the review bot on #1010, 4801861992): W10 asked that "each seat has exactly one running wrapper",
+# but the lead is started by the person and has no wrapper, so the check could never pass as written. It now counts
+# only the seats the start script starts, and names the lead as the one without a wrapper.
+RULE_WRAPPER_COUNT = "each seat it starts has exactly one running wrapper (you are not one of them"
+
+
+@pytest.mark.parametrize("shape_index", [0, 1, 2, 3])
+def test_6_the_done_check_counts_wrappers_only_for_the_seats_the_start_script_starts(shape_index, tmp_path) -> None:
+    shape = _table("shapes")[shape_index]
+    lead, *workers = [name.strip() for name in shape["Seats"].split(",")]
+    script = _render_files(tmp_path / "t", shape, "auto")[tmp_path / "t" / "start-team.ps1"]
+    started = re.findall(r"^Add-Seat '([^']+)'", script, re.M)
+    assert sorted(started) == sorted(workers) and lead not in started, started  # the seats a wrapper is counted for
+    prose = _prose()
+    assert RULE_WRAPPER_COUNT in prose and "each seat has exactly one running wrapper" not in prose
+
+
+# #1011 item 3: the hand-over had a "Start it" line and a "Start me again" line but no step after a reboot that said
+# which assistant to start as the lead, where, and in what order. One line now does: the lead first (the same
+# assistant, in <team>\lead, with the fresh-shell recipe of "Start me again"), then the workers' start script, then a
+# check. Both lines it points to stay in the hand-over.
+@pytest.mark.parametrize("shape_index", [0, 1, 2, 3])
+@pytest.mark.parametrize(
+    "parent", [PureWindowsPath("C:/teams"), PurePosixPath("/home/me/teams")], ids=["windows", "posix"]
+)
+def test_6_the_hand_over_says_what_to_do_after_a_reboot_in_order(shape_index, parent) -> None:
+    shape = _table("shapes")[shape_index]
+    team = parent / "t"  # the guide only fills text, so either path flavour runs on any system
+    guide = _guide(shape, team)
+    lines = guide.splitlines()
+    [reboot] = [line for line in lines if line.startswith("After a reboot")]
+    assistant = "Codex" if _codex_lead(shape) else "Claude Code"
+    lead = f"start me again ({assistant}, in {team}\\lead"  # as the guide writes it, <team>\lead, on every system
+    assert lead in reboot, reboot  # the lead first: its assistant and its own folder
+    assert reboot.index(lead) < reboot.index('the line "Start it"') < reboot.index("ask me to check the team"), reboot
+    assert len([line for line in lines if line.startswith(("Start it:", "Start me again:"))]) == 2, guide  # both kept
+    assert "after a reboot" not in next(line for line in lines if line.startswith("Start it:"))  # said once, in order
 
 
 # The review bot on #1010 (4810988125): after a reboot, in a new terminal, the restart line set only the folder and
