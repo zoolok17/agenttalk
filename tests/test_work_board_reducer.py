@@ -9,6 +9,7 @@ envelope passes the shared B2a publication normalizer (work_tags.normalize)
 unless it models malformed history explicitly (raw=True).
 """
 
+import json
 import random
 from dataclasses import replace
 
@@ -1017,19 +1018,23 @@ def test_n15_opener_publication_invariants_are_audited_too():
 def test_n15_a_historical_bad_check_key_is_audited_with_the_same_safe_wording():
     """#1027 part 2: the board shows the publication refusal's cause, never a value that may be a path or a secret."""
     secret, path = "synthetic-secret-1027", "synthetic-path-1027"
-    rule = "is invalid: use lowercase letters, digits and hyphens, 1 to 24 characters"
+    rule = "use lowercase letters, digits and hyphens, 1 to 24 characters"
+    tokens = ("ghp_" + "A" * 36, "AKIA" + "IOSFODNN7EXAMPLE")
     bus = Bus()
     read = bus.task("tk-read", REVIEWER, "read", work_head=HEAD, **EXTERNAL)
     bus.reply(read, verdict="GO")
-    for gates, expected in (('["apply-D5"]', f"check key 'apply-D5' {rule}"),
-                            (f'["unit", "C:\\\\{path}\\\\{secret}"]', f"check key at position 2 {rule}"),
-                            ('["unit", "/etc/passwd"]', f"check key at position 2 {rule}")):
+    for gates, expected in (('["apply-D5"]', f"check key at position 1 has an uppercase letter: {rule}"),
+                            (f'["unit", "C:\\\\{path}\\\\{secret}"]',
+                             f"check key at position 2 is longer than 24 characters: {rule}"),
+                            ('["unit", "/etc/passwd"]', f"check key at position 2 contains another character: {rule}"),
+                            (json.dumps([tokens[0]]), f"check key at position 1 is longer than 24 characters: {rule}"),
+                            (json.dumps([tokens[1]]), f"check key at position 1 has an uppercase letter: {rule}")):
         meta = {k: v for k, v in read.meta.items() if k != "no_gates_reason"}
         history = [replace(read, meta=dict(meta, required_gates=gates))] + bus.messages[1:]
         item = next(i for i in W.reduce(history, lead=LEAD)["items"] if i["work_item"] == ITEM)
         assert (item["row"], item["reason"]) == (2, expected)
         shown = repr((item["reason"], item["issues"]))
-        assert secret not in shown and path not in shown and "/etc/passwd" not in shown
+        assert all(value not in shown for value in (*tokens, secret, path, "/etc/passwd"))
 
 
 def test_reduce_is_total_an_internal_fault_isolates_one_item(monkeypatch):

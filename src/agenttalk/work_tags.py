@@ -252,11 +252,13 @@ def external_declaration(kind, meta):
         if not isinstance(meta.get(key), str) or not meta[key].strip() or len(meta[key]) > 256:
             raise ValueError(f"external deliverable requires bounded {key}")
     gates = meta.get("required_gates")
-    if isinstance(gates, str) and len(gates) <= 4096:
+    if isinstance(gates, str):
+        if len(gates) > 4096:
+            raise ValueError("check keys are longer than 4096 characters")
         try:
             gates = json.loads(gates)
         except ValueError:
-            gates = None  # same validated refusal as a non-array value
+            raise ValueError('check keys are not valid JSON; write them like ["unit", "lint"]') from None
     if not isinstance(gates, list):
         raise ValueError("external deliverable check keys must be an array")
     if len(gates) > 64:
@@ -265,9 +267,17 @@ def external_declaration(kind, meta):
         if not isinstance(gate, str):
             raise ValueError(f"check key at position {position} must be a string")
         if not re.fullmatch(r"[a-z0-9-]{1,24}", gate):
-            label = f"'{gate}'" if re.fullmatch(r"[A-Za-z0-9._-]{1,40}", gate) else f"at position {position}"
+            if not gate:
+                problem = "is empty"
+            elif len(gate) > 24:
+                problem = "is longer than 24 characters"
+            elif re.search(r"[A-Z]", gate):
+                problem = "has an uppercase letter"
+            else:
+                problem = "contains another character"
             raise ValueError(
-                f"check key {label} is invalid: use lowercase letters, digits and hyphens, 1 to 24 characters"
+                f"check key at position {position} {problem}: "
+                "use lowercase letters, digits and hyphens, 1 to 24 characters"
             )
     reason = meta.get("no_gates_reason")
     if gates and reason is not None:

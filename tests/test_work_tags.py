@@ -337,19 +337,20 @@ def test_external_cli_metadata(bus, raw, expected):
 
 # --- #1027 part 2: a check-key refusal says what is wrong, and never shows a value that may be a path or a secret ---
 RULE = "use lowercase letters, digits and hyphens, 1 to 24 characters"
+UPPER = f"has an uppercase letter: {RULE}"
+LONG = f"is longer than 24 characters: {RULE}"
 ARRAY = "external deliverable check keys must be an array"
 COUNT = "external deliverable check keys must contain at most 64 entries"
+BAD_JSON = 'check keys are not valid JSON; write them like ["unit", "lint"]'
+TOO_LONG = "check keys are longer than 4096 characters"
 EMPTY = "empty checks require a nonblank no_gates_reason of at most 1024 characters"
 NONEMPTY = "nonempty checks forbid no_gates_reason"
 SECRET, PATH = "synthetic-secret-1027", "synthetic-path-1027"
+TOKENS = ("ghp_" + "A" * 36, "AKIA" + "IOSFODNN7EXAMPLE")  # synthetic and documentation examples
 KEYS = [f"key-{n}" for n in range(65)]
 
 
-def _named(key):
-    return f"check key '{key}' is invalid: {RULE}"
-
-
-def _at(position, what=f"is invalid: {RULE}"):
+def _at(position, what=f"contains another character: {RULE}"):
     return f"check key at position {position} {what}"
 
 
@@ -366,32 +367,37 @@ CHECK_KEY_REFUSALS = [
     ("missing", {"required_gates": None}, ARRAY),
     ("json-object", {"required_gates": "{}"}, ARRAY),
     ("json-string", {"required_gates": '"unit"'}, ARRAY),
-    ("malformed-json", {"required_gates": '["unit", "lint"'}, ARRAY),
-    ("over-4096-characters", {"required_gates": '["unit"' + " " * 4096 + "]"}, ARRAY),
+    ("malformed-json", {"required_gates": '["unit", "lint"'}, BAD_JSON),
+    ("single-quotes", {"required_gates": "['unit']"}, BAD_JSON),
+    ("unquoted-list", {"required_gates": "[unit, lint]"}, BAD_JSON),
+    ("comma-text", {"required_gates": "unit,lint"}, BAD_JSON),
+    ("over-4096-characters", {"required_gates": '["unit"' + " " * 4096 + "]"}, TOO_LONG),
     ("65-entries", {"required_gates": json.dumps(KEYS), "no_gates_reason": None}, COUNT),
     ("65-entries-one-bad", {"required_gates": json.dumps(["Bad", *KEYS[1:]]), "no_gates_reason": None}, COUNT),
     ("number", {"required_gates": _gates(7), "no_gates_reason": None}, _at(3, "must be a string")),
     ("null", {"required_gates": "[null]", "no_gates_reason": None}, _at(1, "must be a string")),
     ("nested-object", {"required_gates": _gates({"token": SECRET}), "no_gates_reason": None},
      _at(3, "must be a string")),
-    ("uppercase", {"required_gates": json.dumps(["apply-D5"]), "no_gates_reason": None}, _named("apply-D5")),
-    ("uppercase-third", {"required_gates": _gates("apply-D5"), "no_gates_reason": None}, _named("apply-D5")),
-    ("first-bad-wins", {"required_gates": json.dumps(["Bad", 7]), "no_gates_reason": None}, _named("Bad")),
-    ("underscore-and-dot", {"required_gates": _gates("apply_d5.x"), "no_gates_reason": None}, _named("apply_d5.x")),
-    ("25-characters", {"required_gates": _gates("a" * 25), "no_gates_reason": None}, _named("a" * 25)),
-    ("40-characters", {"required_gates": _gates("A" * 40), "no_gates_reason": None}, _named("A" * 40)),
-    ("41-characters", {"required_gates": _gates(SECRET + "x" * 22), "no_gates_reason": None}, _at(3)),
-    ("windows-path", {"required_gates": _gates(f"C:\\{PATH}\\{SECRET}"), "no_gates_reason": None}, _at(3)),
-    ("posix-path", {"required_gates": _gates(f"/home/{PATH}/{SECRET}"), "no_gates_reason": None}, _at(3)),
+    ("uppercase", {"required_gates": json.dumps(["apply-D5"]), "no_gates_reason": None}, _at(1, UPPER)),
+    ("uppercase-third", {"required_gates": _gates("apply-D5"), "no_gates_reason": None}, _at(3, UPPER)),
+    ("first-bad-wins", {"required_gates": json.dumps(["Bad", 7]), "no_gates_reason": None}, _at(1, UPPER)),
+    ("underscore-and-dot", {"required_gates": _gates("apply_d5.x"), "no_gates_reason": None}, _at(3)),
+    ("25-characters", {"required_gates": _gates("a" * 25), "no_gates_reason": None}, _at(3, LONG)),
+    ("40-characters", {"required_gates": _gates("A" * 40), "no_gates_reason": None}, _at(3, LONG)),
+    ("github-token-shape", {"required_gates": _gates(TOKENS[0]), "no_gates_reason": None}, _at(3, LONG)),
+    ("aws-example-id", {"required_gates": _gates(TOKENS[1]), "no_gates_reason": None}, _at(3, UPPER)),
+    ("41-characters", {"required_gates": _gates(SECRET + "x" * 22), "no_gates_reason": None}, _at(3, LONG)),
+    ("windows-path", {"required_gates": _gates(f"C:\\{PATH}\\{SECRET}"), "no_gates_reason": None}, _at(3, LONG)),
+    ("posix-path", {"required_gates": _gates(f"/home/{PATH}/{SECRET}"), "no_gates_reason": None}, _at(3, LONG)),
     ("short-posix-path", {"required_gates": _gates("/etc/passwd"), "no_gates_reason": None}, _at(3)),
-    ("short-drive-path", {"required_gates": _gates(r"C:\x"), "no_gates_reason": None}, _at(3)),
+    ("short-drive-path", {"required_gates": _gates(r"C:\x"), "no_gates_reason": None}, _at(3, UPPER)),
     ("short-relative-path", {"required_gates": _gates(r"..\x"), "no_gates_reason": None}, _at(3)),
     ("short-network-path", {"required_gates": _gates(r"\h\s"), "no_gates_reason": None}, _at(3)),
-    ("space", {"required_gates": _gates(f"Bearer {SECRET}"), "no_gates_reason": None}, _at(3)),
-    ("other-character", {"required_gates": _gates(f"token={SECRET}"), "no_gates_reason": None}, _at(3)),
+    ("space", {"required_gates": _gates(f"Bearer {SECRET}"), "no_gates_reason": None}, _at(3, LONG)),
+    ("other-character", {"required_gates": _gates(f"token={SECRET}"), "no_gates_reason": None}, _at(3, LONG)),
     ("control-character", {"required_gates": _gates(f"{SECRET}\x07"), "no_gates_reason": None}, _at(3)),
     ("trailing-newline", {"required_gates": _gates(f"{SECRET}\n"), "no_gates_reason": None}, _at(3)),
-    ("empty-string", {"required_gates": _gates(""), "no_gates_reason": None}, _at(3)),
+    ("empty-string", {"required_gates": _gates(""), "no_gates_reason": None}, _at(3, f"is empty: {RULE}")),
     ("empty-without-reason", {"no_gates_reason": None}, EMPTY),
     ("empty-blank-reason", {"no_gates_reason": "   "}, EMPTY),
     ("empty-oversized-reason", {"no_gates_reason": "x" * 1025}, EMPTY),
@@ -405,7 +411,7 @@ def test_a_check_key_refusal_names_its_cause_and_never_a_path_or_secret(bus, cha
     with pytest.raises(ValueError) as refused:
         task(bus, **_declaration(**changes))
     assert str(refused.value) == expected
-    assert SECRET not in str(refused.value) and PATH not in str(refused.value)
+    assert all(token not in str(refused.value) for token in (*TOKENS, SECRET, PATH))
     assert not bus.valid_messages()
 
 
@@ -424,9 +430,11 @@ def test_a_valid_check_key_declaration_is_still_published(bus, changes):
     assert len(bus.valid_messages()) == 1
 
 
-@pytest.mark.parametrize(("gates", "expected"), [('["apply-D5"]', _named("apply-D5")),
-                                                 (f'["unit", "Bearer {SECRET}"]', _at(2))],
-                         ids=["named", "by-position"])
+@pytest.mark.parametrize(("gates", "expected"), [('["apply-D5"]', _at(1, UPPER)),
+                                                 (f'["unit", "Bearer {SECRET}"]', _at(2, LONG)),
+                                                 (json.dumps([TOKENS[0]]), _at(1, LONG)),
+                                                 (json.dumps([TOKENS[1]]), _at(1, UPPER))],
+                         ids=["uppercase", "by-position", "github-token-shape", "aws-example-id"])
 def test_a_cli_dispatch_with_a_bad_check_key_is_refused_with_its_cause_and_publishes_nothing(bus, capsys, gates,
                                                                                                expected):
     meta = _declaration(required_gates=gates, no_gates_reason=None)
@@ -437,7 +445,7 @@ def test_a_cli_dispatch_with_a_bad_check_key_is_refused_with_its_cause_and_publi
     out, err = capsys.readouterr()
     assert out == "" and "tk-" not in err
     assert expected in err, err
-    assert SECRET not in out + err
+    assert all(token not in out + err for token in (*TOKENS, SECRET))
 
 
 @pytest.mark.parametrize("key", ["assignee_model_vendors", "assignee_model_vendor"])
