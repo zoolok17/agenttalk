@@ -1022,13 +1022,14 @@ def test_n15_a_historical_bad_check_key_is_audited_with_the_same_safe_wording():
     read = bus.task("tk-read", REVIEWER, "read", work_head=HEAD, **EXTERNAL)
     bus.reply(read, verdict="GO")
     for gates, expected in (('["apply-D5"]', f"check key 'apply-D5' {rule}"),
-                            (f'["unit", "C:\\\\{path}\\\\{secret}"]', f"check key at position 2 {rule}")):
+                            (f'["unit", "C:\\\\{path}\\\\{secret}"]', f"check key at position 2 {rule}"),
+                            ('["unit", "/etc/passwd"]', f"check key at position 2 {rule}")):
         meta = {k: v for k, v in read.meta.items() if k != "no_gates_reason"}
         history = [replace(read, meta=dict(meta, required_gates=gates))] + bus.messages[1:]
         item = next(i for i in W.reduce(history, lead=LEAD)["items"] if i["work_item"] == ITEM)
         assert (item["row"], item["reason"]) == (2, expected)
         shown = repr((item["reason"], item["issues"]))
-        assert secret not in shown and path not in shown
+        assert secret not in shown and path not in shown and "/etc/passwd" not in shown
 
 
 def test_reduce_is_total_an_internal_fault_isolates_one_item(monkeypatch):
