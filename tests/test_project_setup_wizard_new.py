@@ -1177,5 +1177,30 @@ def test_an_unlisted_file_that_only_looks_like_a_listed_one_is_refused_before_an
     approved, stage, marker = _cut_short(new)
     stray = stage / "po\u00adm.xml"  # a soft hyphen: invisible, and equal to "pom.xml" by culture rules
     stray.write_text("somebody else's", encoding="utf-8")
-    _refused(new.np("starter", Approved=approved), "did not record")
+    done = new.np("starter", Approved=approved)
+    _refused(done, "did not record")
+    # the invisible character is spelled out, so no console encoding can change the name
+    assert "po<U+00AD>m.xml" in done.stderr, done.stderr
     assert (stage / "pom.xml").exists() and stray.exists() and marker.exists(), "nothing deleted, marker kept"
+
+
+@needs_pwsh
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("Database", "H\u00ad2"),
+        ("Organisation", "layers\u00ad-only"),
+        ("Language", "Ja\u00adva"),
+        ("Framework", "Spring\u00ad Boot"),
+        ("Build", "Ma\u00adven"),
+        ("Tests", "JUnit\u00ad 5"),
+        ("Split", "one\u00ad program"),
+        ("Chosen", "spotless, archunit, jun\u00adit"),
+    ],
+    ids=lambda v: v.split("\u00ad")[0] if isinstance(v, str) else None,
+)
+def test_a_look_alike_of_a_supported_choice_is_refused_not_taken_for_the_supported_one(new, field, value):
+    approved = new.confirm(new.start(Checks_answer="smaller set", **{field: value}))
+    done = new.np("starter", Approved=approved)
+    assert done.returncode == 5 and "does not support" in done.stderr, (done.returncode, done.stderr)
+    assert new.git("rev-parse", "HEAD") == approved and not (new.folder / "pom.xml").exists(), "nothing delivered"

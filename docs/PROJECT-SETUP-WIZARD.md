@@ -256,7 +256,7 @@ foreach ($Id in 'X1', 'X2', 'X3') {
 if ($Rows.ContainsKey('X1') -and $Rows['X1'][2] -match 'none, deliberately') { $Why.Add('X1 says "none, deliberately": access may be "not applicable: <true reason>", never that') }
 foreach ($Id in $Rows.Keys) {
     $Cells = $Rows[$Id]
-    if ($Cells[-2] -ne 'confirmed' -or $Cells[-1] -notmatch '^target') { continue }
+    if (-not [string]::Equals($Cells[-2], 'confirmed', 'Ordinal') -or $Cells[-1] -notmatch '^target') { continue }
     if ($Cells[-1] -notmatch '^target: (T\d+) blob ([0-9a-f]{40})$') { $Why.Add("row $Id is a target row without its record"); continue }
     $Entry = $Matches[1]
     $Kind = (& $Git --no-optional-locks -C $Repo cat-file -t $Matches[2] 2>$null)
@@ -407,8 +407,12 @@ param(
     [string]$StopAfter = ''
 )
 $ErrorActionPreference = 'Stop'
+try { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) } catch { }   # Git writes UTF-8: it is read, and what is said is written, as UTF-8 whatever the console's code page is
 $Changed = $false
 $Map = 'docs/profile/PROJECT-PROFILE.md'
+# -eq, -ne, -in, -notin, -like and -contains compare by culture (case, NUL and soft hyphen are ignored): what decides identity or content is compared ordinally.
+function Exact([string]$A, [string]$B) { [string]::Equals($A, $B, 'Ordinal') }
+function Among([string]$A, [string[]]$Set) { [bool]@($Set | Where-Object { Exact $A $_ }) }
 function Refuse([string]$Why) {
     if ($script:Changed) { [Console]::Error.WriteLine("REFUSED after a change (nothing more was changed): $Why"); exit 3 }
     [Console]::Error.WriteLine("REFUSED: $Why"); exit 2
@@ -417,7 +421,7 @@ function Crash([string]$Point) { if ($StopAfter -eq $Point) { [Console]::Error.W
 trap { Refuse "unexpected error: $($_.Exception.Message)" }
 
 # ---- step 0, reads only: what must hold before anything moves
-if ($Kind -eq 'claude' -and $ClaudeMode -notin 'auto', 'bypassPermissions') { Refuse "a Claude seat in mode '$ClaudeMode' is strict, or its mode cannot be confirmed: this hand-over does not support it. Use the manual route of step 10a of the set-up brief" }
+if ($Kind -eq 'claude' -and -not (Among $ClaudeMode @('auto', 'bypassPermissions'))) { Refuse "a Claude seat in mode '$ClaudeMode' is strict, or its mode cannot be confirmed: this hand-over does not support it. Use the manual route of step 10a of the set-up brief" }
 if (-not $SeatsStopped) { Refuse 'the seats must be stopped first (status shows none alive); then run this again with -SeatsStopped' }
 foreach ($Setting in 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES') {
     if (Test-Path "env:$Setting") { Refuse "$Setting is set (only its name is shown): Git would work on another repository than the seat's own" }
@@ -452,7 +456,7 @@ function GitBlob([string]$Spec) {   # the raw bytes Git stores, never a decoded 
     , $M.ToArray()
 }
 function Sha([byte[]]$B) { [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($B)).ToLowerInvariant() }
-function Same([byte[]]$A, [byte[]]$B) { ($A.Length -eq $B.Length) -and ((Sha $A) -eq (Sha $B)) }
+function Same([byte[]]$A, [byte[]]$B) { ($A.Length -eq $B.Length) -and ((Exact (Sha $A) (Sha $B))) }
 function IsPrefix([byte[]]$Part, [byte[]]$Whole) {
     if ($Part.Length -gt $Whole.Length) { return $false }
     $Head = [byte[]]::new($Part.Length); [Array]::Copy($Whole, $Head, $Part.Length); Same $Part $Head
@@ -465,7 +469,7 @@ function WriteNew([string]$Path, [byte[]]$Bytes, [string]$ClaimedPoint) {   # a 
 }
 function WriteAtomic([string]$Path, [string]$Text) {
     $Bytes = [Text.UTF8Encoding]::new($false).GetBytes($Text)
-    if ($StopAfter -eq 'journal-part' -and $Path -eq $JournalPath) { [IO.File]::WriteAllBytes("$Path.new", [byte[]]$Bytes[0..16]); Crash 'journal-part' }
+    if ($StopAfter -eq 'journal-part' -and (Exact $Path $JournalPath)) { [IO.File]::WriteAllBytes("$Path.new", [byte[]]$Bytes[0..16]); Crash 'journal-part' }
     [IO.File]::WriteAllBytes("$Path.new", $Bytes); [IO.File]::Move("$Path.new", $Path, $true)
 }
 # A temporary name is the wizard's own only once a marker, written new in the scratch folder, says so; a file at that
@@ -481,14 +485,14 @@ function SourceGit([string[]]$Rest) { $Out = & $Git @Base -C $Source @Rest 2>$nu
 foreach ($Rev in $Delivered, $Approved) { $null = SourceGit 'cat-file', '-e', "$Rev^{commit}"; if ($Code -ne 0) { Refuse "$Rev is not a revision of the project" } }
 $null = SourceGit 'merge-base', '--is-ancestor', $Approved, $Delivered
 if ($Code -ne 0) { Refuse 'the delivered revision does not descend from the approved one' }
-foreach ($Rev in $Approved, $Delivered) { if ((SourceGit 'rev-parse', "${Rev}:$Map") -ne $MapBlob) { Refuse "the map at $Rev is not the confirmed one (blob $MapBlob)" } }
+foreach ($Rev in $Approved, $Delivered) { if (-not (Exact (SourceGit 'rev-parse', "${Rev}:$Map") $MapBlob)) { Refuse "the map at $Rev is not the confirmed one (blob $MapBlob)" } }
 $null = SourceGit 'diff', '--quiet', $Approved, $Delivered, '--', 'docs/profile'
 if ($Code -ne 0) { Refuse 'the delivered revision changes docs/profile after the approval' }
 $Tree = @(SourceGit '-c', 'core.quotePath=false', 'ls-tree', '-r', '--name-only', $Delivered)
 if ($Code -ne 0) { Refuse "the delivered revision's files cannot be listed (git exit $Code)" }
 $Reserved = 'claude.local.md', 'agents.override.md', 'agents.override.md.compose'
-foreach ($N in $Tree) { if ((Norm $N) -in $Reserved) { Refuse "the delivered revision tracks the reserved name '$N': a project that tracks it would collide with the team's rules, and nothing was moved" } }
-$TrackedOrig = $Tree | Where-Object { $_ -ieq $Orig } | Select-Object -First 1
+foreach ($N in $Tree) { if ((Among (Norm $N) $Reserved)) { Refuse "the delivered revision tracks the reserved name '$N': a project that tracks it would collide with the team's rules, and nothing was moved" } }
+$TrackedOrig = $Tree | Where-Object { [string]::Equals($_, $Orig, 'OrdinalIgnoreCase') } | Select-Object -First 1
 $Composed = $null
 
 function IsUnborn {
@@ -511,8 +515,8 @@ function Observe {   # the whole check, from the seat itself; returns S0 to S5 o
     if ((Test-Path -LiteralPath $W8New) -and -not (IsPrefix ([IO.File]::ReadAllBytes($W8New)) $W8)) { Refuse "$W8New is not this wizard's own leftover, so it is not rewritten" }
     if (Test-Path -LiteralPath $JournalPath) {
         $J = Get-Content -LiteralPath $JournalPath -Raw | ConvertFrom-Json
-        if ($J.delivered -ne $Delivered) { Refuse "this seat was handed revision $($J.delivered); a newer revision reaches a seat only through its work order, as a base to rebase onto" }
-        if ($J.w8_sha256 -ne (Sha $W8) -or $J.w8_length -ne $W8.Length) { Refuse 'the journal and the saved team bytes disagree' }
+        if (-not (Exact $J.delivered $Delivered)) { Refuse "this seat was handed revision $($J.delivered); a newer revision reaches a seat only through its work order, as a base to rebase onto" }
+        if (-not (Exact $J.w8_sha256 (Sha $W8)) -or $J.w8_length -ne $W8.Length) { Refuse 'the journal and the saved team bytes disagree' }
     }
     elseif (Test-Path -LiteralPath $DonePath) { Refuse "$DonePath exists without a journal: it is not this wizard's own record, so it is not replaced" }
     if ($Kind -eq 'codex' -and $TrackedOrig) {
@@ -527,7 +531,7 @@ function Observe {   # the whole check, from the seat itself; returns S0 to S5 o
         if (-not (Same ([IO.File]::ReadAllBytes($OrigPath)) $W8)) { Refuse "$Orig is not the recorded team file: its bytes changed" }
         if ($Kind -eq 'claude' -and $HasRepo) { Refuse 'a Claude seat folder is not a repository, but this one holds a Git repository' }
         if ($Kind -eq 'codex' -and (-not $HasRepo -or -not (IsUnborn))) { Refuse 'a Codex seat starts with an empty repository, and this one does not' }
-        $Extra = @($Names | Where-Object { $_ -notin $Orig, '.git' })
+        $Extra = @($Names | Where-Object { -not (Among $_ @($Orig, '.git')) })
         if ($Extra) { Refuse "unexpected file in the seat folder: $($Extra -join ', ')" }
         return 'S0'
     }
@@ -538,23 +542,23 @@ function Observe {   # the whole check, from the seat itself; returns S0 to S5 o
     if ($IsComposed -and $Kind -eq 'codex' -and $HasRepo -and (IsUnborn)) { Refuse "the team file $Team holds a project section before the project is in place" }
     if (-not $HasRepo -or (IsUnborn)) {   # S1, S2
         if (-not $IsW8) { Refuse "the team file $Team is not the recorded team bytes" }
-        $Extra = @($Names | Where-Object { $_ -notin $Team, '.git' })
+        $Extra = @($Names | Where-Object { -not (Among $_ @($Team, '.git')) })
         if ($Extra) { Refuse "unexpected file in the seat folder: $($Extra -join ', ')" }
         if (-not $HasRepo) { if ($Kind -ne 'claude') { Refuse 'a Codex seat folder has no repository' }; return 'S1' }
         return 'S2'
     }
     $Head = GitSeat 'rev-parse', '--verify', '-q', 'HEAD'
-    if ($Head -ne $Delivered) { Refuse "HEAD is $Head, neither unborn nor the delivered revision $Delivered" }
+    if (-not (Exact $Head $Delivered)) { Refuse "HEAD is $Head, neither unborn nor the delivered revision $Delivered" }
     $null = GitAt $SeatFull 'symbolic-ref', '-q', 'HEAD'
     if ($Code -gt 1) { Refuse "the seat cannot be read: git symbolic-ref failed (git exit $Code)" }
     if ($Code -eq 0) { Refuse 'HEAD is on a branch, not detached at the delivered revision' }
     $Status = ((GitSeat 'status', '--porcelain=v1', '-z', '--ignored', '-uall') -join "`n") -split "`0" | Where-Object { $_ }
     foreach ($Entry in $Status) {
-        if ($Entry.Substring(3) -in $Team, $Compose -and $Entry.Substring(0, 2) -in '??', '!!') { continue }
+        if ((Among $Entry.Substring(3) @($Team, $Compose)) -and (Among $Entry.Substring(0, 2) @('??', '!!'))) { continue }
         Refuse "the seat folder is not clean: git status shows '$Entry'"
     }
-    if ((GitSeat 'rev-parse', "HEAD:$Map") -ne $MapBlob) { Refuse 'the map in the seat is not the pinned one' }
-    $Excluded = (Test-Path -LiteralPath $Exclude) -and ((Get-Content -LiteralPath $Exclude) -ccontains $Team)
+    if (-not (Exact (GitSeat 'rev-parse', "HEAD:$Map") $MapBlob)) { Refuse 'the map in the seat is not the pinned one' }
+    $Excluded = (Test-Path -LiteralPath $Exclude) -and (Among $Team @(Get-Content -LiteralPath $Exclude))
     if (Test-Path -LiteralPath $ComposePath) {
         if (-not $Composed -or $IsComposed -or -not (IsPrefix ([IO.File]::ReadAllBytes($ComposePath)) $Composed)) { Refuse "$Compose is not this wizard's own leftover, so it is not rewritten" }
     }
@@ -602,7 +606,7 @@ if ($State -ne 'DONE') {
         Journal 'B.2 exclude begins'
         New-Item -ItemType Directory -Force -Path (Split-Path $Exclude) | Out-Null
         $Now = if (Test-Path -LiteralPath $Exclude) { [IO.File]::ReadAllText($Exclude) } else { '' }
-        [IO.File]::AppendAllText($Exclude, $(if ($Now -and -not $Now.EndsWith("`n")) { "`n" } else { '' }) + "$Team`n")
+        [IO.File]::AppendAllText($Exclude, $(if ($Now -and -not $Now.EndsWith("`n", [StringComparison]::Ordinal)) { "`n" } else { '' }) + "$Team`n")
         Crash 'exclude'; Journal 'B.2 hidden'
     }
     if ($Composed -and (Same ([IO.File]::ReadAllBytes($TeamPath)) $W8)) {
@@ -615,7 +619,7 @@ if ($State -ne 'DONE') {
     if ((Observe) -ne 'DONE') { Refuse 'the seat did not pass the final check' }
 }
 $Record = [ordered]@{ seat = $Name; kind = $Kind; delivered = $Delivered; approved = $Approved; map_blob = $MapBlob; w8_sha256 = (Sha $W8); w8_length = $W8.Length; team_sha256 = (Sha ([IO.File]::ReadAllBytes($TeamPath))) } | ConvertTo-Json
-$Known = (Test-Path -LiteralPath $DonePath) -and ((Get-Content -LiteralPath $DonePath -Raw) -eq $Record)
+$Known = (Test-Path -LiteralPath $DonePath) -and (Exact (Get-Content -LiteralPath $DonePath -Raw) $Record)
 if ($Known -and -not $Changed) { "Seat ${Name}: nothing to do. Revision $Delivered is in place and verified."; exit 0 }
 Claim 'done' "$DonePath.new"; WriteAtomic $DonePath $Record; Crash 'done'
 "Seat ${Name}: revision $Delivered is in place and verified."
@@ -742,6 +746,7 @@ param(
     [string]$StopAfter = ''
 )
 $ErrorActionPreference = 'Stop'
+try { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) } catch { }   # Git writes UTF-8: it is read, and what is said is written, as UTF-8 whatever the console's code page is
 $Map = 'docs/profile/PROJECT-PROFILE.md'; $Choices = 'docs/profile/CHOICES.md'; $Approval = 'docs/profile/APPROVAL.md'
 $NoStarter = 'There is no starter for this stack yet; nothing was substituted.'
 $script:Changed = $false
@@ -759,12 +764,13 @@ function Exact([string]$A, [string]$B) { [string]::Equals($A, $B, 'Ordinal') }
 function Under([string]$A, [string]$Dir) { $A.StartsWith($Dir, $(if ($IsWindows) { 'OrdinalIgnoreCase' } else { 'Ordinal' })) }   # -like is culture-lenient too
 function Among([string]$A, [string[]]$Set) { [bool]@($Set | Where-Object { Exact $A $_ }) }
 function Inside([string]$Inner, [string]$Outer) { ((Full $Inner) + [IO.Path]::DirectorySeparatorChar).StartsWith((Full $Outer) + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) }
+function Show([string]$S) { [regex]::Replace($S, '[^\x20-\x7e]', { param($M) '<U+{0:X4}>' -f [int]$M.Value[0] }) }   # a name is shown with every invisible or non-ASCII character spelled out, so no output encoding can change it
 function Values([string]$Text) { $V = @{}; foreach ($L in $Text -split "`r?`n") { if ($L -match '^- ([A-Za-z ]+): (.*)$') { $V[$Matches[1]] = $Matches[2].Trim() } }; $V }
 function Manifest {
     if (-not $Template -or -not (Test-Path -LiteralPath $Template)) { Refuse 'the starter template is missing: save the starter-java block and pass it as -Template' }
     $Files = [ordered]@{}
     foreach ($M in [regex]::Matches(([IO.File]::ReadAllText($Template) -replace "`r`n", "`n"), '(?ms)^@@ file: ([^\n]*)\n(.*?)(?=^@@ file: |\z)')) {
-        $Body = $M.Groups[2].Value; if (-not $Body.EndsWith("`n")) { $Body += "`n" }
+        $Body = $M.Groups[2].Value; if (-not $Body.EndsWith("`n", [StringComparison]::Ordinal)) { $Body += "`n" }
         $Files[$M.Groups[1].Value.Trim()] = $Body
     }
     $Files
@@ -831,7 +837,7 @@ function Dirty { @((GS 'status', '--porcelain=v1', '-uall') | ForEach-Object { $
 function Parents([string]$Rev) { @((GS 'rev-list', '--parents', '-n', '1', $Rev) -split ' ' | Select-Object -Skip 1) }
 function CheckRecords([string]$ApprText, [string]$MapText, [string]$ChoicesText, [string]$ChoicesBlob, [string]$ProposedId) {   # the one check approve and the starter share; it cannot prove a person said yes
     $Named = [regex]::Match($ApprText, '(?m)^- Proposed commit: ([0-9a-f]{40})\s*$').Groups[1].Value
-    if (-not $Named -or ($ProposedId -and $Named -ne $ProposedId)) { Refuse 'the approval record does not name the proposed commit' }
+    if (-not $Named -or ($ProposedId -and -not (Exact $Named $ProposedId))) { Refuse 'the approval record does not name the proposed commit' }
     if ($ApprText -notmatch '(?m)^- review_independence: (another-vendor|same-vendor)\s*$') { Refuse 'the approval record names no review_independence (another-vendor or same-vendor)' }
     foreach ($X in 'X1', 'X2', 'X3') { if ($MapText -notmatch "(?m)^\| $X \|") { Refuse "the map has no row $X" } }
     if ($MapText.Contains('<choices-blob>')) { Refuse 'the map still holds the <choices-blob> placeholder' }
@@ -839,13 +845,13 @@ function CheckRecords([string]$ApprText, [string]$MapText, [string]$ChoicesText,
     if ($ApprText -notmatch '(?m)^- Second reader''s result: [^<\s]') { Refuse 'the approval record holds no result of the second reader' }
     if ($ApprText -notmatch '(?m)^- The person''s words: ".+"') { Refuse 'the approval record holds no words of the person' }
     foreach ($Line in $MapText -split "`r?`n") {
-        if ($Line -match '^\| ([APDX]\d+) \|') { $Id = $Matches[1]; $Cells = @($Line.Trim().Trim('|') -split '\|' | ForEach-Object { $_.Trim() }); if ($Cells[-2] -ne 'confirmed') { Refuse "map row $Id is '$($Cells[-2])', not confirmed by the maintainer" } }
-        foreach ($Pin in [regex]::Matches($Line, 'choice: C\d+ blob ([0-9a-f]{40})')) { if ($Pin.Groups[1].Value -ne $ChoicesBlob) { Refuse 'the choices changed after they were proposed: the map pins another version of the choices record' } }
+        if ($Line -match '^\| ([APDX]\d+) \|') { $Id = $Matches[1]; $Cells = @($Line.Trim().Trim('|') -split '\|' | ForEach-Object { $_.Trim() }); if (-not (Exact "$($Cells[-2])" 'confirmed')) { Refuse "map row $Id is '$($Cells[-2])', not confirmed by the maintainer" } }
+        foreach ($Pin in [regex]::Matches($Line, 'choice: C\d+ blob ([0-9a-f]{40})')) { if (-not (Exact $Pin.Groups[1].Value $ChoicesBlob)) { Refuse 'the choices changed after they were proposed: the map pins another version of the choices record' } }
     }
     if ($MapText -notmatch 'choice: C\d+ blob [0-9a-f]{40}') { Refuse 'the map pins no version of the choices record' }
-    if ((Values $ChoicesText)['Checks answer'] -notin 'smaller set', 'full set') { Refuse 'the checks question has no answer (smaller set or full set): the person answers it on its own' }
+    if (-not (Among "$((Values $ChoicesText)['Checks answer'])" @('smaller set', 'full set'))) { Refuse 'the checks question has no answer (smaller set or full set): the person answers it on its own' }
     $null = G 'merge-base', '--is-ancestor', $Named, 'HEAD'; if ($Code -ne 0) { Refuse 'the approval names a proposed commit that is not in this folder''s history' }
-    if ($ChoicesBlob -ne (GS 'rev-parse', "${Named}:$Choices")) { Refuse 'the choices changed after they were proposed: the approval names a proposal with other choices, so ask for a new proposal and a new read' }
+    if (-not (Exact $ChoicesBlob (GS 'rev-parse', "${Named}:$Choices"))) { Refuse 'the choices changed after they were proposed: the approval names a proposal with other choices, so ask for a new proposal and a new read' }
 }
 
 if ($Stage -eq 'propose') {
@@ -862,7 +868,7 @@ if ($Stage -eq 'propose') {
     if ($Other) { Refuse "there is code or another file before the person has confirmed anything: $($Other -join ', ')" }
     $V = Values ([IO.File]::ReadAllText((Join-Path $Folder $Choices)))
     foreach ($K in 'Language', 'Framework', 'Build', 'Database', 'Tests', 'Organisation', 'Split', 'Reader level', 'Chosen', 'Configured', 'Not configured') { if (-not $V[$K]) { Refuse "the choices record has no answer for '$K'" } }
-    if ($V['Checks answer'] -notin 'smaller set', 'full set') { Refuse "the checks question has no answer ('$($V['Checks answer'])'): saying accept all defaults does not answer the checks question. Ask it on its own, show the full set and the three checks the starter configures, and write the person's answer: smaller set, or full set (the map without a starter)" }
+    if (-not (Among $V['Checks answer'] @('smaller set', 'full set'))) { Refuse "the checks question has no answer ('$($V['Checks answer'])'): saying accept all defaults does not answer the checks question. Ask it on its own, show the full set and the three checks the starter configures, and write the person's answer: smaller set, or full set (the map without a starter)" }
     $MapPath = Join-Path $Folder $Map
     $Blob = GS 'hash-object', '--', (Join-Path $Folder $Choices)
     $Pinned = [regex]::Replace([IO.File]::ReadAllText($MapPath).Replace('<choices-blob>', $Blob), 'choice: (C\d+) blob [0-9a-f]{40}', "choice: `$1 blob $Blob")   # every pin follows the choices
@@ -874,16 +880,16 @@ if ($Stage -eq 'propose') {
 }
 
 if ($Stage -eq 'approve') {
-    $Head = GS 'rev-parse', 'HEAD'; $Resumed = $Head -ne $Proposed
+    $Head = GS 'rev-parse', 'HEAD'; $Resumed = -not (Exact $Head $Proposed)
     if ($Resumed) {   # cut short after the approval commit: it must be exactly one commit of docs/profile on the proposal
-        $Up = @(Parents 'HEAD'); if ($Up.Count -ne 1 -or $Up[0] -ne $Proposed -or @(GS 'diff', '--name-only', $Proposed, 'HEAD' | Where-Object { $_ -notlike 'docs/profile/*' }).Count) { Refuse 'HEAD is not the proposed commit, nor the approval on top of it' }
+        $Up = @(Parents 'HEAD'); if ($Up.Count -ne 1 -or -not (Exact $Up[0] $Proposed) -or @(GS 'diff', '--name-only', $Proposed, 'HEAD' | Where-Object { -not (Under $_ 'docs/profile/') }).Count) { Refuse 'HEAD is not the proposed commit, nor the approval on top of it' }
         if (@(Dirty).Count) { Refuse 'the approval is committed but the folder has changes since' }
     }
     if (-not (Test-Path -LiteralPath (Join-Path $Folder $Approval))) { Refuse "$Approval is missing: write the approval record (who, when, the proposed commit, the second reader's result, the person's words, review_independence) after the person's explicit yes" }
     $Text = [IO.File]::ReadAllText((Join-Path $Folder $Approval))
     $MapText = [IO.File]::ReadAllText((Join-Path $Folder $Map))
     CheckRecords $Text $MapText ([IO.File]::ReadAllText((Join-Path $Folder $Choices))) (GS 'hash-object', '--', (Join-Path $Folder $Choices)) $Proposed
-    $Wrong = @(Dirty | Where-Object { $_ -notlike 'docs/profile/*' }); if ($Wrong) { Refuse "outside docs/profile there is: $($Wrong -join ', ')" }
+    $Wrong = @(Dirty | Where-Object { -not (Under $_ 'docs/profile/') }); if ($Wrong) { Refuse "outside docs/profile there is: $($Wrong -join ', ')" }
     if (-not $Resumed) { $script:Changed = $true; $null = Commit 'profile: confirmed map and approval' @('docs/profile'); Crash 'approved' }
     "approved $(GS 'rev-parse', 'HEAD') map-blob $(GS 'rev-parse', "HEAD:$Map")"
     exit 0
@@ -895,30 +901,30 @@ if ($Code -ne 0) { Refuse "$Approved is not approved: it holds no $Approval" }
 $ChoicesText = (GS 'show', "${Approved}:$Choices") -join "`n"; $MapText = (GS 'show', "${Approved}:$Map") -join "`n"
 CheckRecords ((GS 'show', "${Approved}:$Approval") -join "`n") $MapText $ChoicesText (GS 'rev-parse', "${Approved}:$Choices") ''
 $V = Values $ChoicesText
-if ($V['Language'] -eq 'Python' -or $V['Checks answer'] -eq 'full set') { Refuse $NoStarter 5 }
+if ((Exact $V['Language'] 'Python') -or (Exact $V['Checks answer'] 'full set')) { Refuse $NoStarter 5 }
 $Fits = [ordered]@{ Language = 'Java'; Framework = 'Spring Boot'; Build = 'Maven'; Tests = 'JUnit 5'; Split = 'one program' }
-foreach ($K in $Fits.Keys) { if ($V[$K] -ne $Fits[$K]) { Refuse "This starter does not support $($V[$K]); nothing was substituted." 5 } }
-if ($V['Database'] -notin 'none', 'H2') { Refuse "This starter does not support $($V['Database']); nothing was substituted." 5 }
-if ($V['Organisation'] -notin 'function-first', 'layers-only') { Refuse "This starter does not support $($V['Organisation']); nothing was substituted." 5 }
-if ($V['Chosen'] -ne 'spotless, archunit, junit' -or $V['Configured'] -ne 'spotless, archunit, junit') { Refuse "This starter does not support the checks $($V['Chosen']); nothing was substituted." 5 }
+foreach ($K in $Fits.Keys) { if (-not (Exact $V[$K] $Fits[$K])) { Refuse "This starter does not support $($V[$K]); nothing was substituted." 5 } }
+if (-not (Among $V['Database'] @('none', 'H2'))) { Refuse "This starter does not support $($V['Database']); nothing was substituted." 5 }
+if (-not (Among $V['Organisation'] @('function-first', 'layers-only'))) { Refuse "This starter does not support $($V['Organisation']); nothing was substituted." 5 }
+if (-not (Exact $V['Chosen'] 'spotless, archunit, junit') -or -not (Exact $V['Configured'] 'spotless, archunit, junit')) { Refuse "This starter does not support the checks $($V['Chosen']); nothing was substituted." 5 }
 $MapBlob = GS 'rev-parse', "${Approved}:$Map"
 if ($MapText -notmatch '(?m)^\| D1 \|[^\n]*service[^\n]*web') { Refuse 'the map has no rule D1 about the service layer and the web layer: the starter''s structure rule must come from the map' }
 $Files = Manifest
-$Dep = if ($V['Database'] -eq 'H2') { "    <dependency>`n      <groupId>com.h2database</groupId>`n      <artifactId>h2</artifactId>`n      <scope>runtime</scope>`n    </dependency>`n" } else { '' }
-$Area = if ($V['Organisation'] -eq 'layers-only') { @('', '') } else { @('greeting/', 'greeting.') }
+$Dep = if (Exact $V['Database'] 'H2') { "    <dependency>`n      <groupId>com.h2database</groupId>`n      <artifactId>h2</artifactId>`n      <scope>runtime</scope>`n    </dependency>`n" } else { '' }
+$Area = if (Exact $V['Organisation'] 'layers-only') { @('', '') } else { @('greeting/', 'greeting.') }
 $Bodies = [ordered]@{}   # what the starter is, from the approved choices only
 foreach ($Key in $Files.Keys) { $Bodies[$Key.Replace('{{area_dir}}', $Area[0])] = $Files[$Key].Replace('{{area_dir}}', $Area[0]).Replace('{{area_pkg}}', $Area[1]) -replace '(?m)^[ \t]*\{\{database\}\}\r?\n', $Dep }
 $Paths = @($Bodies.Keys)
 function Verify([string]$Delivered) {
     $null = G 'merge-base', '--is-ancestor', $Approved, $Delivered; if ($Code -ne 0) { Refuse 'the delivered revision does not descend from the approved one' 3 }
-    if ((GS 'rev-parse', "${Delivered}:$Map") -ne $MapBlob) { Refuse 'the delivered revision has another map' 3 }
+    if (-not (Exact (GS 'rev-parse', "${Delivered}:$Map") $MapBlob)) { Refuse 'the delivered revision has another map' 3 }
     if (GS 'diff', '--name-only', $Approved, $Delivered, '--', 'docs/profile') { Refuse 'the delivered revision changes docs/profile' 3 }
     $Tree = @(GS 'ls-tree', '-r', '--name-only', $Delivered); foreach ($P in $Paths) { if (-not (Among $P $Tree)) { Refuse "the starter's $P is missing at $Delivered" 3 } }
     "delivered $Delivered approved $Approved map-blob $MapBlob"
 }
 $Head = GS 'rev-parse', 'HEAD'
-if ($Head -ne $Approved) {   # in place already, or cut short after the commit: only the wizard's own single commit, with nothing changed since
-    $Up = @(Parents 'HEAD'); if ($Up.Count -ne 1 -or $Up[0] -ne $Approved) { Refuse 'HEAD is not the starter commit directly on top of the approved commit (another or an extra commit): not adopted as the delivered revision' }
+if (-not (Exact $Head $Approved)) {   # in place already, or cut short after the commit: only the wizard's own single commit, with nothing changed since
+    $Up = @(Parents 'HEAD'); if ($Up.Count -ne 1 -or -not (Exact $Up[0] $Approved)) { Refuse 'HEAD is not the starter commit directly on top of the approved commit (another or an extra commit): not adopted as the delivered revision' }
     foreach ($P in $Paths) { if (-not (Exact (((GS 'show', "HEAD:$P") -join "`n").TrimEnd("`n")) $Bodies[$P].TrimEnd("`n"))) { Refuse "$P in the commit is not the starter's own file: not adopted as the delivered revision" } }
     if (@(GS 'diff', '--name-only', $Approved, 'HEAD' | Where-Object { -not (Among $_ $Paths) }).Count) { Refuse 'the commit on top of the approval holds more than the starter' }
     $Left = @(Dirty); if ($Left) { Refuse "the starter is committed but the folder has changes since: $($Left -join ', ')" }
@@ -945,7 +951,7 @@ function ClearStage {   # removes only the files the marker lists, then the empt
     $Mine = @(ClaimedFiles)
     $Links = @((@(Get-Item -LiteralPath $Staging -Force) + @(Get-ChildItem -LiteralPath $Staging -Recurse -Force)) | Where-Object { $_.LinkType -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } | ForEach-Object { $_.FullName })
     if ($Links) { Refuse "$Staging is or holds a link ($($Links -join ', ')), so it is kept and nothing was deleted" }
-    $Odd = @(Get-ChildItem -LiteralPath $Staging -Recurse -File -Force | ForEach-Object { $_.FullName.Substring($Staging.Length + 1) -replace '\\', '/' } | Where-Object { -not (Among $_ $Mine) })
+    $Odd = @(Get-ChildItem -LiteralPath $Staging -Recurse -File -Force | ForEach-Object { $_.FullName.Substring($Staging.Length + 1) -replace '\\', '/' } | Where-Object { -not (Among $_ $Mine) } | ForEach-Object { Show $_ })
     if ($Odd) { Refuse "$Staging holds files this run did not record as its own, so it is kept: $($Odd -join ', ')" }
     $script:Changed = $true   # every refusal above promised no delete; from here a failure is reported as a change (exit 3), never as 'nothing changed'
     $Gone = @(); $Stuck = @()
