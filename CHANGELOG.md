@@ -50,6 +50,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The macOS test jobs no longer run close to their time limit (#1064).** Each macOS check used to run the whole
+  test suite twice, from the source and from the built package, in one job with a 120-minute limit. On master those
+  jobs took 90 to 115 minutes and Python 3.12 was stopped at the limit in 3 of the last 5 runs, which turned the run
+  red although no test failed. Now each macOS check is two jobs, one per way of running the tests, as the Windows
+  checks already are. Each takes 30 to 58 minutes and has a 90-minute limit, and the final check still requires every
+  job: a missing, stopped or repeated one blocks it. Nothing about which tests run changes. Technical:
+  `checks.pytest.macos_parts` (`source`, `wheel`) in `dev-gate.json`, `MACOS_PARTS` and the macOS case of
+  `parse_ci_part` and `expected_ci_inputs` in `src/agenttalk/dev_gate.py`, the `macos` matrix entries and the
+  comment in `.github/workflows/tests.yml`, and the macOS parts section in `docs/DEV-GATE.md`. The aggregate now
+  expects 36 inputs, not 32.
+
 - **The first-team wizard stops before any change when something would leave you with a half-built team, and its
   checks and hand-over now match what the team can do (#1055).** Before, several problems were found only after the
   wizard had made the team's message store, and from then on every retry was refused, because the wizard builds only
