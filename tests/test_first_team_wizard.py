@@ -28,7 +28,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 import pytest
 
 from agenttalk import cli
-from agenttalk import acceptance_registry
+from agenttalk import acceptance_registry, work_tags
 from agenttalk.git_index_safety import GIT_REPOSITORY_OVERRIDES
 from agenttalk.store import RESERVED_NEW_AGENT_NAMES, Store, refuse_reserved_new_agent_name, validate_agent_name
 
@@ -355,6 +355,7 @@ def test_1_no_powershell_example_of_the_guide_runs_a_filled_value(tmp_path) -> N
         "name": "claude-dev-1",
         "role": "builder",
         "group": "builders",
+        "vendor": "anthropic",
         "mode": "auto",
         "claude seat": "claude-dev-1",
         "codex seat": "codex-rev",
@@ -450,6 +451,7 @@ def test_1_a_filled_value_is_never_read_as_powershell(tmp_path) -> None:
         "seat": "claude-dev-1",
         "role": "builder",
         "group": "builders",
+        "vendor": "anthropic",
         "reason": reason,
     }
     lines = [line for line in _lines("detect") if "<" in line]
@@ -517,8 +519,12 @@ class Lead:
         shape: dict | None = None,
         mode: str = "auto",
         folders: dict | None = None,
+        companies: dict | None = None,
+        table_confirmed: bool = True,
     ):
         self.capsys, self.team, self.skills, self.mode = capsys, team, skills, mode
+        # W6's model-company table: the person's answers (by default the proposed ones), confirmed explicitly or not
+        self.companies, self.table_confirmed = companies or {}, table_confirmed
         self.folders = {seat: str(folder) for seat, folder in (folders or {}).items()}  # W6: folders the person gave
         self.answers: list[str] = []  # what the lead told the person instead of doing what was asked
         self.shape = shape or _table("shapes")[0]
@@ -582,8 +588,13 @@ class Lead:
         self.looked.append(str(path))
         return path
 
+    def company(self, seat: str) -> str:
+        """What W8 records for a seat: the person's answer, or `unverified` when the answer is not one of the labels."""
+        answer = self.companies.get(seat, _proposed(seat))
+        return answer if answer in work_tags.MODEL_VENDORS or RULE_UNSURE not in _prose() else "unverified"
+
     def values(self, **more) -> dict:
-        return {"team": str(self.team), "lead": self.lead, **more}
+        return {"team": str(self.team), "lead": self.lead, "vendor": self.company(self.lead), **more}
 
     def run(self, line: str, **more) -> tuple[int, str]:
         argv = _argv(line, self.values(**more))
@@ -602,7 +613,9 @@ class Lead:
         return _cli(self.capsys, argv)
 
     def files(self) -> dict[Path, str]:
-        return _render_files(self.team, self.shape, self.mode, folders={s: self.folder(s) for s in self.seats})
+        companies = {seat: self.company(seat) for seat in [self.lead, *self.seats]}
+        folders = {s: self.folder(s) for s in self.seats}
+        return _render_files(self.team, self.shape, self.mode, folders=folders, companies=companies)
 
     def walk(self) -> str:
         """W8, then W13's files. Returns what the lead reports."""
@@ -626,6 +639,8 @@ class Lead:
             odd = [part for part in self.team.parts[1:] if RULE_PORTABLE in _prose() and _not_portable(part)]
             if odd:
                 return f"stop: the team folder's path has a part Windows may read as a device or shorten: {odd[0]}"
+        if RULE_COMPANY_TABLE in _prose() and not self.table_confirmed:  # W6: never by "accept all defaults"
+            return "stop: the model-company table needs your human's own explicit yes"
         if RULE_ONE_REVIEWER in _prose():  # W4: the team size the person asked for
             reviewer = self.shape.get("Reviewer")
             builders = [seat for seat in self.seats if seat != reviewer]
@@ -694,7 +709,7 @@ class Lead:
                         current = (rows.get("roles") or {}).get(seat)
                         if seat in rows.get("agents", []) and current not in (None, role):
                             return f"conflict: {seat} has another role"
-                    if stop := checked(line, seat=seat, role=role, group=ROLES[role]):
+                    if stop := checked(line, seat=seat, role=role, group=ROLES[role], vendor=self.company(seat)):
                         return stop
             else:
                 if stop := checked(line):
@@ -764,12 +779,45 @@ def _defaults() -> dict:
     return {key: rows[question] for key, (question, _default) in zip(keys, QUESTIONS, strict=True)}
 
 
-def _single_vendor(shape: dict) -> bool:
-    return shape["Team"] in ("Claude only", "Codex only")
+RULE_COMPANY_TABLE = "**Your human confirms the whole table once, explicitly:**"
+RULE_UNSURE = "never a guess"
+RULE_ONE_COMPANY = "**One company behind both tools is one vendor:**"
+RULE_MAYBE_SAME = "**An unconfirmed company may be the same one:**"  # an unverified row, or other for both tools
 
 
-def _with_block(template: str, shape: dict) -> str:
-    if _single_vendor(shape):
+def _proposed(seat: str) -> str:  # W6 proposes the tool's own company
+    return "openai" if seat.startswith("codex") else "anthropic"
+
+
+# Where the guide hands out the single-vendor branch, each place's own instruction for a mixed team whose confirmed
+# companies match (W6): the plan's mark (W7), the plan's review rule (W7), and the files' blocks and mark (W13).
+SAME_COMPANY = {
+    "plan mark": "and for a mixed one whose companies are not confirmed different (W6), the words",
+    "review rule": '"review by the other tool" only for a mixed team whose companies are all confirmed and differ',
+    "files": "a mixed one whose companies are not confirmed different included (W6), replace the line",
+    "hand-over": 'The mark is the plan\'s (W7: "not verified" for a mixed team whose companies are not confirmed',
+}
+# The same rule said plainly where the branch is chosen in prose, and how to leave it (W6), each once.
+PLAIN = {
+    "W1a": "takes the mixed team's branch only when W6's table confirms every seat's company",
+    "W6": RULE_MAYBE_SAME,
+    "leave": "To leave that branch, your human confirms the companies, and you redo the plan.",
+    "W12": "single-vendor too when W6's table does not confirm different companies",
+}
+
+
+def _single_vendor(shape: dict, companies: dict | None = None, place: str = "files") -> bool:
+    """One tool only, or (W6) the table does not confirm different companies for the Claude Code and Codex seats (the
+    same company, or one that may be: unverified, or other for both), and `place`'s own instruction says so."""
+    named = [{c for s, c in (companies or {}).items() if s.startswith("codex") == codex} for codex in (False, True)]
+    maybe = RULE_MAYBE_SAME in _prose()
+    same = named[0] & named[1] - {"unverified"} - (set() if maybe else {"other"})
+    one_company = RULE_ONE_COMPANY in _prose() and (bool(same) or (maybe and "unverified" in named[0] | named[1]))
+    return shape["Team"] in ("Claude only", "Codex only") or (one_company and SAME_COMPANY[place] in _prose())
+
+
+def _with_block(template: str, shape: dict, companies: dict | None = None, place: str = "files") -> str:
+    if _single_vendor(shape, companies, place):
         block = _fill(_block("single-vendor-block"), {"shape": shape["Team"], "reviewer": shape["Reviewer"]})
         return template.replace("<single-vendor block>", block)
     return template.replace("<single-vendor block>\n", "").replace("<single-vendor block>", "")
@@ -808,6 +856,7 @@ def _render_files(
     codex: str = "C:\\tools\\codex.exe",
     folders: dict | None = None,
     answers: dict | None = None,
+    companies: dict | None = None,
 ) -> dict[Path, str]:
     """The files W13 writes, with the W4 defaults unless `answers` gives the person's own answers."""
     answers = {**_defaults(), **(answers or {})}
@@ -824,21 +873,22 @@ def _render_files(
         "team": team.name,
         "team name": team.name,
         "shape": shape["Team"],
-        "mark": shape["Mark"],
+        "mark": "not verified" if _single_vendor(shape, companies) else shape["Mark"],
         "assistants": assistants[shape["Team"]],
         **answers,
     }
-    policy = _fill(_with_block(_block("team-policy"), shape), mark)
-    if shape["Mark"] == "none":
-        policy = policy.replace(f" ({shape['Mark']})", "")
+    policy = _fill(_with_block(_block("team-policy"), shape, companies), mark)
+    if mark["mark"] == "none":
+        policy = policy.replace(" (none)", "")
     files = {team / "TEAM-POLICY.md": policy + "\n"}
     files[_lead_folder(team) / _instruction_name(lead)] = (
-        _fill(_with_block(_block("lead-block"), shape), {"lead": lead, "team": str(team)}) + "\n"
+        _fill(_with_block(_block("lead-block"), shape, companies), {"lead": lead, "team": str(team)}) + "\n"
     )
     for seat in seats:
         role = "reviewer" if seat == shape["Reviewer"] else "builder"
         values = {"seat": seat, "role": role, "team": str(team), "freedom": answers["freedom"]}
-        files[folders[seat] / _instruction_name(seat)] = _fill(_with_block(_block("seat-block"), shape), values) + "\n"
+        block = _with_block(_block("seat-block"), shape, companies)
+        files[folders[seat] / _instruction_name(seat)] = _fill(block, values) + "\n"
     files[team / "start-team.ps1"] = _start_script(
         seats, team=team, python=python, claude=claude, codex=codex, mode=mode, folders=folders
     )
@@ -1098,6 +1148,83 @@ def test_1_the_build_lines_make_the_roster_roles_and_liaison_asked_for(lead) -> 
     )
     assert rc == 0, out
     assert Store(lead.team).messages_for("claude-dev-1")[-1].meta.get("size") == "small"
+
+
+# #1011 Choice 2 (option B, with the W12 rule): W6 shows a table of each seat's model company, yours included, and
+# your human confirms it once, explicitly; W8 records it, so every order carries it (assignee_model_vendors).
+def _dispatched(lead: Lead, seat: str) -> dict:  # the labels a real task from the lead carries after W8
+    Store(lead.team).write_health(seat, {"state": "running", "agenttalk_version": "0.88.0"})
+    argv = ["--root", str(lead.team), "task", "--from", lead.lead, "--to", seat, "--meta", "request_id=rq-1"]
+    rc, out = _cli(lead.capsys, [*argv, "-m", "a work order"])
+    assert rc == 0, out
+    return Store(lead.team).messages_for(seat)[-1].meta["assignee_model_vendors"]
+
+
+@pytest.mark.parametrize("shape_index", [0, 1, 2, 3])
+def test_1_w8_records_each_seats_confirmed_company_and_a_dispatched_task_carries_it(shape_index, tmp_path, capsys):
+    shape = _table("shapes")[shape_index]
+    team = tmp_path / "team one"
+    team.mkdir()
+    lead = Lead(capsys, team, tmp_path / "skills", shape=shape)
+    assert lead.walk() == "built"
+    assert _roster(team).get("model_vendor") == {name: _proposed(name) for name in [lead.lead, *lead.seats]}
+    for seat in lead.seats:
+        assert _dispatched(lead, seat) == {seat: _proposed(seat)}
+    assert "`anthropic` for Claude Code, `openai` for Codex" in _prose()
+
+
+def test_1_accept_all_defaults_never_confirms_the_model_company_table(lead) -> None:
+    lead.table_confirmed = False  # the person answered only "accept all defaults"
+    assert lead.walk().startswith("stop: the model-company table")
+    assert not (lead.team / ".agenttalk").exists()
+    assert '"accept all defaults" never confirms it' in _prose()
+
+
+@pytest.mark.parametrize("answer", ["not sure", "probably openai"])
+def test_1_an_unsure_answer_is_recorded_as_unverified_never_a_guess(answer, lead) -> None:
+    lead.companies = {"codex-rev": answer}
+    assert lead.walk() == "built"
+    assert _roster(lead.team)["model_vendor"]["codex-rev"] == "unverified"
+    assert _dispatched(lead, "codex-rev") == {"codex-rev": "unverified"}
+    sentence = re.search(r"The answers are ((?:`[a-z]+`(?:, | or ))+`[a-z]+`)", _prose())
+    assert sentence and set(re.findall(r"`([a-z]+)`", sentence.group(1))) == work_tags.MODEL_VENDORS
+
+
+NOT_CONFIRMED_DIFFERENT = {  # changes to the proposed table that leave the companies not confirmed different
+    "one company for every seat": dict.fromkeys(
+        ["claude-lead", "claude-dev-1", "claude-dev-2", "codex-rev"], "anthropic"
+    ),
+    "the Codex reviewer unverified": {"codex-rev": "unverified"},  # the reviewer's probe on ec64fe5c
+    "a Claude builder unverified": {"claude-dev-1": "unverified"},
+    "other for both tools": {"claude-dev-1": "other", "codex-rev": "other"},
+}
+
+
+@pytest.mark.parametrize("case", list(NOT_CONFIRMED_DIFFERENT))
+def test_7_companies_not_confirmed_different_make_the_team_single_vendor_before_the_yes(case, tmp_path, capsys):
+    """The maintainers' decisions: one provider behind two tools is one vendor, and an unconfirmed company may be the
+    same one, so W12 applies until the person confirms different companies. W7 (the plan's mark and review rule) and
+    W13 (every block and the mark) each say so themselves, once; the helpers follow each place."""
+    shape = _table("shapes")[0]
+    companies = {name.strip(): _proposed(name.strip()) for name in shape["Seats"].split(",")}
+    companies |= NOT_CONFIRMED_DIFFERENT[case]
+    plan = _plan(shape, companies)
+    assert "(not verified)" in plan and "Reviews on this single-vendor team" in plan, plan
+    assert f"codex-rev: {companies['codex-rev']}" in plan
+    assert "Reviews on this single-vendor team" not in _plan(shape)  # all confirmed and different: mixed
+    team = tmp_path / "team one"
+    team.mkdir()
+    lead = Lead(capsys, team, tmp_path / "skills", shape=shape, companies=companies)
+    assert lead.walk() == "built" and _roster(team)["model_vendor"]["codex-rev"] == companies["codex-rev"]
+    blocks = [_lead_folder(team) / _instruction_name(lead.lead)]
+    blocks += [team / "seats" / seat / _instruction_name(seat) for seat in lead.seats]
+    for path in [team / "TEAM-POLICY.md", *blocks]:
+        assert "Reviews on this single-vendor team" in path.read_text(encoding="utf-8"), path
+    assert "(not verified)" in (team / "TEAM-POLICY.md").read_text(encoding="utf-8")
+    assert f"Your team: {shape['Team']} (not verified), in" in _guide(shape, team, companies)  # W14: the plan's mark
+    assert f"Your team: {shape['Team']}, in" in _guide(shape, team)  # all confirmed and different: no mark
+    assert [_prose().count(phrase) for phrase in SAME_COMPANY.values()] == [1] * 4  # each place says it itself, once
+    assert {place: _prose().count(phrase) for place, phrase in PLAIN.items()} == dict.fromkeys(PLAIN, 1)
 
 
 def test_1_install_skills_shows_its_destinations_first_and_installs_only_into_them(lead) -> None:
@@ -5134,29 +5261,37 @@ def _codex_lead(shape: dict) -> bool:
     return shape["Seats"].startswith("codex-lead")
 
 
-def _plan(shape: dict) -> str:
-    single = _single_vendor(shape)
+def _plan(shape: dict, companies: dict | None = None) -> str:
+    names = [name.strip() for name in shape["Seats"].split(",")]
+    companies = {name: _proposed(name) for name in names} | (companies or {})
+    single = _single_vendor(shape, companies, "review rule")  # each by its own W7 instruction
+    mark = "not verified" if _single_vendor(shape, companies, "plan mark") else shape["Mark"]
     note = _block("codex-lead-note") if _codex_lead(shape) else "none"
     text = _fill(
         _block("plan"),
         {
             "shape": shape["Team"],
-            "mark": shape["Mark"],
+            "mark": mark,
             "seats": shape["Seats"],
             "reviewer": shape["Reviewer"],
+            "companies": ", ".join(f"{name}: {companies[name]}" for name in names),
             "notes": note,
-            "review rule": _with_block("<single-vendor block>", shape) if single else "review by the other tool",
+            "review rule": _with_block("<single-vendor block>", shape, companies, "review rule")
+            if single
+            else "review by the other tool",
         },
     )
-    return text if shape["Mark"] != "none" else text.replace(f" ({shape['Mark']})", "")
+    return text if mark != "none" else text.replace(" (none)", "")
 
 
-def _guide(shape: dict, team: Path) -> str:
+def _guide(shape: dict, team: Path, companies: dict | None = None) -> str:
+    """W14's hand-over, its mark the plan's (W14 says so): "not verified" also for companies not confirmed different."""
     lead = shape["Seats"].split(",")[0].strip()
     assistant = "Codex" if _codex_lead(shape) else "Claude Code"
+    mark = "not verified" if _single_vendor(shape, companies, "hand-over") else shape["Mark"]
     values = {
         "shape": shape["Team"],
-        "mark": shape["Mark"],
+        "mark": mark,
         "team": str(team),
         "lead": lead,
         "lead assistant": assistant,
@@ -5164,7 +5299,7 @@ def _guide(shape: dict, team: Path) -> str:
     text = _fill(_block("guide"), values)
     if _codex_lead(shape):
         text += "\n" + _block("codex-lead-note")
-    return text if shape["Mark"] != "none" else text.replace(f" ({shape['Mark']})", "")
+    return text if mark != "none" else text.replace(" (none)", "")
 
 
 CASES = {
