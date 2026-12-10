@@ -147,11 +147,12 @@ agenttalk dev-gate [--profile release]
 - `--part` runs one declared part of a Windows leg: `source-a`, `source-b`, `source-c`, `wheel-a`, `wheel-b`
   or `wheel-c` (`checks.pytest.windows_parts`; see [Windows parts](#windows-parts)). It needs a Windows `--ci-leg` and
   writes a `part` field into the leg artifact. Without it, a Windows leg runs whole, as a local run or the
-  mode trial does.
+  mode trial does. It also runs one declared part of a macOS leg, `source` or `wheel` (`checks.pytest.macos_parts`; see
+  [macOS parts](#macos-parts)): the whole suite in that one package mode.
 - `--aggregate` reads leg artifacts recursively, rejects malformed, missing, duplicate, stale, or mixed-bound
   evidence, and compares the common SHA/tree/manifest binding with the current clean checkout. Only the exact
-  set can produce `complete: true`: one artifact for each Linux and macOS leg and one for each part of each
-  Windows leg, 32 in all.
+  set can produce `complete: true`: one artifact for each Linux leg and one for each part of each
+  Windows and macOS leg, 36 in all.
 - `--evidence` and `--temp-root` must resolve outside both the candidate worktree and `AGENTTALK_ROOT`. Defaults
   use the system temporary directory. Pytest basetemps are short children of that external run directory.
 - The same rule applies when running `pytest` directly (not via `agenttalk dev-gate`), e.g. for a targeted
@@ -372,6 +373,16 @@ and together they must equal it. The three wheel parts must have tested the same
 wheel (the same SHA-256). Each part has its own row in the aggregate's `legs`,
 with a `part` field and the times of its one group.
 
+### macOS parts
+
+Each macOS leg runs in CI as two jobs, `source` and `wheel`, the parts declared in
+`checks.pytest.macos_parts` and pinned in the gate's code (#1064). A part is the whole suite in one
+package mode, with two workers, and no groups: a source part runs the source tests, and a wheel part
+builds the package and runs the wheel checks and the wheel tests. Its artifact carries `ci_leg` and
+`part`, and the CI artifact is named `dev-gate-leg-macos-<python>-<part>`. The aggregate expects both
+parts of every macOS leg; a missing, duplicate, extra or wrong-commit part blocks it, and so does a whole
+macOS leg in place of its parts. A macOS row in the aggregate's `legs` has a `part` field and no group times.
+
 The existing `pytest-source-py310` and `pytest-wheel-py310` check IDs (and their
 other Python versions) remain mode summaries. Each Windows summary records
 `selection`, the full collection, and `group_runs`, with each group's command, selected
@@ -465,12 +476,14 @@ The CI job ceilings in `.github/workflows/tests.yml` follow from these limits:
   interrupted. Before the split (#378) one job ran every group of both modes and needed the hosted
   maximum of 360 minutes; 18 such jobs stopped at the previous
   330-minute ceiling with no failing test (see `windows_timeout_reason`).
-- **Linux: 90 minutes. macOS: 120 minutes** (#378): on 23 November 2026, eight macOS jobs were
-  stopped at the earlier 90-minute limit without a failing test, while passing macOS jobs took
-  81 to 89 minutes. These two ceilings come from observed job times, not from the test limit:
-  a Linux or macOS job runs the source and the wheel tests one after the other, each with its
-  own 7,200-second limit, so the job ceiling can stop a run before a test limit is reached, and
-  then the evidence file may not be written.
+- **Linux: 90 minutes. Each macOS part: 90 minutes** (#378, #1064): on 23 November 2026, eight
+  macOS jobs were stopped at the earlier 90-minute limit without a failing test. After that one
+  macOS job per leg ran both modes and took 90 to 115 minutes against a 120-minute ceiling (3.12
+  was stopped at it in 3 of 5 master runs); split into parts, the longest mode took 58 minutes.
+  These ceilings come from observed job times, not from the test limit: a Linux job runs the
+  source and the wheel tests one after the other, each with its own 7,200-second limit, so the job
+  ceiling can stop a run before a test limit is reached, and then the evidence file may not be
+  written.
 
 The margins recorded in `windows_timeout_reason` in `dev-gate.json` come from hosted
 runs, and the group limits were retained; changing them needs new evidence. The parts
