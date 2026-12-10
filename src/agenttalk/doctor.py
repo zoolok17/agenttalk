@@ -115,7 +115,7 @@ class Report:
         }
 
 
-def run(project_root: Path | None = None) -> Report:
+def run(project_root: Path | None = None, *, settings_file: Path | None = None) -> Report:
     """Run every check and return a structured report.
 
     Both ``agenttalk doctor`` and ``agenttalk doctor --json`` consume
@@ -181,7 +181,7 @@ def run(project_root: Path | None = None) -> Report:
     # ValueError and crash `doctor` instead of returning a report. The init
     # error IS the registry-hygiene finding for that case.
     if store.initialized() and init_check.status != "error":
-        report.checks.append(_check_operator_facing(store))
+        report.checks.append(_check_operator_facing(store, settings_file=settings_file))
         esc_target = _check_escalation_target(store)
         if esc_target is not None:  # additive: absent for solo/healthy rosters
             report.checks.append(esc_target)
@@ -2007,10 +2007,20 @@ def _interactive_hook_warning(
     descriptor: str,
     heartbeat_state: str,
     hook_state: str,
+    settings_file: Path = Path(".claude/settings.json"),
+    custom_settings: bool = False,
 ) -> Check:
-    base = f"{descriptor} {heartbeat_state}; pending escalations may sit unread"
+    base = f"{descriptor} {heartbeat_state}; pending escalations may sit unread; checked {pc.line(str(settings_file))}"
+    def install_command(token: str) -> str:
+        template = "agenttalk supervise --install-activity-hook --interactive-for {" + token + "}"
+        if custom_settings:
+            return pc.cmd(template + " --settings-file {p}", **{token: target, "p": str(settings_file)},
+                          shown_limit=pc.PATH_SHOWN_MAX_CHARACTERS,
+                          source="is in the selected settings path or the roster")
+        return pc.cmd(template, **{token: target})
+
     interactive_fix = (
-        f"run `{pc.cmd('agenttalk supervise --install-activity-hook --interactive-for {n}', n=target)}` "
+        f"run `{install_command('n')}` "
         f"in the interactive Claude project, or have {pc.meta_text(target)} start listening "
         f"(`{pc.cmd('agenttalk wait --for {n}', n=target)}`)"
     )
@@ -2021,7 +2031,7 @@ def _interactive_hook_warning(
             details=(f"{base}; neutral Claude activity heartbeat hook needs "
                      "AGENTTALK_SELF in this window"),
             fix=(f"{pc.cmd('set AGENTTALK_SELF={t}', t=target)} before launching this window, "
-                 f"or run `{pc.cmd('agenttalk supervise --install-activity-hook --interactive-for {t}', t=target)}`"),
+                 f"or run `{install_command('t')}`"),
         )
     if hook_state == "fallback-other":
         return Check(
@@ -2029,7 +2039,7 @@ def _interactive_hook_warning(
             status="warn",
             details=(f"{base}; Claude activity heartbeat hook is bound to the "
                      "wrong identity"),
-            fix=(f"run `{pc.cmd('agenttalk supervise --install-activity-hook --interactive-for {t}', t=target)}` "
+            fix=(f"run `{install_command('t')}` "
                  f"to bind the hook to {pc.meta_text(target)}"),
         )
     if hook_state == "fallback-matching":
@@ -2046,7 +2056,7 @@ def _interactive_hook_warning(
         return Check(
             name="operator_facing",
             status="warn",
-            details=(f"{base}; .claude/settings.json is unreadable, so doctor "
+            details=(f"{base}; {pc.line(str(settings_file))} is unreadable, so doctor "
                      "could not inspect the heartbeat hook"),
             fix=interactive_fix,
         )
@@ -2058,7 +2068,7 @@ def _interactive_hook_warning(
     )
 
 
-def _check_operator_facing(store: Store) -> Check:
+def _check_operator_facing(store: Store, *, settings_file: Path | None = None) -> Check:
     """Liaison designation health (#18). Advisory routing metadata only —
     diagnostics phrase routing/visibility facts, never enforcement."""
     raw = store.operator_facing_raw()
@@ -2115,7 +2125,8 @@ def _check_operator_facing(store: Store) -> Check:
             status="ok",
             details=f"{descriptor}: active",
         )
-    hook_state = sup.classify_claude_activity_hook_state(store.root, resolved)
+    hook_file = Path(settings_file) if settings_file is not None else store.root / ".claude" / "settings.json"
+    hook_state = sup.classify_claude_activity_hook_state(store.root, resolved, hook_file)
     hb = store.read_heartbeat(resolved)
     if hb is None:
         # Never listened (or an unreadable/corrupt heartbeat — read_heartbeat
@@ -2128,6 +2139,8 @@ def _check_operator_facing(store: Store) -> Check:
             heartbeat_state=("is configured but has never listened "
                              "(no readable heartbeat)"),
             hook_state=hook_state,
+            settings_file=hook_file,
+            custom_settings=settings_file is not None,
         )
     age = (datetime.now(timezone.utc) - hb).total_seconds()
     if age > 300:  # same 5-min rule as the heartbeat checks
@@ -2136,6 +2149,8 @@ def _check_operator_facing(store: Store) -> Check:
             descriptor=descriptor,
             heartbeat_state=f"last seen {int(age)}s ago",
             hook_state=hook_state,
+            settings_file=hook_file,
+            custom_settings=settings_file is not None,
         )
     return Check(
         name="operator_facing",

@@ -400,8 +400,9 @@ For Claude, this **merges** three identity-neutral hooks into the project
 checkpoint save hook, and a `SessionStart` hook with matcher `compact` that
 resumes the checkpoint. The `--codex` and `--codex-only` paths add only the
 heartbeat `PostToolUse` hook to `.codex/hooks.json`; wrapped Codex checkpoint
-integration is separate. The installer is never global and never clobbers
-unrelated settings. The hooks use `AGENTTALK_SELF`, so supervised/manual
+integration is separate. To use another Claude file, the person setting up the team can add
+`--settings-file PATH`; a relative path starts at the current folder. The default is project-scoped and the installer
+preserves unrelated settings. The hooks use `AGENTTALK_SELF`, so supervised/manual
 agents launched with that environment act as themselves. Then set
 `"activity_hook": true` on a manual-listen agent's block to enable
 stuck-recovery.

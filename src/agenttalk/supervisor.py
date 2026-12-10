@@ -16233,10 +16233,10 @@ def _has_fallback_activity_hook(settings: dict) -> bool:
     return _fallback_activity_hook_agent(settings) is not None
 
 
-def classify_claude_activity_hook_state(root: Path, target_agent: str) -> str:
+def classify_claude_activity_hook_state(root: Path, target_agent: str, settings_file: Path | None = None) -> str:
     """Best-effort heartbeat PostToolUse state for doctor advisories."""
     target_agent = validate_agent_name(target_agent)
-    p = Path(root) / ".claude" / "settings.json"
+    p = Path(settings_file) if settings_file is not None else Path(root) / ".claude" / "settings.json"
     if not p.exists():
         return "none"
     try:
@@ -16493,12 +16493,14 @@ def resolve_interactive_activity_hook_target(store: Store, agent: str) -> str:
 
 def install_activity_hook(store: Store, *, claude: bool = True,
                           codex: bool = False,
-                          interactive_for: str | None = None) -> dict:
+                          interactive_for: str | None = None,
+                          settings_file: Path | None = None) -> dict:
     """MERGE managed hooks into project-scoped config files.
 
     Claude receives the activity heartbeat and checkpoint hooks; Codex receives
-    only the activity heartbeat until its wrapper integration lands. Global
-    config is never touched and existing unrelated hooks/keys are preserved.
+    only the activity heartbeat until its wrapper integration lands. The default
+    is project-scoped; an explicit Claude settings path is used as given.
+    Existing unrelated hooks and keys are preserved.
     Returns ``{path: {event: "installed"|"already"|"skipped (...)"}}``.
     """
     out: dict[str, dict[str, str]] = {}
@@ -16508,7 +16510,7 @@ def install_activity_hook(store: Store, *, claude: bool = True,
         if interactive_for is not None else ACTIVITY_HOOK_COMMAND
     )
     if claude:
-        p = store.root / ".claude" / "settings.json"
+        p = Path(settings_file) if settings_file is not None else store.root / ".claude" / "settings.json"
         settings: object = {}
         unreadable = False
         if p.exists():
