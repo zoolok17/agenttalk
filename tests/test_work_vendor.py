@@ -134,14 +134,21 @@ def test_escalation_invalid_or_conflicting_tags_refuse(bus, flags):
     assert not bus.valid_messages()
 
 
-def test_malformed_external_check_json_has_same_refusal(bus):
+def test_external_check_json_distinguishes_invalid_json_from_non_array(bus):
     errors = []
     for gates in ("{", "{}"):
         with pytest.raises(ValueError) as exc:
             bus.send(sender="lead", recipient="worker", kind="task", body="review",
                      meta=dict(external(), work_item="widget", required_gates=gates))
-        errors.append(str(exc.value))
-    assert errors[0] == errors[1]
+        text = str(exc.value)
+        assert gates not in text
+        errors.append(text)
+        if gates == "{":
+            assert exc.value.__context__ is None
+            assert exc.value.__cause__ is None
+            assert exc.value.__suppress_context__ is True
+    assert errors == ['check keys are not valid JSON; write them like ["unit", "lint"]',
+                      "external deliverable check keys must be an array"]
 
 
 def test_legacy_invalid_escalation_link_does_not_escape_sanitizer():

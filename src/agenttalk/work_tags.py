@@ -256,9 +256,15 @@ def external_declaration(kind, meta):
         if len(gates) > 4096:
             raise ValueError("check keys are longer than 4096 characters")
         try:
-            gates = json.loads(gates)
+            parsed_gates = json.loads(gates)
         except ValueError:
+            parsed_gates = None
+            invalid_json = True
+        else:
+            invalid_json = False
+        if invalid_json:
             raise ValueError('check keys are not valid JSON; write them like ["unit", "lint"]') from None
+        gates = parsed_gates
     if not isinstance(gates, list):
         raise ValueError("external deliverable check keys must be an array")
     if len(gates) > 64:
