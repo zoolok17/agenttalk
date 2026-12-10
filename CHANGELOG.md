@@ -70,7 +70,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lead, then the team, then ask the lead to check it. Technical details: `docs/LEAD-SETUP-BRIEF.md`, section "Run the
   first-team wizard"; no product code changed.
 
-- **You can stop and restart a seat through your lead (#PR).** Before, the manual route in the lead set-up brief
+- **You can stop and restart a seat through your lead (#1066).** Before, the manual route in the lead set-up brief
   supplied stop scripts and taught stopping a seat by its process number. Now the lead relays your decision and
   reason through agenttalk, as in the wizard's W11: the seat exits on its own, and you confirm it ended before a
   restart. Status alone cannot prove an exit; if the exit cannot be established, wait instead of restarting. A frozen
@@ -79,6 +79,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the frozen seat did not read can still make it stand down after restarting; the lead checks with a fresh request,
   and if it stood down, you confirm it ended and start it once more. The manual route now starts the dashboard
   separately with the team's own Python.
+
 - **Wrapped seats can see an older unsent task draft on a later turn (#1015).** Before, a completed draft written during a later turn could stay unsent while the operator received an alert. Now a continuous wrapper can remind the seat on its next eligible ordinary turn, so the seat can inspect and send the completed answer itself. The reminder is snapshot advice; unknown evidence gets no ready command. An ignored draft or one unresolved for 30 minutes can still prompt an operator notice. A same-turn draft written alongside an accepted reply remains a superseded trace, and a later broadcast recipient's draft still falls back to an operator notice.
 
 - **Replacement work stays open (#1015).** Thread and currentness views now point to an open replacement while reminding you that the old request remains open. A replacement task also reminds its requester to rescind the old request if the old work must stop.
