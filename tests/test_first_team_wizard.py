@@ -4911,6 +4911,39 @@ def test_6_the_release_section_asks_nothing_that_would_read_or_drain_held_work()
 # ------------------------------------------------------------------ 7. the documentation
 
 
+def test_7_manual_route_uses_relay_and_keeps_dashboard_in_its_own_window() -> None:
+    guide = BRIEF.read_text(encoding="utf-8")
+    flat = " ".join(guide.split())
+    for obsolete in ("stop-seat.ps1", "stop-seat.sh", "stop it by PID", "Stop each by PID"):
+        assert obsolete not in guide
+    for required in (
+        "release --relay-human",
+        "the seat exits on its own",
+        "status alone never proves an exit",
+        "your human confirms it ended",
+        "A hung seat has no supplied tool",
+        "your human ends it by hand",
+        "closing that window stops the dashboard",
+    ):
+        assert required in flat, required
+    for heading in ("## Step 5.", "## Step 6.", "## Step 12."):
+        section = " ".join(guide.split(heading, 1)[1].split("\n## ", 1)[0].split())
+        assert "W11" in section, heading
+        assert "your human confirms it ended" in section, heading
+    manual = guide.split("## Step 5.", 1)[1].split("\n## ", 1)[0]
+    assert "If an exit cannot be established, do not restart the seat" in " ".join(manual.split())
+    assert "Start-Hidden 'dashboard'" not in manual
+    assert "start_hidden dashboard" not in manual
+    step_12 = guide.split("## Step 12.", 1)[1].split("\n## ", 1)[0]
+    bullets = step_12.split("\n- ")
+    frozen = " ".join(next(b for b in bullets if "A frozen assistant can look busy forever" in b).split())
+    updated = " ".join(next(b for b in bullets if "After a Claude Code or Codex update" in b).split())
+    assert "your human confirms it ended" in frozen
+    assert "cannot be established" in frozen
+    assert "W11" in frozen
+    assert "your human confirms it ended" in updated
+
+
 def test_7_the_ten_questions_and_their_defaults_are_the_owners() -> None:
     rows = _table("questions")
     assert [(row["Question"], row["Proposed default"]) for row in rows[:9]] == QUESTIONS
@@ -5596,3 +5629,114 @@ def _check_shape(shape: dict, team: Path, tmp_path: Path, capsys) -> None:
         assert note in plan and note in guide
         assert "--permission-mode" not in "".join(_seat_lines(script).values())
         assert "For a Codex-only team, do not ask it." in _prose()
+
+
+def test_manual_frozen_restart_checks_for_the_unread_release() -> None:
+    guide = BRIEF.read_text(encoding="utf-8")
+    for heading in ("## Step 5.", "## Step 12."):
+        section = guide.split(heading, 1)[1].split("\n## ", 1)[0]
+        if heading == "## Step 12.":
+            section = next(b for b in section.split("\n- ") if "A frozen assistant can look busy forever" in b)
+        flat = " ".join(section.split())
+        for phrase in ("release", "still waiting", "fresh request", "starts it once more"):
+            assert phrase in flat, (heading, phrase)
+
+
+def test_manual_hand_stop_safety_covers_other_programs_and_children() -> None:
+    guide = BRIEF.read_text(encoding="utf-8")
+    step5 = " ".join(guide.split("## Step 5.", 1)[1].split("\n## ", 1)[0].split())
+    for phrase in (
+        "never end programs by name or by a pattern",
+        "Stop-Process -Name",
+        "pkill",
+        "killall",
+        "other assistants",
+        "Ending only the wrapper is not enough",
+        "a command it was running",
+    ):
+        assert phrase in step5, phrase
+    step12 = guide.split("## Step 12.", 1)[1].split("\n## ", 1)[0]
+    frozen = next(b for b in step12.split("\n- ") if "A frozen assistant can look busy forever" in b)
+    frozen = " ".join(frozen.split())
+    for phrase in (
+        "safety line in step 5",
+        "Never end programs by name or pattern",
+        "Stop-Process -Name",
+        "pkill",
+        "killall",
+        "other assistants",
+        "Ending only the wrapper is not enough",
+    ):
+        assert phrase in frozen, phrase
+
+
+def test_manual_dashboard_uses_full_environment_python_in_both_places() -> None:
+    guide = BRIEF.read_text(encoding="utf-8")
+    for heading in ("## Step 5.", "## Step 9."):
+        flat = " ".join(guide.split(heading, 1)[1].split("\n## ", 1)[0].split())
+        assert "& '<env>\\Scripts\\python.exe' -I -m agenttalk dashboard --store '<team>' --port 8765" in flat
+        assert '"<env>/bin/python" -I -m agenttalk dashboard --store "<team>" --port 8765' in flat
+
+
+def _manual_stop_command(text: str) -> bool:
+    pattern = (
+        r"(?i)\b(?:stop-process\s+-(?:id|name)\b|taskkill\b|pkill\b|killall\b|"
+        r"kill\s+(?:-\w+\s+)?(?:\$|\d|\()|"
+        r"(?:stop(?:s|ped)?|end(?:s|ed)?|kill(?:s|ed)?|terminate(?:s|d)?)\s+"
+        r"(?:it|the (?:seat|process|program))\s+(?:by|using)\s+"
+        r"(?:(?:its|the)\s+)?(?:pid|process (?:number|id)|name|pattern)\b|"
+        r"(?:stop(?:s|ped)?|end(?:s|ed)?|kill(?:s|ed)?|terminate(?:s|d)?)\s+"
+        r"(?:every|all)\s+(?:python|claude)(?:\.exe)?\b)"
+    )
+    sentences = re.split(r"(?<=[.!?])\s+", text.replace("`", ""))
+    return any(not re.search(r"(?i)\bnever\b", part) and re.search(pattern, part) for part in sentences)
+
+
+def test_manual_route_has_no_process_stop_commands() -> None:
+    guide = BRIEF.read_text(encoding="utf-8").split("## Step 1.", 1)[1]
+    paragraphs = re.split(r"\n\s*\n", guide)
+    assert not [paragraph for paragraph in paragraphs if _manual_stop_command(paragraph)]
+    for command in (
+        "Stop-Process -Id 12",
+        "stop-process -Name python",
+        "kill -9 $pid",
+        "kill $(cat pid)",
+        "pkill -f python",
+        "killall claude",
+        "taskkill /PID 12",
+        "Stop the seat by its PID",
+        "Terminate the process using its name",
+    ):
+        assert _manual_stop_command(command), command
+
+
+@pytest.mark.parametrize(
+    "instruction",
+    [
+        "`Stop-Process -Id <pid>` ends it.",
+        "your human ends it with Stop-Process -Id <pid>; follow W11.",
+        "Your human ends every python.exe in Task Manager.",
+        "Stops it by its process number if needed.",
+    ],
+)
+def test_manual_stop_check_finds_instructions_in_guide_style(instruction: str) -> None:
+    assert _manual_stop_command(instruction)
+
+
+def test_manual_stop_check_exempts_only_the_never_sentence() -> None:
+    assert not _manual_stop_command("Never use Stop-Process -Name or pkill.")
+    assert _manual_stop_command("Never stop every program. Use Stop-Process -Id <pid> instead.")
+
+
+def test_manual_handover_and_script_notes_keep_their_context() -> None:
+    guide = BRIEF.read_text(encoding="utf-8")
+    step5 = " ".join(guide.split("## Step 5.", 1)[1].split("\n## ", 1)[0].split())
+    for phrase in (
+        "a seat started and detached keeps running after a clean release",
+        "To stop a seat, or the whole team, tell me which and why",
+        "An earlier version was run in PowerShell 7",
+        "An earlier version was run on Linux",
+        "One line per seat",
+        "setsid to give the program its own session and process group",
+    ):
+        assert phrase in step5, phrase
