@@ -34,6 +34,7 @@ from test_work_board_reducer import BUILDER, EXTERNAL, HEAD, ITEM, LEAD, POLICY,
 
 SECRET = "ghp_MARKER1063" + "q" * 20  # a pasted, secret-looking value; the marker must appear nowhere
 BAD = {  # kind: (stored key, the rule the board must name)
+    "trailing-newline": ("unit\n", "contains another character"),
     "path": ("src/agenttalk/x.py", "contains another character"),
     "over-24": ("a" * 25, "is longer than 24 characters"),
     "uppercase": ("Unit-Tests", "has an uppercase letter"),
