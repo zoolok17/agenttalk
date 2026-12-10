@@ -40,13 +40,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with the existing commands, never writes over an instruction file, and never moves an existing store or uses
   `init --force`. With only one of the two assistants, it proposes a Claude-only or Codex-only team, reviewed under
   the single-vendor rule and marked "not verified". To stop one seat, it relays your decision with
-  `release --relay-human` and tells you exactly what `status` shows, without claiming that the seat has stopped. It is
+  `release --relay-human` and tells you exactly what `status` shows, without claiming that the seat has stopped. It
+  shows you a table of the company whose model runs behind each seat, yours included, and records it only after you
+  confirm that table yourself ("accept all defaults" does not; "not sure" is recorded as unverified), so every order
+  shows it; when one company runs behind both tools, or a seat's company is unverified (it may be the same one), the
+  team counts as single-vendor until you confirm different companies. It is
   made for Windows with PowerShell 7. Technical details: `docs/LEAD-SETUP-BRIEF.md`, section "Run the first-team
   wizard" (steps W1 to W14, with the templates and the start and check scripts); no product code changed; each lead
   skill points to the section, and the two user manuals now stop at the README's new lead-in line.
 - **A first project profile for agenttalk itself, and four skills that point to it.** The profile (`docs/profile/PROJECT-PROFILE.md`) says how the code is organised, where a new piece of code should go and which part may use which, lists the known breaches, and says for whom the code is written; every row is still a proposal until the maintainer confirms it. `craft-code`, `review-code`, `refactor-code` and `definition-of-done` now ask a builder to read a project's profile, if it has one, before adding a new function, class, module or cross-area import, and a reviewer to cite it; changes to documentation or tests only are left out. Nothing checks it automatically yet. Technical: new shared reference `_shared/references/project-profile.md`, pinned with the skill text under PINNING; one new test file.
 
 ### Changed
+
+- **The macOS test jobs no longer run close to their time limit (#1064).** Each macOS check used to run the whole
+  test suite twice, from the source and from the built package, in one job with a 120-minute limit. On master those
+  jobs took 90 to 115 minutes and Python 3.12 was stopped at the limit in 3 of the last 5 runs, which turned the run
+  red although no test failed. Now each macOS check is two jobs, one per way of running the tests, as the Windows
+  checks already are. Each takes 30 to 58 minutes and has a 90-minute limit, and the final check still requires every
+  job: a missing, stopped or repeated one blocks it. Nothing about which tests run changes. Technical:
+  `checks.pytest.macos_parts` (`source`, `wheel`) in `dev-gate.json`, `MACOS_PARTS` and the macOS case of
+  `parse_ci_part` and `expected_ci_inputs` in `src/agenttalk/dev_gate.py`, the `macos` matrix entries and the
+  comment in `.github/workflows/tests.yml`, and the macOS parts section in `docs/DEV-GATE.md`. The aggregate now
+  expects 36 inputs, not 32.
 
 - **The first-team wizard stops before any change when something would leave you with a half-built team, and its
   checks and hand-over now match what the team can do (#1055).** Before, several problems were found only after the
