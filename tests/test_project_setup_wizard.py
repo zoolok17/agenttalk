@@ -248,10 +248,15 @@ def test_every_direct_git_call_in_the_page_is_read_only_or_goes_through_the_guar
 
 # The page's code blocks must not compare strings by culture rules (they ignore case, NUL and soft hyphen). A comparison
 # on a line is allowed only when removing the allowed forms below leaves no such operator.
-_LENIENT = re.compile(r"\s-[ic]?(eq|ne|in|notin|like|notlike|contains|notcontains)\b|(?<!\[)\bswitch\b|-Unique\b")
-_NUMBER = r"-(eq|ne|gt|lt|ge|le)\s+-?\d+\b|\w*[Ll]ength\s+-(eq|ne|gt|lt)\s+\$\w+\.(Length|Count)"
+_LENIENT = re.compile(
+    r"\s-[ic]?(eq|ne|in|notin|like|notlike|contains|notcontains)\b|(?<!\[)\bswitch\b|-Unique\b", re.I
+)
+_NUMERIC_LEFT = (
+    r"(\$(LASTEXITCODE|Code|Exit|Major)|\$P\.ExitCode|\$Head\[\d\]|\.(Count|Length|w8_length)|-band\s+\d+\))"
+)
+_NUMBER = _NUMERIC_LEFT + r"\s+-(eq|ne|gt|lt|ge|le)\s+(-?\d+\b|\$\w+\.(Length|Count))"
 _ALLOWED = {
-    "a number: an exit code, a count, a length, a literal number": _NUMBER,
+    "a number: the left side is an exit code, a count, a length or a byte, never a string": _NUMBER,
     "the test hook, a value only a test passes": r"\$StopAfter\s+-(eq|ne)\s+(\$Point|'[\w-]+')",
     "the page's own state words": r"(\$State|\(Observe\))\s+-(eq|ne|in)\s+'\w+'(,\s*'\w+')*",
     "a parameter checked by ValidateSet": r"\$(Stage|Kind)\s+-(eq|ne|in)\s+'[a-z]+'(,\s*'[a-z]+')*",
@@ -267,7 +272,7 @@ def _lenient_comparisons(text: str) -> list[str]:
         elif inside:
             rest = re.sub(r"(^|\s)#.*$", "", line)  # a comment says things in words
             for pattern in _ALLOWED.values():
-                rest = re.sub(pattern, "", rest)
+                rest = re.sub(pattern, "", rest, flags=re.I)
             if _LENIENT.search(rest):
                 found.append(line.strip())
     return found
@@ -279,7 +284,9 @@ def test_the_scan_for_lenient_comparisons_sees_each_operator_and_allows_only_the
 
     for line in ("$A -eq $B", "$A -ne 'x'", "$A -in 'a', 'b'", "$A -notin $L", "$A -like 'x*'", "$A -notlike 'x*'",
                  "$L -contains $A", "$L -ccontains $A", "$A -ieq $B", "switch ($A) { }", "$L | Sort-Object -Unique",
-                 "$Cells[-2] -ne 'confirmed'", "$V['Database'] -notin 'none', 'H2'", "if ($F -eq 'x') { }"):
+                 "$Cells[-2] -ne 'confirmed'", "$V['Database'] -notin 'none', 'H2'", "if ($F -eq 'x') { }",
+                 "$V['Database'] -In 'none', 'H2'", "$A -NOTIN $L", "$A -Eq $B", "$A -iEq $B", "$A -cEq $B",
+                 "Switch ($A) { }", "$L | Sort-Object -UNIQUE", "if ($Path -eq 0) { }", "if ($Name -ne 1) { }"):
         assert scan(line) == [line], line
     for line in ("if ($Code -ne 0) { }", "$Up.Count -ne 1", "$A.Length -eq $B.Length", "$StopAfter -eq $Point",
                  "$State -in 'S0', 'S1'", "$Kind -eq 'claude'", "[switch]$SeatsStopped"):
