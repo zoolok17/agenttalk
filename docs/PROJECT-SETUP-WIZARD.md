@@ -259,9 +259,9 @@ foreach ($Id in $Rows.Keys) {
     if ($Cells[-2] -ne 'confirmed' -or $Cells[-1] -notmatch '^target') { continue }
     if ($Cells[-1] -notmatch '^target: (T\d+) blob ([0-9a-f]{40})$') { $Why.Add("row $Id is a target row without its record"); continue }
     $Entry = $Matches[1]
-    $Kind = (& $Git -C $Repo cat-file -t $Matches[2] 2>$null)
+    $Kind = (& $Git --no-optional-locks -C $Repo cat-file -t $Matches[2] 2>$null)
     if ($LASTEXITCODE -ne 0 -or $Kind -ne 'blob') { $Why.Add("row $Id names a record that does not exist"); continue }
-    $Record = (& $Git -C $Repo cat-file blob $Matches[2]) -join "`n"
+    $Record = (& $Git --no-optional-locks -C $Repo cat-file blob $Matches[2]) -join "`n"
     if ($Record -notmatch "(?m)^## $Entry\s*$") { $Why.Add("row $Id names $Entry, which that record does not hold") }
 }
 if ($Why.Count) { [Console]::Error.WriteLine('REFUSED: the map cannot be confirmed: ' + ($Why -join '; ')); exit 2 }
@@ -798,7 +798,7 @@ if ($Stage -eq 'init') {   # the first program runs here, after the person's yes
     $Up = $FolderFull; while ($Up -and -not (Test-Path -LiteralPath $Up)) { $Up = Split-Path $Up }
     if (-not $Own -and $Up) {
         $Was = @{}; foreach ($K in 'LC_ALL', 'LANGUAGE') { $Was[$K] = [Environment]::GetEnvironmentVariable($K); [Environment]::SetEnvironmentVariable($K, 'C') }   # Git's English words, for this one call only
-        try { $Top = & $Git -C $Up rev-parse --show-toplevel 2>&1; $Exit = $LASTEXITCODE } finally { foreach ($K in $Was.Keys) { [Environment]::SetEnvironmentVariable($K, $Was[$K]) } }
+        try { $Top = & $Git --no-optional-locks -C $Up rev-parse --show-toplevel 2>&1; $Exit = $LASTEXITCODE } finally { foreach ($K in $Was.Keys) { [Environment]::SetEnvironmentVariable($K, $Was[$K]) } }
         if ($Exit -eq 0) { Refuse "the folder $Folder is inside another Git repository: choose a folder outside it" }
         if ("$Top" -notmatch 'not a git repository') { Refuse "Git could not say whether $Folder is inside another repository (git exit $Exit)" }
     }

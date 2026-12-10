@@ -104,7 +104,8 @@ class World:
         self.orig = "CLAUDE.md" if kind == "claude" else "AGENTS.md"
         self.team = "CLAUDE.local.md" if kind == "claude" else "AGENTS.override.md"
         config = root / "gitconfig"
-        lines = "[user]\n name = Test Person\n email = test@example.invalid\n[init]\n defaultBranch = main\n"
+        lines = ("[user]\n name = Test Person\n email = test@example.invalid\n[init]\n defaultBranch = main\n"
+                 "[gc]\n auto = 0\n[maintenance]\n auto = false\n")  # no background clean-up writing into a seat's .git
         if global_ignore:
             (root / "global-ignore").write_text("\n".join(global_ignore) + "\n", encoding="utf-8")
             lines += f"[core]\n excludesFile = {(root / 'global-ignore').as_posix()}\n"
@@ -213,10 +214,32 @@ def _crash(world: World, point: str) -> None:
     assert done.returncode == 99, f"{point}: exit {done.returncode}\n{done.stdout}\n{done.stderr}"
 
 
+def _changed_keys(before: tuple, after: tuple) -> list[str]:
+    """The files (seat, then scratch) that were added, removed or changed between two snapshots."""
+    return [f"{place}:{key}" for place, old, new in zip(("seat", "scratch"), before, after, strict=True)
+            for key in sorted(old.keys() | new.keys()) if old.get(key) != new.get(key)]
+
+
+def test_a_refusal_comparison_names_the_file_that_differs() -> None:
+    assert _changed_keys(({"a": b"1", ".git/index": b"x"}, {}), ({"a": b"1", ".git/index": b"y"}, {"n": b""})) == [
+        "seat:.git/index", "scratch:n"]
+    assert _changed_keys(({"a": b"1"}, {}), ({"a": b"1"}, {})) == []
+
+
+def test_every_direct_git_call_in_the_page_is_read_only_or_goes_through_the_guarded_arguments() -> None:
+    """A read-only Git command may still refresh .git/index; --no-optional-locks stops that (found on macOS)."""
+    import re
+    page = (Path(__file__).parent.parent / "docs" / "PROJECT-SETUP-WIZARD.md").read_text(encoding="utf-8")
+    bare = [line.strip() for line in page.splitlines()
+            if re.search(r"& \$Git (-C|rev-parse|cat-file|status|diff)", line)]
+    assert not bare, bare
+
+
 def _refused(world: World, done: subprocess.CompletedProcess, before: tuple, words: str) -> None:
     assert done.returncode == 2, f"exit {done.returncode}\n{done.stdout}\n{done.stderr}"
     assert "REFUSED" in done.stderr and words in done.stderr, done.stderr
-    assert world.snapshot() == before, "a refusal must change nothing"
+    changed = _changed_keys(before, world.snapshot())
+    assert not changed, f"a refusal must change nothing, but these files differ: {changed}"
 
 
 CASES = [("claude", ()), ("claude", ("CLAUDE.md", "AGENTS.md")), ("codex", ()), ("codex", ("CLAUDE.md", "AGENTS.md"))]
