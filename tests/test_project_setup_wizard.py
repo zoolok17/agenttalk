@@ -226,13 +226,24 @@ def test_a_refusal_comparison_names_the_file_that_differs() -> None:
     assert _changed_keys(({"a": b"1"}, {}), ({"a": b"1"}, {})) == []
 
 
+def _unguarded_git_calls(text: str) -> list[str]:
+    """Every line that runs Git, in any spelling, without the guarded arguments or the read-only switch."""
+    import re
+
+    calls = [line.strip() for line in text.splitlines() if re.search(r"&\s*(\$Git|git)\b", line)]
+    return [line for line in calls if "@Base" not in line and "--no-optional-locks" not in line]
+
+
+def test_the_scan_for_unguarded_git_calls_sees_every_spelling() -> None:
+    for line in ("& $Git -c core.x=1 -C $R log", "& $Git ls-files", "& git status", "&$Git -C $R diff"):
+        assert _unguarded_git_calls(line) == [line], line
+    assert _unguarded_git_calls("& $Git @Base -C $R log\n& $Git --no-optional-locks -C $R cat-file") == []
+
+
 def test_every_direct_git_call_in_the_page_is_read_only_or_goes_through_the_guarded_arguments() -> None:
     """A read-only Git command may still refresh .git/index; --no-optional-locks stops that (found on macOS)."""
-    import re
     page = (Path(__file__).parent.parent / "docs" / "PROJECT-SETUP-WIZARD.md").read_text(encoding="utf-8")
-    bare = [line.strip() for line in page.splitlines()
-            if re.search(r"& \$Git (-C|rev-parse|cat-file|status|diff)", line)]
-    assert not bare, bare
+    assert not _unguarded_git_calls(page), _unguarded_git_calls(page)
 
 
 def _refused(world: World, done: subprocess.CompletedProcess, before: tuple, words: str) -> None:

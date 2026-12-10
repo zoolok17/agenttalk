@@ -436,7 +436,7 @@ def _starter_project(tmp_path_factory, organisation: str = "function-first"):
     return new, check
 
 
-def _check(new: New, check: Path, negative: bool = False, maven: Path = MAVEN, java: Path = JAVA_HOME):
+def _check(new: New, check: Path, negative: bool = False, maven: Path = MAVEN, java: Path = JAVA_HOME, wait: int = 900):
     argv = [
         PWSH,
         "-NoProfile",
@@ -455,7 +455,7 @@ def _check(new: New, check: Path, negative: bool = False, maven: Path = MAVEN, j
         str(new.scratch),
     ]
     return subprocess.run(
-        argv + (["-Negative"] if negative else []), env=new.env, capture_output=True, text=True, timeout=900
+        argv + (["-Negative"] if negative else []), env=new.env, capture_output=True, text=True, timeout=wait
     )
 
 
@@ -1089,8 +1089,13 @@ def _fake_jdk(root: Path, kind: str) -> Path:
 @pytest.mark.parametrize("kind", ["folder", "text"])
 def test_a_java_that_is_a_folder_or_no_program_is_a_missing_tool(tmp_path_factory, kind):
     new, check = _starter_project(tmp_path_factory)
-    done = _check(new, check, negative=True, java=_fake_jdk(tmp_path_factory.mktemp("none"), kind))
+    try:  # a bounded wait: a start that never ends fails here, in two minutes, and says so
+        done = _check(new, check, negative=True, java=_fake_jdk(tmp_path_factory.mktemp("none"), kind), wait=120)
+    except subprocess.TimeoutExpired:
+        pytest.fail("the check did not finish in 120 s: a java that is no program must be refused, not started")
     assert done.returncode == 4 and "MISSING TOOL" in done.stderr and "JDK" in done.stderr
+    if kind == "text":  # refused before it is run, so nothing is handed to the system to open
+        assert "is not a program" in done.stderr, done.stderr
 
 
 @needs_pwsh
@@ -1165,3 +1170,12 @@ def test_a_proposal_followed_by_a_commit_of_a_file_whose_name_only_differs_in_ca
     )
     new.git("commit", "-q", "-m", "a second file whose name differs only in case")
     _refused(new.np("propose"), "not the wizard's own proposal")
+
+
+@needs_pwsh
+def test_an_unlisted_file_that_only_looks_like_a_listed_one_is_refused_before_anything_is_deleted(new):
+    approved, stage, marker = _cut_short(new)
+    stray = stage / "po\u00adm.xml"  # a soft hyphen: invisible, and equal to "pom.xml" by culture rules
+    stray.write_text("somebody else's", encoding="utf-8")
+    _refused(new.np("starter", Approved=approved), "did not record")
+    assert (stage / "pom.xml").exists() and stray.exists() and marker.exists(), "nothing deleted, marker kept"

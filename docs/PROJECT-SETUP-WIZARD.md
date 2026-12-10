@@ -913,7 +913,7 @@ function Verify([string]$Delivered) {
     $null = G 'merge-base', '--is-ancestor', $Approved, $Delivered; if ($Code -ne 0) { Refuse 'the delivered revision does not descend from the approved one' 3 }
     if ((GS 'rev-parse', "${Delivered}:$Map") -ne $MapBlob) { Refuse 'the delivered revision has another map' 3 }
     if (GS 'diff', '--name-only', $Approved, $Delivered, '--', 'docs/profile') { Refuse 'the delivered revision changes docs/profile' 3 }
-    $Tree = @(GS 'ls-tree', '-r', '--name-only', $Delivered); foreach ($P in $Paths) { if ($P -notin $Tree) { Refuse "the starter's $P is missing at $Delivered" 3 } }
+    $Tree = @(GS 'ls-tree', '-r', '--name-only', $Delivered); foreach ($P in $Paths) { if (-not (Among $P $Tree)) { Refuse "the starter's $P is missing at $Delivered" 3 } }
     "delivered $Delivered approved $Approved map-blob $MapBlob"
 }
 $Head = GS 'rev-parse', 'HEAD'
@@ -945,7 +945,7 @@ function ClearStage {   # removes only the files the marker lists, then the empt
     $Mine = @(ClaimedFiles)
     $Links = @((@(Get-Item -LiteralPath $Staging -Force) + @(Get-ChildItem -LiteralPath $Staging -Recurse -Force)) | Where-Object { $_.LinkType -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } | ForEach-Object { $_.FullName })
     if ($Links) { Refuse "$Staging is or holds a link ($($Links -join ', ')), so it is kept and nothing was deleted" }
-    $Odd = @(Get-ChildItem -LiteralPath $Staging -Recurse -File -Force | ForEach-Object { $_.FullName.Substring($Staging.Length + 1) -replace '\\', '/' } | Where-Object { $_ -notin $Mine })
+    $Odd = @(Get-ChildItem -LiteralPath $Staging -Recurse -File -Force | ForEach-Object { $_.FullName.Substring($Staging.Length + 1) -replace '\\', '/' } | Where-Object { -not (Among $_ $Mine) })
     if ($Odd) { Refuse "$Staging holds files this run did not record as its own, so it is kept: $($Odd -join ', ')" }
     $script:Changed = $true   # every refusal above promised no delete; from here a failure is reported as a change (exit 3), never as 'nothing changed'
     $Gone = @(); $Stuck = @()
@@ -1229,6 +1229,9 @@ $ErrorActionPreference = 'Stop'
 function Missing([string]$What, [string]$Where) { [Console]::Error.WriteLine("MISSING TOOL: $What. The wizard does not install it; get it from $Where and run this again."); exit 4 }
 $Java = [IO.Path]::Combine($JavaHome, 'bin', $(if ($IsWindows) { 'java.exe' } else { 'java' }))   # not Join-Path: it throws on a drive that is not there
 if (-not (Test-Path -LiteralPath $Java -PathType Leaf)) { Missing "a JDK 17 or newer (no java program under $JavaHome)" 'https://adoptium.net' }
+# a file that is no program is never handed to the system to open: on Windows a program starts with the letters MZ, elsewhere it has an execute bit
+$IsProgram = if ($IsWindows) { $Head = [byte[]]::new(2); $In = [IO.File]::OpenRead($Java); try { $null = $In.Read($Head, 0, 2) } finally { $In.Dispose() }; $Head[0] -eq 77 -and $Head[1] -eq 90 } else { ([int][IO.File]::GetUnixFileMode($Java) -band 73) -ne 0 }
+if (-not $IsProgram) { Missing "a JDK 17 or newer ($Java is not a program)" 'https://adoptium.net' }
 $Said = try { & $Java -version 2>&1 | Select-Object -First 1 } catch { $null }   # a file that cannot be started is no java
 if ($Said -notmatch 'version "(\d+)(?:\.(\d+))?') { Missing 'a JDK 17 or newer (its version cannot be read)' 'https://adoptium.net' }
 $Major = [int]$Matches[1]; if ($Major -eq 1) { $Major = [int]$Matches[2] }
