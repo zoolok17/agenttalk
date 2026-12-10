@@ -756,6 +756,7 @@ function Must([string]$What, [string[]]$Rest) { $null = & $Git @Base -C $Folder 
 function Full([string]$P) { [IO.Path]::GetFullPath($P).TrimEnd('\', '/') }
 # -eq, -ne, -in and -notin compare by culture: they ignore case, and NUL and soft hyphen too. A comparison that decides identity or content is ordinal.
 function Exact([string]$A, [string]$B) { [string]::Equals($A, $B, 'Ordinal') }
+function Under([string]$A, [string]$Dir) { $A.StartsWith($Dir, $(if ($IsWindows) { 'OrdinalIgnoreCase' } else { 'Ordinal' })) }   # -like is culture-lenient too
 function Among([string]$A, [string[]]$Set) { [bool]@($Set | Where-Object { Exact $A $_ }) }
 function Inside([string]$Inner, [string]$Outer) { ((Full $Inner) + [IO.Path]::DirectorySeparatorChar).StartsWith((Full $Outer) + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) }
 function Values([string]$Text) { $V = @{}; foreach ($L in $Text -split "`r?`n") { if ($L -match '^- ([A-Za-z ]+): (.*)$') { $V[$Matches[1]] = $Matches[2].Trim() } }; $V }
@@ -857,7 +858,7 @@ if ($Stage -eq 'propose') {
         if (@(Dirty).Count -eq 0) { "proposed $(GS 'rev-parse', 'HEAD') choices-blob $(GS 'rev-parse', "HEAD:$Choices")"; exit 0 }   # cut short after the commit: say it again
     }
     foreach ($F in $Map, $Choices) { if (-not (Test-Path -LiteralPath (Join-Path $Folder $F))) { Refuse "$F is missing: write the choices record and the proposed map first" } }
-    $Other = @(Get-ChildItem -LiteralPath $Folder -Force -Recurse -File | ForEach-Object { $_.FullName.Substring($FolderFull.Length + 1) -replace '\\', '/' } | Where-Object { $_ -notlike '.git/*' -and $_ -notlike 'docs/profile/*' })
+    $Other = @(Get-ChildItem -LiteralPath $Folder -Force -Recurse -File | ForEach-Object { $_.FullName.Substring($FolderFull.Length + 1) -replace '\\', '/' } | Where-Object { -not (Under $_ '.git/') -and -not (Under $_ 'docs/profile/') })
     if ($Other) { Refuse "there is code or another file before the person has confirmed anything: $($Other -join ', ')" }
     $V = Values ([IO.File]::ReadAllText((Join-Path $Folder $Choices)))
     foreach ($K in 'Language', 'Framework', 'Build', 'Database', 'Tests', 'Organisation', 'Split', 'Reader level', 'Chosen', 'Configured', 'Not configured') { if (-not $V[$K]) { Refuse "the choices record has no answer for '$K'" } }

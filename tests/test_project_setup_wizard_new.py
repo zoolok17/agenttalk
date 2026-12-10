@@ -1025,11 +1025,16 @@ def _record(new: New, folder: str) -> None:
 
 
 @needs_pwsh
-def test_a_committed_starter_file_that_differs_only_in_case_is_not_adopted(new):
+@pytest.mark.parametrize("how", _LOOKALIKES)
+def test_a_committed_starter_file_that_only_looks_like_the_starters_is_not_adopted(new, how):
+    if how == "soft-hyphen" and os.name == "nt":
+        pytest.skip(
+            "Windows decodes Git's text in another code page, so a hidden character shows; only UTF-8 systems hide it"
+        )
     approved = new.confirm(new.start(Checks_answer="smaller set"))
     assert new.np("starter", stop="committed", Approved=approved).returncode == 99
     pom = new.folder / "pom.xml"
-    pom.write_text(pom.read_text("utf-8").swapcase(), encoding="utf-8", newline="\n")
+    pom.write_text(_LOOKALIKES[how](pom.read_text("utf-8")), encoding="utf-8", newline="\n")
     new.git("commit", "-q", "--amend", "-a", "--no-edit")
     head = new.git("rev-parse", "HEAD")
     _refused(new.np("starter", Approved=approved), "not adopted")
@@ -1095,12 +1100,10 @@ def test_a_maven_that_is_a_folder_is_missing_but_one_whose_build_fails_is_exit_1
         pytest.skip("a real JDK is needed to reach the Maven check (AGENTTALK_TEST_JAVA_HOME)")
     new, check = _starter_project(tmp_path_factory)
     here = tmp_path_factory.mktemp("none")
-    maven = here / ("mvn.cmd" if os.name == "nt" else "mvn")
+    maven = here / ("mvn.cmd" if os.name == "nt" and kind == "failing-build" else "mvn")
     if kind == "folder":
         maven.mkdir()
-    elif kind == "not-executable":
-        if os.name == "nt":
-            pytest.skip("Windows starts any .cmd file as a script; only the other systems refuse to start a plain file")
+    elif kind == "not-executable":  # a plain file with no extension cannot be started, on any system
         maven.write_text("not a program", encoding="utf-8")
     else:  # a stand-in that starts and fails, as a broken build does
         maven.write_text("@exit /b 1\n" if os.name == "nt" else "#!/bin/sh\nexit 1\n", encoding="utf-8")
@@ -1138,3 +1141,27 @@ def test_a_clean_up_that_fails_halfway_says_what_it_removed_keeps_its_marker_and
         else:
             victim.parent.chmod(0o755)
     assert "delivered" in _ok(new.np("starter", Approved=approved)) and not marker.exists()
+
+
+# ---------- fix round 8: the propose-stage path checks are exact too
+
+
+@needs_pwsh
+def test_a_folder_that_only_looks_like_docs_profile_does_not_pass_the_propose_check(new):
+    _ok(new.np("init"))
+    new.draft(Checks_answer="smaller set")
+    new.write("do\u00adcs/profile/other.md", "not the wizard's")
+    _refused(new.np("propose"), "before the person has confirmed anything")
+
+
+@needs_pwsh
+def test_a_proposal_followed_by_a_commit_of_a_file_whose_name_only_differs_in_case_is_not_the_wizards_own(new):
+    _ok(new.np("init"))
+    new.draft(Checks_answer="smaller set")
+    _ok(new.np("propose"))
+    blob = new.git("hash-object", "-w", CHOICES)
+    new.git(
+        "-c", "core.ignorecase=false", "update-index", "--add", "--cacheinfo", f"100644,{blob},docs/profile/choices.md"
+    )
+    new.git("commit", "-q", "-m", "a second file whose name differs only in case")
+    _refused(new.np("propose"), "not the wizard's own proposal")
