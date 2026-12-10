@@ -37,6 +37,7 @@ BAD = {  # kind: (stored key, the rule the board must name)
     "path": ("src/agenttalk/x.py", "contains another character"),
     "over-24": ("a" * 25, "is longer than 24 characters"),
     "uppercase": ("Unit-Tests", "has an uppercase letter"),
+    "uppercase-and-other": ("Unit_tests", "has an uppercase letter"),
     "empty": ("", "is empty"),
     "secret": (SECRET, "is longer than 24 characters"),
     "underscore": ("unit_tests", "contains another character"),

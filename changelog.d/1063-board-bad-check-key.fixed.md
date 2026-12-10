@@ -1,0 +1,1 @@
+- **The work board keeps invalid check-key text private (#1063).** It shows the position and rule instead, while keeping every check in the list.
