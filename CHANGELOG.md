@@ -101,7 +101,7 @@ After upgrading, preview the skill update with `agenttalk install-skills --dry-r
 
 - **Replacement work stays open (#1015, #1035).** Thread and currentness views now point to an open replacement while reminding you that the old request remains open. A replacement task also reminds its requester to rescind the old request if the old work must stop.
 
-- **A late answer to a withdrawn request is refused (#1015, #1032).** Before, a seat could go on working on a request that its requester had already withdrawn with `rescind`, send a "done" answer, and have it accepted, so the requester saw a finished task they had cancelled. Now a task answer or review result to a withdrawn request is refused before it is published, and nothing is stored. The sender sees a refusal with exit code 3 that names the request, who withdrew it and when, and says nothing was published. This is the same whether the answer comes from `reply`, `send`, a wrapper delivering a seat's draft, a captured operation or a message requeued from the dead-letter folder; a withdrawal that lands just before the answer wins. A wrapped seat whose draft is refused keeps the draft's text, records why, sends its lead one notice, and shows `reply_refused` in its health. An answer published before the withdrawal stays as it is, and sending exactly the same answer again still returns it. Plain messages, answers to questions, consults, challenges, `--na` and proposal responses are unchanged. Replaced (not withdrawn) requests are not covered here; see the entry above. A script that answers a request without checking whether it was withdrawn must now handle this refusal. Technical details: one check in `store.py` inside the final publication lock, mapped to exit code 3 in `cli.py`; tests in `tests/test_1015_rescinded_reply.py`.
+- **A late answer to a withdrawn request is refused (#1015, #1032).** Before, a seat could go on working on a request that its requester had already withdrawn with `rescind`, send a "done" answer, and have it accepted, so the requester saw a finished task they had cancelled. Now a task answer or review result to a withdrawn request is refused before it is published, and nothing is stored. The sender sees a refusal with exit code 3 that names the request, who withdrew it and when, and says nothing was published. This is the same whether the answer comes from `reply`, `send`, a wrapper delivering a seat's draft, a captured operation or a message requeued from the dead-letter folder; a withdrawal that lands just before the answer wins. A wrapped seat whose draft is refused keeps the draft's text, records why, sends its lead one notice, and shows `reply_refused` in its health. An answer published before the withdrawal stays as it is. Sending that answer again after the withdrawal returns the original only when the repeat carries the same operation nonce (`--operation-nonce`); without one, an identical repeat is refused like any new answer. Plain messages, answers to questions, consults, challenges, `--na` and proposal responses are unchanged. Replaced (not withdrawn) requests are not covered here; see the entry above. A script that answers a request without checking whether it was withdrawn must now handle this refusal. Technical details: one check in `store.py` inside the final publication lock, mapped to exit code 3 in `cli.py`; tests in `tests/test_1015_rescinded_reply.py`.
 
 - **Acceptance reads original Git objects (#887, #1000).** Project verification ignores replacement refs and legacy graft files when reading files and history. Shallow clones still work; identity mismatch guidance now notes shallow history. Plans prepared with replacement refs or grafts must be prepared again.
 
@@ -110,7 +110,7 @@ After upgrading, preview the skill update with `agenttalk install-skills --dry-r
   name. The current model and profile stay the same; no configuration changes are needed.
 
 - **Each Windows test leg in CI now runs as six jobs instead of four, so no job gets near its time limit
-  (#378).** On Windows, CI runs the whole test suite twice for each Python version, once from the source and
+  (#378, #970).** On Windows, CI runs the whole test suite twice for each Python version, once from the source and
   once from the built package, and each run was split into two groups of test files, one job each. One group
   kept growing: in scheduled run 46253439182 it took 8,636 seconds (about 144 minutes) against a limit of
   150 minutes, and no other way of dividing the files into two groups could keep both under the 120-minute
@@ -152,9 +152,9 @@ After upgrading, preview the skill update with `agenttalk install-skills --dry-r
   open task broadcast now shows as current work for every seat that still owes it, not only the first. Question
   broadcasts and plain tasks look as before. Technical details: `web._derive_root_thread_sets`.
 
-- The turn journal keeps recording when a stream history line is too deeply nested to read (#997, #1008).
+- **The turn journal keeps recording when a stream history line is too deeply nested to read (#997, #1008).**
 
-- `reply` now reminds you when an answer to your own question is still marked unread, naming the question on stderr; the reply still goes through, and wrapped agents leave delivery to their wrapper (#990, #999).
+- **`reply` now reminds you when an answer to your own question is still marked unread (#990, #999).** The reminder names the question on stderr; the reply still goes through, and wrapped agents leave delivery to their wrapper.
 
 - **An answer to a request now lands on the request it answers, even after a reminder or another seat's note (#1017, #1016, #1028).**
   Before, `reply --to-request` attached the answer to the newest message about the request. After the requester sent
@@ -237,7 +237,7 @@ After upgrading, preview the skill update with `agenttalk install-skills --dry-r
   Technical: `git_index_safety.status_args`, `_records` and `_path`; `acceptance.verify_project`;
   `cli._verify_lane_worktree` and `_lane_refuse_ignore_stat`.
 
-- Assurance scans, submodule checks and comprehension privacy checks refuse when an environment-carried Git ignore setting could hide new files (#977). Assurance scans still run without Git; if Git cannot report the ignore setting origin (for example Git older than 2.26), they explain why the changed files cannot be checked.
+- **Assurance scans, submodule checks and comprehension privacy checks refuse when an environment-carried Git ignore setting could hide new files (#977, #1000).** Assurance scans still run without Git; if Git cannot report the ignore setting origin (for example Git older than 2.26), they explain why the changed files cannot be checked.
 
 - **A lane is known by the name its record is filed under, never by the id written inside it (#834, #1002).** A record in
   lanes.json whose inside `lane_id` differs from the name it is filed under, or is missing, is damaged, and every lane
@@ -358,7 +358,7 @@ After upgrading, preview the skill update with `agenttalk install-skills --dry-r
   before a removal. Once a removal has begun (`--apply`, `--release`), an unexpected error other than a file-system
   error, a bad value or a wrong type still stops the run, as before, and so does an interruption (Ctrl+C).
 
-- Under a store fence, a Git registration file (a checkout's `gitdir`, its `.git` file or `commondir`) that names a path with a NUL character now gives the janitor's usual "could not list the registered checkouts" failure, and the checkout is kept, instead of being trusted or ending in an internal error (#928).
+- **A Git registration file that names a path with a NUL character no longer ends in an internal error (#928, #940).** Under a store fence, a Git registration file (a checkout's `gitdir`, its `.git` file or `commondir`) that names a path with a NUL character now gives the janitor's usual "could not list the registered checkouts" failure, and the checkout is kept, instead of being trusted or ending in an internal error.
 
 - **On Linux and macOS, backslashes in folder names stay part of the name when folders are compared (#910, #940).**
   Before this, a backslash could be mistaken for a separator, so different folders could look the same.
@@ -380,7 +380,7 @@ After upgrading, preview the skill update with `agenttalk install-skills --dry-r
   ordinary error twice, the raw error came out instead of the time-out, and `lane assign` skipped its advice for a
   half-made checkout. Now a count that fails is treated like one that could not be read: the time-out error and its
   warning that a program may still be running are kept, and so is the recovery advice.
-- The maintainers' checks for #907 are stricter (#920): the scheduled-task check fails, and does not start its
+- **The maintainers' checks for #907 are stricter (#920, #935).** The scheduled-task check fails, and does not start its
   second run, when it cannot confirm that a task was stopped, and it makes a relative `-Repo` absolute; the planted-fault
   runner reads relative paths from where it was started, fails when no fault ran any test, and keeps only counts in its
   results file, so no test name or failure text is written there. The source package now ships the scheduled-task check.
