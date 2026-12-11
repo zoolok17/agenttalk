@@ -143,8 +143,7 @@ def test_windows_ci_job_ceiling_matches_the_windows_capacity_stopgap() -> None:
             f"            {ceiling}\n" in matrix
     assert matrix.count("- id: windows") == len(parts) == 6
     assert matrix.count(ceiling) == len(parts)
-    # Linux keeps 90 minutes; each macOS part has 90 too (#1064: the longest part took 58 minutes, the two modes
-    # together 90 to 115 against the old 120). Both are pinned exactly, so neither drifts silently.
+    # Each Linux and macOS part has 90 minutes. Both are pinned exactly, so neither drifts silently.
     for part in manifest["checks"]["pytest"]["linux_parts"]:
         assert f"          - id: linux\n            part: {part}\n            runner: ubuntu-latest\n" \
             "            timeout_minutes: 90\n" in matrix

@@ -92,3 +92,35 @@ def test_progress_is_forwarded_before_the_child_finishes(tmp_path, monkeypatch):
         thread.join(timeout=20)
     assert not thread.is_alive()
     assert finished[0].status == "pass"
+
+
+def test_fast_exit_drains_every_progress_line(tmp_path, monkeypatch, capsys):
+    import sys
+    import threading
+    from types import SimpleNamespace
+
+    class PausedMonitor:
+        def __init__(self, *, target, daemon):
+            self.release = threading.Event()
+            self.worker = threading.Thread(target=lambda: (self.release.wait(), target()), daemon=daemon)
+
+        def start(self):
+            self.worker.start()
+
+        def join(self):
+            self.release.set()
+            self.worker.join()
+
+    # Force the valid scheduling case where the monitor first runs after the child exits.
+    monkeypatch.setattr(gate, "threading", SimpleNamespace(Event=threading.Event, Thread=PausedMonitor))
+    code = 'for i in range(200): print(f"dev-gate: tests/test_{i:03d}.py")'
+    outcome = gate.run_command(
+        check_id="pytest-source-fast",
+        argv=[sys.executable, "-c", code],
+        cwd=tmp_path,
+        env=gate._base_env(tmp_path),
+        timeout_seconds=60,
+        logs_dir=tmp_path / "logs",
+    )
+    assert outcome.status == "pass", outcome.diagnostic
+    assert capsys.readouterr().out.splitlines() == [f"dev-gate: tests/test_{i:03d}.py" for i in range(200)]

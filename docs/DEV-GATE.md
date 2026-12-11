@@ -308,8 +308,8 @@ Every local run checks:
   without pip re-resolution, Semgrep, and zizmor;
 - clean and stable Git binding before and after execution.
 
-Every CI leg runs the source/wheel, packaging, and binding checks for its one interpreter. The canonical
-`linux/3.12` leg additionally runs Ruff, Bandit, gitleaks, pip-audit, Semgrep, and zizmor. Two checks are
+Each CI leg's parts run the source and wheel, packaging, and binding checks for its one interpreter. The canonical
+`linux/3.12` wheel part additionally runs Ruff, Bandit, gitleaks, pip-audit, Semgrep, and zizmor. Two checks are
 declared CI-native exceptions, each for a stated reason rather than left to be discovered: CodeQL, because
 GitHub owns its analysis runtime, and the client-reference tripwire (`.github/workflows/security.yml`),
 because its pre-commit and CI halves must run with different fail-open/fail-closed semantics (task #216) -
@@ -417,8 +417,10 @@ version, manifest blob/digest, and logical plan digest and that the current chec
 CI uploads every leg artifact even when its gate command blocks. The always-run aggregate converts a crashed
 or evidence-less leg into an incomplete blocking artifact instead of silently reducing the matrix.
 
-To investigate a red lane, download its `dev-gate-leg-<os>-<python>` artifact (for a
-Windows part, `dev-gate-leg-windows-<python>-<part>`) and open
+The gate prints `dev-gate: <test file>` once per file when its first test starts. With xdist, the last line is
+the last file started, which is not necessarily the file still running or stuck.
+
+To investigate a red lane, download its `dev-gate-leg-<os>-<python>-<part>` artifact and open
 `dev-gate-evidence.json`. For each failing check, follow `checks[].log.artifact_path`
 to `logs/<check-id>.log` in the same artifact. This file contains the complete combined
 stdout/stderr, including pytest's captured product output and output written before a
@@ -475,7 +477,8 @@ The CI job ceilings in `.github/workflows/tests.yml` follow from these limits:
   interrupted. Before the split (#378) one job ran every group of both modes and needed the hosted
   maximum of 360 minutes; 18 such jobs stopped at the previous
   330-minute ceiling with no failing test (see `windows_timeout_reason`).
-- **Each Linux and macOS part: 90 minutes** (#378, #1064): on 23 November 2026, eight
+- **Each Linux and macOS part: 90 minutes** (#378, #1064, #1070): a Linux job with both modes took up to
+  86 minutes, and Python 3.10 was stopped at 90 minutes on #1058. On 23 November 2026, eight
   macOS jobs were stopped at the earlier 90-minute limit without a failing test. After that one
   macOS job per leg ran both modes and took 90 to 115 minutes against a 120-minute ceiling (3.12
   was stopped at it in 3 of 5 master runs); split into parts, the longest mode took 58 minutes.
