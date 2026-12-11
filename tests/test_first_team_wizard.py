@@ -1004,6 +1004,8 @@ def test_0_the_guide_is_parsed_once_per_text(tmp_path, monkeypatch) -> None:
     brief = tmp_path / "brief.md"
     brief.write_text(BRIEF.read_text(encoding="utf-8") + "\nunique cache test\n", encoding="utf-8")
     monkeypatch.setattr(sys.modules[__name__], "BRIEF", brief)
+    _section_of.cache_clear()
+    _prose_of.cache_clear()
     read_text = Path.read_text
     search = re.search
     reads = searches = 0
