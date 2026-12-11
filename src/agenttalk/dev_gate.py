@@ -2379,19 +2379,19 @@ def run_command(
             stop = threading.Event()
 
             def forward_progress():
-                with log_path.open("r", encoding="utf-8", errors="replace") as reader:
-                    tail = ""
+                with log_path.open("rb") as reader:
+                    tail = b""
                     while True:
                         line = reader.readline()
                         if line:
                             tail += line
-                            if tail.endswith("\n"):
-                                if tail.startswith("dev-gate: "):
-                                    print(tail.rstrip(), file=sys.stderr, flush=True)
-                                tail = ""
+                            if tail.endswith(b"\n"):
+                                if tail.startswith(b"dev-gate: "):
+                                    print(tail.decode("utf-8", "replace").rstrip(), file=sys.stderr, flush=True)
+                                tail = b""
                         elif stop.is_set():
-                            if tail.startswith("dev-gate: "):
-                                print(tail.rstrip(), file=sys.stderr, flush=True)
+                            if tail.startswith(b"dev-gate: "):
+                                print(tail.decode("utf-8", "replace").rstrip(), file=sys.stderr, flush=True)
                             break
                         else:
                             stop.wait(0.2)

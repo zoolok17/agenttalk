@@ -206,13 +206,13 @@ _TWO_PIECE_CHILD = """\
 import pathlib, sys, time
 first, rest, ready, go = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3]), pathlib.Path(sys.argv[4])
 out = sys.stdout.buffer
-out.write(first.encode("utf-8"))
+out.write(bytes.fromhex(first))
 out.flush()
 ready.touch()
 deadline = time.monotonic() + 30
 while not go.exists() and time.monotonic() < deadline:
     time.sleep(0.01)
-out.write(rest.encode("utf-8") + (b"\\n" if sys.argv[5] == "newline" else b""))
+out.write(bytes.fromhex(rest) + (b"\\n" if sys.argv[5] == "newline" else b""))
 out.flush()
 """
 
@@ -243,9 +243,19 @@ def _run_in_two_pieces(tmp_path, monkeypatch, first, rest, *, newline):
     monkeypatch.setattr(gate, "threading", SimpleNamespace(Event=ObservedStop, Thread=threading.Thread))
     script = tmp_path / "two_pieces.py"
     script.write_text(_TWO_PIECE_CHILD, encoding="utf-8")
+    first = first.encode("utf-8") if isinstance(first, str) else first
+    rest = rest.encode("utf-8") if isinstance(rest, str) else rest
     outcome = gate.run_command(
         check_id="pytest-source-partial",
-        argv=[sys.executable, str(script), first, rest, str(ready), str(go), "newline" if newline else "none"],
+        argv=[
+            sys.executable,
+            str(script),
+            first.hex(),
+            rest.hex(),
+            str(ready),
+            str(go),
+            "newline" if newline else "none",
+        ],
         cwd=tmp_path,
         env=gate._base_env(tmp_path),
         timeout_seconds=60,
@@ -301,3 +311,17 @@ def test_a_last_progress_line_without_a_newline_is_forwarded_once_when_the_run_e
         )
         assert outcome.status == "pass", outcome.diagnostic
     assert capsys.readouterr().err.splitlines() == ["dev-gate: tests/test_last.py"]
+
+
+def test_split_utf8_character_is_forwarded_intact(tmp_path, monkeypatch, capsys):
+    _run_in_two_pieces(tmp_path, monkeypatch, b"dev-gate: tests/test_\xc3", b"\xa9.py", newline=True)
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.splitlines() == ["dev-gate: tests/test_\u00e9.py"]
+
+
+def test_unfinished_non_progress_tail_is_not_forwarded(tmp_path, monkeypatch, capsys):
+    _run_in_two_pieces(tmp_path, monkeypatch, b"dev-gate: one\nother te", b"xt", newline=False)
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.splitlines() == ["dev-gate: one"]
