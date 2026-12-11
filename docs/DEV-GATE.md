@@ -417,8 +417,9 @@ version, manifest blob/digest, and logical plan digest and that the current chec
 CI uploads every leg artifact even when its gate command blocks. The always-run aggregate converts a crashed
 or evidence-less leg into an incomplete blocking artifact instead of silently reducing the matrix.
 
-The gate prints `dev-gate: <test file>` once per file when its first test starts. With xdist, the last line is
-the last file started, which is not necessarily the file still running or stuck.
+The gate prints `dev-gate: <test file>` to standard error once per file when its first test starts; standard output
+contains the single JSON summary line. With xdist, the last progress line is the last file started, which is not
+necessarily the file still running or stuck.
 
 To investigate a red lane, download its `dev-gate-leg-<os>-<python>-<part>` artifact and open
 `dev-gate-evidence.json`. For each failing check, follow `checks[].log.artifact_path`

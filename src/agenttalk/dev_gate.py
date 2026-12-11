@@ -2384,7 +2384,7 @@ def run_command(
                         line = reader.readline()
                         if line:
                             if line.startswith("dev-gate: "):
-                                print(line.rstrip(), flush=True)
+                                print(line.rstrip(), file=sys.stderr, flush=True)
                         elif stop.is_set():
                             break
                         else:

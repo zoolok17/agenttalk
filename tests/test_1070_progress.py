@@ -45,7 +45,7 @@ def test_pytest_progress_reaches_gate_output(tmp_path, capsys, parallel):
         logs_dir=tmp_path / "logs",
     )
     assert outcome.status == "pass", outcome.diagnostic
-    lines = capsys.readouterr().out.splitlines()
+    lines = capsys.readouterr().err.splitlines()
     assert sum("test_first.py" in line for line in lines) == 1
     assert sum("test_second.py" in line for line in lines) == 1
 
@@ -58,7 +58,8 @@ def test_progress_is_forwarded_before_the_child_finishes(tmp_path, monkeypatch):
     finished = []
     gate_file = tmp_path / "release"
 
-    def report(line, *, flush):
+    def report(line, *, file, flush):
+        assert file is sys.stderr
         if line == "dev-gate: tests/test_pending.py":
             emitted.set()
 
@@ -123,4 +124,79 @@ def test_fast_exit_drains_every_progress_line(tmp_path, monkeypatch, capsys):
         logs_dir=tmp_path / "logs",
     )
     assert outcome.status == "pass", outcome.diagnostic
-    assert capsys.readouterr().out.splitlines() == [f"dev-gate: tests/test_{i:03d}.py" for i in range(200)]
+    assert capsys.readouterr().err.splitlines() == [f"dev-gate: tests/test_{i:03d}.py" for i in range(200)]
+
+
+def test_windows_group_launcher_forwards_each_file_and_writes_selection(tmp_path, capsys):
+    import json
+    import sys
+    from pathlib import Path
+
+    (tmp_path / "test_first.py").write_text("def test_one(): pass\ndef test_two(): pass\n", encoding="utf-8")
+    (tmp_path / "test_second.py").write_text("def test_three(): pass\n", encoding="utf-8")
+    report = tmp_path / "selection.json"
+    argv = [
+        sys.executable,
+        "-I",
+        "-c",
+        gate._ISOLATED_PYTEST_GROUP_LAUNCHER,
+        "pytest",
+        str(Path("src").resolve()),
+        str(report),
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "--basetemp",
+        str(tmp_path / "pt"),
+        str(tmp_path / "test_first.py"),
+        str(tmp_path / "test_second.py"),
+    ]
+    outcome = gate.run_command(
+        check_id="pytest-source-group",
+        argv=argv,
+        cwd=tmp_path,
+        env=gate._base_env(tmp_path),
+        timeout_seconds=120,
+        logs_dir=tmp_path / "logs",
+    )
+    assert outcome.status == "pass", outcome.diagnostic
+    assert len(json.loads(report.read_text(encoding="utf-8"))["ids"]) == 3
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    lines = captured.err.splitlines()
+    assert sum("test_first.py" in line for line in lines) == 1
+    assert sum("test_second.py" in line for line in lines) == 1
+
+
+def test_cli_summary_stays_json_while_progress_goes_to_stderr(tmp_path, monkeypatch, capsys):
+    import json
+    import sys
+    from types import SimpleNamespace
+
+    from agenttalk import cli
+
+    def execute_gate(**kwargs):
+        outcome = gate.run_command(
+            check_id="pytest-source-cli",
+            argv=[sys.executable, "-c", 'print("dev-gate: tests/test_cli_example.py")'],
+            cwd=tmp_path,
+            env=gate._base_env(tmp_path),
+            timeout_seconds=120,
+            logs_dir=tmp_path / "logs",
+        )
+        assert outcome.status == "pass", outcome.diagnostic
+        return SimpleNamespace(
+            artifact={"verdict": "pass", "complete": True, "subject": {"candidate_sha": "a" * 40}},
+            evidence_path=tmp_path / "evidence.json",
+            evidence_sha256="b" * 64,
+            exit_code=0,
+        )
+
+    monkeypatch.setattr(gate, "discover_repo_root", lambda: tmp_path)
+    monkeypatch.setattr(gate, "reenter_candidate_source", lambda root, argv: None)
+    monkeypatch.setattr(gate, "execute_gate", execute_gate)
+    assert cli.main(["dev-gate"]) == 0
+    captured = capsys.readouterr()
+    assert len(captured.out.splitlines()) == 1
+    assert json.loads(captured.out)["verdict"] == "pass"
+    assert captured.err.splitlines() == ["dev-gate: tests/test_cli_example.py"]
