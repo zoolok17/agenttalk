@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.107.0] - 2026-12-11
 
-This release adds a guided first-team set-up, a first project profile that the coding skills point to, and a way to stop and restart a seat through your lead. A task sent to several seats now gives each seat its own thread, and a replacement task reaches every seat. Installed wrapper and supervisor commands now run in isolated Python, so a local `agenttalk` file can no longer take the place of the installed package. Checks of a checkout no longer pass work that Git hides or that an inherited Git setting makes look clean, and `doctor` reports a damaged generated script instead of stopping. The macOS test jobs no longer run close to their time limit.
+This release adds a guided first-team set-up, a first project profile that the coding skills point to, and a way to stop and restart a seat through your lead. A task sent to several seats now gives each seat its own thread, and a replacement task reaches every seat. Installed wrapper and supervisor commands now run in isolated Python, so a local `agenttalk` file can no longer take the place of the installed package. Checks of a checkout no longer pass work that Git hides or that an inherited Git setting makes look clean, and `doctor` reports a damaged generated script instead of stopping. An answer now attaches to the request it answers, even after a reminder or another seat's note. The macOS test jobs no longer run close to their time limit.
 
 After upgrading, preview the skill update with `agenttalk install-skills --dry-run --force`, back up any local edits you want to keep, then run `agenttalk install-skills --force`; this release changes several skills, so every seat needs the update. A seat with strict Claude permissions needs its agenttalk allow and deny rules rewritten to the command form printed at startup, and a supervisor script generated before this release keeps its old setting until you generate it again.
 
@@ -33,7 +33,7 @@ After upgrading, preview the skill update with `agenttalk install-skills --dry-r
   accepted silently and could leave an unresolved reminder. Now the message still sends and a warning points out values
   not found in live history; an unopened or archived request can also cause the warning.
 
-- **A first-team wizard: your assistant sets up the first team with you in one guided conversation (#866).** Before,
+- **A first-team wizard: your assistant sets up the first team with you in one guided conversation (#866, #1011, #1057).** Before,
   a newcomer had two routes that collided: the README's "Get started" ran `init --here`, and the lead set-up brief then
   ran its own `init --path`, which refused with a nested-store error. Now "Get started" sends you one way: start
   Claude Code or Codex in the folder where the team should live, tell it that it is the human-facing lead, and ask it
@@ -143,9 +143,41 @@ After upgrading, preview the skill update with `agenttalk install-skills --dry-r
   Technical details: `threads._task_copies` and `_task_broadcast_replay`, used by `derive_threads` and
   `terminal_responses`; nothing new is stored.
 
-- The turn journal keeps recording when a stream history line is too deeply nested to read (#997).
+- **The dashboard keeps a task broadcast's progress row (#1044, #1048).** Before, once the lead had read one seat's
+  answer to a task sent to several seats, the dashboard showed the task as an ordinary one-seat task, and a lead
+  watching it lost track of which seats still owed it. Now the sender's row stays, with who was sent the task, who has
+  answered and who is still pending; the same holds for a task broadcast to a single seat. In the agent task view an
+  open task broadcast now shows as current work for every seat that still owes it, not only the first. Question
+  broadcasts and plain tasks look as before. Technical details: `web._derive_root_thread_sets`.
 
-- `reply` now reminds you when an answer to your own question is still marked unread, naming the question on stderr; the reply still goes through, and wrapped agents leave delivery to their wrapper (#990).
+- The turn journal keeps recording when a stream history line is too deeply nested to read (#997, #1008).
+
+- `reply` now reminds you when an answer to your own question is still marked unread, naming the question on stderr; the reply still goes through, and wrapped agents leave delivery to their wrapper (#990, #999).
+
+- **An answer to a request now lands on the request it answers, even after a reminder or another seat's note (#1017, #1016, #1028).**
+  Before, `reply --to-request` attached the answer to the newest message about the request. After the requester sent
+  "Any update?" or another seat sent a note about the task, the answer attached to that message. It could be refused,
+  so the seat could not finish the task (#1017); or, if the seat's turn then failed, the wrapper did not see the task as
+  answered and delivered it again, so a seat could do the work twice (#1016, one cause of it). Now the answer attaches to
+  the message that gave the seat its current job: the request itself, the same request sent again after it was
+  answered, or the answer to a question the seat asked. Messages to many seats, withdrawn or replaced requests and
+  `--to-id` work as before, and a reply still only answers a request addressed to the seat replying. Known limit: a task
+  sent a second time before the seat has answered it at all is covered by one answer for only one of the two
+  deliveries, as before. #1016 stays open for its other causes. Technical details: `threads.reply_anchor`, used by
+  `cli._resolve_reply_anchor` and `intents.resolve_reply_anchor`; the agent manual says a reply without an anchor
+  still answers the most recent message.
+
+- **A task answer with the wrong verdict or status now says which form is accepted (#1018, #1039).** Before, a task
+  answer with a verdict its stage does not take (for example `verdict=FIX` on a `design` task, which takes only
+  `done`) was stored as "unrecognized verdict" and nothing more was said; and an answer refused for a review status
+  such as `status=rejected` listed the allowed statuses but not the right form, so the seat tried again. Now `reply`
+  and `send` print one note after the message is sent: the verdict does not fit the stage, which verdicts that stage
+  takes, that GO, FIX and HOLD are review verdicts and which stages take them, and that the answer was sent and is
+  stored as unrecognized. The refusal also shows the accepted forms (`status=done` with `verdict=FIX`, GO or HOLD for a
+  review task; `verdict=done` for a design, build or fix task), and when the request being answered is a review request
+  it names `--kind review-result` with the status and verdict pairs that kind accepts. The lead skills and
+  `docs/STEP-WORK-BOARD.md` now say which stages take GO, FIX or HOLD and which take `done`. What is stored, the
+  normal output, which answers pass and the exit codes are unchanged. Technical details: `work_tags.py` and `cli.py`.
 
 - **Doctor now reports a damaged generated script instead of stopping, and checks a launch folder the way a launch uses
   it (#1007).** Before, if `bin/agenttalk.cmd` held bytes that are not UTF-8 (for example a script saved as UTF-16),
@@ -156,7 +188,7 @@ After upgrading, preview the skill update with `agenttalk install-skills --dry-r
   folder is checked by entering it, as the launch does: a folder a launch can use is no longer refused, and one it
   cannot enter still is.
 
-- **Source-mode supervisor setup now checks the source checkout (#976).**
+- **Source-mode supervisor setup now checks the source checkout (#976, #984, #991).**
   Doctor also checks wrapped Claude profiles and identifies inaccessible launch folders.
   Its probe does not reproduce launch-time values such as the nonce, per-launch log paths or `AGENTTALK_SCRATCH`.
   `supervise --init --source-checkout` refuses when its Python cannot resolve
@@ -242,7 +274,7 @@ After upgrading, preview the skill update with `agenttalk install-skills --dry-r
   still only reads: no lane lock, no claim kept, nothing removed, and nothing written beyond its existing fetch of the
   default branch. The preview stays an estimate at the time it checks; the release repeats every check. Technical:
   `worktree_release.release` (the preview branch uses `_watching_absent` and `_still_absent`).
-- **Installed wrapper and supervisor commands use isolated Python** so a local
+- **Installed wrapper and supervisor commands use isolated Python (#973)** so a local
   `agenttalk` file or package does not replace the installed package. Choose
   `supervise --init --source-checkout --force` for a deliberate source launch. Existing
   generated scripts retain their recorded `SrcOnPyPath` until regenerated.
