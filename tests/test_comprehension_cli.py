@@ -88,8 +88,32 @@ def test_scan_without_privacy_proof_refuses(tmp_path: Path, capsys) -> None:
     _write_sample_java_project(tmp_path)
     exit_code = _run(["comprehension", "scan"], tmp_path)
     assert exit_code == 2
-    assert "vcs_privacy_refused" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "vcs_privacy_refused" in err
+    assert "--acknowledge-unignored-private-store may proceed" in err
     assert not (tmp_path / ".agenttalk").exists()
+
+
+@pytest.mark.parametrize("acknowledge", [False, True])
+def test_scan_git_override_refuses_without_acknowledgement_remedy(
+    java_repo: Path, capsys, monkeypatch, acknowledge,
+) -> None:
+    monkeypatch.setenv("GIT_DIR", "private-repository-value")
+
+    def unexpected_confirmation(*args):
+        pytest.fail("a repository override cannot be acknowledged")
+
+    monkeypatch.setattr(cli, "_comprehension_confirm_attended", unexpected_confirmation)
+    args = ["comprehension", "scan"]
+    if acknowledge:
+        args += ["--acknowledge-unignored-private-store", "--work-id", "scan-work"]
+    assert _run(args, java_repo) == 2
+    err = capsys.readouterr().err
+    assert "GIT_DIR" in err
+    assert "clear it" in err
+    assert "--acknowledge-unignored-private-store" not in err
+    assert "private-repository-value" not in err
+    assert not (java_repo / ".agenttalk").exists()
 
 
 def test_acknowledge_without_work_id_refuses(tmp_path: Path, capsys) -> None:

@@ -16,6 +16,7 @@ def test_dev_gate_reference_tracks_the_public_command_surface() -> None:
     documented = {
         "--profile",
         "--ci-leg",
+        "--part",
         "--aggregate",
         "--evidence",
         "--temp-root",
@@ -44,7 +45,8 @@ def test_dev_gate_reference_tracks_the_committed_authority_split() -> None:
     assert profile["ci"]["canonical_static_leg"] == "linux/3.12"
     assert "Python 3.10 and 3.14" in reference
     assert "Python 3.10 through 3.13" in reference
-    assert "exact 12-leg set" in " ".join(reference.split())
+    flat = " ".join(reference.split())
+    assert "one for each part of each Windows and macOS leg, 36 in all" in flat
     assert "`linux/3.12`" in reference
 
 
@@ -59,6 +61,34 @@ def test_dev_gate_reference_and_manifest_are_shipped_in_the_sdist() -> None:
     assert Path("docs/DEV-GATE.md").is_file()
 
 
+def test_378_reference_describes_groups_selection_proof_times_and_retained_limits():
+    reference = Path("docs/DEV-GATE.md").read_text(encoding="utf-8")
+    spec = json.loads(Path("dev-gate.json").read_text())["checks"]["pytest"]
+    assert all(f"`{path}`" in reference for path in [*spec["windows_group_a"], *spec["windows_group_c"]])
+    for phrase in (
+        "`source-a`, `source-b`, `source-c`, `wheel-a`, `wheel-b` and `wheel-c`",
+        "`checks.pytest.windows_parts`",
+        "`checks.pytest.macos_parts`",
+        "Each macOS part: 90 minutes",
+        "`checks.pytest.windows_group_c`",
+        "a missing part never passes",
+        "the same SHA-256",
+        "New test files land",
+        "with no overlap",
+        "group_runs",
+        "pytest_group_times_ms",
+        "9,000 seconds per group",
+        "Each Windows part: 165 minutes",
+        "330-minute ceiling with no failing test",
+        "two hosted runs",
+        "collection_duration_ms",
+        "pytest_collection_times_ms",
+        "Trial timings are not directly comparable",
+        "experiment's limit remains per whole-suite run",
+    ):
+        assert phrase in reference
+
+
 def test_pb_reference_explains_conservative_startup_and_target_trust():
     reference = Path("docs/DEV-GATE.md").read_text(encoding="utf-8")
     for phrase in (
@@ -70,5 +100,16 @@ def test_pb_reference_explains_conservative_startup_and_target_trust():
         "refused_pth_files",
         "host, runtime and wheel-test",
         "order-independent",
+    ):
+        assert phrase in reference
+
+
+def test_pc_reference_explains_local_role_wheels_and_retained_record_limit():
+    reference = Path("docs/DEV-GATE.md").read_text(encoding="utf-8")
+    for phrase in (
+        "--no-index --find-links <wheel-folder>",
+        "no index fallback",
+        "pip-generated files",
+        "RECORD trust limit below remains",
     ):
         assert phrase in reference

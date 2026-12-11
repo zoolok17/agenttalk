@@ -9,6 +9,8 @@ directory again after the orphaning turn committed.
 
 ## The fix
 
+**#1015 follow-up:** For an older task draft that still has an owed, exact task copy, the continuous wrapper records the content and first-seen time and offers it on the next eligible ordinary turn. The seat decides whether to send the completed answer. An unchanged draft ignored after a delivered clean turn, or unresolved for 30 minutes, receives an operator notice; restart keeps the first-seen time. Unknown evidence produces no ready command. One-shot and admitted turns do not carry the reminder. A later broadcast recipient's copy falls back to an operator notice. Current health labels distinguish `unsent_task_draft:<id>` from other `stray_reply_draft:<id>` warnings. The historical increment description below describes the original behavior before this follow-up.
+
 1. **Detection** (`reply_transport.py`, new `stray_reply_drafts(store, agent, *, exclude_id=None)`).
    Each turn writes its own deterministic `<id>.md` (`loop._with_reply_draft`) and a successful
    delivery unlinks it — so any OTHER *live* `.md` file surviving in the agent's own drafts

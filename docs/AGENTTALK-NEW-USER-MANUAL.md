@@ -51,10 +51,12 @@ caches, links, and lane or launch references prevent release. The command explai
 each refusal and never forces removal. Keep other processes out of the checkout
 while it runs, and move lasting evidence elsewhere first.
 A concurrent path change during Git's deletion can delete files outside the checkout.
-There is no in-use check on Linux or macOS; confirm yourself that every user has stopped.
+On Linux or macOS the only in-use check is a lane's token, held by a running `wrap --lane-id` session;
+confirm yourself that every other user has stopped.
 
 On the daily tick, read `agenttalk janitor --release-report` for eligible checkouts
-and their sizes. It fetches remote facts but deletes nothing. It is a list to read,
+and their sizes. It fetches remote facts but deletes nothing. Exit 1 means a check could
+not be made: read its `could not check` lines. It is a list to read,
 not a to-do list: even a newly created checkout at the remote tip can qualify. See
 [scratch hygiene](ops/scratch-hygiene.md#release-a-merged-checkout) for the allowed
 folders, cache list, Windows locks and filesystem limits.
@@ -130,18 +132,22 @@ Keep these rules in mind before learning commands.
 
 ## 3. Install and initialize
 
-Install from a pinned release. The first line installs agenttalk, the second
-shows which version you have, and the third installs the skills: the
-instructions each agent CLI reads to use agenttalk.
+Install agenttalk with the README's do-it-yourself steps in [Get started](../README.md#get-started): start at
+"Give agenttalk its own Python environment" and stop before the line "Then set up the team with the first-team wizard:".
+Do not follow the README's project setup after that line: this manual sets up the project below, and a second
+`init` without `--force` keeps the team list of the first. (The setup brief the README opens with is a
+different route to the same release.) The steps you follow give agenttalk its own Python environment, name
+that environment's Python in `AGENTTALK_PY`, install the skills, and put its command folder first on PATH, so a
+plain `agenttalk` runs that copy. In any terminal where you or an assistant
+run agenttalk, do not activate another Python environment: it would put its own folder first on PATH, and an
+older agenttalk installed there could run instead. To check which copy a terminal runs, type
+`(Get-Command agenttalk).Source` in PowerShell or `command -v agenttalk` in sh: the path it shows must be
+inside the `agenttalk-env` folder (or the folder name you chose). The README also says how to call a
+project's own Python by its full path, without activating it.
 
-```powershell
-python -m pip install "git+https://github.com/zoolok17/agenttalk.git@v0.104.0"
-agenttalk --version
-agenttalk install-skills
-```
-
-Pin a released tag (`@v0.104.0` here, or whatever the current release is)
-rather than a branch, so every agent in a project runs the same version.
+Those steps install the one released version the README names, not a branch, so every agent that follows them
+runs the same version. They also install the skills: the instructions each agent CLI reads to use agenttalk.
+To see which version you have, run `agenttalk --version`.
 
 When you upgrade an existing install, a plain `agenttalk install-skills`
 leaves alone every skill file that differs from the new version, so updated
@@ -234,7 +240,7 @@ agenttalk's own commands refuse:
   ask git about, remove or commit (its scratch, temp and `.worktrees` folders,
   every registered worktree and the checkout `--release` names, in every mode,
   `--release-report` and the plain report included), or that `comprehension`
-  and `python -m agenttalk.assurance` would read or write, every output file
+  and `python -I -m agenttalk.assurance` would read or write, every output file
   included;
 - a git remote that `janitor --release` and `--release-report` would read,
   after git's own address rewriting, unless it is a folder inside the fence.
@@ -263,8 +269,8 @@ agenttalk's own commands refuse:
 While the fence is set, `agenttalk backup` copies the store's files instead of
 hard-linking them, so the store stays usable after a backup.
 
-Nothing is listed, read or written before the refusal. The fence guards against
-reaching a real store by accident, through agenttalk's own tests, probes and
+The refusal comes before any file is read, written, removed or backed up. The
+fence guards against reaching a real store by accident, through agenttalk's own tests, probes and
 commands. It is a check inside agenttalk's own commands, not an
 operating-system sandbox against a deliberate attacker. Its named limits:
 
@@ -274,9 +280,13 @@ operating-system sandbox against a deliberate attacker. Its named limits:
 - it assumes what it checked stays as it is until it has been used: a link,
   junction or hard link made after a command has checked is not seen, and
   neither is a remote or a git setting changed in that time;
-- a command can still check whether a path outside exists, reading nothing
+- a command can still check whether a path outside exists, reading no contents
   from it: `janitor` for the extra paths named in its own settings, and any
   command while it looks for the store in the folders above the current one;
+- checking a path follows its links, which reads folder metadata (never
+  contents) wherever they lead;
+- on Windows, a path that points at a network share can contact that host
+  before the refusal;
 - a process started with an environment that has no fence, outside the test
   suite, is not fenced;
 - git reads its own settings files (yours, the system's and any they include)
@@ -513,6 +523,9 @@ up the team (`agenttalk supervise --init`, whose template it renames to the rost
 override typed state.
 
 To see how the team is doing at a glance, run `agenttalk overview` (in a Claude Code seat, `/agenttalk`; in a Codex seat, `$agenttalk`). It prints one read-only screen: what needs attention, who is waiting for whom, and how each agent is doing. It never moves a message cursor, changes anything or starts work. Add `--enable-budget` to also show the paid-model ledger for this machine; leave it out otherwise.
+
+When no gate assessments apply, the release-check summary says “nothing checked (0 applicable gates).” Overview JSON
+already gives this number as `gates.count`.
 
 Common cadence:
 
@@ -913,6 +926,13 @@ agenttalk gate check --scope release:v1
 agenttalk gate waive --from codex-lead --scope release:v1 --name tests --operator codex-lead --reason ci-unavailable --expires 2026-07-14
 ```
 
+An empty `gate check`, including `--release` or a scope with no applicable rows, says “nothing checked (0 applicable
+gates).” It still exits 0: that means no blocking gate was found, not that configured checks passed. HOLD still exits 3.
+`check --gates` prints the same words after `gates:`. `gate check --json` adds `checked_count`, the number of assessment
+rows in `gates`, including missing-required or read-error diagnostics; the machine verdict remains GO or HOLD. These
+commands inspect recorded states, so the count is not a count of passing tests or commands run. Overview uses its
+existing unscoped gate view and `gates.count`.
+
 Close records aggregate gates, review lenses, sign-offs, remediation, and a
 frozen revision:
 
@@ -1029,6 +1049,12 @@ agenttalk dead-letter purge --resolved --from <liaison>
 linger as active work. `purge --resolved` archives resolved payloads and sidecars
 under `.agenttalk/dead-letter-archive/`; archived rows are no longer requeueable
 by the live `dead-letter requeue` command unless restored.
+
+A requeue of any kind is recorded, so a dead letter cannot normally be requeued twice: once it was requeued, repeating it is refused even after its copy was answered and compacted away, dead-lettered or purged. If that copy itself failed and can be retried (its stored message is readable and passes the same checks the requeue runs before it publishes: a valid message, a good signature when signing is on, a vendor stamp and frozen audience that can be carried over, a known kind, a sender and recipient on the roster), the message names the retry command; if it cannot, the message says the copy needs attention and names the commands that send the work again as new work. To deliberately send the same dead letter again, use `--again --reason TEXT`; the reason and earlier copy are recorded in the new message. A live task or review request with the same request ID still blocks requeue. Older non-opener dead letters requeued before this rule have no record, so their next requeue is accepted once. The record is the small file `.agenttalk/dead-letter/<agent>/<id>.requeue-state`. The record is claimed before the copy is published and marked published right after, and it names the copy and the store session. A record marked published normally refuses a repeat, wherever the copy has gone (quarantine, compaction, purge, a reset). A record that is only claimed lets the repeat through only when the store session is the same (a finished reset changes it, but a plain `reset` that is interrupted can delete messages before it saves the new session) and the copy is found nowhere, the quarantine folder and the folders `reset --archive` fills included: the publish is then taken not to have happened, which these observations do not prove (see below). In every other case where the copy is not found nothing can tell what happened, so the requeue is refused and the message names the record and the commands that send the work again as new work: for a task `agenttalk task`, which only the lead or the liaison may run, and for a review request `agenttalk send --kind review-request` under a new request id. `agenttalk task` also needs the seat to have started and recorded its health (a reset removes that record, so start or restart the seat first); the lead or liaison can instead add `--force` on purpose to queue the task for when the seat starts. A requeue of an older task or review request with no vendor stamp is refused while another copy of that request is still live.
+
+Reset and retry now take turns: a reset that completes cannot let a claimed retry publish a second copy during deletion or before the new session is saved. Stop the agents first: while reset runs, every send waits, and one that waits longer than 10 seconds fails. A send whose temporary payload reset deletes fails without publishing; send it again after reset. Wrapper operation sends and compaction batches can also report that their publication lock could not be released because reset deleted its marker in state/. In that case the waiting operation send publishes nothing and the waiting compaction batch moves no old message; the original data follows the chosen reset policy (deleted by plain reset, retained by archive reset). Restart agents after reset. What is not protected: only requeues made by this version are recorded. Every earlier requeue is outside the protection and cannot be told apart from a first retry: requeues made by an older version, including those of the older tasks and review requests without a vendor stamp that `dead-letter requeue` accepted before #665 and #705, and any requeue made while an older agenttalk shares the store. Older reset writers that bypass the publication lock can still overlap a retry; upgrade every reset entry point sharing the store. A record or message deleted or edited by hand is outside the protection as well, and so is a crash between publishing the copy and writing the published mark, followed by a way of removing the copy that the lookup does not search. The same goes for a published mark that could not be written, followed by a plain `reset` that was interrupted after it deleted the copy but before it saved the new session: the copy was published, yet a repeat is let through. Where the system refuses a file rename (the Codex workspace sandbox on Windows) or has no room to write, the first claim cannot be written safely, so the requeue is refused, nothing is published and no record is changed; run it where renames work, or send the work as new work. If only the later published mark cannot be written, the copy is published, the record stays claimed, and the command prints a warning and still exits 0; do not requeue that dead letter again while the copy is in the store.
+
+Cost: the check runs while the message-publication lock is held. Finding the earlier copy by its name is one file lookup per place; only when it is not found are these folders listed, once each: the compacted-message folder, the dead-letter folder, the quarantine folder, the purge archive (one folder per purge) and the reset archive (one folder per archived session). Measured, with an earlier version of the check that listed only the compacted-message folder, the dead-letter folder and the purge archive: on a Windows machine with a local disk, 100,000 names in each of the compacted and dead-letter folders and 1,000 purge-archive folders: a lookup that finds the copy by its name took 0.2 ms, one that finds nothing and so lists the folders took 0.9 s (about 4 microseconds per name), and one answered from the purge archive took 0.6 s. With 5,000 names the slowest was 76 ms. Other sends wait for the lock for that time, so the cost grows with the folder sizes. The quarantine folder and the reset-archive folders were not part of that workload and have not been timed: each adds its own listing, so a quarantine folder or an archived session with very many names adds to the wait in the same way. Compacted-message folders beyond about 100,000 files would hold other sends for more than a second during a requeue.
 
 ## 16. State reference
 

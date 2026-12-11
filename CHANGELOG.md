@@ -10,7 +10,1103 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.107.0] - 2026-12-11
+
+This release adds a guided first-team set-up, a first project profile that the coding skills point to, and a way to stop and restart a seat through your lead. A task sent to several seats now gives each seat its own thread, and a replacement task reaches every seat. Installed wrapper and supervisor commands now run in isolated Python, so a local `agenttalk` file can no longer take the place of the installed package. Checks of a checkout no longer pass work that Git hides or that an inherited Git setting makes look clean, and `doctor` reports a damaged generated script instead of stopping. An answer now attaches to the request it answers, even after a reminder or another seat's note. The macOS test jobs no longer run close to their time limit.
+
+After upgrading, preview the skill update with `agenttalk install-skills --dry-run --force`, back up any local edits you want to keep, then run `agenttalk install-skills --force`; this release changes several skills, so every seat needs the update. A seat with strict Claude permissions needs its agenttalk allow and deny rules rewritten to the command form printed at startup, and a supervisor script generated before this release keeps its old setting until you generate it again.
+
 ### Added
+
+- **A changed check or workflow is now examined for ways to pass without doing its job (#1047).** Before, the
+  coding skills asked whether tests fail when the code breaks, but not whether a changed check, gate or workflow step
+  could be satisfied, by mistake or by a shortcut, while the real goal stayed unmet. Now `craft-code` asks the
+  builder of such a change to look for one plausible way to get a passing result without the outcome. If the change
+  already closes it, or none is found after a bounded look, the builder says what was inspected; otherwise the
+  correct way is made the simpler one, or one proportionate check is added. `review-code` asks the reviewer to look
+  for the same, and to report a finding only for a path that can be shown and was left open. Where no tool can
+  enforce the outcome, the remaining judgment is written down, which is an accepted result, and a refusal must still
+  let legitimate work through and say how to proceed. It applies only to the changed check or workflow, adds no new
+  step, field or review round, and changes no product code. Technical: one bullet each in
+  `skills/devkit/craft-code/SKILL.md` (WHILE) and `skills/devkit/review-code/SKILL.md` (VERIFY).
+- **A warning helps spot a missing waiting request (#1022, #1049).** Before, a `waiting_on` value with no live request was
+  accepted silently and could leave an unresolved reminder. Now the message still sends and a warning points out values
+  not found in live history; an unopened or archived request can also cause the warning.
+
+- **A first-team wizard: your assistant sets up the first team with you in one guided conversation (#866, #1011, #1057; pull requests #1010, #1055).** Before,
+  a newcomer had two routes that collided: the README's "Get started" ran `init --here`, and the lead set-up brief then
+  ran its own `init --path`, which refused with a nested-store error. Now "Get started" sends you one way: start
+  Claude Code or Codex in the folder where the team should live, tell it that it is the human-facing lead, and ask it
+  to run the brief's new section "Run the first-team wizard". The lead asks before it runs any outside program to
+  check versions (version commands only: no conversation with a model, no sign-in or credential file read), asks which
+  of Claude Code and Codex you can use signed in, asks ten team questions that each come with a proposed default,
+  and shows you every command, file and launch line. It changes nothing before you say yes. It then builds the team
+  with the existing commands, never writes over an instruction file, and never moves an existing store or uses
+  `init --force`. With only one of the two assistants, it proposes a Claude-only or Codex-only team, reviewed under
+  the single-vendor rule and marked "not verified". To stop one seat, it relays your decision with
+  `release --relay-human` and tells you exactly what `status` shows, without claiming that the seat has stopped. It
+  shows you a table of the company whose model runs behind each seat, yours included, and records it only after you
+  confirm that table yourself ("accept all defaults" does not; "not sure" is recorded as unverified), so every order
+  shows it; when one company runs behind both tools, or a seat's company is unverified (it may be the same one), the
+  team counts as single-vendor until you confirm different companies. It is
+  made for Windows with PowerShell 7. Technical details: `docs/LEAD-SETUP-BRIEF.md`, section "Run the first-team
+  wizard" (steps W1 to W14, with the templates and the start and check scripts); no product code changed; each lead
+  skill points to the section, and the two user manuals now stop at the README's new lead-in line.
+- **A first project profile for agenttalk itself, and four skills that point to it (#998).** The profile (`docs/profile/PROJECT-PROFILE.md`) says how the code is organised, where a new piece of code should go and which part may use which, lists the known breaches, and says for whom the code is written; every row is still a proposal until the maintainer confirms it. `craft-code`, `review-code`, `refactor-code` and `definition-of-done` now ask a builder to read a project's profile, if it has one, before adding a new function, class, module or cross-area import, and a reviewer to cite it; changes to documentation or tests only are left out. Nothing checks it automatically yet. Technical: new shared reference `_shared/references/project-profile.md`, pinned with the skill text under PINNING; one new test file.
+
+### Changed
+
+- **The macOS test jobs no longer run close to their time limit (#1064, #1065).** Each macOS check used to run the whole
+  test suite twice, from the source and from the built package, in one job with a 120-minute limit. On master those
+  jobs took 90 to 115 minutes and Python 3.12 was stopped at the limit in 3 of the last 5 runs, which turned the run
+  red although no test failed. Now each macOS check is two jobs, one per way of running the tests, as the Windows
+  checks already are. Each takes 30 to 58 minutes and has a 90-minute limit, and the final check still requires every
+  job: a missing, stopped or repeated one blocks it. Nothing about which tests run changes. Technical:
+  `checks.pytest.macos_parts` (`source`, `wheel`) in `dev-gate.json`, `MACOS_PARTS` and the macOS case of
+  `parse_ci_part` and `expected_ci_inputs` in `src/agenttalk/dev_gate.py`, the `macos` matrix entries and the
+  comment in `.github/workflows/tests.yml`, and the macOS parts section in `docs/DEV-GATE.md`. The aggregate now
+  expects 36 inputs, not 32.
+
+- **The first-team wizard stops before any change when something would leave you with a half-built team, and its
+  checks and hand-over now match what the team can do (#1055).** Before, several problems were found only after the
+  wizard had made the team's message store, and from then on every retry was refused, because the wizard builds only
+  in an empty folder: an agenttalk version other than the README's release, a Git that answers its version but cannot
+  really work, a Git setting in your terminal that sends Git to another project, and a lead name long enough to make
+  the team folder too long. Now the wizard checks these first and stops before any change. It goes on only with
+  exactly the README's release. For a team with a Codex seat it first tries Git in a throwaway folder inside the
+  computer's temporary folder and removes that folder again. It stops on any of agenttalk's Git repository settings,
+  even an empty one, and names the setting but never its value; the team's start script does the same. Its length
+  check counts the deepest folder the team builds, your own name included. Each build command must now succeed, or
+  the wizard names the failed command and starts nothing, and the start script checks every seat's folder before it
+  starts any seat. Before the plan, a read-only check lists instruction files such as `CLAUDE.md` in the folders
+  above the team folder (Claude Code reads them too); it follows no link, reports a place it could not read as "not
+  checked", changes no file, and leaves the choice to you. Each seat's instructions now carry your own answer to
+  "what may agents do without asking", word for word. The guide names every place a Codex seat may write: its own
+  folder, the folders its launch line adds and the computer's temporary folders. The final check counts only the
+  seats the start script starts, not you, the lead. The hand-over says what to do after a reboot: first start the
+  lead, then the team, then ask the lead to check it. Technical details: `docs/LEAD-SETUP-BRIEF.md`, section "Run the
+  first-team wizard"; no product code changed.
+
+- **You can stop and restart a seat through your lead (#1066).** Before, the manual route in the lead set-up brief
+  supplied stop scripts and taught stopping a seat by its process number. Now the lead relays your decision and
+  reason through agenttalk, as in the wizard's W11: the seat exits on its own, and you confirm it ended before a
+  restart. Status alone cannot prove an exit; if the exit cannot be established, wait instead of restarting. A frozen
+  seat has no supplied stop tool, so you must end it by hand. Never end programs by name or pattern: other assistants,
+  including the lead, could end too. Ending only the wrapper can leave its assistant and a command running. A release
+  the frozen seat did not read can still make it stand down after restarting; the lead checks with a fresh request,
+  and if it stood down, you confirm it ended and start it once more. The manual route now starts the dashboard
+  separately with the team's own Python.
+
+- **Wrapped seats can see an older unsent task draft on a later turn (#1015, #1034).** Before, a completed draft written during a later turn could stay unsent while the operator received an alert. Now a continuous wrapper can remind the seat on its next eligible ordinary turn, so the seat can inspect and send the completed answer itself. The reminder is snapshot advice; unknown evidence gets no ready command. An ignored draft or one unresolved for 30 minutes can still prompt an operator notice. A same-turn draft written alongside an accepted reply remains a superseded trace, and a later broadcast recipient's draft still falls back to an operator notice.
+
+- **Replacement work stays open (#1015, #1035).** Thread and currentness views now point to an open replacement while reminding you that the old request remains open. A replacement task also reminds its requester to rescind the old request if the old work must stop.
+
+- **A late answer to a withdrawn request is refused (#1015, #1032).** Before, a seat could go on working on a request that its requester had already withdrawn with `rescind`, send a "done" answer, and have it accepted, so the requester saw a finished task they had cancelled. Now a task answer or review result to a withdrawn request is refused before it is published, and nothing is stored. The sender sees a refusal with exit code 3 that names the request, who withdrew it and when, and says nothing was published. This is the same whether the answer comes from `reply`, `send`, a wrapper delivering a seat's draft, a captured operation or a message requeued from the dead-letter folder; a withdrawal that lands just before the answer wins. A wrapped seat whose draft is refused keeps the draft's text, records why, sends its lead one notice, and shows `reply_refused` in its health. An answer published before the withdrawal stays as it is. Sending that answer again after the withdrawal returns the original only when the repeat carries the same operation nonce (`--operation-nonce`); without one, an identical repeat is refused like any new answer. Plain messages, answers to questions, consults, challenges, `--na` and proposal responses are unchanged. Replaced (not withdrawn) requests are not covered here; see the entry above. A script that answers a request without checking whether it was withdrawn must now handle this refusal. Technical details: one check in `store.py` inside the final publication lock, mapped to exit code 3 in `cli.py`; tests in `tests/test_1015_rescinded_reply.py`.
+
+- **Acceptance reads original Git objects (#887, #1000).** Project verification ignores replacement refs and legacy graft files when reading files and history. Shallow clones still work; identity mismatch guidance now notes shallow history. Plans prepared with replacement refs or grafts must be prepared again.
+
+- **Agent startup and supervisor checks now share the gateway's model name (#1009).** Before, changing
+  the gateway's model name in code left these two checks using the old name. Now they read the shared
+  name. The current model and profile stay the same; no configuration changes are needed.
+
+- **Each Windows test leg in CI now runs as six jobs instead of four, so no job gets near its time limit
+  (#378, #970).** On Windows, CI runs the whole test suite twice for each Python version, once from the source and
+  once from the built package, and each run was split into two groups of test files, one job each. One group
+  kept growing: in scheduled run 46253439182 it took 8,636 seconds (about 144 minutes) against a limit of
+  150 minutes, and no other way of dividing the files into two groups could keep both under the 120-minute
+  target, because together they took 14,423 seconds in that run. Now each run is split into three groups:
+  two fixed lists of files, and a third holding every other file, which is where new test files land.
+  Measured against five recent runs, the slowest group would take at most 5,219 seconds (about 87 minutes).
+  The required `dev-gate aggregate` check now expects all six jobs of every Windows leg. As before, it fails
+  when a job is missing, doubled or from another commit, when a run's three groups do not add up to the
+  whole suite, or when the three package jobs tested different packages. Linux and macOS are unchanged.
+  Nothing to do; `agenttalk dev-gate --ci-leg windows/<python> --part <part>` accepts the two new parts.
+  Technical details: the new parts are `source-c` and `wheel-c` (`checks.pytest.windows_parts`); group C is
+  `checks.pytest.windows_group_c` in `dev-gate.json`, and `tests/test_lane_checkout_paths.py` moved there
+  from group A; group B is still every file not listed in A or C; group C's log is `logs/<check-id>-C.log`.
+  The run IDs and the projection are recorded in `windows_timeout_reason`; see `docs/DEV-GATE.md`.
+
+### Fixed
+
+- **A replacement task broadcast reaches every seat (#1038, #1052).** Before, only the first seat got the replacement and
+  `--resume` failed. Now every seat gets its copy, and an interrupted delivery can be resumed.
+
+- **A task broadcast now gives every seat that got a copy its own thread (#1037, #1042).** Before, only the first seat had
+  one: every later seat saw nothing in `threads`, owed nothing, and its `check --to-request` answered "unknown" (exit
+  4), so it could never pass the pre-action check. The sender's view also followed the first seat only, and the
+  lead's result showed the request as answered as soon as that first seat said done. Now each seat that got a copy
+  has its own thread, which only its own answer closes. The sender sees one row for the request, shaped like a
+  question broadcast's, with who was sent a copy, who has finished and who is still owed. A seat has finished when
+  it answers done or declined, or gives a verdict without a status; "accepted" can show the sender that an answer
+  arrived but does not count, and other messages never do. The lead's result comes only when every seat that got a
+  copy has finished. A rescind closes every seat's thread and leaves no result. You will notice: a later seat can no
+  longer answer a task broadcast with `reply --na` (a task needs a typed answer, as for any task), and the sender's
+  `threads --json` row for a task broadcast now carries `is_broadcast`, `audience`, `responded` and `pending`.
+  Technical details: `threads._task_copies` and `_task_broadcast_replay`, used by `derive_threads` and
+  `terminal_responses`; nothing new is stored.
+
+- **The dashboard keeps a task broadcast's progress row (#1044, #1048).** Before, once the lead had read one seat's
+  answer to a task sent to several seats, the dashboard showed the task as an ordinary one-seat task, and a lead
+  watching it lost track of which seats still owed it. Now the sender's row stays, with who was sent the task, who has
+  answered and who is still pending; the same holds for a task broadcast to a single seat. In the agent task view an
+  open task broadcast now shows as current work for every seat that still owes it, not only the first. Question
+  broadcasts and plain tasks look as before. Technical details: `web._derive_root_thread_sets`.
+
+- **The turn journal keeps recording when a stream history line is too deeply nested to read (#997, #1008).**
+
+- **`reply` now reminds you when an answer to your own question is still marked unread (#990, #999).** The reminder names the question on stderr; the reply still goes through, and wrapped agents leave delivery to their wrapper.
+
+- **An answer to a request now lands on the request it answers, even after a reminder or another seat's note (#1017, #1016, #1028).**
+  Before, `reply --to-request` attached the answer to the newest message about the request. After the requester sent
+  "Any update?" or another seat sent a note about the task, the answer attached to that message. It could be refused,
+  so the seat could not finish the task (#1017); or, if the seat's turn then failed, the wrapper did not see the task as
+  answered and delivered it again, so a seat could do the work twice (#1016, one cause of it). Now the answer attaches to
+  the message that gave the seat its current job: the request itself, the same request sent again after it was
+  answered, or the answer to a question the seat asked. Messages to many seats, replaced requests and
+  `--to-id` work as before; a withdrawn request is the one exception (#1015, #1032: a late answer to it is now refused), and a reply still only answers a request addressed to the seat replying. Known limit: a task
+  sent a second time before the seat has answered it at all is covered by one answer for only one of the two
+  deliveries, as before. #1016 stays open for its other causes. Technical details: `threads.reply_anchor`, used by
+  `cli._resolve_reply_anchor` and `intents.resolve_reply_anchor`; the agent manual says a reply without an anchor
+  still answers the most recent message.
+
+- **A task answer with the wrong verdict or status now says which form is accepted (#1018, #1039).** Before, a task
+  answer with a verdict its stage does not take (for example `verdict=FIX` on a `design` task, which takes only
+  `done`) was stored as "unrecognized verdict" and nothing more was said; and an answer refused for a review status
+  such as `status=rejected` listed the allowed statuses but not the right form, so the seat tried again. Now `reply`
+  and `send` print one note after the message is sent: the verdict does not fit the stage, which verdicts that stage
+  takes, that GO, FIX and HOLD are review verdicts and which stages take them, and that the answer was sent and is
+  stored as unrecognized. The refusal also shows the accepted forms (`status=done` with `verdict=FIX`, GO or HOLD for a
+  review task; `verdict=done` for a design, build or fix task), and when the request being answered is a review request
+  it names `--kind review-result` with the status and verdict pairs that kind accepts. The lead skills and
+  `docs/STEP-WORK-BOARD.md` now say which stages take GO, FIX or HOLD and which take `done`. What is stored, the
+  normal output, which answers pass and the exit codes are unchanged. Technical details: `work_tags.py` and `cli.py`.
+
+- **Doctor now reports a damaged generated script instead of stopping, and checks a launch folder the way a launch uses
+  it (#1007).** Before, if `bin/agenttalk.cmd` held bytes that are not UTF-8 (for example a script saved as UTF-16),
+  doctor stopped with a codec error and printed no report, with or without `--json`. And the check of
+  a profile's working folder, in doctor and in source-mode supervisor setup, refused a folder it could not list,
+  although a launch only needs to enter it. Now doctor names the damaged script as a `powershell_artifacts` error with
+  the fix (`agenttalk supervise --refresh-scripts`), prints none of its contents, and finishes the report. The working
+  folder is checked by entering it, as the launch does: a folder a launch can use is no longer refused, and one it
+  cannot enter still is.
+
+- **Source-mode supervisor setup now checks the source checkout (#976, #984, #991).**
+  Doctor also checks wrapped Claude profiles and identifies inaccessible launch folders.
+  Its probe does not reproduce launch-time values such as the nonce, per-launch log paths or `AGENTTALK_SCRATCH`.
+  `supervise --init --source-checkout` refuses when its Python cannot resolve
+  `src/agenttalk`, rather than recording source mode while using an installed copy.
+  Doctor also reports an error when older source-mode scripts resolve another copy.
+  For a console launcher, doctor reports that its Python source origin was not checked.
+  It checks the wrapper's Python options and reports invalid probe settings.
+  Use a source checkout or omit `--source-checkout` to use the installed package.
+  If the selected Python cannot run, use a working Python to run
+  `python -m agenttalk supervise --init --force --source-checkout`. Script
+  refresh preserves the recorded source mode without repeating this check; run
+  doctor after refreshing if the checkout may have changed.
+
+- **An agent that asked a question is now told to read the answer before it carries on or reports (#988, #989).**
+  An agent that asked the lead a question in the middle of a task could keep working and report that no
+  answer came, while the answer sat unread in its inbox. `status` and `threads` already showed that an
+  answer was waiting, and `wait` printed its text, but nothing told the agent to look. The send and listen skills now say: do not
+  continue the work that depends on the answer, and do not send your task-response, until you have read it.
+  An agent that is not wrapped reads the answer with `wait --to-request <q-id>`, which prints it; `threads`
+  only shows which questions have an answer waiting, not the answer. A wrapped agent sends the question with
+  `--await-reply`, ends its turn, and matches the answer's request id when it arrives in a later turn.
+  Nothing to do. A reminder from `reply` when such an answer is still unread is tracked separately (#990).
+  Technical details: the rule is in `agenttalk.send.md` and `agenttalk.listen.md` and their Codex versions.
+  `tests/test_skill_own_question_answer.py` checks that the four copies match and runs the documented steps
+  in a throwaway store. A scoped wait leaves the answer marked unread for `status` and `threads`. The four
+  skills keep their 0.105 review stamp, because only this rule was added; the stamp records a full review.
+
+- **Lane and acceptance checks no longer pass a checkout whose work Git hides (#797, #1000).** Three ways of hiding work
+  still got through. (1) A file-system monitor named in a checkout's own Git settings (`core.fsmonitor`) can tell
+  `git status` that nothing changed when a file was edited, and Git runs that program while it reads: the acceptance
+  check of a project checkout and the lane check now read status with the monitor and the untracked cache turned off,
+  and the index listings these checks use no longer start it either. (2) The lane check (used by `lane deliver`,
+  `lane check`, the candidate search and `lane gc`) used a plain `git status`, so an edit hidden behind
+  assume-unchanged or skip-worktree passed it, and a lane could be delivered with that work left behind in its
+  checkout. It now runs the same hidden-index check as close and acceptance, refuses, and prints how to inspect and
+  clear the flags. (3) `lane assign` now refuses a repository with `core.ignoreStat` on, or a value Git cannot read:
+  Git would mark every file of the new checkout assume-unchanged, hiding edits there from the start; nothing is
+  created. Turn it off (`git config core.ignoreStat false`) and assign again. It reads the setting the new checkout
+  will get: a `GIT_CONFIG` variable, which only `git config` follows, no longer hides it. A configuration with an
+  `includeIf "onbranch:"` section is refused too, before anything is created: it switches settings by branch, and what
+  the new lane branch will read cannot be known before that branch exists. Also, on Linux and macOS a file whose name
+  looks like a Windows drive (`C:x`) or starts with a backslash is a legal name, and no longer makes the hidden-index
+  check give up; Windows still refuses both. The removal itself was already guarded and is unchanged.
+  Technical: `git_index_safety.status_args`, `_records` and `_path`; `acceptance.verify_project`;
+  `cli._verify_lane_worktree` and `_lane_refuse_ignore_stat`.
+
+- **Assurance scans, submodule checks and comprehension privacy checks refuse when an environment-carried Git ignore setting could hide new files (#977, #1000).** Assurance scans still run without Git; if Git cannot report the ignore setting origin (for example Git older than 2.26), they explain why the changed files cannot be checked.
+
+- **A lane is known by the name its record is filed under, never by the id written inside it (#834, #1002).** A record in
+  lanes.json whose inside `lane_id` differs from the name it is filed under, or is missing, is damaged, and every lane
+  command now refuses it with the reason before it changes anything: `lane abandon` no longer marks it abandoned,
+  `lane gc --delete` keeps its checkout and branch and says why, a lane without a checkout is no longer checked or
+  delivered under the other id (no delivery file is written for the wrong lane), and `lane recover`, `restamp`,
+  `workspace` and `approve-shared` refuse it too. `wrap --lane-id` refuses to start a session on it, before it takes
+  the lane's token: a record copied from another lane used to start the session in that lane's checkout.
+  `lane assign --force` no longer replaces it without a word: a record copied from another lane used to leave that
+  lane's checkout in the new record, after which the other lane could no longer be checked or delivered. A record
+  damaged while `lane deliver` is under way is refused before the delivery is bound or published, so no usable
+  delivery file comes out of it; the delivery stays pending, and once the id is corrected the same command finishes
+  it. Nothing repairs it silently. If only the id is wrong, correct `lane_id` in that row of lanes.json; if the row was copied
+  from another lane, restore this lane's own record or remove the lane and provision it again, because changing only
+  `lane_id` would point this lane at the other lane's checkout. `lane status` lists it under its own name with a
+  DAMAGED line, so two lines no longer carry the same lane name, and its `--json` output is unchanged. The overlap
+  check no longer skips a record whose inside id names the lane being checked, so a real overlap is not hidden.
+  Healthy lanes behave as before. Technical: `lanes.row_identity_reason` (shared with the checkout check from #771);
+  `compute_verdict` takes the other lanes as (key, record) pairs.
+- **Doctor now reports a damaged supervisor script instead of stopping (#974, #978).** If its recorded source mode is missing, duplicated or malformed, or the script is unreadable or not UTF-8, doctor shows the problem and how to regenerate the scripts.
+
+- **Refused repository reads now name the setting that stopped them (#966, #980).**
+  Checkpoint JSON and the three Git index checks previously reported missing
+  information without its cause. They now name the refusing repository override,
+  without exposing its value. Checkpoints also keep the reason when an ignore-file
+  setting prevents a reliable file count. Clear the named setting and try again.
+  Technical details: checkpoints add optional `git.reason`; index checks retain
+  their existing result shape. An uncertain `core.excludesFile` origin is also
+  recorded, and unavailable Git fields remain null.
+
+- **The release preview no longer promises a release that would refuse (#895, #1000).** `agenttalk janitor --release-report`
+  said `WOULD RELEASE` without the release's last look at paths that a record names but that were missing when the
+  records were read; such a path can appear right after, even as a link to the checkout, and the release then keeps
+  the checkout. The preview now makes the same second look and says `KEPT` with the release's own reason ("exists
+  now", or that the path could not be looked at again); like any ordinary refusal in the preview, that exits 0. It
+  still only reads: no lane lock, no claim kept, nothing removed, and nothing written beyond its existing fetch of the
+  default branch. The preview stays an estimate at the time it checks; the release repeats every check. Technical:
+  `worktree_release.release` (the preview branch uses `_watching_absent` and `_still_absent`).
+- **Installed wrapper and supervisor commands use isolated Python (#973)** so a local
+  `agenttalk` file or package does not replace the installed package. Choose
+  `supervise --init --source-checkout --force` for a deliberate source launch. Existing
+  generated scripts retain their recorded `SrcOnPyPath` until regenerated.
+  Strict Claude seats need every agenttalk allow and deny rule rewritten to use the exact
+  command form printed at startup, for example `Bash("<python path>" -I -m agenttalk *)`;
+  no permission is granted automatically. Trust the project where required.
+  When init sees this project's source layout without the source option, it prints
+  one line explaining the installed choice and how to select source mode. Isolated
+  Python ignores PYTHON* environment variables, the current folder and the user site, so an agenttalk
+  installed with pip --user is not visible; install it in the selected environment.
+  Pin a dedicated virtual environment for the installed copy, and do not rely on pip --user next to
+  an older shared copy, which Python 3.10 with -I can run instead: the wrapper then refuses to start
+  the seat, but the generated supervisor only checks that `-I -m agenttalk --version` runs.
+  If the runtime check cannot run, it reports the cause rather than assuming
+  the package is missing.
+
+- **Repository evidence now stays tied to the checkout being checked (#963).** Before, inherited Git settings could make checkpoints, outside lesson packs, assurance scans, index checks and comprehension privacy checks use another repository's evidence. Now those reads refuse or report unknown; a blocked read cannot count as clean or mean that Git is absent. Clear the named setting or run outside the Git hook before retrying. Readers that already discard inherited Git settings keep working, including callers that pass a cleaned environment.
+
+- **A capacity reading nested too deeply no longer crashes status or capacity (#871, #967).** A damaged
+  capacity reading file holding JSON nested so deeply that Python cannot read it made `agenttalk
+  status`, `status --json` and `agenttalk capacity` stop with an error, and made the dashboard fail the
+  same way. That file is now skipped like any other damaged one, and the other seats' readings still
+  show. A damaged capacity file, one that cannot be opened or one that is not valid text is now
+  reported instead of skipped silently: `status` (as one more string in its `warnings`) and `capacity`
+  say in one line which seat's reading could not be read and how it can publish a new one. A missing
+  or empty file stays silent. Two other files on the same commands no longer crash either: a seat's
+  wrapper session file nested too deeply is treated as damaged (the seat starts a fresh session, as
+  for any damaged one), and a `supervisor.json` nested too deeply makes `status` print the same one
+  line as for a damaged one (`supervisor config is unreadable or invalid`) and stop.
+  The same supervisor reader also loads and saves the supervisor's own state file, so a state file nested
+  too deeply is now treated like a damaged one there as well: the supervisor uses the saved backup copy
+  when it is good and otherwise stops with the same one-line error (these crashes existed before #871; this change
+  only makes them match a damaged file). A capacity file whose size and type cannot even be checked (for example no access) is now
+  reported as unreadable instead of making the command stop or being skipped without a word, depending on
+  the Python version.
+
+- **A per-seat state file nested too deeply no longer crashes agenttalk (#872, #967).** Before this, one of a
+  seat's small state files holding JSON nested so deeply that Python cannot read it made `agenttalk status`,
+  `status --json`, `doctor`, `threads`, `send`, the dashboard, the supervisor report, checkpoints, and the
+  lead loop's wait and lease steps stop with an error, so one damaged file for one seat hid the whole team.
+  The readers of these per-seat state files now treat such a file exactly like a damaged one: the waiting
+  marker, health marker, thread state, lead-loop lease, exit and cadence files, stand-down record, wrapper
+  session file, composing marker, gateway-held marker, work-heartbeat record, config-blocked hold, dead-letter
+  attempt ledger, wait-supersede and await records, prepared-operation records, the wrapper's runtime
+  record, the supervisor's restart-barrier and availability observations, lead routine record, reply
+  refusals, and each seat's saved checkpoint (`checkpoints/<seat>.json`, read by `agenttalk checkpoint save`,
+  `resume` and `show`). A restart or
+  start-fresh request that is too deep reads as the unusable marker, never as absent. Nothing new is shown
+  and no message changes; what a damaged file means for each is unchanged (for example, a damaged lease
+  still means no lease).
+
+- **A deeply nested lock owner record no longer stops lock recovery (#875, #967).** It is handled like a damaged record, preserving the existing checks for live owners and the waiting period for ownerless locks.
+
+- **A comprehension record nested too deeply no longer stops the scan with a Python error (#876, #967).** The
+  comprehension scan keeps a small lock record, and every comprehension file (the lock, the owner record of
+  a staging folder, `index.json` and the files of a run) is read by one shared reader that only expected
+  plainly damaged text. A file holding JSON nested so deeply that Python cannot read it used to stop
+  `comprehension scan` and `scan --recover-stale-lock`, and the other commands that read these files, with a
+  traceback. Now such a file is reported as malformed, exactly as damaged text is: the same error, the same
+  exit code and the same advice from every command. A lock record like that is still never taken over by an
+  ordinary scan; only the confirmed, attended `--recover-stale-lock` clears it, and records that the record
+  could not be read, as for any damaged record. The error says `malformed JSON: nested too deeply`. No size
+  limit, schema or stored file changes.
+
+- **Lane and janitor commands no longer act on another repository when a Git variable points elsewhere (#942, #945).** With `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY` or `GIT_ALTERNATE_OBJECT_DIRECTORIES` set (even empty), `lane abandon --delete-branch` could delete a branch there and `janitor --apply` could prune there. Now every `lane` and `janitor` command stops first with exit 2, names the variable and changes nothing.
+  Git sets `GIT_DIR` for commands run from its hooks, so these commands now refuse inside a Git hook: run them outside the hook, or clear the variable. Commands that do not run Git (`send`, `reply` and the like) still work in hooks; release and the missing-checkout acknowledgement now refuse such a variable when it is empty too.
+- **A janitor check that breaks is now shown as a failure, not as an ordinary kept checkout (#909, #940).** When the
+  check of whether a checkout is in use failed with an unexpected error (a folder that cannot be read, for example),
+  `janitor` and `janitor --release-report` showed it like a checkout that is simply in use and exited 0. Now they
+  say `KEPT <path>: could not check (<error type>): <detail>`, count such checkouts in `could not check: N`, and exit
+  1; `janitor --apply` keeps every candidate holding such a checkout, commits and removes nothing there, lists it as
+  not checked and exits 1, even if a later check would pass. The plain report now says `KEPT` for an ordinary keep,
+  where it said `REFUSED (kept)` (the sweep still says `REFUSED (kept)`); scripts matching the old preview wording
+  need `KEPT`. A record that cannot be read still keeps its checkout as an ordinary refusal and does not exit 1.
+
+- **Any unexpected error in that check is now "could not check", not a crash (#941, #951).** Before, only some kinds of error
+  were shown that way; any other stopped the whole janitor run with an internal error. Now every such error keeps the
+  checkout, is listed and counted as above, and exits 1, in `janitor`, `--release-report` and the checks `--apply` makes
+  before a removal. Once a removal has begun (`--apply`, `--release`), an unexpected error other than a file-system
+  error, a bad value or a wrong type still stops the run, as before, and so does an interruption (Ctrl+C).
+
+- **A Git registration file that names a path with a NUL character no longer ends in an internal error (#928, #940).** Under a store fence, a Git registration file (a checkout's `gitdir`, its `.git` file or `commondir`) that names a path with a NUL character now gives the janitor's usual "could not list the registered checkouts" failure, and the checkout is kept, instead of being trusted or ending in an internal error.
+
+- **On Linux and macOS, backslashes in folder names stay part of the name when folders are compared (#910, #940).**
+  Before this, a backslash could be mistaken for a separator, so different folders could look the same.
+  The Windows comparison token is unchanged. A saved canonical path containing doubled slashes after the start
+  is treated as possible damage, even if it was typed by hand, and the command asks for the real absolute folder.
+  A mismatched saved canonical path also gives repair advice. When damaged checkout paths are acknowledged as
+  missing, Git's registrations are checked first; an unreadable list or a registration of that lane's branch
+  stops the acknowledgement. The check also refuses when the store folder is not a Git repository.
+  It also refuses if the Git environment could redirect the repository check.
+  A forced reassignment keeps a sound absolute earlier path and refuses an unsettled relative path. An older retained
+  claim with a backslash inside a name can still name the wrong folder. An older checkout name ending in a backslash
+  was saved with a trailing slash, which the guard cannot detect; a readable
+  launch record naming the real folder still protects it. A checkout detached by hand has no branch in Git's list
+  and is not detected by the acknowledgement's branch check.
+  Release keeps a checkout if an older saved claim may name it with slashes; inspect the lane before freeing it.
+
+- **A Git write that runs out of time keeps its warning when the stopped programs cannot be counted (#920, #935).**
+  On Windows, after a time-out agenttalk counts what is still running in Git's job. If that count failed with an
+  ordinary error twice, the raw error came out instead of the time-out, and `lane assign` skipped its advice for a
+  half-made checkout. Now a count that fails is treated like one that could not be read: the time-out error and its
+  warning that a program may still be running are kept, and so is the recovery advice.
+- **The maintainers' checks for #907 are stricter (#920, #935).** The scheduled-task check fails, and does not start its
+  second run, when it cannot confirm that a task was stopped, and it makes a relative `-Repo` absolute; the planted-fault
+  runner reads relative paths from where it was started, fails when no fault ran any test, and keeps only counts in its
+  results file, so no test name or failure text is written there. The source package now ships the scheduled-task check.
+- **The manual no longer promises more than the store fence does (#960).** It said that nothing is listed, read or written before the fence refuses. Now it says that the refusal comes before any file is read, written, removed or backed up, and names two things the check can still do: it follows a path's links, which reads folder metadata (never contents) wherever they lead, and on Windows a path that points at a network share can contact that host before the refusal. Nothing in agenttalk's behaviour changes. The decision is recorded in #913.
+- **`janitor` and `lane gc` now refuse a store folder that has no Git repository of its own (#965).** If the folder with `.agenttalk` sat inside another repository without its own `.git`, Git found the outer repository from there, and these two commands pruned its checkout registrations and counted them as the store's. Now they stop with exit code 2 and one message, before reading or changing anything: run `git init` in the store folder, or move the store to the top of its repository. They also stop, and say so, when Git cannot be started, does not answer, or finds a repository above the store folder but gives no top level for it (a bare repository), instead of assuming the store owns its repository; only Git's own "not a git repository" counts as no repository. Lanes are unchanged: `lane assign`, `deliver` and `abandon` keep working in such a store, as before, and so does a store that is its own repository, a linked worktree, or a folder with no repository at all. Reported as #946.
+- **A Git setting carried by the environment can no longer make a checkout with new work look clean (#971).** `core.excludesFile` set through `GIT_CONFIG_PARAMETERS` or a numbered `GIT_CONFIG_COUNT` pair (directly, or through an `include.path` they carry), or in a config file that `GIT_CONFIG_GLOBAL` or `GIT_CONFIG_SYSTEM` points at, even when `GIT_CONFIG` points the check at some other file, naming a file that holds `*`, hides an unsaved new file from `git status`, so the janitor, the command line's clean check and the release status line could call the checkout clean (nothing was deleted by the janitor or the worktree release, which keep ignored content apart from known disposable cache folders; lane removal does not have that protection yet, see #842). Now they ask Git where `core.excludesFile` comes from: if it comes from the environment, or Git cannot say, the checkout is not reported clean (an answer Git gives that cannot be told from a normal one counts as "cannot be verified"). The assurance record's clean flag and a saved checkpoint's changed-file count follow the same rule: they say "unknown" instead of clean or zero. The release refusal, and the janitor's refusal after it saves tracked work, name the setting (and the variable, never its value) and say to unset it. Git tells the environment apart from your own files by the scope it reports, which needs Git 2.26 or newer; with an older Git these checks cannot say where the setting comes from, so they report "cannot be verified" and do not call a checkout clean. Limit: `HOME` and `XDG_CONFIG_HOME` say where your own Git files are, including Git's default ignore file, so a setting found there counts as yours and passes. Some other checks (the command line's clean check, worktree removal and the janitor's other reads) report only that cleanliness is unknown, without the reason. A global or system ignore file of your own, and other environment settings, work as before; nothing that writes changed. Reported as #962.
+- **A lane id that is not a safe name can no longer shape where a lane's occupancy token is made (#927, #993).** The place a lane's occupancy token lives was built from whatever id it was given, so an id holding `..` or a separator could make or open a file outside the `lane-occupancy` folder. It now refuses any id that the lane id rules reject, before touching a folder. Nothing you run today could reach it: `wrap`, `lane restamp`, `lane abandon`, `lane gc`, delivery and worktree release already check the id first; this guards direct callers too. Reproduced by the contributor team.
+
+## [0.106.0] - 2026-11-27
+
+This release warns when work starts without the agreed check, keeps personal details out of status reports unless you ask for them, and makes first installs and clean-ups safer. From this release, `agenttalk task` prints advisory warnings when a design, build or fix order has no answered challenge behind it, uses an exemption outside the fixed list, or has run past its agreed time or two fix rounds without a recorded decision; it never refuses the order. `agenttalk overview --drift` shows the same picture for the whole team. Status reports and capacity lines now leave out folder paths, the project ID and account details by default. The setup brief and the user manuals now install the same release as the README, the first `agenttalk doctor` run reads less like a failure, and the README says what to do when a Windows security policy refuses to start agenttalk. A seat that starts slowly is no longer refused. When Git cannot check a folder, clean-ups and the checks that close a piece of work now say "unknown" or stop with repair steps, instead of calling it clean, and clean-ups no longer remove a folder that another piece of work still uses.
+
+After upgrading, preview the skill update with `agenttalk install-skills --dry-run --force`, back up any local edits you want to keep, then run `agenttalk install-skills --force`. The plain command keeps files that differ, so it cannot refresh changed skills. This release changes several skills, including the challenge skill, so every seat needs the update. A script that reads the folder path or project ID from `agenttalk status --json` now needs `--show-personal`.
+
+### Added
+
+- **Drift visibility: warnings when work is ordered without a challenge, and a read-only report (#923).**
+  Teams sometimes did more work than was agreed. `agenttalk task` now prints advisory lines before it stores
+  a design, build or fix order that has no answered challenge verdict behind it, an exemption outside a fixed
+  list, or a work item that passed its agreed time allowance or two fix rounds without a recorded decision
+  (`narrow`, `stop` or `continue`). Nothing is refused and delivery is unchanged. `agenttalk overview --drift`
+  shows the same picture for the whole store. The time shown is elapsed task-hours, a proxy that includes
+  waiting, not effort. The check reads the store once more: about +0.4 s at 5,000 and +2.1 s at 20,000
+  messages (medians); a stored index is the follow-up if that hurts. Older orders are shown as unknown. Both copies of the challenge skill describe the
+  new meta keys (`allowance`, `decision`, `decision_reason`).
+
+- **The lead setup brief explains how to run a Claude seat in a strict permission mode (#826).**
+  Before this, the brief said that a wrapped Claude seat runs with no approval prompts and no
+  sandbox unless you choose another mode, and left the rest to the team. Now its step 10a gives a
+  starting set of allow and deny rules for Claude Code's `dontAsk` mode, based on one that another
+  team built and tested on Windows with Claude Code 2.1.326 and agenttalk 0.105.0 (issue #823).
+  It covers the rule for the agenttalk command a strict seat is given (the interpreter's path
+  written out, with the rule the wrapper prints from #828 on, and the older `PATH` workaround for
+  versions before it), the rule that lets a seat write its reply drafts (with the two-slash form
+  for absolute paths on Linux and macOS), which settings files Claude Code adds together, how a
+  strict seat gets its own rules when its launch does not load `CLAUDE.local.md`
+  (`--append-system-prompt-file`), and how to test your own rules. Every statement about Claude Code says whether the other team reported
+  it, agenttalk's maintainers measured it, or Claude Code's documentation says it. It also says
+  what such rules cannot catch: git options and settings that write or read files or start a
+  program, `git branch` changes, reads that name no file such as `grep -r`, and agenttalk's own
+  `--file` option, which reads any file the account can read even when shortened to `--fi`
+  (#827). It is a guardrail, not a sandbox: anything the rules allow runs with the user account's
+  full rights, and only a separate account, virtual machine or container keeps the account's
+  secrets and the seats' settings files out of their reach.
+  Steps 4 and 5 gain two short notes: the user account's own Claude instructions reach wrapped
+  seats too, and on Windows the process number the start script saves belongs to a launcher.
+
+### Changed
+
+- **Status hides personal paths and project ID by default (#870).** `status --json`
+  omits `root`, `project_id` and `hmac_key.path`, so scripts reading those keys must
+  use `--show-personal` to recover them. Text marks them hidden. The option also
+  replaces the unreleased `--show-account` on status and capacity. Home and external
+  local app-data paths in status free text are replaced by placeholders by default.
+  The text `powershell:` line hides its path; JSON omits `powershell_host.path`,
+  `.identity`, `.project_id` and fields outside its allowlist. The project root outside
+  home and the project ID are replaced in free text as well.
+- **Capacity headings now omit account identifiers by default.** This makes routine
+  output safer to share. To see the operating-system login and home-folder fingerprint
+  as before, run `agenttalk capacity --show-personal`. The same protection now covers
+  `agenttalk status --json` (#867). A malformed account is not shown in the default capacity heading.
+- **Status JSON no longer exposes account text by default (#867).** Each capacity
+  reading with an account now has `account_group`, the sorted seats sharing it,
+  instead of `account`; a script reading `account` now finds the key missing. To keep the old account text, use `status --json
+  --show-personal`; to group seats, compare `account_group`. Budget readers need
+  no change. The store itself records the login, so review it before sharing it.
+- **Reopening a close now checks the revision against the checkout.** Git must
+  resolve the requested revision and show it as HEAD, including when the close
+  keeps its existing revision. A missing checkout, unavailable Git, unresolved
+  revision, or different HEAD stops reopening without changing the record.
+  Reopening without `--revision` checks cleanliness again, so a previously clean
+  close can go on HOLD. A store outside a Git checkout can open with a full pin,
+  but cannot reopen. Check out the revision in the checkout that holds the store,
+  or pass `--revision` with its current HEAD. The HEAD check runs just before
+  the close lock is taken, so a checkout moved in that gap is not caught.
+  The close record also distinguishes unknown cleanliness from a checkout not
+  shown clean, and the hold message no longer calls an unchecked checkout dirty.
+
+- **A Windows Git write timeout now always says that Git's own programs may still be running (#791).**
+  When a changing Git command runs past its time limit, agenttalk tries to stop the Git launcher and does
+  not stop the programs Git started (for example a content filter), so on Windows the error now always adds
+  that Git or a program it started may still be running and that you should wait before retrying or
+  cleaning up. It no longer says the command "was killed" on Windows, because at most the launcher was
+  stopped and even that is not confirmed. The same warned timeout error is raised when stopping or
+  collecting the launcher itself fails after the timeout (for example a broken pipe), so lane setup still
+  recognises the timeout and keeps its checkout. No program (such as `taskkill.exe`) is launched while this
+  is handled. Pressing Ctrl-C at any point during the timeout handling now makes a best-effort attempt to
+  kill and reap the launcher, step by step (it may not succeed if the kill and the reap keep failing), and
+  raises the original interruption; a failing clean-up step or a second Ctrl-C from the keyboard is not
+  meant to replace it (best effort, with limits stated in the code); this stronger clean-up applies on
+  every platform, while the timeout message itself is unchanged outside Windows. A partial checkout or lock may still need recovery. Stopping the programs Git started on a time-out is done in the next entry (#907).
+
+- **On Windows, a Git write that runs out of time now stops the programs Git started too (#907).**
+  A changing Git command is now started inside a Windows job of its own: a group that Windows keeps the
+  list of itself, which every program Git starts (hooks, content filters and their children) joins. If the
+  command runs past its time limit, agenttalk stops the whole group in one step, collects the launcher, checks
+  that nothing in the group is left, closes the group, and only then says that Git and the programs in its
+  Windows job were stopped. If the group could not be made, or Windows would not put Git in it, or it could not
+  be shown empty, the error keeps the earlier warning that a program may still be running. If the paused Git cannot
+  be let go (a missing, failing or refused system call to resume it), the write now fails to start instead of running
+  Git as the earlier code did; the paused Git is stopped and nothing is left running. A normal run is never stopped:
+  nothing in the group ends with it, so a helper that Git starts on purpose, such as its file-system monitor, keeps running.
+  A program in the group that asks to break away from it stays in it. Nothing is launched while the time-out is
+  handled, and no process list, process id or start time is read to decide whom to stop. With a job, all of the
+  time-out clean-up shares one 30 second limit (a count read after that limit has passed is not taken as proof,
+  and an interruption during the start, right after Git was let go included, or during the time-out handling still
+  stops the job); a write without a job keeps
+  the earlier waits. If the clock reading that starts that shared limit itself fails with an ordinary error, the write ends
+  with its own time-out error and the earlier warning, as for any other failure of the clean-up, instead of failing with an
+  internal `AttributeError` (the final check was asked for a limit that did not exist; fixed in round 13). A program that another process starts on Git's behalf (a
+  service or a scheduled task) was never in the group and is not covered. A partial checkout or a Git lock may
+  still need recovery.
+
+- **The release checklist now names the README as the only install pin.** Since the user manuals
+  stopped carrying their own install line (#835), step 1 of the release ritual in
+  `docs/ROLES-SKILLS-PROCEDURES.md` still said to update one in the new user manual, which a test now
+  refuses. It now says to update the README's install line and its link to the lead setup brief only.
+  Wording only.
+- **Windows test jobs in CI may now run for 360 minutes instead of 330.** Between 16 and 18 November,
+  18 Windows test jobs were stopped at the 330-minute limit without a single failing test, so pull
+  requests waited for reruns. 360 minutes is the most GitHub's hosted runners allow; the 9,000-second
+  limit for each test group inside the job is unchanged, and splitting the Windows job is the follow-up
+  (#378). The evidence is recorded in `windows_timeout_reason` in `dev-gate.json`.
+- **Each Windows test leg in CI now runs as four jobs instead of one, so none comes near GitHub's
+  six-hour limit (#378).** Before, one job ran the whole suite from the source and then from the built
+  wheel, in two groups each, and took up to six hours; four pull-request legs were stopped at that
+  limit with no failing test. Now each job runs one of those four pieces. The longest piece took
+  107.5 minutes in a sample of 37 master runs (12 to 21 November) and 116.4 minutes in this
+  change's first CI run, whose longest job took 119.75 minutes; each job may run for 165
+  minutes. The required `dev-gate aggregate` check expects all four pieces of every Windows leg.
+  It fails when a piece is missing, doubled or from another commit, when the two pieces of a mode
+  do not add up to the whole suite, or when the two wheel pieces tested different wheels. Linux
+  and macOS are unchanged.
+  `agenttalk dev-gate --ci-leg windows/<python> --part <part>` runs one piece.
+- **macOS test jobs in CI may now run for 120 minutes instead of 90 (#378).** On 23 November
+  2026, eight macOS jobs on master and three pull requests were stopped at the 90-minute limit
+  without a failing test, while passing macOS jobs took 81 to 89 minutes; these stops caused
+  repeated reruns and held merges. The test run's own limit inside the job (7,200 seconds) is
+  unchanged, and Linux keeps 90 minutes.
+- **The coding skills now say to use the seat's pinned runtime when there is one.**
+  The craft-code, refactor-code, fix-ci and assurance-scan skills said to run
+  `python -m agenttalk ...`, which runs whichever Python is first on the path. Each now states
+  one rule: when `AGENTTALK_PY` is set, run agenttalk commands with
+  `"$AGENTTALK_PY" -m agenttalk` in Bash or `& "$env:AGENTTALK_PY" -m agenttalk` in PowerShell,
+  and otherwise use the form your project's agent manual gives (`python -m agenttalk`
+  under Codex, `agenttalk` elsewhere). The Claude lead skill's two lane lines use the plain
+  `agenttalk` it uses everywhere else. A reader without a pinned runtime sees no change. This
+  is wording only: a command form cannot say which release a runtime is, so nothing here
+  changes the version that runs.
+- **The skill lint now checks the rule.** A plain module form (`python`, `python3` or `py` with
+  `-m agenttalk`, with any spacing, in a code block, in a continued command or in text) is flagged
+  in a Claude skill, and in a Codex or devkit skill unless that skill states the rule itself: when
+  `AGENTTALK_PY` is set, give the pinned invocation in either shell, and otherwise the form the project's agent manual gives. A mention
+  of the name, or the name in a comment, does not count. The lint's ignore comments work as they
+  do for the command check.
+- **A team with only one AI vendor now has a written way to review and merge.** The merge gate
+  said the approving read comes "from another vendor when one is available". Read literally, a
+  read by the builder's own vendor passed whenever the other vendor was missing, with no limit,
+  no label and no later check. Now the procedures, the contributing guide, the README, the
+  review playbook, the assurance and secure-coding pages and both lead skills give one rule. The read still comes from another vendor by default. When none is
+  available, the lead waits if the change can wait; otherwise uses a second team's read by
+  another vendor; otherwise a same-vendor read by a fresh reader who had no part in the change,
+  backed by CI and, for code, a test that fails before the change plus deliberately broken
+  versions the tests must catch. Such a GO carries `review_independence=same-vendor` on the
+  reply and on the pull request, and another vendor reads the change again when one is
+  available. It is never enough for money or paid spend, security, credentials or privacy,
+  deletion or another irreversible step, a release, the settings of the automatic checks (CI
+  workflows, linters, scanners and secret-scan settings), or this review rule and the shipped
+  instructions that state it; with no other vendor at all, those need the operator's recorded approval. Nothing in the code
+  enforces this. Run `agenttalk install-skills` after upgrading so that your lead gets the new
+  text.
+
+### Fixed
+
+- **A failed list of checkouts is now "unknown", not "zero", in the janitor and in `doctor` (#901).** When Git could not list the registered checkouts (Git missing or not runnable, a failed or cut-short answer, text that cannot be read), the report printed `registered worktrees: 0` as if it were a fact, and the sweep treated the folders of a failed list as free to remove (a link could still be unlinked, and an empty sweep still pruned). Now the report prints `registered worktrees: unknown (<Git's reason>)` and an unknown dirty count, still lists the folders it can safely find, and says what to do: fix Git for that repository, review the `safe.directory` setting for one you trust, or upgrade Git (the list needs Git 2.36 or newer, with `git worktree list --porcelain -z`). `janitor --apply` then keeps every folder, links included, commits nothing, prunes nothing and exits 1, even when there is nothing to remove; the count after the prune says `unknown` and fails the sweep when it cannot be read. Git's own words are shown on one line, cut, with control characters written out. `agenttalk doctor` warns that the checkouts could not be checked instead of staying silent, and in its JSON output `scratch_hygiene.data.outside_worktrees` is `null` (not `0`) in that case; a list that can be read gives the same number as before and no key is added or removed. The report, the sweep's first list, the store fence and doctor now share one reading of the list; nothing retries it or falls back to the older text form. A Git that fails to run in any way is an unknown list like the others (before, such a failure that was not a system error stopped the command with an internal error instead). The janitor sets no time limit on Git, so a Git that hangs still makes the janitor and `doctor` wait (#931). The report still exits 0 when it gives a useful partial report and no scan root had an access error; an access error gives 1, `--apply` with a failed item gives 1, and a refusal by the store fence before the work starts gives 2; a refusal during `--apply` (at the sweep's later checks, or at the count after the prune) fails the sweep with 1 and the report and its summary are still printed. The check made at the delete still looks only at the checkouts under a folder, so a checkout registered after the first list whose path contains the folder, or registered during the delete itself, is not seen.
+
+- **The setup brief installs the release the README installs, and the README says what to do when Windows refuses
+  to start agenttalk (#716, items 6 and 7).** Before this, the brief's step 2a still installed v0.101.1. Now it copies
+  its tag from the README, and its record of the v0.101.1 checks is unchanged. If a policy such as Device Guard refuses
+  `agenttalk.exe` or `pip.exe` (exit code 4551), the README now says to keep using the `python -m` forms.
+
+- **Windows process-list failures now stop supervisor operations (#905).**
+  Selecting or validating the PowerShell host, preparing or committing its scheduled task, and claiming the supervisor now stop with exit 3 and name the failing Windows call if Windows cannot list processes, even where the list is not needed.
+
+- Three journal tests now allow a slow writer to finish before checking its events, and check the close ended cleanly (#906).
+
+- **Close checks no longer report hidden submodule work as clean (#796).**
+  Ordinary closes hold and acceptance closes are refused when submodule work cannot be checked; close now explains the hold.
+
+- **Closes now hold and show repair steps when their saved checkout cleanliness is damaged (#798).**
+  If the saved record cannot say whether the checkout was clean, the close stays on HOLD and shows repair steps,
+  even when its saved review requirements are damaged too.
+
+- **Closes also hold when saved isolation or dirty-artifact fields are damaged (#809).**
+  A damaged field no longer waives isolation or counts as a recorded diff; the close names how to start again.
+
+- **Reopening a close no longer records a checkout as clean when Git cannot check it (#810).**
+  The close instead records the checkout as not clean and warns that Git could not check it.
+
+- **Opening a close no longer records a checkout as clean when Git cannot check it (#862).**
+  Teams whose store is outside a Git checkout will see ordinary closes hold until they record a diff artifact.
+
+- **A dead letter can no longer be requeued twice by accident (#891).** Previously, rerunning the command for a message, review result or other reply, rescind, end, or task or review request without a request ID exited 0 and sent another copy; now a repeat for every kind exits 2 and names the first copy. When that copy is still found, the refusal says the dead letter was “already requeued as” the copy and says where it is. When the record says the copy was published but it is no longer found, the refusal names the record and copy, says it “was published,” and says the copy is no longer in the places the store keeps; this also exits 2. An incomplete claim from an earlier store session has different wording. A live task or review request with the same request ID, or an unreadable record, also causes exit 2. Scripts should account for these forms rather than matching only “already requeued.” To send deliberately again, pass `--again --reason TEXT`; the reason is recorded. A task or review request with a live copy of the same request ID remains blocked even with `--again`. An older non-opener dead letter, or a dead letter of any kind with no request ID, requeued before this change has no record, so its next requeue is accepted once before later repeats are refused. Scripts that deliberately repeat the command need the new flags.
+
+  An interrupted deliberate repeat keeps its earlier copy and reason in the requeue record, so a plain retry is refused when an earlier copy exists. Older versions ignore these optional record fields and cannot provide that protection. Retry advice after a reset keeps `--again` and its reason. Printed retry commands name the store with `--root`, even if the original command did not; refusal advice puts the command on its own indented line without a trailing full stop. A retry suggested for a different copy does not carry the original item's override.
+
+- **The ordinary clean-up (`janitor --apply`) now keeps a checkout that an active lane, a launch or supervisor record, or a running lane session still uses, and says why (#858).** The release step already refused such a checkout, but the routine sweep removed it right afterwards, so a lane that was still working lost its folder (its commits and branch stayed in Git). The sweep and the plain report now apply the release step's activity rules to every registered checkout a candidate would take with it: the report shows `REFUSED (kept)` with the reason, a folder holding several checkouts is kept whole when one is in use, nothing is committed to a kept checkout, and a record that cannot be read or placed keeps the checkout and says so. A kept checkout is an expected refusal, not a failure; a check that itself fails is reported as FAILED. `--apply` reads the records again, holds the lanes' occupancy claims through the work-in-progress commit and the delete, compares the checkouts under the folder with the ones it checked (a folder that held none too), and then, holding the lane writers' lock through that folder's delete, makes its last read of the records and claims any lane that names a checkout only by then. The plain report lists every kept checkout, even past the 15 it lists by age. The comparison at the delete reads Git's list of checkouts as the bytes Git wrote (NUL-separated), not as text decoded with the console's encoding and split into lines, so a checkout registered under a name with an accent, a non-Latin letter or a line-separator character is seen like any other (before this, such a name read as a path that does not exist and the checkout was deleted with its unsaved files); a list that cannot be read reliably keeps the candidate as FAILED, not checked. Every refusal because something uses a checkout now ends with what to do next: leave it until what uses it has finished (or the record that names it is retired), then run the sweep again. When Git cannot list the registered checkouts at the delete, the sweep now keeps the candidate and reports it as FAILED (exit 1) instead of reading the failed listing as "none registered"; so the sweep now keeps every candidate when Git cannot list its checkouts (links aside); each one is reported as FAILED with the reason and what to do: fix Git for that repository, then run the sweep again. The report lists these under their own heading and never advises removing them by hand (the "look at each one, then remove it yourself" advice stays only for a candidate that was fully checked and whose delete itself failed; a candidate whose path changed since it was found, or whose checks did not complete for any reason, counts as not checked). When the report's own strict listing of the checkouts fails (so its list comes from the older reader, which turns a name with an accent or a line-separator character into a path that does not exist), the sweep decides nothing from that list: every candidate that is not a link is kept and reported as not checked (fix Git for that repository, then run the sweep again), and the preview says so. Before this, a checkout with such a name that held the candidate (a task folder inside it) was not seen by the check for a candidate inside a registered checkout, and the unsaved files in that folder were deleted. The sweep's search for what to remove now decides which checkouts belong to the repository from that same exact list (it used the older text reader, so a separate clone sitting at the name that reader made of a registered checkout, such as `cafÃ©` next to `café`, was taken for the registered checkout and removed with its unsaved file); that clone is now refused and kept, and with no usable list nothing under `.worktrees` is offered. A recorded path that was absent when the records were read is looked at again by its exact name just before the removal: on Linux and macOS a trailing backslash belongs to a name, so such a name is no longer watched as if it had none, and a link to the checkout created under that exact name in the meantime keeps the checkout. On Linux and macOS, a checkout whose folder name ends in a backslash is still named by a record that names a child that is not there below it (the check turned that backslash into a slash and placed the child beside the folder instead of below it, so the checkout could be removed while a record named it). A checkout registered at the root of a drive (such as `c:/`) or at the filesystem root (`/`) is likewise still named by a record that names a folder inside it (the check looked for children under a doubled slash, so every folder in the drive read as unrelated and the checkout could be removed while it was in use). Under a store fence, the check of where the registered checkouts are now covers the exact paths that the report, the sweep and a release go on to probe (the older text reader cut a name containing U+2028 short, to a path that does not exist, so a registered link with such a name that led outside the fence passed the check and `git status` could rewrite an index outside it); a list of registered checkouts that cannot be read reliably under a fence now refuses, in every mode. Every later reading of that list (the sweep's last look before a removal, and release's own readings) refuses a registered path outside the fence the same way, before the janitor or release probes it, so a checkout registered outside after the first check is refused instead of probed (the fence's own path resolution can still follow a link on the way to a refusal, for a registered name that is a link to an outside folder; that is #913). Under a fence, a path that a lane or launch record names is fenced before anything looks at it, the repair advice for a damaged lane row included (it used to look at the row's other saved path first): a path outside the fence (a network path included) keeps the checkout, and the report says that the record names a path outside the fence, instead of reading the path as unrelated; a path that is inside as written but is a link leading out is refused by the fence's own check, which resolves it first (#913). The release's look for the other names of the origin's hard-linked files (run by `--release` and `--release-report`) no longer resolves a link inside the fence: a new keyword of `store.check_second_names` (`follow_links`, true by default, so every other fenced command works exactly as before) lets the walk pass over a link, never follow it, and only the release asks for that; the verdict is the same, shown by a test. A checkout whose name has a line-separator character reaches that look too (master refused such a name, because it read it cut short; the exact reading of names, which stays, lets it through to the look); that came with the exact reader and is closed here. The release also refuses an origin outside the fence, or a network path, from the path as written, before anything resolves it. When the fence refuses a path after the preflight (a checkout registered outside the fence in the meantime, or an activity record that names a path inside the fence which is a link leading outside), the sweep now stops there: it runs no further candidate and no `git worktree prune`, reports it, and exits 1. A record path is refused in one of two ways, with two outcomes (adopted by the maintainers' lead's message of 2026-11-25 02:18 UTC): refused during a look (the path was inside the fence as written, the fence resolved it and it led outside) stops `--apply` as above, and `--release` keeps the checkout; refused from its text alone (outside the fence as written, or a network or UNC path, never looked at) keeps that checkout and the sweep goes on, `--release` keeps it too. `--apply` decides only on its own read of the records: a refusal by the fence in that read stops the sweep whatever the report's preview saw earlier. Not changed: the rules for what a release accepts, the lane and record formats, and the checks of links, ignored files and nested content. A record is evidence of use, not proof that a process is running; a checkout Git does not list is not covered, and a rename by another program in the instant before the delete cannot be stopped by a path check. A lane record whose id is not a safe lane id keeps the checkout it names, on release and in the sweep, before anything claims its lane, so the lane's occupancy file can never be made outside the store.
+
+- **The janitor's release no longer removes a checkout that a launch or lane record names through a link it cannot follow (#853).** `janitor --release` compares every path in the lane, supervisor and launch records with the checkout. On Windows a folder link (a junction) that is locked or not allowed to be read used to give a half answer that still looked like an unrelated folder, so a record naming the checkout through such a link did not stop the removal. Now the paths are resolved strictly: one that cannot be placed keeps the checkout, says which record and which field could not be checked, and does the same in the preview. A folder that is really gone, however deep, an unrelated folder and a record of a retired lane behave as before; a link whose target is gone, or a file where a folder should be, is not taken as proof that a path is absent. A name that was read as absent is looked at again just before Git removes the checkout, and one that exists by then keeps it. That second look also covers lanes that have ended (delivered or abandoned) and the checkout paths they keep for a session that is still running: the last read before the removal reads every lane again, so a session on an ended lane whose saved folder appears as a link to the checkout at that moment keeps the checkout, and the message says to run the release again. Technical: `_names_checkout` uses `lanes.canonical_host_path_checked` through a new `_placed` that also places a path with more than one missing part.
+
+- **A swapped folder can no longer redirect the delete of a delivery's prepared copy (#843).** When a lane delivery finishes, agenttalk deletes the prepared copy of the delivery record. It checked that the two folders holding it were real folders and then deleted by name, so a program of the same user that swapped one of them for a link in that instant could make the delete remove a file of the same name somewhere else. The delete is now made through the two folders held open after the check (relative to them on Linux and macOS; on Windows by holding both so they cannot be renamed and deleting through their real path), so a swap has no effect. Where that cannot be done the copy is left in place, with the same message as before. This makes the statement in the #771 entry below, that the prepared copy is never removed through a linked or junction folder, true without that narrow gap. Technical: `lanes._remove_in_managed_folders`, used by `_lane_remove_prepared`.
+
+- **Three first-run messages now say what they did (#829).** `roster set-model-vendor` printed the same
+  line for every seat; now it names the seat and the change, for example "roster: worker model vendor
+  set to openai (operator-configured, not provider attestation)." or "... cleared ...", so a script
+  that sets several seats can tell them apart. `install-skills --claude-only` and `--codex-only`
+  installed the dev-discipline pack into both the Claude and the Codex skills folders without saying
+  so; now their output adds one line that says this and that `--no-devkit` leaves the pack out, and
+  their help says the same. With `--devkit-only` the line says instead that the flag has no effect.
+  What gets installed is unchanged, with one exception: `--devkit-only` together with `--no-devkit`
+  used to install the pack anyway, and is now refused before anything is written, because the two
+  contradict each other. A Claude seat with no capacity reading
+  yet read like a fault: `status` showed `capacity=unknown(claude_source_not_configured)` and
+  `capacity` said "Claude capacity source not configured", even for a seat that had simply not had its
+  first turn. Now `status` shows `capacity=unknown(no reading yet)`, and `capacity` explains that a
+  new seat usually gets a reading after its first turn and when to set up a status line. The reason
+  code `claude_source_not_configured` is unchanged wherever programs read it (`status --json`, the
+  capacity file, the dashboard data), and the dashboard page still shows the code as it is (issue
+  #824, items 1 to 3).
+
+- **A strict-mode Claude seat whose Python sits in a folder with brackets now gets the full-path form too.**
+  Since #828, a Claude seat in a stricter permission mode is told to run agenttalk through the full path
+  of its Python, but a path with `(` or `)`, such as one under `Program Files (x86)`, fell back to the old
+  form, which such a seat cannot run. A live Claude Code in `dontAsk` mode was tried with the rule for a
+  path holding `Program Files (x86)`: it allowed only that exact command, the same as for a path without
+  brackets. So the wrapper no longer refuses brackets. It still refuses a `*` (a rule reads it as "any
+  text"), characters that are unsafe inside double quotes, and a path that is not an existing full path
+  (#860).
+- **`agenttalk doctor` no longer calls the PowerShell host check "not needed" while a seat that left the
+  team list may still run a continuous Codex wrapper.** Retiring, renaming or removing a seat leaves its
+  health marker behind, and its wrapper may still be running. Doctor now reads those markers too: a
+  continuous Codex marker of a seat that is no longer on the roster keeps the missing-PowerShell error,
+  names the seat with "(not on the roster)" and says which marker file to remove once no wrapper runs for
+  it. A marker that needs no host still gives N/A, and one that cannot be read gives "could not check"
+  (#847, #869).
+- **The skills check now reads the pinned-interpreter rule correctly (#801, #861, #864,
+  #865).** The check tells whether a skill states the rule "when `AGENTTALK_PY` is set, use the
+  pinned command; otherwise the plain one" before it shows the plain `python -m agenttalk` form.
+  It was fooled in four ways, which are fixed. A "do not" after the pinned command ("must not be
+  used") now stops the sentence from counting as the rule. A command split over two lines (a
+  Bash backslash or a PowerShell backtick) is read as one command. A period inside a code span
+  (such as `-m agenttalk.assurance` or `reply.md`) no longer ends the sentence early, and a
+  period right before a closing quote or bracket now ends it. A Windows drive path, including
+  the drive-relative kind like `<drive>:file`, no longer counts as the end of a sentence part.
+  The bundled skills are unchanged: the check gives the same answer for all of them.
+
+- **One message file nested too deeply no longer stops every command (#874).** A file in the message
+  folder holding JSON nested so deeply that Python cannot read it used to stop `status`, `doctor`,
+  `threads`, `drain`, `recv`, `send` and `prune --invalid`, the dashboard's message list, checkpoints and
+  the archive step with a Python error, so one damaged file stopped the whole team from talking. Now
+  such a file is treated like any other invalid message file: the good messages beside it are still
+  delivered, `send` works, and `status --json` lists it under `invalid_messages` with the reason
+  `invalid JSON: nested too deeply` (the same `invalid JSON` start as before, so the
+  `message_json_invalid` code is unchanged). `prune --invalid` moves it into the quarantine folder
+  like any invalid file; it never deletes. The same fix covers three more readers that had the same
+  weakness: `dead-letter show` (prints `<unreadable payload>`), `dead-letter requeue` (refuses, and
+  publishes nothing, for a damaged stored message, or for a damaged requeue record of a task, which an explicit
+  `--again --reason TEXT` replaces, a too-deep record included) and the note file that
+  `dead-letter list` reads beside a dead letter (the letter is still listed). No exit code and no
+  `--json` shape changes. Not changed here: the message scan has no file size limit
+  (checkpoints do), and a message that parses but has a deeply nested field is handled as before.
+
+- **A wrapped Claude seat in a strict permission mode can now send its replies by command (#828).** In a Claude
+  Code mode other than `bypassPermissions` (`dontAsk` was measured), a command that starts with a
+  variable is refused even when an allow rule matches it, and the wrapper told every Claude seat to run
+  `"$AGENTTALK_PY" -m agenttalk ...` (issue #822). Before this, such a seat could not reply, report
+  progress or send by command. Now the wrapper writes the Python interpreter's full path into that
+  seat's instructions (`"<path with forward slashes>" -m agenttalk ...`), tells it to use the Bash tool,
+  and prints at start the allow rule the team can add, for example
+  `Bash("<env>/Scripts/python.exe" -m agenttalk *)`. The wrapper never adds the rule itself: in a
+  strict profile the team decides what a seat may run. Seats in the default `bypassPermissions` mode,
+  and Codex seats, see no change. A strict seat keeps the old form when the interpreter's path is not
+  an existing full path, is not safe inside double quotes, or holds a character that has a meaning in
+  the printed rule. Those characters are `*`, which a rule reads as "any text" even inside quotes, so
+  a path such as `/opt/pinned*/bin/python` would let the rule allow other programs too, and `(` and
+  `)`, which enclose the rule. The source is Claude Code's permissions page
+  (code.claude.com/docs/en/permissions, "Wildcard patterns"). Not changed here: the skills (they keep
+  their `AGENTTALK_PY` rule), the supervisor's own resume rule `Bash(agenttalk *)`, the PowerShell
+  forms, and the lead setup brief (#826 changes it).
+- **A settings file nested too deeply no longer crashes agenttalk (#846).** A team
+  configuration or PowerShell host selection file holding JSON nested so deeply that
+  Python cannot read it is now reported as damaged: doctor names it and goes on with its
+  other checks, other commands print one line and stop, and `init --force` can repair
+  such a configuration.
+
+- **Cleanup keeps files that Git has been told not to check (#794).** Lane cleanup
+  and the scratch janitor keep checkouts when Git could be hiding tracked work,
+  including unedited files marked assume-unchanged or present skipped files. Files
+  omitted by ordinary sparse checkout pass this new check. Both cleanup paths also
+  keep submodule folders with content, even when Git has not initialized them;
+  the janitor does not try to save nested work in a parent WIP commit. Inspect and
+  save the work before clearing flags or removing a submodule yourself. Deliberately
+  assumed files, including projects using `core.ignoreStat=true`, make live-checkout
+  close HOLD without a dirty artifact, even from a store below the Git top-level,
+  until inspected and the flags cleared, or a truthful dirty artifact is recorded.
+  Status now shows submodule changes hidden
+  by project settings: even one untracked build file can cause close HOLD; clean
+  the submodule or record a truthful dirty artifact. Scratch release keeps its
+  existing stricter rules.
+
+- Sending while the store is reset now stops cleanly if its prepared message was removed, without leaving a missing message in the new session's history (#772). Send it again after the reset finishes; for any dead-letter kind, retry the same requeue command to keep its original correlation; the advice preserves an explicit store root and prints the command separately. A refused prepared send ends with these codes (already so since 0.105.0, now documented and tested): `send_rejected` for a web-intent send, and HTTP 409 `lead_chat_send_rejected` for a lead-chat send.
+
+- **`lane assign` reads a relative `--worktrees-root` from the store folder, wherever you run it (#788).**
+  Before, running `lane assign` from a subfolder with a relative `--worktrees-root` could fail
+  with an unclear message ("could not read worktree toplevel"), could leave a folder with
+  agenttalk's marker file in the wrong place, and a path with `../` could slip past the check
+  that the folder lies inside the store folder (the folder that holds `.agenttalk`). Now a
+  relative folder is always read from the store folder, every step and Git use that same
+  folder, and a new lane records it as a full path. A folder outside the store folder is
+  still refused, now checked against the right folder. Before anything is created, lane
+  assign now refuses a `..` path component or a folder whose location cannot be established
+  (for example one it may not read, or a broken link).
+  On Windows it also refuses path components made only of dots and spaces or ending in a
+  dot or space (except a single `.`), paths that depend on a drive's current folder or on
+  the current drive
+  (such as `C:x` or `\x`), and device, extended or stream spellings (such as `\\?\C:\x`
+  or `lanes:x`). These refusals apply to full paths too. Existing lanes are not changed.
+
+- **Lane cleanup checks the intended checkout and protects new files during removal (#782).**
+  When agenttalk removes a lane's folder, Git itself now also looks for new files, even if
+  the project normally hides them. A damaged checkout stays in place. If the folder is
+  already gone, Git is allowed to clear its record; the existing lane checks still decide
+  whether a removal is attempted.
+  If a new file appears between agenttalk's check and Git's removal check, the folder is kept.
+  After a failed lane setup, cleanup also clears Git's record of a checkout whose folder
+  is gone and the record still identifies that lane's branch, so the lane can be assigned again.
+  A locked checkout keeps its branch whether its folder is present or gone, and the message
+  explains how to unlock it before removal, after waiting for any timed-out setup to stop.
+  Cleanup leaves a folder alone if it cannot confirm that the checkout belongs to this
+  lane setup. It also keeps the lane branch while any other checkout is using it.
+  If another Git process changes the checkouts during this cleanup, a folder or branch
+  may stay behind and need manual cleanup; follow the message's steps where provided.
+  Git's own checks prevent this cleanup from removing a checkout with uncommitted changes
+  or new files that Git does not ignore, or deleting a branch that is checked out. Two
+  narrow cases remain (#792): if another process swaps a different clean checkout into the
+  planned folder at the moment of removal, that checkout's ignored files can be removed.
+  If the lane branch moves to a new commit between the tip check and deletion, that commit
+  can be left without a branch; it can still be recovered using its commit id.
+
+- **New files count as unfinished work even when Git hides them (#780).**
+  Before, a Git setting could hide files that had not been added to a commit,
+  so `close open` or `close reopen` could record the folder as clean. They now
+  record it as dirty. The scratch janitor also checks for these files before
+  cleanup and after its work-saving commit, so work left behind is not mistaken
+  for a clean folder.
+  Lane abandonment, garbage collection and cleanup after delivery also keep a
+  worktree that has uncommitted changes or new files, even when Git hides them.
+  If a failed lane setup leaves its folder in place, it keeps the lane branch too
+  and explains how to clean up. If no folder or checkout record was created, cleanup
+  still deletes the unused fresh branch so the same lane id can be assigned again.
+  A timed-out setup keeps its folder and branch because a hook may still be running.
+  Its recovery note explains when to rebuild an incomplete index and clear a leftover index lock,
+  then restore only missing tracked files without overwriting existing files. After removal,
+  an unreadable checkout list keeps the branch and the note reports that the folder was removed.
+  The branch steps check the tip against the full recorded base commit before forced deletion,
+  so a base not merged into the main checkout can be retried; the note prints its commit id.
+  Other changes can still block ordinary removal; force removal is a manual
+  choice only after inspecting the folder, saving work and explicitly confirming its deletion.
+  If your project used that setting to hide its agenttalk store, add `.agenttalk/`
+  to `.gitignore`; otherwise closes will now HOLD while those files are untracked.
+
+- **Running doctor in a folder that is not set up leaves it untouched (#769).**
+  The PowerShell check no longer creates a store lock there, so a later run in a
+  child folder still checks the child. Its result and exit code stay the same.
+  If an earlier doctor run left a `.agenttalk/` folder containing only
+  `.powershell-host.lock.generation`, you can safely delete that folder: it
+  holds no messages or roster, but can still make folders below it look like
+  part of the same project. Do not delete it if it contains anything else.
+
+- **A committed delivery with a damaged checkout path can finish publication (#771, part of #729).**
+  Retrying `lane deliver` publishes the existing evidence and leaves cleanup pending,
+  without using the damaged path. (One shape is the exception: a delivery committed with a
+  relative worktree path and no absolute canonical path in its saved copy cannot be
+  completed by this version. It is kept and reported instead, see below and #787.)
+  This also holds when the path was already blank or
+  relative before an older version prepared that delivery: the saved copy of the lane
+  carries the same damage, and a valid committed final is still published instead of
+  being set aside, from the folder it was made in or from any other: a blank or relative
+  saved canonical path is not read against the retry's folder, and the checkout itself is
+  still checked against Git. A saved copy of the lane whose worktree path is not a full
+  absolute path (relative, or a Windows `C:x` or `\x`) is never read against any folder
+  (from inside some other checkout that would read the wrong one). Two cases: (1) if the
+  saved copy also holds an absolute canonical path, the checkout is verified through that
+  path, from any folder, and the publication and its rollback then go exactly as for the
+  same delivery with an absolute worktree path: same checks, same refusals, same rollback.
+  The worktree cleanup after a publication is not covered by this: it still reads the
+  lane row's own path, so a relative row path is still read from the folder the retry runs
+  in there (a separate follow-up); (2) if it holds
+  no absolute canonical path, the retry changes nothing (the committed final, the pending
+  delivery and the lane row stay exactly as they were, even if another lane became active or
+  a release barrier was sent since the first attempt, because this is decided before any
+  rollback; a final that fails its integrity check is still refused as before) and says: this version cannot
+  complete this delivery; the evidence is kept; report it. Replacing `worktree_path` in the
+  lane row does not help there, because the check reads the saved copy of the lane inside
+  the pending delivery, not the row; completing such a delivery is not built yet (follow-up
+  #787). Without a valid
+  committed final, such a delivery is still refused. Once the original checkout is gone,
+  the lane can be retired with
+  `lane abandon --acknowledge-missing-worktree`; if the saved canonical path is relative,
+  repair it first (set it to the checkout's real absolute folder; removing it does not help
+  when it is the lane's only saved checkout path, because there is then nothing to
+  acknowledge), because retiring the lane does not clear it. A lane whose saved worktree path is relative
+  cannot be acknowledged as missing at all: the folder it names depends on where the command
+  that wrote it ran, which cannot be recovered. `lane abandon --acknowledge-missing-worktree`
+  then refuses and records nothing, for every spelling that is not absolute (a Windows
+  `C:x` or `\x` included, and a path of only spaces, which Git allows as a folder name: only
+  an empty value is retired directly); replace `worktree_path` with the checkout's real
+  absolute folder (if a folder with exactly that name exists where the lane ran, write its
+  absolute path) or, when the checkout is really gone and no such folder exists anywhere, set
+  it to empty text (`""`), and acknowledge again (removing the field does not help: a lane
+  with no worktree path has nothing to acknowledge and stays active). This replaces the earlier behavior, where a
+  relative path was read from the repository root and a missing folder there was
+  acknowledged. The advice for a damaged checkout field follows the lane: when a delivered
+  lane's delivery is unfinished it says to run `lane recover` first, and for a relative
+  worktree path it says to replace it before retiring the lane. A saved path that holds an
+  embedded NUL character is refused as damage in its own field, like a blank one, instead of
+  ending in a bare lookup error. `lane status` names `lane deliver` alone, not `lane recover`,
+  for a lane whose publication is finished and whose cleanup is still pending. If that
+  cleanup marker is damaged (not an explicit true or false), no command clears it, so
+  status says to set `cleanup_pending` in the lane's record in `lanes.json` instead:
+  `true` if the checkout still needs removing, `false` if the cleanup is done.
+  Every message about an existing lane's record that suggests a lane step (status, abandon,
+  deliver, recover, check, workspace, reset and the worktree release) now asks the same damage
+  check first and names only a step that runs on that state. The two early refusals of
+  `lane assign` (the lane already exists; the delivery marker is not complete) are not part of
+  this and are unchanged: for a damaged row `lane status` keeps only the
+  acknowledgement step from the damage message (it no longer adds `lane deliver`, which
+  refuses there); the record-only retirement skips a damaged saved path (blank, whitespace,
+  or with an embedded NUL) and looks at the healthy one; `lane recover` says so for a
+  committed final that this version cannot complete instead of naming `lane deliver`;
+  `reset` points at the step `lane status` prints; and the worktree release refusal keeps
+  the reason ("contains an embedded NUL character") instead of calling the path relative.
+  For a committed final that this version cannot complete, `lane deliver` and `lane status`
+  now print only that report (the evidence is kept; report it): `lane deliver` no longer adds
+  "retry the same command", and `lane status`, in its text and in its `--json` output, no
+  longer offers `lane deliver`, `lane recover` or a repair step there (also when the current
+  row was repaired since: the saved copy inside the delivery is what cannot be located). A saved path that holds a character that cannot be written to
+  `lanes.json` (an unpaired surrogate, which a JSON escape can store but the file, saved as
+  strict UTF-8, cannot hold) is refused as damage, with that reason.
+  A saved canonical path like that is refused before any save, with the repair advice for a
+  canonical path, so retiring a lane no longer ends in a bare encoding error. A committed
+  delivery whose saved worktree path is only spaces (Git allows such a folder name) is now
+  treated like any other path that is not a full absolute path: its checkout is verified
+  through the saved absolute canonical path from any folder, or, with none, the delivery is
+  kept and the same report is printed. A retired lane whose saved worktree path is only spaces
+  (or another non-absolute spelling) still blocks the checkout release, so `lane status` keeps
+  listing it, with the replace-or-empty advice, and the release refusal gives that advice
+  instead of "use a new lane id". A saved worktree path that holds an unpaired surrogate gets
+  the same hand-edit advice as a canonical one (no command can save the lane while it is
+  there), never the acknowledgement step.
+  When a lane's own saved checkout path is damaged but its other saved path still names a folder that
+  exists, the advice no longer offers the missing-worktree acknowledgement (it is refused while the folder
+  exists, and so is a plain `lane abandon` while a field is damaged): it says to set the damaged field to
+  the folder's real absolute path in `lanes.json`, then run `lane abandon`. The advice says only what was
+  found: a real folder is called a folder; a file or a link (a link is never offered as the value to set) is
+  called that, with the two ways out, both of which repair the lane's own record in `lanes.json` and leave
+  that entry alone, since a damaged record can name a file that is not the lane's (name the real checkout
+  folder in both fields, then `lane abandon`, or, with no checkout, set the field that names it to empty
+  text and repeat the command); an entry that could not be examined is said to be
+  unexamined, with the reason, and is not claimed to exist. In none of these is the missing-worktree
+  acknowledgement offered. For a lane whose delivery is unfinished it says to run `lane recover` first and
+  then repeat the command, which names what is left.
+
+- **A queued launch for a lane with a damaged checkout path is denied and archived (#771, part of #729).**
+  The next supervisor poll names the lane and damaged field without launching it,
+  so `lane abandon --acknowledge-missing-worktree` can retire the lane afterwards.
+
+- **Lane cleanup no longer removes a folder that belongs to another lane, or a file that belongs to no delivery (#771, part of #729 and #834).**
+  Three damaged-record cases could lose work or delete an unrelated file; each now stops and changes nothing.
+  A saved checkout name that is not a full path was read from the folder the command ran in when the checkout
+  was checked, but from the store folder when it was removed, so one checkout could be checked and another lane's
+  removed; the removal is now given the same full path the check read. A checkout that is not on its lane branch (it sits at the same commit)
+  is accepted as that lane's only when no other lane's record names it and the lane branch is not checked out
+  elsewhere; `lane abandon`, `lane deliver` and `lane gc --delete` all apply this. Another lane's record whose
+  checkout path is not a full path (and that saves no full canonical path) also stops the removal, and the
+  message names that lane and says to put its real folder in `lanes.json`, since that record could be naming the
+  checkout. And a delivery retry deleted
+  whatever file a damaged delivery record named as its prepared copy; it now deletes only the delivery's own
+  prepared file, never one reached through a linked or junction folder, and says that it left the file alone.
+  Two things more were closed in the same change. A checkout that another lane still lists among its earlier
+  checkouts (after a forced reassignment) now counts as that lane's too. And a removal only takes a checkout that
+  lies inside this store's folder, where `lane assign` always makes it: two stores that share one Git repository
+  (a copied store folder, a restored `lanes.json`) could remove each other's checkouts, and `lane gc --delete` could
+  also delete the other store's branch. `lane abandon`, the cleanup after `lane deliver` and `lane gc` now leave a
+  checkout outside the store folder (or in a store nested inside it) alone and say so; `lane deliver` refuses such a
+  lane before it writes anything. A lane whose checkout really is outside the store folder (a hand-edited
+  record, a checkout moved away with `git worktree move`) needs the manual exit: inspect the checkout, save its
+  ignored files, remove it with `git worktree remove`, then run `lane abandon --acknowledge-missing-worktree`.
+  The same removals also stop when the checkout holds a store of its own (an `.agenttalk` folder, in any letter
+  case, at its root or anywhere below it, which Git ignores and which would be deleted with it), and say where
+  it is. They stop too for a directory link (a junction or symbolic link) named like a store folder, and on
+  Windows for any directory link that leads out of the checkout, because some Git versions follow such a link while
+  removing a checkout and delete what it points at. The undo of a failed `lane assign` stops the same way, so a
+  store made in the new checkout by a hook is no longer deleted with it. A checkout that legitimately holds such a
+  link takes the manual exit: remove the link yourself, then the checkout.
+
+- **A blank lane checkout folder now gets a clear refusal (#729).** Commands and launches name the lane and damaged field before using its folder or changing it. Status lists the damaged lane, and the supervisor workspace map skips it while keeping healthy lanes. A relative `worktree_path` still works as before (except in a delivery that was already committed with a relative path and no absolute canonical path, which this version keeps and reports instead of completing: #771, #787), but a saved canonical path (`worktree_toplevel_canonical`) must be absolute: a relative one, including one an older agenttalk already saved, is refused by the lane commands (exit 2, and status lists the lane) until you edit that lane's record in `lanes.json`: remove the `worktree_toplevel_canonical` field (the lane then relies on `worktree_path` alone) or set it to the checkout's real absolute folder. The message names no command, because retiring the lane would not clear it for worktree release. One exception stays: a delivery whose committed evidence is already valid still finishes publication (exit 0), with its cleanup left pending: the checkout is not cleaned up and the field is left as it is until you repair it. A UNC share root such as `\\server\share` counts as an absolute path, with or without a trailing slash. Every recovery command names the lane you selected, never the id written inside its record. The record-only abandon option retires acknowledged damage without deleting a checkout; status stops repeating the advice and unrelated checkout release can proceed. Supervised seats are compared with any usable folder that remains; if none remains, the refusal says to stop them first. Saved paths are checked without trimming them. A usable folder that still exists prevents acknowledgement, even when the other field is damaged. `lane assign --force` no longer repairs a lane whose damaged field is not the one in use; retire it with the record-only option, then use a new lane id. The supervisor reports a damaged lane once per process, rather than on every poll.
+
+- **The bundled skills no longer teach advice that went wrong (skills review of 0.105.0).**
+  A first read of the 0.105.0 skills against the real commands found four pieces of advice
+  that could mislead an agent, and a few smaller slips. All are fixed in both the Claude and
+  the Codex copies. The code is not changed.
+  - **Messages with accented letters could be stored garbled.** The send skills told agents
+    to pipe the text into `--file -`. When standard input uses the Windows code page (the
+    usual case on Windows), that text is read in it instead of UTF-8, so "ünïcødé" was stored as "Ã¼nÃ¯cÃ¸dÃ©", with no warning. The send
+    skills and the README now say: write the text to a UTF-8 file and pass `--file <path>`.
+    The piped form itself is a separate fix in the code (#779).
+  - **The listen skills overstated what the bus proves about a sender.** They called a
+    lead work order "authenticated" and said the bus skips "forged" senders. The bus checks
+    that the sender's name is on the roster; it does not prove who wrote the message unless
+    the store is signed (`agenttalk hmac-init`). The wording now says so. No safeguard is
+    removed.
+  - **The listen skills' table said an `end` message always ends the loop.** The same files
+    say, correctly, that an `end` without the full authority markers is ignored. The table
+    rows for `end` and `release` now say it too.
+  - **The "is the worker's folder clean?" check could miss new files (#93).** A git setting,
+    `status.showUntrackedFiles=no`, makes plain `git status --porcelain` print nothing even
+    when there are new files, so a commit that was missing files could pass. The lead skills
+    now use `git status --porcelain --untracked-files=all`, and put each worktree path in
+    quotes so a folder name with a space works.
+  - **Smaller slips.** Reply examples now carry `--from $SELF`, which the command needs when
+    `AGENTTALK_SELF` is not set. Longer briefs and answers in the lead and listen skills now
+    use a file. The risky case is a typed `-m "..."` with quotes inside it; a body held in a
+    PowerShell 7 variable and passed as `-m $body` is stored exactly. The evidence reference now says the bus does require a
+    reason for every `n/a` field (it accepts `na_reason_<field>`, `na_reason.<field>` or
+    `na_reason`) and that using the single `na_reason` is the skill's own habit.
+  - **The handoff skills no longer end a session on any `end` message.** They said "if the peer
+    sends `kind=end`, the session is over". A bare `end` has no authority and is ignored, as the
+    listen skills and the wrapper already say.
+  - **The propose skills now work inside a managed wrapper turn, and no longer misaddress a
+    proposal.** `propose` records no wait for a reply. In a managed turn the skills now send the
+    proposal with `send --kind proposal --await-reply` and return to the wrapper; a person at a
+    terminal still waits as before. The chosen decision-maker is no longer reset to the default
+    peer, and the "counter" example now names the proposal it closes (`--to-request`), so it
+    cannot close a newer, unrelated one. The handoff and propose reply examples carry `--from`,
+    and the handoff "git status" example uses `--untracked-files=all` for the same reason as the
+    lead skills (#93).
+  - **Four small fixes in the devkit skills.** The close recipe in `system-review-protocol` names
+    `--lane-artifact` and `--non-lane-isolation-not-asserted` and the `worktree_isolation_unverified`
+    HOLD it otherwise always hits. The `definition-of-done` pin check now compares file contents
+    with CRLF turned into LF, so a Windows install no longer reads as a mismatch. The
+    `review-release-readiness` skill says `risk_class` takes one value and where secondary risks
+    go. `routing.md` and `system-review-protocol` name the bus skills in both the Claude and the
+    Codex form.
+  - **A counter-proposal in a managed turn now waits for its answer.** The propose skills told an
+    agent to send a counter-proposal with plain `propose`, which records no wait. In a managed
+    wrapper turn they now send it with `send --kind proposal --await-reply`, linked to the old
+    proposal, and return to the wrapper; a person at a terminal still uses `propose`.
+  - **The assurance-scan skill no longer overpromises.** It said the scan never installs anything
+    and never uses the network by default. The release profile's `python-build` step runs
+    `python -m build` with build isolation, which can install build requirements (and so may use
+    the network) even when the manifest does not allow network; the skill now says so. It also
+    says the `deep` profile runs the same checks as `change` unless the manifest adds more. Three
+    reference pages are corrected: the runner can exit 1 and still leave its artifact in place,
+    `paths.include` is accepted but does not narrow a scan, and a baseline needs only
+    `schema_version` because the loader fills in `baseline_id` and `findings`. The refactor-code
+    description now fits both assistants.
+  - **Review stamps.** These now say `reviewed-against 0.105` because the review read them in
+    full: the send and listen skills for each assistant, the Codex lead skill, the shared devkit holder, the
+    evidence reference, the Claude challenge, consult, propose and overview skills, the devkit
+    review-code skill, and (from the later reads) the devkit migration, plain-language,
+    write-for-humans, write-docs, thinking-games, test-docs, qa-strategy, tester-qa,
+    test-coverage, test-integration, test-performance and test-security files. Every other file
+    keeps its older stamp, including the two handoff skills, the Codex propose skill, craft-code,
+    refactor-code, fix-ci and the assurance-scan files, which have an open finding or have not been
+    read again since a fix. The Claude lead skill, whose two plain `python -m agenttalk` lines now say `agenttalk`,
+    is stamped `reviewed-against 0.105` too.
+
+- **Message ids in diagnostics and notices stay on one line (#765).** Reply-refusal and dead-letter commands, doctor, and generated notices show line breaks and Unicode separators in an id as visible codes. This keeps an id from adding a misleading line. A shortened display of an id you typed points back to the text you supplied. `dead-letter resolve` also refuses an agent name containing a line break or line separator, just as `dead-letter show` does. Stored ids and lookups are unchanged, and JSON id fields keep their original values; nothing needs to be done.
+
+- **A seat that starts slowly is no longer refused as misconfigured (#714).**
+  Before it starts an assistant, the wrapper checks that agenttalk runs. Each check allowed
+  5 seconds, and a start without saved compiled Python files (a fresh checkout or virtual
+  environment, or `PYTHONDONTWRITEBYTECODE=1`) can take about that long, so a healthy seat
+  could be refused with "launch config-blocked". The checks now allow 30 seconds. When one
+  runs out of time, the refusal says that agenttalk took longer than 30 seconds to start,
+  names the usual cause and says what to try. A check of the bus Python that hangs is now
+  refused; before, it was let through. On Windows a check also ends on time when a program it
+  started keeps running (that program is not stopped). The one exception: if no temporary file
+  can be made (for example, the temporary folder is not writable), the check falls back to the
+  old way of reading its output, and on Windows such a program can then keep it waiting past
+  its limit. When a check refuses a lead's regular sweep, the wrapper now says why on its
+  error output and in its health, and the notice after repeated failures names the reason.
+
+- **`lane check` and `lane deliver` judge what a delivery really writes (#671).** Before, a lane that
+  merged its own target branch was held with `out_of_bounds_path` for files the target had changed,
+  and a lane that undid a target change, or whose edit a target rename carried outside the lane,
+  could be waved through. Now the lane is compared with its one merge base with the target, and the
+  paths Git's own merge result would write on the current target are judged too. What you will
+  notice: a lane that only merged its target is no longer held for the target's files, unless its
+  latest commit is already part of the target (then there is nothing newer to compare, so it is
+  still compared with the commit it started from and can still be held for files outside its
+  paths that came in through its own history); a lane whose
+  edit the target moved outside the lane is held, naming the real destination, and the remedy is to
+  merge the target and move the edit, widen the lane, or ask for the move to be reversed; a lane
+  that undoes a target change is held on that file. When the lane and its target have several merge
+  bases, the new hold `ambiguous_merge_base` says to merge the current target into the lane and
+  check again. A delivery interrupted under the old rule can still resume if its saved checks match
+  the new result. If the new checks differ, it is refused at its final re-check ("terminal evaluation
+  differs from the prepared GO snapshot"); if the lane is now held, it is refused with "terminal
+  verdict is HOLD". Retry the delivery, after clearing any hold `lane check` names. A saved
+  delivery's `changed_paths` can now name where a target rename moved the lane's edit. Existing
+  JSON gains one new `code` value and no new fields.
+
+- **The README first install keeps agenttalk in its own Python environment (#716).** Before, setup could install into another Python, and assistants could find an older agenttalk on PATH. Now both platform recipes keep using the environment's Python after changing folders and put its commands first on PATH in every assistant terminal. Quick setup links to the same recipe, and the README and lead setup brief name the Debian/Ubuntu venv package.
+
+- **The user manuals install agenttalk the same way as the README (#716).** The two manuals still told readers to install agenttalk into whatever Python was active and then run plain `agenttalk`, so a reader could end up running an older copy. They now send readers to the README's do-it-yourself install steps (up to its project setup, which the manual replaces), which give agenttalk its own environment and put it first on PATH, and say not to activate another Python environment in a terminal where agenttalk runs (and how to check which copy runs). The Codex-sandbox example in the user manual uses that environment's Python, and a test keeps the old bare install line from coming back.
+
+- **The first `agenttalk doctor` run reads less like a failure (Part of #716).** Three lines
+  changed their words; no result, exit code, check name or JSON field changed.
+  In a folder that is not set up, `store.initialized` now says "not set up yet" and names the missing
+  `.agenttalk/config.json` (a folder with a `.agenttalk/` but no `config.json` counts as not set up
+  too). Its fix gives a command that runs as printed, `agenttalk init --here --agents claude-dev,codex-rev`,
+  and says to put your own agent names in place of those two, separated by commas with no spaces
+  (before, it showed the names `claude,codex` without saying they were only an example). When a
+  `.agenttalk` folder exists above, `agenttalk init` refuses on purpose, so doctor names that folder
+  instead. If it is a set-up team folder, doctor says how to use it (the `--root` option or the
+  `AGENTTALK_ROOT` setting, and which one wins); if its `config.json` cannot be read or is not valid,
+  doctor says so and to run `agenttalk doctor` there; if it is not set up either, doctor says to check it.
+  On Windows, when a PowerShell 7 file is found where `agenttalk supervise --select-pwsh` looks,
+  `powershell_host` no longer says to install it: it says where it found it and gives the one missing
+  step, `agenttalk supervise --select-pwsh`, which checks the file and selects it (the supervisor and
+  the hang watchdog of a continuous Codex wrapper use the selected host). A file found only on the
+  PATH needs the same command with `--pwsh` and its path. A real path is not a plain token, and no
+  quoting is right in every shell (an unquoted `&` or `|` in a folder name would start a second
+  command), so doctor shows that command with a `<path>` placeholder, says plainly that it is not
+  ready to paste, and tells the reader to type the path themselves. The found path is shown for
+  reading only; if it holds an unusual character, that is shown as a `\uXXXX` code, and doctor says
+  the display is not the exact file name and how to get the real one for the place it was found. For a
+  file on the PATH it gives a one-line expression that splits the PATH, trims each entry of spaces and tabs
+  and then of surrounding double quotes (as the search does, so a quoted entry is found too), keeps an
+  entry only if it starts with a drive letter, a colon and a slash (the search's own rule), and prints
+  every `pwsh.exe` that exists, one full path per line. A file under a Program Files environment
+  variable is not on the PATH, so doctor names that variable and gives one expression for it, such as
+  `Join-Path (${env:ProgramFiles}.Trim(' ', [char]9).Trim('"')) 'PowerShell\7\pwsh.exe'`, which also reads
+  a quoted value. Both print the full path as plain text on its own line (a table would cut a long path
+  with an ellipsis), and each reads only the one variable it names: doctor never recommends
+  `Get-ChildItem Env:`, which prints every environment variable, credentials included. Both use only
+  commands, operators and string methods, so they work the same when PowerShell runs in Constrained
+  Language mode, which refuses calls to .NET methods (an earlier form of the PATH expression printed
+  nothing there, without an error). The search and the expressions now trim the same two characters,
+  space and tab: before, the search also trimmed some invisible separator characters that PowerShell
+  does not, so a path padded with one was found by the search but not by the expression. So a value
+  padded with such a character is no longer found, and a folder whose real name ends in one (for
+  example a no-break space) is now found as it is. Before, the search cut that character off and looked
+  in the folder with the shorter name instead, which might not exist or might hold a different
+  `pwsh.exe`; the suggestions of `agenttalk supervise --select-pwsh` use the same search, so they now
+  name the right file too.
+  Doctor only checks that the file exists and runs nothing, so "found" is not a promise that it works. With no PowerShell 7 found, the install advice is as before.
+  On Windows, `powershell_host` is no longer a permanent error for a team that does not use a supervisor.
+  When no host is selected, none of the supervisor setup files exists and no continuous Codex wrapper has
+  left its marker in the team folder, it says `N/A` (not an error, so a set-up team can now end with exit
+  code 0), explains that the supervisor and the hang watchdog of a continuous Codex wrapper both need a
+  selected host, and says the scheduled-task state was not checked (its data says `unknown`, not
+  `not_configured`: a task can outlive its files). It is a snapshot of local files, not proof that the
+  features are unneeded. A continuous Codex wrapper here means a Codex marker for a loop or for a managed
+  lead loop (both keep the hang watchdog on by default); a Codex one-shot, or a Claude loop of either kind,
+  needs no host by default. It stays an error when a setup file is there, and when a Codex wrapper in the
+  team has left a continuous marker, even an old one (it names those agents). It also stays an error, saying
+  it could not check, when a file, a marker or the team list cannot be read or looked at, when a marker holds
+  a value the wrapper never writes or JSON nested too deeply to read, or when a marker (or the config or selection) sits under a folder link
+  that cannot be followed: nothing is called absent unless it was not found where it could be looked for. A
+  folder with no store at all gets the same `N/A`, and the separate store check still reports it. Its advice
+  is unchanged when a host is selected. The plain `agenttalk doctor` output prints the next step only for a
+  check that is not ok, so on the `N/A` line the optional next step (and the advice for a PowerShell 7 file
+  that was found) is in the `--json` output only; the line itself carries the explanation.
+  `skill_currency` now says that bundled skills last reviewed against an older version are a note
+  for the maintainers and nothing to do for the reader; with blocking findings, its fix says to report
+  it to the agenttalk maintainers and that the maintenance advice is for them.
+
+### CI
+
+- **One slow file of tests moves from the second Windows test group to the first, so the second
+  group is no longer close to its time limit.** On Windows, CI splits the tests into two groups, A
+  and B, and runs each group in its own job, once from the source code and once from the built
+  package, with 150 minutes allowed per group. Group B had grown far larger than A: on the master
+  branch, in run 45070700353, it took 132.3 of its 150 minutes on Python 3.10. Over four recent
+  runs, B took on average 113.5 minutes against A's 64.4 on Python 3.10, 105.8 against 57.9 on 3.11,
+  99.6 against 64.8 on 3.12 and 99.3 against 68.8 on 3.13. One file, the lane checkout path tests,
+  is a fifth of group B's time (about 21 minutes per job) and varies less between runs than the
+  other slow files, so it now runs in group A.
+  What you will notice: before this, group B took on average 31 to 49 minutes longer than group A,
+  depending on the Python version. Now the Windows A jobs take about 20 minutes longer and the B
+  jobs about 20 minutes shorter. From the same four runs, the expected averages are A 86.6 and B
+  91.3 minutes on 3.10, 79.1 and 84.6 on 3.11, 84.9 and 79.6 on 3.12, and 88.3 and 79.8 on 3.13,
+  and the slowest group would have taken 108.1 minutes instead of 132.3. Every test still runs
+  once in each mode on every Python version; Linux and macOS are unchanged. Nothing to do.
+  These figures are projections from four runs, and whether the file runs faster or slower after
+  group A's other files was not measured.
+  The file is `tests/test_lane_checkout_paths.py` (follow-up to #378). The group A list is pinned
+  in four places, which all name it now: `checks.pytest.windows_group_a` in `dev-gate.json`,
+  `WINDOWS_GROUP_A` in `src/agenttalk/dev_gate.py`, `GROUP_A` in `tests/test_dev_gate_groups.py`
+  and the group A sentence in `docs/DEV-GATE.md`.
+
+## [0.105.0] - 2026-11-13
+
+This release makes agenttalk safer and clearer when something goes wrong, and shows more of what is really happening. For a Claude agent run by the wrapper, the status views now show how large its current conversation is (other agents still show the size as unknown), and an old size can no longer look current after a failed save. Commands that tell you to "run this" now print only values that are safe to paste, and new request ids are checked when they are made. A backup now skips the temporary files other commands write while they work and, when files vanish while it reads them, tries again within a short limit; if the store keeps changing, it stops, publishes nothing and asks you to run it again. A reset and the retry of a failed message now take turns, and a failed message can be put back in the queue only once. Release lanes are better protected: a lane that an agent is working in is no longer cleaned up underneath it, a lane whose checkout has gone can be retired on purpose, a held lane can be re-stamped, and the cleanup commands say what they refuse and why. The web console says "nothing checked" instead of a green GO when no gate applies, and the status overview no longer suggests that anyone can safely drain another agent's messages. Notes and gate files report their problems more clearly, and code is now written with a short security note first.
+
+After upgrading, preview the skill update with `agenttalk install-skills --dry-run --force`, back up any local edits you want to keep, then run `agenttalk install-skills --force`. The plain command keeps files that differ, so it cannot refresh changed skills. Before upgrading, stop every supervisor, wrapper, scheduled job and shell that uses the store, upgrade every entry point, then restart: an older version must never run against an upgraded store, because it can remove lane branches and checkouts that this version keeps.
+
+### Added
+
+- **A held release lane can now be re-stamped (#672).** A lane with its own worktree
+  held after a domain change or barrier can use `agenttalk lane restamp --id <lane>
+  --reason <why>`. It keeps the folder, branch and original starting point and records
+  who acknowledged the change and why. Choosing the old tip as a replacement lane's
+  base could hide earlier changes outside its folder; restamp keeps that evidence.
+  It approves nothing: approvals under older stamps remain stale, and `lane check`
+  still decides GO or HOLD. Hold messages name the command, and `lane status --json`
+  includes the `restamps` history. Closes #672.
+
+  The command refuses damaged records, invalid history, removed domains, conflicting
+  reservations, recovery/cleanup states and busy or unavailable worker claims. It
+  refreshes both stamps under the config lock and keeps the claim through the save.
+  Already-current stamps are a no-op. The audit stays in the whole-record fingerprint
+  bound into the signed evaluation snapshot; `lane assign` keeps its existing behaviour.
 
 - **The roles page now draws how a team is organized (#680).** The first section of `docs/ROLES-SKILLS-PROCEDURES.md` gains three pictures, each explained in plain words underneath: how the team is put together (the operator, the liaison and lead, the working seats, the message bus folder, the wrapper and supervisor, and an outside contributor team), how one piece of work travels from idea to merge (the challenge, the design note, the build, the read by another vendor, fix rounds and the final read, the gates, the merge and the follow-up issues), and how the team learns and keeps running (lessons, restarts and fresh starts, and the lead's check-ins). Nothing in agenttalk's behaviour changes.
 - **A lead agent can read its guides from an installed agenttalk (#679).** Before, the setup
@@ -104,6 +1200,224 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   standard stays `secure-coding@1`.
 
 ### Fixed
+
+- **Printed commands are ready to run only when every value in them is a plain token, and new request ids are checked where they are created (#727).** Several messages tell a person or an automated seat "run this", with a stored value (a request id someone else chose, a file name, a path) pasted in as it is. A request id such as `fix login` split the command into two arguments, and one such as `a; echo hi` ran a second command; the Windows `agenttalk.cmd` launcher and Windows PowerShell 5.1 each re-read quotes in their own way, so no quoting is right everywhere. Now a command is printed ready to run only when every value is a plain token (ASCII letters, digits, `.`, `_`, `-`, starting with a letter or digit). Anything else (a space, a separator, a path, a leading hyphen) is never put into a command: the command is shown with a `<name>` placeholder and a note that shows the value escaped on one line, so it can be looked up but not pasted by accident. Ordinary ids and names print exactly as before. This covers the thread hints in `agenttalk sync`, the wrapper's reply command (an awkward request id gives way to the message id, and the header line shows the id escaped), `reply-refusal show`, the dead-letter, broadcast, doctor, PowerShell-host, scheduled-task and gateway recovery commands, and the other printed seat commands. New request ids made by `send`, `propose`, `task`, `escalate`, an opening `reply` (review-request, proposal, question, task) and a fresh `broadcast` must start with a letter or digit and then use letters, digits, `.`, `_` or `-` (at most 96 characters), and are refused with a clear message before anything is written. What counts is what the command does: answering an old question, a plain reply, a requeue, a retry and a broadcast resume carry an id that is already stored and keep working with any old id. The dead-letter advice that said to requeue "as-is" now says to inspect first and decide, and that the requeue command refuses, and says why, when a message cannot be retried. A new id is judged exactly as typed: one with a space, tab or line end around it is refused, never trimmed and stored changed. The relay hand-off command (a stored seat or result id used to be printed as it was) and the doctor's "full list" hint (it no longer puts the project folder in a command) follow the same rule, and a path in these commands is shown whole up to 260 characters, with a stated way to find the whole value when it is longer; that way names the real source (a refused new id was never stored, so its note says the whole value is the text that was typed, and the re-init warning for an inherited `AGENTTALK_ROOT` names that setting, not the folder the command was run in). A stored value that a message echoes next to these commands (the draft path and reason shown by `reply-refusal show`, a request id or subject in `sync`, a reason in a dead-letter or reply-refusal notice, the host path in the doctor) is now shown on one line, with line breaks and invisible characters written as codes, so it cannot print a line that looks like an instruction. When neither the request id nor the message id is a plain token, the wrapper's reply instructions print no reply command at all (a placeholder inside a command line is not safe to run: a shell reads it as a redirection) and say how to find the thread instead. The same one-line rule covers the other places that print values read from messages and records: the `status` warnings, the `threads` listing, the `sync` rows and wait hints, the header of every received message (subject and metadata), the reason shown for a rescinded request, the dead-letter lists and notices, the doctor's lists of stuck messages, and the wrapper prompt (the declared reply-draft path is shown on one line and the exact path stays in the structured record, which no longer lets a line break or separator in any value start a line of its own). Technical detail: one helper, `printed_commands`, decides; JSON shapes and stored formats are unchanged (a hint for an unusual id changes from broken to a placeholder).
+
+- **A checkout is kept if a file changes during its content check (#746).**
+  Before, a file could change after its contents had been checked while other files
+  were still being checked. Now `janitor --release` compares each tracked file's size
+  and modification time before and after checking the contents. A change, a missing
+  file or a file that cannot be read keeps the checkout.
+
+- **`agenttalk backup` no longer fails, keeps a stray lock helper, or misses a file that
+  vanishes while it is copied (#744).** When another command was publishing a file at the same
+  moment, the backup could stop with "file not found" or put a short-lived private file
+  (a name like `.<32 characters>.prepare`) into the snapshot. The backup now leaves those
+  private names out, and when a path it has already listed disappears it starts a fresh,
+  complete attempt (at most 3 attempts, and no new attempt after 3 seconds) instead of
+  skipping the file. A file that moves from a folder not yet listed into one already listed
+  can still be missed, because only messages are protected by the backup's lock; the manual
+  says so. If disappearances it detects use up the retry budget it stops with a message to
+  run it again (exit code 2) and publishes nothing; a folder it cannot read still refuses. Launch
+  requests and lane delivery records are now always copied rather than linked, because a
+  link could make the command that wrote them fail; so `mode:` now says which files were
+  copied on purpose instead of "copy (no hardlink support)", and `hardlink_used` still
+  means that every file was linked. A file operation already in progress can take longer
+  than the 3 seconds; the limit only decides whether a new attempt may start. The manual
+  (`docs/BACKUP.md`) now also says exactly what the backup's lock covers: messages and
+  their order are one point in time, other files can come from slightly different moments,
+  and a send during a backup waits and gives up after 10 seconds. The copy-only folders are
+  matched without regard to case (the same files on Windows and on case-insensitive Mac
+  disks), and `mode:` says `copy (every link failed: ...)` when links were tried and none
+  worked. Technical
+  detail: `store.is_lock_or_guard_artifact` matches `\.(?:.+\.)?[0-9a-f]{32}\.(?:prepare|unlink)`
+  with `fullmatch`; `recovery` lists the store with `os.scandir` (an error is never read as
+  an empty folder) and compares the snapshot with that listing.
+
+- **Reset and dead-letter retry now take turns (#728, item 2).** A reset that finishes no longer lets a retry repeat completed work while messages are being cleared. Stop agents before reset: sends wait, and a wait longer than 10 seconds fails. A send prepared before reset can fail when reset removes its temporary file or lock marker; restart agents and retry after reset. An interrupted plain reset and older reset writers that bypass the lock remain outside this protection.
+
+- **The web console's Gate wall says "nothing checked" instead of a green GO when no gate applies (#711).**
+  A project with no gates used to show a green GO chip above an empty list, which reads as
+  "everything passed". The chip now says NOTHING CHECKED in a neutral colour (hover text: "Nothing checked
+  (0 applicable gates)"), the same words `gate check`, `check --gates` and the overview have used since
+  #733. A project with at least one assessed gate, a single green blocker included, still shows its GO,
+  now with how many gates were assessed written beside it ("1 applicable gate", "3 applicable gates"),
+  and a HOLD still shows HOLD, with its count too. When the gate file cannot be read, the chip shows HOLD and no count
+  (its one row is the read error, not a gate, so the real number is unknown). Technical detail: `/api/gates` and the nested `gates` object in `agenttalk overview --json` get two additive booleans:
+  `nothing_checked` (true only when the verdict is GO and `count` is 0) and `gate_count_known` (false when the gate file
+  could not be read or is not valid, and always false in the error reply; the console shows the count only when it is true). `verdict`,
+  `count` and every other key are unchanged, and the console treats a `nothing_checked` that is not a real `true` on a GO
+  as before.
+
+- **`agenttalk status` no longer reads as if anyone can safely run `drain` for another seat (#726).**
+  The warning for a seat that has unread messages and has never acknowledged one used to end with
+  "run `agenttalk drain --for <seat>` to consume + advance", which sounds like a repair anyone can run.
+  It is not: `drain` prints the messages to whoever runs it and marks them read, so a teammate who ran it
+  for another seat would have taken that seat's messages without the seat ever seeing them. The warning now
+  says that `drain` reads and consumes the messages for whoever runs it, so only that seat, or someone who
+  will hand the messages on, should run it. Which seats get this warning has not changed.
+
+  Two nearby cases of the #716 line are settled too. A seat that never started has an empty cursor file
+  that the store itself writes; when that file could not be read for a moment (a Windows sharing lock, a
+  changed permission), the seat was wrongly told it was "likely peeking". Its size now settles it: an empty
+  file is no sign that the seat ran, a non-empty one is. And a seat whose only record is a capacity snapshot
+  (`agenttalk capacity refresh --for <seat>`, which anyone can run for a seat) showed that snapshot in its row
+  while the warning said there was no sign it had run; the warning now says the snapshot is not counted,
+  and why. Technical detail: `_status_warnings` and `_seat_left_a_sign` in `cli.py`; `status --json` keeps its
+  shape, `warnings` stays a list of strings.
+
+- **A requeue refusal no longer prints stored file names as they are, and its lookup no longer reads one folder
+  twice (#728, part 1).** What you will notice: a dead letter or requeue record whose file name holds a line
+  break (possible on Linux and macOS) can no longer add a fake line, such as a recovery command, to a refusal;
+  control characters in the printed names and errors now show as `\x0a` and the like. The refusal for a lookup
+  that failed now says "could not check the earlier copy or update its record" and keeps the underlying error and
+  path. The lookup reads only the folders in `archived` that are named like a session, so `archived/compacted` is
+  read once. The manuals now say which folders the lookup reads and which workload the old timings came from, and
+  they name one more limit: a plain reset that finishes while a retry of a record still marked claimed is running
+  can let the work be published again (a record marked published still refuses). Code for that overlap is a
+  separate change.
+
+- **`janitor --release` no longer keeps a clean worktree that holds a committed file with Windows
+  line endings (#723).** A finished worktree with no changes is now released even when a committed
+  file uses CRLF line endings (the default `core.autocrlf=true` of Git for Windows); before, it was
+  kept with "tracked file content differs from the index". A worktree with a real edit is still
+  kept, including an edit that Git's own status misses (same size, same time). The check is also
+  much faster on Windows: it asks Git about many files per call instead of once per file (measured
+  on 400 files with one call for all of them: about 28 seconds before, about 0.2 seconds after;
+  the calls are now bounded in size, see #737). Technical detail: the content check hashes every
+  tracked file with Git's line-ending conversion, then, only for the files that differ, as stored
+  on disk; it refuses only when both hashes differ from the stored copy, and never writes the index.
+
+- **`janitor --release` recognises filter drivers named `unset` or `unspecified` (#746).**
+  Their files are checked alone. With `unspecified` configured, every file with no filter
+  attribute also goes alone: in practice the whole checkout is checked file by file, which
+  is slower. Files reported as `unset` also go alone when that driver is configured. A
+  failed or doubtful driver check keeps the checkout.
+
+- **`janitor --release` checks the content of a large checkout in bounded groups, each with its own
+  minute (#737).** Before, one Git call hashed all the files of a checkout and had one minute for
+  all of them, so a clean, finished checkout with very many files, very large files or files with a
+  clean filter (such as Git LFS) could be kept only because the check ran out of time. Now one call
+  hashes at most 1,024 files or 256 MiB, a file over 256 MiB goes alone, and a file with a clean
+  filter goes alone in the first pass (the second pass, which does not run filters, groups them
+  with the rest); each call has its own minute. A real edit is still kept, and so is a checkout
+  whose file size cannot be read or whose check fails, times out or gets an unexpected answer from
+  Git. **Limits that stay:** the whole check has no fixed time limit, so a very large checkout can
+  take minutes (a filtered file costs about 0.1 to 0.15 seconds per check, so 10,000 filtered files
+  take tens of minutes), and Ctrl-C before removal begins stops the command and keeps the checkout.
+  The two Git calls that run before the content check, `git status --porcelain --untracked-files=all`
+  and `git ls-files -v -z`, still share one fixed minute each for the whole checkout and read the
+  metadata of every file, so on a slow disk with very many small files they can time out first, and
+  that also keeps the checkout. A single huge file, a stuck filter or the filter query itself can
+  still use up its own minute. This does not make large checkouts releasable in general. Technical
+  detail: the filter query is one `git check-attr -z --stdin filter` call whose answer must match the
+  files exactly, and the hash calls use `git hash-object --stdin-paths` (checked with Git 2.53 and
+  2.56).
+
+- **A dead letter can no longer be requeued twice (#706).** This supersedes the note under #665 that a requeue can be repeated once its copy has been compacted away. Before, the same dead letter could be requeued again after its first copy was answered and compacted away, had itself failed, or was purged, and the seat got a fresh task for finished work. What you will notice: a requeue now leaves a small record (`<id>.requeue-state`) next to the dead letter, checked at the moment of publishing, so a repeat is refused even if the first requeue was paused part-way. If the earlier copy failed and can be retried (its stored message is readable and passes the checks the requeue runs before it publishes), the message names the retry command; if it cannot, the message says that copy needs attention and names the commands that send the work again as new work, with a new request id made from safe characters only. The record is marked published as soon as the copy is published, and a published record always refuses a repeat, wherever the copy has gone (quarantine, compaction, purge, a reset). A requeue that was interrupted before it published can be repeated in the same store session when the copy is found nowhere, the quarantine folder and the folders `reset --archive` fills included (a finished reset changes the session, but a plain `reset` that is interrupted can delete messages before it saves the new one, so even this does not prove nothing was published); after a reset, or in any case that cannot be told apart, it is refused and the message names the commands that send the work again as new work (a task also needs the seat to have started, or the lead or liaison to add --force on purpose). Requeuing an older task or review request that has no vendor stamp is refused while another copy of that request is still live, instead of leaving the request unusable. **Limits:** only requeues made by this version are protected; every earlier requeue, including those of older unstamped tasks and review requests, cannot be recognised, and an older agenttalk on the same store makes none of these checks. The record can be deleted by hand, which allows a replay; a crash between publishing and the published mark, followed by a way of removing the copy that the lookup does not search, is the same kind of limit, and so is a published mark that could not be written followed by a plain `reset` interrupted after it deleted the copy but before it saved the new session. Where the system refuses a file rename (the Codex workspace sandbox on Windows) or has no room to write, the first claim is refused: nothing is published and no record is changed. If only the later published mark cannot be written, the copy is published, the record stays claimed, and the command prints a warning and still exits 0. Clearing a request that already has two live copies is a separate, later change.
+
+- **Lane cleanup help says which running sessions it can see, and what `lane abandon`'s exit codes mean (#715).**
+  The help of `lane abandon`, `lane gc` and `lane deliver` no longer says running sessions are never detected:
+  sessions that hold a lane occupancy token, or left a launch record, are found; others, such as an older
+  agenttalk's sessions, can go unseen, so stop them first. `lane abandon --help` now explains exit 3 (a session
+  is using the lane, or the check could not finish; nothing was changed; stop it or wait, then retry), and that
+  with `--acknowledge-missing-worktree` a launch that uses the lane, or one that cannot be checked, exits 2
+  instead, while a session holding the occupancy token still exits 3. Text only; behaviour is unchanged.
+
+- **Starting fresh keeps a good backup when another wrapper takes over before or after copying (#732).** Checked copies are saved without overwriting an existing backup; leftover temporary copies are ignored. Like the store's own lock files, saving needs filesystem hard links; a refusal leaves the request pending. Rebuilding an invalid older backup still has a gap between reading and removing it, when another wrapper could replace it.
+
+- **Dead-letter requeue now works for tasks and review requests (#665).** It keeps the vendor
+  stamp recorded at dispatch. Requeue refuses a second live copy of one request for the same
+  recipient, keeping replies and replacement requests usable. A live copy is any valid task or
+  review request with that request id for that recipient still in the message store, even after
+  it was answered or rescinded; it stops being live when that copy is dead-lettered or compacted away.
+  Requeue refuses while a copy is still in the message store, so it can be repeated once that copy
+  has been compacted away (follow-up #706).
+  Malformed messages and
+  unsupported vendor stamps or frozen
+  audiences are refused with exit 2 and left in place. Copies of one dispatch no longer
+  appear ambiguous because of their requeue marker or per-copy signature. On signed stores,
+  requeue verifies the stored signature for every message kind and refuses changed files.
+  **Upgrade limit:** dead letters stored before signing was enabled, or signed with a
+  since-replaced key, no longer requeue; review them and resend by hand. This check does
+  not protect unsigned stores or stop an account that can read the signing key.
+
+- **`agenttalk compact --keep-count 0` no longer crashes (#710).** Before, asking compaction to keep
+  zero messages by count stopped with a Python traceback as soon as the store had a message, and
+  `--dry-run` crashed the same way, so the setting could not even be previewed. What you will notice:
+  zero now means "no minimum number to keep"; the other protections still hold, so recent, unread,
+  epoch-barrier, protected-thread and relay messages stay live. A negative count, from `--keep-count`
+  or from the configuration, is refused with exit 2 and a plain message before anything is touched.
+  So is a saved count that is not a usable whole number, such as -0.5, 0.5, `false` or text: it is
+  never quietly read as zero. Automatic compaction ignores such a saved count and keeps everything.
+  Saved counts that worked before still do (2.5 is read as 2, `true` as 1, "5" as 5).
+  `compact --help` says what 0 means.
+
+- **Empty gate checks say nothing was checked (#610).** Ordinary and release checks, `check --gates`, and the overview
+  summary now tell zero applicable gate assessments apart from a checked result, instead of printing a bare GO.
+  Gate-check JSON includes `checked_count`; existing exit codes and machine verdicts stay compatible.
+
+- **`agenttalk status` no longer calls a seat that may simply not have started "likely peeking with `recv`" (#716, item 4).** Before, a seat with unread messages and no cursor got that warning even when it had simply never run, and the advice to run `agenttalk drain` would have consumed its messages on its behalf. What you will notice: a seat with no recorded sign of running (no heartbeat, waiting or health file, no cursor file or only the empty one the store writes for every new seat, and no message sent) is now told "<seat>: N unread, no saved acknowledgement (no cursor) and no recorded sign that it has run. Possible causes include: it has not started yet; it reads with `recv` without --ack; its records were moved or removed. `agenttalk drain --for <seat>` reads and consumes the messages for whoever runs it, so only <seat> itself, or someone who will hand the messages on, should run it." Plain `recv` leaves no record, so nothing can tell these cases apart, and the line says what is known and lists causes only as examples. This line replaces the old warning for that seat (a seat gets one warning, not two); a seat with a recorded sign of running keeps the old warning unchanged. Exit codes and the `status --json` shape are unchanged: `warnings` stays a list of strings.
+
+- **Pinned experiment role installs use only the validated local wheel folder (#666, item 3).**
+  A missing folder, missing wheel or changed hash blocks before tools or tests;
+  pip cannot fall back to a package index or read user settings that add web links.
+  Existing hash, dependency and installed-file
+  checks stay in place. Source installation is unchanged, and the documented trust
+  limit for installed files and RECORD changing together remains.
+
+- **Fresh-start backup failures are easier to recover from (#707).** A copy that fails its byte check is removed when possible, and the wrapper log explains why a fresh-start request stays pending.
+
+- **A fresh-start request is no longer lost when saving it fails in a particular way (#485).**
+  Before, if saving reported an error after the record was written and the wrapper then could
+  not read the file back, the agent went back to its old conversation for good. Now the wrapper
+  keeps the fresh conversation, finishes the request on its next try, and keeps the original
+  backup of the old conversation. If the wrapper crashes before the save gets through, it
+  starts one more fresh conversation.
+
+- **Lane reassignment now names the lane and path field when a checkout path contains only whitespace (#709).**
+
+- **Lane cleanup refusals identify the damaged record (#700).** Release names the
+  lane whose retained checkout history cannot be read, and force assignment names
+  an invalid current checkout field. Scratch guidance explains that remembered
+  checkout links do not expire and which descendants keep the token's protection.
+
+- **The OVH gateway's runtime check is better protected on Windows (#702).**
+  Before, when agenttalk ran from a virtual environment, the small helper program that starts the
+  check could end up outside the safety net that stops it if the check is closed. Now it starts the
+  right way and stays inside it. If agenttalk's main Python file cannot be found, or that main
+  Python is itself only a starter program, nothing changes yet and the helper can still run outside
+  the safety net; #652 is working on a check for those cases. You do not need to do anything.
+
+- **A lane that a `wrap --lane-id` session is working on is no longer cleaned up under it (#659).**
+  `lane abandon`, `lane gc --delete`, the end of `lane deliver` and `janitor --release` used to look
+  for a record of a running session, and a regular session leaves none, so they removed the lane's
+  worktree (and `gc` its branch) while an agent was working in it. Now a running session holds a small token file
+  for its lane (`lane-occupancy/lane-<id>.token` in the store, never deleted) and hands it to the
+  model program; the system lets go of it when the last holder exits, so a crashed or killed
+  wrapper cleans up by itself, and a program the agent leaves running keeps the lane in use until
+  it stops. Before any change, those commands and the acknowledged abandon now try the token once
+  (they never wait): if the lane is in use, or that cannot be established, `lane abandon` exits 3
+  and changes nothing, `lane gc --delete` keeps that lane's worktree and branch and says why, the
+  end of `lane deliver` leaves the cleanup pending while the delivery stands, and `janitor --release`
+  keeps the checkout of any lane that names it, delivered and abandoned ones too (exit 1;
+  `--release-report` does not offer it). Force reassignment preserves the link to an older
+  checkout, so release still keeps it while an earlier child holds the lane token. `lane gc` without
+  `--delete` only looks. Plain `lane abandon` also refuses while a running launch, or a launch
+  record it cannot read, names the lane (a launch that has not started yet behaves as before), and
+  all of these go by the lane's current record and keep it still, with the lock every lane change
+  takes, until what they remove is gone. A free token never
+  overrides the rule from #676 that a branch checked out in any worktree is kept. A Codex session
+  on a lane now starts only if its program is proved to be the real native Codex by the package
+  record that ships with it (`codex-package.json`, two folders above the program): give the full
+  path of the native program after `--` or in `AGENTTALK_CODEX`; the npm launcher is refused with
+  that message. Started directly, Codex does not get the `CODEX_MANAGED_*` variables the launcher
+  sets, so it may not know how it was installed and its update action can be missing (`PATH` is not
+  changed). A supervised one-shot reviewer with current launch evidence is not refused. Limits:
+  Windows and Linux are supported (macOS is not claimed); sessions started by an older agenttalk
+  leave no token, so stop them first when upgrading (the help keeps that warning); the proof is of
+  the installation, not protection against tampering; a process the agent leaves running keeps the
+  lane in use.
 
 - **Frozen Windows test environments include candidate dependencies in every role that installs it (#666, #688).**
   Host, runtime and wheel-test roots now include the project's static runtime dependencies;
@@ -248,9 +1562,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   leaves no record the check can read; stop them first. The help of `lane abandon`, `lane gc` and
   `lane deliver` says so, and so does the output of the acknowledgement.
 
-- **A shortened list of notes-file problems now says where the rest is (#661).** `agenttalk knowledge search`, `pull` and `onboard` show at most five problems found in the notes file and then "and N more", and the doctor's text did the same with no "more" at all. Now the knowledge commands end with "and N more (full list: agenttalk --root '<the project>' doctor --json)" and the doctor's text ends with the same words. The command is printed only when the project's path is made of letters, digits, spaces and `- _ . / : \ ~ + @ , =`; for any other path (for example one with a quote, a `$` or a `;`) the line names the project in words (`run with --root set to the project at "..."`, other characters written as `\uXXXX`), so nothing in a folder name can be run by pasting the line. Either way it names the project, whether it was chosen with `--root`, `AGENTTALK_ROOT` or the current folder. Nothing is added when five or fewer problems are found (one damaged line can be more than one problem), and no `--json` output changes.
+- **A shortened list of notes-file problems now says where the rest is (#661).** `agenttalk knowledge search`, `pull` and `onboard` show at most five problems found in the notes file and then "and N more", and the doctor's text did the same with no "more" at all. Now the knowledge commands end with "and N more" and a "full list" hint, and the doctor's text ends with the same words. The hint says `agenttalk doctor --json` and names the project separately in words (`run with --root set to the project at "..."`). The folder is never put inside a command. Unusual characters and every backslash are written as `\uXXXX` with four hex digits, or `\UXXXXXXXX` with eight above U+FFFF, so nothing in a folder name can be run by pasting the line. It names the project whether it was chosen with `--root`, `AGENTTALK_ROOT` or the current folder. Nothing is added when five or fewer problems are found (one damaged line can be more than one problem), and no `--json` output changes.
 
-- **Two different folders no longer print the same in the "full list" hint (#669).** When a project folder's name has unusual characters, the hint added in #661 names the folder in words and writes those characters as codes. A backslash that was really part of the name was left as it was, so on Linux or macOS the two different folders `/tmp/a\u0024$` and `/tmp/a$\u0024` both printed as `/tmp/a\u0024\u0024`, and a person could not tell which project was meant. Now a literal backslash is written as `\u005c` too, so every backslash in the printed name starts a code and the name can be read back exactly: two different folders never print alike. The explanation in the printed line now names both code forms: `\uXXXX` with four hex digits, or `\UXXXXXXXX` with eight above U+FFFF. Nothing changes for ordinary folder names, which still get the copyable command, and nothing in the text form can be run when pasted into PowerShell or Git Bash.
+- **Two different folders no longer print the same in the "full list" hint (#669).** When a project folder's name has unusual characters, the hint added in #661 names the folder in words and writes those characters as codes. A backslash that was really part of the name was left as it was, so on Linux or macOS the two different folders `/tmp/a\u0024$` and `/tmp/a$\u0024` both printed as `/tmp/a\u0024\u0024`, and a person could not tell which project was meant. Now a literal backslash is written as `\u005c` too, so every backslash in the printed name starts a code and the name can be read back exactly: two different folders never print alike. The explanation in the printed line now names both code forms: `\uXXXX` with four hex digits, or `\UXXXXXXXX` with eight above U+FFFF. The folder is named separately from the command for ordinary names too, and nothing in the text form can be run when pasted into PowerShell or Git Bash.
 
 - **The "unsaved" size flag now ends at a wrapper start and at an idle fresh start (#660).** After an idle agent was asked to start fresh, its old size was gone, but the dashboard, `status` and the runtime view still showed the "unsaved" flag. The saves a wrapper makes at start and for an idle fresh start now follow the same rule as the others: the flag ends when a save stores a different size or none. Nothing changes on a healthy machine. Limit: a flag from an older agenttalk build, or one whose record of the size it is about is damaged, cannot be compared, so any good save ends it, including a restarted wrapper's own start save. A test for the scheduled-turn path now checks what it says.
 

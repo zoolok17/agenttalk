@@ -1,6 +1,6 @@
 ---
 description: Coordinate a named multi-agent team over agenttalk as a lead. Use when Claude should decompose work, dispatch to named agents or groups, track replies with threads, and report back without starting a teammate's assistant directly.
-reviewed-against: "0.75"
+reviewed-against: "0.105"
 ---
 
 # /agenttalk.lead - Coordinate a named team
@@ -17,11 +17,13 @@ it honours the project's chosen planning authority rather than overriding it.
 
 This installed agenttalk carries the guides written for leads, at the version you run. To
 find them, run `agenttalk doctor` in the project's top folder (a wrapped seat runs
-`"$AGENTTALK_PY" -m agenttalk doctor`) and read its `module path` line, whatever its exit
+`"$AGENTTALK_PY" -I -m agenttalk doctor` in Bash or
+`& "$env:AGENTTALK_PY" -I -m agenttalk doctor` in PowerShell) and read its `module path` line, whatever its exit
 code; `agenttalk doctor --json` gives the same path as `agenttalk_module_path`. The guides
 are under that path:
 
-- `docs/LEAD-SETUP-BRIEF.md`: setting up a first team.
+- `docs/LEAD-SETUP-BRIEF.md`: setting up a first team. When your human asks you to set one up, run its section
+  "Run the first-team wizard".
 - `docs/LEAD-GUIDE.md`: running a team with the supervisor.
 - `docs/playbook/index.md`: the team playbook, the standing rules and why each exists.
 - `docs/supervisor-tutorial.md` and `docs/supervisor-hosting.md`: the supervisor, and
@@ -44,10 +46,11 @@ carry `supersedes=<old request id>`; similar subjects never prove replacement.
 Supersedes does not cancel execution. Never-answered dispatches are outstanding
 too. Cancellation is requester-only; show the blocker reason:
 "outstanding task from an earlier requester; current lead cannot cancel yet".
+When a replacement cancels the old work, rescind the old request.
 
 Pin candidate `work_head` and approved repository alias before review. Dispatch
 intended parallel reads before interpreting GO: only dispatched reads are known.
-Reviews use GO/FIX/HOLD (case-insensitive); design/build/fix use done. Retire
+Reviews (stages read, delta, sweep) use GO/FIX/HOLD (case-insensitive); a review of a plan or design is dispatched as stage=read. Design, build and fix use done. Retire
 READY/NOT READY. Require typed terminal status too; GO/done is not merged.
 Missing verdict is not success. Body-only reply drafts retain status=done but
 publish **verdict missing**, exactly like CLI replies without verdict metadata.
@@ -80,13 +83,15 @@ only that registered checkout after a fresh fetch from `origin`; it keeps the
 branch and commits. A refusal means keep it and address the stated reason, never
 force removal. Squash merges are refused because exact ancestry cannot prove them.
 On the daily tick, read `agenttalk janitor --release-report`: it lists eligible
-checkouts and their sizes without deleting any. Do not substitute a blanket sweep.
+checkouts and their sizes without deleting any. Exit 1 means a check could not be made:
+read its `could not check` lines. Do not substitute a blanket sweep.
 The report is a list to read, not a to-do list: a newly created checkout at the
 remote tip also qualifies. Confirm the author is finished before naming a path.
 Retire lane/launch references first, preserve evidence outside the checkout, and
 keep other processes from writing or opening files there while release runs.
 A concurrent path change during Git's deletion can delete files outside the checkout.
-There is no in-use check on Linux or macOS; confirm yourself that every user has stopped.
+On Linux or macOS the only in-use check is a lane's token, held by a running `wrap --lane-id` session;
+confirm yourself that every other user has stopped.
 
 ## Identity
 
@@ -476,10 +481,10 @@ the agents you plan.
    carries those texts itself. Settle a known conflict between a protection and a
    stated contract in the brief, before the build, instead of leaving the builder to
    choose.
-   For implementation lanes, run `python -m agenttalk lane assign ...` first; it
+   For implementation lanes, run `agenttalk lane assign ...` first; it
    provisions the isolated worktree by default. Include `--meta lane_id=<id>` in
    the work request so the worker can resolve
-   `python -m agenttalk lane workspace --id <id>`.
+   `agenttalk lane workspace --id <id>`.
    Prefer point-to-point work requests for owned implementation,
    dispatched as a typed task per the Work-item protocol above:
    ```powershell
@@ -488,23 +493,25 @@ the agents you plan.
      --meta work_item=<slug> `
      --meta stage=<stage> `
      --meta lane_id=<lane-id> `
-     -m "<goal, scope, verification, expected reply>"
+     --file "<brief-file>"
    ```
+   `<brief-file>` is a UTF-8 text file you wrote first (see `/agenttalk.send`, step 3). Use a file for a
+   body that has quotes in it, and do not pipe it into `--file -`.
    Ask for the reply in this form. A task response needs a closing `status`
    next to its `verdict`; without one, the task can stay open:
    ```powershell
-   agenttalk reply --to-request <request_id> --kind task-response `
-     --meta status=done --meta verdict=<verdict> -m "<result>"
+   agenttalk reply --from $SELF --to-request <request_id> --kind task-response `
+     --meta status=done --meta verdict=<verdict> --file "<result-file>"
    ```
 5. Use broadcast for shared awareness or parallel input:
    ```powershell
    agenttalk broadcast --from $SELF --to-group <group> --kind question `
      --subject "<decision/input needed>" `
-     -m "<what each recipient should answer>"
+     --file "<question-file>"
    ```
    Broadcast fan-out creates one message per recipient with the same
    `request_id` / `broadcast_id`. Recipients reply to you with
-   `agenttalk reply --to-request <b-id>`. There is no special
+   `agenttalk reply --from $SELF --to-request <b-id>`. There is no special
    reply-all primitive in this pass; a follow-up to everyone is a new
    `agenttalk broadcast`.
 6. Track open work:
@@ -520,7 +527,7 @@ the agents you plan.
    agenttalk wait --for $SELF --to-request <request_id>
    ```
    If a worker is unsure where a reply will route, tell them to run
-   `agenttalk reply --to-request <request_id> --dry-run` first; dry-run
+   `agenttalk reply --from $SELF --to-request <request_id> --dry-run` first; dry-run
    prints the recipient, request id, and kind without sending.
 7. Collect results, request cross-review for implemented pieces, and
    summarize the outcome to the user with unresolved blockers called
@@ -583,6 +590,9 @@ inventing one.
    it. Record that you did this part of the routine with
    `agenttalk lead-routine complete --part relay`: that is your own word and is kept
    next to, never over, what the automatic sweep recorded for the same part.
+   Use `waiting_on` to ask the recipient for a later decision on the recipient's own
+   request; it is not a batch label and is not needed to receive the answer to your
+   own question.
    Two more limits. Only `relay result` closes a hand-off: a message you write by hand,
    even one that mentions the result, closes nothing. And the command checks that the result
    is current at the moment it looks, not at the moment it sends: a reply that re-opens
@@ -595,7 +605,24 @@ inventing one.
 4. **Open reviews and pull requests.** Read each review's verdict and the code
    host's inline review comments (see "Read the host's AUTOMATED review
    findings" above). Merge only with a GO that covers the exact head commit
-   (`work_head`); a GO on an earlier head does not count. If the project uses
+   (`work_head`); a GO on an earlier head does not count. The GO comes from a
+   reader of another vendor than the builder. When none is available, follow
+   the single-vendor fallback of the merge gate (docs/ROLES-SKILLS-PROCEDURES.md,
+   section 4.3), in order: wait if the change can wait; else a second team's
+   read by another vendor; else a same-vendor read by a seat that did not
+   build, design or advise on the change, in a fresh context, at the strongest
+   model tier, with a brief that states no expected outcome, backed by CI and,
+   for code, a test that fails before the change plus planted faults. Such a
+   GO carries `review_independence=same-vendor` on the reply and in your
+   pull-request comment; list it for a re-read by another vendor, and reopen
+   the work on any finding. A same-vendor GO is never enough for money or paid
+   spend, security, credentials or privacy, deletion or another irreversible
+   step, a release, gate configuration (CI workflows, linters, scanners,
+   secret-scan settings), or this review rule and the shipped instructions
+   that state it: those need another vendor's read, or, when the team
+   has no other vendor at all, the operator's recorded approval after the
+   same-vendor read. A cheap-model reader (a Qwen seat) never gives the GO
+   alone. If the project uses
    the work board, run `agenttalk board verify-merges` after each merge.
 5. **Capacity, before handing out more work.**
    - Model budgets and context: `agenttalk capacity` shows the budgets and
@@ -804,12 +831,15 @@ lead publishes on its behalf. Three failures live in that one step, and the
 first two are silent.
 
 1. **Require a clean-SHA handoff.** The worker's reply must carry the final
-   full SHA and an empty `git status --porcelain` for its worktree. Pushing a
+   full SHA and an empty `git status --porcelain --untracked-files=all` for its
+   worktree (`--untracked-files=all` is needed because a git setting,
+   `status.showUntrackedFiles=no`, makes plain `git status --porcelain` hide new
+   files). Pushing a
    branch publishes the committed HEAD, never uncommitted edits — so a dirty
    worktree publishes a tree nobody tested.
    ```powershell
-   git -C <worktree> status --porcelain     # must be empty
-   git -C <worktree> log -1 --format=%H     # must equal the reported SHA
+   git -C "<worktree>" status --porcelain --untracked-files=all     # must be empty
+   git -C "<worktree>" log -1 --format=%H     # must equal the reported SHA
    ```
 
 2. **Never let the current directory choose which commit is pushed.** This is
@@ -825,7 +855,7 @@ first two are silent.
    ```powershell
    git push origin <full-sha>:refs/heads/<branch>
    ```
-   `git -C <worktree> push origin HEAD:<branch>` also works. Prefer the
+   `git -C "<worktree>" push origin HEAD:<branch>` also works. Prefer the
    explicit SHA.
 
    **`--force-with-lease` does not protect you here.** The lease asserts what
@@ -929,3 +959,5 @@ member keeps listening.
   `roster set-operator-facing`. `release` exports no transcript (that's
   `end`); a received unmarked `end` no longer stands peers down either.
 - **For "done for now"**, send a normal `note` — it never stops anyone.
+
+For a deliberately selected source checkout, use -m agenttalk without -I and set PYTHONPATH to its src folder. This source mode can load local modules.

@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from agenttalk import __version__, gates
+from agenttalk.git_index_safety import EXCLUDES_UNKNOWN, excludes_file_reason, git_repository_override
 from agenttalk.store import StoreFenceError, check_folder_fence, check_store_fence
 from agenttalk.coverage_contract import ASSURANCE_PROFILES, coverage_gate_name
 from agenttalk.coverage_parse import parse_coverage_percent
@@ -2365,6 +2366,7 @@ def _encoding_findings(root: Path, manifest: dict[str, Any]) -> list[dict[str, A
 
 
 def _git_diff_findings(root: Path) -> list[dict[str, Any]]:
+    _refuse_git_override()
     git = shutil.which("git")
     if git is None or not _git_available(root):
         return []
@@ -3338,6 +3340,7 @@ def _selected_policy_file_present(
 
 def _git_index_tracks_path(root: Path, path: Path) -> bool | None:
     """Return whether Git stage 0 contains this exact lexical pathname."""
+    _refuse_git_override()
     git = shutil.which("git")
     if git is None:
         return False
@@ -3431,7 +3434,14 @@ def _sha256_file(path: Path) -> str | None:
     return hashlib.sha256(data).hexdigest()
 
 
+def _refuse_git_override() -> None:
+    override = git_repository_override()
+    if override is not None:
+        raise AssuranceUsageError(f"{override} is set; clear it before collecting repository evidence")
+
+
 def _git_available(root: Path) -> bool:
+    _refuse_git_override()
     git = shutil.which("git")
     if git is None:
         return False
@@ -3450,6 +3460,7 @@ def _git_available(root: Path) -> bool:
 
 
 def _git_output(root: Path, args: list[str]) -> str | None:
+    _refuse_git_override()
     git = shutil.which("git")
     if git is None:
         return None
@@ -3488,8 +3499,9 @@ def _git_worktree_dirty(
     clean while normal Git clean filters (for example CRLF normalization)
     remain supported.
     """
+    _refuse_git_override()
     git = shutil.which("git")
-    if git is None:
+    if git is None or excludes_file_reason(root):  # an ignore file from the environment could hide new files (#962)
         return None
     try:
         repository_result = subprocess.run(  # nosec B603 - resolved executable, argv list
@@ -4021,9 +4033,17 @@ def _is_agenttalk_created_untracked_path(root: Path, relative: str) -> bool:
 
 
 def _changed_files(root: Path, *, changed_from: str | None, changed_to: str | None) -> list[str]:
+    _refuse_git_override()
     git = shutil.which("git")
     if git is None:
         return []
+    reason = excludes_file_reason(root)
+    if reason == EXCLUDES_UNKNOWN:
+        raise AssuranceUsageError(
+            "could not check Git configuration scope (for example Git older than 2.26). "
+            "Upgrade Git or check that its configuration can be read, then try again")
+    if reason:
+        raise AssuranceUsageError(reason)
     files: set[str] = set()
     args = [git, "diff", "--name-only"]
     if changed_from:
@@ -4052,6 +4072,7 @@ def _changed_files(root: Path, *, changed_from: str | None, changed_to: str | No
 
 
 def _git_status_changed_files(root: Path) -> set[str]:
+    _refuse_git_override()
     git = shutil.which("git")
     if git is None:
         return set()

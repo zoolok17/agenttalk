@@ -42,7 +42,11 @@ The batched queries preserve the original checks:
 - On an initial live read, `rev-parse HEAD <verified-sha>^{tree}` returns HEAD
   and tree together. Both inputs are controlled at that point; a nonzero exit
   still fails, and HEAD must equal the verified commit. The separate status
-  query retains `--porcelain --untracked-files=all` and the same dirty diagnostic.
+  query retains `--porcelain --untracked-files=all` and the same dirty diagnostic;
+  since #797 it also turns off the project's file-system monitor and untracked
+  cache (`-c core.fsmonitor=false -c core.untrackedCache=false`), so a monitor
+  named in the project's settings can neither hide an edit nor run. It is still
+  one status call per live read, so the counts below are unchanged.
 - Source-history queries retain `GIT_NO_REPLACE_OBJECTS=1`, complete-history
   checks, full-SHA validation and their existing return-code interpretation.
   The cache does not retain large diff/patch inputs; only the validated change

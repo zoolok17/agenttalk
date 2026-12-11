@@ -134,7 +134,7 @@ runs so the candidate SHA and the tested package version describe the same revis
 
 ```text
 agenttalk dev-gate [--profile release]
-                   [--ci-leg OS/PYTHON | --aggregate DIRECTORY]
+                   [--ci-leg OS/PYTHON [--part PART] | --aggregate DIRECTORY]
                    [--evidence ABSOLUTE_PATH]
                    [--temp-root ABSOLUTE_DIRECTORY]
                    [--python MINOR=ABSOLUTE_EXE ...]
@@ -144,9 +144,15 @@ agenttalk dev-gate [--profile release]
   Its artifact has `complete: true` for the local scope, but it is not the authoritative CI matrix decision.
 - `--ci-leg` accepts one declared matrix member: Linux, Windows, or macOS on Python 3.10 through 3.13. A leg
   artifact always has `complete: false`; it cannot claim a full gate pass by itself.
+- `--part` runs one declared part of a Windows leg: `source-a`, `source-b`, `source-c`, `wheel-a`, `wheel-b`
+  or `wheel-c` (`checks.pytest.windows_parts`; see [Windows parts](#windows-parts)). It needs a Windows `--ci-leg` and
+  writes a `part` field into the leg artifact. Without it, a Windows leg runs whole, as a local run or the
+  mode trial does. It also runs one declared part of a macOS leg, `source` or `wheel` (`checks.pytest.macos_parts`; see
+  [macOS parts](#macos-parts)): the whole suite in that one package mode.
 - `--aggregate` reads leg artifacts recursively, rejects malformed, missing, duplicate, stale, or mixed-bound
   evidence, and compares the common SHA/tree/manifest binding with the current clean checkout. Only the exact
-  12-leg set can produce `complete: true`.
+  set can produce `complete: true`: one artifact for each Linux leg and one for each part of each
+  Windows and macOS leg, 36 in all.
 - `--evidence` and `--temp-root` must resolve outside both the candidate worktree and `AGENTTALK_ROOT`. Defaults
   use the system temporary directory. Pytest basetemps are short children of that external run directory.
 - The same rule applies when running `pytest` directly (not via `agenttalk dev-gate`), e.g. for a targeted
@@ -310,6 +316,89 @@ GitHub owns its analysis runtime, and the client-reference tripwire (`.github/wo
 because its pre-commit and CI halves must run with different fail-open/fail-closed semantics (task #216) -
 a distinction this plan's single-command, identical-everywhere model cannot express.
 
+### Windows file groups
+
+Windows runs each pytest mode as three file groups, A, B and C. In CI each group of
+each mode runs in its own job (see [Windows parts](#windows-parts)); a local
+run or the mode trial runs a whole mode, A, then B, then C. Every test still runs in
+both modes on every required Python version. Linux and macOS keep one full run
+per mode with two workers; their faster runs do not need the extra collection
+step. Local prechecks also keep one full run per mode.
+
+Groups A and C are fixed lists of files. Group A is exactly `tests/test_acceptance.py`,
+`tests/test_lanes.py`, `tests/test_supervisor.py`, `tests/test_web.py`, `tests/test_cli.py`
+and `tests/test_owed_action_detection.py`, declared in `checks.pytest.windows_group_a`.
+Group C is exactly `tests/test_lane_checkout_paths.py`,
+`tests/test_git_job_scheduled_task_check.py`, `tests/test_worktree_release.py`,
+`tests/test_dev_gate_experiment.py`, `tests/test_store_fence.py`,
+`tests/test_dead_letter.py`, `tests/test_git_job_fault_runner.py`,
+`tests/test_acceptance_staging.py` and `tests/test_experiment_record.py`, declared in
+`checks.pytest.windows_group_c`: the slowest files that would otherwise be in B.
+Group B selects `tests` with one `--ignore` for each A and C file, so it holds every
+other test file. New test files land in B by default, so adding a test file needs no
+change to the manifest. A missing or renamed A or C file blocks the mode before tests run.
+
+The gate collects the full suite before each Windows mode, and again in each
+part. A recorder in each group run captures its actual selected test IDs after
+collection hooks. The union of A, B and C must equal the full collection,
+with no overlap or duplicate IDs, and each ID must belong to its declared file group.
+Every named A and C file must contribute IDs. The aggregate repeats this proof from
+the evidence and rejects a missing group or changed selection. Counts alone
+cannot pass it.
+
+### Windows parts
+
+Each Windows leg runs in CI as six jobs, one package mode and one group each:
+`source-a`, `source-b`, `source-c`, `wheel-a`, `wheel-b` and `wheel-c`, the parts
+declared in `checks.pytest.windows_parts` and pinned in the gate's code (#378). One
+job per leg took up to the hosted 6-hour maximum. With two groups per mode, the longest
+group took 107.5 minutes in a historical sample of 37 master runs (12 to 21 November
+2026), and 116.4 minutes in that layout's first run, 44956093100, whose longest job
+took 119.75 minutes. Group B later reached 8,636 seconds (about 144 minutes) in
+scheduled run 46253439182, so its slowest files moved to a new group C. Projected from
+five runs, the slowest group now takes at most 5,219 seconds, about 87 minutes (see
+`windows_timeout_reason`). Each part runs both binding
+checks; a source part runs only its source group, and a wheel part builds the
+package, runs the wheel checks and runs its wheel group.
+
+A part's artifact carries `ci_leg` and `part`, and the CI artifact is named
+`dev-gate-leg-windows-<python>-<part>`. A part must contain exactly its own
+group, and that group must be exactly its share of the part's full collection.
+
+The aggregate expects every part of every Windows leg. A missing, duplicate,
+extra or wrong-commit part blocks it, and so does a whole Windows leg in place
+of its parts, so a missing part never passes. For each leg and mode, the three
+parts must have collected the same full suite, their groups must not overlap,
+and together they must equal it. The three wheel parts must have tested the same
+wheel (the same SHA-256). Each part has its own row in the aggregate's `legs`,
+with a `part` field and the times of its one group.
+
+### macOS parts
+
+Each macOS leg runs in CI as two jobs, `source` and `wheel`, the parts declared in
+`checks.pytest.macos_parts` and pinned in the gate's code (#1064). A part is the whole suite in one
+package mode, with two workers, and no groups: a source part runs the source tests, and a wheel part
+builds the package and runs the wheel checks and the wheel tests. Its artifact carries `ci_leg` and
+`part`, and the CI artifact is named `dev-gate-leg-macos-<python>-<part>`. The aggregate expects both
+parts of every macOS leg; a missing, duplicate, extra or wrong-commit part blocks it, and so does a whole
+macOS leg in place of its parts. A macOS row in the aggregate's `legs` has a `part` field and no group times.
+
+The existing `pytest-source-py310` and `pytest-wheel-py310` check IDs (and their
+other Python versions) remain mode summaries. Each Windows summary records
+`selection`, the full collection, and `group_runs`, with each group's command, selected
+IDs, statuses, exit codes, `duration_ms` and log hashes. The mode time includes
+full collection and its groups. The aggregate reports each group's time in
+`legs[].pytest_group_times_ms`. Each grouped mode and group also records
+`collection_duration_ms`, measured inside pytest's collection hook. This excludes
+process startup and test execution. The aggregate preserves the phases (the
+full collection and the part's group) in `legs[].pytest_collection_times_ms`;
+the group-times step reports their total per Windows part. Missing measurements
+are unavailable, never inferred from run time. Count this collection time when
+setting the later limits.
+
+Windows mode-trial jobs keep their source/wheel
+partition and job definitions; each assigned mode now uses the same groups.
+
 Wheel dependency/test-tool resolution, Semgrep registry rules, and the PyPI advisory database are live external
 inputs. Their locators, observation times, and explicitly unversioned identities appear in `external_inputs`;
 the evidence never presents them as content-addressed inputs.
@@ -329,7 +418,8 @@ version, manifest blob/digest, and logical plan digest and that the current chec
 CI uploads every leg artifact even when its gate command blocks. The always-run aggregate converts a crashed
 or evidence-less leg into an incomplete blocking artifact instead of silently reducing the matrix.
 
-To investigate a red lane, download its `dev-gate-leg-<os>-<python>` artifact and open
+To investigate a red lane, download its `dev-gate-leg-<os>-<python>` artifact (for a
+Windows part, `dev-gate-leg-windows-<python>-<part>`) and open
 `dev-gate-evidence.json`. For each failing check, follow `checks[].log.artifact_path`
 to `logs/<check-id>.log` in the same artifact. This file contains the complete combined
 stdout/stderr, including pytest's captured product output and output written before a
@@ -337,6 +427,13 @@ timeout; `diagnostic` is only a 2,000-character summary. The original absolute r
 `log.path` and `log.sha256` remain provenance fields; the collected file must match that
 hash at collection and again when the downloaded bundle is read for aggregation;
 missing or changed logs block the aggregate. Older JSON artifacts may lack the relative link.
+
+Windows group logs use `checks[].group_runs[].log.artifact_path`, pointing to
+`logs/<check-id>-A.log`, `logs/<check-id>-B.log` or `logs/<check-id>-C.log`. They are collected and
+verified under the same size and hash rules. The relative reference is required
+for every collected group log; a missing reference blocks aggregation. A passing whole Windows mode requires
+all three group records, and a passing part exactly its own; earlier full-run Windows evidence cannot satisfy
+this plan.
 
 Each collected check log is limited to 16 MiB. Larger logs block with
 `check_log_size_exceeded`, rather than silently omitting assertion output. Collection
@@ -355,23 +452,43 @@ and teardown of every test, slowest first, for example `12.34s call     tests/te
 The section sits in the same `logs/<check-id>.log`, before the skip reasons and the final
 result line, so the 2,000-character `diagnostic` still ends with that result line. For
 about 10,500 tests it adds roughly 3.5 MiB to a log that is otherwise about 20 KB, well
-under the 16 MiB limit.
+under the 16 MiB limit. On Windows the pytest modes run as file groups: there
+`logs/<check-id>.log` holds only the collection list, so a passing mode's `diagnostic`
+ends with "N tests collected", and the durations and the result lines are in the group
+logs `logs/<check-id>-A.log`, `logs/<check-id>-B.log` and `logs/<check-id>-C.log` (a part has only its own).
 
 A run stopped by its time limit never reaches that section. Its log ends with
 `agenttalk dev-gate: timed out after <N>s`, then
 `agenttalk dev-gate: per-test durations unavailable - pytest was stopped before it printed them`.
 Treat such a run's durations as unknown, never as zero.
 
-Each pytest run (source and wheel) may take up to `checks.pytest.timeout_seconds`, which
+Each pytest run may take up to `checks.pytest.timeout_seconds`, which
 is 7,200 seconds on Linux and macOS. On Windows the limit is `windows_timeout_seconds`,
-9,000 seconds: a temporary margin, recorded with its reason in `windows_timeout_reason`
-(#378, expires 2026-11-06). A CI leg only runs on its declared OS, so the leg's OS
+9,000 seconds per group: the retained margin is recorded in `windows_timeout_reason`
+(#378). A CI leg only runs on its declared OS, so the leg's OS
 chooses the limit.
 
 The CI job ceilings in `.github/workflows/tests.yml` follow from these limits:
-- **Windows: 330 minutes.** Two pytest runs of up to 150 minutes each, plus about 30
-  minutes for setup and the other checks.
-- **Linux and macOS: 90 minutes.**
+- **Each Windows part: 165 minutes**: 150 minutes for its one test group, plus a 15-minute
+  allowance for setup, collection and saving evidence. In run 44956093100 the largest
+  measured time outside the group was 3 minutes 40 seconds. The allowance is not a
+  guarantee: if a job reaches its limit, GitHub stops it and the evidence upload can be
+  interrupted. Before the split (#378) one job ran every group of both modes and needed the hosted
+  maximum of 360 minutes; 18 such jobs stopped at the previous
+  330-minute ceiling with no failing test (see `windows_timeout_reason`).
+- **Linux: 90 minutes. Each macOS part: 90 minutes** (#378, #1064): on 23 November 2026, eight
+  macOS jobs were stopped at the earlier 90-minute limit without a failing test. After that one
+  macOS job per leg ran both modes and took 90 to 115 minutes against a 120-minute ceiling (3.12
+  was stopped at it in 3 of 5 master runs); split into parts, the longest mode took 58 minutes.
+  These ceilings come from observed job times, not from the test limit: a Linux job runs the
+  source and the wheel tests one after the other, each with its own 7,200-second limit, so the job
+  ceiling can stop a run before a test limit is reached, and then the evidence file may not be
+  written.
+
+The margins recorded in `windows_timeout_reason` in `dev-gate.json` come from hosted
+runs, and the group limits were retained; changing them needs new evidence. The parts
+share no work between Python versions; each wheel part builds its own wheel, and the
+aggregate checks that all three wheel parts of a leg built the same one.
 
 # Windows source/wheel trial (stage 1)
 
@@ -412,9 +529,17 @@ from running the suites in parallel, so a shorter suite alone is not success.
 The partition is computed from the committed manifest. Only the candidate
 binding checks appear in both modes; every other Windows check belongs to
 exactly one. Nothing runs in parallel inside either Windows pytest process.
-All check deadlines stay the same. The temporary Windows pytest allowance is
-still 9,000 seconds per suite and still expires on 2026-11-06. The existing
-330-minute Windows job ceiling and 20-minute aggregation ceiling remain in use.
+All check deadlines stay the same. The Windows pytest allowance is 9,000
+seconds per group run, retained under #378: two hosted runs gave the margins recorded
+in `windows_timeout_reason`, and changing the limit needs new evidence. Each trial job
+keeps a 360-minute ceiling (the dev-gate's Windows parts have 165 minutes since the
+#378 split), and the 20-minute aggregation ceiling remains in use. The trial still runs
+whole modes, so its evidence has no `part` field, and its comparison now lists the
+dev-gate's Windows part jobs.
+
+Trial timings are not directly comparable with earlier trial data: each mode
+now runs a full collection pass followed by groups A, B and C, each collecting
+its own selection. Include that collection overhead in later comparisons.
 
 ## Partial evidence cannot vote
 
@@ -474,6 +599,10 @@ Contributors preparing the Windows worker audit use a separate entry point and
 source/wheel trial above stay unchanged. Experiment evidence has type
 `agenttalk-windows-workers-preparation-v1` and always has `authoritative: false`;
 neither the gate nor the trial accepts it as voting evidence.
+
+`dev_gate_experiment.py` still runs the whole suite in one process under a
+9,000-second limit. The ordinary Windows gate's 9,000-second limit is per group;
+the experiment's limit remains per whole-suite run.
 
 The contract exposes the frozen installer described below. Production execution
 still refuses until the P3 journal adapter is connected. Local tests exercise
@@ -539,9 +668,10 @@ output before either arm can start. The child names `tests` explicitly so pytest
 loads that folder's conftest without collecting or running test bodies.
 
 For contributors preparing the experiment, P7 supplies
-`PinnedInstaller(creator, observer_sources=None)`, with
+`PinnedInstaller(creator, wheel_root=..., observer_sources=None)`, with
 `prepare(request, mode, workdir)` and `finish(prepared)`. `creator` is the gate's
 `InterpreterInfo`. Its exact Python patch must match the frozen environment plan.
+`wheel_root` supplies the local folder; a missing folder blocks preparation or installation.
 Production execution still refuses until the P3 recorder adapter is connected;
 having lock files does not enable a probe or acceptance job.
 
@@ -563,8 +693,11 @@ normalization, so case and runs of hyphens, underscores and dots do not hide an
 extra package. Empty locks, missing bootstrap or role roots, duplicate normalized
 names and non-wheel provenance are refused before pip runs.
 
-`lock_install_argv(python, lock)` builds `python -I -m pip install` with
-`--require-hashes --no-deps --no-cache-dir --only-binary=:all: -r <lock>`.
+`lock_install_argv(python, lock, wheel_root)` builds `python -I -m pip install` with
+`--isolated --require-hashes --no-deps --no-cache-dir --only-binary=:all:` and
+`--no-index --find-links <wheel-folder> -r <lock>`.
+Isolation ignores user pip settings and pip environment options; the install
+environment also disables pip settings files.
 It also uses `--force-reinstall` so an already-satisfied bootstrap package cannot
 skip verification of the locked wheel's hash.
 Role locks must be plain single-link files inside the checkout, with no file
@@ -594,17 +727,21 @@ uses complete parsed requirements: canonical names and extras, specifiers,
 URLs and markers. Reordering roots preserves every constraint and duplicate;
 it does not reduce the binding to package names. The derived root order still
 drives validation. Calls without `checkout=` keep the
-explicit fixture-root interface; the runner does not yet provide a wheelhouse.
+explicit fixture-root interface. The pinned installer requires a local wheel folder.
 Wheel validation reads each wheel once, refuses file links and wheels larger than
 256 MiB (268,435,456 bytes), and hashes and inspects the same bytes. Replacing a
 downloaded wheel during validation cannot mix one wheel's hash with another
 wheel's dependencies or Python-version requirements. Inventory likewise parses
 the RECORD bytes used for its reported hash and uses one METADATA snapshot for
 both package identity and the RECORD hash check.
-Role-lock installation can download those hash-checked wheels. The installer
-receives lock files and a frozen plan, but no validated wheelhouse path; it cannot
-reuse the offline validator's wheel folder. Passing that folder through the runner
-and adding `--no-index --find-links` to role installation remains a follow-up.
+Before installing any role, the pinned installer validates the selected roles'
+wheels against their frozen locks and checkout-derived roots. The wheel folder
+must contain each pinned filename directly (pip does not search subfolders).
+A missing folder, missing wheel or mismatched hash blocks before tools or tests.
+Each role rechecks the folder and uses `--no-index --find-links <wheel-folder>`,
+retaining `--require-hashes`, `--no-deps` and the existing binary/cache policy;
+there is no index fallback. This adds no model of pip-generated files and does
+not bind installed payloads to archives: the RECORD trust limit below remains.
 The candidate's committed host export is installed offline with
 `--no-build-isolation` using the host's locked backend. Runtime and wheel-test
 use `candidate_install_argv`, which checks the separately frozen wheel hash before

@@ -15,6 +15,18 @@ def test_retirement_cannot_nest_config(tmp_path):
                 pass
 
 
+@pytest.mark.parametrize("outer", [".acceptance-write.lock", "retirement"])
+def test_reset_and_retry_publication_order(tmp_path, outer):
+    store = Store(tmp_path)
+    store.init(["lead"])
+    with _take(store, outer), store._message_publication_lock(timeout=0.1):
+        pass
+    with store._message_publication_lock(timeout=0.1):
+        with pytest.raises(TimeoutError, match="lock order"):
+            with _take(store, outer):
+                pass
+
+
 # Concrete paths exercise the same classification as every production caller.
 ORDERED_PATHS = [
     "assurance/coverage.lock", "assurance/coverage-handoff.lock",
@@ -77,18 +89,45 @@ def test_package_acquisition_site_inventory():
                 found[path.relative_to(root).as_posix()] += 1
             if name == "_exclusive_lock_unordered":
                 assert path.name == "store.py", "bypassed lock rank check"
+    # store.py 69 -> 70 (#728 item 2): reset takes publication (160) under acceptance (110),
+    # before reading config and until the new session and cursors are written. Total: 215.
     # store.py 67 -> 69 (lead loop slice 1, design section 5): archive_messages_batched takes the publication lock
     # (rank 100) and then the message-publication mutex (rank 160), the order send_operation already uses.
     # lead_routine.py 2: the routine record's read-modify-write lock (a store lock path: a leaf, rank 210) and, for a
     # controller write, the lead-loop lease lock (rank 190) taken first and held through the write (fix round 3), so
     # the ownership check and the write are one step; 190 then 210 is the ascending order.
+    # cli.py 31 -> 32 (#659): `lane gc --delete` holds the config lock (acceptance writer, then config) from its last
+    # look at a lane until it has removed that lane's worktree and branch, so no lane writer gets in between. It holds
+    # no other ordered lock then (the occupancy token is a non-waiting try, not a lock in this order) and lets go
+    # before the next lane.
+    # cli.py 32 -> 33 (#659): delivery teardown holds transaction (80) and cleanup (90), then takes
+    # acceptance-writer (110) and config (130); the non-waiting occupancy claim adds no rank.
+    # worktree_release.py 0 -> 1 (#659): release holds only non-waiting occupancy claims, then takes
+    # acceptance-writer (110) and config (130) around the final activity check and removal.
+    # cli.py 33 -> 34 (#672): `lane restamp` takes acceptance-writer (110) and config (130), then, inside them,
+    # the non-waiting occupancy claim, which adds no rank; `lane abandon` takes them in the same order.
+    # cli.py 34 -> 35 (#771): `_lane_finalize_delivery` reads the lane row as saved after publication (to build the
+    # cleanup warning from it) under acceptance-writer (110) then config (130). The caller already holds the lane's
+    # delivery transaction lock (80), and nothing else is held: the cleanup lock (90) is only taken later, after this
+    # one is released, and the occupancy claim is non-waiting and adds no rank. 80 -> 110 -> 130 is ascending, the same
+    # order as the function's first config-lock read and the teardown above, and the lock is let go before any Git
+    # call or checkout change (it only reads lanes.json).
+    # doctor.py 0 -> 1 (#716 item 3b): `_check_powershell_host` of an initialized store holds the PowerShell host
+    # selection lock (powershell-host.lock, rank 50) over its reads: config.json (`load_config`, no lock), the roster's
+    # health markers, the setup files (`lstat`, and one `open` per marker), the PowerShell 7 file search (file
+    # existence tests only) and `read_selected_host_locked`, which is the unlocked primitive (a file read, the host's
+    # native identity and, past its cache age, one PowerShell probe, a child process and no store lock). It takes no
+    # other ordered lock and no store write lock, so it is a leaf for this order, and nothing in doctor holds a lock
+    # when it is called (the other checks take none). It is the read side of the same lock `read_selected_host` and
+    # the supervisor lifecycle already take at rank 50; it never calls `read_selected_host`, which would take it again.
     assert found == {
-        "assurance.py": 7, "attention.py": 2, "checkpoint.py": 1, "cli.py": 31,
-        "close.py": 3, "gates.py": 1, "knowledge.py": 2, "knowledge_pack.py": 2, "lanes.py": 1,
-        "lead_routine.py": 2, "lesson_context.py": 1, "onboarding.py": 2, "recovery.py": 1, "store.py": 69,
+        "assurance.py": 7, "attention.py": 2, "checkpoint.py": 1, "cli.py": 35,
+        "close.py": 3, "doctor.py": 1, "gates.py": 1, "knowledge.py": 2, "knowledge_pack.py": 2, "lanes.py": 1,
+        "lead_routine.py": 2, "lesson_context.py": 1, "onboarding.py": 2, "recovery.py": 1, "store.py": 70,
 
-        "supervisor.py": 4, "supervisor_lifecycle.py": 14, "work_board_facts.py": 2,
-        "wrapper/obligations.py": 64, "wrapper/turn_watchdog.py": 1,
+        "supervisor.py": 4, "supervisor_lifecycle.py": 14, "work_board_facts.py": 2, "worktree_release.py": 1,
+        # Unsent draft state is protected by the rank 95 lock at six sites.
+        "wrapper/obligations.py": 64, "wrapper/turn_watchdog.py": 1, "wrapper/unsent_drafts.py": 6,
     }
 
 

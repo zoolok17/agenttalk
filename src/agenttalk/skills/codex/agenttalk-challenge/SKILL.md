@@ -23,22 +23,28 @@ SELF="${AGENTTALK_SELF:-codex}"
 
 Always resolve inside your current shell - env from prior tool calls
 does not persist. Pick the challenger from
-`python -m agenttalk roster --json`. If `.agenttalk/` is not under the
+`python -I -m agenttalk roster --json`. If `.agenttalk/` is not under the
 current directory, pass `--root <path>` before the subcommand on every
 invocation.
 
 ## Invoking agenttalk under the Codex sandbox
 
-Run bus commands from the current project WORKSPACE cwd, using AGENTTALK_ROOT for that workspace when it is set. If `AGENTTALK_PY` is set, invoke the bus with the pinned interpreter:
+Run bus commands from the current project WORKSPACE cwd, using AGENTTALK_ROOT for that workspace when it is set. If `AGENTTALK_PY` is set, invoke the bus with the pinned interpreter. In Bash:
+
+```bash
+"$AGENTTALK_PY" -I -m agenttalk <subcommand> ...
+```
+
+In PowerShell:
 
 ```powershell
-& "$env:AGENTTALK_PY" -m agenttalk <subcommand> ...
+& "$env:AGENTTALK_PY" -I -m agenttalk <subcommand> ...
 ```
 
 If `AGENTTALK_PY` is not set, fall back to the runnable module form:
 
 ```bash
-python -m agenttalk <subcommand> ...
+python -I -m agenttalk <subcommand> ...
 ```
 
 Treat `agenttalk` as the installed/runtime package for this environment. Do NOT cd to, import from, or reference an agenttalk SOURCE checkout outside the workspace for bus I/O: no `..\agenttalk`, no sibling source paths, and no `D:\Projects\claude\agenttalk`. The only source-tree exception is when the current workspace itself is the agenttalk repo being worked on; then `<workspace>\src\agenttalk` is acceptable.
@@ -74,6 +80,19 @@ defer still waits for its trigger, a probe still has to be run.
 Re-challenge when the objective, risk class or a binding constraint
 changes, or the cost grows by more than 25%.
 
+**Drift visibility (#923; advisory, the task command only warns on stderr).** Record
+`challenge=exempt:<id>` with `<id>` one of `failing-repro-fix`, `review-ordered-fix`,
+`checklist-release`, `rollback`, `revert`, `docs-only`, `operator-waiver`,
+`incident-containment` (an optional note may follow a second colon); any other exemption is
+flagged. The challenge reference must resolve to a verdict stamped before the order: a request
+without a verdict, an unusable or late verdict, or an id the store cannot find is flagged. Put
+`allowance=<N>h` on the first order of a work item (the first valid value is the agreed one;
+later values are shown, never applied). After two fix rounds (a round is one distinct
+`work_cycle`/`work_round` pair) or past the allowance, every further order under that work
+item carries `decision=narrow|stop|continue` and `decision_reason=<why>`. A reshape names what
+it leaves out. A broadcast of kind task is not checked in this slice;
+The overview command with `--drift` shows the picture.
+
 ## Requester
 
 1. **Choose the challenger.** Not the proposer, not anyone who drafted
@@ -104,7 +123,7 @@ changes, or the cost grows by more than 25%.
    ```bash
    REQ_ID="ch-$(uuidgen 2>/dev/null || python -c 'import uuid; print(uuid.uuid4())')"
    if [ -n "${AGENTTALK_WRAPPER_GENERATION:-}" ]; then
-     python -m agenttalk send --from "$SELF" --to <challenger> --kind question \
+     python -I -m agenttalk send --from "$SELF" --to <challenger> --kind question \
        --subject "challenge: <outcome in a few words>" \
        --meta request_id="$REQ_ID" --meta challenge=true --meta round=1 \
        --await-reply --file <brief.md>
@@ -114,11 +133,11 @@ changes, or the cost grows by more than 25%.
    In a manual/unwrapped session, send WITHOUT `--await-reply` (it is
    refused outside a wrapper turn) and use the scoped wait:
    ```bash
-   python -m agenttalk send --from "$SELF" --to <challenger> --kind question \
+   python -I -m agenttalk send --from "$SELF" --to <challenger> --kind question \
      --subject "challenge: <outcome in a few words>" \
      --meta request_id="$REQ_ID" --meta challenge=true --meta round=1 \
      --file <brief.md>
-   python -m agenttalk wait --for "$SELF" --to-request "$REQ_ID" --kind message --timeout 900
+   python -I -m agenttalk wait --for "$SELF" --to-request "$REQ_ID" --kind message --timeout 900
    ```
    Do not dispatch the challenged work while its challenge is pending.
    **Two challengers** (only for money/security/irreversible work or an
@@ -130,11 +149,11 @@ changes, or the cost grows by more than 25%.
    ```bash
    REQ_A="ch-$(uuidgen 2>/dev/null || python -c 'import uuid; print(uuid.uuid4())')"
    REQ_B="ch-$(uuidgen 2>/dev/null || python -c 'import uuid; print(uuid.uuid4())')"
-   python -m agenttalk send --from "$SELF" --to <challenger-a> --kind question \
+   python -I -m agenttalk send --from "$SELF" --to <challenger-a> --kind question \
      --subject "challenge: <outcome in a few words>" \
      --meta request_id="$REQ_A" --meta challenge=true --meta round=1 \
      --await-reply --file <brief.md>
-   python -m agenttalk send --from "$SELF" --to <challenger-b> --kind question \
+   python -I -m agenttalk send --from "$SELF" --to <challenger-b> --kind question \
      --subject "challenge: <outcome in a few words>" \
      --meta request_id="$REQ_B" --meta challenge=true --meta round=1 \
      --await-reply --file <brief.md>
@@ -170,7 +189,7 @@ changes, or the cost grows by more than 25%.
      brief (concur: it stands; disagree: the operator decides), or escalate.
      Do this even when the operator asked for the work:
      ```bash
-     python -m agenttalk escalate --from "$SELF" --subject "challenge verdict: <verdict> on <outcome>" \
+     python -I -m agenttalk escalate --from "$SELF" --subject "challenge verdict: <verdict> on <outcome>" \
        --meta challenge="$REQ_ID" --meta challenge_verdict=<verdict> \
        -m "<headline> | <strongest reason> | <cheapest alternative> - reply GO, DROP or ALT"
      ```
@@ -203,7 +222,7 @@ with the typed CLI command - never a reply draft, which cannot carry the
 verdict meta (a wrapped turn offers no draft channel for a challenge):
 
 ```bash
-python -m agenttalk reply --from "$SELF" --to-request <RID> --kind message \
+python -I -m agenttalk reply --from "$SELF" --to-request <RID> --kind message \
   --meta challenge=true --meta verdict=<proceed|reshape|probe|replace|defer|stop|unassessed> \
   --meta confidence=<high|medium|low> --meta basis=<verified|reasoned|unknown> \
   --meta exposed=<yes|no> --meta minutes=<n> --file <verdict.md>
@@ -249,3 +268,5 @@ Never guess with high confidence.
   contrarianism. Never aim a verdict at a rate. Also watch coverage of
   major work, overrides later reverted, and cost (at most 5% of the
   screened work).
+
+For a deliberately selected source checkout, use -m agenttalk without -I and set PYTHONPATH to its src folder. This source mode can load local modules.

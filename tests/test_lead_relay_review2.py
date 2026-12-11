@@ -13,6 +13,7 @@ import pytest
 
 from agenttalk import lead_loop_cadence as cad
 from agenttalk import lead_relay as relay
+from agenttalk import printed_commands as pc
 from agenttalk import threads
 from agenttalk.store import Store
 
@@ -31,6 +32,22 @@ def _request(s: Store, rid: str, kind: str = "review-request", **meta) -> str:
 def _result(s: Store, rid: str) -> str:
     return s.send(sender="reviewer", recipient="lead", kind="review-result", body="done",
                   meta={"request_id": rid, "status": "approved"}).id
+
+
+def _historical_result(s: Store, rid: str) -> None:
+    from agenttalk import store as store_mod
+
+    message = store_mod.Message(
+        id=store_mod._new_id(),
+        ts=store_mod._now_iso(),
+        sender="reviewer",
+        recipient="lead",
+        kind="review-result",
+        body="done",
+        meta={"request_id": rid, "status": "approved"},
+    )
+    s._reserve_message_publication_sequence(message.id, s.valid_messages())
+    (s.messages_dir / (message.id + ".json")).write_text(json.dumps(message.to_dict()), encoding="utf-8")
 
 
 def _declare(s: Store, seat: str, rid: str, to: str = "lead") -> str:
@@ -77,7 +94,7 @@ def test_a_rescinded_request_gives_no_terminal_result_and_nothing_is_owed(tmp_pa
     s = _store(tmp_path)
     _request(s, "R1", relay_to="builder")
     s.send(sender="lead", recipient="reviewer", kind="rescind", body="cancelled", meta={"request_id": "R1"})
-    _result(s, "R1")                                    # the responder answers after the cancel
+    _historical_result(s, "R1")                         # an old answer after the cancel
     assert threads.terminal_responses(s.valid_messages(), "lead") == {}
     assert _states(s) == {}
     with pytest.raises(relay.RelayRefused, match="not a finished result"):
@@ -291,8 +308,9 @@ def test_a_request_id_with_shell_characters_gets_no_ready_command(tmp_path: Path
     _declare(s, "builder", evil)
     text = relay.notice_for(s, "lead")
     assert "OWED RELAY" in text
-    assert "relay result --request-id" not in text and "echo pwned" in text      # shown only as quoted data
-    assert json.dumps(evil) in text
+    # #727: the command keeps its shape with a placeholder (the odd id is not in it); the id is shown escaped
+    assert "relay result --request-id <r>" in text and "relay result --request-id X" not in text
+    assert "X; echo pwned" not in text and pc.shown(evil) in text
     _declare(s, "other", "SAFE-1")
     text = relay.notice_for(s, "lead")
     assert "agenttalk relay result --request-id SAFE-1 --to other --unresolved" in text

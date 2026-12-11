@@ -35,6 +35,88 @@ SHA = "a" * 40
 OTHER = "b" * 40
 
 
+@pytest.mark.parametrize("form", ["posix_standin", "native"])
+def test_a_backslash_b_and_a_slash_b_have_different_tokens(tmp_path, monkeypatch, form):
+    if form == "posix_standin":
+        import posixpath
+
+        fake_os = SimpleNamespace(name="posix", path=posixpath, fspath=os.fspath)
+        monkeypatch.setattr(lanes, "os", fake_os)
+        first, second = r"/x/a\b", "/x/a/b"
+    else:
+        if os.name == "nt":
+            pytest.skip("literal backslash names need a POSIX file system")
+        first, second = tmp_path / r"a\b", tmp_path / "a" / "b"
+        first.mkdir()
+        second.mkdir(parents=True)
+    assert lanes.canonical_host_path(first) != lanes.canonical_host_path(second)
+
+
+@pytest.mark.parametrize("value", ["/", "//p", "///p", "/p/./q", "/p/../q", "/p/q/", "/p//q", "q", r"/p/a\b"])
+def test_posix_token_keeps_path_spelling_after_abspath(monkeypatch, value):
+    import posixpath
+
+    monkeypatch.setattr(os, "getcwd", lambda: "/work")
+    assert lanes._canonical_token(value, windows=False, pathmod=posixpath) == posixpath.abspath(value)
+
+
+@pytest.mark.parametrize("value", [r"C:\P\Q", r"\\server\share\P", "C:/P\\Q/", "C:\\", r"C:\p\.", r"C:\p\..\q", "C:q"])
+def test_windows_token_keeps_the_previous_formula(monkeypatch, value):
+    import ntpath
+
+    monkeypatch.setattr(os, "getcwd", lambda: r"C:\work")
+    expected = ntpath.normcase(ntpath.abspath(value)).replace("\\", "/")
+    assert lanes._canonical_token(value, windows=True, pathmod=ntpath) == expected
+
+
+@pytest.mark.skipif(os.name != "nt", reason="native Windows path behavior")
+def test_windows_native_token_keeps_the_previous_formula(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    for value in (str(tmp_path), str(tmp_path.anchor), "x", ".\\a\\..\\b", str(tmp_path).replace("\\", "/")):
+        assert lanes._canonical_token(value) == os.path.normcase(os.path.abspath(value)).replace("\\", "/")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="literal backslash names need a POSIX file system")
+def test_a_sibling_folder_ending_in_a_backslash_is_not_accepted_as_the_worktrees_root(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    sibling = tmp_path / "repo\\"
+    sibling.mkdir()
+    with pytest.raises(lanes.LaneError, match="outside the store"):
+        cli._prepare_worktrees_root(Store(root), str(sibling))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="literal backslash names need a POSIX file system")
+def test_a_checkout_under_a_backslash_folder_keeps_its_canonical_path(tmp_path):
+    root = tmp_path / "repo\\" / "inner"
+    root.mkdir(parents=True)
+    root, base = _repo(root)
+    row = _assign_worktree(root, base, "backslash")
+    worktree = Path(row["worktree_path"])
+    assert row["worktree_toplevel_canonical"] == str(worktree.resolve())
+    assert cli._verify_lane_worktree(Store(root), row, lane_id="backslash")["head"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="literal backslash names need a POSIX file system")
+def test_a_delivery_file_in_a_sibling_alias_of_the_deliveries_folder_is_refused(tmp_path):
+    store = Store(tmp_path)
+    managed = store.dir / "lane-deliveries"
+    sibling = tmp_path / ".agenttalk\\lane-deliveries"
+    managed.mkdir(parents=True)
+    sibling.mkdir()
+    data = {"schema_version": lanes.SCHEMA_VERSION, "lane_id": "one", "delivered_head": SHA,
+            "verdict": "GO", "holds": []}
+    good, bad = managed / "one.json", sibling / "one.json"
+    for path in (good, bad):
+        path.write_text(json.dumps(data), encoding="utf-8")
+    assert lanes.validate_delivery_artifact(good, lane_id="one", head_sha=SHA, store=store) == data
+    assert cli._lane_recovery_final_candidate(store, "one", {"delivery_artifact": str(good)}, None) == good
+    with pytest.raises(lanes.LaneError, match="outside"):
+        lanes.validate_delivery_artifact(bad, lane_id="one", head_sha=SHA, store=store)
+    with pytest.raises(lanes.LaneError, match="outside"):
+        cli._lane_recovery_final_candidate(store, "one", {"delivery_artifact": str(bad)}, None)
+
+
 # --------------------------------------------------------------- pure: bounds
 
 def test_segment_bounds_not_string_prefix() -> None:
@@ -125,8 +207,8 @@ def test_hold_malformed() -> None:
 def test_hold_stale_epoch_and_registry() -> None:
     v = _ev(_lane(), _changed("src/core/a.py"), {"src/core/a.py": _cls(["core"])},
             current_epoch="E2", current_registry_hash="rh2")
-    assert lanes.HOLD_STALE_EPOCH in _codes(v)
-    assert lanes.HOLD_STALE_REGISTRY in _codes(v)
+    assert {lanes.HOLD_STALE_EPOCH, lanes.HOLD_STALE_REGISTRY} <= _codes(v)
+    assert all("lane restamp" in h["detail"] for h in v["holds"])
 
 
 def test_hold_diff_unavailable_and_parse_error() -> None:
@@ -312,7 +394,7 @@ def test_shared_overlap_unauthorized_against_matching_entry_is_wrong() -> None:
 def test_hold_active_lane_overlap() -> None:
     other = _lane(lane_id="l2", path_subset=["src/core/sub"])
     v = _ev(_lane(), _changed("src/core/sub/x.py"), {"src/core/sub/x.py": _cls(["core"])},
-            active_lanes=[other])
+            active_lanes=[("l2", other)])
     assert lanes.HOLD_ACTIVE_LANE_OVERLAP in _codes(v)
 
 
@@ -321,13 +403,13 @@ def test_active_lane_overlap_is_domain_aware() -> None:
     # (path_in_subset([]) is "all paths", so without the domain filter it would).
     other = _lane(lane_id="l2", domain_id="other", path_subset=[])  # whole 'other' domain
     v = _ev(_lane(), _changed("src/core/a.py"), {"src/core/a.py": _cls(["core"])},
-            active_lanes=[other])
+            active_lanes=[("l2", other)])
     assert lanes.HOLD_ACTIVE_LANE_OVERLAP not in _codes(v)
     assert v["verdict"] == lanes.VERDICT_GO
     # a SAME-domain whole-domain lane still overlaps
     same = _lane(lane_id="l3", domain_id="core", path_subset=[])
     v2 = _ev(_lane(), _changed("src/core/a.py"), {"src/core/a.py": _cls(["core"])},
-             active_lanes=[same])
+             active_lanes=[("l3", same)])
     assert lanes.HOLD_ACTIVE_LANE_OVERLAP in _codes(v2)
 
 
@@ -431,6 +513,7 @@ def _commit(root: Path, rel: str, text: str) -> str:
     return _git(root, "rev-parse", "HEAD").strip()
 
 
+@pytest.mark.usefixtures("_672_writer_history")
 def test_cli_assign_check_deliver_go(tmp_path: Path) -> None:
     root, base = _repo(tmp_path)
     br = _branch(root)
@@ -799,6 +882,7 @@ def test_cli_deliver_rejects_forged_no_worktree_waiver(
     assert lanes.load_lanes(store)["lanes"]["forged"]["status"] == lanes.STATUS_ACTIVE
 
 
+@pytest.mark.usefixtures("_672_writer_history")
 def test_cli_shared_approval_authority_and_fail_closed(tmp_path: Path) -> None:
     # codex blocker 2: approve-shared uses default_approvers and fails closed.
     root, base = _repo(tmp_path)
@@ -933,7 +1017,8 @@ def test_m8_lane_id_strict_and_branch_derived() -> None:
             lanes.validate_lane_id(bad)
 
 
-def test_m6_assign_provisions_worktree_by_default_and_workspace(tmp_path: Path, capsys) -> None:
+@pytest.mark.real_git_job  # a real assignment: on Windows its changing Git commands run in a job, as in the product
+def test_m6_assign_provisions_worktree_by_default_and_workspace(tmp_path: Path, capsys, job_starts) -> None:
     root, base = _repo(tmp_path)
     lane = _assign_worktree(root, base)
     wt = Path(lane["worktree_path"])
@@ -946,12 +1031,13 @@ def test_m6_assign_provisions_worktree_by_default_and_workspace(tmp_path: Path, 
     assert _run_raw(["lane", "workspace", "--id", "lwt", "--json"], root) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["worktree_path"] == str(wt)
+    job_starts.assert_used()  # on Windows the add ran in a job, as in the product
 
 
 def test_m1_m3_canonical_paths_and_common_git_dir_match(tmp_path: Path) -> None:
     root, base = _repo(tmp_path)
     lane = _assign_worktree(root, base, "canon")
-    prov = cli._verify_lane_worktree(Store(root), lane, expected_base=base)
+    prov = cli._verify_lane_worktree(Store(root), lane, lane_id="canon", expected_base=base)
     wt = Path(lane["worktree_path"])
     assert prov["worktree_toplevel_canonical"] == lanes.canonical_host_path(wt)
     assert prov["common_git_dir_canonical"] == cli._common_git_dir(root)
@@ -968,7 +1054,7 @@ def test_s_p2_verify_lane_worktree_rejects_primary_checkout_tamper(tmp_path: Pat
     lane["worktree_common_git_dir_canonical"] = cli._common_git_dir(root)
 
     with pytest.raises(lanes.LaneError, match="primary checkout"):
-        cli._verify_lane_worktree(Store(root), lane, expected_base=base)
+        cli._verify_lane_worktree(Store(root), lane, lane_id=lane["lane_id"], expected_base=base)
 
 
 def test_m5_git_write_worktree_add_uses_separator_and_rejects_evil_id(
@@ -1080,6 +1166,7 @@ def test_m9_active_launch_prevents_deliver_teardown(tmp_path: Path) -> None:
     assert wt.exists()
 
 
+@pytest.mark.usefixtures("_672_writer_history")
 def test_abandon_active_launch_defers_worktree_removal(tmp_path: Path) -> None:
     root, base = _repo(tmp_path)
     lane = _assign_worktree(root, base, "busyabandon")
@@ -2159,20 +2246,31 @@ def test_the_acknowledgement_says_it_could_not_establish_idleness_when_the_super
     assert lanes.load_lanes(store) == before
 
 
+def _abandoned_but_held_back(root: Path, lane_id: str) -> None:
+    """The state plain `lane abandon` used to leave for a running or unreadable launch before #659 (it now refuses
+    that): abandoned, with the worktree cleanup pending. Written directly, for the tests of what comes after."""
+    store = Store(root)
+    data = lanes.load_lanes(store)
+    data["lanes"][lane_id].update(
+        status=lanes.STATUS_ABANDONED, worktree_state=lanes.STATUS_CLEANUP_PENDING,
+        worktree_cleanup_error="worktree has an active or pending launch")
+    lanes.save_lanes(store, data)
+
+
 def _held_back_or_refused(root: Path, lane: dict, lane_id: str, action: str, capsys: pytest.CaptureFixture,
                           inspect: str) -> None:
-    """Shared check for a record that cannot be read: plain `lane abandon` keeps the worktree and leaves the cleanup
-    pending; the acknowledgement (after the folder is gone) is refused and changes nothing. Either way the message
-    names what to inspect (`inspect`) and says the worktree was not removed."""
+    """Shared check for a record that cannot be read: plain `lane abandon` (since #659) and the acknowledgement (after
+    the folder is gone) are refused and change nothing. Either way the message names what to inspect (`inspect`) and
+    says the worktree was not removed."""
     store = Store(root)
     wt = Path(lane["worktree_path"])
     capsys.readouterr()
     if action == "abandon":
-        assert _run_raw(["lane", "abandon", "--id", lane_id], root) == 0
-        record = lanes.load_lanes(store)["lanes"][lane_id]
-        assert record["worktree_state"] == lanes.STATUS_CLEANUP_PENDING and wt.exists()
-        error = record["worktree_cleanup_error"]
-        assert "could not be established" in error and inspect in error and "was not removed" in error
+        before = lanes.load_lanes(store)
+        assert _run_raw(["lane", "abandon", "--id", lane_id], root) == 3
+        err = capsys.readouterr().err
+        assert "could not be established" in err and inspect in err and "was not removed" in err
+        assert lanes.load_lanes(store) == before and wt.exists()
     else:
         shutil.rmtree(wt)
         before = lanes.load_lanes(store)
@@ -2497,15 +2595,22 @@ def _gc_json_item(capsys: pytest.CaptureFixture, root: Path, lane_id: str) -> di
 
 
 @pytest.mark.parametrize(("command", "times"), [("abandon", 2), ("gc", 1), ("deliver", 1)])
-def test_the_help_of_each_command_that_keeps_a_worktree_says_wrap_sessions_are_not_detected(
-        capsys: pytest.CaptureFixture, command: str, times: int) -> None:
-    """Zoolok's decision on PR 654: a regular `wrap --lane-id` session leaves no record the check can read, so every
-    command that relies on the check says so (abandon twice: its description and the acknowledgement option)."""
+def test_lane_cleanup_help_names_sessions_without_an_occupancy_token(
+    capsys: pytest.CaptureFixture, command: str, times: int
+) -> None:
+    """Help warns that tokenless sessions can go undetected; abandon mentions it twice."""
     with pytest.raises(SystemExit):
         cli.main(["lane", command, "--help"])
 
     text = " ".join(capsys.readouterr().out.split())
-    assert text.count("Running `wrap --lane-id` sessions are not detected; stop them first.") == times
+    assert (
+        text.count(
+            "Sessions without a lane occupancy token (including older agenttalk sessions) "
+            "can go undetected; stop them first."
+        )
+        == times
+    )
+    assert "sessions are not detected; stop them first." not in text
 
 
 @pytest.mark.parametrize("command", ["gc", "abandon", "deliver"])
@@ -2526,8 +2631,9 @@ def test_lane_cleanup_help_requires_a_stop_first_upgrade(capsys: pytest.CaptureF
     )
 
 
-def test_the_acknowledgement_output_says_wrap_sessions_are_not_detected(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+def test_acknowledgement_output_names_sessions_without_an_occupancy_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
     root, base = _repo(tmp_path)
     _assign_worktree(root, base, "ackline")
     _fail_one_save_then_recover(root, "ackline", monkeypatch)
@@ -2535,7 +2641,12 @@ def test_the_acknowledgement_output_says_wrap_sessions_are_not_detected(
 
     assert _run_raw(["lane", "abandon", "--id", "ackline", ACK], root) == 0
 
-    assert "Running `wrap --lane-id` sessions are not detected; stop them first." in capsys.readouterr().out
+    text = capsys.readouterr().out
+    assert (
+        "Sessions without a lane occupancy token (including older agenttalk sessions) "
+        "can go undetected; stop them first." in text
+    )
+    assert "sessions are not detected; stop them first." not in text
 
 
 def _bad_marker(root: Path, lane_id: str, name: str) -> None:
@@ -2550,15 +2661,16 @@ def test_plain_abandon_says_why_the_worktree_was_kept_when_a_marker_cannot_be_re
     root, base = _repo(tmp_path)
     lane = _assign_worktree(root, base, "keptwhy")
     _bad_marker(root, "keptwhy", "lr-kept")
+    before = lanes.load_lanes(Store(root))
     capsys.readouterr()
 
-    assert _run_raw(["lane", "abandon", "--id", "keptwhy"], root) == 0
+    assert _run_raw(["lane", "abandon", "--id", "keptwhy"], root) == 3     # #659: refused, nothing is changed
 
     captured = capsys.readouterr()
-    assert "abandoned lane keptwhy" in captured.out
-    for needle in ("keptwhy is abandoned", "could not be established", "lr-kept.json", "was not removed"):
+    assert "abandoned lane" not in captured.out
+    for needle in ("could not be established", "lr-kept.json", "was not removed", "nothing was changed"):
         assert needle in captured.err, needle
-    assert Path(lane["worktree_path"]).exists()
+    assert Path(lane["worktree_path"]).exists() and lanes.load_lanes(Store(root)) == before
 
 
 @pytest.mark.parametrize("state", ["queued", "launched"])
@@ -2567,12 +2679,18 @@ def test_plain_abandon_says_which_running_launch_kept_the_worktree(
     root, base = _repo(tmp_path)
     _assign_worktree(root, base, "keptrun")
     Store(root).write_launch_request({"request_id": "lr-run", "state": state, "lane_id": "keptrun"})
+    before = lanes.load_lanes(Store(root))
     capsys.readouterr()
 
-    assert _run_raw(["lane", "abandon", "--id", "keptrun"], root) == 0
-
-    err = capsys.readouterr().err
-    assert "active or pending launch" in err and "was not removed" in err and "'lr-run'" in err
+    if state == "queued":  # a launch that has not started yet: as before, abandoned with the cleanup pending
+        assert _run_raw(["lane", "abandon", "--id", "keptrun"], root) == 0
+        err = capsys.readouterr().err
+        assert "active or pending launch" in err and "was not removed" in err and "'lr-run'" in err
+    else:  # a running launch: #659 refuses, and nothing is changed
+        assert _run_raw(["lane", "abandon", "--id", "keptrun"], root) == 3
+        err = capsys.readouterr().err
+        assert "active or pending launch" in err and "'lr-run'" in err and "nothing was changed" in err
+        assert lanes.load_lanes(Store(root)) == before
 
 
 def test_plain_abandon_prints_no_warning_when_the_worktree_was_removed(
@@ -2594,7 +2712,7 @@ def test_plain_gc_says_why_a_worktree_was_kept_when_a_marker_cannot_be_read(
     root, base = _repo(tmp_path)
     lane = _assign_worktree(root, base, "gckept")
     _bad_marker(root, "gckept", "lr-gc")
-    assert _run_raw(["lane", "abandon", "--id", "gckept"], root) == 0
+    _abandoned_but_held_back(root, "gckept")
     capsys.readouterr()
 
     assert _run_raw(["lane", "gc", *(["--delete"] if delete else [])], root) == 0
@@ -2611,7 +2729,7 @@ def test_plain_gc_says_which_running_launch_kept_the_worktree_and_json_is_unchan
     root, base = _repo(tmp_path)
     _assign_worktree(root, base, "gcrun")
     Store(root).write_launch_request({"request_id": "lr-gcrun", "state": "launched", "lane_id": "gcrun"})
-    assert _run_raw(["lane", "abandon", "--id", "gcrun"], root) == 0
+    _abandoned_but_held_back(root, "gcrun")
     capsys.readouterr()
 
     assert _run_raw(["lane", "gc"], root) == 0
@@ -2705,7 +2823,7 @@ def test_a_real_backup_generation_never_hides_a_busy_supervisor_file_from_gc(
     lane = _assign_worktree(root, base, "realbakgc")
     wt = Path(lane["worktree_path"])
     _idle_backup_beside_a_busy_file_that_is_then_damaged(root, wt)
-    assert _run_raw(["lane", "abandon", "--id", "realbakgc"], root) == 0
+    _abandoned_but_held_back(root, "realbakgc")
     capsys.readouterr()
 
     item = _gc_json_item(capsys, root, "realbakgc")
@@ -3121,9 +3239,11 @@ def test_a_later_marker_that_names_this_lane_still_wins_over_a_file_that_cannot_
     capsys.readouterr()
 
     if action == "abandon":
-        assert _run_raw(["lane", "abandon", "--id", "walkon"], root) == 0
-        error = lanes.load_lanes(store)["lanes"]["walkon"]["worktree_cleanup_error"]
+        before = lanes.load_lanes(store)
+        assert _run_raw(["lane", "abandon", "--id", "walkon"], root) == 3
+        error = capsys.readouterr().err
         assert "active or pending launch" in error and "'lr-z-this'" in error and wt.exists()
+        assert lanes.load_lanes(store) == before
     else:
         shutil.rmtree(wt)
         before = lanes.load_lanes(store)
@@ -3196,7 +3316,7 @@ def test_a_marker_file_whose_directory_check_fails_is_unknown_for_every_caller(
     fired = _hidden_error(monkeypatch, store.launch_requests_dir / "lr-isdir.json", swallow=("isdir",))
 
     if action == "gc":
-        assert _run_raw(["lane", "abandon", "--id", "isdirfail"], root) == 0         # held back: pending
+        _abandoned_but_held_back(root, "isdirfail")
         capsys.readouterr()
         assert _run_raw(["lane", "gc", "--json"], root) == 0
         item = json.loads(capsys.readouterr().out)["items"][0]
@@ -3251,6 +3371,124 @@ def test_delivery_does_not_record_the_cleanup_as_done_when_the_worktree_cannot_b
     assert saved["status"] == lanes.STATUS_DELIVERED and saved.get("cleanup_pending") is True
     assert "cleanup pending" in captured.out and "could not be established" in captured.err
     assert wt.exists() and fired
+
+
+def _checkout_cannot_be_resolved(
+        monkeypatch: pytest.MonkeyPatch, *folders: Path, only_during: str | None = None) -> list[str]:
+    """`os.path.realpath(..., strict=True)` of exactly these folders fails with an access-denied error, on every system
+    (`_hidden_error` reaches it only where `realpath` is built on `os.lstat`, which is not Windows: there it asks the
+    system for the final path name instead). Without `strict` the answer is unchanged. With `only_during`, the fault is
+    armed only while that `cli` function runs (as in `_hidden_error`). Returns the calls it fired on."""
+    bad = {os.path.normcase(os.path.abspath(folder)) for folder in folders}
+    bad |= {os.path.normcase(os.path.realpath(folder)) for folder in folders}
+    real = os.path.realpath
+    fired: list[str] = []
+    armed = {"on": only_during is None}
+
+    def realpath(path, *args, strict=False, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        if armed["on"] and strict and os.path.normcase(os.path.abspath(os.fspath(path))) in bad:
+            fired.append(os.fspath(path))
+            raise PermissionError(13, "injected: access denied")
+        return real(path, *args, strict=strict, **kwargs)
+
+    monkeypatch.setattr(os.path, "realpath", realpath)
+    if only_during is not None:
+        real_fn = getattr(cli, only_during)
+
+        def armed_fn(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+            armed["on"] = True
+            try:
+                return real_fn(*args, **kwargs)
+            finally:
+                armed["on"] = False
+
+        monkeypatch.setattr(cli, only_during, armed_fn)
+    return fired
+
+
+def test_delivery_is_published_when_the_checkout_cannot_be_examined_and_the_cleanup_keeps_it(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+    """Round 29 (CI red on Linux), as changed in round 30: the same scenario as the test above (which breaks the look
+    only from `_lane_finalize_delivery` on), made to run on Windows too. The fresh evaluation proved the checkout is
+    this store's; when it can no longer be examined at the terminal recheck, the same command's earlier proof stands
+    (the checkout is the same one by Git's own account), so the delivery is published; the cleanup that follows is a
+    removal, so it keeps the checkout and says why, and the lane stays cleanup pending. (Round 29 broke the look for
+    the whole command, which let a checkout nobody had examined be published: that is refused now, see below.)"""
+    root, base = _repo(tmp_path)
+    lane = _assign_worktree(root, base, "unexam")
+    wt = Path(lane["worktree_path"])
+    _commit(wt, "src/core/a.py", "base\nunexamined\n")
+    fired = _checkout_cannot_be_resolved(monkeypatch, wt, only_during="_lane_finalize_delivery")
+    capsys.readouterr()
+
+    assert _run_raw(["lane", "deliver", "--id", "unexam", "--from", "dev"], root) == 0
+
+    captured = capsys.readouterr()
+    saved = lanes.load_lanes(Store(root))["lanes"]["unexam"]
+    assert saved["status"] == lanes.STATUS_DELIVERED and saved.get("cleanup_pending") is True
+    assert Path(saved["delivery_artifact"]).is_file()
+    # The cleanup stops at the first removal-side look it cannot make (whether a launch uses the folder, then the
+    # check that it is this lane's own): either way the folder is kept and the reason is "could not be ...".
+    assert "cleanup pending" in captured.out and "could not be" in captured.err
+    assert "is not inside this store's folder" not in captured.err           # it is not claimed to be somewhere else
+    assert wt.exists() and fired
+
+
+def test_an_unexaminable_checkout_is_never_removed_by_abandon(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+    """Round 29: the removal side stays strict. A checkout that cannot be examined is kept and nothing is changed (the
+    first look it cannot make is whether a launch uses it; the check that it is the lane's own is covered in
+    `test_the_worktree_check_tells_proven_outside_from_could_not_be_examined`)."""
+    root, base = _repo(tmp_path)
+    lane = _assign_worktree(root, base, "unexrm")
+    wt = Path(lane["worktree_path"])
+    fired = _checkout_cannot_be_resolved(monkeypatch, wt)
+    capsys.readouterr()
+
+    before = lanes.load_lanes(Store(root))
+    assert _run_raw(["lane", "abandon", "--id", "unexrm"], root) == 3
+
+    err = capsys.readouterr().err
+    monkeypatch.undo()                                                  # look at the folder with the fault gone
+    assert wt.exists() and fired
+    assert "could not be established" in err and "was not removed" in err and "nothing was changed" in err
+    assert "is not inside this store's folder" not in err
+    assert lanes.load_lanes(Store(root)) == before
+
+
+def test_the_worktree_check_tells_proven_outside_from_could_not_be_examined(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Round 29: three answers, three results. Inside: nothing. Proven outside: refused for a delivery and a removal.
+    Could not be examined: refused for a removal only, in words that say so."""
+    root, base = _repo(tmp_path)
+    lane = _assign_worktree(root, base, "place")
+    wt = Path(lane["worktree_path"])
+    store = Store(root)
+    outside = tmp_path.parent / (tmp_path.name + "-elsewhere")
+    outside.mkdir()
+
+    assert cli._lane_checkout_place(store, str(wt)) is None
+    kind, folder, _detail = cli._lane_checkout_place(store, str(outside))
+    assert (kind, folder) == ("outside", str(outside))
+    fired = _checkout_cannot_be_resolved(monkeypatch, wt)
+    kind, folder, detail = cli._lane_checkout_place(store, str(wt))
+    assert (kind, folder) == ("unknown", str(wt)) and "access denied" in detail and fired
+    assert cli._lane_checkout_outside_store(store, str(wt)) == str(wt)          # a removal-style caller: not proven
+
+    with pytest.raises(lanes.LaneError, match="could not be examined") as removal:
+        cli._verify_lane_worktree(store, lane, lane_id="place", store_owned=True, for_removal=True)
+    assert "is not inside this store's folder" not in str(removal.value)
+    # Round 30: a fresh delivery evaluation refuses too (nothing is published on a checkout nobody could look at), and
+    # so does a terminal recheck that has no earlier proof from this command; with the proof it goes on.
+    with pytest.raises(lanes.LaneError, match="could not be examined"):
+        cli._verify_lane_worktree(store, lane, lane_id="place", store_owned=True)
+    with pytest.raises(lanes.LaneError, match="nothing earlier in this delivery proved"):
+        cli._verify_lane_worktree(store, lane, lane_id="place", store_owned=True, terminal=True)
+    monkeypatch.undo()
+    cli._verify_lane_worktree(store, lane, lane_id="place", store_owned=True)       # a fresh evaluation proves it
+    _checkout_cannot_be_resolved(monkeypatch, wt)
+    provenance = cli._verify_lane_worktree(store, lane, lane_id="place", store_owned=True, terminal=True)
+    assert provenance["tracked_tree_clean"] is True
 
 
 def test_the_acknowledgement_does_not_accept_a_folder_it_cannot_look_at(
@@ -3368,10 +3606,10 @@ def test_the_checked_resolver_never_resolves_again_tolerantly(
     capsys.readouterr()
 
     if caller == "abandon":
-        assert _run_raw(["lane", "abandon", "--id", "twice1"], root) == 0
-        record = lanes.load_lanes(store)["lanes"]["twice1"]
-        assert record["worktree_state"] == lanes.STATUS_CLEANUP_PENDING and wt.exists()
-        assert "'lr-twice'" in record["worktree_cleanup_error"]
+        before = lanes.load_lanes(store)
+        assert _run_raw(["lane", "abandon", "--id", "twice1"], root) == 3
+        assert "'lr-twice'" in capsys.readouterr().err
+        assert lanes.load_lanes(store) == before and wt.exists()
     elif caller == "acknowledge":
         shutil.rmtree(wt)
         before = lanes.load_lanes(store)
@@ -3379,7 +3617,7 @@ def test_the_checked_resolver_never_resolves_again_tolerantly(
         assert _run_raw(["lane", "abandon", "--id", "twice1", ACK], root) == 2
         assert "'lr-twice'" in capsys.readouterr().err and lanes.load_lanes(store) == before
     elif caller == "gc-delete":
-        assert _run_raw(["lane", "abandon", "--id", "twice1"], root) == 0
+        _abandoned_but_held_back(root, "twice1")
         assert wt.exists()
         capsys.readouterr()
         assert _run_raw(["lane", "gc", "--delete", "--json"], root) == 0
@@ -3750,11 +3988,10 @@ def test_a_marker_naming_a_dangling_alias_of_a_moved_checkout_is_unknown(
         assert "could not be established" in err and "'lr-moved.json'" in err
         assert lanes.load_lanes(store) == before
     else:
-        assert _run_raw(["lane", "abandon", "--id", "aliasmoved"], root) == 0
-        record = lanes.load_lanes(store)["lanes"]["aliasmoved"]
-        assert record["worktree_state"] == lanes.STATUS_CLEANUP_PENDING
-        assert "could not be established" in record["worktree_cleanup_error"]
-        assert "'lr-moved.json'" in record["worktree_cleanup_error"]
+        assert _run_raw(["lane", "abandon", "--id", "aliasmoved"], root) == 3
+        err = capsys.readouterr().err
+        assert "could not be established" in err and "'lr-moved.json'" in err
+        assert lanes.load_lanes(store) == before
     assert live.exists()
 
 
@@ -3805,12 +4042,18 @@ def test_a_launch_that_is_found_wins_over_a_record_that_cannot_be_read(
     store.write_launch_request({"request_id": "lr-bad2", "state": "queued", "lane_id": "other"})
     (store.launch_requests_dir / "lr-bad2.json").write_text("{not json", encoding="utf-8")
     store.write_launch_request({"request_id": "lr-ok", "state": "queued", "lane_id": "bothwrong"})
+    before = lanes.load_lanes(store)
     capsys.readouterr()
 
-    assert _run_raw(["lane", "abandon", "--id", "bothwrong"], root) == 0
+    # Plain abandon (#659) asks only about running or unreadable evidence: the queued launch does not win over the
+    # record that cannot be read by returning first, so the unreadable one is what refuses it.
+    assert _run_raw(["lane", "abandon", "--id", "bothwrong"], root) == 3
 
-    error = lanes.load_lanes(store)["lanes"]["bothwrong"]["worktree_cleanup_error"]
-    assert "active or pending launch" in error and Path(lane["worktree_path"]).exists()
+    error = capsys.readouterr().err
+    assert "could not be established" in error and "lr-bad2.json" in error
+    assert lanes.load_lanes(store) == before and Path(lane["worktree_path"]).exists()
+    # Where the whole check applies (gc, the end of deliver) a launch that is found still wins over an unreadable one.
+    assert "active or pending launch" in cli._lane_worktree_launch_use(store, before["lanes"]["bothwrong"])
 
 
 def test_a_launched_marker_keeps_the_worktree_through_abandon_and_gc_until_it_is_archived(
@@ -3822,9 +4065,10 @@ def test_a_launched_marker_keeps_the_worktree_through_abandon_and_gc_until_it_is
     store = Store(root)
     store.write_launch_request({"request_id": "lr-launched-gc", "state": "launched", "lane_id": "launchedgc"})
 
-    assert _run_raw(["lane", "abandon", "--id", "launchedgc"], root) == 0
-    saved = lanes.load_lanes(store)["lanes"]["launchedgc"]
-    assert saved["worktree_state"] == lanes.STATUS_CLEANUP_PENDING and wt.exists()
+    before = lanes.load_lanes(store)
+    assert _run_raw(["lane", "abandon", "--id", "launchedgc"], root) == 3        # #659: a running launch refuses it
+    assert lanes.load_lanes(store) == before and wt.exists()
+    _abandoned_but_held_back(root, "launchedgc")
     capsys.readouterr()
 
     assert _run_raw(["lane", "gc", "--json"], root) == 0                       # a listing: nothing is deleted
@@ -3851,7 +4095,7 @@ def test_a_finished_launch_never_blocks_a_lane(
     store = Store(root)
     store.write_launch_request({"request_id": "lr-finished", "state": "launched", "lane_id": "finished"})
     if action == "gc":
-        assert _run_raw(["lane", "abandon", "--id", "finished"], root) == 0      # held back while the launch runs
+        _abandoned_but_held_back(root, "finished")        # held back while the launch runs
         assert wt.exists()
     if finish == "archived":
         assert store.archive_launch_request("lr-finished", {"request_id": "lr-finished", "terminal_state": "completed"})
@@ -3920,6 +4164,9 @@ def test_the_acknowledgement_is_refused_for_a_relative_stored_path(
     (r"C:repo\worktree", False), ("repo/worktree", False),
     (r"C:\repo\worktree", True), ("C:/repo/worktree", True),
     (r"\\server\share\worktree", True), ("//server/share/worktree", True),
+    # a share root is absolute with or without a trailing separator; an incomplete one names no share
+    (r"\\server\share", True), ("//server/share", True), ("\\\\server\\share\\", True), ("//server/share/", True),
+    (r"\\server", False), (r"C:", False),
 ])
 def test_windows_absolute_worktree_paths_need_a_drive_and_a_root(path, expected):
     assert lanes._windows_path_is_absolute(path) is expected
@@ -4023,7 +4270,9 @@ def test_an_older_record_without_any_new_field_can_be_acknowledged_and_keeps_wor
 def test_gc_never_removes_a_worktree_that_turns_up_for_an_acknowledged_lane(
         tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
     """The person was wrong: the lane's branch is checked out in a worktree that was only moved. gc must not treat the
-    acknowledgement as leave to remove it, even for an older record that has no canonical path to compare."""
+    acknowledgement as leave to remove it, even for an older record that has no canonical path to compare. The moved
+    checkout now lies outside this store's folder, which gc reports as the reason (it only removes what this store
+    made)."""
     (tmp_path / "store").mkdir()
     root, base = _repo(tmp_path / "store")
     lane = _assign_worktree(root, base, "wrong")
@@ -4041,7 +4290,7 @@ def test_gc_never_removes_a_worktree_that_turns_up_for_an_acknowledged_lane(
     assert _run_raw(["lane", "gc", "--delete", "--json"], root) == 0
 
     item = next(i for i in json.loads(capsys.readouterr().out)["items"] if i["lane_id"] == "wrong")
-    assert item["worktree_remove_safe"] is False and "acknowledged" in item["worktree_reason"]
+    assert item["worktree_remove_safe"] is False and "did not make" in item["worktree_reason"]
     assert item["branch_delete_safe"] is False
     assert live.exists() and _branch_exists(root, "lane/wrong")
 
@@ -4595,6 +4844,7 @@ def test_delivery_first_state_save_failure_never_publishes_consumable_go(
             )
 
 
+@pytest.mark.usefixtures("_672_writer_history")
 def test_delivery_recovers_when_first_state_save_commits_then_reports_failure(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root, base = _repo(tmp_path)
@@ -4884,6 +5134,7 @@ def test_abandon_refuses_delivered_publish_pending_lane(
     ("damage", "diagnosis"),
     [("missing", "prepared_missing"), ("tampered", "prepared_invalid")],
 )
+@pytest.mark.usefixtures("_672_writer_history")
 def test_operator_can_recover_pending_delivery_with_broken_prepared_artifact(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture, damage: str, diagnosis: str) -> None:
@@ -5885,6 +6136,7 @@ def test_completion_checkpoint_rebind_rejects_gate_red_at_entry(
     ], root) == 3
 
 
+@pytest.mark.usefixtures("_672_writer_history")
 def test_retry_quarantines_existing_final_before_target_drift_rollback(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root, base = _repo(tmp_path)
@@ -6823,6 +7075,7 @@ def test_delivery_teardown_failure_is_retryable_without_reevaluation(
     assert not wt.exists()
 
 
+@pytest.mark.usefixtures("_672_writer_history")
 def test_delivery_recovers_when_teardown_succeeds_but_cleanup_save_fails(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root, base = _repo(tmp_path)
@@ -6982,7 +7235,6 @@ def test_delivery_keeps_git_artifact_io_and_teardown_outside_global_lock(
         (cli, "_lane_eval"),
         (cli, "_verify_lane_worktree"),
         (cli, "_lane_worktree_launch_use"),
-        (cli, "_git_write"),
         (lanes, "write_prepared_delivery_artifact"),
         (lanes, "publish_delivery_artifact"),
         (lanes, "existing_committed_delivery_artifact"),
@@ -6991,6 +7243,15 @@ def test_delivery_keeps_git_artifact_io_and_teardown_outside_global_lock(
         (lanes, "cooperating_input_fingerprint"),
     ):
         outside(obj, name)
+
+    real_write = cli._git_write
+
+    def write_in_its_place(root_arg, argv, **kwargs):  # noqa: ANN001,ANN003
+        # #687: Git stays outside the lock, but for the removal itself, which no lane writer may get in front of.
+        assert (depth > 0) == (argv[:2] == ["worktree", "remove"]), f"{argv} under the wrong side of the config lock"
+        return real_write(root_arg, argv, **kwargs)
+
+    monkeypatch.setattr(cli, "_git_write", write_in_its_place)
 
     real_save = lanes.save_lanes
 
@@ -7003,3 +7264,2813 @@ def test_delivery_keeps_git_artifact_io_and_teardown_outside_global_lock(
         "lane", "deliver", "--id", "lock-scope", "--from", "dev",
     ], root) == 0
     assert not wt.exists()
+
+
+@pytest.mark.parametrize(
+    "expected",
+    [
+        (
+            "Exit 3: a running session is using the lane; nothing was changed.",
+            "Stop it or wait, then try again.",
+            "If the session check could not be completed, plain abandon also exits 3 without changing the lane",
+            "resolve the reported error before retrying.",
+        ),
+        ("With --acknowledge-missing-worktree, resolve the reported launch or supervisor problem before retrying.",),
+    ],
+    ids=["plain-abandon-exit-3", "acknowledgement-exit-2"],
+)
+def test_lane_abandon_help_explains_exit_3_and_what_to_do(
+    capsys: pytest.CaptureFixture, expected: tuple[str, ...]
+) -> None:
+    with pytest.raises(SystemExit) as caught:
+        cli.main(["lane", "abandon", "--help"])
+    assert caught.value.code == 0
+    text = " ".join(capsys.readouterr().out.split())
+    text = re.sub(r"(?<=-)\s+", "", text)
+    assert (
+        "With --acknowledge-missing-worktree, a launch that uses the lane, or one that cannot be checked, "
+        "exits 2 instead; a session holding the lane's occupancy token still exits 3. "
+        "If the token itself cannot be checked, both forms exit 3."
+    ) in text
+    for phrase in expected:
+        assert phrase in text
+
+
+_672_ENTRY = {
+    "by": "lead",
+    "reason": "reviewed",
+    "at": "t",
+    "from_epoch": None,
+    "to_epoch": None,
+    "from_registry_hash": "old",
+    "to_registry_hash": "new",
+}
+
+
+def _672_assignment(root, base):
+    args = ["lane", "assign", "--id", "stamp", "--from", "lead"]
+    args += ["--assignee", "dev", "--domain", "core", "--base", base]
+    return args + ["--target", _branch(root), "--path", "src/core"]
+
+
+def _672_cli(root, command, *args, lane_id="stamp"):
+    return _run_raw(["lane", command, "--id", lane_id, *args], root)
+
+
+def _672_approve(lane, registry_hash, reason):
+    lanes.add_shared_approval(
+        lane,
+        path_or_glob="shared/**",
+        approved_by="dev2",
+        reason=reason,
+        at="t",
+        epoch=None,
+        registry_hash=registry_hash,
+    )
+
+
+def _672_approval_state(lane, cls, registry_hash):
+    return lanes._shared_approval_status(
+        lane, "shared/x", cls, current_epoch=None, current_registry_hash=registry_hash, casefold=False
+    )
+
+
+def _672_setup(tmp_path, provisioned=False):
+    root, base = _repo(tmp_path)
+    if provisioned:
+        _assign_worktree(root, base, "stamp")
+    else:
+        assert _run(_672_assignment(root, base), root) == 0
+    store = Store(root)
+    return root, store, base, lanes.load_lanes(store)["lanes"]["stamp"]
+
+
+def _672_stale(store):
+    path = store.dir / "domains.json"
+    registry = json.loads(path.read_text(encoding="utf-8"))
+    registry["domains"]["core"]["title"] += " changed"
+    path.write_text(json.dumps(registry), encoding="utf-8")
+
+
+def _672_call(root, actor="lead", reason="reviewed", lane_id="stamp", json_output=False):
+    args = ["--from", actor, "--reason", reason]
+    if json_output:
+        args.append("--json")
+    try:
+        return _672_cli(root, "restamp", *args, lane_id=lane_id)
+    except SystemExit as exc:
+        return exc.code
+
+
+@pytest.mark.parametrize("change", ["registry", "epoch", "outside", "whole-domain"])
+def test_672_restamp_keeps_original_evidence(tmp_path, capsys, change):
+    root, store, base, before = _672_setup(tmp_path, provisioned=True)
+    if change == "whole-domain":
+        before["path_subset"] = []
+        lanes.save_lanes(store, {"schema_version": 1, "lanes": {"stamp": before}})
+    checkout = Path(before["worktree_path"])
+    if change == "outside":
+        (checkout / "src/other").mkdir(exist_ok=True)
+        _commit(checkout, "src/other/b.py", "outside\n")
+    if change == "epoch":
+        store.send(
+            sender="lead",
+            recipient="lead",
+            body="barrier",
+            meta={"barrier": {"version": 1, "scope": "global", "type": "release"}},
+        )
+    else:
+        _672_stale(store)
+    head = _git(checkout, "rev-parse", "HEAD")
+    assert _672_cli(root, "check") == 3
+    capsys.readouterr()
+    assert _672_call(root, json_output=True) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert set(result) == {"lane_id", "changed", "epoch", "registry_hash", "entry"}
+    after = lanes.load_lanes(store)["lanes"]["stamp"]
+    assert result["changed"] is True and after["restamps"] == [result["entry"]]
+    expected = {**_672_ENTRY, "at": result["entry"]["at"]}
+    current = {"epoch": store.current_epoch(), "registry_hash": cli._load_domain_registry(store).registry_hash}
+    for name in ("epoch", "registry_hash"):
+        assert result[name] == {"from": before[name + "_at_assign"], "to": current[name]}
+        for direction in ("from", "to"):
+            expected[direction + "_" + name] = result[name][direction]
+    assert result["entry"] == expected
+    stamps = {"epoch_at_assign", "registry_hash_at_assign", "restamps"}
+    assert {k: v for k, v in after.items() if k not in stamps} == {k: v for k, v in before.items() if k not in stamps}
+    assert _git(checkout, "rev-parse", "HEAD") == head and after["base_sha"] == base
+    assert _672_cli(root, "check") == (3 if change == "outside" else 0)
+    output = capsys.readouterr().out
+    assert "stale_epoch" not in output and "stale_registry" not in output
+    if change == "outside":
+        assert "out_of_bounds_path" in output
+
+
+@pytest.mark.parametrize(
+    "key,value,message",
+    [
+        ("id", "missing", "no lane 'missing'"),
+        ("actor", "absent", "not in the project roster"),
+        ("status", "abandoned", "lane must be active"),
+        ("status", "future", "lane must be active"),
+        ("pending", True, "lane must be active"),
+        ("cleanup", True, "lane must be active"),
+        ("worktree_state", "cleanup_pending", "cleanup is not idle"),
+        ("worktree_state", "cleanup_failed", "cleanup is not idle"),
+        ("worktree_state", "cleanup_acknowledged", "cleanup is not idle"),
+        ("worktree_state", [], "cleanup is not idle"),
+        ("schema_version", 999, "unknown shape"),
+        ("path_subset", [1], "path_subset"),
+        *(
+            (key, [p], "unknown shape (path_subset)")
+            for key in ("path_subset", "overlap")
+            for p in (
+                "",
+                "../outside",
+                "/abs",
+                "src//core",
+                "src/core/",
+                r"src\core",
+                ".",
+                " \t",
+                "C:/outside",
+                "a/..",
+                "src\0bad",
+            )
+        ),
+        ("shared_approvals", [1], "shared_approvals"),
+        ("shared_approvals", [{"epoch": []}], "shared_approvals"),
+        ("epoch_at_assign", [], "epoch_at_assign"),
+        *(("restamps", v, "restamps") for v in [None, 5, {}, [1], [{}], [{"by": 7}]]),
+        *(("restamps", [{**_672_ENTRY, bad: 7}], "restamps") for bad in ("by", "to_epoch")),
+        ("domain", None, "domain 'core' no longer exists"),
+        ("overlap", None, "conflicting lanes: other"),
+        ("overlap", [1], "path_subset"),
+        ("reason", "", "requires a reason"),
+        ("reason", " \t", "requires a reason"),
+    ],
+)
+def test_672_refuses_without_editing(tmp_path, capsys, key, value, message):
+    from agenttalk import lane_occupancy
+
+    root, store, _, lane = _672_setup(tmp_path)
+    _672_stale(store)
+    data = lanes.load_lanes(store)
+    options = {"actor": "lead", "reason": "reviewed", "lane_id": "stamp"}
+    if key in {"actor", "reason", "id"}:
+        options["lane_id" if key == "id" else key] = value
+    elif key == "domain":
+        data["lanes"]["stamp"]["domain_id"] = "removed"
+        message = "domain 'removed' no longer exists"
+    elif key == "overlap":
+        data["lanes"]["other"] = {**lane, "lane_id": "other"}
+        if value is not None:
+            data["lanes"]["other"]["path_subset"] = value
+    elif key in {"pending", "cleanup"}:
+        data["lanes"]["stamp"].update(
+            status="delivered", publish_pending={} if key == "pending" else False, cleanup_pending=key == "cleanup"
+        )
+    else:
+        data["lanes"]["stamp"][key] = value
+    lanes.save_lanes(store, data)
+    before = (store.state_dir / "lanes.json").read_bytes()
+    capsys.readouterr()
+    assert _672_call(root, **options) == 2
+    assert message in capsys.readouterr().err
+    assert (store.state_dir / "lanes.json").read_bytes() == before
+    with lane_occupancy.cleanup_claim(store, "stamp") as busy:
+        assert busy is None
+
+
+@pytest.mark.parametrize("state", ["busy", "unavailable", "unknown"])
+def test_672_claim_refusals_release_the_claim(tmp_path, capsys, monkeypatch, state):
+    from agenttalk import lane_occupancy
+
+    root, store, _, _ = _672_setup(tmp_path)
+    _672_stale(store)
+    before = (store.state_dir / "lanes.json").read_bytes()
+    with contextlib.ExitStack() as stack:
+        if state == "busy":
+            handle, reason = lane_occupancy._open(lane_occupancy.token_path(store, "stamp"), shared=True)
+            assert reason is None
+            stack.callback(lane_occupancy._close, handle)
+        elif state == "unavailable":
+            (store.dir / "lane-occupancy").write_text("blocked", encoding="utf-8")
+        else:
+
+            @contextlib.contextmanager
+            def unknown(*args):
+                yield lane_occupancy.UNKNOWN
+
+            monkeypatch.setattr(lane_occupancy, "cleanup_claim", unknown)
+        capsys.readouterr()
+        assert _672_call(root) == 3
+        assert ("in use" if state == "busy" else "could not be established") in capsys.readouterr().err
+    assert (store.state_dir / "lanes.json").read_bytes() == before
+    if state == "unavailable":
+        (store.dir / "lane-occupancy").unlink()
+    monkeypatch.undo()
+    with lane_occupancy.cleanup_claim(store, "stamp") as busy:
+        assert busy is None
+
+
+def test_672_noop_history_and_outputs(tmp_path, capsys):
+    from agenttalk import lane_occupancy
+
+    root, store, _, original = _672_setup(tmp_path)
+    assert _672_call(root, actor="absent") == 2
+    assert _672_call(root, reason=" ") == 2
+    for change in range(2):
+        previous = lanes.load_lanes(store)["lanes"]["stamp"].get("restamps", [])
+        _672_stale(store)
+        assert _672_call(root) == 0
+        output = capsys.readouterr().out
+        assert "epoch" in output and "registry" in output
+        first = lanes.load_lanes(store)["lanes"]["stamp"]
+        before = (store.state_dir / "lanes.json").read_bytes()
+        assert _672_call(root) == 0
+        assert "already current" in capsys.readouterr().out
+        assert _672_call(root, json_output=True) == 0
+        result = json.loads(capsys.readouterr().out)
+        assert set(result) == {"lane_id", "changed", "epoch", "registry_hash", "entry"}
+        assert result["changed"] is False and result["entry"] is None
+        assert (store.state_dir / "lanes.json").read_bytes() == before
+        assert len(first["restamps"]) == change + 1
+        assert first["restamps"][:-1] == previous
+    assert lanes._is_wellformed(first) and lanes.fingerprint(first) != lanes.fingerprint(original)
+    assert lanes.fingerprint({**original, "restamps": [_672_ENTRY]}) != lanes.fingerprint(original)
+    assert _run_raw(["lane", "status", "--json"], root) == 0
+    assert json.loads(capsys.readouterr().out) == [first]
+    with lane_occupancy.cleanup_claim(store, "stamp") as busy:
+        assert busy is None
+
+
+def test_672_concurrent_restamps_are_one_edit(tmp_path, capsys):
+    root, store, _, _ = _672_setup(tmp_path)
+    _672_stale(store)
+    ready = threading.Barrier(2)
+
+    def call():
+        ready.wait(timeout=20)
+        return _672_call(root)
+
+    capsys.readouterr()
+    with ThreadPoolExecutor(2) as pool:
+        futures = [pool.submit(call) for _ in range(2)]
+        assert [f.result(timeout=30) for f in futures] == [0, 0]
+    assert capsys.readouterr().out.count("already current") == 1
+    assert len(lanes.load_lanes(store)["lanes"]["stamp"]["restamps"]) == 1
+
+
+@pytest.mark.parametrize("window", ["early", "late"])
+def test_672_delivery_detects_restamp(tmp_path, monkeypatch, capsys, window):
+    root, base = _repo(tmp_path)
+    head = _advisory_delivery_fixture(root, base, "stamp")
+    store = Store(root)
+    name = "_lane_candidate" if window == "early" else "write_prepared_delivery_artifact"
+    owner = cli if window == "early" else lanes
+    real = getattr(owner, name)
+    reached = []
+
+    def restamp_between(*args, **kwargs):
+        result = real(*args, **kwargs)
+        if reached:
+            return result
+        with monkeypatch.context() as patch:
+            patch.setattr(Store, "current_epoch", lambda self: "transient epoch")
+            assert _672_call(root) == 0
+        reached.append(True)
+        return result
+
+    monkeypatch.setattr(owner, name, restamp_between)
+    capsys.readouterr()
+    assert _672_cli(root, "deliver", "--from", "dev", "--head", head) == 3
+    assert reached == [True]
+    message = "lane changed before evaluation" if window == "early" else "lane instance/generation changed"
+    assert message in capsys.readouterr().err
+    assert lanes.load_lanes(store)["lanes"]["stamp"]["status"] == "active"
+    assert _committed_artifacts(store, "stamp") == []
+
+
+def test_672_shared_approvals_keep_their_own_stamps(tmp_path, capsys):
+    root, store, _, lane = _672_setup(tmp_path)
+    cls = _cls([], shared=[{"glob": "shared/**"}], approvers=["dev2"])
+    old_hash = lane["registry_hash_at_assign"]
+    _672_approve(lane, old_hash, "old")
+    _672_stale(store)
+    current = cli._load_domain_registry(store).registry_hash
+    data = lanes.load_lanes(store)
+    data["lanes"]["stamp"] = lane
+    lanes.save_lanes(store, data)
+    before = list(lane["shared_approvals"])
+    assert _672_call(root) == 0
+    warning = "approvals under older stamps remain stale; run `lane check` to see which need renewal"
+    assert warning in capsys.readouterr().out
+    saved = lanes.load_lanes(store)["lanes"]["stamp"]
+    assert saved["shared_approvals"] == before
+    assert _672_approval_state(saved, cls, current) == "wrong"
+    _672_approve(saved, current, "new")
+    assert _672_approval_state(saved, cls, current) == "ok"
+    _672_stale(store)
+    current = cli._load_domain_registry(store).registry_hash
+    _672_approve(saved, current, "before restamp")
+    data["lanes"]["stamp"] = saved
+    lanes.save_lanes(store, data)
+    assert _672_call(root) == 0
+    saved = lanes.load_lanes(store)["lanes"]["stamp"]
+    assert _672_approval_state(saved, cls, current) == "ok"
+
+
+@pytest.mark.parametrize("previous", ["orphan", "malformed", "abandoned"])
+def test_672_force_advice_only_for_existing_lane(tmp_path, capsys, previous):
+    root, store, base, lane = _672_setup(tmp_path, provisioned=True)
+    args = _672_assignment(root, base) + ["--force", "--worktrees-root", str(root / ".worktrees")]
+    assert _run_raw(args, root) == 2
+    message = capsys.readouterr().err
+    assert "lane branch 'lane/stamp' already exists; to refresh" in message
+    assert "abandon it, then use a new lane id (or delete the branch yourself)" in message
+    records = {}
+    if previous == "malformed":
+        records["stamp"] = {"status": "active"}
+    elif previous == "abandoned":
+        records["stamp"] = {**lane, "status": "abandoned"}
+    lanes.save_lanes(store, {"schema_version": 1, "lanes": records})
+    assert _run_raw(args, root) == 2
+    err = capsys.readouterr().err
+    if previous == "malformed":  # #834: a record without its lane id is refused for that first, with no restamp advice
+        assert err.startswith("agenttalk lane assign: lane row stamp holds no lane id") and "restamp" not in err, err
+    else:
+        assert err == "agenttalk lane assign: lane branch 'lane/stamp' already exists\n"
+
+
+@pytest.mark.parametrize("history", [None, 5, {}, [1]])
+def test_672_old_readers_ignore_history(tmp_path, capsys, history):
+    root, store, base, lane = _672_setup(tmp_path)
+    capsys.readouterr()
+    assert _run_raw(["lane", "status", "--json"], root) == 0
+    assert json.loads(capsys.readouterr().out) == [lane]
+    lane["restamps"] = history
+    data = lanes.load_lanes(store)
+    data["lanes"]["stamp"] = lane
+    lanes.save_lanes(store, data)
+    assert lanes._is_wellformed(lane)
+    assert _run_raw(["lane", "status", "--json"], root) == 0
+    assert json.loads(capsys.readouterr().out) == [lane]
+    assert _672_cli(root, "workspace", "--json") == 0
+    assert set(json.loads(capsys.readouterr().out)) == {
+        "lane_id",
+        "worktree_path",
+        "worktree_branch",
+        "worktree_state",
+        "worktree_waived",
+    }
+    assert _672_cli(root, "check") == 0
+    assert _672_cli(root, "deliver", "--from", "dev", "--head", base) == 0
+
+
+@pytest.fixture
+def _672_writer_history(monkeypatch):
+    real_new, real_save = lanes.new_lane, lanes.save_lanes
+    observed = []
+
+    def seeded(*args, **kwargs):
+        lane = real_new(*args, **kwargs)
+        lane["restamps"] = [dict(_672_ENTRY)]
+        return lane
+
+    def save(store, data):
+        for lane in data["lanes"].values():
+            assert lane.get("restamps") == [_672_ENTRY]
+        real_save(store, data)
+        assert json.loads((store.state_dir / "lanes.json").read_text(encoding="utf-8")) == data
+        observed.append(True)
+
+    monkeypatch.setattr(lanes, "new_lane", seeded)
+    monkeypatch.setattr(lanes, "save_lanes", save)
+    yield
+    assert observed
+
+
+def test_672_resolves_inputs_inside_lock(tmp_path, monkeypatch):
+    root, store, _, _ = _672_setup(tmp_path)
+    real_lock, real_actor = Store._config_lock, cli._resolve_self
+    inside = []
+
+    @contextlib.contextmanager
+    def lock(self, *args, **kwargs):
+        with real_lock(self, *args, **kwargs):
+            cfg = self.load_config()
+            cfg["agents"].append("late")
+            self.config_path.write_text(json.dumps(cfg), encoding="utf-8")
+            _672_stale(self)
+            inside.append(True)
+            yield
+            inside.pop()
+
+    def actor(*args, **kwargs):
+        assert inside
+        return real_actor(*args, **kwargs)
+
+    monkeypatch.setattr(Store, "_config_lock", lock)
+    monkeypatch.setattr(cli, "_resolve_self", actor)
+    assert _672_call(root, actor="late") == 0
+    assert lanes.load_lanes(store)["lanes"]["stamp"]["restamps"][0]["by"] == "late"
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_672_claim_is_held_through_save(tmp_path, monkeypatch, capsys, fail):
+    from agenttalk import lane_occupancy
+
+    root, store, _, _ = _672_setup(tmp_path)
+    _672_stale(store)
+    before = (store.state_dir / "lanes.json").read_bytes()
+    real_save, observed = lanes.save_lanes, []
+
+    def save(target, data):
+        with lane_occupancy.cleanup_claim(target, "stamp") as busy:
+            observed.append(busy)
+        if fail:
+            raise OSError("save refused")
+        real_save(target, data)
+
+    monkeypatch.setattr(lanes, "save_lanes", save)
+    capsys.readouterr()
+    assert _672_call(root) == (2 if fail else 0)
+    assert observed == [lane_occupancy.IN_USE]
+    if fail:
+        assert "save refused" in capsys.readouterr().err
+        assert (store.state_dir / "lanes.json").read_bytes() == before
+    with lane_occupancy.cleanup_claim(store, "stamp") as busy:
+        assert busy is None
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("lane", None),
+        ("schema_version", 999),
+        ("assignee", None),
+        ("path_subset", None),
+        ("shared_approvals", None),
+        ("instance_id", "invalid"),
+        ("generation", False),
+    ],
+)
+def test_672_shape_refusal_names_invalid_key(key, value):
+    record = None if key == "lane" else {**_lane(), key: value}
+    with pytest.raises(lanes.LaneError, match=rf"unknown shape \({key}\)"):
+        lanes.restamp_history(record)
+
+
+@pytest.mark.parametrize("unmerged", [False, True])
+def test_719_restart_preserves_work_and_releases_branch(tmp_path, capsys, unmerged):
+    root, store, base, lane = _672_setup(tmp_path, provisioned=True)
+    checkout = Path(lane["worktree_path"])
+    head = _commit(checkout, "src/core/restart.py", "work\n") if unmerged else base
+    _git(root, "branch", "preserved-work", head)
+    capsys.readouterr()
+    assert _672_cli(root, "abandon", "--delete-branch", "--target", _branch(root)) == 0
+    saved = lanes.load_lanes(store)["lanes"]["stamp"]
+    assert saved["status"] == saved["worktree_state"] == "abandoned" and not checkout.exists()
+    if unmerged:
+        assert "not proven ancestor of target" in capsys.readouterr().err
+        assert _git(root, "rev-parse", "lane/stamp").strip() == head
+        _git(root, "branch", "-D", "lane/stamp")
+    assert _git(root, "branch", "--list", "lane/stamp") == ""
+    args = _672_assignment(root, base) + ["--force", "--worktrees-root", str(root / ".worktrees")]
+    assert _run_raw(args, root) == 0
+    assert _git(root, "rev-parse", "preserved-work").strip() == head
+    assert lanes.load_lanes(store)["lanes"]["stamp"]["base_sha"] == base
+
+
+def test_719_assign_and_restamp_agree_on_display_case(tmp_path):
+    root, base = _repo(tmp_path)
+    args = _672_assignment(root, base)
+    args[-1] = "SRC/core"
+    assert _run(args, root) == 0
+    store = Store(root)
+    before = lanes.load_lanes(store)["lanes"]["stamp"]
+    assert before["path_subset"] == ["SRC/core"]
+    _672_stale(store)
+    assert _672_call(root) == 0
+    after = lanes.load_lanes(store)["lanes"]["stamp"]
+    stamps = {"epoch_at_assign", "registry_hash_at_assign", "restamps"}
+    assert {k: v for k, v in after.items() if k not in stamps} == {k: v for k, v in before.items() if k not in stamps}
+
+
+@pytest.mark.parametrize("action", ["abandon", "gc", "deliver"])
+def test_780_lane_cleanup_keeps_untracked_files_hidden_by_git_config(tmp_path, capsys, action):
+    root, base = _repo(tmp_path)
+    lane_id = "hidden-" + action
+    lane = _assign_worktree(root, base, lane_id)
+    wt = Path(lane["worktree_path"])
+    if action == "deliver":
+        _commit(wt, "src/core/a.py", "base\ndelivery\n")
+    _git(root, "config", "status.showUntrackedFiles", "no")
+    precious = wt / "precious-untracked.txt"
+    precious.write_text("unfinished work\n", encoding="utf-8")
+    if action == "gc":
+        _abandon_with_the_worktree_kept(root, lane_id)
+        item = _gc_item(capsys, root, lane_id)
+        assert item["worktree_removed"] is False
+        assert item.get("branch_deleted") is not True
+        assert _lane_branch_present(root, lane_id)
+    else:
+        args = ["lane", action, "--id", lane_id]
+        if action == "deliver":
+            args += ["--from", "dev"]
+        assert _run_raw(args, root) == 0
+        saved = lanes.load_lanes(Store(root))["lanes"][lane_id]
+        assert saved["worktree_state"] == lanes.STATUS_CLEANUP_FAILED
+        assert "was not removed" in saved["worktree_cleanup_error"]
+        if action == "deliver":
+            assert saved["status"] == lanes.STATUS_DELIVERED
+            assert saved["cleanup_pending"] is True
+    assert wt.is_dir()
+    assert precious.read_text(encoding="utf-8") == "unfinished work\n"
+
+
+def _786_assign_args(root, base, lane_id):
+    return [
+        "lane",
+        "assign",
+        "--id",
+        lane_id,
+        "--from",
+        "lead",
+        "--assignee",
+        "dev",
+        "--domain",
+        "core",
+        "--base",
+        base,
+        "--target",
+        _branch(root),
+        "--path",
+        "src/core",
+        "--worktrees-root",
+        str(root / ".worktrees"),
+    ]
+
+
+@pytest.mark.parametrize("failure", ["hidden-file", "unreadable-status"])
+def test_786_failed_setup_keeps_worktree_file_and_branch_then_allows_operator_recovery(
+    tmp_path,
+    capsys,
+    monkeypatch,
+    failure,
+):
+    root, base = _repo(tmp_path)
+    lane_id = "kept-setup"
+    _git(root, "config", "status.showUntrackedFiles", "no")
+    real_verify, real_read = cli._verify_lane_worktree, cli._git
+    created = []
+    status_failures = []
+    with monkeypatch.context() as fault:
+
+        def fail_after_add(store, lane, **kwargs):
+            real_verify(store, lane, **kwargs)
+            wt = Path(lane["worktree_path"])
+            (wt / "precious.txt").write_text("unfinished setup work\n", encoding="utf-8")
+            created.append(wt)
+            raise lanes.LaneError("injected provisioning failure")
+
+        def read(path, argv, **options):
+            if (failure == "unreadable-status" and created and Path(path) == created[0]
+                    and argv == cli.index_safety.STATUS_ARGS):
+                status_failures.append(Path(path))
+                return 128, ""
+            return real_read(path, argv, **options)
+
+        fault.setattr(cli, "_verify_lane_worktree", fail_after_add)
+        fault.setattr(cli, "_git", read)
+        assert _run_raw(_786_assign_args(root, base, lane_id), root) == 2
+    error = capsys.readouterr().err
+    assert len(status_failures) == (1 if failure == "unreadable-status" else 0)
+    if failure == "unreadable-status":
+        assert "could not verify worktree status" in error
+    assert "injected provisioning failure" in error and "worktree cleanup failed:" in error
+    assert "was not removed" in error and "branch kept: the worktree was not removed" in error
+    assert len(created) == 1
+    wt = created[0]
+    assert wt.is_dir() and (wt / "precious.txt").read_text(encoding="utf-8") == "unfinished setup work\n"
+    assert _lane_branch_present(root, lane_id)
+    assert _git(wt, "symbolic-ref", "--short", "HEAD").strip() == lanes.lane_branch(lane_id)
+    assert lane_id not in lanes.load_lanes(Store(root))["lanes"]
+
+    # Explicit operator recovery includes the retained branch: assignment refuses an existing branch.
+    (wt / "precious.txt").unlink()
+    _git(root, "worktree", "remove", "--", str(wt))
+    _git(root, "branch", "-d", "--", lanes.lane_branch(lane_id))
+    recovered = _assign_worktree(root, base, lane_id)
+    assert Path(recovered["worktree_path"]).is_dir() and _lane_branch_present(root, lane_id)
+
+
+@pytest.mark.real_git_job  # a real add and a real removal: on Windows each runs in a job, as in the product
+def test_786_successful_rollback_removes_worktree_and_branch(tmp_path, capsys, monkeypatch, job_starts):
+    root, base = _repo(tmp_path)
+    lane_id = "clean-setup"
+    real_verify, created = cli._verify_lane_worktree, []
+
+    def fail_after_add(store, lane, **kwargs):
+        real_verify(store, lane, **kwargs)
+        created.append(Path(lane["worktree_path"]))
+        raise lanes.LaneError("injected clean provisioning failure")
+
+    monkeypatch.setattr(cli, "_verify_lane_worktree", fail_after_add)
+    assert _run_raw(_786_assign_args(root, base, lane_id), root) == 2
+    assert "injected clean provisioning failure" in capsys.readouterr().err
+    assert len(created) == 1 and not created[0].exists()
+    assert not _lane_branch_present(root, lane_id)
+    assert lane_id not in lanes.load_lanes(Store(root))["lanes"]
+    job_starts.assert_used()  # on Windows the add and the removal each ran in a job, as in the product
+
+
+@pytest.mark.parametrize("failure", ["exception", "return"])
+def test_786_failed_add_without_folder_deletes_branch_and_allows_same_id(tmp_path, capsys, monkeypatch, failure):
+    root, base = _repo(tmp_path)
+    lane_id = "failed-add"
+    real_write, planned = cli._git_write, []
+    with monkeypatch.context() as fault:
+
+        def write(git_root, argv, **kwargs):
+            if argv[:2] == ["worktree", "add"]:
+                planned.append(Path(argv[5]))
+                _git(root, "branch", argv[3], base)
+                assert _lane_branch_present(root, lane_id) and not planned[0].exists()
+                if failure == "exception":
+                    raise cli.GitWriteError("injected add failure before a folder was created")
+                return 128, "", "injected add failure before a folder was created"
+            return real_write(git_root, argv, **kwargs)
+
+        fault.setattr(cli, "_git_write", write)
+        assert _run_raw(_786_assign_args(root, base, lane_id), root) == 2
+    error = capsys.readouterr().err
+    assert "injected add failure" in error
+    assert "branch kept:" not in error and "folder was left in place" not in error
+    assert "worktree cleanup failed:" not in error
+    assert len(planned) == 1 and not planned[0].exists()
+    listing = _git(root, "worktree", "list", "--porcelain", "-z")
+    assert not any(
+        cli._same_folder(field[9:], str(planned[0])) for field in listing.split("\0") if field.startswith("worktree ")
+    )
+    assert not _lane_branch_present(root, lane_id)
+    assert lane_id not in lanes.load_lanes(Store(root))["lanes"]
+    recovered = _assign_worktree(root, base, lane_id)
+    assert Path(recovered["worktree_path"]).is_dir() and _lane_branch_present(root, lane_id)
+
+
+@pytest.mark.parametrize("present", [False, True])
+def test_786_unregistered_setup_with_lstat_error_keeps_branch_and_folder(tmp_path, capsys, monkeypatch, present):
+    root, base = _repo(tmp_path)
+    lane_id = "uncertain-add"
+    real_write, real_lstat = cli._git_write, os.lstat
+    planned, denied = [], []
+    with monkeypatch.context() as fault:
+
+        def write(git_root, argv, **kwargs):
+            if argv[:2] == ["worktree", "add"]:
+                target = Path(argv[5])
+                _git(root, "branch", argv[3], base)
+                if present:
+                    target.mkdir(parents=True)
+                    (target / "precious.txt").write_bytes(b"keep setup work")
+                planned.append(target)
+                raise cli.GitWriteError("injected add failure with unreadable path")
+            return real_write(git_root, argv, **kwargs)
+
+        def lstat(path, *args, **kwargs):
+            if planned and os.path.normcase(os.fspath(path)) == os.path.normcase(str(planned[0])):
+                denied.append(path)
+                raise PermissionError("injected lstat error")
+            return real_lstat(path, *args, **kwargs)
+
+        fault.setattr(cli, "_git_write", write)
+        fault.setattr(os, "lstat", lstat)
+        assert _run_raw(_786_assign_args(root, base, lane_id), root) == 2
+    error = capsys.readouterr().err
+    assert "injected add failure" in error and "branch kept:" in error and "ownership" in error
+    assert denied and len(planned) == 1 and _lane_branch_present(root, lane_id)
+    if present:
+        assert (planned[0] / "precious.txt").read_bytes() == b"keep setup work"
+    else:
+        assert not planned[0].exists()
+    assert lane_id not in lanes.load_lanes(Store(root))["lanes"]
+
+
+@pytest.mark.parametrize("relative_root", [False, True], ids=["absolute-root", "relative-root"])
+def test_786_timed_out_add_keeps_hook_work_and_branch_with_recovery_steps(tmp_path, capsys, monkeypatch, relative_root):
+    root, base = _repo(tmp_path)
+    lane_id = "slow-hook"
+    cwd = root / "subfolder"
+    if relative_root:
+        cwd.mkdir()
+        monkeypatch.chdir(cwd)
+    _git(root, "config", "status.showUntrackedFiles", "no")
+    hook = root / ".git/hooks/post-checkout"
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    hook.write_bytes(b"#!/bin/sh\nprintf 'unfinished hook work\\n' > hook-work.txt\nsleep 3\n")
+    hook.chmod(0o755)
+    _git(root, "config", "core.hooksPath", str(hook.parent))
+    real_write, real_cmds = cli._git_write, cli.pc.cmds
+    planned, captured, mutations = [], [], []
+
+    def capture(templates, **values):
+        result = real_cmds(templates, **values)
+        captured.append((templates, values, result[0]))
+        return result
+
+    def short_add(git_root, argv, **kwargs):
+        if argv[:2] == ["worktree", "add"]:
+            planned.append(Path(argv[5]))
+            assert planned[0].is_absolute()
+            if relative_root:
+                assert planned[0].parent == root / "managed"
+                decoy = cwd / "managed" / planned[0].name
+                decoy.mkdir(parents=True)
+                (decoy / "precious.txt").write_bytes(b"decoy work stays here")
+            kwargs["timeout"] = 1.0
+        else:
+            mutations.append(argv)
+        return real_write(git_root, argv, **kwargs)
+
+    monkeypatch.setattr(cli, "_git_write", short_add)
+    monkeypatch.setattr(cli.pc, "cmds", capture)
+    args = _786_assign_args(root, base, lane_id)
+    if relative_root:
+        args[args.index("--worktrees-root") + 1] = "managed"
+    assert _run_raw(args, root) == 2
+    error = capsys.readouterr().err
+    assert "timed out" in error
+    assert len(planned) == 1
+    wt = planned[0]
+    assert wt.is_dir() and (wt / "hook-work.txt").read_text(encoding="utf-8") == "unfinished hook work\n"
+    assert _lane_branch_present(root, lane_id)
+    assert _git(wt, "symbolic-ref", "--short", "HEAD").strip() == lanes.lane_branch(lane_id)
+    assert lane_id not in lanes.load_lanes(Store(root))["lanes"]
+    assert "setup timed out" in error and "hook or checkout may still be running" in error
+    assert "wait until nothing is running in " + cli.pc.line(str(wt)) in error
+    assert cli.pc.line(str(wt)) in error and "lane/slow-hook" in error
+    assert "save or move any work" in error
+    assert "git -C <repo> -c status.showUntrackedFiles=all worktree remove -- <folder>" in error
+    assert "git -C <repo> branch -d -- <branch>" in error
+
+    assert mutations == [] and len(captured) == 1
+    templates, values, commands = captured[0]
+    assert Path(values["folder"]).is_absolute() and values["folder"] == str(wt)
+    for template, command in zip(templates, commands, strict=True):
+        if "{folder}" in template:
+            argv = _786_printed_argv(command, values)
+            assert str(wt) in argv
+    if relative_root:
+        decoy = cwd / "managed" / planned[0].name
+        assert (decoy / "precious.txt").read_bytes() == b"decoy work stays here"
+        assert cli.pc.line(str(decoy)) not in error
+        assert str(decoy) not in values.values()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX hook uses inherited file descriptors and /dev/null")
+def test_786_timed_out_add_preserves_hook_write_after_timeout(tmp_path, capsys, monkeypatch):
+    import time
+
+    root, base = _repo(tmp_path)
+    lane_id = "late-hook-write"
+    ready, release, done = (tmp_path / name for name in ("hook-ready", "hook-release", "hook-done"))
+    hook = root / ".git/hooks/post-checkout"
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    # The append descriptor keeps the tree clean until the test releases the writer after assign returns.
+    hook.write_bytes(
+        b'#!/bin/sh\nexec >/dev/null 2>&1\nexec 3>>src/core/a.py\n'
+        b': > "$HOOK_READY"\nwhile [ ! -e "$HOOK_RELEASE" ]; do sleep 0.05; done\n'
+        b'printf "late hook work\\n" >&3\nexec 3>&-\n: > "$HOOK_DONE"\n'
+    )
+    hook.chmod(0o755)
+    _git(root, "config", "core.hooksPath", str(hook.parent))
+    monkeypatch.setenv("HOOK_READY", str(ready))
+    monkeypatch.setenv("HOOK_RELEASE", str(release))
+    monkeypatch.setenv("HOOK_DONE", str(done))
+    real_write, planned = cli._git_write, []
+
+    def short_add(git_root, argv, **kwargs):
+        if argv[:2] == ["worktree", "add"]:
+            planned.append(Path(argv[5]))
+            kwargs["timeout"] = 2.0
+        return real_write(git_root, argv, **kwargs)
+
+    monkeypatch.setattr(cli, "_git_write", short_add)
+    try:
+        assert _run_raw(_786_assign_args(root, base, lane_id), root) == 2
+        error = capsys.readouterr().err
+        assert ready.exists(), "hook must open the file before the timeout"
+        assert len(planned) == 1
+        wt = planned[0]
+        assert wt.is_dir() and (wt / "src/core/a.py").read_bytes() == b"base\n"
+        assert _lane_branch_present(root, lane_id)
+        listing = _git(root, "worktree", "list", "--porcelain", "-z")
+        assert any(
+            cli._same_folder(field[9:], str(wt)) for field in listing.split("\0") if field.startswith("worktree ")
+        )
+        assert "setup timed out" in error and "hook or checkout may still be running" in error
+        assert "wait until nothing is running in " + cli.pc.line(str(wt)) in error
+        assert lane_id not in lanes.load_lanes(Store(root))["lanes"]
+    finally:
+        release.touch()  # release this test's hook even when an assertion fails
+        deadline = time.monotonic() + 10
+        while ready.exists() and not done.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+    assert done.exists(), "hook did not finish after release"
+    assert (wt / "src/core/a.py").read_bytes() == b"base\nlate hook work\n"
+    assert _lane_branch_present(root, lane_id)
+
+
+@pytest.mark.parametrize("save", ["commit", "move"])
+def test_786_printed_recovery_steps_preserve_hidden_files_and_unmerged_commits(tmp_path, monkeypatch, save):
+    root, base = _repo(tmp_path)
+    lane_id = "printed-recovery"
+    lane = _assign_worktree(root, base, lane_id)
+    wt = Path(lane["worktree_path"])
+    _git(root, "config", "status.showUntrackedFiles", "no")
+    precious = wt / "precious.txt"
+    precious.write_text("work to save\n", encoding="utf-8")
+    original_bytes = precious.read_bytes()
+    real_cmds, captured = cli.pc.cmds, []
+
+    def capture(templates, **values):
+        commands, message = real_cmds(templates, **values)
+        captured.append((commands, values))
+        return commands, message
+
+    monkeypatch.setattr(cli.pc, "cmds", capture)
+    note = cli._cleanup_failed_provision(
+        Store(root),
+        lane_id=lane_id,
+        base_sha=base,
+        created_path=wt,
+        cleanup_branch=True,
+    )
+    assert note and "branch kept:" in note
+    assert len(captured) == 1
+    commands, values = captured[0]
+
+    def printed_argv(command):
+        # The print helper emits plain tokens or whole-token placeholders, never shell-quoted values.
+        return [
+            values[token[1:-1]] if token.startswith("<") and token.endswith(">") else token for token in command.split()
+        ]
+
+    remove = printed_argv(commands[0])
+    refused = subprocess.run(remove, capture_output=True, text=True, check=False)
+    assert refused.returncode != 0, refused.stderr
+    assert wt.is_dir() and precious.read_bytes() == original_bytes
+    assert _lane_branch_present(root, lane_id)
+    if save == "commit":
+        _commit(wt, "precious.txt", "work to save\n")
+        saved_head = _git(wt, "rev-parse", "HEAD").strip()
+    else:
+        (root / "saved-work.txt").write_bytes(original_bytes)
+        precious.unlink()
+    removed = subprocess.run(remove, capture_output=True, text=True, check=False)
+    assert removed.returncode == 0, removed.stderr
+    assert not wt.exists()
+    deleted = _786_delete_recovery_branch(captured[0], base)
+    if save == "commit":
+        assert deleted.returncode != 0, "branch deletion must refuse an unmerged saved commit"
+        assert _git(root, "rev-parse", lanes.lane_ref(lane_id)).strip() == saved_head
+    else:
+        assert deleted.returncode == 0, deleted.stderr
+        assert not _lane_branch_present(root, lane_id)
+        assert (root / "saved-work.txt").read_bytes() == original_bytes
+
+
+def test_786_relative_failed_provision_from_subfolder_keeps_checkout_and_branch(tmp_path, monkeypatch):
+    root, base = _repo(tmp_path)
+    lane_id = "relative-rollback"
+    lane = _assign_worktree(root, base, lane_id)
+    wt = Path(lane["worktree_path"])
+    precious = wt / "precious.txt"
+    precious.write_text("unfinished work\n", encoding="utf-8")
+    original_bytes = precious.read_bytes()
+    cwd = root / "subfolder"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    note = cli._cleanup_failed_provision(
+        Store(root),
+        lane_id=lane_id,
+        base_sha=base,
+        created_path=wt.relative_to(root),
+        cleanup_branch=True,
+    )
+    assert wt.is_dir() and precious.read_bytes() == original_bytes
+    assert _lane_branch_present(root, lane_id)
+    assert _git(wt, "symbolic-ref", "--short", "HEAD").strip() == lanes.lane_branch(lane_id)
+    assert "branch kept:" in note and str(wt) in note
+
+
+def _782_late_file(monkeypatch, target: Path):
+    """Place new work after the real final status read, synchronously."""
+    real_clean, real_write = cli._worktree_clean_detail, cli._git_write
+    sentinel, injected, removals = target / "precious-late.txt", [], []
+
+    def clean(path):
+        result = real_clean(path)
+        if cli._same_folder(str(path), str(target)):
+            assert result == (True, None), "the injection must follow a genuinely clean status and index inspection"
+            assert not injected
+            sentinel.write_text("unfinished late work\n", encoding="utf-8")
+            injected.append(True)
+        return result
+
+    def write(root, argv, **kwargs):
+        if argv[:3] == ["worktree", "remove", "--"]:
+            removals.append(list(argv))
+        return real_write(root, argv, **kwargs)
+
+    monkeypatch.setattr(cli, "_worktree_clean_detail", clean)
+    monkeypatch.setattr(cli, "_git_write", write)
+    return sentinel, injected, removals
+
+
+@pytest.mark.parametrize("action", ["abandon", "gc", "deliver"])
+def test_782_late_hidden_file_survives_the_real_removal(tmp_path, capsys, monkeypatch, action):
+    root, base = _repo(tmp_path)
+    lane_id = "late-" + action
+    lane = _assign_worktree(root, base, lane_id)
+    wt = Path(lane["worktree_path"])
+    if action == "deliver":
+        _commit(wt, "src/core/a.py", "base\ndelivery\n")
+    if action == "gc":
+        _abandon_with_the_worktree_kept(root, lane_id)
+    _git(root, "config", "status.showUntrackedFiles", "no")
+    sentinel, injected, removals = _782_late_file(monkeypatch, wt)
+    if action == "gc":
+        item = _gc_item(capsys, root, lane_id)
+        assert item["worktree_removed"] is False and item.get("branch_deleted") is not True
+        assert _lane_branch_present(root, lane_id)
+    else:
+        args = ["lane", action, "--id", lane_id]
+        if action == "deliver":
+            args += ["--from", "dev"]
+        assert _run_raw(args, root) == 0
+        saved = lanes.load_lanes(Store(root))["lanes"][lane_id]
+        assert saved["worktree_state"] == lanes.STATUS_CLEANUP_FAILED
+        assert saved["worktree_cleanup_error"]
+        if action == "deliver":
+            assert saved["status"] == lanes.STATUS_DELIVERED and saved["cleanup_pending"] is True
+    assert injected == [True] and len(removals) == 1
+    assert removals[0][:3] == ["worktree", "remove", "--"]
+    assert len(removals[0]) == 4 and Path(removals[0][3]) == wt
+    assert wt.is_dir() and sentinel.read_text(encoding="utf-8") == "unfinished late work\n"
+
+
+def _782_assign_args(root, base, lane_id):
+    return [
+        "lane",
+        "assign",
+        "--id",
+        lane_id,
+        "--from",
+        "lead",
+        "--assignee",
+        "dev",
+        "--domain",
+        "core",
+        "--base",
+        base,
+        "--target",
+        _branch(root),
+        "--path",
+        "src/core",
+        "--worktrees-root",
+        str(root / ".worktrees"),
+    ]
+
+
+def test_782_rollback_late_hidden_file_survives_the_real_removal(tmp_path, capsys, monkeypatch):
+    root, base = _repo(tmp_path)
+    lane_id = "late-rollback"
+    _git(root, "config", "status.showUntrackedFiles", "no")
+    real_verify = cli._verify_lane_worktree
+    observed = []
+
+    def fail_after_add(store, lane, **kwargs):
+        real_verify(store, lane, **kwargs)
+        wt = Path(lane["worktree_path"])
+        observed.append(_782_late_file(monkeypatch, wt))
+        raise lanes.LaneError("injected failure after successful add")
+
+    monkeypatch.setattr(cli, "_verify_lane_worktree", fail_after_add)
+    assert _run_raw(_782_assign_args(root, base, lane_id), root) == 2
+    error = capsys.readouterr().err
+    assert "injected failure after successful add" in error and "cleanup note" in error
+    assert len(observed) == 1
+    sentinel, injected, removals = observed[0]
+    assert injected == [True] and len(removals) == 1
+    assert sentinel.read_text(encoding="utf-8") == "unfinished late work\n"
+    assert lane_id not in lanes.load_lanes(Store(root))["lanes"]
+
+
+def _782_damage(root: Path, wt: Path, damage: str):
+    assert wt.is_relative_to(root / ".worktrees")
+    if damage == "absent":
+        shutil.rmtree(wt)
+    else:
+        (wt / ".git").unlink()
+        (wt / "precious-damaged.txt").write_text("preserve", encoding="utf-8")
+
+
+def _782_no_removal(monkeypatch):
+    real_write, attempted = cli._git_write, []
+
+    def write(root, argv, **kwargs):
+        if argv[:2] in (["worktree", "remove"], ["branch", "-D"], ["update-ref", "-d"]):
+            attempted.append(list(argv))
+            pytest.fail("earlier provenance barrier allowed cleanup: " + repr(argv))
+        return real_write(root, argv, **kwargs)
+
+    monkeypatch.setattr(cli, "_git_write", write)
+    return attempted
+
+
+@pytest.mark.parametrize("damage", ["absent", "wrong-root"])
+@pytest.mark.parametrize("action", ["abandon", "gc", "deliver"])
+def test_782_existing_damage_does_not_reach_teardown_removal(tmp_path, capsys, monkeypatch, damage, action):
+    root, base = _repo(tmp_path)
+    lane_id = "before-" + action
+    lane = _assign_worktree(root, base, lane_id)
+    wt = Path(lane["worktree_path"])
+    if action == "deliver":
+        _commit(wt, "src/core/a.py", "base\ndelivery\n")
+    if action == "gc":
+        _abandon_with_the_worktree_kept(root, lane_id)
+    _782_damage(root, wt, damage)
+    attempted = _782_no_removal(monkeypatch)
+    if action == "gc":
+        item = _gc_item(capsys, root, lane_id)
+        assert item["worktree_remove_safe"] is False and item.get("branch_deleted") is not True
+        assert "git worktree repair" in item["reason"] and "git worktree prune" in item["reason"]
+    elif action == "abandon":
+        assert _run_raw(["lane", "abandon", "--id", lane_id], root) == 0
+        saved = lanes.load_lanes(Store(root))["lanes"][lane_id]
+        assert saved["worktree_state"] == lanes.STATUS_CLEANUP_PENDING and saved["worktree_cleanup_error"]
+    else:
+        assert _run_raw(["lane", "deliver", "--id", lane_id, "--from", "dev"], root) in {2, 3}
+        assert lanes.load_lanes(Store(root))["lanes"][lane_id]["status"] == lanes.STATUS_ACTIVE
+        assert "worktree" in capsys.readouterr().err.lower()
+    assert attempted == [] and _lane_branch_present(root, lane_id)
+    if damage == "wrong-root":
+        assert (wt / "precious-damaged.txt").read_text(encoding="utf-8") == "preserve"
+
+
+@pytest.mark.parametrize("damage", ["absent", "wrong-root"])
+def test_782_pending_delivery_cleanup_keeps_its_earlier_barrier(tmp_path, monkeypatch, damage):
+    root, base = _repo(tmp_path)
+    lane_id = "pending-damage"
+    lane = _assign_worktree(root, base, lane_id)
+    wt = Path(lane["worktree_path"])
+    _commit(wt, "src/core/a.py", "base\ndelivery\n")
+    real_cleanup, captured = cli._lane_deliver_cleanup, []
+
+    def postpone(store, saved_id, pending, cleanup_lane, artifact, delivered_head):
+        captured.append((store, saved_id, pending, cleanup_lane, artifact, delivered_head))
+        return artifact, True, delivered_head
+
+    monkeypatch.setattr(cli, "_lane_deliver_cleanup", postpone)
+    assert _run_raw(["lane", "deliver", "--id", lane_id, "--from", "dev"], root) == 0
+    assert len(captured) == 1
+    assert lanes.load_lanes(Store(root))["lanes"][lane_id]["cleanup_pending"] is True
+    _782_damage(root, wt, damage)
+    attempted = _782_no_removal(monkeypatch)
+    if damage == "absent":
+        artifact, pending, head = real_cleanup(*captured[0])
+        assert (artifact, head) == (captured[0][4], captured[0][5]) and pending is False
+        assert lanes.load_lanes(Store(root))["lanes"][lane_id]["cleanup_pending"] is False
+    else:
+        artifact, pending, head = real_cleanup(*captured[0])
+        assert (artifact, head) == (captured[0][4], captured[0][5]) and pending is True
+        saved = lanes.load_lanes(Store(root))["lanes"][lane_id]
+        assert saved["cleanup_pending"] is True and "toplevel" in saved["worktree_cleanup_error"]
+    assert attempted == [] and _lane_branch_present(root, lane_id)
+
+
+@pytest.mark.parametrize("failure", ["failed-add-without-folder", "lost-git-after-add"])
+def test_782_assignment_rollback_requires_ownership_before_the_shared_guard(tmp_path, capsys, monkeypatch, failure):
+    root, base = _repo(tmp_path)
+    lane_id = "rollback-reachable"
+    real_write, real_verify, real_popen = cli._git_write, cli._verify_lane_worktree, cli.subprocess.Popen
+    requests, mutations, damaged = [], [], []
+
+    def write(git_root, argv, **kwargs):
+        if argv[:2] == ["worktree", "add"] and failure == "failed-add-without-folder":
+            assert not Path(argv[5]).exists()
+            return 79, "", "injected add failure"
+        if argv[:3] == ["worktree", "remove", "--"]:
+            requests.append(list(argv))
+        return real_write(git_root, argv, **kwargs)
+
+    def verify(store, current, **kwargs):
+        wt = Path(current["worktree_path"])
+        _782_damage(root, wt, "wrong-root")
+        damaged.append(wt)
+        return real_verify(store, current, **kwargs)
+
+    def popen(cmd, **kwargs):
+        if "worktree" in cmd and "remove" in cmd:
+            mutations.append(cmd)
+        return real_popen(cmd, **kwargs)
+
+    monkeypatch.setattr(cli, "_git_write", write)
+    monkeypatch.setattr(cli.subprocess, "Popen", popen)
+    if failure == "lost-git-after-add":
+        monkeypatch.setattr(cli, "_verify_lane_worktree", verify)
+    assert _run_raw(_782_assign_args(root, base, lane_id), root) == 2
+    assert len(requests) == (1 if failure == "lost-git-after-add" else 0)
+    error = capsys.readouterr().err
+    assert "injected add failure" in error if failure == "failed-add-without-folder" else "cleanup note" in error
+    if failure == "lost-git-after-add":
+        assert mutations == [] and len(damaged) == 1
+        assert (damaged[0] / "precious-damaged.txt").read_text(encoding="utf-8") == "preserve"
+    else:
+        assert mutations == [] and "branch kept:" not in error and "folder was left in place" not in error
+    assert lane_id not in lanes.load_lanes(Store(root))["lanes"]
+
+
+def test_786_failed_setup_deregisters_a_checkout_whose_folder_disappeared(tmp_path, capsys, monkeypatch):
+    root, base = _repo(tmp_path)
+    lane_id = "registered-gone-setup"
+    real_write = cli._git_write
+    vanished, removals = [], []
+    with monkeypatch.context() as fault:
+
+        def write(git_root, argv, **kwargs):
+            if argv[:2] == ["worktree", "add"]:
+                rc, _out, err = real_write(git_root, argv, **kwargs)
+                assert rc == 0, err
+                wt = Path(argv[5])
+                assert wt.is_relative_to(root / ".worktrees")
+                listing = _git(root, "worktree", "list", "--porcelain")
+                assert wt in [Path(line[9:]) for line in listing.splitlines() if line.startswith("worktree ")]
+                shutil.rmtree(wt)
+                vanished.append(wt)
+                raise cli.GitWriteError("injected add timeout after registered folder disappeared")
+            if argv[:3] == ["worktree", "remove", "--"]:
+                removals.append(list(argv))
+            return real_write(git_root, argv, **kwargs)
+
+        fault.setattr(cli, "_git_write", write)
+        assert _run_raw(_786_assign_args(root, base, lane_id), root) == 2
+    error = capsys.readouterr().err
+    assert "injected add timeout after registered folder disappeared" in error
+    assert "worktree cleanup failed:" not in error
+    assert len(vanished) == 1 and not vanished[0].exists()
+    assert removals == [["worktree", "remove", "--", str(vanished[0])]]
+    listing = _git(root, "worktree", "list", "--porcelain")
+    assert vanished[0] not in [Path(line[9:]) for line in listing.splitlines() if line.startswith("worktree ")]
+    assert not _lane_branch_present(root, lane_id)
+    assert lane_id not in lanes.load_lanes(Store(root))["lanes"]
+    recovered = _assign_worktree(root, base, lane_id)
+    assert Path(recovered["worktree_path"]).is_dir() and _lane_branch_present(root, lane_id)
+
+
+
+def _786_printed_argv(command, values):
+    return [
+        values[token[1:-1]] if token.startswith("<") and token.endswith(">") else token for token in command.split()
+    ]
+
+
+def _786_delete_recovery_branch(captured, base_sha):
+    commands, values = captured
+    tip, force_delete, delete = [_786_printed_argv(command, values) for command in commands[-3:]]
+    assert tip[3:] == ["rev-parse", "--verify", values["branch"]]
+    assert force_delete[3:] == ["branch", "-D", "--", values["branch"]]
+    assert delete[3:] == ["branch", "-d", "--", values["branch"]]
+    checked = subprocess.run(tip, capture_output=True, text=True, check=False)
+    chosen = force_delete if checked.returncode == 0 and checked.stdout.strip() == base_sha else delete
+    return subprocess.run(chosen, capture_output=True, text=True, check=False)
+
+
+def _786_run_timeout_recovery(root, wt, lane_id, captured, saved, *, base_sha, confirmed_delete, missing=()):
+    commands, values = captured
+    assert len(commands) == 10, "timeout recovery must include missing-file repair and a guarded tip check"
+    listing, unlock, status, reset, restore, remove, force_remove, _tip, _force_delete, _delete = [
+        [values[token[1:-1]] if token.startswith("<") and token.endswith(">") else token for token in cmd.split()]
+        for cmd in commands
+    ]
+    # A repair may rebuild the index, but must never replace existing working files.
+    assert reset[3:] == ["reset", "--mixed", "HEAD"]
+    assert restore[3:] == ["checkout-index", "-a"]
+
+    def run(argv):
+        return subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", check=False)
+
+    def records():
+        result = run(listing)
+        assert result.returncode == 0, result.stderr
+        return [record.splitlines() for record in result.stdout.strip().split("\n\n")]
+
+    matches = [record for record in records() if cli._same_folder(record[0][9:], str(wt))]
+    assert len(matches) == 1
+    if any(field == "locked" or field.startswith("locked ") for field in matches[0][1:]):
+        result = run(unlock)
+        assert result.returncode == 0, result.stderr
+    original = (
+        {
+            path.relative_to(wt).as_posix(): path.read_bytes()
+            for path in wt.rglob("*")
+            if path.is_file() and path.relative_to(wt).as_posix() != ".git"
+        }
+        if wt.exists()
+        else {}
+    )
+    reset_used, restore_used, force_used, after_reset = False, False, False, ""
+    if wt.exists():
+        result = run(status)
+        assert result.returncode == 0, result.stderr
+        if any(line.startswith("D ") and (wt / line[3:]).exists() for line in result.stdout.splitlines()):
+            repaired = run(reset)
+            if repaired.returncode != 0:
+                match = re.search(r"(?m)^fatal: Unable to create '([^'\r\n]+)': File exists\.\r?$", repaired.stderr)
+                assert match is not None, repaired.stderr
+                git_dir = run(["git", "-C", str(wt), "rev-parse", "--absolute-git-dir"])
+                assert git_dir.returncode == 0, git_dir.stderr
+                lock = Path(match.group(1))
+                assert lock.is_absolute() and lock.name == "index.lock"
+                own_git_dir = git_dir.stdout.strip()
+                assert cli._same_folder(str(lock.parent), own_git_dir), "refusing a different checkout's lock"
+                assert lock.is_file() and not lock.is_symlink()
+                lock.unlink()
+                repaired = run(reset)
+            assert repaired.returncode == 0, repaired.stderr
+            reset_used = True
+            for rel, data in original.items():
+                assert (wt / rel).read_bytes() == data, "index repair overwrote working-tree content"
+            assert all(not (wt / rel).exists() for rel in missing), "mixed reset must not recreate missing files"
+            result = run(status)
+            assert result.returncode == 0, result.stderr
+            after_reset = result.stdout
+        lines = result.stdout.splitlines()
+        if lines and all(line.startswith(" D ") for line in lines):
+            run(restore)  # Existing files can be refused while missing files are restored.
+            restore_used = True
+            for rel, data in original.items():
+                assert (wt / rel).read_bytes() == data, "missing-file repair overwrote existing content"
+            assert all((wt / rel).is_file() for rel in missing)
+            result = run(status)
+            assert result.returncode == 0, result.stderr
+        if result.stdout:
+            # Prove the plain removal still refuses the incomplete or dirty checkout.
+            refused = run(remove)
+            assert refused.returncode != 0 and wt.is_dir()
+            for rel, data in original.items():
+                assert (wt / rel).read_bytes() == data
+            for rel, data in original.items():
+                destination = saved / rel
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(data)
+                assert destination.read_bytes() == data
+            assert confirmed_delete, "force removal requires explicit confirmation after saving all work"
+            removed = run(force_remove)
+            force_used = True
+        else:
+            removed = run(remove)
+    else:
+        removed = run(remove)
+    assert removed.returncode == 0, removed.stderr
+    assert not wt.exists()
+    remaining = records()
+    assert not any(cli._same_folder(record[0][9:], str(wt)) for record in remaining)
+    assert not any(
+        lanes.lane_ref(lane_id) == field[7:] for record in remaining for field in record if field.startswith("branch ")
+    )
+    deleted = _786_delete_recovery_branch(captured, base_sha)
+    assert deleted.returncode == 0, deleted.stderr
+    assert not _lane_branch_present(root, lane_id)
+    if force_used:
+        assert all((saved / rel).read_bytes() == data for rel, data in original.items())
+    return reset_used, restore_used, force_used, after_reset
+
+
+@pytest.mark.parametrize("index_state", ["missing", "empty"])
+@pytest.mark.parametrize("content", ["missing-only", "edited-and-untracked"])
+@pytest.mark.parametrize("stale_lock", [False, True, "foreign"], ids=["no-lock", "stale-lock", "foreign-lock"])
+def test_786_planted_half_initialized_checkout_recovery_preserves_content_and_retries(
+    tmp_path, monkeypatch, index_state, content, stale_lock
+):
+    root, _base = _repo(tmp_path)
+    base = _commit(root, "src/core/b.py", "file not written during checkout\n")
+    store = Store(root)
+    lane_id = "half-initialized"
+    managed = cli._prepare_worktrees_root(store, str(root / ".worktrees"))
+    wt = managed / "half-initialized"
+    added = _git_rc(root, "worktree", "add", "-b", lanes.lane_branch(lane_id), "--", str(wt), base)
+    assert added.returncode == 0, added.stderr
+    if content == "edited-and-untracked":
+        (wt / "src/core/a.py").write_bytes(b"user work must survive the repair\n")
+    (wt / "src/core/b.py").unlink()
+    if content == "edited-and-untracked":
+        (wt / "precious.txt").write_bytes(b"untracked work must also survive\n")
+    if index_state == "missing":
+        index = Path(_git(wt, "rev-parse", "--git-path", "index").strip())
+        (index if index.is_absolute() else wt / index).unlink()
+    else:
+        emptied = _git_rc(wt, "read-tree", "--empty")
+        assert emptied.returncode == 0, emptied.stderr
+    before = _git(wt, "status", "--short", "--untracked-files=all")
+    assert "D  src/core/a.py" in before and "D  src/core/b.py" in before
+    assert "?? src/core/a.py" in before
+    assert ("?? precious.txt" in before) == (content == "edited-and-untracked")
+    _git(root, "worktree", "lock", "--reason", "initializing", "--", str(wt))
+    captured = []
+    real_cmds, real_write = cli.pc.cmds, cli._git_write
+
+    def capture(templates, **values):
+        result = real_cmds(templates, **values)
+        captured.append((result[0], values))
+        return result
+
+    monkeypatch.setattr(cli.pc, "cmds", capture)
+    monkeypatch.setattr(cli, "_git_write", lambda *args: pytest.fail("timeout must not mutate Git"))
+    note = cli._cleanup_failed_provision(
+        store, lane_id=lane_id, base_sha=base, created_path=wt, cleanup_branch=True, add_timed_out=True
+    )
+    assert "if it shows staged deletions of files that are present" in note
+    assert "mixed reset does not recreate missing files" in note
+    assert "remove only that index.lock file named in the error" in note
+    assert "only after you explicitly confirm all work is saved and this folder may be deleted" in note
+    original_a = (wt / "src/core/a.py").read_bytes()
+    if content == "edited-and-untracked":
+        assert original_a == b"user work must survive the repair\n"
+    saved = root / "saved-half-initialized-work"
+    lock = Path(_git(wt, "rev-parse", "--absolute-git-dir").strip()) / "index.lock"
+    if stale_lock is True:
+        lock.write_bytes(b"test stale lock")
+    other = root / "unrelated.lock"
+    other.write_bytes(b"must remain")
+    foreign = root / "other-git" / "index.lock"
+    if stale_lock == "foreign":
+        foreign.parent.mkdir()
+        foreign.write_bytes(b"must remain")
+    with monkeypatch.context() as recovery:
+        # Assignment after recovery uses real writes again; the timeout itself used none.
+        recovery.setattr(cli, "_git_write", real_write)
+        if stale_lock == "foreign":
+            real_run = subprocess.run
+
+            def foreign_lock_error(argv, **kwargs):
+                if argv[3:] == ["reset", "--mixed", "HEAD"]:
+                    return subprocess.CompletedProcess(
+                        argv, 128, "", f"fatal: Unable to create '{foreign.as_posix()}': File exists.\n"
+                    )
+                return real_run(argv, **kwargs)
+
+            recovery.setattr(subprocess, "run", foreign_lock_error)
+            with pytest.raises(AssertionError, match="refusing a different checkout's lock"):
+                _786_run_timeout_recovery(
+                    root, wt, lane_id, captured[0], saved, base_sha=base, confirmed_delete=True
+                )
+            assert foreign.read_bytes() == b"must remain" and other.read_bytes() == b"must remain"
+            return
+        reset_used, restore_used, force_used, status = _786_run_timeout_recovery(
+            root, wt, lane_id, captured[0], saved, base_sha=base, confirmed_delete=True, missing=("src/core/b.py",)
+        )
+        assert reset_used and " D src/core/b.py" in status
+        assert not lock.exists() and other.read_bytes() == b"must remain"
+        assert restore_used == (content == "missing-only")
+        assert force_used == (content == "edited-and-untracked")
+        recovered = _assign_worktree(root, base, lane_id)
+    assert Path(recovered["worktree_path"]).is_dir() and _lane_branch_present(root, lane_id)
+    if content == "edited-and-untracked":
+        assert (saved / "src/core/a.py").read_bytes() == original_a
+        assert (saved / "precious.txt").read_bytes() == b"untracked work must also survive\n"
+    else:
+        assert not saved.exists(), "missing-only recovery must use unforced removal without saving/force"
+
+
+@pytest.mark.parametrize("timed_out", [False, True], ids=["non-timeout", "timeout"])
+def test_786_locked_missing_checkout_keeps_branch_and_printed_steps_allow_retry(
+    tmp_path, capsys, monkeypatch, timed_out
+):
+    root, base = _repo(tmp_path)
+    lane_id = "locked-gone-setup"
+    real_write, real_cmds = cli._git_write, cli.pc.cmds
+    vanished, captured = [], []
+    with monkeypatch.context() as fault:
+
+        def write(git_root, argv, **kwargs):
+            if argv[:2] == ["worktree", "add"]:
+                rc, _out, err = real_write(git_root, argv, **kwargs)
+                assert rc == 0, err
+                wt = Path(argv[5])
+                assert wt.is_relative_to(root / ".worktrees")
+                _git(root, "worktree", "lock", "--reason", "initializing", "--", str(wt))
+                shutil.rmtree(wt)
+                vanished.append(wt)
+                if timed_out:
+                    try:
+                        raise subprocess.TimeoutExpired("git", 1)
+                    except subprocess.TimeoutExpired as exc:
+                        raise cli.GitWriteError("injected add timeout") from exc
+                raise cli.GitWriteError("injected non-timeout add failure")
+            return real_write(git_root, argv, **kwargs)
+
+        def capture(templates, **values):
+            commands, message = real_cmds(templates, **values)
+            captured.append((commands, values))
+            return commands, message
+
+        fault.setattr(cli, "_git_write", write)
+        fault.setattr(cli.pc, "cmds", capture)
+        assert _run_raw(_786_assign_args(root, base, lane_id), root) == 2
+    error = capsys.readouterr().err
+    assert "branch kept:" in error
+    if timed_out:
+        assert "injected add timeout" in error and "setup timed out" in error
+        assert "if Git still lists the checkout as locked once nothing is running, first run" in error
+        assert "remove only that index.lock file named in the error" in error
+        assert "worktree cleanup failed:" not in error
+    else:
+        assert "injected non-timeout add failure" in error
+        assert "Git still has a locked record" in error and "setup timed out" not in error
+    assert len(vanished) == 1 and not vanished[0].exists()
+    wt = vanished[0]
+    listing = _git(root, "worktree", "list", "--porcelain", "-z")
+    assert any(cli._same_folder(field[9:], str(wt)) for field in listing.split("\0") if field.startswith("worktree "))
+    assert "locked initializing" in listing and _lane_branch_present(root, lane_id)
+    assert lane_id not in lanes.load_lanes(Store(root))["lanes"]
+    assert len(captured) == 1
+    if timed_out:
+        _786_run_timeout_recovery(
+            root, wt, lane_id, captured[0], root / "saved-missing-timeout", base_sha=base, confirmed_delete=True
+        )
+        recovered = _assign_worktree(root, base, lane_id)
+        assert Path(recovered["worktree_path"]).is_dir() and _lane_branch_present(root, lane_id)
+        return
+    commands, values = captured[0]
+    assert len(commands) == 5
+    for command in commands[:2]:
+        argv = [
+            values[token[1:-1]] if token.startswith("<") and token.endswith(">") else token for token in command.split()
+        ]
+        result = subprocess.run(argv, capture_output=True, text=True, check=False)
+        assert result.returncode == 0, result.stderr
+    assert _786_delete_recovery_branch(captured[0], base).returncode == 0
+    listing = _git(root, "worktree", "list", "--porcelain", "-z")
+    assert not any(
+        cli._same_folder(field[9:], str(wt)) for field in listing.split("\0") if field.startswith("worktree ")
+    )
+    assert not _lane_branch_present(root, lane_id)
+    recovered = _assign_worktree(root, base, lane_id)
+    assert Path(recovered["worktree_path"]).is_dir() and _lane_branch_present(root, lane_id)
+
+
+@pytest.mark.parametrize("timed_out", [False, True], ids=["non-timeout", "timeout"])
+def test_786_present_locked_checkout_recovery_preserves_work_and_allows_retry(tmp_path, capsys, monkeypatch, timed_out):
+    root, base = _repo(tmp_path)
+    lane_id = "locked-present-setup"
+    _git(root, "config", "status.showUntrackedFiles", "no")
+    real_write, real_cmds = cli._git_write, cli.pc.cmds
+    created, captured = [], []
+    with monkeypatch.context() as fault:
+
+        def write(git_root, argv, **kwargs):
+            if argv[:2] == ["worktree", "add"]:
+                rc, _out, err = real_write(git_root, argv, **kwargs)
+                assert rc == 0, err
+                wt = Path(argv[5])
+                assert wt.is_relative_to(root / ".worktrees")
+                precious = wt / "precious.txt"
+                precious.write_text("work from interrupted setup\n", encoding="utf-8")
+                _git(root, "worktree", "lock", "--reason", "initializing", "--", str(wt))
+                created.append((wt, precious.read_bytes()))
+                if timed_out:
+                    try:
+                        raise subprocess.TimeoutExpired("git", 1)
+                    except subprocess.TimeoutExpired as exc:
+                        raise cli.GitWriteError("injected add timeout") from exc
+                raise cli.GitWriteError("injected non-timeout add failure")
+            return real_write(git_root, argv, **kwargs)
+
+        def capture(templates, **values):
+            commands, message = real_cmds(templates, **values)
+            captured.append((commands, values))
+            return commands, message
+
+        fault.setattr(cli, "_git_write", write)
+        fault.setattr(cli.pc, "cmds", capture)
+        assert _run_raw(_786_assign_args(root, base, lane_id), root) == 2
+    error = capsys.readouterr().err
+    assert "branch kept:" in error
+    if timed_out:
+        assert "injected add timeout" in error and "setup timed out" in error
+        assert "if Git still lists the checkout as locked once nothing is running, first run" in error
+        assert "worktree cleanup failed:" not in error
+    else:
+        assert "injected non-timeout add failure" in error
+        assert "Git still has a locked record" in error and "setup timed out" not in error
+    assert len(created) == 1
+    wt, original_bytes = created[0]
+    precious = wt / "precious.txt"
+    assert wt.is_dir() and precious.read_bytes() == original_bytes
+    listing = _git(root, "worktree", "list", "--porcelain", "-z")
+    assert any(cli._same_folder(field[9:], str(wt)) for field in listing.split("\0") if field.startswith("worktree "))
+    assert "locked initializing" in listing and _lane_branch_present(root, lane_id)
+    assert lane_id not in lanes.load_lanes(Store(root))["lanes"]
+    assert len(captured) == 1
+    if timed_out:
+        saved = root / "saved-present-timeout"
+        _786_run_timeout_recovery(root, wt, lane_id, captured[0], saved, base_sha=base, confirmed_delete=True)
+        recovered = _assign_worktree(root, base, lane_id)
+        assert Path(recovered["worktree_path"]).is_dir() and _lane_branch_present(root, lane_id)
+        assert (saved / "precious.txt").read_bytes() == original_bytes
+        return
+    commands, values = captured[0]
+    assert len(commands) == 5
+
+    def printed_argv(command):
+        return [
+            values[token[1:-1]] if token.startswith("<") and token.endswith(">") else token for token in command.split()
+        ]
+
+    unlock, remove = [printed_argv(command) for command in commands[:2]]
+    unlocked = subprocess.run(unlock, capture_output=True, text=True, check=False)
+    assert unlocked.returncode == 0, unlocked.stderr
+    # Saving the work remains necessary even after unlocking under the hidden-files setting.
+    refused = subprocess.run(remove, capture_output=True, text=True, check=False)
+    assert refused.returncode != 0, refused.stderr
+    assert precious.read_bytes() == original_bytes and _lane_branch_present(root, lane_id)
+    saved = root / "saved-setup-work.txt"
+    saved.write_bytes(original_bytes)
+    precious.unlink()
+    for command in [remove]:
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        assert result.returncode == 0, result.stderr
+    assert _786_delete_recovery_branch(captured[0], base).returncode == 0
+    assert saved.read_bytes() == original_bytes and not wt.exists()
+    assert not _lane_branch_present(root, lane_id)
+    listing = _git(root, "worktree", "list", "--porcelain", "-z")
+    assert not any(
+        cli._same_folder(field[9:], str(wt)) for field in listing.split("\0") if field.startswith("worktree ")
+    )
+    recovered = _assign_worktree(root, base, lane_id)
+    assert Path(recovered["worktree_path"]).is_dir() and _lane_branch_present(root, lane_id)
+
+
+
+def test_786_content_filter_timeout_printed_steps_unlock_remove_and_retry(tmp_path, capsys, monkeypatch):
+    import shlex
+
+    root, _base = _repo(tmp_path)
+    lane_id = "filter-timeout"
+    _commit(root, "src/core/b.py", "second file\n")
+    base = _commit(root, ".gitattributes", "src/core/*.py filter=slow-786\n")
+    ready, release, done = (root / name for name in ("filter-ready", "filter-release", "filter-done"))
+    script = root / "slow_filter.py"
+    script.write_text(
+        "import os, pathlib, sys, time\n"
+        "data = sys.stdin.buffer.read()\n"
+        "if '--clean' in sys.argv:\n"
+        "    sys.stdout.buffer.write(data)\n"
+        "    raise SystemExit\n"
+        "pathlib.Path(os.environ['FILTER_READY']).touch()\n"
+        "deadline = time.monotonic() + 30\n"
+        "while not pathlib.Path(os.environ['FILTER_RELEASE']).exists():\n"
+        "    if time.monotonic() >= deadline: raise SystemExit('filter release timed out')\n"
+        "    time.sleep(0.02)\n"
+        "try:\n"
+        "    sys.stdout.buffer.write(data)\n"
+        "    sys.stdout.buffer.flush()\n"
+        "except BrokenPipeError:\n"
+        "    with open(os.devnull, 'wb') as sink: os.dup2(sink.fileno(), 1)\n"
+        "finally:\n"
+        "    with open(os.environ['FILTER_DONE'], 'ab') as marker: marker.write(b'done\\n')\n",
+        encoding="utf-8",
+    )
+    command = shlex.quote(Path(sys.executable).as_posix()) + " " + shlex.quote(script.as_posix())
+    _git(root, "config", "filter.slow-786.smudge", command)
+    _git(root, "config", "filter.slow-786.clean", command + " --clean")
+    _git(root, "config", "filter.slow-786.required", "true")
+    for name, path in [("FILTER_READY", ready), ("FILTER_RELEASE", release), ("FILTER_DONE", done)]:
+        monkeypatch.setenv(name, str(path))
+    release.touch()
+    probe = _git_rc(root, "cat-file", "--filters", "--path=src/core/a.py", "HEAD:src/core/a.py")
+    if probe.returncode != 0:
+        pytest.skip("Git cannot run the Python content filter on this platform: " + probe.stderr)
+    assert probe.stdout == "base\n"
+    for marker in (ready, release, done):
+        marker.unlink()
+    real_write, real_cmds = cli._git_write, cli.pc.cmds
+    planned, captured, mutations, processes = [], [], [], []
+    real_popen = cli.subprocess.Popen
+
+    def popen(cmd, *args, **kwargs):
+        proc = real_popen(cmd, *args, **kwargs)
+        if isinstance(cmd, (list, tuple)) and "worktree" in cmd and "add" in cmd:
+            processes.append(proc)
+        return proc
+
+    def write(git_root, argv, **kwargs):
+        if argv[:2] == ["worktree", "add"]:
+            planned.append(Path(argv[5]))
+            kwargs["timeout"] = 1.5
+        else:
+            mutations.append(argv)
+        return real_write(git_root, argv, **kwargs)
+
+    def capture(templates, **values):
+        result = real_cmds(templates, **values)
+        captured.append((result[0], values))
+        return result
+
+    try:
+        with monkeypatch.context() as fault:
+            fault.setattr(cli.subprocess, "Popen", popen)
+            fault.setattr(cli, "_git_write", write)
+            fault.setattr(cli.pc, "cmds", capture)
+            assert _run_raw(_786_assign_args(root, base, lane_id), root) == 2
+        error = capsys.readouterr().err
+        assert ready.exists(), "content filter must start before the add limit"
+        assert len(planned) == 1 and mutations == []
+        assert "if Git still lists the checkout as locked once nothing is running, first run" in error
+        assert "remove only that index.lock file named in the error" in error
+        assert "setup timed out" in error and _lane_branch_present(root, lane_id)
+        listing = _git(root, "worktree", "list", "--porcelain", "-z")
+        assert "locked initializing" in listing
+    finally:
+        release.touch()
+        # These fixture filters retain captured stderr. Draining it waits for the chain that actually ran.
+        for proc in processes:
+            proc.communicate(timeout=15)
+    completed = done.read_bytes().count(b"done\n") if done.exists() else 0
+    assert completed in {1, 2}, "at least the started filter must finish"
+    wt = planned[0]
+    assert len(captured) == 1
+    missing = tuple(rel for rel in ("src/core/a.py", "src/core/b.py") if not (wt / rel).exists())
+    saved = root / "saved-filter-work"
+    reset_used, restore_used, force_used, _status = _786_run_timeout_recovery(
+        root, wt, lane_id, captured[0], saved, base_sha=base, confirmed_delete=True, missing=missing
+    )
+    if completed == 1:
+        assert reset_used and restore_used and not force_used, (
+            "half-finished checkout needs index and missing-file repair"
+        )
+    else:
+        assert not reset_used and not restore_used and not force_used, "finished checkout uses ordinary removal"
+    recovered = _assign_worktree(root, base, lane_id)
+    assert Path(recovered["worktree_path"]).is_dir() and _lane_branch_present(root, lane_id)
+
+
+@pytest.mark.parametrize("checked_out", ["lane", "different", "detached"])
+def test_786_moved_checkout_deletes_only_unused_lane_branch(tmp_path, capsys, monkeypatch, checked_out):
+    root, base = _repo(tmp_path)
+    lane_id = "moved-setup"
+    real_write = cli._git_write
+    moved = root / "moved checkout"
+    created = []
+    with monkeypatch.context() as fault:
+
+        def write(git_root, argv, **kwargs):
+            if argv[:2] == ["worktree", "add"]:
+                rc, _out, err = real_write(git_root, argv, **kwargs)
+                assert rc == 0, err
+                wt = Path(argv[5])
+                assert wt.is_relative_to(root / ".worktrees")
+                precious = wt / "precious.txt"
+                precious.write_text("work before the checkout moved\n", encoding="utf-8")
+                original_bytes = precious.read_bytes()
+                _git(root, "worktree", "move", "--", str(wt), str(moved))
+                if checked_out == "different":
+                    _git(moved, "switch", "-c", "operator-kept")
+                elif checked_out == "detached":
+                    _git(moved, "switch", "--detach")
+                created.append((wt, original_bytes))
+                raise cli.GitWriteError("injected setup failure after checkout moved")
+            return real_write(git_root, argv, **kwargs)
+
+        fault.setattr(cli, "_git_write", write)
+        assert _run_raw(_786_assign_args(root, base, lane_id), root) == 2
+    error = capsys.readouterr().err
+    assert "injected setup failure after checkout moved" in error
+    if checked_out == "lane":
+        assert "branch kept:" in error
+        assert "the lane branch is checked out at " + cli.pc.line(str(moved)) in error
+    else:
+        assert "branch kept:" not in error
+    assert "folder was left in place" not in error
+    assert "worktree remove" not in error and "branch -d" not in error
+    assert len(created) == 1 and not created[0][0].exists()
+    assert moved.is_dir() and (moved / "precious.txt").read_bytes() == created[0][1]
+    assert _lane_branch_present(root, lane_id) == (checked_out == "lane")
+    if checked_out == "detached":
+        assert _git_rc(moved, "symbolic-ref", "--quiet", "HEAD").returncode != 0
+    else:
+        expected_ref = lanes.lane_ref(lane_id) if checked_out == "lane" else "refs/heads/operator-kept"
+        assert _git(moved, "symbolic-ref", "HEAD").strip() == expected_ref
+    assert _git(moved, "rev-parse", "HEAD").strip() == base
+    listing = _git(root, "worktree", "list", "--porcelain", "-z")
+    assert any(
+        cli._same_folder(field[9:], str(moved)) for field in listing.split("\0") if field.startswith("worktree ")
+    )
+    assert lane_id not in lanes.load_lanes(Store(root))["lanes"]
+
+
+# #788: creation paths use the store folder; existing row readers are unchanged.
+def _788_repo(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    return _repo(root)
+
+
+def _788_args(root, base, configured=None, target=None):
+    args = _672_assignment(root, base)
+    args[3] = "creation-788"
+    if target:
+        args[args.index("--target") + 1] = target
+    if configured is not None:
+        args += ["--worktrees-root", str(configured)]
+    return args
+
+
+def _788_success(root, base, configured, expected, capsys, target=None):
+    assert _run_raw(_788_args(root, base, configured, target), root) == 0
+    capsys.readouterr()
+    row = lanes.load_lanes(Store(root))["lanes"]["creation-788"]
+    wt = Path(row["worktree_path"])
+    assert wt.is_absolute() and Path(row["worktree_root"]).is_absolute()
+    assert row["worktree_root"] == str(expected)
+    assert wt.parent == expected and wt.name.startswith("creation-788-" + base[:12] + "-")
+    assert wt.is_dir() and (expected / lanes.WORKTREE_MARKER_FILENAME).is_file()
+    assert row["worktree_toplevel_canonical"] == lanes.canonical_host_path(wt)
+    listed = _git(root, "worktree", "list", "--porcelain", "-z")
+    assert any(cli._same_folder(field[9:], str(wt)) for field in listed.split("\0") if field.startswith("worktree "))
+    assert _run_raw(["lane", "workspace", "--id", "creation-788", "--json"], root) == 0
+    assert json.loads(capsys.readouterr().out)["worktree_path"] == str(wt)
+    assert _run_raw(["lane", "status", "--json"], root) == 0
+    status = json.loads(capsys.readouterr().out)
+    reported = next(item for item in status if item["lane_id"] == "creation-788")
+    assert reported["worktree_path"] == str(wt) and reported["worktree_root"] == str(expected)
+    return row
+
+
+def _788_marker_snapshot(parent):
+    markers = {}
+    # os.walk skips ordinary directory links and ignores dangling junction scan errors.
+    for folder, _dirs, files in os.walk(parent, followlinks=False):
+        if lanes.WORKTREE_MARKER_FILENAME in files:
+            path = Path(folder) / lanes.WORKTREE_MARKER_FILENAME
+            markers[path] = path.read_bytes()
+    return markers
+
+
+def _788_refused(root, base, configured, message, watched, capsys):
+    before = _git(root, "worktree", "list", "--porcelain", "-z")
+    rows = lanes.load_lanes(Store(root))
+    guard_marker = root / lanes.WORKTREE_MARKER_FILENAME
+    if not guard_marker.exists():
+        guard_marker.write_bytes(b"existing marker must be kept\r\n")
+    markers = _788_marker_snapshot(root.parent)
+    existed = {p: p.exists() for p in watched}
+    assert _run_raw(_788_args(root, base, configured), root) == 2
+    error = capsys.readouterr().err
+    assert error.startswith("agenttalk lane assign: ") and message in error
+    assert "nothing was created" in error
+    assert _git(root, "worktree", "list", "--porcelain", "-z") == before
+    assert not _lane_branch_present(root, "creation-788")
+    assert lanes.load_lanes(Store(root)) == rows
+    assert _788_marker_snapshot(root.parent) == markers
+    assert {p: p.exists() for p in watched} == existed
+
+
+@pytest.mark.parametrize("configured", ["lanes", ".lanes/a/b"])
+def test_788_relative_from_subfolder_regression(tmp_path, monkeypatch, capsys, configured):
+    """[regression T1/T3] Git, preparation and saved fields agree."""
+    root, base = _788_repo(tmp_path)
+    cwd = root / "sub"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    _788_success(root, base, configured, root / configured, capsys)
+    assert not (cwd / configured).exists()
+
+
+def test_788_parent_from_subfolder_refused_before_marker_or_git(tmp_path, monkeypatch, capsys):
+    """[regression T2] This assertion also pins the new raw refusal."""
+    root, base = _788_repo(tmp_path)
+    cwd = root / "sub"
+    cwd.mkdir()
+    marker = root / lanes.WORKTREE_MARKER_FILENAME
+    marker.write_bytes(b"keep marker\r\n")
+    monkeypatch.chdir(cwd)
+    _788_refused(
+        root,
+        base,
+        "../outside",
+        'contains a ".." path component',
+        [root / "outside", root.parent / "outside", cwd / "outside"],
+        capsys,
+    )
+
+
+def _788_init_store(root):
+    store = Store(root)
+    store.init(["lead", "dev", "dev2"])
+    store.set_role("lead", "lead")
+    (store.dir / "domains.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "domains": {"core": {"title": "Core", "owners": {"agents": ["dev"]}, "owned_globs": ["src/core/**"]}},
+                "shared_paths": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_788_nested_store_uses_store_not_git_top(tmp_path, monkeypatch, capsys):
+    """[regression T4] There is no store at Git's top folder."""
+    outer = tmp_path / "outer"
+    outer.mkdir()
+    subprocess.run(["git", "-C", str(outer), "init", "-q"], check=True)
+    _git(outer, "config", "user.name", "t")
+    _git(outer, "config", "user.email", "t@t")
+    (outer / ".gitignore").write_text(".agenttalk/\n.worktrees/\n", encoding="utf-8")
+    (outer / "tracked.txt").write_text("base\n", encoding="utf-8")
+    _git(outer, "add", "-A")
+    _git(outer, "commit", "-qm", "base")
+    base = _git(outer, "rev-parse", "HEAD").strip()
+    root = outer / "proj"
+    root.mkdir()
+    _788_init_store(root)
+    cwd = root / "sub"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    _788_success(root, base, "lanes", root / "lanes", capsys)
+    assert not (outer / ".agenttalk").exists() and not (outer / "lanes").exists()
+    assert not (cwd / "lanes").exists()
+
+
+@pytest.mark.parametrize("value", ["lanes", "name..part", "./lanes", "~"])
+def test_788_relative_saved_values_are_changed_even_from_store(tmp_path, monkeypatch, capsys, value):
+    """[changed T5/T7/T13] No claim that relative saved fields are old-green."""
+    root, base = _788_repo(tmp_path)
+    monkeypatch.chdir(root)
+    _788_success(root, base, value, root / value, capsys)
+    if value == "~":
+        assert (root / "~").is_dir()
+
+
+@pytest.mark.parametrize("configured", [None, "absolute"])
+@pytest.mark.parametrize("subfolder", [False, True])
+def test_788_default_and_absolute_control(tmp_path, monkeypatch, capsys, configured, subfolder):
+    """[control T6] Stable parent spelling and minted name pattern."""
+    root, base = _788_repo(tmp_path)
+    cwd = root / "sub" if subfolder else root
+    cwd.mkdir(exist_ok=True)
+    monkeypatch.chdir(cwd)
+    expected = root / ("absolute" if configured else ".worktrees")
+    _788_success(root, base, str(expected) if configured else None, expected, capsys)
+
+
+def test_788_linked_worktree_store_default_control(tmp_path, capsys):
+    """[control binding] A linked store has a .git FILE."""
+    primary = tmp_path / "primary"
+    primary.mkdir()
+    primary, base = _repo(primary)
+    root = tmp_path / "linked"
+    result = _git_rc(primary, "worktree", "add", "--detach", "--", str(root), base)
+    assert result.returncode == 0, result.stderr
+    assert (root / ".git").is_file()
+    _788_init_store(root)
+    _788_success(root, base, None, root / ".worktrees", capsys, target=_branch(primary))
+
+
+@pytest.mark.parametrize(
+    "value", ["sub/../lanes", "sub/../existing", "missing/../x", "missing/../existing", "absolute-parent"]
+)
+def test_788_parent_spellings_new_refusal(tmp_path, capsys, value):
+    """[new refusal T7] Existing and missing neighbors cannot erase raw '..'."""
+    root, base = _788_repo(tmp_path)
+    (root / "sub").mkdir()
+    (root / "existing").mkdir()
+    (root / "existing" / lanes.WORKTREE_MARKER_FILENAME).write_bytes(b"original marker\n")
+    raw = str(root) + "/sub/../lanes" if value == "absolute-parent" else value
+    _788_refused(
+        root, base, raw, 'contains a ".." path component', [root / "lanes", root / "x", root / "missing"], capsys
+    )
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlink/parent semantics")
+def test_788_posix_link_immediately_before_parent_refused(tmp_path, capsys):
+    """[new refusal T8] Neither lexical nor physical destination is created."""
+    root, base = _788_repo(tmp_path)
+    (root / "deep/er").mkdir(parents=True)
+    _link_to(root / "inlink", root / "deep/er")
+    _788_refused(root, base, "inlink/../x", 'contains a ".." path component', [root / "x", root / "deep/x"], capsys)
+
+
+@pytest.mark.parametrize("shape", ["outside", "sibling", "store", "git", "git-child"])
+def test_788_boundary_diagnostics_changed(tmp_path, capsys, shape):
+    """[changed T9] Old boundary refusals with new explicit messages."""
+    root, base = _788_repo(tmp_path)
+    (root / lanes.WORKTREE_MARKER_FILENAME).write_bytes(b"marker must stay\r\n")
+    value = {
+        "outside": root.parent / "outside",
+        "sibling": root.parent / (root.name + "-other"),
+        "store": root,
+        "git": root / ".git",
+        "git-child": root / ".git/x",
+    }[shape]
+    message = (
+        "outside the store folder" if shape in {"outside", "sibling"} else "store folder itself or inside its .git"
+    )
+    _788_refused(root, base, value, message, [value], capsys)
+
+
+@pytest.mark.parametrize("shape", ["live", "live-chain", "outside", "dangling", "dangling-chain", "file"])
+def test_788_creation_link_policy(tmp_path, capsys, monkeypatch, shape):
+    """[changed T10] Creation permits live inside links, not idle-policy relaxation."""
+    root, base = _788_repo(tmp_path)
+    monkeypatch.chdir(root)
+    target = root / "real"
+    target.mkdir()
+    link = root / "alias"
+    if shape == "file":
+        link.write_bytes(b"file, not a folder")
+    else:
+        if shape == "outside":
+            target = root.parent / "outside"
+            target.mkdir()
+        _link_to(link, target)
+        if "chain" in shape:
+            second = root / "second"
+            _link_to(second, link)
+            link = second
+        if "dangling" in shape:
+            target.rmdir()
+    if shape.startswith("live"):
+        row = _788_success(root, base, link.name + "/new/a", link / "new/a", capsys)
+        assert cli._same_folder(str(Path(row["worktree_path"]).parent), str(target / "new/a"))
+    else:
+        message = "outside the store folder" if shape == "outside" else "could not be established"
+        _788_refused(root, base, link.name + "/new", message, [target / "new"], capsys)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows raw spelling policy")
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "own-drive",
+        "other-drive",
+        "rooted",
+        "slash-rooted",
+        "extended",
+        "device",
+        "stream",
+        "dot-space",
+        "dots",
+        "space",
+        "trailing-dot",
+        "nested-trailing-dot",
+        "trailing-space",
+        "nested-trailing-space",
+    ],
+)
+def test_788_windows_raw_policy_new_refusals(tmp_path, capsys, shape):
+    """[new refusal T11/T7] Same-drive and dot/space messages are explicit."""
+    root, base = _788_repo(tmp_path)
+    values = {
+        "own-drive": root.drive + "lanes",
+        "other-drive": ("D:" if root.drive.upper() != "D:" else "C:") + "lanes",
+        "rooted": "\\lanes",
+        "slash-rooted": "/lanes",
+        "extended": "\\\\?\\" + str(root / "lanes"),
+        "device": "\\\\.\\" + str(root / "lanes"),
+        "stream": "lanes:stream",
+        "dot-space": "sub/. ./lanes",
+        "dots": "sub/.../lanes",
+        "space": str(root) + "/ /lanes",
+        "trailing-dot": "lanes.",
+        "nested-trailing-dot": "a./b",
+        "trailing-space": "lanes ",
+        "nested-trailing-space": "a /b",
+    }
+    if shape in {
+        "dot-space",
+        "dots",
+        "space",
+        "trailing-dot",
+        "nested-trailing-dot",
+        "trailing-space",
+        "nested-trailing-space",
+    }:
+        message = "dots and spaces"
+    elif shape in {"own-drive", "other-drive", "rooted", "slash-rooted"}:
+        message = "depends on a drive"
+    else:
+        message = "device, extended or stream"
+    _788_refused(root, base, values[shape], message, [root / "lanes", root / "sub", root / "a"], capsys)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows case/separator semantics")
+def test_788_windows_mixed_spelling_changed_values(tmp_path, capsys):
+    """[changed T11] Compare physical identity without forcing stored lowercase."""
+    root, base = _788_repo(tmp_path)
+    _788_success(root, base, "LaNeS/x\\y", root / "LaNeS/x/y", capsys)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows drive/share paths")
+@pytest.mark.parametrize("shape", ["other-volume", "unc-store"])
+def test_788_windows_volume_or_unc_follows_resolved_containment(tmp_path, capsys, shape):
+    """[changed T11] UNC aliases follow physical containment, not an automatic ban."""
+    root, base = _788_repo(tmp_path)
+    if shape == "other-volume":
+        other = next(
+            (
+                Path(f"{letter}:/")
+                for letter in "DEFGHIJKLMNOPQRSTUVWXYZ"
+                if letter + ":" != root.drive.upper() and Path(f"{letter}:/").is_dir()
+            ),
+            None,
+        )
+        if other is None:
+            pytest.skip("no second accessible volume")
+        destination = other / "agenttalk-788-not-created"
+        _788_refused(root, base, destination, "outside the store folder", [destination], capsys)
+    else:
+        if len(root.drive) != 2:
+            pytest.skip("fixture is not on a local drive")
+        alias = Path("\\\\localhost\\" + root.drive[0] + "$" + str(root)[2:])
+        if not alias.is_dir():
+            pytest.skip("local admin share unavailable")
+        configured = alias / "unc-lanes"
+        same = lanes.canonical_host_path_checked(alias) == lanes.canonical_host_path_checked(root)
+        if same:
+            _788_success(root, base, str(configured), configured, capsys)
+        else:
+            _788_refused(root, base, str(configured), "outside the store folder", [root / "unc-lanes"], capsys)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX ordinary colon/backslash names")
+@pytest.mark.parametrize("value", ["C:x", "\\x", "lanes:x"])
+def test_788_posix_ordinary_names_changed_saved_values(tmp_path, capsys, value):
+    """[changed T12] Names remain legal; relative saved values become absolute."""
+    root, base = _788_repo(tmp_path)
+    _788_success(root, base, value, root / value, capsys)
+
+
+@pytest.mark.parametrize("failure", ["permission", "nul", "mkdir", "marker"])
+def test_788_cli_creation_errors_use_lane_diagnostic_and_do_not_assign(tmp_path, capsys, monkeypatch, failure):
+    """[changed T14 + binding] Exit 2 alone cannot prove local exception mapping."""
+    root, base = _788_repo(tmp_path)
+    existing_marker = root / lanes.WORKTREE_MARKER_FILENAME
+    existing_marker.write_bytes(b"keep existing marker\r\n")
+    target = root / "new"
+    configured = "bad\0name" if failure == "nul" else str(target)
+    realpath, mkdir, write = os.path.realpath, Path.mkdir, Path.write_text
+
+    def resolve(path, *, strict=False):
+        if strict and Path(path) == root:
+            raise PermissionError("injected strict creation lookup denied")
+        return realpath(path, strict=strict)
+
+    def make(path, *args, **kwargs):
+        if path == target:
+            raise PermissionError("injected mkdir denied")
+        return mkdir(path, *args, **kwargs)
+
+    def marker(path, *args, **kwargs):
+        if path == target / lanes.WORKTREE_MARKER_FILENAME:
+            raise PermissionError("injected marker denied")
+        return write(path, *args, **kwargs)
+
+    before = _git(root, "worktree", "list", "--porcelain", "-z")
+    with monkeypatch.context() as fault:
+        if failure == "permission":
+            fault.setattr(os.path, "realpath", resolve)
+        elif failure == "mkdir":
+            fault.setattr(Path, "mkdir", make)
+        elif failure == "marker":
+            fault.setattr(Path, "write_text", marker)
+        assert _run_raw(_788_args(root, base, configured), root) == 2
+    error = capsys.readouterr().err
+    assert error.startswith("agenttalk lane assign: ")
+    assert (
+        "could not be established" if failure in {"permission", "nul"} else "could not prepare the worktrees root"
+    ) in error
+    assert ("nothing was created" in error) == (failure in {"permission", "nul"})
+    assert (
+        not _lane_branch_present(root, "creation-788") and "creation-788" not in lanes.load_lanes(Store(root))["lanes"]
+    )
+    assert _git(root, "worktree", "list", "--porcelain", "-z") == before
+    assert target.exists() == (failure == "marker")
+    assert existing_marker.read_bytes() == b"keep existing marker\r\n"
+
+
+@pytest.mark.parametrize("replacement", [False, True])
+def test_786_rollback_keeps_other_checkout_and_its_branch(tmp_path, capsys, monkeypatch, replacement):
+    root, base = _repo(tmp_path)
+    lane_id = "rollback-owner"
+    other = root / "surviving checkout"
+    real_write = cli._git_write
+    observed = []
+    removals = []
+    with monkeypatch.context() as fault:
+
+        def write(git_root, argv, **kwargs):
+            if argv[:2] == ["worktree", "add"]:
+                rc, _out, err = real_write(git_root, argv, **kwargs)
+                assert rc == 0, err
+                planned = Path(argv[5])
+                if replacement:
+                    _git(root, "worktree", "remove", "--", str(planned))
+                    _git(root, "worktree", "add", "-b", "operator-other", "--", str(planned), base)
+                    survivor = planned
+                    ref = "refs/heads/operator-other"
+                else:
+                    # Force is confined to fixture setup to reproduce two registrations using one branch.
+                    _git(root, "worktree", "add", "-f", "--", str(other), lanes.lane_branch(lane_id))
+                    survivor = other
+                    ref = lanes.lane_ref(lane_id)
+                precious = survivor / "src/core/a.py"
+                observed.append((planned, survivor, ref, precious.read_bytes()))
+                raise cli.GitWriteError("injected add failure after concurrent checkout change")
+            if argv[:2] == ["worktree", "remove"]:
+                removals.append(argv)
+            return real_write(git_root, argv, **kwargs)
+
+        fault.setattr(cli, "_git_write", write)
+        assert _run_raw(_786_assign_args(root, base, lane_id), root) == 2
+    error = capsys.readouterr().err
+    assert "branch kept:" in error
+    assert len(observed) == 1
+    planned, survivor, ref, original = observed[0]
+    assert survivor.is_dir() and (survivor / "src/core/a.py").read_bytes() == original
+    assert _git(survivor, "symbolic-ref", "HEAD").strip() == ref
+    assert _git(survivor, "rev-parse", "HEAD").strip() == base
+    assert _git(root, "rev-parse", ref).strip() == base
+    assert _lane_branch_present(root, lane_id)
+    listing = _git(root, "worktree", "list", "--porcelain", "-z")
+    assert any(
+        cli._same_folder(field[9:], str(survivor)) for field in listing.split("\0") if field.startswith("worktree ")
+    )
+    if replacement:
+        assert removals == [] and "ownership" in error and cli.pc.line(str(survivor)) in error
+        assert "refs/heads/operator-other" in error
+        assert "worktree remove" not in error
+    else:
+        assert removals == [["worktree", "remove", "--", str(planned)]] and not planned.exists()
+        assert "the lane branch is checked out at " + cli.pc.line(str(survivor)) in error
+    assert lane_id not in lanes.load_lanes(Store(root))["lanes"]
+
+
+def test_786_late_second_checkout_keeps_lane_branch_through_git_delete_guard(tmp_path, capsys, monkeypatch):
+    root, base = _repo(tmp_path)
+    lane_id = "last-snapshot"
+    branch = lanes.lane_branch(lane_id)
+    survivor = root / "second checkout after snapshot"
+    real_write = cli._git_write
+    planned, deletions = [], []
+    with monkeypatch.context() as fault:
+
+        def write(git_root, argv, **kwargs):
+            if argv[:2] == ["worktree", "add"]:
+                rc, _out, err = real_write(git_root, argv, **kwargs)
+                assert rc == 0, err
+                planned.append(Path(argv[5]))
+                raise cli.GitWriteError("injected failure before the late second checkout")
+            if argv[:2] in (["branch", "-D"], ["update-ref", "-d"]):
+                assert len(planned) == 1 and not planned[0].exists()
+                # Fixture-only force also reproduces the unsafe ref-delete variant.
+                _git(root, "worktree", "add", "-f", "--", str(survivor), branch)
+                deletions.append(list(argv))
+            return real_write(git_root, argv, **kwargs)
+
+        fault.setattr(cli, "_git_write", write)
+        assert _run_raw(_786_assign_args(root, base, lane_id), root) == 2
+    error = capsys.readouterr().err
+    assert len(deletions) == 1 and len(planned) == 1 and not planned[0].exists()
+    assert _lane_branch_present(root, lane_id), "Git must keep the ref beneath the late second checkout"
+    assert survivor.is_dir() and _git(survivor, "symbolic-ref", "HEAD").strip() == lanes.lane_ref(lane_id)
+    assert _git(survivor, "rev-parse", "HEAD").strip() == base
+    assert "branch kept:" in error
+    assert deletions == [["branch", "-D", "--", branch]]
+    assert lane_id not in lanes.load_lanes(Store(root))["lanes"]
+
+
+@pytest.mark.parametrize("timed_out", [False, True])
+def test_786_unmerged_base_printed_recovery_allows_same_id_retry(tmp_path, capsys, monkeypatch, timed_out):
+    root, _main_base = _repo(tmp_path)
+    primary = _git(root, "symbolic-ref", "--short", "HEAD").strip()
+    _git(root, "switch", "-c", "side-base")
+    base = _commit(root, "side-only.txt", "base is not merged into the main checkout\n")
+    _git(root, "switch", primary)
+    assert _git_rc(root, "merge-base", "--is-ancestor", base, "HEAD").returncode == 1
+    lane_id = "unmerged-base-retry"
+    real_write, real_cmds = cli._git_write, cli.pc.cmds
+    planned, captured = [], []
+
+    def capture(steps, **values):
+        result = real_cmds(steps, **values)
+        captured.append((result[0], values))
+        return result
+
+    def write(git_root, argv, **kwargs):
+        if argv[:2] == ["worktree", "add"]:
+            rc, out, err = real_write(git_root, argv, **kwargs)
+            assert rc == 0, err
+            target = Path(argv[5])
+            (target / "precious.txt").write_bytes(b"save this work\n")
+            planned.append(target)
+            if timed_out:
+                try:
+                    raise subprocess.TimeoutExpired("git", 1)
+                except subprocess.TimeoutExpired as exc:
+                    raise cli.GitWriteError("injected add timeout") from exc
+            raise cli.GitWriteError("injected fast add failure")
+        return real_write(git_root, argv, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(cli, "_git_write", write)
+        fault.setattr(cli.pc, "cmds", capture)
+        assert _run_raw(_786_assign_args(root, base, lane_id), root) == 2
+    error = capsys.readouterr().err
+    assert "only if it succeeds and prints exactly " + base in error
+    assert "the base commit " + base + " remains reachable by its id" in error
+    assert len(planned) == 1 and len(captured) == 1
+    wt = planned[0]
+    saved = root / "saved-unmerged-work"
+    if timed_out:
+        _786_run_timeout_recovery(root, wt, lane_id, captured[0], saved, base_sha=base, confirmed_delete=True)
+        assert (saved / "precious.txt").read_bytes() == b"save this work\n"
+    else:
+        saved.write_bytes((wt / "precious.txt").read_bytes())
+        (wt / "precious.txt").unlink()
+        commands, values = captured[0]
+        removed = subprocess.run(_786_printed_argv(commands[0], values), capture_output=True, text=True, check=False)
+        assert removed.returncode == 0, removed.stderr
+        deleted = _786_delete_recovery_branch(captured[0], base)
+        assert deleted.returncode == 0, deleted.stderr
+        assert saved.read_bytes() == b"save this work\n"
+    assert _git(root, "cat-file", "-t", base).strip() == "commit"
+    assert not wt.exists() and not _lane_branch_present(root, lane_id)
+    recovered = _assign_worktree(root, base, lane_id)
+    assert Path(recovered["worktree_path"]).is_dir() and _lane_branch_present(root, lane_id)
+
+
+def test_786_printed_checkout_index_refuses_existing_content(tmp_path, monkeypatch):
+    root, _base = _repo(tmp_path)
+    base = _commit(root, "src/core/b.py", "missing file\n")
+    lane_id = "missing-file-safety"
+    lane = _assign_worktree(root, base, lane_id)
+    wt = Path(lane["worktree_path"])
+    (wt / "src/core/a.py").write_bytes(b"edited tracked content must survive\n")
+    original_b = (wt / "src/core/b.py").read_bytes()
+    (wt / "src/core/b.py").unlink()
+    (wt / "precious.txt").write_bytes(b"untracked content must survive\n")
+    captured, real_cmds = [], cli.pc.cmds
+
+    def capture(steps, **values):
+        result = real_cmds(steps, **values)
+        captured.append((result[0], values))
+        return result
+
+    monkeypatch.setattr(cli.pc, "cmds", capture)
+    note = cli._cleanup_failed_provision(
+        Store(root), lane_id=lane_id, base_sha=base, created_path=wt, cleanup_branch=True, add_timed_out=True
+    )
+    assert "if status shows only ' D' lines" in note
+    commands, values = captured[0]
+    restore = next(_786_printed_argv(cmd, values) for cmd in commands if "checkout-index" in cmd)
+    # Prove the command itself cannot overwrite an existing file, even if a reader
+    # mistakenly runs it with real edits. The printed condition would skip this state.
+    subprocess.run(restore, capture_output=True, text=True, check=False)
+    assert (wt / "src/core/a.py").read_bytes() == b"edited tracked content must survive\n"
+    assert (wt / "src/core/b.py").read_bytes() == original_b
+    assert (wt / "precious.txt").read_bytes() == b"untracked content must survive\n"
+
+
+# ---- #671: the lane check judges what the merge really writes -------------------------------------------------------
+#
+# One comparison says what the lane did (its own merge base with the target); only the merge result says where that
+# lands. Every test that claims what a merge writes takes it from `git merge-tree --write-tree` plus
+# `git diff --no-renames`, never from the rule under test.
+
+_L671 = "lane-l1"
+
+
+def _m671_setup(tmp_path: Path) -> tuple[Path, str, str]:
+    root, base = _repo(tmp_path)
+    br = _branch(root)
+    assert _run(["lane", "assign", "--id", "l1", "--from", "lead", "--assignee", "dev", "--domain", "core",
+                 "--base", base, "--target", br, "--path", "src/core"], root) == 0
+    return root, base, br
+
+
+def _m671_to(root: Path, ref: str) -> None:
+    _git(root, "checkout", "-q", ref)
+
+
+def _m671_head(root: Path) -> str:
+    return _git(root, "rev-parse", "HEAD").strip()
+
+
+def _m671_check(root: Path, head: str, capsys: pytest.CaptureFixture) -> dict:
+    capsys.readouterr()
+    rc = cli.main(["--root", str(root), "lane", "check", "--id", "l1", "--head", head, "--json"])
+    data = json.loads(capsys.readouterr().out)
+    codes = [h["code"] for h in data["holds"]]
+    outside = {m.group(1) for h in data["holds"] for m in [re.match(r"'([^']+)' is outside", h["detail"])] if m}
+    return {"rc": rc, "verdict": data["verdict"], "codes": codes, "outside": outside, "merge": data["merge"],
+            "details": [h["detail"] for h in data["holds"]]}
+
+
+def _m671_oracle(root: Path, br: str, head: str) -> tuple[int, list[str]]:
+    """What a real merge writes on the target: merge-tree's exit status and the paths its tree changes, no renames."""
+    done = _git_rc(root, "merge-tree", "--write-tree", br, head)
+    if done.returncode != 0:
+        return done.returncode, []
+    tree = done.stdout.strip().splitlines()[0]
+    return 0, sorted(_git(root, "diff", "--name-only", "--no-renames", br, tree).split())
+
+
+def _m671_bases(root: Path, br: str, head: str) -> list[str]:
+    return _git(root, "merge-base", "--all", br, head).split()
+
+
+def _m671_move(root: Path, old: str, new: str) -> None:
+    (root / new).parent.mkdir(parents=True, exist_ok=True)
+    _git(root, "mv", old, new)
+    _git(root, "commit", "-q", "-m", "rename")
+
+
+def _m671_lane(root: Path, base: str) -> None:
+    _git(root, "checkout", "-q", "-b", _L671, base)
+
+
+def _m671_merge_target(root: Path, br: str) -> str:
+    _git(root, "merge", "-q", "--no-edit", br)
+    return _m671_head(root)
+
+
+def _g671_merges_target(root, base, br):
+    _m671_lane(root, base)
+    _commit(root, "src/core/a.py", "base\nlane\n")
+    _m671_to(root, br)
+    _commit(root, "src/other/b.py", "o\ntarget\n")
+    _m671_to(root, _L671)
+    return _m671_merge_target(root, br)
+
+
+def _g671_two_merges(root, base, br):
+    _g671_merges_target(root, base, br)
+    _commit(root, "src/core/a.py", "base\nlane\nmore\n")
+    _m671_to(root, br)
+    _commit(root, "src/other/c.py", "two\n")
+    _m671_to(root, _L671)
+    return _m671_merge_target(root, br)
+
+
+def _g671_target_moved_after_merge(root, base, br):
+    head = _g671_merges_target(root, base, br)
+    _m671_to(root, br)
+    _commit(root, "src/other/d.py", "later\n")
+    _m671_to(root, _L671)
+    return head
+
+
+def _g671_rebased(root, base, br):
+    _m671_lane(root, base)
+    _commit(root, "src/core/a.py", "base\nlane\n")
+    _m671_to(root, br)
+    _commit(root, "src/other/b.py", "o\ntarget\n")
+    _m671_to(root, _L671)
+    _git(root, "rebase", "-q", br)
+    return _m671_head(root)
+
+
+def _g671_target_deleted(root, base, br):
+    _m671_lane(root, base)
+    _commit(root, "src/core/a.py", "base\nlane\n")
+    _m671_to(root, br)
+    _git(root, "rm", "-q", "src/other/b.py")
+    _git(root, "commit", "-q", "-m", "drop")
+    _m671_to(root, _L671)
+    return _m671_merge_target(root, br)
+
+
+def _g671_target_moved(root, base, br):
+    """The control: the target moved on, the lane did not merge it."""
+    _m671_lane(root, base)
+    head = _commit(root, "src/core/a.py", "base\nlane\n")
+    _m671_to(root, br)
+    _commit(root, "src/other/b.py", "o\ntarget\n")
+    _m671_to(root, _L671)
+    return head
+
+
+def _g671_rename_inside(root, base, br):
+    _m671_lane(root, base)
+    head = _commit(root, "src/core/a.py", "base\nlane\n")
+    _m671_to(root, br)
+    _m671_move(root, "src/core/a.py", "src/core/c.py")
+    _m671_to(root, _L671)
+    return head
+
+
+def _g671_rename_out(root, base, br):
+    """The maintainers' graph: the lane merges the target, edits its file, then the target moves that file out."""
+    _m671_lane(root, base)
+    _m671_to(root, br)
+    _commit(root, "src/other/b.py", "o\ntarget\n")
+    _m671_to(root, _L671)
+    _m671_merge_target(root, br)
+    head = _commit(root, "src/core/a.py", "base\nlane\n")
+    _m671_to(root, br)
+    _m671_move(root, "src/core/a.py", "src/other/a.py")
+    _m671_to(root, _L671)
+    return head
+
+
+def _g671_undo(root, base, br):
+    _g671_merges_target(root, base, br)
+    return _commit(root, "src/other/b.py", "o\n")
+
+
+def _g671_lane_renames_out(root, base, br):
+    _m671_lane(root, base)
+    _m671_move(root, "src/core/a.py", "src/other/a.py")
+    return _m671_head(root)
+
+
+def _g671_equal_content(root, base, br):
+    """The lane re-creates a target change by hand, outside its paths: held, deliberately."""
+    _m671_lane(root, base)
+    _commit(root, "src/other/b.py", "o\nsame\n")
+    _m671_to(root, br)
+    _commit(root, "src/other/b.py", "o\nsame\n")
+    _m671_to(root, _L671)
+    return _m671_head(root)
+
+
+def _g671_hidden_in_merge(root, base, br):
+    _g671_merges_target(root, base, br)
+    (root / "src" / "other" / "smuggled.py").write_text("hidden\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "--amend", "--no-edit")
+    return _m671_head(root)
+
+
+def _g671_stray_then_merge(root, base, br):
+    _m671_lane(root, base)
+    _commit(root, "src/core/a.py", "base\nlane\n")
+    _commit(root, "src/other/mine.py", "stray\n")
+    _m671_to(root, br)
+    _commit(root, "src/other/b.py", "o\ntarget\n")
+    _m671_to(root, _L671)
+    return _m671_merge_target(root, br)
+
+
+def _g671_side_branch(root, base, br):
+    _m671_lane(root, base)
+    _commit(root, "src/core/a.py", "base\nlane\n")
+    _git(root, "checkout", "-q", "-b", "side", base)
+    _commit(root, "src/other/side.py", "side\n")
+    _m671_to(root, _L671)
+    return _m671_merge_target(root, "side")
+
+
+def _g671_head_is_target_tip(root, base, br):
+    return _commit(root, "src/other/b.py", "o\nstray\n")
+
+
+def _g671_already_merged(root, base, br):
+    """The lane's head is already inside the target: comparing with the merge base would compare nothing."""
+    _m671_lane(root, base)
+    _commit(root, "src/core/a.py", "base\nlane\n")
+    head = _commit(root, "src/other/mine.py", "stray\n")
+    _m671_to(root, br)
+    _git(root, "merge", "-q", "--no-edit", _L671)
+    return head
+
+
+def _g671_no_common_ancestor(root, base, br):
+    _git(root, "checkout", "-q", "--orphan", _L671)
+    return _commit(root, "src/core/a.py", "orphan\n")
+
+
+# graph -> (verdict, the paths named as outside the lane, or None when only the verdict matters)
+_G671 = {
+    "merges-target": (_g671_merges_target, "GO", set()),
+    "two-merges": (_g671_two_merges, "GO", set()),
+    "target-moved-after-merge": (_g671_target_moved_after_merge, "GO", set()),
+    "rebased": (_g671_rebased, "GO", set()),
+    "target-deleted": (_g671_target_deleted, "GO", set()),
+    "target-moved-not-merged": (_g671_target_moved, "GO", set()),
+    "rename-inside": (_g671_rename_inside, "GO", set()),
+    "undo-after-merge": (_g671_undo, "HOLD", {"src/other/b.py"}),
+    "rename-out": (_g671_rename_out, "HOLD", {"src/other/a.py"}),
+    "lane-renames-out": (_g671_lane_renames_out, "HOLD", {"src/other/a.py"}),
+    "equal-content": (_g671_equal_content, "HOLD", {"src/other/b.py"}),
+    "hidden-in-merge": (_g671_hidden_in_merge, "HOLD", {"src/other/smuggled.py"}),
+    "stray-then-merge": (_g671_stray_then_merge, "HOLD", {"src/other/mine.py"}),
+    "side-branch": (_g671_side_branch, "HOLD", None),
+    "head-is-target-tip": (_g671_head_is_target_tip, "HOLD", None),
+    "already-merged": (_g671_already_merged, "HOLD", {"src/other/mine.py"}),
+    "no-common-ancestor": (_g671_no_common_ancestor, "HOLD", None),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_G671))
+def test_lane_check_judges_what_the_merge_really_writes(
+        tmp_path: Path, capsys: pytest.CaptureFixture, name: str) -> None:
+    build, verdict, outside = _G671[name]
+    root, base, br = _m671_setup(tmp_path)
+    head = build(root, base, br)
+    rc_merge, writes = _m671_oracle(root, br, head)
+    result = _m671_check(root, head, capsys)
+    assert result["verdict"] == verdict and result["rc"] == (0 if verdict == "GO" else 3), result
+    if outside is not None:
+        assert result["outside"] == outside, result  # exactly the paths outside the lane, no false entry
+    if rc_merge == 0 and verdict == "GO":
+        assert result["merge"]["status"] == "clean"
+    # the property: when the merge is clean, every path it writes is judged (named in bounds, or held as outside)
+    if rc_merge == 0:
+        named = {p["path"] for p in _m671_named(root, head)}
+        assert set(writes) <= named, (writes, named)
+    assert sorted(result["merge"]) == ["detail", "status"]  # the recorded merge evidence keeps its shape
+
+
+def _m671_named(root: Path, head: str) -> list[dict]:
+    store = Store(root)
+    _, ctx = cli._lane_eval(store, lanes.load_lanes(store)["lanes"]["l1"], [], head, None)
+    assert "tree" not in ctx["merge"]
+    return [p for p in ctx["changed"]["paths"] if p.get("touched")]
+
+
+def test_the_maintainers_rename_graph_is_held_naming_the_real_destination(
+        tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    root, base, br = _m671_setup(tmp_path)
+    head = _g671_rename_out(root, base, br)
+    assert len(_m671_bases(root, br, head)) == 1
+    assert _m671_oracle(root, br, head) == (0, ["src/other/a.py"])
+    result = _m671_check(root, head, capsys)
+    assert result["rc"] == 3 and result["codes"] == [lanes.HOLD_OUT_OF_BOUNDS]
+    assert result["outside"] == {"src/other/a.py"}
+    capsys.readouterr()
+    assert cli.main(["--root", str(root), "lane", "deliver", "--id", "l1", "--from", "dev", "--head", head]) == 3
+    assert [x["lane_id"] for x in lanes.active_lanes(lanes.load_lanes(Store(root)))] == ["l1"]
+    assert not list((Store(root).dir / "lane-deliveries").glob("*.json"))
+
+
+def test_the_maintainers_rename_graph_publishes_nothing_for_a_provisioned_lane(
+        tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    root, base = _repo(tmp_path)
+    br = _branch(root)
+    lane = _assign_worktree(root, base, "l1")
+    wt = Path(lane["worktree_path"])
+    assert lane["release_class"] is True
+    _commit(root, "src/other/b.py", "o\ntarget\n")
+    _git(wt, "merge", "-q", "--no-edit", br)
+    head = _commit(wt, "src/core/a.py", "base\nlane\n")
+    _m671_move(root, "src/core/a.py", "src/other/a.py")
+    assert _m671_oracle(root, br, head) == (0, ["src/other/a.py"])
+    capsys.readouterr()
+    assert _run_raw(["lane", "deliver", "--id", "l1", "--from", "dev"], root) == 3
+    folder = Store(root).dir / "lane-deliveries"
+    assert (list(folder.glob("l1-*.json")) if folder.exists() else []) == []
+    assert lanes.load_lanes(Store(root))["lanes"]["l1"]["status"] == lanes.STATUS_ACTIVE
+
+
+def test_a_rename_inside_the_lane_is_delivered_and_records_the_real_destination(tmp_path: Path) -> None:
+    root, base, br = _m671_setup(tmp_path)
+    head = _g671_rename_inside(root, base, br)
+    assert _m671_oracle(root, br, head) == (0, ["src/core/c.py"])
+    assert _run(["lane", "deliver", "--id", "l1", "--from", "dev", "--head", head], root) == 0
+    artifact = next((Store(root).dir / "lane-deliveries").glob("l1-*.json"))
+    assert {"src/core/a.py", "src/core/c.py"} <= set(json.loads(artifact.read_text(encoding="utf-8"))["changed_paths"])
+
+
+def test_a_real_delivery_after_merging_the_target_records_only_the_lanes_own_file(tmp_path: Path) -> None:
+    root, base, br = _m671_setup(tmp_path)
+    head = _g671_merges_target(root, base, br)
+    assert _run(["lane", "deliver", "--id", "l1", "--from", "dev", "--head", head], root) == 0
+    artifact = next((Store(root).dir / "lane-deliveries").glob("l1-*.json"))
+    assert json.loads(artifact.read_text(encoding="utf-8"))["changed_paths"] == ["src/core/a.py"]
+
+
+def test_a_rename_into_another_active_lane_is_an_overlap(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    root, base = _repo(tmp_path)
+    br = _branch(root)
+    for lane_id, assignee, path in (("l1", "dev", "src/core/a.py"), ("l2", "dev2", "src/core/sub")):
+        assert _run(["lane", "assign", "--id", lane_id, "--from", "lead", "--assignee", assignee, "--domain", "core",
+                     "--base", base, "--target", br, "--path", path], root) == 0
+    _m671_lane(root, base)
+    _commit(root, "src/core/a.py", "base\nlane\n")
+    _m671_to(root, br)
+    _m671_move(root, "src/core/a.py", "src/core/sub/a.py")
+    _m671_to(root, _L671)
+    head = _m671_head(root)
+    assert _m671_oracle(root, br, head) == (0, ["src/core/sub/a.py"])
+    result = _m671_check(root, head, capsys)
+    assert result["verdict"] == "HOLD" and lanes.HOLD_ACTIVE_LANE_OVERLAP in result["codes"]
+
+
+@pytest.mark.parametrize("setting", ["default", "directoryRenames", "renames-off"])
+def test_the_rule_agrees_with_the_real_merge_whatever_the_rename_settings(
+        tmp_path: Path, capsys: pytest.CaptureFixture, setting: str) -> None:
+    """A folder move, and rename following switched off: the outcome follows what the real merge does here.
+    A conflict is held on `merge_conflict`; a clean merge's destination is held as outside the lane. Never GO."""
+    root, base, br = _m671_setup(tmp_path)
+    if setting == "directoryRenames":
+        _git(root, "config", "merge.directoryRenames", "true")
+    if setting == "renames-off":
+        _git(root, "config", "merge.renames", "false")
+    if setting == "renames-off":
+        head = _g671_rename_out(root, base, br)
+    else:
+        _m671_lane(root, base)
+        (root / "src/core/new.py").write_text("n\n", encoding="utf-8")
+        _git(root, "add", "-A")
+        _git(root, "commit", "-q", "-m", "new")
+        _m671_to(root, br)
+        _m671_move(root, "src/core/a.py", "src/moved/a.py")
+        _m671_to(root, _L671)
+        head = _m671_head(root)
+    rc_merge, writes = _m671_oracle(root, br, head)
+    result = _m671_check(root, head, capsys)
+    assert result["verdict"] == "HOLD" and result["rc"] == 3
+    if rc_merge == 1:
+        assert result["codes"] == [lanes.HOLD_MERGE_CONFLICT]
+    else:
+        assert rc_merge == 0 and result["codes"] == [lanes.HOLD_OUT_OF_BOUNDS]
+        assert result["outside"] >= {p for p in writes if not p.startswith("src/core")}
+
+
+def _m671_criss_cross(root: Path, base: str, br: str) -> None:
+    _m671_lane(root, base)
+    lane_one = _commit(root, "src/core/a.py", "base\nlane\n")
+    _m671_to(root, br)
+    target_one = _commit(root, "src/other/b.py", "o\ntarget\n")
+    _git(root, "merge", "-q", "--no-edit", lane_one)
+    _m671_to(root, _L671)
+    _git(root, "merge", "-q", "--no-edit", target_one)
+
+
+def test_two_merge_bases_hold_until_the_target_is_merged_in(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    root, base, br = _m671_setup(tmp_path)
+    _m671_criss_cross(root, base, br)
+    undone = _commit(root, "src/other/b.py", "o\n")
+    assert len(_m671_bases(root, br, undone)) == 2 and _m671_oracle(root, br, undone) == (0, ["src/other/b.py"])
+    held = _m671_check(root, undone, capsys)
+    assert held["rc"] == 3 and held["codes"] == [lanes.HOLD_AMBIGUOUS_MERGE_BASE]
+    capsys.readouterr()
+    assert cli.main(["--root", str(root), "lane", "deliver", "--id", "l1", "--from", "dev", "--head", undone]) == 3
+    assert [x["lane_id"] for x in lanes.active_lanes(lanes.load_lanes(Store(root)))] == ["l1"]
+    assert not list((Store(root).dir / "lane-deliveries").glob("*.json"))
+    # the way out cannot launder the undo: one merge base now, and the undone file is named
+    after = _m671_check(root, _m671_merge_target(root, br), capsys)
+    assert len(_m671_bases(root, br, _m671_head(root))) == 1
+    assert after["codes"] == [lanes.HOLD_OUT_OF_BOUNDS] and after["outside"] == {"src/other/b.py"}
+
+
+def test_two_merge_bases_without_an_undo_are_held_then_released_by_merging_the_target(
+        tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    root, base, br = _m671_setup(tmp_path)
+    _m671_criss_cross(root, base, br)
+    head = _commit(root, "src/core/a.py", "base\nlane\nmore\n")
+    assert _m671_check(root, head, capsys)["codes"] == [lanes.HOLD_AMBIGUOUS_MERGE_BASE]
+    assert _m671_check(root, _m671_merge_target(root, br), capsys)["verdict"] == "GO"
+
+
+def _m671_fake_git(monkeypatch: pytest.MonkeyPatch, wanted, answer) -> None:
+    real = cli._git
+
+    def fake(root, args, *a, **k):  # noqa: ANN001, ANN002, ANN003
+        return answer(args) if wanted(args) else real(root, args, *a, **k)
+
+    monkeypatch.setattr(cli, "_git", fake)
+
+
+@pytest.mark.parametrize("order", ["strict-first", "permissive-first"])
+def test_several_merge_bases_answered_by_git_always_hold(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, order: str) -> None:
+    """Git's answer is replaced at the boundary, so dropping `--all` or taking the first base fails on every run."""
+    root, base, br = _m671_setup(tmp_path)
+    head = _commit(root, "src/core/a.py", "base\nlane\n")
+    pair = [base, head[::-1]] if order == "strict-first" else [head[::-1], base]
+    _m671_fake_git(monkeypatch, lambda args: args[:1] == ["merge-base"] and "--is-ancestor" not in args,
+                   lambda args: (0, "\n".join(pair) + "\n") if "--all" in args else (0, base + "\n"))
+    result = _m671_check(root, head, capsys)
+    assert result["verdict"] == "HOLD" and result["codes"] == [lanes.HOLD_AMBIGUOUS_MERGE_BASE]
+
+
+@pytest.mark.parametrize("answer", [(128, ""), (2, ""), (0, "")], ids=["rc128", "rc2", "empty"])
+def test_a_failing_or_empty_merge_base_answer_is_diff_unavailable(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, answer: tuple) -> None:
+    root, base, br = _m671_setup(tmp_path)
+    head = _g671_target_moved(root, base, br)
+    _m671_fake_git(monkeypatch, lambda args: args[:2] == ["merge-base", "--all"], lambda args: answer)
+    assert _m671_check(root, head, capsys)["codes"] == [lanes.HOLD_DIFF_UNAVAILABLE]
+
+
+@pytest.mark.parametrize("failure", ["effects-rc128", "effects-rc2", "empty-merge-tree"])
+def test_a_failing_merge_effects_answer_fails_closed(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, failure: str) -> None:
+    root, base, br = _m671_setup(tmp_path)
+    head = _g671_rename_out(root, base, br)
+    if failure == "empty-merge-tree":
+        _m671_fake_git(monkeypatch, lambda args: args[:1] == ["merge-tree"], lambda args: (0, ""))
+    else:
+        rc = 128 if failure.endswith("128") else 2
+        _m671_fake_git(monkeypatch, lambda args: "--no-renames" in args, lambda args: (rc, ""))
+    assert _m671_check(root, head, capsys)["codes"] == [lanes.HOLD_DIFF_UNAVAILABLE]
+
+
+def test_the_merge_effects_comparison_lists_every_path_under_its_own_name(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+    """The merge result is compared with the target without rename detection, so no similarity threshold decides."""
+    root, base, br = _m671_setup(tmp_path)
+    head = _g671_rename_out(root, base, br)
+    seen: list[list[str]] = []
+    real = cli._git
+    monkeypatch.setattr(cli, "_git", lambda r, args, *a, **k: (seen.append(list(args)), real(r, args, *a, **k))[1])
+    _m671_check(root, head, capsys)
+    diffs = [a for a in seen if a[:1] == ["diff"]]
+    assert sum("--no-renames" in a for a in diffs) == 1 and sum("-M" in a for a in diffs) == 1
+
+
+# --- #942: a Git variable that points Git at another repository is refused before Git is asked anything ----------
+OVERRIDES = ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+             "GIT_ALTERNATE_OBJECT_DIRECTORIES"]
+
+
+@pytest.mark.parametrize("name, empty", [*((name, False) for name in OVERRIDES), ("GIT_DIR", True)],
+                         ids=[*OVERRIDES, "empty-GIT_DIR"])
+def test_lane_abandon_refuses_a_git_repository_override(tmp_path, monkeypatch, capsys, name, empty):
+    """#942: with a variable naming a second repository (or empty), `lane abandon --delete-branch` deleted the lane
+    branch THERE and said so. Now it stops with exit 2 and the variable's name; both branches stay, the row too."""
+    (tmp_path / "store").mkdir()
+    root, base = _repo(tmp_path / "store")
+    other = tmp_path / "other"
+    other.mkdir()
+    for args in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "o"], ["branch", "lane/x"]):
+        _git(other, "-c", "user.name=t", "-c", "user.email=t@t", *args)
+    assert _run(["lane", "assign", "--id", "x", "--from", "lead", "--assignee", "dev", "--domain", "core",
+                 "--base", base, "--target", _branch(root)], root) == 0
+    _git(root, "branch", "lane/x", base)
+    with monkeypatch.context() as patched:
+        patched.setenv(name, "" if empty else str(other / ".git"))
+        code = _run_raw(["lane", "abandon", "--id", "x", "--target", _branch(root), "--delete-branch"], root)
+    err = capsys.readouterr().err
+    assert code == 2 and f"{name} is set" in err and "nothing was read or changed" in err and "hooks" in err, err
+    assert _lane_branch_present(root, "x") and _git_rc(other, "rev-parse", "--verify", "lane/x").returncode == 0
+    assert lanes.load_lanes(Store(root))["lanes"]["x"]["status"] == lanes.STATUS_ACTIVE
+
+
+def test_git_write_starts_no_git_while_an_override_is_present(tmp_path, monkeypatch):
+    """#942, the second line of defence: every lane write goes through `_git_write`, which never starts Git then."""
+    started = []
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: started.append(args) or SimpleNamespace(
+        communicate=lambda timeout=None: ("", ""), returncode=0))
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere" / ".git"))
+    rc, out, err = cli._git_write(tmp_path, ["branch", "-D", "--", "lane/x"])
+    assert (rc, out, started) == (1, "", []) and "GIT_DIR is set" in err, (rc, err, started)

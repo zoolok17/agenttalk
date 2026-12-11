@@ -10,7 +10,10 @@ control. Pure + testable.
 from __future__ import annotations
 
 import json
+import os
+import unicodedata
 
+from agenttalk import printed_commands as pc
 from agenttalk import reply_transport
 
 # #wrapper-reply-channels increment B: every CLI invocation below is written
@@ -29,10 +32,94 @@ _POWERSHELL_INVOCATION = '& "$env:AGENTTALK_PY" -m agenttalk'
 _BASH_INVOCATION = '"$AGENTTALK_PY" -m agenttalk'
 
 
-def _render_for_shell(text: str, reply_shell: str) -> str:
+def _json_block(value: object) -> str:
+    """The structured record as JSON for the prompt, in which no character can start a line of its own: JSON already
+    writes a line feed inside a string as ``\\n``, and here every other control, line-separator and invisible character
+    is written as a ``\\uXXXX`` escape too (still valid JSON, and a reader decodes the exact value)."""
+    text = json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True)
+    # json.dumps writes the escape JSON needs: four hex digits, and a surrogate pair above U+FFFF (a five-digit
+    # code is not JSON: a reader takes its fifth digit as a separate character)
+    return "".join(
+        json.dumps(c)[1:-1] if c != "\n" and unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") else c for c in text
+    )
+
+
+def _shown_path(path: object) -> str:
+    """A declared draft path as ONE line (see ``printed_commands.line``): ordinary paths are as they are."""
+    return pc.line(str(path))
+
+
+def _exact_path_note(path: object) -> list[str]:
+    """Said only when the line above shows a path with codes in it: where the exact path is."""
+    if _shown_path(path) == str(path):
+        return []
+    return [
+        "(That path holds characters shown above as \\uXXXX codes. The exact path is the path field of reply_draft "
+        "in the structured record above; write your answer there, decoded.)",
+    ]
+
+
+def quote_reply_argument(value: str, dialect: str) -> str | None:
+    """Return one literal shell argument, or no command for unsafe evidence."""
+    if not isinstance(value, str) or any(unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") for c in value):
+        return None
+    if dialect == "powershell":
+        for quote in "'\u2018\u2019\u201a\u201b":
+            value = value.replace(quote, quote * 2)
+        return "'" + value + "'"
+    if dialect == "bash":
+        return "'" + value.replace("'", "'\\''") + "'"
+    return None
+
+
+def strict_reply_required(cli: str, argv: list[str]) -> bool:
+    if cli != "claude":
+        return False
+    modes = [argv[i + 1] for i, arg in enumerate(argv[:-1]) if arg == "--permission-mode"]
+    modes += [arg.split("=", 1)[1] for arg in argv if arg.startswith("--permission-mode=")]
+    return bool(modes) and any(mode != "bypassPermissions" for mode in modes)
+
+
+def strict_reply_invocation(cli: str, argv: list[str], agenttalk_py: object, *, source: bool = False) -> str | None:
+    """The bash invocation with the interpreter's literal path, for a Claude seat launched in a permission mode
+    other than ``bypassPermissions`` (#822); None keeps the usual forms.
+
+    In such a mode (``dontAsk`` was measured) Claude Code refuses every command that starts with a variable, even
+    with a matching allow rule, so ``"$AGENTTALK_PY" -m agenttalk`` cannot run there, while the same path written
+    out does. ``argv`` is the final launch argv (``wrap`` has already added its default mode when the tail named
+    none). A path that cannot be written safely inside bash double quotes, or inside the allow rule ``wrap`` prints
+    for it, keeps the usual form."""
+    if cli != "claude" or not isinstance(agenttalk_py, str):
+        return None
+    # Any mode but bypass gets the written-out path: it runs in bypass too, so a launch that names two modes
+    # can only lose the byte-identical text, never the reply.
+    if not strict_reply_required(cli, argv):
+        return None
+    if not os.path.isabs(agenttalk_py) or not os.path.isfile(agenttalk_py):
+        return None
+    # Windows accepts forward slashes, and Git Bash would read a backslash as an escape.
+    path = agenttalk_py.replace("\\", "/") if os.name == "nt" else agenttalk_py
+    # `"`, `$`, backtick and backslash change their meaning inside bash double quotes. The rest are special in
+    # the allow rule `Bash(<this form> *)` (code.claude.com/docs/en/permissions, "Wildcard patterns" and
+    # "Exec wrappers and find actions"): `*` matches any text there, quotes do not make it literal and there is
+    # no escape, so a star in the path would let the rule allow other programs. `(` and `)` are allowed: a
+    # live Claude Code in dontAsk mode matched a rule for `Program Files (x86)` only to that exact path, as it
+    # did for a path without brackets (#860). `:` is special only as `:*` at the very end of a rule, never
+    # right after this path, and every Windows drive path holds one.
+    if any(c in '"$`\\*' or unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") for c in path):
+        return None
+    flag = "" if source else " -I"
+    return f'"{path}"{flag} -m agenttalk'
+
+
+def _render_for_shell(text: str, reply_shell: str, invocation: str | None = None, *, source: bool = False) -> str:
     """Rewrite every PowerShell CLI invocation in ``text`` to bash form when
     ``reply_shell == "bash"``. Any other value (including the default
     ``"powershell"``) leaves ``text`` byte-identical to today.
+
+    ``invocation`` (#822, from :func:`strict_reply_invocation`) replaces the
+    bash form whatever ``reply_shell`` says, and a closing line tells the
+    seat to use it with the Bash tool. None changes nothing.
 
     Parameter named ``reply_shell``, not ``shell`` (#189 dev-gate: ruff S604
     / bandit B604 flag ANY call with a truthy keyword argument literally
@@ -40,9 +127,18 @@ def _render_for_shell(text: str, reply_shell: str) -> str:
     regardless of what the called function actually does - this module
     spawns no subprocess at all, but the bare name still trips both
     scanners on every call site that uses it as a keyword)."""
-    if reply_shell == "bash":
-        return text.replace(_POWERSHELL_INVOCATION, _BASH_INVOCATION)
-    return text
+    if invocation:
+        return text.replace(_POWERSHELL_INVOCATION, invocation) + (
+            "\n== AGENTTALK COMMANDS IN THIS SEAT ==\n"
+            "This seat runs in a Claude permission mode other than bypassPermissions, which refuses a command "
+            "that starts with a variable. Run every agenttalk command with the Bash tool, in the form shown "
+            f"above: `{invocation} <subcommand> ...`. If such a command is refused, the seat's allow rules do not "
+            "include it yet: use the draft channel if one is offered, and say so in your reply."
+        )
+    target = _BASH_INVOCATION if reply_shell == "bash" else _POWERSHELL_INVOCATION
+    if not source:
+        target = target.replace(" -m agenttalk", " -I -m agenttalk")
+    return text.replace(_POWERSHELL_INVOCATION, target)
 
 _BUS_COMMAND_CONTRACT = (
     "BUS-COMMAND CONTRACT: for any agenttalk bus command you are allowed to send, "
@@ -203,6 +299,8 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
                          lessons: str | None = None,
                          sender_is_lead: bool | None = None,
                          reply_shell: str = "powershell",
+                         reply_invocation: str | None = None,
+                         source: bool = False,
                          seat: str | None = None,
                          relay_notice: str | None = None) -> str:
     """Render one inbound recv_api record into the per-turn prompt string.
@@ -231,7 +329,8 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
     invocation uses - ``"powershell"`` (the default, unchanged from before
     this parameter existed) or ``"bash"``. The caller resolves this from
     the wrapped child's own CLI/config (``supervisor.resolve_reply_shell``),
-    never guessed here.
+    never guessed here. ``reply_invocation`` (#822) is the written-out form
+    for a strict permission mode (:func:`strict_reply_invocation`).
     """
     rules = _DEFAULT_RULES if rules is None else rules
     out: list[str] = []
@@ -254,10 +353,12 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
         # time, not the message's own claim - see the `task` classify row.
         out.append(f"sender_is_lead: {'true' if sender_is_lead else 'false'}")
     if record.get("subject"):
-        out.append(f"subject: {record['subject']}")
-    out.append(f"correlation_id: {record.get('correlation_id')} "
-               f"(request_id={resolved_request_id} "
-               f"broadcast_id={record.get('broadcast_id')})")
+        out.append(f"subject: {pc.line(record['subject'])}")  # #727: a stored subject never starts a line
+    # #727: these ids come from the sender, so a value that is not a plain token is shown escaped on one line
+    # (a plain one is printed as it is), never raw: a newline in it could otherwise forge a line of instructions.
+    out.append(f"correlation_id: {pc.meta_text(record.get('correlation_id'))} "
+               f"(request_id={pc.meta_text(resolved_request_id)} "
+               f"broadcast_id={pc.meta_text(record.get('broadcast_id'))})")
     out += ["", record.get("body") or "", ""]
     # The FULL structured record, incl meta + scoped state. Classification data
     # (review-result status / needs-info, consult round/status, na markers,
@@ -265,12 +366,36 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
     # so the model must see the whole record - not a hand-picked summary.
     out.append("== STRUCTURED RECORD (classify by kind + meta) ==")
     out.append("```json")
-    out.append(json.dumps(record, ensure_ascii=False, indent=2, sort_keys=True))
+    out.append(_json_block(record))
     out.append("```")
     if lessons:
         out += ["== LESSONS TO CHECK ==", lessons]
     if relay_notice:
         out += [relay_notice, ""]
+    reminder = record.get("unsent_task_draft")
+    if isinstance(reminder, dict):
+        task_id, draft_path = reminder.get("task_id"), reminder.get("path")
+        out += [
+            "== UNSENT TASK DRAFT ==",
+            "This is advice from a snapshot. Inspect the older draft and send it only if it is a completed "
+            "answer, adding any required task metadata. Still handle the current message.",
+            f"Draft: {pc.line(str(draft_path))}",
+        ]
+        dialect = "bash" if reply_invocation else reminder.get("dialect", reply_shell)
+        values = [seat, task_id, draft_path]
+        quoted = [quote_reply_argument(v, dialect) for v in values]
+        if all(q is not None for q in quoted):
+            if reply_invocation:
+                invocation = reply_invocation
+            elif dialect == "bash":
+                invocation = '"$AGENTTALK_PY"' + ("" if source else " -I") + " -m agenttalk"
+            else:
+                invocation = '& "$env:AGENTTALK_PY" -m agenttalk'
+            out.append(f"  {invocation} reply --from {quoted[0]} --to-id {quoted[1]} "
+                       f"--kind 'task-response' --file {quoted[2]} --meta 'status=done'")
+        else:
+            out.append("No ready command is shown because the shell or path is not safely known.")
+        out.append("")
     owed = record.get("owed_action")
     if isinstance(owed, dict):
         out += [
@@ -280,7 +405,7 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
             "the fixed argv operation shown below. Do not put answer text in a shell "
             "command, do not use -m, and do not substitute another inbound anchor.",
             "```json",
-            json.dumps(owed, ensure_ascii=False, indent=2, sort_keys=True),
+            _json_block(owed),
             "```",
         ]
     else:
@@ -292,12 +417,16 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
         # correlation id at all, anchor to THIS message's own id via --to-id, which is
         # always present. Never emit a placeholder the worker has to fill in itself.
         _msg_id = record.get("id")
-        if resolved_request_id:
-            anchor = f"--to-request {resolved_request_id}"
-        elif _msg_id:
+        # #727: a ready command only when every value is a plain token. An awkward request id gives way to the
+        # message id (made by the code, so plain). With neither, NO reply command is printed: a placeholder inside a
+        # command line is not safe to run (a shell reads `<...>` as a redirection and `;` as the end of the command),
+        # so that section is words only (see below).
+        if pc.is_plain(resolved_request_id):
+            anchor: str | None = f"--to-request {resolved_request_id}"
+        elif pc.is_plain(_msg_id):
             anchor = f"--to-id {_msg_id}"
         else:
-            anchor = "--to-request <request_id from the header above>"
+            anchor = None
         # #201: the wrapper-declared draft channel. Works in EVERY sandbox —
         # a child whose harness statically rejects or approval-gates shell
         # commands (the dogfood claude seat: 5/5 turns undeliverable) can still
@@ -310,7 +439,7 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
         # `agenttalk reply` with no --kind on a task thread publishes as
         # kind=message, not the task-response the thread actually needs).
         is_task = record.get("kind") == "task"
-        from_flag = f" --from {seat}" if seat else ""
+        from_flag = (f" --from {seat}" if pc.is_plain(seat) else " --from <seat: not a plain token>") if seat else ""
         reply_draft = record.get("reply_draft")
         if isinstance(reply_draft, dict) and reply_draft.get("path"):
             out += [
@@ -320,12 +449,29 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
                 "your turn — the wrapper validates and delivers it on this thread"
                 + (" as a typed task-response (no separate --kind needed on this "
                    "channel):" if is_task else ":"),
-                f"  {reply_draft['path']}",
+                f"  {_shown_path(reply_draft['path'])}",
+            ] + _exact_path_note(reply_draft["path"]) + [
                 "If your harness can run shell commands you may INSTEAD use the reply "
-                "command below. Use ONE channel, never both.",
+                "command below. Use ONE channel for THIS inbound message, never both; an older task draft "
+                "is a separate obligation.",
             ]
-        out += ["== HOW TO REPLY TO THIS MESSAGE (exact form) =="]
-        if is_task:
+        out += ["== HOW TO REPLY TO THIS MESSAGE" + (" ==" if anchor is None else " (exact form) ==")]
+        if anchor is None:
+            out += [
+                "No ready reply command is shown: neither this message's request id nor its own id is a plain "
+                "token, which is not safe to paste into a command (the header above shows the request id "
+                "escaped). Find this thread's request id with agenttalk threads --json, write your answer to a "
+                "file with your Write tool, then send that file with the agenttalk reply command: "
+                "--to-request and that request id, --file and your file.",
+            ]
+            if is_task:
+                out.append("This is a task thread: your reply MUST be a typed reply with --kind task-response.")
+            elif reply_transport.is_challenge_question(record):
+                out.append(
+                    "This is a CHALLENGE question: your reply MUST be ONE typed verdict (--kind message with the "
+                    "challenge meta the rules above list), sent from a file."
+                )
+        elif is_task:
             out += [
                 "This is a task thread: your reply MUST be a typed CLI reply with "
                 "--kind task-response (the draft channel above, if shown, already "
@@ -371,7 +517,7 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
             "inventing a flag errors and wastes the turn. Send the reply ONCE; do not retry variants.",
         ]
     out += ["== HOW TO HANDLE ==", rules]
-    return _render_for_shell("\n".join(out), reply_shell)
+    return _render_for_shell("\n".join(out), reply_shell, reply_invocation, source=source)
 
 
 # WP3: the SYNTHETIC cadence (proactive-sweep) turn. The wrapper drives this when the
@@ -429,23 +575,25 @@ _CADENCE_RULES = (
 
 def assemble_cadence_prompt(snapshot: dict, items: list, *,
                             rules: str | None = None,
-                            reply_shell: str = "powershell") -> str:
+                            reply_shell: str = "powershell",
+                            reply_invocation: str | None = None,
+                            source: bool = False) -> str:
     """Render the bounded cadence SNAPSHOT + actionable items into the synthetic-turn
     prompt string (WP3). Pure + testable; carries ids + summaries only (the wrapper
     already capped/truncated the snapshot and stripped the lease token).
 
-    ``reply_shell`` - see :func:`assemble_turn_prompt`'s own docstring;
-    identical contract, same default, same reason for the name.
+    ``reply_shell`` and ``reply_invocation`` - see :func:`assemble_turn_prompt`'s
+    own docstring; identical contract, same default, same reason for the name.
     """
     rules = _CADENCE_RULES if rules is None else rules
     out: list[str] = ["== PROACTIVE CADENCE SWEEP (no inbound message) =="]
     out.append("== ACTIONABLE ITEMS (act on these, then stop) ==")
     out.append("```json")
-    out.append(json.dumps(items, ensure_ascii=False, indent=2, sort_keys=True))
+    out.append(_json_block(items))
     out.append("```")
     out.append("== SITUATION SNAPSHOT (ids + summaries, not transcripts) ==")
     out.append("```json")
-    out.append(json.dumps(snapshot, ensure_ascii=False, indent=2, sort_keys=True))
+    out.append(_json_block(snapshot))
     out.append("```")
     out += ["== HOW TO HANDLE ==", rules]
-    return _render_for_shell("\n".join(out), reply_shell)
+    return _render_for_shell("\n".join(out), reply_shell, reply_invocation, source=source)

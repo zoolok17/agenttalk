@@ -24,6 +24,7 @@ import shutil
 # subprocess spawns ONLY the operator-provided CLI launch command; never shell=True.
 import subprocess  # nosec B404
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -34,9 +35,10 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from .turn_watchdog import TurnWatchdogConfig
 from datetime import datetime, timezone
+from functools import partial
 
 from agenttalk import health as health_model
-from agenttalk import launch_admission
+from agenttalk import lane_occupancy, launch_admission
 from agenttalk.interpreter_path import launch_path
 from agenttalk.redaction import normalize_child_output_tail
 from agenttalk.store import LEAD_LOOP_LEASE_ENV
@@ -238,6 +240,11 @@ _AGENTTALK_IMPORT_PROBE = (
     "import agenttalk,json; "
     "print(json.dumps({'file': getattr(agenttalk, '__file__', None)}))"
 )
+# Both start-up checks (#714). Without saved compiled files Python recompiles agenttalk on every start: measured
+# up to 3.7 s for `-m agenttalk --version` (Windows, Python 3.14) and 5.1 s on a contributor's machine, against
+# about 0.3 s warm. 30 s clears that several times over and still ends a check that hangs (one exception on Windows:
+# see _run_startup_check).
+STARTUP_CHECK_TIMEOUT = 30.0
 _AGENTTALK_MISSING_MODULE_RE = re.compile(
     r"(modulenotfounderror:.*no module named ['\"]?agenttalk['\"]?|"
     r"no module named ['\"]?agenttalk['\"]?)",
@@ -453,6 +460,55 @@ def _agenttalk_py() -> str:
     return launch_path()
 
 
+def runtime_module_args(*, source: bool) -> list[str]:
+    return ([] if source else ["-I"]) + ["-m", "agenttalk"]
+
+
+def select_runtime_mode(python: str, cwd: Path, env: dict[str, str]) -> str:
+    """Compare the already loaded package with the isolated interpreter's package."""
+    import agenttalk
+
+    bound = Path(agenttalk.__file__).resolve(strict=True)
+    source = False
+    for entry in env.get("PYTHONPATH", "").split(os.pathsep):
+        if not entry:
+            continue
+        path = Path(entry).resolve()
+        if path == cwd.resolve():
+            continue
+        if path.name == "src" and (path.parent / "pyproject.toml").is_file() and (
+            path / "agenttalk" / "__init__.py"
+        ).is_file():
+            try:
+                if os.path.samefile(path / "agenttalk" / "__init__.py", bound):
+                    source = True
+            except OSError:
+                continue
+    try:
+        rc, output = _run_startup_check([python, "-I", "-c", _AGENTTALK_IMPORT_PROBE], str(cwd), env,
+                                        STARTUP_CHECK_TIMEOUT)
+        if rc == 0:
+            for line in reversed(output.splitlines()):
+                try:
+                    file = json.loads(line).get("file")
+                except (ValueError, AttributeError):
+                    continue
+                if file:
+                    if os.path.samefile(bound, file):
+                        return "installed"
+                    if source:
+                        return "source"
+                break
+        elif source and _AGENTTALK_MISSING_MODULE_RE.search(output):
+            return "source"
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError("the isolated agenttalk identity probe could not run") from exc
+    raise ValueError(
+        "cannot verify the pinned installed agenttalk; -I cannot see pip --user installs; "
+        "install it in this Python environment or select a deliberate source PYTHONPATH"
+    )
+
+
 def _ovh_qwen_claude_config_dir(workspace: Path) -> str:
     profile = (workspace / ".agenttalk" / "gateway" / "claude-profile").resolve()
     try:
@@ -493,6 +549,8 @@ def _child_env(
     name or stop them. Without ``agent`` the environment is left exactly as inherited."""
     workspace = Path(workspace_root).resolve() if workspace_root else _workspace_root()
     if backend_profile == "ovh-qwen":
+        from agenttalk.ovh_gateway import MODEL_ALIAS
+
         allowed_names = {
             "path",
             "systemroot",
@@ -521,9 +579,9 @@ def _child_env(
             raise ValueError("ovh-qwen requires the pinned loopback gateway URL")
         if not injected.get("ANTHROPIC_AUTH_TOKEN"):
             raise ValueError("ovh-qwen requires an injected front token")
-        if injected.get("ANTHROPIC_MODEL") not in {None, "Qwen3.8-27B"}:
+        if injected.get("ANTHROPIC_MODEL") not in {None, MODEL_ALIAS}:
             raise ValueError("ovh-qwen requires the pinned model alias")
-        injected["ANTHROPIC_MODEL"] = "Qwen3.8-27B"
+        injected["ANTHROPIC_MODEL"] = MODEL_ALIAS
         if injected.get("CLAUDE_CODE_MAX_OUTPUT_TOKENS") not in {
             None,
             OVH_QWEN_CLAUDE_MAX_OUTPUT,
@@ -839,13 +897,58 @@ def _launch_cli_remediation(cli: str, *, is_windows: bool) -> str:
     return f"pass the full path of the {cli} executable after --"
 
 
+def _startup_timeout_summary(command: str, timeout: float) -> str:
+    """A start-up check ran out of time: say so, and name the usual cause, not a configuration fault (#714)."""
+    return _launch_blocked_summary(
+        command,
+        f"TimeoutExpired: agenttalk took longer than {timeout:g} seconds to start, which is usually a cold start "
+        "without saved compiled Python files (a fresh checkout or virtual environment, or PYTHONDONTWRITEBYTECODE=1)",
+        f"start the seat again. If it keeps happening, run '{command}' once by hand without "
+        "PYTHONDONTWRITEBYTECODE set, so Python saves its compiled files. If that hangs too, fix that Python first",
+    )
+
+
+def _run_startup_check(argv: list[str], cwd: str, env: dict[str, str], timeout: float) -> tuple[int | None, str]:
+    """Run one start-up check: (exit code, stdout + stderr); TimeoutExpired once ``timeout`` has passed.
+
+    The output goes to temporary files, not pipes. On Windows the wait for piped output lasts until every process
+    holding the pipe has closed it, so a process the check started could hold the check far past its limit (#714).
+    Such a process is not stopped. Where no temporary file can be made (for example, the temporary folder is not
+    writable), the output is piped as before, and on Windows such a process can then keep the check waiting past
+    its limit."""
+    with contextlib.ExitStack() as files:
+        try:
+            out = files.enter_context(tempfile.TemporaryFile())
+            err = files.enter_context(tempfile.TemporaryFile())
+        except OSError:
+            proc = subprocess.run(  # noqa: S603  # nosec B603
+                argv, cwd=cwd, env=env, capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=timeout,
+            )
+            return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+        proc = subprocess.run(  # noqa: S603  # nosec B603
+            argv, cwd=cwd, env=env, stdout=out, stderr=err, timeout=timeout,
+        )
+        return proc.returncode, _check_output_text(out) + _check_output_text(err)
+
+
+def _check_output_text(file) -> str:
+    """What a check wrote, read as text mode would have (UTF-8, undecodable bytes replaced, universal newlines)."""
+    file.seek(0)
+    return file.read().decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
+
+
 def _self_probe_blocked_summary(argv: list[str], rc: int | None, output: str) -> str | None:
     if rc == 0:
         return None
+    user_site = (
+        "-I cannot see pip --user installs; install agenttalk in this Python environment; "
+        if "-I" in argv and _AGENTTALK_MISSING_MODULE_RE.search(output or "") else ""
+    )
     return _launch_blocked_summary(
         _format_argv(argv),
         output or f"exit={rc if rc is not None else 'unknown'}",
-        "ensure AGENTTALK_PY names the Python executable that can run -m agenttalk; "
+        user_site + "ensure AGENTTALK_PY names the Python executable that can run -m agenttalk; "
         "for Codex workspace-write, explicitly opt in to the Python install directory "
         "with codex --add-dir or an equivalent operator-managed writable_roots entry",
     )
@@ -858,7 +961,7 @@ def preflight_launch_runtime(
     child_env: dict[str, str] | None = None,
     *,
     runner: Callable[[list[str], str, dict[str, str], float], tuple[int | None, str]] | None = None,
-    timeout: float = 5.0,
+    timeout: float = STARTUP_CHECK_TIMEOUT,
     is_windows: bool | None = None,
 ) -> LaunchPreflightResult:
     """Resolve the per-turn CLI and probe the pinned agenttalk interpreter before any turn."""
@@ -904,24 +1007,30 @@ def preflight_launch_runtime(
             ))
         candidate = native
 
+    if cli == "codex" and lane_occupancy.proof_required():
+        why = lane_occupancy.codex_proof(candidate)
+        if why is not None:
+            return LaunchPreflightResult(list(base_argv), _launch_blocked_summary(
+                str(candidate), lane_occupancy.codex_error(why), lane_occupancy.CODEX_REMEDIATION))
     resolved_argv = [str(candidate), *base_argv[1:]]
     py = env.get("AGENTTALK_PY") or _agenttalk_py()
-    probe_argv = [py, "-m", "agenttalk", "--version"]
+    probe_argv = [py, *runtime_module_args(source=env.get("AGENTTALK_RUNTIME_MODE") == "source"), "--version"]
 
     def _default_runner(a: list[str], cwd: str, e: dict[str, str], t: float):
         try:
-            proc = subprocess.run(  # noqa: S603  # nosec B603
-                a, cwd=cwd, env=e, capture_output=True, text=True,
-                encoding="utf-8", errors="replace", timeout=t,
-            )
-            return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+            return _run_startup_check(a, cwd, e, t)
         except OSError as exc:
             return None, f"{type(exc).__name__}: {exc}"
+        except subprocess.TimeoutExpired:
+            raise  # reported below in its own words
         except subprocess.SubprocessError as exc:
             return None, f"{type(exc).__name__}: {exc}"
 
     run_probe = runner or _default_runner
-    rc, out = run_probe(probe_argv, str(workspace), env, timeout)
+    try:
+        rc, out = run_probe(probe_argv, str(workspace), env, timeout)
+    except subprocess.TimeoutExpired:
+        return LaunchPreflightResult(resolved_argv, _startup_timeout_summary(_format_argv(probe_argv), timeout))
     blocked = _self_probe_blocked_summary(probe_argv, rc, out)
     return LaunchPreflightResult(resolved_argv, blocked)
 
@@ -957,35 +1066,40 @@ def agenttalk_runtime_config_blocked_summary(
 def preflight_agenttalk_runtime(
     *,
     workspace_root: str | os.PathLike[str] | None = None,
+    source: bool = False,
+    source_path: Path | None = None,
     runner: Callable[[list[str], str, dict[str, str], float], tuple[int | None, str]] | None = None,
-    timeout: float = 5.0,
+    timeout: float = STARTUP_CHECK_TIMEOUT,
 ) -> str | None:
     """Probe the pinned Python the child will use for bus commands."""
     workspace = Path(workspace_root).resolve() if workspace_root else _workspace_root()
     env = _child_env(workspace)
-    argv = [env["AGENTTALK_PY"], "-c", _AGENTTALK_IMPORT_PROBE]
+    if source and source_path is not None:
+        env["PYTHONPATH"] = str(source_path) + os.pathsep + env.get("PYTHONPATH", "")
+    flags = [] if source else ["-I"]
+    argv = [env["AGENTTALK_PY"], *flags, "-c", _AGENTTALK_IMPORT_PROBE]
 
     def _default_runner(a: list[str], cwd: str, e: dict[str, str], t: float):
         try:
-            proc = subprocess.run(  # noqa: S603,S607  # nosec B603
-                a, cwd=cwd, env=e, capture_output=True, text=True,
-                encoding="utf-8", errors="replace", timeout=t,
-            )
-            return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+            return _run_startup_check(a, cwd, e, t)
         except OSError as exc:
             return None, f"{type(exc).__name__}: {exc}"
+        except subprocess.TimeoutExpired:
+            raise  # reported below in its own words
         except subprocess.SubprocessError as exc:
             return None, f"{type(exc).__name__}: {exc}"
 
     run_probe = runner or _default_runner
     try:
         rc, out = run_probe(argv, str(workspace), env, timeout)
+    except subprocess.TimeoutExpired:  # a hang is refused, never let through (#714)
+        return _startup_timeout_summary(_format_argv([argv[0], "-c", "import agenttalk"]), timeout)
     except OSError as exc:
-        blocked = _runtime_config_blocked_summary(str(exc))
-        return blocked
+        return f"the runtime check could not run: {_compact_text(str(exc))}"
     if rc != 0:
-        blocked = _runtime_config_blocked_summary(out)
-        return blocked
+        if _AGENTTALK_MISSING_MODULE_RE.search(out or ""):
+            return _runtime_config_blocked_summary(out)
+        return f"the runtime check could not run: {_compact_text(out or f'exit code {rc}')}"
     resolved: str | None = None
     for line in reversed((out or "").splitlines()):
         try:
@@ -996,7 +1110,7 @@ def preflight_agenttalk_runtime(
         resolved = str(value) if value else None
         break
     if resolved is None:
-        return None
+        return f"the runtime check could not run: {_compact_text(out or 'no module identity returned')}"
     return agenttalk_runtime_config_blocked_summary(resolved, workspace)
 
 
@@ -1088,7 +1202,7 @@ def _runtime_config_blocked_summary(text: str | None) -> str | None:
         f"command=$env:AGENTTALK_PY -c import agenttalk; error={_compact_text(t)}; "
         "remediation=install agenttalk non-editable into the runtime Python used by "
         "AGENTTALK_PY, or run from the agenttalk workspace when intentionally "
-        "developing agenttalk"
+        "developing agenttalk; -I cannot see pip --user installs, so install it in this Python environment"
     )
 
 
@@ -1627,10 +1741,11 @@ def run_wrapper(
     # _ProcStream), so "the model child never sees the token" holds on EVERY spawn path,
     # not only the loop path (defense-in-depth + comment accuracy).
     child_env = _child_env(agent=agent)
+    lane_occupancy.guard_spawn(argv)
     proc = subprocess.Popen(  # noqa: S603  # nosec B603
         argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
         encoding="utf-8", errors="replace", bufsize=1, env=child_env,
-        **_child_window_kwargs(child_env),
+        **_child_window_kwargs(child_env), **lane_occupancy.child_kwargs(),
     )
     try:
         if health_writer is not None:
@@ -1815,10 +1930,11 @@ class _ProcStream:
         # if a future parent sets it). The child otherwise inherits the parent env.
         # With no environment given, the stream builds one; ``agent`` (the seat served) makes it the child's identity.
         child_env = dict(child_env) if child_env is not None else _child_env(agent=agent)
+        lane_occupancy.guard_spawn(argv)
         self._proc = subprocess.Popen(  # noqa: S603  # nosec B603
             argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
-            bufsize=1, env=child_env, **_child_window_kwargs(child_env),
+            bufsize=1, env=child_env, **_child_window_kwargs(child_env), **lane_occupancy.child_kwargs(),
         )
         if on_launch is not None:
             # Observe-only: the child exists from this line on, whatever the
@@ -2643,7 +2759,8 @@ def close_ovh_child_turn_on_dead_letter(
         pass
 
 
-def _apply_fresh_request(store, agent: str, session_state, persist, owner_check=None) -> None:
+def _apply_fresh_request(store, agent: str, session_state, persist, owner_check=None,
+                         lifecycle_log=None) -> None:
     """Apply a pending start-fresh request (#475); a failure here never fails a turn.
 
     ``owner_check`` (idle path): False means this wrapper is no longer the active one, so
@@ -2655,7 +2772,11 @@ def _apply_fresh_request(store, agent: str, session_state, persist, owner_check=
         if owner_check is not None and not owner_check():
             return
         _session.apply_fresh_request(store, agent, session_state, persist)
-    except Exception:  # noqa: BLE001 - the request stays pending and is retried
+        if lifecycle_log is not None:
+            lifecycle_log.fresh_request_settled()
+    except Exception as exc:  # noqa: BLE001 - the request stays pending and is retried
+        if lifecycle_log is not None:
+            lifecycle_log.fresh_request_pending(exc)
         return
 
 
@@ -2700,6 +2821,9 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                sender: str | None = None, min_interval: float = 5.0,
                render: bool = True, rules: str | None = None,
                reply_shell: str = "powershell",
+               draft_reply_shell: str | None = None,
+               reply_invocation: str | None = None,
+               source: bool = False,
                clock: Callable[[], float] = time.monotonic,
                spawn: Callable[[list[str], str | None], Iterable[str]] | None = None,
                agenttalk_preflight: Callable[[], str | None] | None = None,
@@ -2934,7 +3058,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                                lease_lost_exceptions=lease_lost_exceptions)
     preflight = agenttalk_preflight
     if preflight is None and cli == "codex" and spawn is None:
-        preflight = preflight_agenttalk_runtime
+        preflight = partial(preflight_agenttalk_runtime, workspace_root=store.root, source=source)
     preflight_ok = False
 
     def _run_one_body(
@@ -3282,12 +3406,25 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
             relay_notice = _lead_relay.notice_for(store, agent) or None
         except Exception:  # noqa: BLE001, S110 - advisory only  # nosec B110
             relay_notice = None
+        prompt_record = record
+        shown_reminder = False
+        reminder = record.get("unsent_task_draft")
+        if isinstance(reminder, dict):
+            from . import unsent_drafts
+            from agenttalk import reply_transport
+            path = Path(str(reminder.get("path", "")))
+            prompt_record = dict(record)
+            prompt_record.pop("unsent_task_draft", None)
+            if (unsent_drafts.eligible_task(store, agent, path) is not None
+                    and reply_transport._draft_hash(path) == reminder.get("sha256")):
+                prompt_record["unsent_task_draft"] = dict(reminder, dialect=draft_reply_shell)
+                shown_reminder = True
         prompt = _prompt.assemble_turn_prompt(
-            record, rules=rules, rejoin=rejoin, lessons=lesson_prompt,
-            sender_is_lead=sender_is_lead, reply_shell=reply_shell, seat=agent,
-            relay_notice=relay_notice)
+            prompt_record, rules=rules, rejoin=rejoin, lessons=lesson_prompt,
+            sender_is_lead=sender_is_lead, reply_shell=reply_shell, reply_invocation=reply_invocation, seat=agent,
+            relay_notice=relay_notice, source=source)
         _apply_fresh_request(store, agent, session_state, persist,
-                             _fresh_owner_check(store, agent, wrapper_generation))  # #475
+                             _fresh_owner_check(store, agent, wrapper_generation), lifecycle_log)  # #475
         spec = _session.build_turn(session_state, prompt)
         cli = session_state.cli
         # A failed RESUME turn self-heals to a fresh session before we classify (codex:
@@ -3420,6 +3557,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                 health_writer.idle(reason_code="turn_completed")
             return DriveOutcome(
                 ok=True,
+                context_delivered=shown_reminder and bool(sig.get("started")),
                 bus_action_attempted=bool(sig.get("bus_action_attempted")),
                 bus_action_infra=bool(sig.get("bus_action_infra")),
                 bus_action_rejected=bool(sig.get("bus_action_rejected")),
@@ -3476,6 +3614,8 @@ def make_cadence_drive(store, agent: str, cli: str, session_state, base_argv: li
                        sender: str | None = None, min_interval: float = 5.0,
                        render: bool = True, rules: str | None = None,
                        reply_shell: str = "powershell",
+                       reply_invocation: str | None = None,
+                       source: bool = False,
                        clock: Callable[[], float] = time.monotonic,
                        spawn: Callable[[list[str], str | None], Iterable[str]] | None = None,
                        agenttalk_preflight: Callable[[], str | None] | None = None,
@@ -3487,6 +3627,7 @@ def make_cadence_drive(store, agent: str, cli: str, session_state, base_argv: li
                        lease_lost_exceptions: tuple = (),
                        wrapper_generation: str | None = None,
                        health_writer: WrapperHealthWriter | None = None,
+                       on_refused: Callable[[str], None] | None = None,
                        ) -> Callable[[dict, list], bool]:
     """Build the SYNTHETIC cadence-turn drive for the managed lead-loop controller (WP3).
 
@@ -3503,7 +3644,9 @@ def make_cadence_drive(store, agent: str, cli: str, session_state, base_argv: li
     ``thread_id`` / claude session-id continuity holds across BOTH message and cadence
     turns. ``make_drive`` is intentionally left untouched (the reviewed message hot path).
     ``heartbeat`` is the lead-loop combined renew+stamp - it RAISES on a lost lease, which
-    propagates out so a lost-lease controller stops sweeping at once."""
+    propagates out so a lost-lease controller stops sweeping at once. A config-blocked turn (a start-up check that
+    hangs or fails, a refused spawn) is reported as the message drive reports it - health and the wrapper's stderr -
+    and its reason goes to ``on_refused``, since the caller sees only False (#714)."""
     from . import prompt as _prompt
     from . import session as _session
     from .loop import CLASS_CONFIG_BLOCKED
@@ -3569,7 +3712,7 @@ def make_cadence_drive(store, agent: str, cli: str, session_state, base_argv: li
                                lease_lost_exceptions=lease_lost_exceptions)
     preflight = agenttalk_preflight
     if preflight is None and cli == "codex" and spawn is None:
-        preflight = preflight_agenttalk_runtime
+        preflight = partial(preflight_agenttalk_runtime, workspace_root=store.root, source=source)
     preflight_ok = False
 
     def _run_one(spec) -> dict:
@@ -3686,9 +3829,9 @@ def make_cadence_drive(store, agent: str, cli: str, session_state, base_argv: li
 
     def cadence_drive(snapshot: dict, items: list) -> bool:
         prompt = _prompt.assemble_cadence_prompt(
-            snapshot, items, rules=rules, reply_shell=reply_shell)
+            snapshot, items, rules=rules, reply_shell=reply_shell, reply_invocation=reply_invocation, source=source)
         _apply_fresh_request(store, agent, session_state, persist,
-                             _fresh_owner_check(store, agent, wrapper_generation))  # #475
+                             _fresh_owner_check(store, agent, wrapper_generation), lifecycle_log)  # #475
         spec = _session.build_turn(session_state, prompt)
         cli_name = session_state.cli
         attempted_resume = ((cli_name == "codex" and "resume" in spec.args)
@@ -3701,6 +3844,13 @@ def make_cadence_drive(store, agent: str, cli: str, session_state, base_argv: li
         ok = bool(sig["ok"])
         if not ok:
             _session.record_dispatch(session_state, sig["conversation_fold"], finished=False)
+        if not ok and sig["config_blocked"]:
+            summary = sig["config_blocked_text"] or str(sig["error"] or "config blocked")
+            if health_writer is not None:
+                health_writer.failure(sig, CLASS_CONFIG_BLOCKED)
+            sys.stderr.write(f"agenttalk wrap: cadence turn config-blocked: {summary}\n")
+            if on_refused is not None:
+                on_refused(summary)
         if not ok and attempted_resume:
             resume_failure_class, resume_summary = _classify_drive_failure(sig)
             attributable = _session.resume_failure_is_session_attributable(

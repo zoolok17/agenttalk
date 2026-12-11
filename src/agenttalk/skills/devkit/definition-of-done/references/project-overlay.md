@@ -16,6 +16,7 @@ maintainer: <a named person or seat>
 exception authority: <a named person or seat; not the doer of the task>
 delivery: <how every seat gets the pinned text and this overlay: the repository, the
           release tag, and how a seat checks the identity it read>
+profile: <path> blob <id>   (optional; pinned like the overlay; its approval is the maintainer's review, kept outside the file)
 
 added rows (per profile):
   <profile>: <row>, <what proves it>

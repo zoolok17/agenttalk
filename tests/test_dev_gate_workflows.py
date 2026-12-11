@@ -15,6 +15,71 @@ import pytest
 from agenttalk import dev_gate
 
 
+@pytest.mark.parametrize(
+    "state", ["complete", "missing", "no-field", "one-mode", "seven-values", "null", "string", "boolean", "part"]
+)
+def test_681_group_report_handles_missing_evidence_and_reports_collection_total(tmp_path, state):
+    workflow = Path(".github/workflows/tests.yml").read_text()
+    step = workflow.split("      - name: Report Windows group times", 1)[1].split("  windows-mode-trial:", 1)[0]
+    source = textwrap.dedent(step.split("python -I - <<'PY'\n", 1)[1].split("          PY", 1)[0])
+    evidence = tmp_path / "aggregate.json"
+    if state != "missing":
+        evidence.write_text(
+            json.dumps(
+                {
+                    "legs": [
+                        {
+                            "ci_leg": "windows/3.10",
+                            "pytest_group_times_ms": {},
+                            "pytest_collection_times_ms": {
+                                "pytest-source-py310": {"full": 100, "A": 20, "B": 30, "C": 10},
+                                "pytest-wheel-py310": {"full": 200, "A": 40, "B": 50, "C": 20},
+                            },
+                        }
+                    ]
+                }
+            )
+        )
+    if state == "part":
+        # #378: a Windows part's row has one mode, with its full collection and its own group.
+        evidence.write_text(json.dumps({"legs": [{
+            "ci_leg": "windows/3.10", "part": "source-b",
+            "pytest_group_times_ms": {"pytest-source-py310": {"B": 4000}},
+            "pytest_collection_times_ms": {"pytest-source-py310": {"full": 100, "B": 30}},
+        }]}))
+    if state not in {"complete", "missing", "part"}:
+        artifact = json.loads(evidence.read_text())
+        leg = artifact["legs"][0]
+        phases = leg["pytest_collection_times_ms"]
+        if state == "no-field":
+            leg.pop("pytest_collection_times_ms")
+        elif state == "one-mode":
+            phases.pop("pytest-wheel-py310")
+        elif state == "seven-values":
+            phases["pytest-source-py310"].pop("A")
+        else:
+            phases["pytest-source-py310"]["A"] = {"null": None, "string": "20", "boolean": True}[state]
+        evidence.write_text(json.dumps(artifact))
+    summary = tmp_path / "summary.md"
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", source],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "EVIDENCE_PATH": str(evidence), "GITHUB_STEP_SUMMARY": str(summary)},
+    )
+    assert result.returncode == 0, result.stderr
+    report = summary.read_text()
+    if state == "missing":
+        assert "aggregate evidence file is missing" in report
+    elif state == "part":
+        assert "| windows/3.10/source-b | pytest-source-py310 | B | 4.000 |" in report
+        assert "| windows/3.10/source-b | 0.130 |" in report
+    elif state != "complete":
+        assert "| windows/3.10 | unavailable |" in report
+    else:
+        assert "| windows/3.10 | 0.470 |" in report
+
+
 def test_ci_voting_jobs_invoke_only_the_committed_gate_plan() -> None:
     workflow = Path(".github/workflows/tests.yml").read_text(encoding="utf-8")
     workflow = workflow.split("  windows-mode-trial:")[0]  # the existing voting jobs, not the extra experiment
@@ -67,16 +132,36 @@ def test_windows_ci_job_ceiling_matches_the_windows_capacity_stopgap() -> None:
     (which PR #230 measured at 177/180 min, 98%) is a test failure, not a
     rediscovery under load. Linux/macOS keep the tight cap."""
     workflow = Path(".github/workflows/tests.yml").read_text(encoding="utf-8")
-    # #378: 330 min = two Windows pytest runs at the 9000s windows_timeout_seconds
-    # (150 min each) plus about 30 min; temporary, expiring 2026-11-06.
-    assert "timeout_minutes: 330  # #378 temporary margin, expires 2026-11-06" in workflow
-    assert workflow.count("timeout_minutes: 90") == 2
-    for stale in ("timeout_minutes: 270", "timeout_minutes: 180", "timeout_minutes: 120"):
-        assert stale not in workflow
-    assert "#378, TEMPORARY, expires 2026-11-06" in workflow
     manifest = json.loads(Path("dev-gate.json").read_text(encoding="utf-8"))
+    parts = manifest["checks"]["pytest"]["windows_parts"]
+    # #378: each Windows leg is one job per declared part, each with the group limit plus 15 minutes.
+    legs = workflow.split("  dev-gate-leg:", 1)[1].split("  dev-gate-aggregate:", 1)[0]
+    matrix = legs.split("        os:\n", 1)[1].split("        python-version:", 1)[0]
+    ceiling = "timeout_minutes: 165  # #378: the 9000s group limit plus 15 minutes for setup and upload"
+    for part in parts:
+        assert f"          - id: windows\n            part: {part}\n            runner: windows-latest\n" \
+            f"            {ceiling}\n" in matrix
+    assert matrix.count("- id: windows") == len(parts) == 6
+    assert matrix.count(ceiling) == len(parts)
+    # Linux keeps 90 minutes; each macOS part has 90 too (#1064: the longest part took 58 minutes, the two modes
+    # together 90 to 115 against the old 120). Both are pinned exactly, so neither drifts silently.
+    assert "          - id: linux\n            runner: ubuntu-latest\n            timeout_minutes: 90\n" in matrix
+    macos = "timeout_minutes: 90  # #1064: the longest macOS part took 58 minutes"
+    for part in manifest["checks"]["pytest"]["macos_parts"]:
+        assert f"          - id: macos\n            part: {part}\n            runner: macos-latest\n" \
+            f"            {macos}\n" in matrix
+    assert matrix.count("- id: macos") == len(manifest["checks"]["pytest"]["macos_parts"]) == 2
+    assert workflow.count("timeout_minutes: 90") == 3
+    assert "timeout_minutes: 120" not in workflow
+    for stale in ("timeout_minutes: 360", "timeout_minutes: 270", "timeout_minutes: 180"):
+        assert stale not in workflow
+    assert "${{ matrix.os.part && format('--part {0}', matrix.os.part) || '' }}" in legs
+    assert "each macOS leg runs as two jobs, source and" in workflow
     windows_pytest_minutes = manifest["checks"]["pytest"]["windows_timeout_seconds"] / 60
-    assert 2 * windows_pytest_minutes + 30 == 330
+    assert windows_pytest_minutes == 150 == 165 - 15
+    assert "a part's 165-minute ceiling is that limit" in workflow
+    assert "name: Report Windows group times" in workflow
+    assert 'leg.get("pytest_group_times_ms", {})' in workflow
 
 
 def test_xdist_parallel_is_scoped_to_posix_legs_by_the_matrix_not_dev_gate_py() -> None:
@@ -420,7 +505,7 @@ def test_workflow_scope_preserves_full_events_and_reports_docs_result():
         assert check in docs
     aggregate = workflow.split("  dev-gate-aggregate:")[1].split("  windows-mode-trial:")[0]
     assert "    if: always()\n" in aggregate
-    assert aggregate.count("if: always() && needs.scope.outputs.docs_only == 'false'") == 6
+    assert aggregate.count("if: always() && needs.scope.outputs.docs_only == 'false'") == 7
     assert "Documentation checks passed; full release gate not run." in aggregate
 
 

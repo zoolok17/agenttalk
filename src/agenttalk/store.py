@@ -28,8 +28,10 @@ import secrets
 import shutil
 import stat
 import string
+import sys
 import threading
 import time
+import unicodedata
 import uuid
 import warnings
 from collections.abc import Callable
@@ -39,7 +41,9 @@ from functools import wraps
 from pathlib import Path
 
 from agenttalk import health as _health
+from agenttalk import printed_commands as pc
 from agenttalk import gates as _gates
+from agenttalk import _atomic
 from agenttalk._atomic import write_text as _atomic_write_text
 from agenttalk import avatars as _avatars
 from agenttalk.redaction import normalize_child_output_tail
@@ -52,15 +56,35 @@ else:
 
 logger = logging.getLogger(__name__)
 
+
+def _write_waiting_warning(text):
+    stream = sys.stderr
+    if stream is None:
+        raise OSError("standard error unavailable")
+    raw = getattr(getattr(stream, "buffer", None), "raw", None)
+    if raw is None:
+        print(text, file=stream)
+        return
+    data = (text + os.linesep).encode(stream.encoding or "utf-8", errors=stream.errors or "strict")
+    while data:
+        written = raw.write(data)
+        if not written:
+            raise OSError("standard error did not accept output")
+        data = data[written:]
+
+
 DIRNAME = ".agenttalk"
 
 # A folder that agenttalk's own commands must stay inside, when set: a test run or a
 # hand-run probe names its own folder here. A store outside it, or one whose state
-# folder or any link inside that folder leads outside it, is refused before anything
-# is read or written; so are the folders that `scratch` and `janitor` would create or
-# remove, and the folder `backup` would write to. Each refusal is also written to the
-# report file, when one is named. This is a check in agenttalk, not an operating-system
-# sandbox: other programs are not stopped.
+# folder or any link inside that folder leads outside it, is refused; so are the folders
+# that `scratch` and `janitor` would create or remove, and the folder `backup` would
+# write to. The refusal comes before any file is read, written, removed or backed up.
+# Checking a path follows its links, which reads folder metadata (never contents)
+# wherever they lead; on Windows, a path that points at a network share can contact that
+# host before the refusal. Each refusal is also written to the report file, when one is
+# named. This is a check in agenttalk, not an operating-system sandbox: other programs
+# are not stopped.
 STORE_FENCE_ENV = "AGENTTALK_STORE_FENCE"
 STORE_FENCE_REPORT_ENV = "AGENTTALK_STORE_FENCE_REPORT"
 
@@ -90,21 +114,29 @@ def _refuse(what: Path, reached: Path, allowed: Path, *, why: str = "outside") -
     if report:
         line = f"{what}" if reached == what else f"{what} -> {reached}"
         with contextlib.suppress(OSError), open(report, "a", encoding="utf-8") as fh:
-            fh.write(line + _REFUSAL_NOTES[why] + "\n")
+            fh.write(report_line(line + _REFUSAL_NOTES[why]) + "\n")
     if why == "unreadable":
         raise StoreFenceError(
-            f"refusing {what}: {reached} cannot be inspected, so {STORE_FENCE_ENV} cannot vouch "
-            f"for what lies below it")
+            report_line(
+                f"refusing {what}: {reached} cannot be inspected, so {STORE_FENCE_ENV} cannot vouch "
+                f"for what lies below it"
+            )
+        )
     if why == "linked":
         raise StoreFenceError(
-            f"refusing {what}: {reached} has another name (a hard link), which may lie outside {allowed}")
+            report_line(f"refusing {what}: {reached} has another name (a hard link), which may lie outside {allowed}")
+        )
     if why == "unplaced":
         raise StoreFenceError(
-            f"refusing {what}: {STORE_FENCE_ENV} allows only folders inside {allowed}, and this is not "
-            f"a folder agenttalk can check")
+            report_line(
+                f"refusing {what}: {STORE_FENCE_ENV} allows only folders inside {allowed}, and this is not "
+                f"a folder agenttalk can check"
+            )
+        )
     where = "" if reached == what else f" (it leads to {reached})"
     raise StoreFenceError(
-        f"refusing {what}{where}: {STORE_FENCE_ENV} allows only {allowed} and what is inside it")
+        report_line(f"refusing {what}{where}: {STORE_FENCE_ENV} allows only {allowed} and what is inside it")
+    )
 
 
 def _first_escape(root: Path, allowed: Path) -> tuple[Path, str] | None:
@@ -140,14 +172,26 @@ def _unmatched(names_found: dict) -> tuple[Path, str] | None:
     return None
 
 
+def _is_link_entry(entry: os.DirEntry) -> bool:
+    """A symbolic link, or a Windows junction or other reparse point: an entry that leads somewhere else."""
+    if entry.is_symlink():
+        return True
+    try:
+        return bool(getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0) & 0x400)  # a reparse point
+    except OSError:
+        return True  # it cannot be told apart: treated as a link, which is not followed where links are skipped
+
+
 def _walk_names(start: Path, allowed: Path, names_found: dict, *,
-                known_only: bool = False) -> tuple[Path, str] | None:
+                known_only: bool = False, follow_links: bool = True) -> tuple[Path, str] | None:
     """Walk the folder `start`, links inside it followed while they lead inside `allowed`,
     counting in `names_found` each name it meets of a file with several names; a link to
     such a file adds the file but not a name. Returns (place, why) for the first place that
     leads outside ("outside"), cannot be inspected ("unreadable") or has no identity
     ("linked"). With `known_only` the walk only looks for more names of the files already in
-    `names_found`, and passes over such places: they hold no name inside `allowed`."""
+    `names_found`, and passes over such places: they hold no name inside `allowed`. With `follow_links` false (only
+    with `known_only`) a link inside is not followed at all, so it is never resolved: every folder inside `allowed` is
+    walked as itself, so the names found are the same, and a link to a place outside is not looked at."""
     pending, seen = [start], set()
     while pending:
         place = pending.pop()
@@ -185,6 +229,8 @@ def _walk_names(start: Path, allowed: Path, names_found: dict, *,
             return place, "unreadable"
         for entry in entries:
             if entry.is_symlink() or entry.is_dir(follow_symlinks=False):
+                if known_only and not follow_links and _is_link_entry(entry):
+                    continue         # not resolved: what it leads to is not looked at, and no new name comes of it
                 pending.append(Path(entry.path))
                 continue
             try:
@@ -221,6 +267,24 @@ def check_store_fence(root: Path) -> None:
         _refuse(root, escape[0], allowed, why=escape[1])
 
 
+def store_fence_allows(root: Path) -> bool:
+    """True when ``AGENTTALK_STORE_FENCE`` is not set, or when the store at `root` would pass
+    check_store_fence. It never refuses and never writes a refusal report: it is for a
+    diagnostic that only wants to know whether it may look at a store."""
+    allowed = _fence()
+    if allowed is None:
+        return True
+    root = Path(root).resolve()
+    escape = _first_escape(root, allowed)
+    # the same settle loop as check_store_fence: a lock being taken shows a file's second name for a moment
+    for _ in range(_LINK_SETTLE_TRIES):
+        if escape is None or escape[1] != "linked":
+            break
+        time.sleep(_LINK_SETTLE_SECONDS)
+        escape = _first_escape(root, allowed)
+    return escape is None
+
+
 def check_folder_fence(folder: Path) -> None:
     """Refuse a folder that a command would create in or remove from, when
     ``AGENTTALK_STORE_FENCE`` is set and the folder lies outside the fence."""
@@ -233,11 +297,14 @@ def check_folder_fence(folder: Path) -> None:
         _refuse(folder, real, allowed)
 
 
-def check_second_names(files) -> None:
+def check_second_names(files, *, follow_links: bool = True) -> None:
     """Refuse, when ``AGENTTALK_STORE_FENCE`` is set, a file among `files` (a link is followed
     to its file) with a second name the fence cannot vouch for: a file with several names (hard
     links) passes only when all of them turn up inside the fence, the rule a store's state
-    folder follows. A file that cannot exist, being absent or below a plain file, passes."""
+    folder follows. A file that cannot exist, being absent or below a plain file, passes.
+    The walk of the fence that looks for the other names follows the links it meets while they lead inside
+    the fence, which resolves them (and so looks at where each leads). With `follow_links` false it follows none:
+    the verdict is the same, and no link inside the fence is resolved."""
     allowed = _fence()
     if allowed is None:
         return
@@ -252,7 +319,7 @@ def check_second_names(files) -> None:
         if stat.S_ISREG(status.st_mode) and status.st_nlink > 1 and _note_names(names_found, file, status, found=0):
             _refuse(file, file, allowed, why="linked")
     if names_found:
-        _walk_names(allowed, allowed, names_found, known_only=True)
+        _walk_names(allowed, allowed, names_found, known_only=True, follow_links=follow_links)
         unmatched = _unmatched(names_found)
         if unmatched:
             _refuse(unmatched[0], unmatched[0], allowed, why="linked")
@@ -506,12 +573,46 @@ def _same_file(left: os.stat_result, right: os.stat_result) -> bool:
 # so they are covered by construction; do not add a new bare name here.
 LOCK_ARTIFACT_SUFFIXES = (".lock", ".generation")
 _LEGACY_BARE_LOCK_ARTIFACT_NAMES = frozenset({"retirement", "message-publication"})
+# The private names lock code gives a file for a moment: `_prepare_path` (".<32 hex>.prepare", or
+# ".<name>.<32 hex>.prepare") and `_unlink_if_same_file` (".<32 hex>.unlink", plus the longer forms
+# older versions left). Matched with fullmatch on the bare name, so "x.prepare", a short token or a
+# name without the leading dot are not helpers. A displaced copy kept under an unlink name (see
+# `_unlink_if_same_file`) has the same form and is left out too; nothing deletes it here.
+_LOCK_HELPER_NAME = re.compile(r"\.(?:.+\.)?[0-9a-f]{32}\.(?:prepare|unlink)")
 
 
 def is_lock_or_guard_artifact(name: str) -> bool:
     """True if ``name`` (a bare filename, not a path) is one of this
-    store's own lock/guard marker files."""
-    return name.endswith(LOCK_ARTIFACT_SUFFIXES) or name in _LEGACY_BARE_LOCK_ARTIFACT_NAMES
+    store's own lock/guard marker files, or a private helper name the lock code
+    gives a file while it publishes or removes it."""
+    return (
+        name.endswith(LOCK_ARTIFACT_SUFFIXES)
+        or name in _LEGACY_BARE_LOCK_ARTIFACT_NAMES
+        or _LOCK_HELPER_NAME.fullmatch(name) is not None
+    )
+
+
+def is_copy_only_backup_path(relative_posix: str) -> bool:
+    """True if a backup must COPY the file at ``relative_posix`` (its path under ``.agenttalk/``), never link it.
+
+    `_publish_text_no_replace` checks, right after publishing, that the file has exactly one name; a
+    backup's extra name at that moment would fail the writer and roll its record back. Lock files are
+    skipped entirely (see ``is_lock_or_guard_artifact``); these are the data files the same function
+    publishes: launch requests (``state/launch-requests/<name>``, not its ``archive/``) and the lane
+    delivery records (``lane-deliveries/**``, prepared ones included). Every new non-lock caller of
+    `_publish_text_no_replace` must add its folder here; tests/test_recovery_transient.py scans for one.
+
+    The folder names are compared without regard to case, on every platform. On Windows (and on a case-insensitive
+    macOS volume) ``STATE/Launch-Requests/x.json`` is the very file the writer made at the lowercase path, so a
+    case-sensitive match would link it. On a case-sensitive disk a folder that differs only in case is another
+    folder, and copying instead of linking is always correct, so over-matching there costs nothing. (The helper-name
+    rule needs no such care: the lock code creates those names itself, in lowercase hexadecimal, and a listing
+    returns a name as it was created.)
+    """
+    parts = relative_posix.casefold().split("/")
+    return parts[0] == "lane-deliveries" or (
+        len(parts) == 3 and parts[0] == "state" and parts[1] == "launch-requests"
+    )
 
 
 def _file_revision(info: os.stat_result) -> tuple[int, int, int, int]:
@@ -623,7 +724,7 @@ def _recover_published_prepare_link(path: Path) -> bool:
         os.close(fd)
     try:
         record = json.loads(raw.decode("utf-8").strip(" \t\r\n\x00"))
-    except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError, RecursionError):
         return False
     if not isinstance(record, dict) or record.get("protocol") != "o_excl_v2":
         return False
@@ -669,7 +770,7 @@ def _read_lock_owner(path: Path) -> tuple[int | None, os.stat_result, dict | Non
         os.close(fd)
     try:
         data = json.loads(raw.decode("utf-8").strip(" \t\r\n\x00"))
-    except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError, RecursionError):
         match = _LOCK_PID_PREFIX_RE.search(raw)
         pid = int(match.group(1)) if match is not None else None
         return pid if pid and pid > 0 else None, identity, None
@@ -950,6 +1051,52 @@ _LEAD_CHAT_HEARTBEAT_STALE_AFTER_SECONDS = 120.0
 
 def _is_dead_letter_payload(name: str) -> bool:
     return name.endswith(".json") and not name.endswith(_DEAD_LETTER_SIDECAR_SUFFIXES)
+
+
+def escape_controls(value: object) -> str:
+    """``value`` as text that cannot start a new line or hide a character: control characters (newline, carriage
+    return, tab, the rest of C0 and C1), line and paragraph separators, invisible format characters (direction
+    marks) and lone surrogates are written as ``\\xNN``, ``\\uNNNN`` or ``\\UNNNNNNNN``. Other text, backslashes
+    included, is unchanged, so a Windows path reads as before. Use it for every stored value a message prints: a
+    file name can hold anything on POSIX, and a forged line next to a recovery recipe would be believed."""
+    out = []
+    for ch in str(value):
+        if unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp", "Cs"):
+            code = ord(ch)
+            ch = f"\\x{code:02x}" if code < 0x100 else f"\\u{code:04x}" if code < 0x10000 else f"\\U{code:08x}"
+        out.append(ch)
+    return "".join(out)
+
+
+def report_line(value: object) -> str:
+    """One logical report line, with controls in paths and reasons made visible."""
+    return escape_controls(value)
+
+
+class PreparedMessageRefused(ValueError):
+    """The prepared payload no longer belongs to this send."""
+
+
+class RescindedResponseRefused(ValueError):
+    """A typed response cannot be published after its request was rescinded."""
+
+
+class RequeueRefused(ValueError):
+    """A requeue refused because the dead letter was already requeued. ``retry`` is a failed copy that may be
+    retried instead, or None; the caller adds the advice, after the lock is released."""
+
+    def __init__(self, message: str, retry: str | None = None, *, again_allowed: bool = False):
+        super().__init__(message)
+        self.retry = retry
+        self.again_allowed = again_allowed
+
+
+class RequeueStateDamaged(RequeueRefused):
+    """A malformed or unsupported requeue record that an explicit replay can replace."""
+
+
+class RequeueStateReadError(RequeueRefused):
+    """The requeue record or an earlier copy could not be accessed."""
 
 
 # Names that the product writes under itself. An older roster may already contain one (it was valid), so
@@ -1416,7 +1563,7 @@ class Store:
         if self.initialized():
             try:
                 raw = json.loads(self.config_path.read_text(encoding="utf-8"))
-            except (ValueError, OSError):
+            except (ValueError, OSError, RecursionError):
                 raw = None
             raw_list = raw.get("retired") if isinstance(raw, dict) else None
             if isinstance(raw_list, list):
@@ -1546,6 +1693,12 @@ class Store:
 
         Returns ``(new_config, archive_path_or_None)``.
         """
+        # Acceptance (110) is already held. Keep retry recovery and publication
+        # (160) out until the new session and its cursors have been written.
+        with self._message_publication_lock():
+            return self._reset_locked(archive=archive)
+
+    def _reset_locked(self, *, archive: bool) -> tuple[dict, Path | None]:
         if not self.initialized():
             raise FileNotFoundError(
                 f"agenttalk not initialized in {self.root}. Nothing to reset."
@@ -1619,7 +1772,12 @@ class Store:
             raise FileNotFoundError(
                 f"agenttalk not initialized in {self.root}. Run `agenttalk init` first."
             )
-        cfg = json.loads(self.config_path.read_text(encoding="utf-8"))
+        try:
+            cfg = json.loads(self.config_path.read_text(encoding="utf-8"))
+        except RecursionError as exc:
+            raise ValueError(
+                f"corrupt config at {self.config_path}: JSON is nested too deeply"
+            ) from exc
         if not isinstance(cfg, dict):
             raise ValueError(
                 f"corrupt config at {self.config_path}: root must be a JSON object"
@@ -3610,7 +3768,7 @@ class Store:
                 f"{retired_name!r} — nothing to forward"
             )
         body = reason or (
-            f"{retired_name} is retired; forwarding request {request_id} "
+            f"{retired_name} is retired; forwarding request {pc.meta_text(request_id)} "
             f"to {to_agent}."
         )
         return self.send(
@@ -3736,6 +3894,10 @@ class Store:
         _allow_reserved_sender: bool = False,
         _config_locked: bool = False,
         _dispatch_vendors: dict | None = None,
+        _refuse_live_request: bool = False,
+        _requeue_source: tuple[str, str] | None = None,
+        _requeue_again: str | None = None,
+        _validate_only: bool = False,
     ) -> Message:
         if not self.initialized():
             raise FileNotFoundError("agenttalk not initialized; run `agenttalk init`.")
@@ -3744,7 +3906,7 @@ class Store:
             supplied_meta.get("origin_request_id")
             and supplied_meta.get("origin_inbound_id")
         )
-        if authority_sensitive and not _config_locked:
+        if authority_sensitive and not _config_locked and not _validate_only:  # validating writes nothing: no lock
             with self._config_lock():
                 return self.send(
                     sender=sender,
@@ -3757,6 +3919,10 @@ class Store:
                     _allow_reserved_sender=_allow_reserved_sender,
                     _config_locked=True,
                     _dispatch_vendors=_dispatch_vendors,
+                    _refuse_live_request=_refuse_live_request,
+                    _requeue_source=_requeue_source,
+                    _requeue_again=_requeue_again,
+                    _validate_only=_validate_only,
                 )
         config_before = os.stat(self.config_path)
         cfg = self.load_config()
@@ -3787,6 +3953,11 @@ class Store:
         # A caller that already supplied `epoch_at_send` wins (broadcast
         # snapshots one epoch for the whole fan-out — B3).
         meta = supplied_meta
+        previous_requeue = None
+        if _requeue_again is not None and _requeue_source is not None:
+            previous_requeue = self._requeue_previous(*_requeue_source)
+            meta["requeued_again"] = _requeue_again
+            meta["requeued_again_after"] = previous_requeue
         if authority_sensitive:
             roster = list(cfg.get("agents") or [])
             roles = cfg.get("roles") if isinstance(cfg.get("roles"), dict) else {}
@@ -3864,6 +4035,8 @@ class Store:
             body=body,
             meta=meta or {},
         )
+        if _validate_only:  # every check so far is static: what a requeue would be refused for before it publishes
+            return msg
         # Resolve signing policy: explicit kwarg > "key file exists"
         # rule. Default (sign=None + no key file) = no signature.
         if sign is None:
@@ -3883,6 +4056,7 @@ class Store:
         path = self.messages_dir / f"{msg.id}.json"
         payload = json.dumps(msg.to_dict(), indent=2, ensure_ascii=False)
         pending = self.messages_dir / f".{msg.id}.{uuid.uuid4().hex}.pending"
+        prepared_session = cfg.get("session_id")
         pending_identity = _write_text_exclusive(pending, payload)
         try:
             lock = (
@@ -3897,7 +4071,9 @@ class Store:
                 # mutexes with final publication. Revalidate immediately before
                 # the O(1) commit.
                 current_revision = _file_revision(os.stat(self.config_path))
-                if config_revision is None or current_revision != config_revision:
+                # Requeue recovery needs the current session even after an in-place
+                # config rewrite whose file identity, size and timestamp were retained.
+                if _requeue_source is not None or config_revision is None or current_revision != config_revision:
                     cfg = self.load_config()
                 self._validate_send_principals(
                     cfg,
@@ -3905,12 +4081,81 @@ class Store:
                     recipient=recipient,
                     allow_reserved_sender=_allow_reserved_sender,
                 )
+                if kind in ("task-response", "review-result"):
+                    from agenttalk import threads as _threads
+
+                    history = self.valid_messages()
+                    anchor = next((m for m in history if m.id == meta.get("in_reply_to")), None)
+                    response_rid = meta.get("request_id") or (anchor.meta.get("request_id") if anchor else None)
+                    opener_kind = {"task-response": "task", "review-result": "review-request"}[kind]
+                    openers = [
+                        m
+                        for m in history
+                        if m.kind == opener_kind
+                        and m.sender == recipient
+                        and m.recipient == sender
+                        and response_rid
+                        and m.meta.get("request_id") == response_rid
+                    ]
+                    if openers:
+                        opener = min(openers, key=lambda m: m.id)
+                        group = [m for m in history if m.meta.get("request_id") == response_rid]
+                        rescind = _threads._find_superseding_rescind(group, opener.sender, opener.id)
+                        if rescind is not None:
+                            raise RescindedResponseRefused(
+                                f"request {pc.meta_text(response_rid)} was rescinded by "
+                                f"{pc.meta_text(rescind.sender)} at {pc.meta_text(rescind.ts)}; nothing was published"
+                            )
+                rid = meta.get("request_id")
+                if _refuse_live_request and kind in work_tags.OPENERS and rid:
+                    copies = [
+                        m
+                        for m in self.valid_messages()
+                        if m.kind in work_tags.OPENERS and m.meta.get("request_id") == rid
+                    ]
+                    recipient_copy = next((m for m in copies if m.recipient == recipient), None)
+                    if recipient_copy is not None:
+                        raise ValueError(
+                            f"{recipient} already has a live copy of request {pc.meta_text(rid)}; "
+                            f"nothing was published. Existing copy: {pc.meta_text(recipient_copy.id)}. "
+                            "Use the existing copy, or resend by hand with a new request id."
+                        )
+                    if copies and _dispatch_vendors is None:  # a fresh stamp could not match the copies still live
+                        raise ValueError(
+                            f"other copies of request {pc.meta_text(rid)} are still live and this one has no "
+                            "vendor stamp; "
+                            "nothing was published. Review it and resend by hand."
+                        )
                 if "supersedes" in meta and kind in work_tags.OPENERS:
                     work_tags.validate_replacement(
                         meta, sender, self.valid_messages(), (self.sole_lead(), self.operator_facing()),
+                        kind=kind, recipient=recipient, body=body, subject=subject,
                     )
                 if meta.get("external_deliverable") is True and kind in work_tags.OPENERS:
                     work_tags._external_opener(self, sender, kind, meta)
+                # Reset can remove preparation while this sender waits for publication.
+                # Compare identity, not size/mtime: the identity predates payload writing.
+                try:
+                    prepared_survived = _same_file(os.lstat(pending), pending_identity)
+                except FileNotFoundError:
+                    prepared_survived = False
+                if not prepared_survived:
+                    cause = (
+                        "The store was reset"
+                        if prepared_session != cfg.get("session_id")
+                        else "The store may have been reset"
+                    )
+                    raise PreparedMessageRefused(
+                        "The prepared message is missing or has changed while waiting to be published; "
+                        f"nothing was published. {cause}; send it again."
+                    )
+                claimed = None
+                if _requeue_source is not None:
+                    claimed = self._claim_requeue(
+                        _requeue_source, msg.id, str(cfg.get("session_id") or ""),
+                        **({"again_after": previous_requeue, "again_reason": _requeue_again}
+                           if _requeue_again is not None else {}),
+                    )
                 self._reserve_message_publication_sequence(
                     msg.id,
                     self.valid_messages(),
@@ -3923,6 +4168,8 @@ class Store:
                     # that block rename. Preserve the established direct-write
                     # fallback there; ordinary Windows/POSIX stays pre-staged.
                     _atomic_write_text(path, payload)
+                if claimed is not None:
+                    self._mark_requeue_published(claimed)
                 # Keep publication order and the monotonic owed-action projection
                 # under one ordering mutex.  A delayed eager hook must not let a
                 # later canonical message acquire an earlier reducer sequence.
@@ -3950,6 +4197,28 @@ class Store:
                 clear_terminal_awaits(self, request_id)
             except Exception as exc:  # noqa: BLE001 - observational cleanup only
                 _ = exc
+        try:
+            from agenttalk import lead_relay
+
+            waiting = list(dict.fromkeys(lead_relay._csv(msg.meta.get("waiting_on"))))
+            if waiting:
+                live = lead_relay.live_opener_ids(self.valid_messages())
+                missing = [value for value in waiting if value not in live]
+                for value in missing[:lead_relay.NOTICE_LIMIT]:
+                    _write_waiting_warning(
+                        f"agenttalk: warning: waiting_on value {pc.meta_text(value)} was not found in live history "
+                        "(not opened yet, archived, or not a request id); waiting_on asks the recipient for a "
+                        "later decision on the recipient's own request.")
+                if len(missing) > lead_relay.NOTICE_LIMIT:
+                    _write_waiting_warning(f"agenttalk: warning: {len(missing) - lead_relay.NOTICE_LIMIT} more "
+                                           "waiting_on values omitted.")
+        except Exception:  # noqa: BLE001 - best effort after durable publication
+            try:
+                if sys.stderr is not None:
+                    _write_waiting_warning("agenttalk: warning: could not check waiting_on against live history.")
+            # stderr may also be unavailable.
+            except Exception:  # noqa: BLE001, S110  # nosec B110
+                pass
         return msg
 
     def _operation_intent_path(self, sender: str, operation_nonce: str) -> Path:
@@ -4008,7 +4277,7 @@ class Store:
         path = self._operation_intent_path(sender, operation_nonce)
         try:
             value = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError, json.JSONDecodeError):
+        except (OSError, ValueError, json.JSONDecodeError, RecursionError):
             return None
         if (
             not isinstance(value, dict)
@@ -4356,6 +4625,11 @@ class Store:
             except json.JSONDecodeError as e:
                 invalid.append((p, p.stem, f"invalid JSON: {e}"))
                 continue
+            except RecursionError:
+                # Nested past what the parser can read (#874): invalid like any other unreadable file. The wording
+                # is fixed because the parser's own differs between Python versions.
+                invalid.append((p, p.stem, "invalid JSON: nested too deeply"))
+                continue
             try:
                 msg = Message.from_raw(data)
             except ValueError as e:
@@ -4593,7 +4867,7 @@ class Store:
             return empty
         try:
             data = json.loads(raw)
-        except (json.JSONDecodeError, ValueError):
+        except (json.JSONDecodeError, ValueError, RecursionError):
             return empty
         if not isinstance(data, dict) or not isinstance(data.get("messages"), dict):
             return empty
@@ -5025,6 +5299,231 @@ class Store:
         self.gc_attempts_below(agent, mid)
         return payload
 
+    # A requeue leaves one small record per dead letter, ``<sink>/<seat>/<id>.requeue-state`` (not ``.json``: an older
+    # reader counts any other ``.json`` there as a dead letter). It is claimed under the publication lock right before
+    # the publish, so a pause before that point cannot go stale (#706), and marked published right after it, under the
+    # same lock. A published record always refuses a repeat, wherever the copy has gone. A claimed one lets the repeat
+    # through only in the store session it was made in and with the copy found nowhere (quarantine included): then
+    # the first publish never happened. An intentional repeat also keeps its previous copy and reason in the claim,
+    # so an interrupted repeat cannot be mistaken for an unpublished first attempt.
+    def _requeue_state_path(self, agent: str, message_id: str) -> Path:
+        return self.dead_letter_dir / validate_agent_name(agent) / f"{message_id}.requeue-state"
+
+    def _write_requeue_state(self, agent: str, message_id: str, state: dict) -> None:
+        """Temporary file then rename, so a kill leaves the old record or none, never a partial one. Unlike the shared
+        writer it has no in-place fallback: where the rename is blocked this raises, and nothing is published."""
+        path = self._requeue_state_path(agent, message_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+        _write_text_exclusive(tmp, json.dumps({"schema_version": 1, **state}))
+        try:
+            _atomic._replace_with_retry(str(tmp), path)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+        _fsync_directory(path.parent)
+
+    def _read_requeue_state(self, agent: str, message_id: str) -> dict | None:
+        """The record, None when there is none. Anything unreadable or untrusted refuses, naming the path."""
+        path = self._requeue_state_path(agent, message_id)
+        try:
+            state = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise RequeueStateReadError(
+                f"{escape_controls(path)} cannot be read ({escape_controls(exc)}); nothing was published."
+            ) from exc
+        except ValueError as exc:
+            raise RequeueStateDamaged(
+                f"{escape_controls(path)} cannot be read ({escape_controls(exc)}); nothing was published."
+            ) from exc
+        except RecursionError as exc:  # nested too deeply to read: damaged like any other unreadable record (#874)
+            raise RequeueStateDamaged(
+                f"{escape_controls(path)} cannot be read (nested too deeply); nothing was published."
+            ) from exc
+        if not (
+            isinstance(state, dict)
+            and state.get("schema_version") == 1
+            and isinstance(state.get("requeued_as"), str)
+            and _ID_RE.match(state["requeued_as"])
+            and state["requeued_as"] != message_id
+            and state.get("state") in ("claimed", "published")
+            and isinstance(state.get("session_id"), str)
+            and _SESSION_ID_RE.match(state["session_id"])
+            and (
+                ("requeued_again" not in state and "requeued_again_after" not in state)
+                or (
+                    isinstance(state.get("requeued_again"), str)
+                    and bool(state["requeued_again"].strip())
+                    and isinstance(state.get("requeued_again_after"), str)
+                    and (state["requeued_again_after"] in ("none", "unreadable")
+                         or bool(_ID_RE.fullmatch(state["requeued_again_after"])))
+                )
+            )
+        ):
+            raise RequeueStateDamaged(
+                f"{escape_controls(path)} is damaged or not supported by this version; nothing was published."
+            )
+        return state
+
+    def _find_message(self, agent: str, msg_id: str) -> str | None:
+        """Where a message is now, looking in the order messages move so one mid-move is still found; None = nowhere.
+
+        An exact name is one stat. Only a miss lists a folder, to find a copy renamed after a name collision. Only a
+        missing path counts as "not there": any other read error is raised, never read as an absent copy."""
+
+        def names(folder: Path) -> list[str]:
+            try:
+                return os.listdir(folder)
+            except (FileNotFoundError, NotADirectoryError):
+                return []
+
+        def present(path: Path) -> bool:
+            try:
+                os.stat(path)
+            except (FileNotFoundError, NotADirectoryError):
+                return False
+            return True
+
+        def at(folder: Path, collided) -> bool:
+            return present(folder / f"{msg_id}.json") or any(
+                name.startswith(msg_id) and collided(name) for name in names(folder)
+            )
+
+        seat = validate_agent_name(agent)
+        if present(self.messages_dir / f"{msg_id}.json"):
+            return "live"
+        if at(self.dead_letter_dir / seat, _is_dead_letter_payload):
+            return "dead-lettered"
+        if at(self.compacted_dir, lambda name: ".json" in name):
+            return "compacted away"
+        if at(self.quarantine_dir, lambda name: ".json" in name):  # `prune --invalid`: X.json, or X.json.<timestamp>
+            return "quarantined"
+        archive = self.dir / "dead-letter-archive"
+        if any(at(archive / stamp / seat, _is_dead_letter_payload) for stamp in names(archive)):
+            return "purged"
+        archived = self.dir / "archived"  # `reset --archive` moves messages/ whole: archived/<session>/messages[.time]
+        # Only a folder named like a session id holds a reset's messages: `archived/compacted` (listed above) and
+        # anything else that is not session-shaped is skipped, so no folder is listed twice.
+        for session in (n for n in names(archived) if _SESSION_ID_RE.match(n)):
+            if any(
+                f.startswith("messages") and present(archived / session / f / f"{msg_id}.json")
+                for f in names(archived / session)
+            ):
+                return "archived by a reset"
+        return None
+
+    def _requeue_block(self, agent: str, dead_letter_id: str, session_id: str) -> tuple[str, str | None] | None:
+        """None when the dead letter may be requeued; else (why not, the copy to retry instead or None).
+
+        Never recursive: the copy named is looked at once, and so is the record of that copy."""
+        state = self._read_requeue_state(agent, dead_letter_id)
+        if state is None:
+            return None
+        earlier = state["requeued_as"]
+        where = self._find_message(agent, earlier)
+        if where is None:
+            if state["state"] == "claimed" and state["session_id"] == session_id:
+                previous = state.get("requeued_again_after", "none")
+                if previous == "none":
+                    return None  # No earlier copy, and this attempt was never published.
+                if previous == "unreadable":
+                    return ("the last attempt was not sent, but the earlier record could not be read; "
+                            "check the earlier work before sending again", None)
+                if self._find_message(agent, previous) is not None:
+                    return (f"the last attempt was not sent; an earlier copy {previous} was already sent", None)
+                return (f"the last attempt was not sent; an earlier copy {previous} may have been sent", None)
+            record = escape_controls(self._requeue_state_path(agent, dead_letter_id))
+            if state["state"] == "claimed" and "requeued_again" in state:
+                return (
+                    f"{record} says an intentional requeue as {earlier} was started in an earlier session; "
+                    "that copy is not anywhere the store keeps and the store cannot confirm publication",
+                    None,
+                )
+            if state["state"] == "published":
+                return (
+                    f"{record} names {earlier} as the copy this dead letter was requeued as, which the record says "
+                    "was published, and that copy is no longer anywhere the store keeps (a reset, a cleanup or a "
+                    "prune moved or removed it)",
+                    None,
+                )
+            return (
+                f"{record} says the requeue as {earlier} was started in an earlier session of the store (a reset "
+                "happened since) and that copy is not anywhere the store keeps; the store cannot tell whether it was "
+                "published",
+                None,
+            )
+        retry = None
+        sink = self.dead_letter_dir / validate_agent_name(agent)
+        if where == "dead-lettered" and (sink / f"{earlier}.json").is_file():
+            try:  # a copy is offered for retry only when it has not been requeued itself
+                if self._read_requeue_state(agent, earlier) is None:
+                    retry = earlier
+            except (OSError, ValueError):
+                pass
+        return f"this dead letter was already requeued as {earlier}, which is now {where}", retry
+
+    def _requeue_previous(self, agent: str, dead_letter_id: str) -> str:
+        try:
+            state = self._read_requeue_state(agent, dead_letter_id)
+        except RequeueStateDamaged:
+            return "unreadable"
+        if state is None:
+            return "none"
+        try:
+            if (state["state"] == "claimed" and "requeued_again_after" in state
+                    and state["session_id"] == str(self.load_config().get("session_id") or "")
+                    and self._find_message(agent, state["requeued_as"]) is None):
+                return state["requeued_again_after"]
+        except OSError as exc:
+            raise RequeueStateReadError(
+                f"could not check the earlier copy ({escape_controls(exc)}); nothing was published."
+            ) from exc
+        return state["requeued_as"]
+
+    def _claim_requeue(self, source: tuple[str, str], new_id: str, session_id: str,
+                       *, again_after: str | None = None, again_reason: str | None = None) -> tuple[str, str, dict]:
+        """Refuse a replay, else record this requeue as claimed before it is published."""
+        agent, dead_letter_id = source
+        self.requeue_mark_failure = None
+        try:
+            if again_after is not None and self._requeue_previous(agent, dead_letter_id) != again_after:
+                raise RequeueRefused("the earlier requeue changed while preparing; retry; nothing was published.")
+            try:
+                block = self._requeue_block(agent, dead_letter_id, session_id)
+            except RequeueStateDamaged:
+                if again_after is None:
+                    raise
+            else:
+                if block is not None and again_after is None:
+                    raise RequeueRefused(f"{block[0]}; nothing was published.", block[1], again_allowed=True)
+            claim = {"requeued_as": new_id, "session_id": session_id, "state": "claimed"}
+            if again_after is not None:
+                claim.update(requeued_again=again_reason, requeued_again_after=again_after)
+            self._write_requeue_state(agent, dead_letter_id, claim)
+        except OSError as exc:
+            hint = (
+                " If this host refuses file renames (the Codex workspace sandbox on Windows does), the record cannot "
+                "be kept safely here."
+                if isinstance(exc, PermissionError)
+                else ""
+            )
+            raise RequeueStateReadError(
+                f"could not check the earlier copy or update its record ({escape_controls(exc)}); nothing was "
+                f"published and no record was changed.{hint}"
+            ) from exc
+        return agent, dead_letter_id, claim
+
+    def _mark_requeue_published(self, claimed: tuple[str, str, dict]) -> None:
+        """Right after the publish, under the same lock. If the mark cannot be written the publish is not undone: the
+        record stays claimed and the failure is kept for the caller to report."""
+        agent, dead_letter_id, claim = claimed
+        try:
+            self._write_requeue_state(agent, dead_letter_id, {**claim, "state": "published"})
+        except OSError as exc:
+            self.requeue_mark_failure = str(exc)
+
     def dead_lettered_count(self, agent: str | None = None) -> int:
         """Count dead-lettered message payloads (excludes .deadletter.json sidecars)."""
         root = self.dead_letter_dir
@@ -5071,7 +5570,7 @@ class Store:
                         if isinstance(loaded, dict):
                             meta = loaded
                             meta_loaded = True
-                    except (OSError, ValueError):
+                    except (OSError, ValueError, RecursionError):  # RecursionError: nested too deeply (#874)
                         meta = {}
                 meta.setdefault("agent", d.name)
                 orig = meta.get("message_id")
@@ -5621,7 +6120,7 @@ class Store:
             return None
         try:
             data = json.loads(raw)
-        except (json.JSONDecodeError, ValueError):
+        except (json.JSONDecodeError, ValueError, RecursionError):
             return None
         if not isinstance(data, dict):
             return None
@@ -5719,7 +6218,7 @@ class Store:
         try:
             raw = path.read_text(encoding="utf-8").strip()
             data = json.loads(raw)
-        except (OSError, json.JSONDecodeError, ValueError):
+        except (OSError, json.JSONDecodeError, ValueError, RecursionError):
             return None
         return data if isinstance(data, dict) else None
 
@@ -5888,7 +6387,7 @@ class Store:
                         or path.stem != clean.get("wait_token")
                     ):
                         raise ValueError("invalid")
-                except (OSError, ValueError, json.JSONDecodeError):
+                except (OSError, ValueError, json.JSONDecodeError, RecursionError):
                     if len(problems) < _AWAIT_MAX_DIAGNOSTICS:
                         problems.append({"code": "await_record_invalid", "path": rel})
                     continue
@@ -5954,7 +6453,7 @@ class Store:
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
             return data if isinstance(data, dict) else None
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return None
 
     # ------------------------------------------------------ wrapper health
@@ -5988,7 +6487,7 @@ class Store:
             return None
         try:
             data = json.loads(raw)
-        except (json.JSONDecodeError, ValueError):
+        except (json.JSONDecodeError, ValueError, RecursionError):
             return None
         return data if isinstance(data, dict) else None
 
@@ -6043,7 +6542,7 @@ class Store:
             return None
         try:
             data = json.loads(p.read_text(encoding="utf-8").strip() or "null")
-        except (OSError, json.JSONDecodeError, ValueError):
+        except (OSError, json.JSONDecodeError, ValueError, RecursionError):
             return None
         if not isinstance(data, dict):
             return None
@@ -6399,7 +6898,7 @@ class Store:
             return None
         try:
             data = json.loads(p.read_text(encoding="utf-8").strip() or "null")
-        except (OSError, json.JSONDecodeError, ValueError):
+        except (OSError, json.JSONDecodeError, ValueError, RecursionError):
             return None
         return data if isinstance(data, dict) else None
 
@@ -6443,7 +6942,7 @@ class Store:
             return d
         try:
             data = json.loads(raw)
-        except (json.JSONDecodeError, ValueError):
+        except (json.JSONDecodeError, ValueError, RecursionError):
             return d
         if not isinstance(data, dict):
             return d
@@ -6508,7 +7007,7 @@ class Store:
             return None
         try:
             data = json.loads(raw)
-        except (json.JSONDecodeError, ValueError):
+        except (json.JSONDecodeError, ValueError, RecursionError):
             return None
         if not isinstance(data, dict):
             return None
@@ -7054,7 +7553,7 @@ class Store:
             return unusable_restart_request_marker()
         try:
             data = json.loads(raw)
-        except (json.JSONDecodeError, ValueError):
+        except (json.JSONDecodeError, ValueError, RecursionError):
             return unusable_restart_request_marker()
         if not isinstance(data, dict):
             return unusable_restart_request_marker()
@@ -7116,7 +7615,7 @@ class Store:
             return unusable_restart_request_marker()
         try:
             data = json.loads(raw)
-        except (json.JSONDecodeError, ValueError):
+        except (json.JSONDecodeError, ValueError, RecursionError):
             return unusable_restart_request_marker()
         from agenttalk import ephemeral as _eph
         if not isinstance(data, dict) or not _eph.is_safe_id(data.get("request_id")):
@@ -7157,6 +7656,10 @@ class Store:
         try:
             data = json.loads(self._stand_down_path(agent).read_text(encoding="utf-8"))
         except FileNotFoundError:
+            return []
+        except RecursionError as exc:  # nested too deeply: damaged, like any other bad file
+            if strict:
+                raise ValueError("stand-down file is nested too deeply") from exc
             return []
         except (OSError, ValueError):
             if strict:
@@ -7216,7 +7719,7 @@ class Store:
     def read_gateway_held(self, agent: str) -> str | None:
         try:
             data = json.loads(self._gateway_held_path(agent).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return None
         head = data.get("head_id") if isinstance(data, dict) else None
         return head if isinstance(head, str) and head else None
@@ -7249,7 +7752,7 @@ class Store:
         try:
             data = json.loads((self.state_dir / f"{agent}.wrapper-session.json")
                               .read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return None
         if not isinstance(data, dict) or data.get("fresh_request_outcome") != "applied":
             return None
@@ -7274,7 +7777,7 @@ class Store:
         try:
             data = json.loads((self.state_dir / f"{agent}.wrapper-session.json")
                               .read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return None
         if not isinstance(data, dict) or not data.get("fresh_request_id"):
             return None
@@ -8079,7 +8582,7 @@ class Store:
             return {}
         try:
             data = json.loads(raw)
-        except (json.JSONDecodeError, ValueError):
+        except (json.JSONDecodeError, ValueError, RecursionError):
             return {}
         return data if isinstance(data, dict) else {}
 
@@ -8127,35 +8630,50 @@ class Store:
     def read_capacity(self, agent: str) -> dict | None:
         """Return ``agent``'s published snapshot dict, or None if
         absent/empty/corrupt. Never raises."""
+        return self._read_capacity_file(agent)[0]
+
+    def _read_capacity_file(self, agent: str) -> tuple[dict | None, bool]:
+        """(snapshot, unreadable): ``unreadable`` is True when the file is there with
+        content but cannot be used (damaged, not text, nested too deeply, not an object).
+        An absent or empty file is just "no reading", not unreadable; a file that is there but
+        cannot be opened (no access, a folder in its place) is unreadable. Never raises."""
         p = self.state_dir / f"{agent}.capacity.json"
-        if not p.exists():
-            return None
-        try:
+        try:  # no separate exists(): it can hide or raise a stat error, and so call a locked file "absent"
             raw = p.read_text(encoding="utf-8").strip()
-        except OSError:
-            return None
+        except FileNotFoundError:  # no file: just no reading
+            return None, False
+        except (OSError, ValueError):  # cannot be read (no access...) or the bytes are not text
+            return None, True
         if not raw:
-            return None
+            return None, False
         try:
             d = json.loads(raw)
-        except (json.JSONDecodeError, ValueError):
-            return None
-        return d if isinstance(d, dict) else None
+        except (ValueError, RecursionError):  # JSONDecodeError is a ValueError; #871: too deeply nested
+            return None, True
+        return (d, False) if isinstance(d, dict) else (None, True)
+
+    def read_capacities_checked(self) -> tuple[dict[str, dict], list[str]]:
+        """Like ``read_all_capacities``, plus the sorted agent names whose file is there but
+        cannot be read, so a caller can say so instead of silently losing the reading."""
+        out: dict[str, dict] = {}
+        unreadable: list[str] = []
+        if not self.state_dir.is_dir():
+            return out, unreadable
+        suffix = ".capacity.json"
+        for p in sorted(self.state_dir.glob(f"*{suffix}")):
+            agent = p.name[: -len(suffix)]
+            d, bad = self._read_capacity_file(agent)
+            if d is not None:
+                out[agent] = d
+            elif bad:
+                unreadable.append(agent)
+        return out, unreadable
 
     def read_all_capacities(self) -> dict[str, dict]:
         """All published snapshots keyed by agent (derived from the state dir,
         so a retired/forgotten agent's stale file still surfaces). Skips
         absent/corrupt files."""
-        out: dict[str, dict] = {}
-        if not self.state_dir.is_dir():
-            return out
-        suffix = ".capacity.json"
-        for p in sorted(self.state_dir.glob(f"*{suffix}")):
-            agent = p.name[: -len(suffix)]
-            d = self.read_capacity(agent)
-            if d is not None:
-                out[agent] = d
-        return out
+        return self.read_capacities_checked()[0]
 
     # ----------------------------------------- wrapper runtime (v0.75.0)
     #
@@ -8201,7 +8719,7 @@ class Store:
             return None
         try:
             d = json.loads(raw)
-        except (json.JSONDecodeError, ValueError):
+        except (json.JSONDecodeError, ValueError, RecursionError):
             return None
         if not isinstance(d, dict):
             return None
@@ -8288,7 +8806,7 @@ class Store:
             return {}
         try:
             data = json.loads(raw)
-        except (json.JSONDecodeError, ValueError):
+        except (json.JSONDecodeError, ValueError, RecursionError):
             return {}
         return data if isinstance(data, dict) else {}
 
@@ -8964,7 +9482,7 @@ def validate_rescind(
     if not thread:
         raise ValueError(
             f"no thread with request_id {request_id!r} is visible — check the id "
-            f"(agenttalk threads --for {sender}) and that you are on the right --root"
+            f"({pc.cmd('agenttalk threads --for {n}', n=sender)}) and that you are on the right --root"
         )
     openers = [m for m in thread if m.kind in OPENER_KINDS]
     if not openers:

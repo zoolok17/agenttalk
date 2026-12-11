@@ -1,6 +1,6 @@
 ---
 description: Before major work starts, ask an independent agent whether it should be done at all. Send a blind brief (outcome, trigger, size - never the pitch), get a typed verdict (proceed / reshape / probe / replace / defer / stop / unassessed), and record what you did with it. Use before dispatching, proposing or starting major work, whoever asked for it.
-reviewed-against: "0.92"
+reviewed-against: "0.105"
 ---
 
 # /agenttalk.challenge - Should this work be done at all?
@@ -53,6 +53,19 @@ binds: a reused stop is still stopped unless the operator overrode it, a
 defer still waits for its trigger, a probe still has to be run.
 Re-challenge when the objective, risk class or a binding constraint
 changes, or the cost grows by more than 25%.
+
+**Drift visibility (#923; advisory, the task command only warns on stderr).** Record
+`challenge=exempt:<id>` with `<id>` one of `failing-repro-fix`, `review-ordered-fix`,
+`checklist-release`, `rollback`, `revert`, `docs-only`, `operator-waiver`,
+`incident-containment` (an optional note may follow a second colon); any other exemption is
+flagged. The challenge reference must resolve to a verdict stamped before the order: a request
+without a verdict, an unusable or late verdict, or an id the store cannot find is flagged. Put
+`allowance=<N>h` on the first order of a work item (the first valid value is the agreed one;
+later values are shown, never applied). After two fix rounds (a round is one distinct
+`work_cycle`/`work_round` pair) or past the allowance, every further order under that work
+item carries `decision=narrow|stop|continue` and `decision_reason=<why>`. A reshape names what
+it leaves out. A broadcast of kind task is not checked in this slice;
+The overview command with `--drift` shows the picture.
 
 ## Requester
 

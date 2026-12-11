@@ -28,8 +28,8 @@ Work the checklist top to bottom; don't skip the AFTER gate.
       `security-note: no trust boundary - <reason>`. A project's own boundaries and rules
       come from its brief or docs.
 - [ ] If the assignment carries `lane_id`, run
-      `python -m agenttalk lane workspace --id <lane_id>` and work only in that
-      path. If no workspace resolves, STOP and ask the lead; never create or
+      `agenttalk lane workspace --id <lane_id>` and work only in that
+      path. When `AGENTTALK_PY` is set (the seat's pinned runtime), run agenttalk commands with `"$AGENTTALK_PY" -I -m agenttalk` in Bash or `& "$env:AGENTTALK_PY" -I -m agenttalk` in PowerShell; otherwise use the form your project's agent manual gives (`python -I -m agenttalk` under Codex, `agenttalk` elsewhere). If no workspace resolves, STOP and ask the lead; never create or
       reuse your own git worktree.
 - [ ] Restate the task as the **smallest concrete outcome**. List what is explicitly
       OUT of scope: no speculative features, flags, config knobs, or abstractions
@@ -37,6 +37,7 @@ Work the checklist top to bottom; don't skip the AFTER gate.
 - [ ] Read the target file **plus 1–2 neighbors**. Note the naming style,
       error-handling pattern, formatter/linter config, and test layout. Match them —
       inconsistency is the top agent failure mode.
+- [ ] If the project has a profile ([profile reference](../_shared/references/project-profile.md)) and your change adds production behaviour (a new function, class, module or cross-area import), read its placement and dependency rows first and write one handoff line: `placement: <row id>` or `profile silent: <what is missing>`. Edits inside existing functions, documentation-only and test-only changes skip this. The code's existing conventions win over the profile's reader note.
 - [ ] Search for code that already does part of the job and **reuse/extend it**
       rather than adding a parallel implementation.
 - [ ] Find the project's build/test/lint commands in `AGENTS.md` / `CLAUDE.md`
@@ -80,6 +81,17 @@ Work the checklist top to bottom; don't skip the AFTER gate.
 - [ ] **Design it twice**: for any non-trivial implementation, sketch one alternative
       and pick deliberately. Build in small increments and sanity-check each.
 
+- [ ] **Misleading success** (only for a check, gate, test, validation or workflow step
+      that you add or change): look for one plausible way someone could follow the visible
+      instructions, or get a passing result, while the intended outcome is still unmet (a
+      mistake, a stale input or a shortcut all count; no guess about anyone's motive is
+      needed). If your change already closes it, or you find none after a bounded look, say
+      in the handoff what you inspected and why it covers the outcome. If a gap is left, make
+      the correct path the simpler one or add one proportionate check on that outcome. If no
+      tool can enforce it, say in the handoff what still needs a person's judgment; that is a
+      valid result. A refusal your change adds must still let legitimate work through and say
+      how to proceed.
+
 ## AFTER — verify (mandatory gate, not optional)
 - [ ] Add the security lines to the handoff ([secure coding
       rules](../_shared/references/secure-coding.md), step 3): one form per line, and an
@@ -108,3 +120,5 @@ Required fields:
 - `residual_risk`
 - `required_review_lenses`
 - `evidence`
+
+For a deliberately selected source checkout, use -m agenttalk without -I and set PYTHONPATH to its src folder. This source mode can load local modules.

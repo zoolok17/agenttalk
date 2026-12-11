@@ -28,6 +28,8 @@ from fractions import Fraction
 from pathlib import Path
 
 from agenttalk import __version__
+from agenttalk import printed_commands as pc
+from agenttalk import git_index_safety as index_safety
 from agenttalk import avatars as avatar_mod
 from agenttalk import health as health_schema
 from agenttalk import store as store_mod
@@ -42,8 +44,11 @@ from agenttalk.store import (
     LEAD_LOOP_REMINDER_AFTER_DEFAULT,
     OPENER_KINDS,
     Message,
+    RequeueRefused,
+    PreparedMessageRefused,
     Store,
     _owner_identity_gone,
+    escape_controls,
     find_root,
     find_stores_upward,
     validate_agent_name,
@@ -62,6 +67,7 @@ from agenttalk import codex_config as cxc
 from agenttalk import doctor as dr
 from agenttalk import gates as gate_mod
 from agenttalk import reply_transport
+from agenttalk import lane_occupancy
 from agenttalk import lanes as lane_mod
 from agenttalk import install_skills as iskl
 from agenttalk import lead_loop_runtime
@@ -278,6 +284,29 @@ def _refuse_bad_work_tags(command: str, kind: str, meta: dict) -> int | None:
     return None
 
 
+def _raw_meta_values(items: list[str] | None, key: str) -> list[str]:
+    """Every value supplied for ``key`` with --meta, exactly as typed: _parse_meta trims key and value, so a new id
+    must be judged here, before that, or `id` with a trailing newline would be stored as a different id."""
+    return [v for k, _eq, v in (item.partition("=") for item in items or []) if _eq and k.strip() == key]
+
+
+def _refuse_bad_new_request_id(
+    command: str, kind: str, meta: dict, raw_items: list[str] | None = None
+) -> int | None:
+    """#727: an operation that OPENS a new request (a send, propose, task, escalate or opening reply of an opener
+    kind) with a request id supplied by the caller must use an id of the new-id shape. What counts is what the
+    operation does, not its command name: send --kind message answering an old question, requeue, retry and
+    broadcast --resume carry an id that is already stored (any shape) and are never checked here."""
+    if kind not in store_mod.OPENER_KINDS or "request_id" not in meta:
+        return None
+    for supplied in _raw_meta_values(raw_items, "request_id") or [meta["request_id"]]:
+        text = pc.new_id_refusal(command, supplied)
+        if text is not None:
+            sys.stderr.write(text + "\n")
+            return 2
+    return None
+
+
 def _maybe_autogen_request_id(kind: str, meta: dict) -> str | None:
     """Mint a `request_id` into ``meta`` for thread-opening kinds if absent,
     returning the minted id, or ``None`` if nothing was minted (unknown kind, or
@@ -474,7 +503,7 @@ def _ensure_in_roster(name: str, roster: list[str] | None, *, label: str) -> Non
         sys.exit(2)
 
 
-def _thread_row_for(store: Store, agent: str, rid: str):
+def _thread_row_for(store: Store, agent: str, rid: str, messages=None):
     """The derived thread row for one rid from ``agent``'s perspective,
     computed ACK-INDEPENDENTLY (empty ``closed_rids``).
 
@@ -485,12 +514,90 @@ def _thread_row_for(store: Store, agent: str, rid: str):
     derivation is a pure function; no cursor/threadstate writes.
     """
     rows = th.derive_threads(
-        store.valid_messages(), agent=agent, cursor="", closed_rids=set(),
+        store.valid_messages() if messages is None else messages, agent=agent, cursor="", closed_rids=set(),
     )
     for t in rows:
         if t.request_id == rid:
             return t
     return None
+
+
+def _replacement_notes(messages, agent):
+    """Find unambiguous open replacement chains without using a seat's acknowledgements."""
+    from agenttalk import work_tags
+
+    openers = {}
+    children = {}
+    for message in messages:
+        if message.kind not in work_tags.OPENERS:
+            continue
+        rid = message.meta.get("request_id")
+        if isinstance(rid, str):
+            openers.setdefault(rid, []).append(message)
+        target = message.meta.get("supersedes")
+        if isinstance(target, str):
+            children.setdefault(target, []).append(message)
+    rows_by_recipient = {}
+
+    def is_open(opener):
+        recipient = opener.recipient
+        if recipient not in rows_by_recipient:
+            rows_by_recipient[recipient] = {
+                row.request_id: row for row in th.derive_threads(
+                    messages, agent=recipient, cursor="\uffff", closed_rids=set())
+            }
+        row = rows_by_recipient[recipient].get(opener.meta.get("request_id"))
+        return row is not None and row.state in ("owed-inbound", "open-outbound")
+
+    notes = {}
+    for rid, copies in openers.items():
+        if (rid not in children or len(copies) != 1
+                or agent not in (copies[0].sender, copies[0].recipient) or not is_open(copies[0])):
+            continue
+        ancestor, ancestors = copies[0], {rid}
+        while ancestor.meta.get("supersedes") is not None:
+            parent = ancestor.meta["supersedes"]
+            if (not isinstance(parent, str) or parent in ancestors or len(openers.get(parent, [])) != 1
+                    or len(children.get(parent, [])) != 1):
+                break
+            try:
+                work_tags.replacement_target(ancestor.meta, openers[parent])
+            except (TypeError, ValueError):
+                break
+            ancestors.add(parent)
+            ancestor = openers[parent][0]
+        else:
+            ancestor = None
+        if ancestor is not None:
+            continue
+        node, seen = rid, {rid}
+        while node in children:
+            successors = children[node]
+            if len(successors) != 1:
+                break
+            next_opener = successors[0]
+            next_id = next_opener.meta.get("request_id")
+            if not isinstance(next_id, str) or next_id in seen or len(openers.get(next_id, [])) != 1:
+                break
+            try:
+                work_tags.replacement_target(next_opener.meta, openers.get(node, []))
+            except (TypeError, ValueError):
+                break
+            node = next_id
+            seen.add(node)
+        else:
+            if node != rid and is_open(openers[node][0]):
+                end = openers[node][0]
+                if copies[0].sender == agent:
+                    notes[rid] = (f"replaced by {pc.meta_text(node)} for {pc.line(end.recipient)} "
+                                  "(not cancelled; rescind it if the old work must stop)")
+                elif end.recipient == agent:
+                    notes[rid] = (f"replaced by {pc.meta_text(node)} "
+                                  "(not cancelled; ask the requester or answer the new request)")
+                else:
+                    notes[rid] = (f"replaced by {pc.meta_text(node)} for {pc.line(end.recipient)} "
+                                  "(not cancelled; ask the requester)")
+    return notes
 
 
 def _reply_in_flight(store: Store, t) -> bool:
@@ -544,7 +651,7 @@ def _init_load_packs(store: Store) -> None:
             continue
         count = len(report.published) + len(report.updated) + len(report.unchanged)
         print(f"  packs:      {name} v{report.version} ({count} lessons; turn off with --no-packs "
-              f"or `agenttalk knowledge pack unload {name}`)")
+              f"or `{pc.cmd('agenttalk knowledge pack unload {n}', n=name)}`)")
 
 
 def cmd_init(args: argparse.Namespace) -> int:
@@ -567,7 +674,11 @@ def cmd_init(args: argparse.Namespace) -> int:
                 f"agenttalk init: the store at {root} already exists, and this shell only "
                 f"inherited it through AGENTTALK_ROOT, so nothing was changed.\n"
                 f"  For a throwaway store to try commands in: agenttalk scratch store\n"
-                f"  To re-init that store on purpose: agenttalk --root {root} init ...\n")
+                "  To re-init that store on purpose: "
+                + pc.cmd("agenttalk --root {r} init ...", r=str(root), shown_limit=pc.PATH_SHOWN_MAX_CHARACTERS,
+                         lookup="the project folder is the one this shell inherited through AGENTTALK_ROOT",
+                         source="is the store folder named in the first line above")
+                + "\n")
             return 2
     else:
         root = Path.cwd().resolve()
@@ -804,7 +915,7 @@ def _gather_status(store: Store) -> dict:
         store, now.timestamp(), sup_cfg)
     agents = []
     conv_settings = convsize.load_settings(store.dir)
-    capacities = store.read_all_capacities()
+    capacities, unreadable_capacities = store.read_capacities_checked()
     for a in cfg.get("agents", []):
         hb = store.read_heartbeat(a)
         if hb is None:
@@ -953,9 +1064,12 @@ def _gather_status(store: Store) -> dict:
         coordination = {"items": [], "diagnostics": []}
     coordination_items = coordination.get("items") or []
     operator_questions = th.pending_operator_questions(store, valid, now=now)
+    no_sign = {r["name"] for r in agents if not _seat_left_a_sign(store, r["name"], by_sender.get(r["name"]))}
     warnings = (
-        _status_warnings(agents) + _thread_warnings(store, cfg, valid_msgs=valid, operator_questions=operator_questions)
+        _status_warnings(agents, no_sign)
+        + _thread_warnings(store, cfg, valid_msgs=valid, operator_questions=operator_questions)
         + supervisor_warnings
+        + _unreadable_capacity_warnings(unreadable_capacities)
     )
     for item in coordination_items:
         reason = item.get("reason") if isinstance(item, dict) else None
@@ -1028,11 +1142,63 @@ def _lead_chat_status(store: Store) -> dict:
     }
 
 
-def _status_warnings(agents: list[dict]) -> list[str]:
+def _seat_left_a_sign(store: Store, name: str, sent: list[Message] | None) -> bool:
+    """Any recorded sign the seat ran here (#716): it sent a message, or it wrote a heartbeat, waiting or health file,
+    or a nonempty cursor file.
+
+    The files count even when torn or unparsable (they read as nothing, but the seat wrote them); `Store.cursor()`
+    reads a truncated cursor as "", yet that file is a sign. The empty cursor file the store itself writes for a new
+    seat (a zero-byte file) is not, even when it cannot be read; blank whitespace is. A capacity snapshot is not: the
+    seat's row shows it, but anyone can publish one for a seat (`capacity refresh --for`). No sign is not proof that
+    it never ran: a seat that reads with plain `recv` leaves none.
+
+    The name becomes part of a file name, so it is checked first. A name the store could never have written files
+    for is not looked up: it counts as a sign, which keeps the older, more cautious status wording."""
+    try:
+        safe = validate_agent_name(name)
+    except ValueError:
+        return True
+    files = {kind: store.state_dir / f"{safe}.{kind}" for kind in ("cursor", "heartbeat", "waiting", "health.json")}
+    try:
+        if files["cursor"].read_text(encoding="utf-8"):  # raw, not stripped: see above
+            return True
+    except FileNotFoundError:
+        pass
+    except OSError:  # it is there but cannot be read (a sharing lock, a changed permission): its size says
+        try:
+            if files["cursor"].stat().st_size > 0:  # something wrote it
+                return True
+        except OSError:  # nothing is known about it: keep the older, more cautious wording
+            return True
+        # zero bytes: the empty file `Store.init()` writes for every new seat, which is no sign (#726)
+    return bool(sent) or any(files[kind].exists() for kind in ("heartbeat", "waiting", "health.json"))
+
+
+def _drain_advice(name: str) -> str:
+    """What `drain` does and who should run it (#726): it is not a repair anyone can run for another seat."""
+    return (
+        f"`{pc.cmd('agenttalk drain --for {n}', n=name)}` reads and consumes the messages for whoever runs it, "
+        f"so only {name} itself, or someone who will hand the messages on, should run it."
+    )
+
+
+def _unreadable_capacity_warnings(names: list[str]) -> list[str]:
+    """One plain line per capacity reading that is there but cannot be read (#871), so a skipped file is
+    a stated fact and not a silent gap. The name comes from a file name, so it is shown escaped."""
+    return [
+        f"the capacity reading for {pc.line(name)} could not be read (damaged or nested too deeply) and was "
+        f"skipped; the seat can publish a new one with "
+        f"`{pc.cmd('agenttalk capacity refresh --for {n}', n=name)}`"
+        for name in names
+    ]
+
+
+def _status_warnings(agents: list[dict], no_sign: frozenset[str] | set[str] = frozenset()) -> list[str]:
     """Actionable diagnostics derived from the per-agent status rows.
 
     An agent with unread but a never-set cursor has been reading with plain
-    ``recv`` (or not at all), so its read state is a lie. Coordination stalls
+    ``recv`` (or not at all), so its read state is a lie. With no recorded sign that it ever ran, it may also
+    simply not have started: the warning then names both. Coordination stalls
     come only from the explicit-edge detector; generic concurrent waiters are
     healthy idle and never imply deadlock.
     """
@@ -1040,10 +1206,23 @@ def _status_warnings(agents: list[dict]) -> list[str]:
     for a in agents:
         if a["unread"] > 0 and not a["cursor"]:
             n = a["unread"]
+            if a["name"] in no_sign:
+                name = a["name"]
+                warnings.append(
+                    f"{name}: {n} unread, no saved acknowledgement (no cursor) and no recorded sign that it has run. "
+                    "Possible causes include: it has not started yet; it reads with `recv` without --ack; its records "
+                    f"were moved or removed. {_drain_advice(name)}"
+                    + (  # #726: the row shows a snapshot, so say why the line above still stands
+                        " Its capacity snapshot is not counted as a sign that it ran, because anyone can publish one "
+                        f"for a seat (`{pc.cmd('agenttalk capacity refresh --for {n}', n=name)}`)."
+                        if a.get("capacity")
+                        else ""
+                    )
+                )
+                continue
             warnings.append(
                 f"{a['name']}: {n} unread but cursor=(none) — never acked. "
-                f"It is likely peeking with `recv`; run "
-                f"`agenttalk drain --for {a['name']}` to consume + advance."
+                f"It is likely peeking with `recv`. {_drain_advice(a['name'])}"
             )
     return warnings
 
@@ -1211,6 +1390,22 @@ def _compact_config(cfg: dict) -> dict:
     return out
 
 
+def _keep_count_setting(value: object) -> int | None:
+    """The saved ``compact.keep_count`` as a count, or None when it cannot be used.
+
+    Read through ``int()`` as before, so 2.5 is 2, "5" is 5 and True is 1. Not usable: a value ``int()`` cannot
+    read, a negative one, and any value ``int()`` turns into 0 unless it is a plain number 0. That last rule is
+    what stops -0.5, 0.5 and False from becoming "no count-based minimum" by accident."""
+    try:
+        count = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    plain_number = isinstance(value, (int, float)) and not isinstance(value, bool)
+    if count < 0 or (count == 0 and not (plain_number and value == 0)):
+        return None
+    return count
+
+
 def _parse_ts(ts: str) -> datetime | None:
     """Parse a message ``ts`` to an aware datetime, or None if unparseable."""
     if not isinstance(ts, str) or not ts:
@@ -1302,7 +1497,14 @@ def _compute_keep_floor(store: Store, cfg: dict, *, keep_count: int,
     # keeptail: keep newest keep_count AND everything younger than keep_age
     # (the UNION => the lower of the two boundaries).
     ids = sorted(m.id for m in msgs)
-    count_floor = "" if len(ids) <= keep_count else ids[len(ids) - keep_count]
+    # keep_count 0 = no count-based minimum (None skips this part; "" would mean keep everything). A negative
+    # count is refused by `compact` before it gets here; the "" is the fail-safe for any other caller.
+    if keep_count < 0:
+        count_floor = ""
+    elif keep_count == 0:
+        count_floor = None
+    else:
+        count_floor = "" if len(ids) <= keep_count else ids[len(ids) - keep_count]
     cutoff = now - timedelta(days=keep_age_days)
     young = [m.id for m in msgs
              if (_parse_ts(m.ts) is not None and _parse_ts(m.ts) >= cutoff)]
@@ -1359,7 +1561,10 @@ def _maybe_auto_compact(store: Store, *, now_epoch: float) -> None:
             if (isinstance(last, (int, float))
                     and now_epoch - last < float(cc["min_interval_seconds"])):
                 return
-        res = _run_compaction(store, cfg, keep_count=int(cc["keep_count"]),
+        keep_count = _keep_count_setting(cc["keep_count"])
+        if keep_count is None:  # an unusable saved count keeps everything
+            return
+        res = _run_compaction(store, cfg, keep_count=keep_count,
                               keep_age_days=float(cc["keep_age_days"]),
                               dry_run=False)
         if res["archived"]:
@@ -1378,8 +1583,14 @@ def cmd_compact(args: argparse.Namespace) -> int:
         sys.stderr.write(f"agenttalk: {e}\n")
         return 2
     cc = _compact_config(cfg)
-    keep_count = (args.keep_count if args.keep_count is not None
-                  else int(cc["keep_count"]))
+    # Refused before any lock or move; the flag wins over the saved value, so a good flag works past a bad setting.
+    keep_count = args.keep_count if args.keep_count is not None else _keep_count_setting(cc["keep_count"])
+    if keep_count is None or keep_count < 0:
+        where = "--keep-count" if args.keep_count is not None else "the configured compact.keep_count"
+        got = args.keep_count if args.keep_count is not None else repr(cc["keep_count"])
+        sys.stderr.write(f"agenttalk compact: {where} must be a whole number, 0 or more (got {got}); "
+                         "nothing was changed.\n")
+        return 2
     keep_age = (args.keep_age_days if args.keep_age_days is not None
                 else float(cc["keep_age_days"]))
     res = _run_compaction(store, cfg, keep_count=keep_count,
@@ -1448,12 +1659,12 @@ def _thread_warnings(
                                  grouped=grouped)
         waiting = [t for t in rows if t.state == "reply-waiting"]
         if waiting:
-            ids = ", ".join(t.request_id for t in waiting[:3])
+            ids = ", ".join(pc.meta_text(t.request_id) for t in waiting[:3])
             more = "" if len(waiting) <= 3 else f" (+{len(waiting) - 3} more)"
             out.append(
                 f"{a}: {len(waiting)} unconsumed response(s) in inbox "
-                f"[{ids}{more}] — run `agenttalk drain --for {a}` then act "
-                f"(see `agenttalk threads --for {a}`)."
+                f"[{ids}{more}] — run `{pc.cmd('agenttalk drain --for {n}', n=a)}` then act "
+                f"(see `{pc.cmd('agenttalk threads --for {n}', n=a)}`)."
             )
         stale = [
             t for t in rows
@@ -1468,13 +1679,13 @@ def _thread_warnings(
         if stale:
             t0 = stale[0]
             if t0.is_broadcast:
-                who = f"{len(t0.pending)}/{len(t0.audience)} ({', '.join(t0.pending)})"
+                who = f"{len(t0.pending)}/{len(t0.audience)} ({pc.line(', '.join(t0.pending))})"
             else:
-                who = t0.peer
+                who = pc.line(t0.peer)
             out.append(
-                f"{a}: outbound {t0.opener_kind} {t0.request_id} still "
+                f"{a}: outbound {t0.opener_kind} {pc.meta_text(t0.request_id)} still "
                 f"awaiting {who} after {_age_span(t0.age_seconds)} — "
-                f"check `agenttalk threads --for {a}`."
+                f"check `{pc.cmd('agenttalk threads --for {n}', n=a)}`."
             )
         # #18: stale pending escalations are operator questions nobody is
         # answering — the loudest possible diagnostic, addressed to the
@@ -1488,7 +1699,7 @@ def _thread_warnings(
                 and t.age_seconds > OPEN_OUTBOUND_STALE_SECONDS
             ]
             if stale_esc:
-                ids = ", ".join(t.request_id for t in stale_esc[:3])
+                ids = ", ".join(pc.meta_text(t.request_id) for t in stale_esc[:3])
                 out.append(
                     f"{a}: {len(stale_esc)} operator escalation(s) pending "
                     f"past {_age_span(OPEN_OUTBOUND_STALE_SECONDS)} "
@@ -1518,11 +1729,12 @@ def _thread_warnings(
                         break
                 missed = [x for x in planned if x not in trow.audience]
                 out.append(
-                    f"{a}: incomplete fan-out {trow.request_id} - "
+                    f"{a}: incomplete fan-out {pc.meta_text(trow.request_id)} - "
                     f"{len(trow.audience)}/{trow.batch_total} copies exist"
-                    + (f", missed: {', '.join(missed)}" if missed else "")
-                    + f". Recover with `agenttalk broadcast --from {a} "
-                      f"--resume {trow.request_id}`, or rescind the thread."
+                    + (f", missed: {pc.line(', '.join(missed))}" if missed else "")
+                    + ". Recover with `"
+                    + pc.cmd("agenttalk broadcast --from {n} --resume {r}", n=a, r=trow.request_id)
+                    + "`, or rescind the thread."
                 )
     if pending_escalations_exist and liaison is None:
         out.append(
@@ -1561,8 +1773,9 @@ def cmd_threads(args: argparse.Namespace) -> int:
     store = _get_store(args)
     cfg = store.load_config()
     agent = _resolve_self(args.agent, roster=cfg.get("agents") or [])
+    messages = store.valid_messages()
     all_rows = th.derive_threads(
-        store.valid_messages(), agent=agent, cursor=store.cursor(agent),
+        messages, agent=agent, cursor=store.cursor(agent),
         closed_rids=_closed_rids(store, agent),
         retired=set(store.retired_agents()),
     )
@@ -1602,29 +1815,32 @@ def cmd_threads(args: argparse.Namespace) -> int:
         "closed": "closed       ",
         "closed-superseded": "SUPERSEDED   ",
     }
+    replacement_notes = _replacement_notes(messages, agent)
     for t in shown:
         age = _format_age(t.age_seconds) if t.age_seconds is not None else "?"
         flag = " (unread)" if t.unread else ""
-        subj = f'  "{t.subject}"' if t.subject else ""
+        subj = f'  "{pc.line(t.subject)}"' if t.subject else ""
         bcast = ""
         if t.is_broadcast:
             bcast = f"  responded={len(t.responded)}/{len(t.audience)}"
             if t.pending:
-                bcast += f" pending=[{', '.join(t.pending)}]"
+                bcast += f" pending=[{pc.line(', '.join(t.pending))}]"
         extra = ""
         if t.state == "closed-superseded":
-            extra = f"  rescinded-by={t.rescinded_by}"
+            extra = f"  rescinded-by={pc.line(str(t.rescinded_by))}"
         if t.is_broadcast and t.responded_na:
-            extra += f"  na=[{', '.join(t.responded_na)}]"
+            extra += f"  na=[{pc.line(', '.join(t.responded_na))}]"
         if t.na_response:
             extra += "  (n/a)"
         if t.needs_operator:
             extra += f"  operator={t.operator_state}"
         if t.state == "open-outbound" and _reply_in_flight(store, t):
             extra += "  (reply in flight)"
+        if t.request_id in replacement_notes:
+            extra += f"  {replacement_notes[t.request_id]}"
         print(
-            f"  [{label.get(t.state, t.state)}] {t.request_id:<16} "
-            f"{t.opener_kind:<15} peer={t.peer:<10} age={age:<8}{subj}{flag}{bcast}{extra}"
+            f"  [{label.get(t.state, t.state)}] {pc.meta_text(t.request_id):<16} "
+            f"{t.opener_kind:<15} peer={pc.line(t.peer):<10} age={age:<8}{subj}{flag}{bcast}{extra}"
         )
     return 0
 
@@ -1634,6 +1850,15 @@ def cmd_overview(args: argparse.Namespace) -> int:
     from agenttalk import overview as overview_mod
 
     store = _get_store(args)
+    if args.drift:
+        from agenttalk import drift
+
+        rep = drift.report(store.valid_messages(), since=args.since)
+        if args.json:
+            print(json.dumps(rep, indent=2, ensure_ascii=False))
+        else:
+            sys.stdout.write(drift.render_report(rep))
+        return 0
     data = overview_mod.gather(store, label=store.root.name or str(store.root),
                                enable_budget=args.enable_budget)
     if args.json:
@@ -1643,30 +1868,142 @@ def cmd_overview(args: argparse.Namespace) -> int:
     return 0
 
 
+def _groupable_capacity_account(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch(
+        r"(?:claude|codex|ovh-qwen):[^:]*:home-[0-9a-f]{8}", value
+    ) is not None
+
+
+def _status_redact_home(value, *, root=None, project_id=None):
+    """Hide known personal values in status text, including nested diagnostics."""
+    if isinstance(value, dict):
+        return {key: _status_redact_home(item, root=root, project_id=project_id) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_status_redact_home(item, root=root, project_id=project_id) for item in value]
+    if not isinstance(value, str):
+        return value
+
+    home = os.path.expanduser("~")
+    home_stripped = home.rstrip("\\/")
+    if not home_stripped or home_stripped == "~" or re.fullmatch(r"[a-zA-Z]:", home_stripped):
+        home = ""
+    local = os.environ.get("LOCALAPPDATA", "") if os.name == "nt" else ""
+
+    def path_key(path):
+        key = str(path or "").replace("\\", "/").rstrip("/")
+        return key.casefold() if os.name == "nt" else key
+
+    def inside(path, parent):
+        path, parent = path_key(path), path_key(parent)
+        return bool(parent and (path == parent or path.startswith(parent + "/")))
+
+    folders = [(home, "<home>")]
+    if local and not inside(local, home):
+        folders.append((local, "<localappdata>"))
+    if root and not inside(root, home):
+        folders.append((root, "<root>"))
+
+    patterns = []
+    replacements = {}
+    for folder, replacement in sorted(folders, key=lambda pair: len(str(pair[0])), reverse=True):
+        stripped = str(folder or "").rstrip("\\/")
+        if not stripped or stripped == "~" or re.fullmatch(r"[a-zA-Z]:", stripped):
+            continue
+        parts = re.split(r"[\\/]", stripped)
+
+        def shown_or_raw(part):
+            # Warnings can contain paths escaped by printed_commands.shown.
+            pieces = []
+            for char in part:
+                escaped = pc.shown(char, limit=1)[1:-1]
+                choices = {re.escape(char), re.escape(escaped)}
+                if escaped != char:
+                    choices.add(re.escape(escaped[:2] + escaped[2:].upper()))
+                if os.name == "nt" and escaped != char:
+                    for variant in (char.lower(), char.upper()):
+                        if len(variant) == 1:
+                            choices.add(re.escape(pc.shown(variant, limit=1)[1:-1]))
+                pieces.append(next(iter(choices)) if len(choices) == 1 else f"(?:{'|'.join(sorted(choices))})")
+            return "".join(pieces)
+
+        def normalized_part(part):
+            forms = {unicodedata.normalize(form, part) for form in ("NFC", "NFD")}
+            options = sorted(shown_or_raw(form) for form in forms)
+            return options[0] if len(options) == 1 else f"(?:{'|'.join(options)})"
+
+        pattern = r"(?:[\\/]|\\u005[cC])+".join(normalized_part(part) for part in parts)
+        name = f"path{len(patterns)}"
+        patterns.append(fr"(?P<{name}>{pattern})(?![\w-]|\.[\w-]|\\u(?:005[fF]|007[eE]))")
+        replacements[name] = replacement
+    if isinstance(project_id, str) and project_id:
+        patterns.append(fr"(?P<project_id>{re.escape(project_id)})")
+        replacements["project_id"] = "<project_id>"
+    if not patterns:
+        return value
+    def replace(match):
+        # Encoded letters, digits and combining marks can continue a sibling folder name;
+        # punctuation and symbols can also end a path, so hide the ambiguous prefix.
+        if match.lastgroup != "project_id":
+            tail = value[match.end():match.end() + 10]
+            escaped = re.match(r"\\(?:u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8}))", tail)
+            if escaped:
+                code = int(escaped.group(1) or escaped.group(2), 16)
+                if 0x80 <= code <= 0x10ffff and unicodedata.category(chr(code))[0] in "LMN":
+                    return match.group()
+        return replacements[match.lastgroup]
+
+    return re.sub("|".join(patterns), replace, value, flags=re.IGNORECASE if os.name == "nt" else 0)
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     store = _get_store(args)
     payload = _gather_status(store)
+    show_personal = getattr(args, "show_personal", False)
+    root, project_id = payload.get("root"), payload.get("project_id")
+    if not show_personal:
+        payload.pop("root", None)
+        payload.pop("project_id", None)
+        if isinstance(payload.get("hmac_key"), dict):
+            payload["hmac_key"].pop("path", None)
+        if isinstance(payload.get("powershell_host"), dict):
+            host = payload["powershell_host"]
+            payload["powershell_host"] = {key: value for key, value in host.items()
+                                          if key in {"status", "edition", "version", "age_seconds", "warning"}}
     if args.json:
+        if not show_personal:
+            groups: dict[str, list[str]] = {}
+            for row in payload["agents"]:
+                account = row.get("capacity", {}).get("account")
+                if _groupable_capacity_account(account):
+                    groups.setdefault(account, []).append(row["name"])
+            for row in payload["agents"]:
+                if "capacity" in row:
+                    account = row["capacity"].pop("account", None)
+                    if _groupable_capacity_account(account):
+                        row["capacity"]["account_group"] = sorted(groups[account])
+        if not show_personal:
+            payload = _status_redact_home(payload, root=root, project_id=project_id)
         print(json.dumps(payload, indent=2))
         return 0
-    print(f"root:       {payload['root']}")
+    if not show_personal:
+        payload = _status_redact_home(payload, root=root, project_id=project_id)
+    root = payload.get("root", "(hidden; add --show-personal to show the project folder)")
+    print(f"root:       {root}")
     print(f"session_id: {payload['session_id']}")
     print(f"agents:     {', '.join(a['name'] for a in payload['agents'])}")
     print(f"messages:   {payload['message_count']}")
     print(f"operator:   {payload.get('operator_questions_pending', 0)} operator question(s) pending")
     if "powershell_host" in payload:
         host = payload["powershell_host"]
-        print(
-            "powershell: "
-            f"{host.get('status', 'unknown').upper()} "
-            f"{host.get('path', 'unavailable')}"
-        )
+        host_path = host.get("path", "unavailable") if show_personal else "(path hidden; add --show-personal)"
+        print(f"powershell: {host.get('status', 'unknown').upper()} {host_path}")
         if host.get("warning"):
             print(f"  warning:  {host['warning']}")
     if payload["signing_enforced"]:
         hk = payload.get("hmac_key") or {}
         status_label = "OK" if hk.get("exists") and hk.get("readable") and not hk.get("mode_warning") else "PROBLEM"
-        print(f"hmac:       enforced · key {status_label} ({hk.get('path', '?')})")
+        key_path = hk.get("path", "?") if show_personal else "path hidden; add --show-personal to show it"
+        print(f"hmac:       enforced · key {status_label} ({key_path})")
         if hk.get("mode_warning"):
             print(f"  warning:  {hk['mode_warning']}")
         if hk.get("in_project_dir"):
@@ -1681,7 +2018,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         if legacy_flag is not None:
             print(f"            legacy require_signatures = {legacy_flag}")
         if legacy_pid is not None:
-            print(f"            legacy project_id = {legacy_pid}")
+            legacy_value = legacy_pid if show_personal else "(hidden; add --show-personal)"
+            print(f"            legacy project_id = {legacy_value}")
     if payload["invalid_messages"]:
         n = len(payload["invalid_messages"])
         print(f"INVALID:    {n} message{'s' if n != 1 else ''} failed schema/roster validation "
@@ -1728,7 +2066,7 @@ def cmd_status(args: argparse.Namespace) -> int:
             seen += f" supervisor={dec.get('state', '?')}/{dec.get('action', '?')}"
         lpn = a.get("last_progress_note")
         if isinstance(lpn, dict) and isinstance(lpn.get("text"), str):
-            text = lpn["text"].splitlines()[0][:60] if lpn["text"] else ""
+            text = pc.line(lpn["text"].splitlines()[0][:60]) if lpn["text"] else ""
             age = lpn.get("age_seconds")
             age_str = _format_age(age) if isinstance(age, (int, float)) else "unknown age"
             seen += f' progress="{text}" ({age_str})'
@@ -1751,9 +2089,12 @@ def cmd_status(args: argparse.Namespace) -> int:
         cap = a.get("capacity")
         if isinstance(cap, dict):
             age = capmod.age_seconds(cap.get("observed_at") or "")
+            reason = cap.get("reason") or "no signal"
+            if reason == "claude_source_not_configured":  # #824: usually a new seat, not a fault; --json keeps the code
+                reason = "no reading yet"
             seen += {"observed": " capacity=current",
                      "stale": f" capacity=stale(last reading {_format_age(age or 0)})"
-                     }.get(cap["state"], f" capacity=unknown({cap.get('reason') or 'no signal'})")
+                     }.get(cap["state"], f" capacity=unknown({pc.line(str(reason))})")
         if isinstance(a.get("conversation_size"), dict):
             seen += " " + convsize.format_size(a["conversation_size"])
         role = f" role={a['role']}" if a.get("role") else ""
@@ -1961,7 +2302,7 @@ def _owed_decision_notice(store, sender: str, recipient: str,
             return None
         labels = ", ".join(
             f"{'operator escalation' if t.needs_operator else 'proposal'} "
-            f"{t.request_id}"
+            f"{pc.meta_text(t.request_id)}"
             for t in owed
         )
         return (
@@ -2045,6 +2386,52 @@ def _register_await_reply(store: Store, record: dict | None, *, quiet: bool) -> 
         print(f"await_reply_token={record['wait_token']}")
 
 
+# What a thread hint says when the request id is not a plain token (#727): the id is shown, escaped, in the note.
+_THREAD_LOOKUP = "list the threads with: agenttalk threads --json"
+
+
+def _validate_response_status_with_guidance(kind, meta, *, messages=None, anchor=None, sender=None, store=None,
+                                            recipient=None):
+    """``anchor`` (reply) or ``recipient`` (send, #1039) names the seat this answers; ``store`` reads the history
+    only when a refusal needs the hint."""
+    try:
+        gate_mod.validate_response_status(kind, meta)
+    except ValueError as exc:
+        if kind != "task-response":
+            raise
+        rid = meta.get("request_id")
+        requester = anchor.sender if anchor is not None and anchor.meta.get("request_id") == rid else recipient
+        if requester is not None:
+            from agenttalk import work_tags
+
+            if messages is None and store is not None and rid:
+                messages = store.valid_messages()
+            try:
+                copies = work_tags._opener(messages, rid) if rid else [anchor]
+            except (TypeError, ValueError):
+                copies = []
+            if any(m.kind == "review-request" and m.recipient == sender and m.sender == requester
+                   for m in copies if m is not None):
+                pairs = ", ".join(f"--meta status={s} --meta verdict={v}" for s, v in sorted(work_tags.REVIEW_PAIRS))
+                raise ValueError(
+                    f"{exc}\nThis review request needs --kind review-result with one of these pairs: {pairs}. "
+                    "status=approved also needs the typed evidence fields: risk_class, release_blocker, "
+                    "tests_referenced, tests_executed, residual_risk, and evidence or artifacts."
+                ) from None
+        raise ValueError(
+            f"{exc}\nA task reply takes status accepted, declined or done. For a review task, "
+            "answer --meta status=done --meta verdict=FIX (or GO or HOLD); "
+            "for design, build or fix, verdict=done."
+        ) from None
+
+
+def _warn_unrecognized_task_verdict(msg):
+    from agenttalk import work_tags
+
+    if msg.kind == "task-response" and msg.meta.get("verdict_issue") == "unrecognized verdict":
+        sys.stderr.write(work_tags.verdict_hint(msg.meta.get("stage"), msg.meta.get("verdict")) + "\n")
+
+
 def cmd_send(args: argparse.Namespace) -> int:
     # rescind/end have dedicated commands that handle multi-recipient fan-out
     # and anchoring; a hand-rolled `send --kind rescind` would only address one
@@ -2090,6 +2477,9 @@ def cmd_send(args: argparse.Namespace) -> int:
         sys.stderr.write("agenttalk send: empty body (use -m TEXT, --file PATH, pipe stdin, or --allow-empty)\n")
         return 2
     meta = _parse_meta(args.meta)
+    refused = _refuse_bad_new_request_id("send", args.kind, meta, args.meta)
+    if refused is not None:
+        return refused
     refused = _refuse_bad_work_tags("send", args.kind, meta)
     if refused is not None:
         return refused
@@ -2103,7 +2493,7 @@ def cmd_send(args: argparse.Namespace) -> int:
         enabled=bool(getattr(args, "await_reply", False)),
     )
     _warn_missing_request_id(args.kind, meta)
-    gate_mod.validate_response_status(args.kind, meta)
+    _validate_response_status_with_guidance(args.kind, meta, store=store, recipient=recipient, sender=sender)
     gate_mod.validate_review_result_evidence(args.kind, meta)
     owed_notice = _owed_decision_notice(store, sender, recipient, meta.get("request_id"))
     msg = store.send(
@@ -2114,6 +2504,7 @@ def cmd_send(args: argparse.Namespace) -> int:
         subject=args.subject or "",
         meta=meta,
     )
+    _warn_unrecognized_task_verdict(msg)
     minted_id = _after_durable_write(True, minted_id, owed_notice)
     _print_autogen_request_id(args.kind, minted_id, quiet=args.quiet)
     if not args.quiet:
@@ -2184,7 +2575,7 @@ def cmd_composing(args: argparse.Namespace) -> int:
         if row is None:
             sys.stderr.write(
                 f"agenttalk composing: no thread {rid!r} is visible to "
-                f"{sender} — check `agenttalk threads --for {sender} --all`.\n")
+                f"{sender} — check `{pc.cmd('agenttalk threads --for {n} --all', n=sender)}`.\n")
             return 2
         if row.state != "owed-inbound":
             sys.stderr.write(
@@ -2282,7 +2673,7 @@ def cmd_progress(args: argparse.Namespace) -> int:
     anchor = next((m for m in inbox if m.id == to_id), None)
     if anchor is None:
         sys.stderr.write(
-            f"agenttalk progress: --to-id {to_id} not found: no validated "
+            f"agenttalk progress: --to-id {pc.meta_text(to_id)} not found: no validated "
             f"message with that id is addressed to {sender}.\n")
         return 2
     recipient = anchor.sender
@@ -2365,7 +2756,7 @@ def cmd_rescind(args: argparse.Namespace) -> int:
             print(render(msg, header=f"AGENTTALK :: RESCIND  {sender} -> {r}"))
     if already:
         sys.stderr.write(
-            f"agenttalk rescind: note — thread {rid} was already superseded; "
+            f"agenttalk rescind: note — thread {pc.meta_text(rid)} was already superseded; "
             f"state unchanged (this rescind is recorded for audit only).\n"
         )
     return 0
@@ -2401,6 +2792,13 @@ def _epoch_verdict(store: Store, rid: str) -> tuple[str, str | None, int]:
     return "previous-epoch", current, 3
 
 
+def _gate_verdict_text(result: dict) -> str:
+    """The verdict as a person reads it: a GO with no assessment rows means nothing was checked (#610)."""
+    if result["verdict"] == "GO" and not result["gates"]:
+        return "nothing checked (0 applicable gates)"
+    return result["verdict"]
+
+
 def cmd_check(args: argparse.Namespace) -> int:
     """The pre-action currentness gate (#12): current | superseded | unknown.
 
@@ -2415,16 +2813,18 @@ def cmd_check(args: argparse.Namespace) -> int:
     store = _get_store(args)
     agent = _resolve_self(args.agent, roster=store.load_config().get("agents") or [])
     rid = args.to_request
-    row = _thread_row_for(store, agent, rid)
+    messages = store.valid_messages()
+    row = _thread_row_for(store, agent, rid, messages)
     if row is None:
         if args.json:
             print(json.dumps({"request_id": rid, "state": "unknown",
                               "rescind": None}, indent=2))
         else:
-            print(f"unknown     {rid}")
+            shown_rid = rid if pc.is_plain(rid) else pc.shown(rid, source=pc.SUPPLIED_SOURCE)
+            print(f"unknown     {shown_rid}")
             sys.stderr.write(
                 f"agenttalk check: no thread {rid!r} is visible to {agent} — "
-                f"check the id (`agenttalk threads --for {agent} --all`) and "
+                f"check the id (`{pc.cmd('agenttalk threads --for {n} --all', n=agent)}`) and "
                 f"the root (`agenttalk whoami`).\n"
             )
         return 4
@@ -2439,11 +2839,11 @@ def cmd_check(args: argparse.Namespace) -> int:
             print(json.dumps({"request_id": rid, "state": "superseded",
                               "rescind": rescind}, indent=2))
         else:
-            print(f"superseded  {rid}")
+            print(f"superseded  {pc.meta_text(rid)}")
             print(f"  rescinded by {row.rescinded_by} at {row.rescind_at}  "
                   f"(msg {row.rescind_msg_id})")
             if row.rescind_reason:
-                print(f"  reason: {row.rescind_reason}")
+                print(f"  reason: {pc.line(row.rescind_reason)}")
             print("  do NOT act on this request — a fresh exchange needs a new request_id.")
         return 3
     # Rescind dimension is current. With --epoch, ALSO check the global epoch
@@ -2472,13 +2872,16 @@ def cmd_check(args: argparse.Namespace) -> int:
         epoch_state = epoch_obj["state"] if epoch_obj is not None else "current"
         gates_hold = gate_obj is not None and gate_obj["verdict"] == "HOLD"
         if exit_code == 0:
-            print(f"current     {rid}")
+            print(f"current     {pc.meta_text(rid)}")
         elif epoch_state == "previous-epoch":
-            print(f"previous-epoch  {rid}")
+            print(f"previous-epoch  {pc.meta_text(rid)}")
         elif epoch_state == "unknown-pre-epoch":
-            print(f"pre-epoch   {rid}")
+            print(f"pre-epoch   {pc.meta_text(rid)}")
         else:
-            print(f"hold        {rid}")
+            print(f"hold        {pc.meta_text(rid)}")
+        note = _replacement_notes(messages, agent).get(rid)
+        if note:
+            print(f"  {note}")
         if epoch_state == "previous-epoch":
             print(f"  this request predates the current global epoch "
                   f"({epoch_obj['current_epoch']}) — do NOT act on it; re-ask "
@@ -2490,7 +2893,7 @@ def cmd_check(args: argparse.Namespace) -> int:
         elif epoch_obj is not None:
             print(f"  epoch: current ({epoch_obj['current_epoch'] or 'no barrier'})")
         if gate_obj is not None:
-            print(f"  gates: {gate_obj['verdict']}")
+            print(f"  gates: {_gate_verdict_text(gate_obj)}")
             for warning in gate_obj.get("warnings", []):
                 print(f"    warning: {warning}")
             for blocker in gate_obj["blockers"]:
@@ -2562,7 +2965,7 @@ def _comprehension_escalate(
         return 2
     sys.stderr.write(
         f"agenttalk: attended confirmation required for {action}; escalated to "
-        f"{result.recipient} (request {result.request_id})\n"
+        f"{result.recipient} (request {pc.meta_text(result.request_id)})\n"
     )
     return 2
 
@@ -2691,7 +3094,7 @@ def cmd_comprehension(args: argparse.Namespace) -> int:
             # right question to ask.
             outcome = scan_pipeline.run_scan(root)
         except VcsPrivacyRefused as exc:
-            if not args.acknowledge_unignored_private_store:
+            if not exc.acknowledge_allowed or not args.acknowledge_unignored_private_store:
                 sys.stderr.write(f"agenttalk: {exc}\n")
                 return 2
             # --work-id is already guaranteed present here - the upfront
@@ -2909,9 +3312,9 @@ def _cmd_gate(args: argparse.Namespace) -> int:
         scope = "release" if getattr(args, "release", False) else getattr(args, "scope", None)
         result = gate_mod.check_gates(store.root, scope=scope)
         if getattr(args, "json", False):
-            print(json.dumps(result, indent=2))
+            print(json.dumps({**result, "checked_count": len(result["gates"])}, indent=2))
         else:
-            print(result["verdict"])
+            print(_gate_verdict_text(result))
             for warning in result.get("warnings", []):
                 print(f"warning: {warning}")
             if result["required_gates"]:
@@ -2982,9 +3385,14 @@ def _iso_now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def _git(root, argv: list[str]) -> tuple[int, str]:
+def _git(root, argv: list[str], *, raw=False, env=None) -> tuple[int, str | bytes]:
     """Run a read-only git command in ``root``; (rc, stdout) or (-1, "") on any
-    failure. argv is a fixed list (never shell); git is the only tool invoked."""
+    failure. argv is a fixed list (never shell); git is the only tool invoked.
+    ``env`` replaces the inherited environment when given."""
+    if index_safety.git_repository_override():  # the store's own repository or nothing: "could not run" (#942)
+        return -1, b"" if raw else ""
+    if argv == index_safety.STATUS_ARGS and index_safety.excludes_file_reason(root):  # new files could be hidden (#962)
+        return -1, b"" if raw else ""
     import subprocess  # nosec B404  # local import keeps the dependency optional
     try:
         # Fixed git argv in the repo root; never shell, never operator input as a
@@ -2992,12 +3400,12 @@ def _git(root, argv: list[str]) -> tuple[int, str]:
         # install path), so partial-path (B607) is intentional here.
         p = subprocess.run(  # noqa: S603,S607  # nosec B603 B607
             ["git", "-C", str(root), *argv],
-            capture_output=True, text=True, timeout=15,
-            encoding="utf-8", errors="replace",
+            capture_output=True, text=not raw, timeout=15,
+            encoding=None if raw else "utf-8", errors=None if raw else "replace", env=env,
         )
-        return p.returncode, (p.stdout or "")
+        return p.returncode, (p.stdout or (b"" if raw else ""))
     except (OSError, ValueError, subprocess.TimeoutExpired):
-        return -1, ""
+        return -1, b"" if raw else ""
 
 
 class GitWriteError(RuntimeError):
@@ -3037,75 +3445,362 @@ def _git_write(root, argv: list[str], *, timeout: float = 30.0) -> tuple[int, st
     """Run a narrowly allowlisted mutating git command.
 
     This is intentionally separate from `_git`: callers must opt into mutating git,
-    every positional path/ref remains an argv element, and timeouts kill+reap before
-    returning so a lane is never persisted after an unknown write state.
+    every positional path/ref remains an argv element. On Windows, Git is started paused in a Windows
+    job of its own and then let go, so every program it starts is a member of the job. A time-out
+    stops the whole job (hooks, filters and their children); a normal run never stops it. If the job
+    cannot be used, a time-out attempts to kill the launcher and warns: the programs Git started are
+    not stopped and may still be running. Either way a partial checkout or a Git lock may still need
+    recovery.
     """
+    if name := index_safety.git_repository_override():  # a second line of defence: Git is never started (#942)
+        return 1, "", index_safety.git_override_text(name)
     if not _allowed_git_write(argv):
         raise GitWriteError(f"mutating git command shape is not allowlisted: {argv!r}")
+    execution_argv = argv
+    if argv[:3] == ["worktree", "remove", "--"]:
+        try:
+            if not argv[3]:
+                raise ValueError("empty worktree path")
+            target = Path(argv[3])
+            absolute = target.is_absolute()
+            if not absolute:
+                target = Path(root).absolute() / target
+            present = _lane_entry_present(target)
+            if not present and not absolute:
+                raise ValueError("missing relative worktree path")
+            if present:
+                rc, toplevel = _git(target, ["rev-parse", "--show-toplevel"])
+                toplevel = toplevel.strip()
+                if (
+                    rc != 0
+                    or not toplevel
+                    or not Path(toplevel).is_absolute()
+                    or not _same_folder(toplevel, str(target))
+                ):
+                    raise ValueError("worktree root could not be verified")
+        except (OSError, ValueError):
+            return 1, "", "could not verify worktree status; the worktree was not removed"
+        if present:
+            clean, index_reason = _worktree_clean_detail(target)
+            if index_reason is None and clean:
+                index_reason = index_safety.check_materialized_submodules(target).reason
+            if index_reason:
+                _print_index_recovery(target, index_reason)
+                return 1, "", f"{index_reason}; the worktree was not removed"
+            if clean is None:
+                return 1, "", "could not verify worktree status; the worktree was not removed"
+            if not clean:
+                return 1, "", "worktree has uncommitted changes or untracked files; the worktree was not removed"
+            # The adapter every removal ends in, the rollback of a failed `lane assign` included (a hook can make a
+            # store in the new checkout): nothing is removed that would take a store or a followed link with it.
+            try:
+                hazard = _lane_checkout_hazard(str(target))
+            except OSError:
+                return 1, "", "could not look inside the worktree for a store or a link; the worktree was not removed"
+            if hazard is not None:
+                return 1, "", _lane_checkout_hazard_text(hazard)
+        # Git gets its own final untracked-file check; callers still submit only the narrow allowed shape.
+        execution_argv = ["-c", "status.showUntrackedFiles=all", *argv[:3], str(target)]
     env = dict(os.environ)
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["GIT_OPTIONAL_LOCKS"] = "0"
     for key in ("GIT_ASKPASS", "SSH_ASKPASS", "GIT_EDITOR"):
         env.pop(key, None)
-    cmd = ["git", "-c", "core.editor=false", "-C", str(root), *argv]
+    cmd = ["git", "-c", "core.editor=false", "-C", str(root), *execution_argv]
+    popen_kwargs = {
+        "stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "text": True, "encoding": "utf-8", "errors": "replace",
+        "env": env,
+    }
     try:
-        proc = subprocess.Popen(  # noqa: S603,S607  # nosec B603 B607
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            encoding="utf-8", errors="replace", env=env)
+        if os.name == "nt":
+            from agenttalk import git_job
+
+            # Git is started paused, put in a job of its own, and then let go (#907); job is None when that cannot be
+            # done, and the write then runs as it did before.
+            proc, job = git_job.start_in_job(cmd, reap=_reap_after_failed_start, **popen_kwargs)
+        else:
+            proc, job = subprocess.Popen(cmd, **popen_kwargs), None  # noqa: S603,S607  # nosec B603 B607
     except OSError as e:
         raise GitWriteError(f"mutating git failed to start: {e}") from e
     try:
         out, err = proc.communicate(timeout=timeout)
+        if job is not None:
+            job.close()  # a normal end, whatever the exit code: the job is closed and never stopped
     except subprocess.TimeoutExpired as e:
+        _raise_git_write_timeout(proc, timeout, e, job)  # looks after its own interruptions
+    except Exception:  # an ordinary error before any timeout: no interruption is in flight, so a new one wins
+        try:
+            _kill_and_reap(proc, interruptible=True, job=job)  # closes the job, never stops it
+        except BaseException:
+            _kill_and_reap(proc, job=job)
+            raise
+        raise
+    except BaseException:
+        _kill_and_reap(proc, job=job)
+        raise
+    return proc.returncode, out or "", err or ""
+
+
+def _reap_after_failed_start(proc, job) -> None:
+    """The bounded cleanup of a launcher that was started paused and could not be resumed, or was interrupted on the
+    way (also right after the resume, when Git already runs in the job): stop the job, kill and reap the launcher,
+    then close the job. Stopping before the resume is harmless, since nothing ran. Nothing escapes; the caller raises
+    the original error."""
+    _kill_and_reap(proc, job=job, stop_job=True)
+
+
+_GIT_STILL_RUNNING = (
+    " Git or a program it started may still be running; wait for it to finish before retrying or cleaning up."
+)
+
+
+def _best_effort(step) -> None:
+    """Run one cleanup step. Nothing it raises, a second Ctrl-C or SystemExit included, is passed on: the caller is
+    already handling an interruption and that original one is the one that should be raised. See `_run_swallowing`
+    and `_sigint_deferred` for the limits."""
+    try:
+        step()
+    except BaseException:  # noqa: BLE001, S110  # nosec B110
+        pass
+
+
+def _best_effort_interruptible(step) -> None:
+    """Like `_best_effort`, but only an ordinary error is swallowed: an interruption (KeyboardInterrupt or SystemExit)
+    escapes at once, so a Ctrl-C is not lost while no other interruption is being handled."""
+    try:
+        step()
+    except Exception:  # noqa: BLE001, S110  # nosec B110
+        pass
+
+
+@contextlib.contextmanager
+def _sigint_deferred():
+    """While the cleanup of an interruption already being handled runs, a new Ctrl-C is taken by a temporary handler
+    and dropped: the first interruption is the one being raised, and a second must not replace it or cut the bounded
+    cleanup short. The previous handler is read before anything is installed and put back in a finally.
+
+    Limits, plainly: a main-thread OS Ctrl-C is suppressed while the temporary handler is installed. Installation
+    failures still let cleanup continue; a partly installed handler can stay active until restoration. Python can
+    only change handlers on the main thread, so nothing is deferred elsewhere (a Ctrl-C is only delivered to the
+    main thread anyway). Entry, exit and handler transitions are not an arbitrary-exception guarantee."""
+    import signal
+
+    previous = signal.getsignal(signal.SIGINT)
+    try:
+        try:
+            signal.signal(signal.SIGINT, lambda signum, frame: None)
+        except BaseException:  # noqa: BLE001, S110  # nosec B110
+            # Not the main thread, the install failed, or it was itself interrupted: the cleanup still continues (a
+            # partly installed handler can stay active until the finally restores the previous one), and the original
+            # interruption is still the one raised by the caller.
+            pass
+        yield
+    finally:
+        if signal.getsignal(signal.SIGINT) is not previous:  # also covers an install that failed after it took effect
+            signal.signal(signal.SIGINT, signal.SIG_DFL if previous is None else previous)
+
+
+def _run_swallowing(steps) -> None:
+    """Run the cleanup steps through one guarded dispatcher, so that an exception raised between two of them (outside
+    the steps' own guards) does not replace the interruption being handled.
+
+    All of the loop control (the condition, the choice of the step, the call) is inside one try. A step is marked as
+    started by its own first action, inside `_best_effort`; a step that was not started is run on the next pass and
+    one that was started is not run again. Steps are safe to repeat (a kill, a reap and a wait can all be asked
+    twice). The passes are limited.
+
+    Limits, plainly: one-off failures in the guarded dispatcher are retried while the budget permits. Arbitrary
+    injected exceptions at step marking or entry can leave an operation unattempted; recurring dispatcher failures
+    can exhaust the budget; faults that stop the counter or limit check progressing can defeat that bound. Entry,
+    exit and handler transitions are not an arbitrary-exception guarantee: the few lines that set the loop up, the
+    `try` that starts a pass and the `return` that ends it are outside any guard, and Python offers no way to guard
+    them."""
+    started, passes = set(), 0
+    while True:
+        try:
+            passes += 1
+            if passes > 2 * len(steps) + 2:
+                return
+            for position, step in enumerate(steps):
+                if position not in started:
+                    _best_effort(_marking(started, position, step))
+            return
+        except BaseException:  # noqa: BLE001, S110  # nosec B110
+            pass
+
+
+def _marking(started, position, step):
+    def run() -> None:
+        started.add(position)
+        step()
+
+    return run
+
+
+def _kill_and_reap(
+    proc, *, interruptible: bool = False, job=None, stop_job: bool = False, close_job: bool = True, deadline=None
+) -> None:
+    """Try to kill the launcher and reap it. Every step is its own best effort; no ordinary error escapes.
+
+    With a Windows `job` (#907) the steps are: the job stop first (only with ``stop_job``: a time-out), then the
+    launcher steps below, then the job close last (unless ``close_job`` is False: the caller still has to read the job's
+    live count while it owns the handle, and closes it afterwards). With a `deadline`, the reap and the wait are cut to
+    what is left and skipped when none is.
+
+    A failing poll never skips the kill, a failing kill never skips the reap, and a failing or
+    timed-out reap is followed by wait(), which does not touch the pipes. Each step is bounded.
+    Nothing here confirms that the launcher stopped: with a kill and a reap that keep failing it is left running.
+
+    While an interruption is already being handled (the default) a second Ctrl-C is swallowed so that the first one
+    is the one that is raised (see `_run_swallowing` and `_sigint_deferred` for the limits). With ``interruptible``
+    (the caller has no interruption in flight) an interruption that arrives during a step stops the cleanup at
+    once and propagates, so the caller can do its own bounded cleanup and raise it.
+    """
+    state = {"running": True, "reaped": False}  # running stays True when poll() fails: cannot tell, so act
+
+    def poll() -> None:
+        state["running"] = proc.poll() is None
+
+    def kill() -> None:
+        if state["running"]:
+            proc.kill()
+
+    def stop() -> None:
+        job.stop()
+
+    def reap() -> None:
+        if state["running"] and (deadline is None or deadline.left() > 0):
+            proc.communicate(timeout=5 if deadline is None else deadline.cut(5))
+            state["reaped"] = True
+
+    def wait() -> None:
+        # A hook or descendant holding the captured stdout/stderr pipe handles open can keep
+        # communicate() blocked past this retry even though the killed process is already
+        # dead - wait() does not touch the pipes at all, so it still completes once the
+        # process is actually gone. A second timeout leaves the launcher's reap unconfirmed.
+        if state["running"] and not state["reaped"] and (deadline is None or deadline.left() > 0):
+            proc.wait(timeout=25 if deadline is None else deadline.cut(25))
+
+    def close() -> None:
+        job.close()
+
+    steps = [poll, kill, reap, wait]
+    if job is not None and stop_job:
+        steps.insert(0, stop)
+    if job is not None and close_job:
+        steps.append(close)
+    if interruptible:
+        for step in steps:
+            _best_effort_interruptible(step)
+    else:
+        with _sigint_deferred():
+            _run_swallowing(steps)
+
+
+_GIT_JOB_STOPPED = "Git and the programs in its Windows job were stopped"
+
+
+def _job_confirmed(job, deadline) -> bool:
+    """Whether the job's stop is confirmed: a stop reported success AND the job's live count reached 0 within the
+    deadline. The count is read only now, after the stop and the launcher's reap (before that a non-empty job proves
+    nothing). A count that could not be read is not 0, and a failed stop followed by a 0 count is not a confirmation."""
+    if job is None or deadline is None:  # no shared deadline exists (the clock call failed): nothing can be confirmed
+        return False
+    try:
+        count = job.count_after_stop(deadline)
+    except Exception:  # a count that could not be read is not 0 (#920); an interruption still propagates
+        return False
+    return job.stop_succeeded and count == 0
+
+
+def _close_job(job) -> None:
+    if job is not None:
+        job.close()  # an ordinary failure is swallowed inside; an interruption goes to the caller's fallback
+
+
+def _raise_git_write_timeout(proc, timeout: float, timed_out: subprocess.TimeoutExpired, job=None):
+    """Stop a timed-out Git command and raise ``GitWriteError`` (never returns).
+
+    With a Windows job (#907) the whole job is stopped first (`TerminateJobObject`: Git, its hooks and filters, and
+    their children), then the launcher is killed and reaped as without a job, then the job's live count is read, and
+    only then is the job closed. A count of 0 after a successful stop is a confirmed stop: the error says "Git and the
+    programs in its Windows job were stopped". In every other case (no job, a failed stop or query, a count above 0, or
+    no time left) the error carries the warning that Git or a program it started may still be running, as without a
+    job. From the time-out on a job-enabled write has one cleanup deadline of 30 seconds; no wait runs past it, and it
+    never decides whom to stop. Without a job the timings are unchanged.
+
+    An attempt is made to kill the launcher (through Popen's own handle on Windows) and to reap it; neither is
+    confirmed. No program is launched here. The whole handling sits inside the interruption boundary: Ctrl-C anywhere
+    in it makes a best-effort attempt to stop the job, and to kill and reap the launcher (it may not succeed), and the
+    original interruption is the one raised; the job is closed as the last step of that cleanup. Once the write has
+    timed out, any ordinary error (an Exception) from the stop, the kill, the reap, the count or the wait is still the
+    timeout: it becomes the same ``GitWriteError`` with the original ``TimeoutExpired`` of the write as its cause (a
+    timeout of the reap itself stays as its context), which the lane assignment's timeout recovery is keyed on. Only a
+    real interruption propagates as such.
+    """
+    deadline = None
+    try:
+        if job is not None:
+            from agenttalk import git_job
+
+            # Inside the protected sequence: an interruption of the clock call itself still stops the job, kills and
+            # reaps the launcher and closes the job (with the standard waits, as no shared deadline exists yet).
+            deadline = git_job.Deadline()
+            job.stop()  # the first step; it can be repeated safely
         # kill() can itself raise (PermissionError on Windows,
         # ProcessLookupError if the child already exited) - guarded so it
         # can never pre-empt the GitWriteError raised below.
         with contextlib.suppress(OSError):
             proc.kill()
         try:
-            out, err = proc.communicate(timeout=5)
-        except subprocess.TimeoutExpired as reap:
-            # A third exit from this function's timeout handling that used
-            # to raise immediately without ever calling wait() - a killed
-            # git could still go unreaped while this function returned
-            # (via raising), contradicting the docstring's own kill+REAP
-            # contract and leaving a lane mutation's lock state uncertain.
-            # Same fallback as the BaseException branch below: wait() does
-            # not touch the pipes, so it still completes once the process
-            # is actually gone.
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                proc.wait(timeout=25)
-            raise GitWriteError(
-                "mutating git timed out and could not be reaped; git/config lock may be stranded"
-            ) from reap
-        raise GitWriteError(
-            f"mutating git timed out after {timeout:g}s and was killed: {err or out or e}"
-        ) from e
-    except BaseException:
-        if proc.poll() is None:
-            # kill() can itself raise - unguarded, that secondary error
-            # would replace the owner BaseException being handled here and
-            # skip the reap fallback below entirely.
-            with contextlib.suppress(OSError):
-                proc.kill()
-            try:
-                proc.communicate(timeout=5)
-            except subprocess.TimeoutExpired:
-                # A hook or descendant holding the captured stdout/stderr
-                # pipe handles open can keep communicate() blocked past
-                # this retry even though the killed process is already
-                # dead - wait() does not touch the pipes at all, so it
-                # still completes once the process is actually gone.
-                # This function's own contract (kill+REAP before
-                # returning, so a lane is never persisted after an
-                # unknown write state) applies on this path too, not
-                # just the routine-timeout branch above; silently
-                # swallowing a second TimeoutExpired here left the reap
-                # unconfirmed.
+            out, err = proc.communicate(timeout=5 if deadline is None else deadline.cut(5))
+        except subprocess.TimeoutExpired:  # the reap's own timeout becomes the context of the error below
+            # A child can hold the pipes open after the launcher exits. wait()
+            # reaps the launcher without waiting for those pipes to close.
+            if deadline is None or deadline.left() > 0:
                 with contextlib.suppress(subprocess.TimeoutExpired):
-                    proc.wait(timeout=25)
+                    proc.wait(timeout=25 if deadline is None else deadline.cut(25))
+            unreaped = "mutating git timed out and could not be reaped; git/config lock may be stranded"
+            if _job_confirmed(job, deadline):
+                error = GitWriteError(f"{unreaped}; {_GIT_JOB_STOPPED}")
+            else:
+                error = GitWriteError(unreaped + (_GIT_STILL_RUNNING if os.name == "nt" else ""))
+            _close_job(job)  # the last step, after the count
+            raise error from timed_out  # the write's own timeout is the cause
+        result = f"mutating git timed out after {timeout:g}s"
+        if _job_confirmed(job, deadline):
+            error = GitWriteError(
+                f"{result}; {_GIT_JOB_STOPPED}: {err or out or timed_out}; "
+                "a partial checkout or a Git lock may still need recovery"
+            )
+        else:
+            if os.name != "nt":
+                result += " and was killed"
+            warning = _GIT_STILL_RUNNING if os.name == "nt" else ""
+            error = GitWriteError(f"{result}: {err or out or timed_out}" + warning)
+        _close_job(job)
+        raise error from timed_out
+    except GitWriteError:
         raise
-    return proc.returncode, out or "", err or ""
+    except Exception as failure:  # the stop, the kill, the reap or the wait failed after the timeout: still the timeout
+        try:
+            # No interruption is in flight: one that arrives now wins. The job stays owned through the stop, the
+            # launcher cleanup and the count, and is closed only afterwards, all inside this handler.
+            _kill_and_reap(proc, interruptible=True, job=job, stop_job=True, close_job=False, deadline=deadline)
+            confirmed = _job_confirmed(job, deadline)
+            _close_job(job)
+        except BaseException:
+            # The same bounded best-effort cleanup as for any interruption (the job is stopped again while it is still
+            # owned and closed last), then the interruption is raised.
+            _kill_and_reap(proc, job=job, stop_job=True, deadline=deadline)
+            raise
+        detail = "mutating git timed out and could not be reaped; git/config lock may be stranded" f" ({failure})"
+        if confirmed:
+            raise GitWriteError(f"{detail}; {_GIT_JOB_STOPPED}") from timed_out
+        raise GitWriteError(detail + (_GIT_STILL_RUNNING if os.name == "nt" else "")) from timed_out
+    except BaseException:
+        _kill_and_reap(proc, job=job, stop_job=True, deadline=deadline)
+        raise
 
 
 def _resolve_revision(root, ref: str) -> tuple[str, str]:
@@ -3125,13 +3820,69 @@ def _resolve_revision(root, ref: str) -> tuple[str, str]:
         "pass a full 40-char SHA or run inside the repo")
 
 
+def _reopen_revision(root, ref: str) -> str:
+    """Require the store's enclosing checkout to be at the requested commit."""
+    from agenttalk import close as close_mod
+    rc, inside = _git(root, ["rev-parse", "--is-inside-work-tree"])
+    if rc != 0 or inside.strip() != "true":
+        raise close_mod.CloseError("Git or the checkout is unavailable; cannot verify the revision")
+    rc, resolved = _git(root, ["rev-parse", "--quiet", "--verify", "--end-of-options", f"{ref}^{{commit}}"])
+    revision = resolved.strip()
+    if rc == 1:
+        raise close_mod.CloseError("requested revision could not be resolved in this checkout")
+    if rc != 0 or not close_mod._FULL_SHA_RE.fullmatch(revision):
+        raise close_mod.CloseError("Git or the checkout is unavailable; cannot verify the revision")
+    rc, head = _git(root, ["rev-parse", "--verify", "HEAD^{commit}"])
+    if rc != 0 or not close_mod._FULL_SHA_RE.fullmatch(head.strip()):
+        raise close_mod.CloseError("Git or the checkout is unavailable; cannot verify the revision")
+    if head.strip() != revision:
+        raise close_mod.CloseError("checkout HEAD differs from the requested revision; inspect the checkout")
+    return revision
+
+
 def _worktree_clean(root) -> bool | None:
-    """True/False if git could report; None if git is unavailable (caller then
-    relies on the operator's --dirty-artifact / explicit flags)."""
-    rc, out = _git(root, ["status", "--porcelain"])
+    """None only for unavailable status; False also includes index uncertainty."""
+    return _worktree_clean_detail(root)[0]
+
+
+def _worktree_clean_detail(root) -> tuple[bool | None, str | None]:
+    rc, out = _git(root, index_safety.STATUS_ARGS)
     if rc != 0:
-        return None
-    return out.strip() == ""
+        return None, None
+    if out.strip():
+        return False, None
+    result = index_safety.check_hidden_index(root)
+    return result.state == "safe", result.reason
+
+
+def _close_clean_detail(root) -> tuple[bool | None, str | None]:
+    clean, reason = _worktree_clean_detail(root)
+    if clean is not True:
+        return clean, reason
+    result = index_safety.check_close_submodules(root)
+    return result.state == "safe", result.reason
+
+
+def _print_unknown_cleanliness(action, *, hold_hint=False):
+    message = (f"agenttalk close {action}: WARNING - Git could not report whether this checkout is clean; "
+               "it is not recorded as clean.")
+    if hold_hint:
+        message += " close check will HOLD on revision until a recorded diff artifact is provided."
+    sys.stderr.write(message + "\n")
+
+
+def _print_index_recovery(root, reason, *, action=None):
+    if action:
+        sys.stderr.write(
+            f"agenttalk close {action}: WARNING - {reason}; this checkout is not recorded as clean.\n")
+    if reason in {index_safety.HIDDEN, index_safety.UNKNOWN}:
+        sys.stderr.write(index_safety.inspection_guidance(root, uncertain=reason == index_safety.UNKNOWN) + "\n")
+        if action:
+            sys.stderr.write("Close will HOLD without a dirty artifact until these files are inspected "
+                             "and the relevant flags are cleared.\n")
+    elif action and reason == index_safety.SUBMODULE_NOT_CLEAN:
+        sys.stderr.write("Close will HOLD without a dirty artifact until the submodule is inspected "
+                         "and cleaned.\n")
 
 
 def _close_lead_set(store) -> set[str]:
@@ -3859,7 +4610,7 @@ def _print_verdict(close_id: str, result: dict) -> None:
 def _close_worktree_eval(store, record: dict) -> dict | None:
     if not isinstance(record, dict):
         return {"status": "unverified", "reason": "close record is malformed"}
-    if record.get("non_lane_isolation_not_asserted"):
+    if record.get("non_lane_isolation_not_asserted") is True:
         return {"status": "not_applicable", "reason": "non-lane close; isolation not asserted"}
     artifact_raw = record.get("lane_delivery_artifact")
     if not artifact_raw:
@@ -4004,9 +4755,13 @@ def cmd_close(args: argparse.Namespace) -> int:
         except (OSError, ValueError, TypeError, KeyError) as e:
             sys.stderr.write(f"agenttalk close open: invalid acceptance input: {e}\n")
             return 2
-        clean = True if prepared else _worktree_clean(store.root)
-        if clean is None:  # git could not report; trust the explicit flags
-            clean = not bool(args.dirty_artifact) if not args.allow_dirty else False
+        clean, index_reason = (True, None) if prepared else _close_clean_detail(store.root)
+        if index_reason:
+            _print_index_recovery(store.root, index_reason, action="open")
+        unknown_cleanliness = clean is None
+        if unknown_cleanliness:
+            clean = False
+            _print_unknown_cleanliness("open", hold_hint=not args.dirty_artifact)
         opener = _resolve_self(getattr(args, "actor", None), roster=roster)
         record = close_mod.empty_close(
             close_id, scope=args.scope, revision=revision, revision_kind=kind,
@@ -4017,12 +4772,13 @@ def cmd_close(args: argparse.Namespace) -> int:
             lane_delivery_artifact=getattr(args, "lane_artifact", None),
             non_lane_isolation_not_asserted=bool(
                 getattr(args, "non_lane_isolation_not_asserted", False)))
+        record["revision_clean_state"] = "unknown" if unknown_cleanliness else ("clean" if clean else "not_clean")
         record["worktree_isolation"] = _close_worktree_eval(store, record)
         if prepared:
             # A crash before the freeze transaction must leave a HOLD-only close.
             record["schema_version"] = close_mod.ACCEPTANCE_SCHEMA_VERSION
             record["acceptance_route"] = {"pending": True}
-        if not clean and not args.dirty_artifact:
+        if not clean and not unknown_cleanliness and not args.dirty_artifact and not index_reason:
             sys.stderr.write(
                 "agenttalk close open: WARNING - worktree is dirty and no "
                 "--dirty-artifact was recorded; close check will HOLD on revision "
@@ -4378,21 +5134,29 @@ def cmd_close(args: argparse.Namespace) -> int:
     if action == "reopen":
         actor = _resolve_self(getattr(args, "actor", None), roster=roster)
         _check_close_authority(store, actor, "reopen")
-        revision = None
-        clean = None
-        if getattr(args, "revision", None):
-            try:
-                revision, _kind = _resolve_revision(store.root, args.revision)
-            except close_mod.CloseError as e:
-                sys.stderr.write(f"agenttalk close reopen: {e}\n")
-                return 2
-            wc = _worktree_clean(store.root)
-            clean = True if wc is None else wc
         try:
+            initial = close_mod.load_close(store, args.id)
+            if "acceptance_route" in initial:
+                raise close_mod.CloseError("acceptance reopen requires --successor and a new plan/project/revision; "
+                                           "preserve this attempt")
+            recorded_revision = initial.get("revision")
+            if args.revision is None and (not isinstance(recorded_revision, str)
+                                          or not close_mod._FULL_SHA_RE.fullmatch(recorded_revision)):
+                raise close_mod.CloseError("this close has no recorded full revision; pass --revision")
+            revision = _reopen_revision(store.root, args.revision if args.revision is not None else recorded_revision)
+            wc, index_reason = _close_clean_detail(store.root)
+            if index_reason:
+                _print_index_recovery(store.root, index_reason, action="reopen")
+            if wc is None:
+                _print_unknown_cleanliness("reopen")
             with close_mod.close_transaction(store, args.id) as transaction:
                 record = transaction.record
+                if args.revision is None and record.get("revision") != recorded_revision:
+                    raise close_mod.CloseConflict("recorded revision changed while reopening; retry")
+                changed = revision != record.get("revision")
                 close_mod.reopen(record, by=actor, at=_iso_now(),
-                                 revision=revision, revision_clean=clean)
+                                 revision=revision, revision_clean=wc is True)
+                record["revision_clean_state"] = "unknown" if wc is None else ("clean" if wc else "not_clean")
                 transaction.commit()
         except (close_mod.CloseConflict, TimeoutError) as e:
             return _close_conflict_result("reopen", e)
@@ -4400,7 +5164,7 @@ def cmd_close(args: argparse.Namespace) -> int:
             sys.stderr.write(f"agenttalk close reopen: {e}\n")
             return 2
         print(f"reopened close {args.id} by {actor}"
-              + (f" @ {revision[:12]} (prior lens acks now stale)" if revision else ""))
+              + f" @ {revision[:12]}" + (" (prior lens acks now stale)" if changed else ""))
         return 0
 
     if action == "list":
@@ -4469,22 +5233,45 @@ def _git_dir(root) -> str:
 
 
 def _prepare_worktrees_root(store, configured: str | None) -> Path:
-    root = lane_mod.worktrees_root(store, configured)
-    root_c = lane_mod.canonical_host_path(root)
-    repo_c = lane_mod.canonical_host_path(store.root)
-    git_c = lane_mod.canonical_host_path(store.root / ".git")
+    raw = configured if configured else str(store.root / lane_mod.WORKTREE_DEFAULT_DIRNAME)
+    typed = '"' + pc.line(raw) + '"'
+    try:
+        root = lane_mod.worktrees_root(store, configured)
+        resolved = lane_mod.resolve_creation_folder(root)
+        root_c = lane_mod._canonical_token(resolved)
+        repo_c = lane_mod.canonical_host_path_checked(store.root)
+        # .git is an exclusion boundary, and can be a file in a linked checkout.
+        git_c = lane_mod.canonical_host_path_checked(store.root / ".git")
+    except lane_mod.LaneError:
+        raise
+    except (OSError, ValueError) as exc:
+        raise lane_mod.LaneError(
+            f"where the worktrees root {typed} is could not be established ({pc.line(str(exc))}); nothing was created."
+        ) from exc
+    folder, location = pc.line(str(Path(resolved))), pc.line(str(store.root))
     if root_c == repo_c or root_c == git_c or root_c.startswith(git_c + "/"):
-        raise lane_mod.LaneError("worktrees root cannot be the repo root or inside .git")
+        raise lane_mod.LaneError(
+            f"the worktrees root {typed} is the folder {folder}, which is the store folder itself "
+            "or inside its .git folder; nothing was created."
+        )
     if not root_c.startswith(repo_c + "/"):
-        raise lane_mod.LaneError("worktrees root must be inside the locked store root")
+        raise lane_mod.LaneError(
+            f"the worktrees root {typed} is the folder {folder}, which is outside the store folder "
+            f"{location} (the folder that holds .agenttalk); nothing was created. Give a folder inside it; "
+            "a relative path is read from the store folder."
+        )
     marker = root / lane_mod.WORKTREE_MARKER_FILENAME
-    if root.exists():
-        if not marker.exists() and any(root.iterdir()):
-            raise lane_mod.LaneError(
-                "worktrees root exists and is non-empty but lacks the agenttalk marker")
-    else:
-        root.mkdir(parents=True, exist_ok=True)
-    marker.write_text("agenttalk managed worktrees\n", encoding="utf-8")
+    try:
+        if root.exists():
+            if not marker.exists() and any(root.iterdir()):
+                raise lane_mod.LaneError("worktrees root exists and is non-empty but lacks the agenttalk marker")
+        else:
+            root.mkdir(parents=True, exist_ok=True)
+        marker.write_text("agenttalk managed worktrees\n", encoding="utf-8")
+    except lane_mod.LaneError:
+        raise
+    except (OSError, ValueError) as exc:
+        raise lane_mod.LaneError(f"could not prepare the worktrees root {folder} ({pc.line(str(exc))}).") from exc
     return root
 
 
@@ -4525,55 +5312,715 @@ def _lane_assignment_fingerprint(store) -> tuple:
     )
 
 
-def _cleanup_failed_provision(store, *, lane_id: str, base_sha: str,
-                              created_path: Path | None,
-                              cleanup_branch: bool) -> str | None:
-    notes: list[str] = []
+def _cleanup_failed_provision(
+    store, *, lane_id: str, base_sha: str, created_path: Path | None, cleanup_branch: bool,
+    add_timed_out: bool = False,
+) -> str | None:
     if created_path is not None:
-        try:
-            rc, _out, err = _git_write(store.root, ["worktree", "remove", "--", str(created_path)])
-            if rc != 0:
-                notes.append(f"worktree cleanup failed: {err.strip() or rc}")
-        except GitWriteError as e:
-            notes.append(f"worktree cleanup failed: {e}")
-    if cleanup_branch:
+        created_path = Path(created_path)
+        if not created_path.is_absolute():
+            created_path = Path(store.root).absolute() / created_path
+    branch_steps = [
+        "git -C {repo} rev-parse --verify {branch}",
+        "git -C {repo} branch -D -- {branch}",
+        "git -C {repo} branch -d -- {branch}",
+    ]
+
+    def branch_advice(commands):
+        tip, force_delete, delete = commands[-3:]
+        return (
+            f"run `{tip}`; only if it succeeds and prints exactly {pc.line(base_sha)}, "
+            + f"run `{force_delete}`; otherwise use `{delete}`; "
+            + f"the base commit {pc.line(base_sha)} remains reachable by its id"
+        )
+
+    if add_timed_out:
+        # Killing Git does not establish that a hook stopped or that checkout finished its index.
+        commands, command_note = pc.cmds(
+            [
+                "git -C {repo} worktree list --porcelain",
+                "git -C {repo} worktree unlock -- {folder}",
+                "git -C {folder} status --short --untracked-files=all",
+                "git -C {folder} reset --mixed HEAD",
+                "git -C {folder} checkout-index -a",
+                "git -C {repo} -c status.showUntrackedFiles=all worktree remove -- {folder}",
+                "git -C {repo} -c status.showUntrackedFiles=all worktree remove --force -- {folder}",
+                *branch_steps,
+            ],
+            repo=str(store.root), folder=str(created_path), branch=lane_mod.lane_branch(lane_id),
+            shown_limit=pc.PATH_SHOWN_MAX_CHARACTERS, source="comes from this failed lane setup",
+        )
+        listing, unlock, status, reset, restore, remove, force_remove = commands[:-3]
+        return (
+            "branch kept: setup timed out; a hook or checkout may still be running; automatic folder cleanup "
+            "was skipped; wait until nothing is running in " + pc.line(str(created_path))
+            + f", save or move any work, and check Git's records with `{listing}`; "
+            + "a line beginning with locked in that checkout's record means it is locked; "
+            + f"if Git still lists the checkout as locked once nothing is running, first run `{unlock}`; "
+            + 'if unlock answers "is not locked", go on with the next step; '
+            + "in short status, D in the first column means a staged deletion, "
+            + "D in the second column means a missing tracked file, and ?? means an untracked file; "
+            + f"inspect with `{status}`; if it shows staged deletions of files that are present "
+            + "and you have confirmed this setup left an incomplete index, "
+            + f"run `{reset}` to rebuild only the index (working files are unchanged), then inspect with `{status}` "
+            + "again; a mixed reset does not recreate missing files or save your work; "
+            + 'if reset reports "Unable to create ... index.lock" while status works, '
+            + "a lock file may be left from the stopped setup; only once nothing is running in the folder, "
+            + "remove only that index.lock file named in the error, then repeat the reset; "
+            + f"inspect with `{status}`; if status shows only ' D' lines (missing tracked files), "
+            + f"run `{restore}` and inspect with `{status}` again; it creates only missing tracked files, "
+            + "refuses existing files and leaves untracked files alone; existing-file refusals do not mean "
+            + "missing files were not restored, so check status again; "
+            + "only a successful status command with no output counts as clean; "
+            + "inspect the planned folder directly to confirm whether it is gone; "
+            + f"if the folder is gone or status shows no changes or untracked files, run `{remove}`; "
+            + "if changes or untracked files remain, save anything of yours outside the folder, "
+            + "verify the saved copies contain everything you want to keep, "
+            + f"inspect with `{status}` again, and only after you explicitly confirm all work is saved "
+            + f"and this folder may be deleted, run `{force_remove}`; after removal succeeds, "
+            + f"check `{listing}` again: each worktree line names a folder and each branch line names its branch; "
+            + f"no record may contain {pc.line('branch ' + lane_mod.lane_ref(lane_id))}; "
+            + "only a successful listing can confirm this; "
+            + f"if `{listing}` no longer lists this checkout and no checkout uses the lane branch, "
+            + branch_advice(commands)
+            + (f"; {command_note}" if command_note else "")
+        )
+    notes: list[str] = []
+    ref = lane_mod.lane_ref(lane_id)
+
+    def registrations():
+        rc, listing = _git(store.root, ["worktree", "list", "--porcelain", "-z"])
+        # NUL framing preserves unusual paths. Incomplete reads cannot establish ownership or absence.
+        if rc == 0 and listing.endswith("\0\0") and "\ufffd" not in listing:
+            records = [record.split("\0") for record in listing[:-2].split("\0\0")]
+            if all(record[0].startswith("worktree ") and Path(record[0][9:]).is_absolute() for record in records):
+                return records
+        return None
+
+    worktree_removed = created_path is None
+    removal_succeeded = False
+    checkout_locked = False
+    ownership_uncertain = False
+    branch_elsewhere: list[str] = []
+    if created_path is not None:
+        absent_before_removal = False
+        with contextlib.suppress(OSError):
+            absent_before_removal = not _lane_entry_present(created_path)
+        before = registrations()
+        matches = (
+            None if before is None else [record for record in before if _same_folder(record[0][9:], str(created_path))]
+        )
+        # Only the registration's exact lane branch proves ownership, even when the folder is gone.
+        owned = matches is not None and len(matches) == 1 and f"branch {ref}" in matches[0][1:]
+        if matches is None:
+            ownership_description = "could not read Git's checkout records"
+        elif not matches:
+            ownership_description = "not a registered checkout"
+        else:
+            branches = [field[7:] for record in matches for field in record[1:] if field.startswith("branch ")]
+            ownership_description = (
+                "checkout on " + ", ".join(pc.line(branch) for branch in branches)
+                if branches
+                else "detached checkout"
+                if any("detached" in record[1:] for record in matches)
+                else "registration does not name a branch"
+            )
+        # An absent, unregistered path has no folder to protect; branch users are still checked below.
+        ownership_uncertain = not owned and not (absent_before_removal and matches == [])
+        removal_error = None
+        not_a_worktree = False
+        if owned:
+            try:
+                rc, out, err = _git_write(store.root, ["worktree", "remove", "--", str(created_path)])
+                removal_succeeded = rc == 0
+                worktree_removed = removal_succeeded
+                if rc != 0:
+                    removal_error = err.strip() or str(rc)
+                    not_a_worktree = not out.strip() and err.strip() in {
+                        f"fatal: '{created_path}' is not a working tree",
+                        f"fatal: '{created_path.as_posix()}' is not a working tree",
+                    }
+            except GitWriteError as e:
+                removal_error = str(e)
+        # Check branch users even when removal succeeded: another checkout can use the same ref.
+        after = registrations()
+        if after is None:
+            worktree_removed = False
+        else:
+            matches = [record for record in after if _same_folder(record[0][9:], str(created_path))]
+            branch_checkouts = [record[0][9:] for record in after if f"branch {ref}" in record[1:]]
+            branch_elsewhere = [path for path in branch_checkouts if not _same_folder(path, str(created_path))]
+            if not worktree_removed:
+                absent_after_removal = False
+                with contextlib.suppress(OSError):
+                    absent_after_removal = not _lane_entry_present(created_path)
+                worktree_removed = absent_after_removal and not matches
+            worktree_removed = worktree_removed and not branch_checkouts and not ownership_uncertain
+            checkout_locked = any(
+                field == "locked" or field.startswith("locked ") for record in matches for field in record[1:]
+            )
+        if removal_error is not None and not (absent_before_removal and worktree_removed and not_a_worktree):
+            notes.append(f"worktree cleanup failed: {pc.line(removal_error)}")
+    elif cleanup_branch:
+        after = registrations()
+        worktree_removed = after is not None
+        if after is not None:
+            branch_elsewhere = [record[0][9:] for record in after if f"branch {ref}" in record[1:]]
+        else:
+            notes.append("branch kept: could not verify Git's checkout records")
+            return "; ".join(notes)
+    if cleanup_branch and ownership_uncertain:
+        notes.append(
+            "branch kept: checkout ownership could not be confirmed at "
+            + pc.line(str(created_path))
+            + f" ({ownership_description})"
+            + ("; nothing is at the planned folder" if absent_before_removal else "; the folder was left in place")
+            + "; inspect Git's checkout records before cleaning it up"
+            + (
+                "; the lane branch is checked out at "
+                + ", ".join(pc.line(str(Path(path))) for path in branch_elsewhere)
+                if branch_elsewhere
+                else ""
+            )
+        )
+    elif cleanup_branch and branch_elsewhere:
+        notes.append(
+            "branch kept: the lane branch is checked out at "
+            + ", ".join(pc.line(str(Path(path))) for path in branch_elsewhere)
+        )
+    elif cleanup_branch and removal_succeeded and after is None:
+        commands, command_note = pc.cmds(
+            ["git -C {repo} worktree list --porcelain", *branch_steps],
+            repo=str(store.root), branch=lane_mod.lane_branch(lane_id),
+            shown_limit=pc.PATH_SHOWN_MAX_CHARACTERS, source="comes from this failed lane setup",
+        )
+        notes.append(
+            "branch kept: the worktree was removed; could not read Git's checkout records; "
+            + f"check `{commands[0]}` for users of {pc.line(lane_mod.lane_branch(lane_id))}; "
+            + "only if that listing succeeds and no checkout uses the lane branch, "
+            + branch_advice(commands)
+            + (f"; {command_note}" if command_note else "")
+        )
+    elif cleanup_branch and not worktree_removed:
+        steps = [
+            "git -C {repo} -c status.showUntrackedFiles=all worktree remove -- {folder}",
+            *branch_steps,
+        ]
+        if checkout_locked:
+            steps.insert(0, "git -C {repo} worktree unlock -- {folder}")
+        commands, command_note = pc.cmds(
+            steps,
+            repo=str(store.root),
+            folder=str(created_path),
+            branch=lane_mod.lane_branch(lane_id),
+            shown_limit=pc.PATH_SHOWN_MAX_CHARACTERS,
+            source="comes from this failed lane setup",
+        )
+        unlock_note = (
+            f"Git still has a locked record of this checkout; run `{commands[0]}` first, then "
+            if checkout_locked
+            else ""
+        )
+        notes.append(
+            "branch kept: the worktree was not removed; "
+            + unlock_note
+            + f"save or move any work in {pc.line(str(created_path))}, then run `{commands[-4]}`; "
+            + "only after removal succeeds, " + branch_advice(commands)
+            + " (or assign a new lane id)" + (f"; {command_note}" if command_note else "")
+        )
+    elif cleanup_branch:
         ref = lane_mod.lane_ref(lane_id)
         rc, out = _git(store.root, ["rev-parse", "--verify", f"{ref}^{{commit}}"])
         tip = out.strip()
         if rc == 0:
             if tip == base_sha:
                 try:
-                    rc2, _out, err = _git_write(store.root, ["update-ref", "-d", ref])
+                    # Git refuses deletion if a checkout appeared after our registration snapshot.
+                    rc2, _out, err = _git_write(store.root, ["branch", "-D", "--", lane_mod.lane_branch(lane_id)])
                     if rc2 != 0:
-                        notes.append(f"branch cleanup failed: {err.strip() or rc2}")
+                        notes.append(f"branch kept: Git refused branch cleanup: {pc.line(err.strip() or str(rc2))}")
                 except GitWriteError as e:
-                    notes.append(f"branch cleanup failed: {e}")
+                    notes.append(f"branch kept: Git refused branch cleanup: {pc.line(str(e))}")
             else:
                 notes.append("branch cleanup skipped: lane branch tip changed after failed provision")
     return "; ".join(notes) if notes else None
 
 
-def _verify_lane_worktree(store, lane: dict, *, expected_base: str | None = None) -> dict:
+def _lane_checkout_folder(saved: str) -> str:
+    """The one absolute folder a saved `worktree_path` names. A relative name is read from the folder the command runs
+    in, as the checks have always read it, and the result is what every later step is given: the check that a checkout
+    is the lane's and the removal that follows look at the same folder, because the removal is handed this full path
+    and never the original spelling (which Git's adapter would read from the store's folder instead). A name that
+    depends on a drive's current folder (`C:x`, `\\x`) has no single meaning and is refused."""
+    if lane_mod.path_is_absolute(saved):
+        return saved
+    path = Path(saved)
+    if path.drive or path.root:
+        raise lane_mod.LaneError(
+            f"the stored worktree path {saved!r} depends on a drive's current folder, so it names no single folder; "
+            "replace worktree_path in that lane's record in lanes.json with the checkout's real absolute folder")
+    return str(path.absolute())
+
+
+def _lane_checkout_owned_by_another(
+        store, lane_id: str, *folders: str, rows: dict | None = None) -> tuple[str, bool] | None:
+    """`(key, names)` for another lane whose saved checkout fields leave it possible that it owns one of `folders`, or
+    None when every other row is ruled out. `names` is True when a field names the folder (the same folder under
+    another spelling, a link or a junction included), and False when the row's `worktree_path` is not a full path (so
+    which folder it names depends on where it was written) and the row saves no full canonical path to settle it: that
+    row is never skipped, because it could be the owner. A blank, empty or non-text field names no folder.
+    The lane's retained claims (`occupancy_worktrees`, the checkouts of its earlier generations, which a forced
+    reassignment moves out of the two fields) name folders too, and a claim that cannot be read as a full path
+    cannot be ruled out either: the full canonical path of the current checkout says nothing about an earlier one.
+    `rows` is the registry snapshot to scan (the caller keeps it, so what it later vouches for is exactly what was
+    scanned); without it the saved registry is read now.
+    A scan that cannot be made (a saved folder cannot be followed, or `folders` cannot be resolved) raises OSError or
+    ValueError and returns no answer: "could not look" is kept apart from "owned by another" (`names` True) and from
+    "cannot be placed" (`names` False), and the caller decides what each one allows."""
+    if rows is None:
+        rows = lane_mod.load_lanes(store).get("lanes") or {}
+    folder_reals = [_strict_real(folder) for folder in folders]  # OSError when a folder cannot be resolved: refused
+    for key, row in rows.items():
+        if key == lane_id or not isinstance(row, dict):
+            continue
+        anchored = False  # the row saves a full canonical path, which settles what its path field means
+        placed = True  # False while its `worktree_path` is a spelling that needs a folder to be read against
+        claim_unplaced = False  # a retained claim that is not a full path (nothing settles it)
+        claims: list[tuple[str, str]] = []
+        for field in ("worktree_path", "worktree_toplevel_canonical"):
+            saved = row.get(field)
+            if isinstance(saved, str) and lane_mod.checkout_path_problem({field: saved}) is None:
+                if field == "worktree_toplevel_canonical" and lane_mod.old_backslash_path(saved, root=store.root):
+                    if not row.get("worktree_path") or lane_mod.checkout_path_problem(
+                            {"worktree_path": row.get("worktree_path")}) is not None:
+                        placed = False
+                    continue
+                claims.append((field, saved))
+        retained = row.get("occupancy_worktrees")
+        if retained is not None and not isinstance(retained, list):
+            return key, False  # the claims cannot be read at all
+        for claim in retained or []:
+            if not isinstance(claim, str) or not claim.strip() or "\x00" in claim:
+                return key, False  # a claim that cannot be read cannot be ruled out
+            if lane_mod.old_backslash_path(claim, root=store.root):
+                claim_unplaced = True
+                continue
+            claims.append(("occupancy_worktrees", claim))
+        for field, saved in claims:
+            saved = saved.replace("{ROOT}", str(store.root))
+            if lane_mod.path_is_absolute(saved):
+                named = [saved]
+                anchored = anchored or field == "worktree_toplevel_canonical"
+            else:
+                # Which folder it means cannot be recovered, so it names the checkout if any reading does: the
+                # folder the command runs in (a drive-relative `C:x` is read against that drive's current folder),
+                # or the store's folder.
+                named = [os.path.abspath(saved)]
+                if not (Path(saved).drive or Path(saved).root):
+                    named.append(str(Path(store.root).absolute() / saved))
+                if field == "worktree_path":
+                    placed = False
+                elif field == "occupancy_worktrees":
+                    claim_unplaced = True
+            for candidate in named:
+                try:
+                    candidate_real = _strict_real(candidate)
+                except (FileNotFoundError, NotADirectoryError):
+                    continue  # nothing is there, so it cannot be any of these folders
+                # Any other failure to follow it (access denied, a sharing violation) is not an answer, so it is not
+                # caught here: the caller sees "could not be examined", which it judges apart from "owned by another"
+                # and from "not a full path" (a committed retry keeps its evidence, a terminal recheck may use its
+                # recorded proof, a removal or a fresh delivery refuses).
+                for folder, folder_real in zip(folders, folder_reals, strict=True):
+                    if candidate_real == folder_real:
+                        return key, True
+                    try:
+                        if os.path.samefile(candidate, folder):
+                            return key, True
+                    except (OSError, ValueError):
+                        pass  # the file-identity comparison could not be made; the resolved paths above differ
+        if claim_unplaced or (not placed and not anchored):
+            return key, False
+    return None
+
+
+def _is_store_folder_name(name: str) -> bool:
+    """True for the store folder's name in any case. On a case-insensitive disk (Windows, the macOS default)
+    `.AGENTTALK` is the very folder `Store` opens as `.agenttalk`, so a name compared as written would miss a real
+    store; the comparison ignores case on every system, because refusing a differently spelled folder on a
+    case-sensitive disk costs only the manual exit, which is the safe side."""
+    return name.casefold() == store_mod.DIRNAME.casefold()
+
+
+def _lane_dir_has_store_folder(directory: str) -> bool:
+    """Whether `directory` holds a store folder, however it is spelled (a link to a folder counts). An unreadable
+    `directory` raises OSError."""
+    with os.scandir(directory) as entries:
+        return any(_is_store_folder_name(entry.name) and entry.is_dir() for entry in entries)
+
+
+_EXTENDED_DRIVE_OR_UNC_RE = re.compile(
+    r"^[\\/]{2}\?[\\/](?:(?P<drive>[A-Za-z]:(?:[\\/].*)?)|UNC[\\/](?P<unc>[^\\/].*))$", re.IGNORECASE)
+
+
+def _without_extended_prefix(text: str, *, windows: bool | None = None) -> str:
+    """`text` with the Windows extended-path prefix removed where that names the same folder: `\\\\?\\C:\\x` is `C:\\x`
+    and `\\\\?\\UNC\\server\\share\\x` is `\\\\server\\share\\x`. `os.path.realpath` keeps the prefix when it was given
+    one, so the same folder written two ways would compare unequal (and a record Git wrote with the prefix would not
+    match the checkout's ordinary spelling). Anything else is left as it is, a volume-GUID or device spelling
+    included: it stays different from every ordinary spelling, which is the safe side. On other systems nothing
+    changes (`windows` is for the tests)."""
+    if not (os.name == "nt" if windows is None else windows):
+        return text
+    found = _EXTENDED_DRIVE_OR_UNC_RE.match(text)
+    if found is None:
+        return text
+    if found.group("drive") is not None:
+        return found.group("drive")
+    return "\\\\" + found.group("unc")
+
+
+def _strict_real(path, *, missing_tail_ok: bool = False) -> str:
+    """The case-folded real path of `path`, resolved completely. Plain `os.path.realpath` swallows some failures (on
+    Windows an access-denied or sharing-violation while following a junction) and returns a partial path that still
+    begins where the link is, so a check that asks "does this lie inside that folder?" would say yes for a path it
+    could not follow. Here any failure raises OSError, and every caller treats that as "not proven" and refuses.
+
+    With `missing_tail_ok`, a path whose last parts are simply not there (a registered checkout whose folder was
+    deleted) is judged by its nearest existing ancestor, resolved the same strict way, plus the missing names as
+    written: nothing that is not there can be a link. An entry that IS there but cannot be followed (a dangling link)
+    still raises.
+
+    The Windows extended-path prefix is removed from the answer (`_without_extended_prefix`), so every comparison of
+    two answers, the back-link of a checkout's Git record included, sees one folder spelled two ways as one."""
+    text = os.fspath(path)
+    try:
+        return os.path.normcase(_without_extended_prefix(os.path.realpath(text, strict=True)))
+    except FileNotFoundError:
+        if not missing_tail_ok or os.path.lexists(text):
+            raise
+        parent, name = os.path.split(text.rstrip("\\/"))
+        if not name or not parent or parent == text:
+            raise
+        return os.path.normcase(os.path.join(_strict_real(parent, missing_tail_ok=True), name))  # parent: already clean
+
+
+def _lane_checkout_place(store, *folders: str) -> tuple[str, str, str] | None:
+    """Where `folders` are, against this store's folder, as `(kind, folder, detail)`, or None when every one lies inside
+    this store's folder, where `lane assign` always makes a lane's checkout (a worktrees root outside the store folder
+    is refused), and under no other store of its own. This is the store's own evidence that a checkout is its own. A
+    row can name a checkout that belongs to ANOTHER store sharing the repository (a copied store folder, a restored
+    lanes.json), and every check on such a row passes, because every field in it is genuine: only where the folder is
+    tells. Paths are compared as they resolve (a link or junction into another store's folder counts as that folder),
+    and only when they resolve completely.
+
+    Two different answers are kept apart, because they call for different things:
+    - "outside": the folder resolved completely and it is not this store's (or another store lies between). Proven.
+    - "unknown": the folder (or the store's folder, or a folder between) could not be examined, so nothing is proven
+      either way (`detail` says what failed). A removal treats this as not inside; a delivery, which removes nothing,
+      does not refuse for it (see `_verify_lane_worktree`)."""
+    looking = None
+    try:
+        root = _strict_real(store.root)
+        for folder in folders:
+            looking = folder
+            real = _strict_real(folder, missing_tail_ok=True)
+            if not real.startswith(root.rstrip(os.sep) + os.sep):
+                return "outside", folder, ""
+            parent = os.path.dirname(real)
+            while parent.startswith(root.rstrip(os.sep) + os.sep):  # a store of its own between the two is not ours
+                if _lane_dir_has_store_folder(parent):
+                    return "outside", folder, ""
+                parent = os.path.dirname(parent)
+    except (OSError, ValueError) as exc:
+        return "unknown", looking if looking is not None else str(store.root), str(exc)
+    return None
+
+
+def _lane_checkout_outside_store(store, *folders: str) -> str | None:
+    """None when every one of `folders` is proven inside this store's folder; otherwise the first folder that is not
+    proven so (outside it, or one that could not be examined: for a removal both mean "not ours", see
+    `_lane_checkout_place` for the difference)."""
+    place = _lane_checkout_place(store, *folders)
+    return None if place is None else place[1]
+
+
+def _lane_checkout_hazard(folder: str) -> tuple[str, str] | None:
+    """What inside a checkout would make removing it delete something that is not the checkout's own, as
+    `(kind, path)`, or None. Two kinds, found in one walk (links are not descended into; only the checkout root's own
+    `.git` entry is skipped, by its exact place: any other folder named `.git`, such as a nested repository's, is
+    walked like every other folder, because it can hold anything, a store included, and the removal deletes it):
+
+    - "store": an `.agenttalk` folder (any letter case) at the checkout's root or anywhere below it. A store made inside
+      a lane checkout (agenttalk was initialised there, by hand or by a hook) is store data, which Git ignores, so the
+      clean checks never see it, and removing the checkout deletes it.
+    - "link": a directory link that the removal can follow out of the checkout. On every system a link or junction
+      named like a store folder is one, whatever it points at (it can only be a way into a store). On Windows, any
+      directory junction or directory symbolic link whose target does not lie inside this checkout is one too: some
+      Git versions (2.39.1 was seen) follow a junction while removing a worktree and delete what it points at, and an
+      ignored junction is invisible to `git status`. On other systems Git removes a symbolic link without following it,
+      so only the store-named link counts there.
+
+    A folder that cannot be read raises OSError: it is not known to be free of either."""
+    root_real = _strict_real(folder).rstrip(os.sep) + os.sep  # fails (OSError) when the checkout cannot be resolved
+    pending = [folder]
+    while pending:
+        current = pending.pop()
+        with os.scandir(current) as entries:
+            for entry in entries:
+                if current == folder and os.path.normcase(entry.name) == os.path.normcase(".git"):
+                    continue  # the checkout's own Git metadata only (a file in a linked checkout), see the docstring
+                info = entry.stat(follow_symlinks=False)
+                attributes = getattr(info, "st_file_attributes", 0)
+                is_link = stat.S_ISLNK(info.st_mode) or bool(attributes & 0x400)  # 0x400: a reparse point
+                if is_link:
+                    if _is_store_folder_name(entry.name):
+                        return "link", entry.path
+                    if os.name == "nt" and attributes & 0x10:  # a directory junction or directory symbolic link
+                        try:
+                            target = _strict_real(entry.path)
+                        except (OSError, ValueError):
+                            return "link", entry.path  # a link that cannot be followed is not proven to stay inside
+                        if not (target + os.sep).startswith(root_real):
+                            return "link", entry.path
+                    continue
+                if not stat.S_ISDIR(info.st_mode):
+                    continue
+                if _is_store_folder_name(entry.name):
+                    return "store", entry.path
+                pending.append(entry.path)
+    return None
+
+
+def _lane_checkout_holds_a_store(folder: str) -> str | None:
+    """The first `.agenttalk` folder (a real one, not a link) at the checkout's root or anywhere below it, or None."""
+    hazard = _lane_checkout_hazard(folder)
+    return hazard[1] if hazard is not None and hazard[0] == "store" else None
+
+
+def _lane_checkout_hazard_text(hazard: tuple[str, str]) -> str:
+    kind, found = hazard
+    if kind == "store":
+        return _lane_checkout_holds_a_store_text(found)
+    return (
+        f"this checkout holds a directory link, {pc.line(found)}, that points out of it (or cannot be followed) and "
+        "that removing the checkout can follow, deleting what it points at, so it was left alone. If the checkout is "
+        "no longer needed: inspect where the link leads, remove the link itself (not what it points at), remove the "
+        "checkout with `git worktree remove` (naming that folder), then retire the lane with "
+        "`lane abandon --acknowledge-missing-worktree`")
+
+
+def _lane_checkout_holds_a_store_text(found: str) -> str:
+    return (
+        f"this checkout holds a store of its own, {pc.line(found)}, which Git ignores and which would be deleted with "
+        "the checkout, so it was left alone. If the checkout is no longer needed: inspect that store, save what you "
+        "need, remove the store folder yourself, remove the checkout with `git worktree remove` (naming that "
+        "folder), then retire the lane with `lane abandon --acknowledge-missing-worktree`")
+
+
+def _lane_checkout_not_ours_text(store, folder: str) -> str:
+    return (
+        f"this checkout, {pc.line(folder)}, is not inside this store's folder {pc.line(str(store.root))}, so this "
+        "store cannot show that it made it (a lane checkout is always made inside its own store's folder; this one "
+        "may belong to another store that shares the repository), and it was left alone. If it really is this lane's: "
+        "inspect it, save any ignored files, remove it yourself with `git worktree remove` (naming that folder), then "
+        "retire the lane with `lane abandon --acknowledge-missing-worktree`")
+
+
+def _lane_checkout_unexamined_text(store, folder: str, detail: str) -> str:
+    return (
+        f"this checkout, {pc.line(folder)}, could not be examined ({pc.line(detail)}), so it is not known whether it "
+        f"lies inside this store's folder {pc.line(str(store.root))}, and it was left alone. Make the folder readable "
+        "and run the command again")
+
+
+def _lane_checkout_registration(folder: str, git_dir: str) -> tuple[str, str] | None:
+    """None when Git's own record of this checkout names THIS folder, else `("mismatch", where)` (it names another
+    folder: this one is a copy, or was moved without `git worktree repair`) or `("unknown", why)` (the record or a path
+    in it could not be read or resolved). A linked checkout's administrative folder (`git_dir`) holds a `gitdir` file
+    naming the checkout's `.git` file; the checkout's `.git` file names the administrative folder. A copy of a
+    checkout, `.git` file included, reaches the same administrative folder and passes every check made from the
+    checkout's side, but the record still names the ORIGINAL, so only this back-link tells the copy. The FOLDER the
+    record names (the parent of the `.git` file it names) is compared with this folder, both resolved completely
+    (`_strict_real`, which compares case as the disk does); the `.git` entry itself is never resolved, because a
+    checkout whose `.git` is a link to another checkout's `.git` file would then resolve to the very file the record
+    names. A `.git` entry that is itself a link is `("link", entry)`: it cannot show which checkout this is."""
+    entry = os.path.join(folder, ".git")
+    try:
+        if lane_mod._is_link(entry):  # `lstat`: the link is looked at, not followed
+            return "link", entry
+        with open(os.path.join(git_dir, "gitdir"), encoding="utf-8") as record:
+            named = record.read().strip()
+        if not os.path.isabs(named):  # a relative record is relative to the administrative folder
+            named = os.path.join(git_dir, named)
+        recorded_folder = _strict_real(os.path.dirname(named))
+        here = _strict_real(folder)
+    except (OSError, ValueError) as exc:
+        return "unknown", str(exc)
+    if os.path.basename(named).casefold() != ".git" or recorded_folder != here:
+        return "mismatch", named
+    return None
+
+
+# The step for a checkout moved by hand, as a person reads it. It is run from INSIDE the moved checkout, with nothing
+# after it, so the command holds no path to quote (`git worktree repair` run from the repository with no path mends
+# nothing). The folder is only shown, in the words around the command, through `pc.line`. The step is only for a
+# checkout whose old folder is GONE: run from a copy, Git rewrites its record to name the copy whether or not the
+# original is there (and, when the original cannot be examined, nothing here proves it is gone), so the warning goes
+# wherever the step does.
+_LANE_REPAIR_STEP = "open the moved folder {folder} and run `git worktree repair` there"
+_LANE_REPAIR_WARNING = ("if the old folder still exists or cannot be checked, leave this one alone: the repair would "
+                        "take Git's record away from the original")
+
+
+def _lane_checkout_registration_text(folder: str, found: tuple[str, str]) -> str:
+    kind, detail = found
+    if kind == "link":
+        return (
+            f"this checkout's own `.git` entry, {pc.line(detail)}, is a link, so Git's record cannot show that "
+            f"{pc.line(folder)} is the checkout Git registered (a link can lead to another checkout's `.git` file), "
+            "and it was left alone. Replace the link with this checkout's real `.git` file and try again; if you "
+            "cannot, copy any work in this folder somewhere else first and ask for help: do not delete this folder")
+    if kind == "mismatch":
+        return (
+            f"Git's own record of this checkout says it lives at {pc.line(detail)}, not at {pc.line(folder)}: this "
+            "folder looks like a copy of another checkout (another store's, perhaps), so it is not proven to be this "
+            "lane's and it was left alone. If it is in fact your checkout, moved by hand, and the old folder is gone, "
+            f"{_LANE_REPAIR_STEP.format(folder=pc.line(folder))}, then try again; if the old folder is still there, "
+            "leave this one alone: the repair would take Git's record away from the original")
+    return (
+        f"Git's own record of where this checkout lives could not be examined ({pc.line(detail)}), so it is not "
+        f"proven that {pc.line(folder)} is the checkout Git registered, and it was left alone. Make the record "
+        "readable and run the command again. If you moved the checkout by hand and the old folder is really gone, "
+        f"{_LANE_REPAIR_STEP.format(folder=pc.line(folder))}, then run the command again; {_LANE_REPAIR_WARNING}")
+
+
+def _lane_proof_identity(
+        store, lane_id: str, lane: dict, folder: str, toplevel_c: str, git_dir: str,
+        rows: dict | None = None) -> tuple[tuple, dict]:
+    """The key and the facts of one checkout's ownership proof: which lane instance, and what Git itself says the
+    checkout is (its toplevel and its own administrative folder, which no other checkout shares), plus every other
+    lane's saved row (the other-owner scan reads exactly those). `rows` is the registry snapshot the scan read, when
+    the proof is made: it is not read again then, so the proof never vouches for a row that was not scanned."""
+    if rows is None:
+        rows = lane_mod.load_lanes(store).get("lanes") or {}
+    facts = {
+        "folder": os.path.normcase(folder), "toplevel": toplevel_c, "git_dir": git_dir,
+        "other_rows": lane_mod.fingerprint({key: row for key, row in rows.items() if key != lane_id}),
+    }
+    return (lane_id, lane.get("instance_id"), lane.get("generation")), facts
+
+
+def _lane_record_proof(
+        store, lane_id: str, lane: dict, folder: str, toplevel_c: str, git_dir: str, rows: dict) -> None:
+    """Remember, for the rest of THIS command, that the fresh delivery evaluation proved this store owns the checkout
+    (it lies inside the store's folder, Git's record of it names this folder, and no other lane in `rows`, the very
+    snapshot that was scanned, claims it). Kept on the store object the command opened, so no other command, and no
+    later run, ever relies on it."""
+    key, facts = _lane_proof_identity(store, lane_id, lane, folder, toplevel_c, git_dir, rows)
+    proofs = store.__dict__.setdefault("_lane_delivery_proofs", {})
+    proofs[key] = facts
+
+
+def _lane_proof_holds(store, lane_id: str, lane: dict, folder: str, toplevel_c: str, git_dir: str) -> bool:
+    """Whether the proof this command made earlier still describes the checkout the terminal recheck is looking at:
+    the same lane instance, the same folder, and the same toplevel and administrative folder according to Git, with
+    every other lane's saved row unchanged. A checkout swapped in since (another store's, another lane's) has its own
+    administrative folder, so it does not match. False when no proof was made in this command."""
+    try:
+        key, facts = _lane_proof_identity(store, lane_id, lane, folder, toplevel_c, git_dir)
+    except (OSError, ValueError, lane_mod.LaneError):
+        return False
+    return store.__dict__.get("_lane_delivery_proofs", {}).get(key) == facts
+
+
+def _verify_lane_worktree(
+    store, lane: dict, *, lane_id: str, expected_base: str | None = None, check_paths: bool = True,
+    store_owned: bool = False, for_removal: bool = False, terminal: bool = False,
+) -> dict:
+    """`lane_id` is the registry key: it names the row in every refusal. The id written inside the row is a separate
+    fact (it picks the lane branch below, as before) and must never stand in for the key.
+
+    Whose checkout it is (`store_owned`) is proven or the call refuses, with one exception. Where the proof could not be
+    made (the checkout, or another lane's saved paths, could not be examined) a removal and a FRESH delivery
+    evaluation refuse: nothing was published yet. Only the terminal recheck of a delivery (`terminal=True`, run on the
+    row's saved snapshot after the first state save and before the evidence is published) may go on without it, and
+    only when this same command proved it earlier for the same checkout (`_lane_proof_holds`): that proof is bound to
+    what Git itself says the checkout is (its own admin folder and toplevel), so a checkout swapped in since is not
+    accepted. Without that earlier proof (a recovery run by another command) it refuses.
+
+    `check_paths=False` is for one caller only: the persisted snapshot of a delivery whose committed final is already
+    valid (see `_lane_candidate`). There a blank or relative saved canonical path is not read as a folder: a relative
+    one would be resolved against the cwd of whatever process retries, and the final was committed from another place.
+    The same goes for a `worktree_path` that is not a full absolute path (relative, or a Windows `C:x` / `\\x`): it is
+    NEVER read against any folder (from inside some other checkout it would succeed with the wrong one, and the folder
+    the delivery ran from cannot be recovered). The checkout is verified through the snapshot's ABSOLUTE canonical
+    path instead, with every identity, branch and cleanliness check run there, exactly as for an absolute worktree
+    path; with no absolute canonical nothing is read at all and the delivery is kept whole."""
+    if check_paths:
+        lane_mod.require_checkout_paths(lane, lane_id=lane_id, root=store.root)
     wt = lane.get("worktree_path")
+    if not check_paths and _lane_worktree_path_is_relative(lane):
+        wt = _lane_committed_checkout_folder(store, lane, lane_id)
     if not isinstance(wt, str) or not wt:
         raise lane_mod.LaneError("lane has no registered worktree")
-    lane_id = lane_mod.validate_lane_id(str(lane.get("lane_id")))
-    branch = lane_mod.lane_branch(lane_id)
+    # The branch below is picked by the id inside the row, so a damaged row that holds another lane's id would have
+    # this check confirm THAT lane's clean checkout, and a cleanup would then remove it. Refuse before the Git checks
+    # and any removal: the row must name itself (#771; the shared rule since #834).
+    lane_mod.require_row_identity(lane_id, lane)
+    embedded_id = lane_mod.validate_lane_id(lane_id)
+    # One absolute folder, the same one the removal that follows is given (`_lane_checkout_folder`): a relative name was
+    # read from the folder the command ran in below, but from the store's folder by the removal, so one checkout could
+    # be verified and another removed.
+    wt = _lane_checkout_folder(wt)
+    branch = lane_mod.lane_branch(embedded_id)
     toplevel = _git_read_one(wt, ["rev-parse", "--show-toplevel"], "worktree toplevel")
     toplevel_c = lane_mod.canonical_host_path(toplevel)
     expected_c = lane_mod.canonical_host_path(wt)
     if toplevel_c != expected_c:
         raise lane_mod.LaneError(
             f"registered worktree path {expected_c!r} does not match git toplevel {toplevel_c!r}")
+    place = None
+    if store_owned:  # for a removal or a delivery: only a checkout this store can show it made (see the helper)
+        place = _lane_checkout_place(store, wt, toplevel)
+        if place is not None and place[0] == "outside":
+            raise lane_mod.LaneError(_lane_checkout_not_ours_text(store, place[1]))
+        if place is not None and (for_removal or not terminal):
+            # Nothing proves it is ours. A removal never goes on; a fresh delivery has written nothing yet, so it
+            # stops here, and the publication is never made on the strength of a checkout nobody could look at.
+            raise lane_mod.LaneError(_lane_checkout_unexamined_text(store, place[1], place[2]))
+        # What is left is the terminal recheck of a delivery, which is judged by `_lane_proof_holds` below.
+    if for_removal:  # a store inside the checkout, or a link the removal can follow out of it, is lost unseen by Git
+        try:
+            hazard = _lane_checkout_hazard(toplevel)
+        except OSError as exc:
+            raise lane_mod.LaneError(
+                f"the inside of this checkout could not be read ({pc.line(str(exc))}), so it is not known that it "
+                "holds no store of its own and no link out of it; it was left alone") from exc
+        if hazard is not None:
+            raise lane_mod.LaneError(_lane_checkout_hazard_text(hazard))
     stored_c = lane.get("worktree_toplevel_canonical")
-    if stored_c and lane_mod.canonical_host_path(stored_c) != toplevel_c:
-        raise lane_mod.LaneError("stored worktree canonical path no longer matches git")
+    ambiguous = not check_paths and (
+        not isinstance(stored_c, str) or not stored_c.strip()
+        or lane_mod.canonical_checkout_problem({"worktree_toplevel_canonical": stored_c}, root=store.root) is not None
+    )
+    if stored_c and not ambiguous and lane_mod.canonical_host_path(stored_c) != toplevel_c:
+        raise lane_mod.LaneError(f"stored worktree canonical path no longer matches git in lane {lane_id!r}; "
+                                 f"{lane_mod._CANONICAL_ADVICE.removeprefix('it must be an absolute path. ')}")
     repo_common = _common_git_dir(store.root)
     wt_common = _common_git_dir(wt)
     if repo_common != wt_common:
         raise lane_mod.LaneError("worktree common git dir does not match the store repository")
-    if _git_dir(wt) == wt_common:
+    wt_git_dir = _git_dir(wt)
+    if wt_git_dir == wt_common:
         raise lane_mod.LaneError("registered worktree is the primary checkout")
+    registration = None
+    if store_owned:
+        # Git's own record of where this checkout lives must name THIS folder: a copy of another checkout (its `.git`
+        # pointer file included) shares that checkout's administrative folder and passes every check from this side.
+        registration = _lane_checkout_registration(wt, wt_git_dir)
+        if registration is not None and (registration[0] in ("mismatch", "link") or for_removal or not terminal):
+            raise lane_mod.LaneError(_lane_checkout_registration_text(wt, registration))
     head = _git_read_one(wt, ["rev-parse", "--verify", "HEAD^{commit}"], "worktree HEAD")
     if expected_base is not None and head != expected_base:
         raise lane_mod.LaneError(
@@ -4586,16 +6033,75 @@ def _verify_lane_worktree(store, lane: dict, *, expected_base: str | None = None
                 f"worktree branch {short_branch.strip()!r} does not match {branch!r}")
     else:
         branch_tip = _git_read_one(store.root, [
-            "rev-parse", "--verify", f"{lane_mod.lane_ref(lane_id)}^{{commit}}"],
+            "rev-parse", "--verify", f"{lane_mod.lane_ref(embedded_id)}^{{commit}}"],
             "lane branch tip")
         if head != branch_tip:
             raise lane_mod.LaneError("detached worktree HEAD is not at the lane branch tip")
+        # Sitting at the branch's commit says nothing about whose checkout it is: two lanes made from one base share
+        # that commit. So a detached checkout is this lane's only when the branch is not checked out anywhere else.
+        records = _worktree_records(store.root)
+        if records is None:
+            raise lane_mod.LaneError(
+                "this checkout is detached, and which worktrees are registered could not be established, so it is "
+                "not proven to be this lane's")
+        elsewhere = [str(record.get("worktree")) for record in records
+                     if record.get("branch") == lane_mod.lane_ref(embedded_id)
+                     and not _same_folder(str(record.get("worktree")), toplevel)]
+        if elsewhere:
+            raise lane_mod.LaneError(
+                f"this checkout is detached, and the lane branch {branch!r} is checked out in another worktree "
+                f"({', '.join(repr(path) for path in elsewhere)}), so this checkout is not proven to be this lane's")
         detached_at_lane_tip = True
-    rc, status = _git(wt, ["status", "--porcelain", "--untracked-files=no"])
+    # Whatever the branch says, a folder that another lane's row names is that lane's, never this one's.
+    owner = None
+    scan_failed: Exception | None = None
+    scanned: dict = {}
+    try:
+        scanned = lane_mod.load_lanes(store).get("lanes") or {}  # read once: a proof vouches for what was scanned
+        owner = _lane_checkout_owned_by_another(store, lane_id, wt, toplevel, rows=scanned)
+    except (OSError, ValueError) as exc:
+        if for_removal or not terminal:  # not removed, not published, not assigned on a scan nobody could make
+            raise lane_mod.LaneError(
+                f"whether another lane owns this checkout could not be established ({pc.line(str(exc))}); it was "
+                "left alone") from exc
+        scan_failed = exc  # the terminal recheck of a delivery: see `_lane_proof_holds` below
+    if store_owned and terminal and (place is not None or registration is not None or scan_failed is not None):
+        if not _lane_proof_holds(store, lane_id, lane, wt, toplevel_c, wt_git_dir):
+            if place is not None:
+                raise lane_mod.LaneError(
+                    _lane_checkout_unexamined_text(store, place[1], place[2])
+                    + ", and nothing earlier in this delivery proved it is this lane's")
+            if registration is not None:
+                raise lane_mod.LaneError(
+                    _lane_checkout_registration_text(wt, registration)
+                    + ", and nothing earlier in this delivery proved it is this lane's")
+            raise lane_mod.LaneError(
+                f"whether another lane owns this checkout could not be established ({pc.line(str(scan_failed))}), "
+                "and nothing earlier in this delivery proved that it does not; it was left alone")
+    if owner is not None and owner[1]:
+        raise lane_mod.LaneError(
+            f"this checkout is also the saved checkout of lane {pc.line(owner[0])}, so it is not proven to be lane "
+            f"{pc.line(lane_id)}'s alone: repair the saved checkout paths in lanes.json before anything is removed")
+    if owner is not None:
+        raise lane_mod.LaneError(
+            f"a saved checkout of lane {pc.line(owner[0])} (its worktree path, or an earlier checkout it still "
+            "claims) is not a full path and cannot be placed, so it is not known that this checkout is not that "
+            f"lane's: put the real absolute folder in that lane's record in lanes.json (or remove the entry if it "
+            "has none) before anything is removed")
+    # #797: tracked work only (untracked files are a lane's own business here), but never answered by a file-system
+    # monitor or cache the checkout's settings name, and never with an edit hidden behind assume-unchanged or
+    # skip-worktree: the same status settings and hidden-index check as close and acceptance.
+    rc, status = _git(wt, index_safety.status_args("no"))
     if rc != 0:
         raise lane_mod.LaneError(f"could not verify worktree tracked status (git rc={rc})")
     if status.strip():
         raise lane_mod.LaneError("worktree has staged/unstaged tracked changes")
+    inspection = index_safety.check_hidden_index(toplevel, _root_verified=True)  # Git's own toplevel, matched above
+    if inspection.state != "safe":
+        _print_index_recovery(toplevel, inspection.reason)
+        raise lane_mod.LaneError(f"worktree tracked state is not verified clean: {inspection.reason}")
+    if store_owned and not terminal and not for_removal:  # a fresh delivery evaluation: ownership was just proven
+        _lane_record_proof(store, lane_id, lane, wt, toplevel_c, wt_git_dir, scanned)
     return {
         "head": head,
         "worktree_toplevel_canonical": toplevel_c,
@@ -4605,14 +6111,51 @@ def _verify_lane_worktree(store, lane: dict, *, expected_base: str | None = None
     }
 
 
+def _lane_refuse_ignore_stat(store) -> None:
+    """#797: refuse a new lane checkout in a repository with `core.ignoreStat` on. Git then marks every file it writes
+    assume-unchanged, so an edit in the new checkout would be hidden from `git status` from the start, and every later
+    check would have to refuse the lane. A value Git cannot read is refused too: nothing is known.
+
+    Git is asked what `git worktree add` will read: GIT_CONFIG is removed from these reads' own environment only
+    (it makes `git config` read one file instead of the usual ones, and every other Git command ignores it); every
+    other carrier stays. An includeIf "onbranch:" section is refused first: it switches settings by branch, and what
+    the new lane branch will read cannot be known before that branch exists. Git that cannot answer refuses."""
+    env = {k: v for k, v in os.environ.items() if k.upper() != "GIT_CONFIG"}
+    rc, found = _git(store.root, ["config", "--show-origin", "--get-regexp", r"^includeif\.onbranch:"], env=env)
+    if rc == 0 and found.strip():
+        origin, _, entry = found.splitlines()[0].partition("\t")
+        raise lane_mod.LaneError(
+            f'the Git configuration holds an includeIf "onbranch:" section ({pc.line(entry.split(" ", 1)[0])} in '
+            f"{pc.line(origin)}): it switches settings by branch, so the settings of the new lane branch "
+            "(core.ignoreStat among them) cannot be known before that branch exists; nothing was created. Remove "
+            "that section, or move its settings out of it, then assign again")
+    if rc != 1 or found.strip():
+        raise lane_mod.LaneError(
+            f'whether the Git configuration holds an includeIf "onbranch:" section could not be checked (git '
+            f"rc={rc}); nothing was created. Fix the configuration so Git can read it, then assign again")
+    rc, value = _git(store.root, ["config", "--bool", "--get", "core.ignoreStat"], env=env)
+    if rc == 1 or (rc == 0 and value.strip() == "false"):  # not set, or off
+        return
+    if rc == 0 and value.strip() == "true":
+        raise lane_mod.LaneError(
+            "core.ignoreStat is on in this repository: Git would mark every file of the new lane checkout "
+            "assume-unchanged, which hides edits there from every check; nothing was created. Turn it off "
+            "(git config core.ignoreStat false), then assign again")
+    raise lane_mod.LaneError(
+        f"the setting core.ignoreStat could not be read (git rc={rc}: a value that is not true or false, or Git did "
+        "not answer); nothing was created. Fix or remove that setting, then assign again")
+
+
 def _release_class_lane(lane: dict) -> bool:
     return lane.get("release_class", True) is not False
 
 
 _LANE_WORKTREE_BUSY = "worktree has an active or pending launch"
-# Said in the help of every command that uses the in-use check, and by the acknowledgement: a regular
-# `wrap --lane-id` session leaves no record that the check could read.
-_LANE_WRAP_NOT_DETECTED = "Running `wrap --lane-id` sessions are not detected; stop them first."
+# Said in the help of every command that uses the in-use check, and by the acknowledgement: the check reads lane
+# occupancy tokens and launch records, so a session that left neither (an older agenttalk's, say) can go unseen.
+_LANE_WRAP_NOT_DETECTED = (
+    "Sessions without a lane occupancy token (including older agenttalk sessions) can go undetected; stop them first."
+)
 _LANE_UPGRADE_STOP_FIRST = (
     " Before upgrading, stop every supervisor, wrapper, scheduled job and shell using this store; "
     "upgrade every entry point, then restart. Never run an older client against an upgraded store. "
@@ -4663,6 +6206,8 @@ def _lane_entry_present(path: Path) -> bool:
         return True
     except FileNotFoundError:
         return False
+    except ValueError as exc:  # an embedded NUL: not an OSError, but just as unreadable
+        raise OSError(str(exc)) from None
 
 
 def _lane_is_plain_file(path: Path) -> bool:
@@ -4785,18 +6330,62 @@ def _lane_marker_names_worktree(marker: dict, worktree: str, worktree_canonical:
         return None
 
 
-def _lane_worktree_launch_use(store, lane: dict) -> str | None:
+def _lane_relative_worktree_refusal(path: str, lane_id: str) -> str:
+    """Why a relative `worktree_path` is never acknowledged as missing, and what to do. The folder it names depends on
+    where the command that wrote it ran, which cannot be recovered: nothing is searched for and nothing is guessed."""
+    return (
+        f"the stored worktree path {path!r} is not absolute, so whether that folder is gone depends on where the "
+        f"command runs. Replace worktree_path in lanes.json lane {lane_id!r} with the checkout's real absolute "
+        "folder (if a folder with exactly that name exists where the lane ran, write its absolute path); if no such "
+        'folder exists anywhere, set worktree_path to empty text ("") instead. Then acknowledge again')
+
+
+def _lane_acknowledgement_path(store, lane: dict, *, lane_id: str) -> Path | None:
+    """The surviving checkout field to use for presence and launch checks, never a damaged spelling.
+
+    Everything is judged before anything is chosen: a relative `worktree_toplevel_canonical` raises (repair advice
+    naming `lane_id`), so a blank first field or an absent first path cannot hide it. After that, only a relative
+    `worktree_path` keeps its repository-relative meaning; the canonical field is absolute or absent here."""
+    lane_mod.require_canonical_checkout(lane, lane_id=lane_id, root=store.root)
+    for field in ("worktree_path", "worktree_toplevel_canonical"):
+        candidate = lane.get(field)
+        # One shared damage check (blank, whitespace only, embedded NUL, not text) decides what is skipped: a damaged
+        # candidate is never chosen ahead of a healthy one, and never reaches a folder lookup.
+        if not isinstance(candidate, str) or lane_mod.checkout_path_problem({field: candidate}) is not None:
+            continue
+        if field == "worktree_toplevel_canonical":
+            candidate = candidate.replace("{ROOT}", str(store.root))
+        path = Path(candidate)
+        if field == "worktree_path" and not lane_mod.path_is_absolute(candidate):
+            # Every non-absolute spelling (relative, drive-relative `C:x`, rooted `\\x`) before any fallback.
+            raise lane_mod.LaneError(_lane_relative_worktree_refusal(candidate, lane_id))
+        if not path.is_absolute():
+            if path.drive or path.root:
+                continue  # ambiguous Windows spellings have no repository-relative meaning
+            path = store.root / path
+        return path
+    return None
+
+
+def _lane_worktree_launch_use(store, lane: dict, *, queued_ok: bool = False,
+                             pathless: bool = False) -> str | None:
     """None when no launch uses the lane's worktree; otherwise the reason it must be treated as in use. A record that
     cannot be read or has the wrong shape is "could not be established" (naming what to inspect), never "idle" and
-    never reported as a launch that was actually found. A launch that is found wins over one that cannot be read."""
+    never reported as a launch that was actually found. A launch that is found wins over one that cannot be read.
+    With `queued_ok`, a launch that has not started yet (a marker not yet `launched`) is left out: what is left is
+    running or unknown evidence, and a queued record never wins over it by returning first.
+    With `pathless`, record-only acknowledgement found no usable checkout field (the acknowledgement owner chooses
+    the surviving path once and passes it as `worktree_path`): lane bindings are checked and uncomparable folder
+    evidence still prevents acknowledgement.
+    """
     wt = lane.get("worktree_path")
-    if not wt:
+    if not wt and not pathless:
         return None
     lane_id = lane.get("lane_id")
     unknown: str | None = None
     over: dict[str, str] = {}  # request id -> file name, of markers that say "over" but may belong to this lane
     try:
-        wt_c = lane_mod.canonical_host_path_checked(wt)
+        wt_c = None if pathless else lane_mod.canonical_host_path_checked(wt)
     except (OSError, ValueError):
         return _lane_unknown("the lane's own worktree path cannot be resolved, so it cannot be compared with the "
                              "launch records")
@@ -4811,7 +6400,10 @@ def _lane_worktree_launch_use(store, lane: dict) -> str | None:
                 unknown = unknown or f"the launch request file {request + '.json'!r} has a state that cannot be read"
                 continue
             scope = marker.get("scope")
-            names_folder = _lane_marker_names_worktree(marker, wt, wt_c)
+            if pathless:
+                names_folder = None if marker.get("workspace_path") else False
+            else:
+                names_folder = _lane_marker_names_worktree(marker, wt, wt_c)
             if state in {"archived", "failed"}:
                 # Skipped, unless it may belong to this lane and the supervisor still lists its request as active
                 # (below): a launch that is still running can have its marker damaged into a finished-looking one.
@@ -4825,6 +6417,8 @@ def _lane_worktree_launch_use(store, lane: dict) -> str | None:
                     or names_folder is True):
                 # A `launched` marker is a running launch: the supervisor archives it only once the launch ends
                 # (typed result, timeout, or the process is gone), so it counts as busy like queued/claimed/requested.
+                if queued_ok and state != "launched":
+                    continue
                 return _lane_busy(f"launch request {request!r}, state {str(state)!r}")
             if names_folder is None:
                 unknown = unknown or f"the launch request file {request + '.json'!r} names a folder that cannot be read"
@@ -4881,6 +6475,11 @@ def _lane_worktree_launch_use(store, lane: dict) -> str | None:
                     if not isinstance(cwd, str):
                         unknown = unknown or f"{where}, record {str(name)!r}, field {key!r} is not text"
                     else:
+                        if pathless:
+                            unknown = unknown or (
+                                f"{where}, record {str(name)!r}, field {key!r} cannot be compared "
+                                "with the damaged lane path")
+                            continue
                         try:
                             same = _lane_same_folder(cwd, lane_mod.canonical_host_path_checked(cwd), wt, wt_c)
                         except (OSError, ValueError):
@@ -4890,6 +6489,8 @@ def _lane_worktree_launch_use(store, lane: dict) -> str | None:
                             return _lane_busy(f"{where}, record {str(name)!r}")
     except Exception:  # noqa: BLE001
         return _lane_unknown("the supervisor-state.json file in the store has an unexpected shape")
+    if unknown and pathless:
+        unknown += "; no usable checkout path remains, so stop the supervised seats first"
     return _lane_unknown(unknown) if unknown else None
 
 
@@ -4899,6 +6500,44 @@ def _lane_worktree_idle(store, lane: dict) -> bool:
 
 def _worktree_list(root) -> list[dict]:
     return _worktree_records(root) or []
+
+
+def _worktree_records_strict(root):
+    """Read complete, unambiguous Git identities after fencing every registration."""
+    if name := index_safety.git_repository_override():  # present counts, even empty (#942)
+        raise janitormod._listing_failure(f"{name} overrides Git's repository; clear it first")
+    janitormod._fence_registrations(root)
+    rc, out = _git(root, ["worktree", "list", "--porcelain", "-z"], raw=True)
+    if rc != 0:
+        raise janitormod._listing_failure("git worktree list failed")
+    records = []
+    for index, fields in enumerate(janitormod._split_worktree_records_z(out)):
+        row = {}
+        for field in fields:
+            try:
+                key, _, value = field.decode("utf-8").partition(" ")
+            except UnicodeDecodeError:
+                raise janitormod._listing_failure("invalid UTF-8") from None
+            if key in {"worktree", "HEAD", "branch", "bare", "detached", "locked", "prunable"}:
+                if key in row or (key in {"bare", "detached"} and b" " in field):
+                    raise janitormod._listing_failure("duplicate identity field")
+                row[key] = value
+            elif not ("worktree" in row and ("bare" in row or
+                      "HEAD" in row and ("branch" in row or "detached" in row))):
+                raise janitormod._listing_failure("unknown field before identity")
+            else:
+                row[key] = value
+        path, head, bare = row.get("worktree", ""), row.get("HEAD", ""), "bare" in row
+        bad_bare = bare and (index != 0 or row["bare"] or any(k in row for k in ("HEAD", "branch", "detached")))
+        bad_branch = "branch" in row and (not row["branch"].startswith("refs/") or len(row["branch"]) <= 5)
+        bad_detached = "detached" in row and row["detached"]
+        bad_identity = (not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", head) or
+                        ("branch" in row) == ("detached" in row))
+        if not lane_mod.path_is_absolute(path) or bad_bare or not bare and (bad_identity or bad_branch or bad_detached):
+            raise janitormod._listing_failure("invalid checkout identity")
+        store_mod.check_folder_fence(Path(path))
+        records.append(row)
+    return records
 
 
 def _worktree_records(root) -> list[dict] | None:
@@ -4975,6 +6614,16 @@ def _other_checkouts_text(paths: list[str]) -> str:
         "`lane gc --delete` again")
 
 
+def _lane_changed(store, lane_id: str, seen: dict | None) -> bool:
+    """Whether the lane's record is no longer what a cleanup judged. The occupancy claim does not lock out recovery or
+    reassignment writers, so a cleanup looks again right before each thing it removes; a record it cannot read counts as
+    changed."""
+    try:
+        return (lane_mod.load_lanes(store).get("lanes") or {}).get(lane_id) != seen
+    except lane_mod.LaneError:
+        return True
+
+
 def _lane_unlisted_checkout_evidence(store, lane_id: str, lane: dict | None) -> str | None:
     """Why a lane's branch must be kept although Git lists no worktree for it, or None when nothing the lane itself
     recorded says its worktree is still around. "Git lists none" only means Git's record is gone or cannot be matched:
@@ -5028,13 +6677,15 @@ def _lane_worktree_remove_safe(store, lane_id: str, lane: dict | None,
                                branch_delete_safe: bool) -> tuple[bool, str]:
     if not worktree_path:
         return False, "no worktree path discovered"
+    if lane is not None and (identity := lane_mod.row_identity_reason(lane_id, lane)) is not None:
+        return False, identity  # #834: a damaged record keeps its checkout; the overwrite below never repairs it
     if lane is not None and lane.get("worktree_state") == lane_mod.STATUS_CLEANUP_ACKNOWLEDGED:
         return False, ("the worktree cleanup was acknowledged by a person, not verified; a worktree found for this "
                        "lane is left alone")
     if lane is None and not branch_delete_safe:
         return False, "no lane record and branch is not proven safe"
     probe = dict(lane or {"lane_id": lane_id})
-    probe["lane_id"] = lane_id
+    probe["lane_id"] = lane_id  # the key: a no-op for a record that passed the check above
     probe["worktree_path"] = worktree_path
     status = probe.get("status")
     wt_state = probe.get("worktree_state")
@@ -5050,17 +6701,19 @@ def _lane_worktree_remove_safe(store, lane_id: str, lane: dict | None,
     if in_use is not None:
         return False, in_use
     try:
-        _verify_lane_worktree(store, probe)
+        _verify_lane_worktree(store, probe, lane_id=lane_id, store_owned=True, for_removal=True)
     except lane_mod.LaneError as e:
         return False, f"worktree is not clean/verifiable: {e}"
     return True, "worktree is clean and idle"
 
 
-def _lane_diff(root, base: str, head: str) -> dict:
-    """`git diff --name-status -z -M -C base..head` parsed structurally. touched =
-    paths a delivery WRITES (M/A/D/T, rename old+new, copy DEST); a copy SOURCE is
-    evidence-only. Fails closed: unavailable / parse_error."""
-    rc, out = _git(root, ["diff", "--name-status", "-z", "-M", "-C", f"{base}..{head}"])
+def _lane_diff(root, base: str, head: str, *, renames: bool = True) -> dict:
+    """`git diff --name-status -z -M -C base..head` parsed structurally (`renames=False`:
+    `--no-renames`, every path under its own name). touched = paths a delivery WRITES
+    (M/A/D/T, rename old+new, copy DEST); a copy SOURCE is evidence-only. Fails closed:
+    unavailable / parse_error."""
+    detect = ["-M", "-C"] if renames else ["--no-renames"]
+    rc, out = _git(root, ["diff", "--name-status", "-z", *detect, f"{base}..{head}"])
     if rc != 0:
         return {"error": "unavailable", "paths": []}
     toks = out.split("\x00")
@@ -5099,10 +6752,39 @@ def _lane_merge(root, target_head: str, head: str) -> dict:
     honest-degraded unknown — NEVER inferred clean."""
     rc, out = _git(root, ["merge-tree", "--write-tree", target_head, head])
     if rc == 0:
-        return {"status": "clean", "detail": (out.strip().splitlines() or [""])[0][:40]}
+        tree = (out.strip().splitlines() or [""])[0]
+        return {"status": "clean", "detail": tree[:40], "tree": tree}  # `tree` is for _lane_add_merge_effects only
     if rc == 1:
         return {"status": "conflict", "detail": "merge-tree reported conflicts"}
     return {"status": "unknown", "detail": f"merge-tree rc={rc} (requires Git>=2.38?)"}
+
+
+def _lane_diff_base(root, target_head: str, head: str, stored: str):
+    """The commit a lane is compared with: its one merge base with the target, which says what the lane did.
+    Returns (commit, None) or (None, error). Several merge bases are ambiguous; empty or failing answers fail closed."""
+    rc, out = _git(root, ["merge-base", "--all", target_head, head])
+    if rc == 1:  # no common ancestor: today's behaviour; the conflict check already holds such a lane
+        return stored, None
+    bases = out.split() if rc == 0 else []
+    if not bases:
+        return None, "unavailable"
+    if len(bases) > 1:
+        return None, "ambiguous_base"
+    return (stored if bases[0] == head else bases[0]), None  # head already in the target: nothing to compare
+
+
+def _lane_add_merge_effects(root, changed: dict, target_head: str, merge: dict) -> dict:
+    """Add the paths the real merge writes on the target that the lane's own diff does not name: only the
+    merge result says where the lane's edits land (a target rename can carry one outside the lane)."""
+    tree = merge.pop("tree", None)
+    if changed.get("error") or merge.get("status") != "clean":
+        return changed
+    effects = _lane_diff(root, target_head, tree, renames=False) if tree else {"error": "unavailable", "paths": []}
+    if effects.get("error"):
+        return effects
+    seen = {p["path"] for p in changed["paths"] if p.get("touched")}
+    extra = [{**p, "role": "merge-effect"} for p in effects["paths"] if p["path"] not in seen]
+    return {"error": None, "paths": [*changed["paths"], *extra]}
 
 
 def _lane_resolve(store, ref: str):
@@ -5114,14 +6796,18 @@ def _lane_resolve(store, ref: str):
         raise lane_mod.LaneError(f"could not resolve {ref!r} to a full SHA: {e}") from e
 
 
-def _lane_eval(store, lane: dict, other_active: list[dict], head: str,
+def _lane_eval(store, lane: dict, other_active: list[tuple[str, dict]], head: str,
                gate_scope: str | None):
     """Resolve everything and run the pure verdict. Returns (verdict, ctx) where ctx
-    carries changed/merge/gate_check/head/target_head_now for the artifact + output."""
+    carries changed/merge/gate_check/head/target_head_now for the artifact + output.
+    `other_active` is (registry key, record) of every other reserving lane (#834)."""
     cfg_casefold = dom.default_casefold_paths()
     reg = _load_domain_registry(store)
-    base = lane.get("base_sha")
-    changed = _lane_diff(store.root, base, head)
+    target_head_now = _lane_resolve(store, lane.get("target_ref"))
+    base, base_error = _lane_diff_base(store.root, target_head_now, head, lane.get("base_sha"))
+    changed = {"error": base_error, "paths": []} if base_error else _lane_diff(store.root, base, head)
+    merge = _lane_merge(store.root, target_head_now, head)
+    changed = _lane_add_merge_effects(store.root, changed, target_head_now, merge)
     touched = [p["path"] for p in changed.get("paths", []) if p.get("touched")]
     # Resolve shared-path approver authority at eval time so compute_verdict can
     # REVALIDATE each recorded approval against the current registry (audit fix):
@@ -5146,8 +6832,6 @@ def _lane_eval(store, lane: dict, other_active: list[dict], head: str,
         return cls
 
     classifications = {p: _classify(p) for p in touched}
-    target_head_now = _lane_resolve(store, lane.get("target_ref"))
-    merge = _lane_merge(store.root, target_head_now, head)
     scope = gate_scope or f"lane:{lane.get('lane_id')}"
     gate_check = gate_mod.check_gates(store.root, scope=scope)
     current_epoch = store.current_epoch()
@@ -5173,10 +6857,85 @@ def _print_lane_verdict(lane_id: str, verdict: dict, ctx: dict) -> None:
         print(f"  HOLD[{h['code']}]: {h['detail']}")
 
 
-def _lane_candidate(store, lane: dict, requested_head: str | None, *, delivery: bool):
+class _LaneRetryFromDeliveryFolder(lane_mod.LaneError):
+    """A refusal because the checkout cannot be located at all (not a failure found in it): nothing is quarantined or
+    undone, and the committed final, the pending delivery and the row are kept."""
+
+
+def _lane_worktree_path_is_relative(lane: dict) -> bool:
+    """A hand-written row can name its checkout relative to the folder a delivery ran from. That folder cannot be
+    recovered, so such a path is never resolved here. This is the one shared rule, judged exactly as stored
+    (`lanes.worktree_path_is_relative`: " " is non-absolute), so a committed delivery sends it through the canonical
+    path (or the keep-whole report) instead of handing it to Git relative to the retrying folder."""
+    return lane_mod.worktree_path_is_relative(lane)
+
+
+def _lane_absolute_canonical(store, lane: dict) -> str | None:
+    """The saved absolute `worktree_toplevel_canonical` (its `{ROOT}` placeholder expanded), or None when there is none:
+    blank, not text, relative, or damaged. The one place that decides it."""
+    stored = lane.get("worktree_toplevel_canonical")
+    if (isinstance(stored, str) and stored.strip()
+            and lane_mod.checkout_issue({"worktree_toplevel_canonical": stored}, root=store.root) is None):
+        return stored.replace("{ROOT}", str(store.root))
+    return None
+
+
+_LANE_CANNOT_COMPLETE_REPORT = "this version cannot complete this delivery; the evidence is kept; report it"
+
+
+def _lane_row_delivery_unlocatable(store, row) -> bool:
+    """True when the row's pending delivery has a saved copy whose checkout cannot be located: a worktree path that is
+    not a full absolute path and no absolute canonical path. The one rule `lane deliver`, `lane recover` and
+    `lane status` share (the first two raise or print the report, the last prints it instead of a step)."""
+    pending = row.get("publish_pending") if isinstance(row, dict) else None
+    snapshot = pending.get("lane_snapshot") if isinstance(pending, dict) else None
+    return (isinstance(snapshot, dict) and _lane_worktree_path_is_relative(snapshot)
+            and _lane_absolute_canonical(store, snapshot) is None)
+
+
+def _lane_committed_delivery_unlocatable(store, lane_id: str) -> bool:
+    """`_lane_row_delivery_unlocatable` for the saved row of `lane_id`. A read, no lock (as `lane status` reads the
+    registry)."""
+    return _lane_row_delivery_unlocatable(store, (lane_mod.load_lanes(store).get("lanes") or {}).get(lane_id))
+
+
+def _lane_committed_checkout_folder(store, lane: dict, lane_id: str) -> str:
+    """The absolute folder to verify a committed snapshot's checkout in, when its `worktree_path` is not a full absolute
+    path: the snapshot's own absolute `worktree_toplevel_canonical` (its `{ROOT}` placeholder expanded). With none,
+    nothing can be located from any folder, the original one included: the delivery is kept whole and the message says
+    so. It makes no promise that a repair finishes the delivery: the signed saved copy of the lane inside the pending
+    delivery is what is checked, so putting the real folder into the lane row changes nothing."""
+    folder = _lane_absolute_canonical(store, lane)
+    if folder is not None:
+        return folder
+    raise _LaneRetryFromDeliveryFolder(
+        f"the delivery was committed with a relative worktree path ({lane.get('worktree_path')!r}) and its saved copy "
+        "of the lane has no absolute canonical path, so its checkout cannot be located from any folder. Nothing was "
+        "changed: the committed final, the pending delivery and the row are kept. This version cannot complete this "
+        "delivery; the evidence is kept; report it. Putting the real absolute folder into worktree_path in "
+        f"lanes.json lane {lane_id!r} does not help, because the check reads the saved copy of the lane inside the "
+        "pending delivery, not the row")
+
+
+def _lane_candidate(
+    store, lane: dict, requested_head: str | None, *, lane_id: str, delivery: bool, check_paths: bool = True,
+    terminal: bool = False,
+):
+    """`check_paths=False` carries the committed-publication exception to the signed snapshot: a delivery an older
+    version prepared with a blank or relative canonical path already in the row has that damage inside its snapshot
+    and in the committed final's lane fingerprint, both integrity-valid. Once that final is valid, publishing it must
+    not be refused for a field the final already vouches for. The snapshot is still checked against Git."""
+    lane_mod.require_row_identity(lane_id, lane)  # #834: with or without a checkout, before anything is read from it
+    if check_paths:
+        lane_mod.require_checkout_paths(lane, lane_id=lane_id, root=store.root)
     provenance = None
     if lane.get("worktree_path") and (delivery or not requested_head):
-        provenance = _verify_lane_worktree(store, lane)
+        # A delivery is judged only for a checkout this store can show it made, so a row that names another store's
+        # checkout is refused here, before anything is written; the retry of an already committed delivery
+        # (`check_paths=False`) is not judged again, and its cleanup is.
+        provenance = _verify_lane_worktree(
+            store, lane, lane_id=lane_id, check_paths=check_paths, store_owned=delivery and check_paths,
+            terminal=terminal)
         head = provenance["head"]
         if requested_head:
             requested = _lane_resolve(store, requested_head)
@@ -5276,6 +7035,7 @@ def _lane_checkpoint_publication(store, lane_id: str, pending: dict, artifact: P
     with store._config_lock():
         data = lane_mod.load_lanes(store)
         lane = (data.get("lanes") or {}).get(lane_id)
+        lane_mod.require_row_identity(lane_id, lane)  # #834: no marker in a damaged row, so its final stays unusable
         if _lane_publication_marker_complete(lane, rebound, artifact):
             return
         lane["publish_pending"] = False
@@ -5291,6 +7051,7 @@ def _lane_checkpoint_cleanup(store, lane_id: str, pending: dict, *,
         lane = (data.get("lanes") or {}).get(lane_id)
         if not isinstance(lane, dict) or not _lane_transaction_matches(lane, pending):
             raise lane_mod.LaneError("lane instance changed before cleanup checkpoint")
+        lane_mod.require_row_identity(lane_id, lane)  # #834: never written into once damaged
         lane["cleanup_pending"] = not success
         lane["worktree_state"] = (
             lane_mod.STATUS_DELIVERED if success else lane_mod.STATUS_CLEANUP_FAILED
@@ -5302,14 +7063,49 @@ def _lane_checkpoint_cleanup(store, lane_id: str, pending: dict, *,
         lane_mod.save_lanes(store, data)
 
 
-def _lane_remove_prepared(pending: dict) -> None:
+def _lane_remove_prepared(store, pending: dict) -> None:
+    """Remove the delivery's own prepared copy, and nothing else. The path in a saved record can be damaged, and the
+    check that publication makes of it is skipped when the final already exists (a retry), so the path is judged here,
+    at the one place that deletes: only the file this delivery's own identity names is removed. A record naming any
+    other path leaves that file alone and says so."""
     raw = pending.get("prepared_artifact")
     if not isinstance(raw, str):
         return
     try:
-        Path(raw).unlink(missing_ok=True)
-    except OSError:
-        pass
+        own = lane_mod.prepared_delivery_artifact_path(
+            store, str(pending.get("lane_id")), str(pending.get("transaction_id")))
+        named = Path(raw) if Path(raw).is_absolute() else store.root / raw
+        mine = lane_mod.canonical_host_path(named) == lane_mod.canonical_host_path(own)
+    except (lane_mod.LaneError, OSError, ValueError):
+        mine = False
+    if not mine:
+        if raw:
+            sys.stderr.write(
+                "agenttalk lane deliver: the prepared copy named in the saved delivery record is not this delivery's "
+                "own prepared file, so it was left in place; check that record in lanes.json.\n")
+        return
+    # The right name is not enough: if a folder on the way to it is a link or a junction, the path resolves into some
+    # other folder and the file there is not the delivery's (its canonical path matches because both spellings resolve
+    # through the link). The delivery's managed folders must be real folders, or nothing is removed.
+    deliveries = lane_mod.deliveries_dir(store)
+    refusal = (
+        "agenttalk lane deliver: the delivery's prepared-copy folder is a link (or cannot be checked), so "
+        "the prepared copy was left in place; check the folders under the store's lane-deliveries folder.\n"
+    )
+    for folder in (deliveries, own.parent):
+        try:
+            linked = lane_mod._is_link(os.fspath(folder))
+        except FileNotFoundError:
+            return  # nothing is there to remove
+        except OSError:
+            linked = True  # it cannot be looked at, so it is not shown to be a real folder
+        if linked:
+            sys.stderr.write(refusal)
+            return
+    # The folders were checked by name; a swap between that and a delete by name would redirect the delete. So the
+    # delete is made through the two folders held open (#843), and where that cannot be done the copy stays.
+    if lane_mod._remove_in_managed_folders(deliveries, own) == "refused":
+        sys.stderr.write(refusal)
 
 
 def _lane_rebind_pending_delivery(
@@ -5333,6 +7129,8 @@ def _lane_rebind_pending_delivery(
         if (not isinstance(lane, dict) or not isinstance(pending_raw, dict)
                 or not _lane_transaction_matches(lane, pending_raw)):
             raise lane_mod.LaneError("lane has no matching pending delivery to rebind")
+        # #834: the row as it is now, before any Git work and before any abort or rollback could act on it
+        lane_mod.require_row_identity(lane_id, lane)
         pending = dict(pending_raw)
         expected_active = pending.get("active_lane_fingerprints")
         if not isinstance(expected_active, list):
@@ -5340,8 +7138,7 @@ def _lane_rebind_pending_delivery(
         active_changed = (
             lane_mod.active_lane_fingerprints(data, exclude=lane_id) != expected_active
         )
-        others = [item for item in lane_mod.reservation_lanes(data)
-                  if item.get("lane_id") != lane_id]
+        others = lane_mod.reservation_lane_items(data, exclude=lane_id)  # keyed (#834)
 
     lane_snapshot = pending.get("lane_snapshot")
     if not isinstance(lane_snapshot, dict):
@@ -5365,6 +7162,18 @@ def _lane_rebind_pending_delivery(
             lane_instance_id=str(pending.get("lane_instance_id")),
             lane_generation=pending.get("lane_generation"),
         )
+    if committed is not None:
+        # A valid committed final whose saved copy of the lane cannot be located (a relative worktree path and no
+        # absolute canonical path) is kept and reported BEFORE any terminal rollback below: a changed active-lane set,
+        # a new release barrier or any other change of the world must not set the final aside or touch the delivery
+        # and the row for a delivery this version cannot complete. Only a final that passes its integrity check above
+        # and vouches for this very snapshot counts; anything else is judged as before.
+        vouched = transaction_evidence.get("evaluation_snapshot")
+        if (isinstance(vouched, dict)
+                and lane_mod.fingerprint(vouched) == pending.get("evaluation_fingerprint")
+                and lane_mod.fingerprint(lane_snapshot) == vouched.get("lane_fingerprint")
+                and _lane_worktree_path_is_relative(lane_snapshot)):
+            _lane_committed_checkout_folder(store, lane_snapshot, lane_id)  # raises when no absolute path is saved
     if active_changed:
         return pending, "active-lane set changed across the delivery state save", committed
     expected_snapshot = transaction_evidence.get("evaluation_snapshot")
@@ -5395,17 +7204,22 @@ def _lane_rebind_pending_delivery(
             committed,
         )
     try:
+        # A valid committed final is the publication exception: the snapshot it vouches for is not refused for its
+        # saved checkout paths (a non-committed delivery is, as before).
+        paths_matter = committed is None
         rebound_head, provenance = _lane_candidate(
-            store, lane_snapshot, head, delivery=True,
+            store, lane_snapshot, head, lane_id=lane_id, delivery=True, check_paths=paths_matter, terminal=True,
         )
         verdict, ctx = _lane_eval(
             store, lane_snapshot, others, rebound_head,
             str(expected_snapshot.get("gate_scope")),
         )
         final_head, final_provenance = _lane_candidate(
-            store, lane_snapshot, head, delivery=True,
+            store, lane_snapshot, head, lane_id=lane_id, delivery=True, check_paths=paths_matter, terminal=True,
         )
         final_target = _lane_resolve(store, str(lane_snapshot.get("target_ref")))
+    except _LaneRetryFromDeliveryFolder:
+        raise  # only the checkout could not be reached from this folder: keep the final, the delivery and the row
     except lane_mod.LaneError as exc:
         return pending, f"terminal Git/worktree recheck failed ({exc})", committed
     cooperating_after = lane_mod.cooperating_input_fingerprint(store)
@@ -5419,7 +7233,7 @@ def _lane_rebind_pending_delivery(
         return pending, "cooperating inputs changed during terminal evaluation", committed
     ctx["cooperating_input_fingerprint"] = cooperating_after
     rebound_snapshot = lane_mod.build_evaluation_snapshot(
-        lane=lane_snapshot, active_lanes=others, context=ctx,
+        lane=lane_snapshot, active_lanes=[row for _key, row in others], context=ctx,
         worktree_provenance=final_provenance,
     )
     if lane_mod.fingerprint(rebound_snapshot) != expected_evaluation:
@@ -5442,6 +7256,7 @@ def _lane_rebind_pending_delivery(
         if (not isinstance(latest, dict) or not isinstance(current_pending, dict)
                 or not _lane_transaction_matches(latest, current_pending)):
             raise lane_mod.LaneError("lane transaction changed before terminal binding checkpoint")
+        lane_mod.require_row_identity(lane_id, latest)  # #834: damaged during the Git work above: no binding saved
         if lane_mod.active_lane_fingerprints(data, exclude=lane_id) != expected_active:
             return (
                 dict(current_pending),
@@ -5508,7 +7323,7 @@ def _lane_abort_terminal_binding(
         _lane_quarantine_rejected_final(store, artifact)
     rollback, conflicts = _lane_rollback_pending_delivery(store, lane_id, pending)
     if rollback == "restored":
-        _lane_remove_prepared(pending)
+        _lane_remove_prepared(store, pending)
     elif rollback == "bound":
         raise lane_mod.LaneError(
             "lane terminal binding changed before the stale transaction could be rolled back"
@@ -5670,6 +7485,8 @@ def _lane_recover_delivery(
     with store._config_lock():
         data = lane_mod.load_lanes(store)
         lane = (data.get("lanes") or {}).get(lane_id)
+        if isinstance(lane, dict):
+            lane_mod.require_row_identity(lane_id, lane)  # #834: never reset a damaged record to active
         if (not isinstance(lane, dict)
                 or not lane_mod.delivery_recovery_required(lane)):
             raise lane_mod.LaneError("lane has no incomplete delivered transaction to recover")
@@ -5776,7 +7593,7 @@ def _lane_finalize_delivery(store, lane_id: str) -> tuple[Path, bool, str]:
             raise _LaneTerminalBoundaryChanged(error, conflicts)
         artifact = Path(lane_mod.publish_delivery_artifact(store, pending))
         _lane_checkpoint_publication(store, lane_id, pending, artifact)
-        _lane_remove_prepared(pending)
+        _lane_remove_prepared(store, pending)
     else:
         artifact_raw = pending.get("committed_artifact")
         if not isinstance(artifact_raw, str):
@@ -5789,6 +7606,23 @@ def _lane_finalize_delivery(store, lane_id: str) -> tuple[Path, bool, str]:
     )
     delivered_head = str(committed["delivered_head"])
 
+    # The advice is about the row as it is SAVED now, after publication (publish_pending False). `lane_snapshot` is
+    # the row as it was before publication, with its delivery still unfinished, so advice built from it would send the
+    # person to `lane recover`, which refuses a lane whose delivery is complete.
+    with store._config_lock():
+        saved = (lane_mod.load_lanes(store).get("lanes") or {}).get(lane_id)
+    if isinstance(saved, dict):  # #834: a record damaged since publication is refused, never written to
+        lane_mod.require_row_identity(lane_id, saved)
+    try:
+        lane_mod.require_checkout_paths(
+            saved if isinstance(saved, dict) else lane_snapshot, lane_id=lane_id, root=store.root,
+        )
+    except lane_mod.LaneError as exc:
+        sys.stderr.write(
+            f"agenttalk lane deliver: the lane is delivered, but its worktree cleanup is pending: {exc}.\n"
+        )
+        return artifact, True, delivered_head
+
     cleanup_lock = store.dir / "state" / f"lane-{lane_id}.cleanup.lock"
     with store._exclusive_lock(cleanup_lock, what=f"lane {lane_id} cleanup lock"):
         with store._config_lock():
@@ -5796,55 +7630,110 @@ def _lane_finalize_delivery(store, lane_id: str) -> tuple[Path, bool, str]:
             if (not isinstance(current, dict)
                     or not _lane_transaction_matches(current, pending)):
                 raise lane_mod.LaneError("lane instance changed before teardown")
+            # #834: the record the clean-up acts on, re-read now: refused before any launch match or checkpoint.
+            lane_mod.require_row_identity(lane_id, current)
             cleanup_pending = bool(current.get("cleanup_pending"))
             cleanup_lane = dict(current)
         if not cleanup_pending:
             return artifact, False, delivered_head
 
-        wt_raw = cleanup_lane.get("worktree_path")
-        if not isinstance(wt_raw, str) or not wt_raw:
-            _lane_checkpoint_cleanup(store, lane_id, pending, success=True)
-            return artifact, False, delivered_head
-        wt = Path(wt_raw)
-        try:
-            wt_there = _lane_entry_present(wt)
-        except OSError:
-            sys.stderr.write(
-                "agenttalk lane deliver: the lane is delivered, but its worktree cleanup is pending: whether the "
-                "worktree folder is there could not be established (it cannot be looked at); the worktree was not "
-                "removed.\n")
-            return artifact, True, delivered_head
-        if not wt_there:
-            _lane_checkpoint_cleanup(store, lane_id, pending, success=True)
-            return artifact, False, delivered_head
-        in_use = _lane_worktree_launch_use(store, cleanup_lane)
-        if in_use is not None:
-            sys.stderr.write(
-                f"agenttalk lane deliver: the lane is delivered, but its worktree cleanup is pending: {in_use}.\n")
-            return artifact, True, delivered_head
-        try:
-            provenance = _verify_lane_worktree(store, cleanup_lane)
-            if provenance.get("head") != pending.get("head_sha"):
-                raise lane_mod.LaneError("worktree HEAD changed before teardown")
+        with lane_occupancy.cleanup_claim(store, lane_id) as in_use:
+            if in_use is not None:  # tested before any early return, so an absent path or folder cannot skip it
+                sys.stderr.write(
+                    "agenttalk lane deliver: the lane is delivered, but its worktree cleanup is pending: "
+                    f"{lane_occupancy.refusal(lane_id, in_use)}.\n")
+                return artifact, True, delivered_head
+            return _lane_deliver_cleanup(store, lane_id, pending, cleanup_lane, artifact, delivered_head)
+
+
+def _lane_deliver_cleanup(store, lane_id: str, pending: dict, cleanup_lane: dict, artifact: Path,
+                          delivered_head: str) -> tuple[Path, bool, str]:
+    """The worktree teardown that ends a delivery, run while the lane's cleanup lock and occupancy claim are held."""
+    try:
+        # The row read under the lock, not the snapshot checked before: a field damaged since then must not look like
+        # "no folder" and end the cleanup as complete.
+        lane_mod.require_checkout_paths(cleanup_lane, lane_id=lane_id, root=store.root)
+    except lane_mod.LaneError as exc:
+        sys.stderr.write(
+            f"agenttalk lane deliver: the lane is delivered, but its worktree cleanup is pending: {exc}.\n"
+        )
+        return artifact, True, delivered_head
+    wt_raw = cleanup_lane.get("worktree_path")
+    if not isinstance(wt_raw, str) or not wt_raw:
+        _lane_checkpoint_cleanup(store, lane_id, pending, success=True)
+        return artifact, False, delivered_head
+    try:
+        # One absolute folder for the look, the verification and the removal below: the original spelling is never
+        # read again against another folder.
+        wt_raw = _lane_checkout_folder(wt_raw)
+    except lane_mod.LaneError as exc:
+        sys.stderr.write(
+            f"agenttalk lane deliver: the lane is delivered, but its worktree cleanup is pending: {exc}.\n"
+        )
+        return artifact, True, delivered_head
+    wt = Path(wt_raw)
+    try:
+        wt_there = _lane_entry_present(wt)
+    except OSError:
+        sys.stderr.write(
+            "agenttalk lane deliver: the lane is delivered, but its worktree cleanup is pending: whether the "
+            "worktree folder is there could not be established (it cannot be looked at); the worktree was not "
+            "removed.\n")
+        return artifact, True, delivered_head
+    if not wt_there:
+        _lane_checkpoint_cleanup(store, lane_id, pending, success=True)
+        return artifact, False, delivered_head
+    in_use = _lane_worktree_launch_use(store, cleanup_lane)
+    if in_use is not None:
+        sys.stderr.write(
+            f"agenttalk lane deliver: the lane is delivered, but its worktree cleanup is pending: {in_use}.\n")
+        return artifact, True, delivered_head
+    try:
+        provenance = _verify_lane_worktree(store, cleanup_lane, lane_id=lane_id, store_owned=True, for_removal=True)
+        if provenance.get("head") != pending.get("head_sha"):
+            raise lane_mod.LaneError("worktree HEAD changed before teardown")
+        with store._config_lock():  # every lane writer takes this lock: none gets in between the look and the removal
+            if _lane_changed(store, lane_id, cleanup_lane):
+                raise lane_mod.LaneError("lane changed before teardown")
             rc, _out, err = _git_write(
                 store.root, ["worktree", "remove", "--", wt_raw],
             )
-            if rc != 0:
-                _lane_checkpoint_cleanup(
-                    store, lane_id, pending, success=False,
-                    error=err.strip() or f"git worktree remove rc={rc}",
-                )
-                return artifact, True, delivered_head
-        except (lane_mod.LaneError, GitWriteError) as exc:
-            _lane_checkpoint_cleanup(store, lane_id, pending, success=False, error=str(exc))
+        if rc != 0:
+            _lane_checkpoint_cleanup(
+                store, lane_id, pending, success=False,
+                error=err.strip() or f"git worktree remove rc={rc}",
+            )
             return artifact, True, delivered_head
-        _lane_checkpoint_cleanup(store, lane_id, pending, success=True)
-        return artifact, False, delivered_head
+    except (lane_mod.LaneError, GitWriteError) as exc:
+        _lane_checkpoint_cleanup(store, lane_id, pending, success=False, error=str(exc))
+        return artifact, True, delivered_head
+    _lane_checkpoint_cleanup(store, lane_id, pending, success=True)
+    return artifact, False, delivered_head
+
+
+def _store_repository_refusal(command: str, root) -> int | None:
+    """Exit code 2 after saying why, when the repository Git finds from the store folder is not the store's own (#946);
+    None otherwise. Run before any read, lock or save of a command that changes branches or checkout registrations."""
+    if (text := index_safety.store_repository_text(root)) is None:
+        return None
+    sys.stderr.write(f"agenttalk {command}: {text}\n")
+    return 2
 
 
 def cmd_lane(args: argparse.Namespace) -> int:
     """Lane deliver-gate (advisory, point-in-time coordination; see lanes.py)."""
+    args._lane_claims = contextlib.ExitStack()  # occupancy claims a cleanup takes; released when the command ends
+    try:
+        return _cmd_lane(args)
+    finally:
+        args._lane_claims.close()
+
+
+def _cmd_lane(args: argparse.Namespace) -> int:
     action = getattr(args, "lane_cmd", None)
+    if name := index_safety.git_repository_override():  # before any read, lock or save (#942)
+        sys.stderr.write(f"agenttalk lane {action}: {index_safety.git_override_text(name)}\n")
+        return 2
     if action == "abandon" and getattr(args, "acknowledge_missing_worktree", False) and getattr(
             args, "delete_branch", False):
         # Refused first, before the store is opened or its configuration read: nothing is read or written (#643).
@@ -5853,7 +7742,9 @@ def cmd_lane(args: argparse.Namespace) -> int:
             "the acknowledgement never deletes a branch. Nothing was changed.\n")
         return 2
     store = _get_store(args)
-    roster = store.load_config().get("agents") or []
+    if action == "gc" and (code := _store_repository_refusal("lane gc", store.root)) is not None:
+        return code  # it prunes and counts the registrations of the whole repository Git finds (#946); before any read
+    roster = (store.load_config().get("agents") or []) if action != "restamp" else []
 
     if action == "assign":
         lane_id = lane_mod.validate_lane_id(args.id)
@@ -5873,6 +7764,22 @@ def cmd_lane(args: argparse.Namespace) -> int:
                 "Use --advisory only for non-release coordination.\n"
             )
             return 2
+        if args.force:
+            try:
+                previous = (lane_mod.load_lanes(store).get("lanes") or {}).get(lane_id)
+            except lane_mod.LaneError as exc:
+                sys.stderr.write(f"agenttalk lane assign: {exc}\n")
+                return 2
+            if (identity := lane_mod.row_identity_reason(lane_id, previous)) is not None:  # #834: never replaced
+                sys.stderr.write(f"agenttalk lane assign: {identity}; nothing was changed.\n")
+                return 2
+            issue = (lane_mod.checkout_issue_advice(previous, lane_id=lane_id, root=store.root)
+                     if isinstance(previous, dict) else None)
+            if issue is not None:
+                sys.stderr.write(
+                    f"agenttalk lane assign: lanes.json lane {lane_id}: "
+                    f"could not read current checkout path {issue[0]}; {issue[2]}\n")
+                return 2
         reg = _load_domain_registry(store)
         if args.domain not in (reg.data.get("domains") or {}):
             sys.stderr.write(
@@ -5880,6 +7787,8 @@ def cmd_lane(args: argparse.Namespace) -> int:
                 f"(known: {sorted((reg.data.get('domains') or {}))}).\n")
             return 2
         try:
+            if provision_worktree:
+                _lane_refuse_ignore_stat(store)  # #797: before anything is resolved or created
             base = _lane_resolve(store, args.base)
             target_head = _lane_resolve(store, args.target)
             prefixes = lane_mod.normalize_prefixes(args.path, casefold=False)
@@ -5896,6 +7805,7 @@ def cmd_lane(args: argparse.Namespace) -> int:
         casefold = dom.default_casefold_paths()
         created_path: Path | None = None
         cleanup_branch = False
+        add_timed_out = False
         provision_error: str | None = None
         try:
             with store._config_lock():
@@ -5904,6 +7814,9 @@ def cmd_lane(args: argparse.Namespace) -> int:
                         "assignment inputs changed while preparing lane assignment; retry assign")
                 data = lane_mod.load_lanes(store)
                 previous = (data.get("lanes") or {}).get(lane_id)
+                if (identity := lane_mod.row_identity_reason(lane_id, previous)) is not None:  # #834: read again
+                    sys.stderr.write(f"agenttalk lane assign: {identity}; nothing was changed.\n")
+                    return 2
                 if previous is not None and not args.force:
                     sys.stderr.write(
                         f"agenttalk lane assign: lane {lane_id!r} already exists "
@@ -5917,9 +7830,7 @@ def cmd_lane(args: argparse.Namespace) -> int:
                         "before force reassignment.\n"
                     )
                     return 2
-                for other in lane_mod.reservation_lanes(data):
-                    if other.get("lane_id") == lane_id:
-                        continue
+                for other_key, other in lane_mod.reservation_lane_items(data, exclude=lane_id):
                     # Disjointness is checked WITHIN a domain (an empty subset = the whole
                     # domain, so it conflicts with any same-domain lane). Different-domain
                     # lanes are allowed at assign; the per-path domain classification +
@@ -5932,25 +7843,57 @@ def cmd_lane(args: argparse.Namespace) -> int:
                                                       casefold=casefold):
                         sys.stderr.write(
                             f"agenttalk lane assign: path subset {prefixes or '[whole domain]'} "
-                            f"overlaps active lane {other.get('lane_id')!r} "
+                            f"overlaps active lane {other_key!r} "
                             f"{other.get('path_subset') or '[whole domain]'} in domain "
                             f"{args.domain!r} - refusing (fail closed on overlap).\n")
                         return 2
+                retained = previous.get("occupancy_worktrees", []) if isinstance(previous, dict) else []
+                if not isinstance(retained, list):
+                    raise lane_mod.LaneError("could not read retained occupancy worktrees")
+                issue = (lane_mod.checkout_issue_advice(previous, lane_id=lane_id, root=store.root)
+                         if isinstance(previous, dict) else None)
+                if issue is not None:
+                    raise lane_mod.LaneError(
+                        f"lanes.json lane {lane_id}: could not read current checkout path {issue[0]}; {issue[2]}")
+                raw = previous.get("worktree_path") if isinstance(previous, dict) else None
+                canonical = previous.get("worktree_toplevel_canonical") if isinstance(previous, dict) else None
+                old_checkout = raw if raw and lane_mod.path_is_absolute(raw) and not lane_mod.old_backslash_path(
+                    raw, root=store.root) else canonical
+                if not old_checkout and raw:
+                    raise lane_mod.LaneError(f"lanes.json lane {lane_id}: its saved checkout cannot be used and no "
+                                             "full canonical path settles it; set worktree_path to the checkout's real "
+                                             "absolute folder, then reassign")
+                retained = [*retained, *([old_checkout] if old_checkout else [])]
+                if any(not isinstance(item, str) or not item.strip() for item in retained):
+                    raise lane_mod.LaneError("could not read retained occupancy worktrees")
                 worktree = None
                 waiver = None
                 if provision_worktree:
                     if wt_root is None or wt_path is None:
                         raise lane_mod.LaneError("worktree provisioning was not prepared")
                     if _branch_exists(store.root, branch):
-                        raise lane_mod.LaneError(f"lane branch {branch!r} already exists")
+                        raise lane_mod.LaneError(
+                            f"lane branch {branch!r} already exists"
+                            + (
+                                "; to refresh stamps use agenttalk lane restamp; to start over, "
+                                "abandon it, then use a new lane id (or delete the branch yourself)"
+                                if lane_mod._is_wellformed(previous)
+                                and previous.get("status") == lane_mod.STATUS_ACTIVE
+                                else ""
+                            )
+                        )
                     if wt_path.exists():
                         raise lane_mod.LaneError(f"planned worktree path already exists: {wt_path}")
                     if not lane_mod._FULL_SHA_RE.match(base):
                         raise lane_mod.LaneError("resolved worktree base is not a full 40-char SHA")
                     cleanup_branch = True
-                    rc, _out, err = _git_write(
-                        store.root, ["worktree", "add", "-b", branch, "--", str(wt_path), base])
                     created_path = wt_path
+                    try:
+                        rc, _out, err = _git_write(
+                            store.root, ["worktree", "add", "-b", branch, "--", str(wt_path), base])
+                    except GitWriteError as e:
+                        add_timed_out = isinstance(e.__cause__, subprocess.TimeoutExpired)
+                        raise
                     if rc != 0:
                         raise lane_mod.LaneError(f"git worktree add failed rc={rc}: {err.strip()}")
                     worktree = {
@@ -5983,8 +7926,10 @@ def cmd_lane(args: argparse.Namespace) -> int:
                     registry_hash_at_assign=reg.registry_hash, notes=args.notes,
                     worktree=worktree, waiver=waiver,
                     release_class=not advisory, generation=generation)
+                if retained:  # A prior child can still hold this lane token after reassignment.
+                    lane["occupancy_worktrees"] = list(dict.fromkeys(retained))
                 if provision_worktree:
-                    prov = _verify_lane_worktree(store, lane, expected_base=base)
+                    prov = _verify_lane_worktree(store, lane, lane_id=lane_id, expected_base=base)
                     lane["worktree_toplevel_canonical"] = prov["worktree_toplevel_canonical"]
                     lane["worktree_common_git_dir_canonical"] = prov["common_git_dir_canonical"]
                 data.setdefault("lanes", {})[lane_id] = lane
@@ -5994,7 +7939,7 @@ def cmd_lane(args: argparse.Namespace) -> int:
         if provision_error:
             cleanup_note = _cleanup_failed_provision(
                 store, lane_id=lane_id, base_sha=base,
-                created_path=created_path, cleanup_branch=cleanup_branch)
+                created_path=created_path, cleanup_branch=cleanup_branch, add_timed_out=add_timed_out)
             if cleanup_note:
                 sys.stderr.write(f"agenttalk lane assign: cleanup note: {cleanup_note}\n")
             sys.stderr.write(f"agenttalk lane assign: {provision_error}\n")
@@ -6046,6 +7991,9 @@ def cmd_lane(args: argparse.Namespace) -> int:
             if not isinstance(lane, dict):
                 sys.stderr.write(f"agenttalk lane approve-shared: no lane {args.id!r}.\n")
                 return 2
+            if (identity := lane_mod.row_identity_reason(args.id, lane)) is not None:  # #834
+                sys.stderr.write(f"agenttalk lane approve-shared: {identity}; nothing was changed.\n")
+                return 2
             for e in authorized:
                 # Persist each MATCHED ENTRY GLOB as the authority token (not the raw
                 # --path): the verdict requires a valid approval per matching entry.
@@ -6076,14 +8024,11 @@ def cmd_lane(args: argparse.Namespace) -> int:
             return 2
         try:
             head, _provenance = _lane_candidate(
-                store, lane, getattr(args, "head", None), delivery=False)
+                store, lane, getattr(args, "head", None), lane_id=args.id, delivery=False)
         except lane_mod.LaneError as e:
             sys.stderr.write(f"agenttalk lane check: {e}\n")
             return 2
-        others = [
-            lane for lane in lane_mod.reservation_lanes(data)
-            if lane.get("lane_id") != args.id
-        ]
+        others = lane_mod.reservation_lane_items(data, exclude=args.id)  # keyed (#834)
         verdict, ctx = _lane_eval(store, lane, others, head, getattr(args, "gate_scope", None))
         if getattr(args, "json", False):
             print(json.dumps({**verdict, "target_moved": ctx["target_moved"],
@@ -6101,6 +8046,11 @@ def cmd_lane(args: argparse.Namespace) -> int:
                 if not isinstance(current, dict):
                     sys.stderr.write(f"agenttalk lane deliver: no lane {args.id!r}.\n")
                     return 2
+                if (identity := lane_mod.row_identity_reason(args.id, current)) is not None:  # #834: before any save
+                    sys.stderr.write(f"agenttalk lane deliver: {identity}; nothing was changed.\n")
+                    return 2
+                if current.get("status") != lane_mod.STATUS_DELIVERED:
+                    lane_mod.require_checkout_paths(current, lane_id=args.id, root=store.root)
                 if current.get("status") == lane_mod.STATUS_DELIVERED:
                     resume = True
                     lane_snapshot = dict(current)
@@ -6154,6 +8104,11 @@ def cmd_lane(args: argparse.Namespace) -> int:
                 with store._exclusive_lock(
                         _lane_transaction_lock_path(store, args.id),
                         what=f"lane {args.id} delivery transaction lock"):
+                    if lane_mod.checkout_issue(lane_snapshot, root=store.root):
+                        pending = lane_snapshot.get("publish_pending")
+                        if (not isinstance(pending, dict)
+                                or lane_mod.existing_committed_delivery_artifact(store, pending) is None):
+                            lane_mod.require_checkout_paths(lane_snapshot, lane_id=args.id, root=store.root)
                     if isinstance(lane_snapshot.get("publish_pending"), dict):
                         try:
                             terminal_error, terminal_conflicts = _lane_prepare_publication(
@@ -6201,7 +8156,7 @@ def cmd_lane(args: argparse.Namespace) -> int:
         cooperating_before = lane_mod.cooperating_input_fingerprint(store)
         try:
             head, provenance = _lane_candidate(
-                store, current, getattr(args, "head", None), delivery=True,
+                store, current, getattr(args, "head", None), lane_id=args.id, delivery=True,
             )
         except lane_mod.LaneError as exc:
             sys.stderr.write(f"agenttalk lane deliver: {exc}\n")
@@ -6226,10 +8181,7 @@ def cmd_lane(args: argparse.Namespace) -> int:
                     "retry.\n"
                 )
                 return 3
-            others = [
-                lane for lane in lane_mod.reservation_lanes(data)
-                if lane.get("lane_id") != args.id
-            ]
+            others = lane_mod.reservation_lane_items(data, exclude=args.id)  # keyed (#834)
         verdict, ctx = _lane_eval(
             store, current, others, head, getattr(args, "gate_scope", None),
         )
@@ -6239,7 +8191,7 @@ def cmd_lane(args: argparse.Namespace) -> int:
             return 3
         try:
             final_head, final_provenance = _lane_candidate(
-                store, current, getattr(args, "head", None), delivery=True,
+                store, current, getattr(args, "head", None), lane_id=args.id, delivery=True,
             )
             final_target = _lane_resolve(store, current.get("target_ref"))
         except lane_mod.LaneError as exc:
@@ -6266,7 +8218,7 @@ def cmd_lane(args: argparse.Namespace) -> int:
 
         ctx["cooperating_input_fingerprint"] = cooperating_after
         evaluation_snapshot = lane_mod.build_evaluation_snapshot(
-            lane=current, active_lanes=others, context=ctx,
+            lane=current, active_lanes=[row for _key, row in others], context=ctx,
             worktree_provenance=provenance,
         )
         try:
@@ -6350,7 +8302,7 @@ def cmd_lane(args: argparse.Namespace) -> int:
             except (OSError, lane_mod.LaneError, TimeoutError):
                 pass
             if not persisted:
-                _lane_remove_prepared(pending)
+                _lane_remove_prepared(store, pending)
             sys.stderr.write(
                 f"agenttalk lane deliver: first delivery state save failed ({exc}); "
                 "no consumable artifact was published.\n"
@@ -6358,9 +8310,9 @@ def cmd_lane(args: argparse.Namespace) -> int:
             return 2
 
         if competing_delivery:
-            _lane_remove_prepared(pending)
+            _lane_remove_prepared(store, pending)
         elif cas_error:
-            _lane_remove_prepared(pending)
+            _lane_remove_prepared(store, pending)
             sys.stderr.write(
                 f"agenttalk lane deliver: CAS refused ({cas_error}); lane was not "
                 "committed.\n"
@@ -6394,6 +8346,11 @@ def cmd_lane(args: argparse.Namespace) -> int:
                 exc.error, exc.conflicts,
             ))
             return 3
+        except _LaneRetryFromDeliveryFolder as exc:
+            # No command finishes this delivery, so "retry the same command" would send the person in a circle: the
+            # report is all that is printed (the committed final, the pending delivery and the row are kept).
+            sys.stderr.write(f"agenttalk lane deliver: {exc}.\n")
+            return 2
         except (OSError, TimeoutError, lane_mod.LaneError, GitWriteError) as exc:
             sys.stderr.write(
                 f"agenttalk lane deliver: delivery is checkpointed but pending recovery "
@@ -6419,6 +8376,14 @@ def cmd_lane(args: argparse.Namespace) -> int:
             sys.stderr.write(f"agenttalk lane recover: {exc}\n")
             return 2
         if outcome == "committed":
+            if _lane_committed_delivery_unlocatable(store, lane_id):
+                sys.stderr.write(
+                    "agenttalk lane recover: an authoritative committed final exists, but its saved copy of the lane "
+                    "has a relative worktree path and no absolute canonical path, so its checkout cannot be located "
+                    "from any folder. Nothing was changed. This version cannot complete this delivery; the evidence "
+                    "is kept; report it.\n"
+                )
+                return 3
             sys.stderr.write(
                 "agenttalk lane recover: an authoritative committed final exists; "
                 "run `lane deliver` to complete its publication marker.\n"
@@ -6442,6 +8407,8 @@ def cmd_lane(args: argparse.Namespace) -> int:
         if not isinstance(lane, dict):
             sys.stderr.write(f"agenttalk lane workspace: no lane {args.id!r}.\n")
             return 2
+        lane_mod.require_row_identity(args.id, lane)  # #834
+        lane_mod.require_checkout_paths(lane, lane_id=args.id, root=store.root)
         path = lane.get("worktree_path")
         payload = {
             "lane_id": args.id,
@@ -6459,6 +8426,83 @@ def cmd_lane(args: argparse.Namespace) -> int:
             return 3
         return 0
 
+    if action == "restamp":
+        lane_id = lane_mod.validate_lane_id(args.id)
+        # Close the claim before releasing the config lock, so concurrent no-ops
+        # cannot see the just-saved lane with a still-busy cleanup token.
+        with store._config_lock(), args._lane_claims:
+            roster = store.load_config().get("agents") or []
+            actor = _resolve_self(getattr(args, "actor", None), roster=roster)
+            reg, epoch = _load_domain_registry(store), store.current_epoch()
+            data = lane_mod.load_lanes(store)
+            lane = (data.get("lanes") or {}).get(lane_id)
+            if lane is None:
+                raise lane_mod.LaneError(f"no lane {lane_id!r}")
+            lane_mod.require_row_identity(lane_id, lane)  # #834
+            lane_mod.require_checkout_paths(lane, lane_id=lane_id, root=store.root)
+            history = lane_mod.restamp_history(lane)
+            if (
+                lane["status"] != lane_mod.STATUS_ACTIVE
+                or lane_mod.delivery_recovery_required(lane)
+                or lane_mod.cleanup_recovery_required(lane)
+            ):
+                raise lane_mod.LaneError("lane must be active without delivery or cleanup recovery")
+            if lane.get("worktree_state") not in (None, lane_mod.STATUS_ACTIVE) or lane.get("cleanup_pending"):
+                raise lane_mod.LaneError("lane cleanup is not idle; nothing was changed")
+            busy = args._lane_claims.enter_context(lane_occupancy.cleanup_claim(store, lane_id))
+            if busy is not None:
+                sys.stderr.write(f"agenttalk lane restamp: {lane_occupancy.refusal(lane_id, busy)}\n")
+                return 3
+            if lane["domain_id"] not in reg.data["domains"]:
+                raise lane_mod.LaneError(f"domain {lane['domain_id']!r} no longer exists")
+            for _key, other in lane_mod.reservation_lane_items(data):
+                if other.get("domain_id") == lane["domain_id"]:
+                    lane_mod.validate_stored_prefixes(other.get("path_subset"))
+            conflicts = lane_mod.reservation_conflicts(data, lane, exclude=lane_id)
+            if conflicts:
+                raise lane_mod.LaneError(f"conflicting lanes: {', '.join(conflicts)}")
+            reason = args.reason.strip()
+            if not reason:
+                raise lane_mod.LaneError("a lane restamp requires a reason")
+            old_epoch, old_hash = lane.get("epoch_at_assign"), lane["registry_hash_at_assign"]
+            changed = (old_epoch, old_hash) != (epoch, reg.registry_hash)
+            entry = None
+            if changed:
+                entry = {
+                    "by": actor,
+                    "reason": reason,
+                    "at": _iso_now(),
+                    "from_epoch": old_epoch,
+                    "to_epoch": epoch,
+                    "from_registry_hash": old_hash,
+                    "to_registry_hash": reg.registry_hash,
+                }
+                lane.update(
+                    epoch_at_assign=epoch, registry_hash_at_assign=reg.registry_hash, restamps=[*history, entry]
+                )
+                lane_mod.save_lanes(store, data)
+            result = {
+                "lane_id": lane_id,
+                "changed": changed,
+                "entry": entry,
+                "epoch": {"from": old_epoch, "to": epoch},
+                "registry_hash": {"from": old_hash, "to": reg.registry_hash},
+            }
+            if args.json:
+                print(json.dumps(result, indent=2))
+            elif not changed:
+                print(f"lane {lane_id} is already current; nothing was changed")
+            else:
+                print(
+                    f"restamped lane {lane_id}: epoch {str(old_epoch)[:12]} -> {str(epoch)[:12]}; "
+                    f"registry {old_hash[:12]} -> {reg.registry_hash[:12]}"
+                )
+                if any(
+                    (a.get("epoch"), a["registry_hash"]) != (epoch, reg.registry_hash) for a in lane["shared_approvals"]
+                ):
+                    print("approvals under older stamps remain stale; run `lane check` to see which need renewal.")
+            return 0
+
     if action == "abandon":
         lane_id = lane_mod.validate_lane_id(args.id)
         branch_delete_block_reason = None
@@ -6468,6 +8512,28 @@ def cmd_lane(args: argparse.Namespace) -> int:
             data = lane_mod.load_lanes(store)
             lane = (data.get("lanes") or {}).get(lane_id)
             if isinstance(lane, dict):
+                # #834: first of all, before the running-session check and any save: a damaged record is never marked.
+                lane_mod.require_row_identity(lane_id, lane)
+                # Before any acknowledgement or retired-state shortcut: it cannot be cleared by retiring the lane.
+                lane_mod.require_canonical_checkout(lane, lane_id=lane_id, root=store.root)
+                lane_mod.require_writable_checkout(lane, lane_id=lane_id)  # the save below would fail with it
+                damaged_path = lane_mod.checkout_path_problem(lane) is not None
+                if not acknowledge:
+                    try:
+                        lane_mod.require_checkout_paths(lane, lane_id=lane_id, root=store.root)
+                    except lane_mod.LaneError as exc:
+                        if lane_mod.checkout_damage_acknowledged(lane):
+                            raise
+                        raise lane_mod.LaneError(
+                            f"{exc}; inspect the checkout and repair the damaged field in lanes.json "
+                            "before retrying plain `lane abandon`") from exc
+                # Taken after the read that found the lane and never waiting, so a lane found here is never changed
+                # without it; held until the command ends (branch delete included). A mistyped id makes no token.
+                busy = args._lane_claims.enter_context(lane_occupancy.cleanup_claim(store, lane_id))
+                if busy is not None:
+                    sys.stderr.write(
+                        f"agenttalk lane abandon: {lane_occupancy.refusal(lane_id, busy)}; nothing was changed.\n")
+                    return 3
                 if lane_mod.delivery_recovery_required(lane):
                     sys.stderr.write(
                         "agenttalk lane abandon: delivered lane publication marker is not "
@@ -6475,22 +8541,32 @@ def cmd_lane(args: argparse.Namespace) -> int:
                         "before abandon.\n"
                     )
                     return 2
+                if not acknowledge:
+                    running = _lane_worktree_launch_use(store, lane, queued_ok=True)
+                    if running is not None:
+                        sys.stderr.write(f"agenttalk lane abandon: {running}; nothing was changed.\n")
+                        return 3
                 if acknowledge:
-                    # A person's word that the worktree is gone: bookkeeping only. Nothing is removed or deleted, and
-                    # nothing here checks that the worktree really is gone (it is refused while the folder is there).
+                    # Bookkeeping only: a damaged path is never used. For a usable
+                    # path, keep the existing refusal while its folder is there.
                     wt = lane.get("worktree_path")
-                    if not isinstance(wt, str) or not wt:
+                    if not damaged_path and (not isinstance(wt, str) or not wt):
                         sys.stderr.write(
                             f"agenttalk lane abandon: lane {lane_id!r} has no worktree to acknowledge; "
                             "nothing was changed.\n")
                         return 2
-                    if not (lane_mod._windows_path_is_absolute(wt) if os.name == "nt" else os.path.isabs(wt)):
+                    if _lane_worktree_path_is_relative(lane):  # the shared as-stored rule: " " is refused too
                         sys.stderr.write(
-                            f"agenttalk lane abandon: the stored worktree path {wt!r} is not absolute, so whether "
-                            "that folder is gone depends on where the command runs; nothing was changed.\n")
+                            f"agenttalk lane abandon: {_lane_relative_worktree_refusal(wt, lane_id)}; "
+                            "nothing was changed.\n")
                         return 2
+                    if damaged_path:
+                        surviving = _lane_acknowledgement_path(store, lane, lane_id=lane_id)
+                        wt = str(surviving) if surviving is not None else None
                     try:
-                        wt_there = _lane_entry_present(Path(wt))
+                        # Never look up a damaged spelling. A surviving folder must
+                        # be absent even though this exit cannot remove a checkout.
+                        wt_there = wt is not None and _lane_entry_present(Path(wt))
                     except OSError:
                         sys.stderr.write(
                             f"agenttalk lane abandon: whether the worktree folder {wt!r} is there could not be "
@@ -6503,13 +8579,39 @@ def cmd_lane(args: argparse.Namespace) -> int:
                                 f"agenttalk lane abandon: the worktree folder {wt!r} exists again, although this "
                                 "lane's missing worktree was acknowledged earlier. Nothing was changed; inspect the "
                                 "folder by hand before doing anything with it.\n")
+                        elif damaged_path:
+                            field, _ = lane_mod.checkout_path_problem(lane)
+                            sys.stderr.write(
+                                f"agenttalk lane abandon: the surviving worktree folder {wt!r} still exists; "
+                                f"inspect it and repair lanes.json lane {lane_id!r} field {field} "
+                                "before retrying plain `lane abandon`. Nothing was changed.\n")
                         else:
                             sys.stderr.write(
                                 f"agenttalk lane abandon: the worktree folder {wt!r} still exists, so there is "
                                 "nothing to acknowledge; `lane abandon` without the option removes a worktree "
                                 "normally. Nothing was changed.\n")
                         return 2
-                    in_use = _lane_worktree_launch_use(store, lane)
+                    if damaged_path:
+                        try:
+                            records = _worktree_records_strict(store.root)
+                        except (janitormod._UseCheckFailed, store_mod.StoreFenceError) as exc:
+                            raise lane_mod.LaneError(
+                                f"Git's list could not be checked ({pc.line(getattr(exc, 'why', str(exc)))}); "
+                                "nothing was acknowledged") from exc
+                        for record in records:
+                            if record.get("branch") == lane_mod.lane_ref(lane_id):
+                                marker = next((k for k in ("prunable", "locked") if k in record), "registered")
+                                raise lane_mod.LaneError(
+                                    f"Git registers its checkout at {pc.line(record['worktree'])!r} ({marker}); "
+                                    "inspect and save its work, then repair worktree_path or remove its registration "
+                                    "with git worktree remove or git worktree prune if gone; nothing was acknowledged")
+                    # Launches are matched by the registry key just validated, never by a `lane_id` written inside
+                    # the (possibly damaged) record, which can name another lane or none.
+                    keyed = {**lane, "lane_id": lane_id}
+                    if damaged_path and wt is not None:
+                        keyed["worktree_path"] = wt  # the surviving path chosen above, so launch-use never picks one
+                    in_use = (_lane_worktree_launch_use(store, keyed, pathless=True) if damaged_path and wt is None
+                              else _lane_worktree_launch_use(store, keyed))
                     if in_use is not None:
                         sys.stderr.write(f"agenttalk lane abandon: {in_use}; nothing was changed.\n")
                         return 2
@@ -6520,7 +8622,8 @@ def cmd_lane(args: argparse.Namespace) -> int:
                     lane["worktree_state"] = lane_mod.STATUS_CLEANUP_ACKNOWLEDGED
                     lane.pop("worktree_cleanup_error", None)
                     lane_mod.save_lanes(store, data)
-                    print(f"abandoned lane {lane_id}; its missing worktree is recorded as acknowledged, not verified. "
+                    acknowledged = "damaged checkout path" if damaged_path else "missing worktree"
+                    print(f"abandoned lane {lane_id}; its {acknowledged} is recorded as acknowledged, not verified. "
                           f"{_LANE_WRAP_NOT_DETECTED}")
                     return 0
                 lane["status"] = lane_mod.STATUS_ABANDONED
@@ -6535,9 +8638,10 @@ def cmd_lane(args: argparse.Namespace) -> int:
                     in_use = _lane_worktree_launch_use(store, lane)
                     if in_use is None:
                         try:
-                            _verify_lane_worktree(store, lane)
-                            rc, _out, err = _git_write(
-                                store.root, ["worktree", "remove", "--", str(lane["worktree_path"])])
+                            _verify_lane_worktree(store, lane, lane_id=lane_id, store_owned=True, for_removal=True)
+                            rc, _out, err = _git_write(  # the folder the check above read: one absolute target
+                                store.root,
+                                ["worktree", "remove", "--", _lane_checkout_folder(lane["worktree_path"])])
                             lane["worktree_state"] = (
                                 lane_mod.STATUS_ABANDONED if rc == 0
                                 else lane_mod.STATUS_CLEANUP_FAILED)
@@ -6570,40 +8674,40 @@ def cmd_lane(args: argparse.Namespace) -> int:
                     "id is mistyped); nothing was changed.\n"
                 )
                 return 2
-        deleted = False
-        if getattr(args, "delete_branch", False):
-            ok, reason = (
-                (False, branch_delete_block_reason)
-                if branch_delete_block_reason else
-                _lane_branch_delete_safe(store.root, lane_id, args.target)
-            )
-            if ok:
-                # List after our removal; Git's delete below also protects a checkout made after this snapshot.
-                registered = _worktree_records(store.root)
-                if registered is None:
-                    ok, reason = (
-                        False,
-                        (
-                            "which worktrees are registered could not be established after the removal, so the branch "
-                            "is kept; fix `git worktree list` in the store before trying again"
-                        ),
-                    )
-                else:
-                    left = [str(r.get("worktree")) for r in registered if r.get("branch") == lane_mod.lane_ref(lane_id)]
-                    if left:
-                        ok, reason = False, _other_checkouts_text(left)
-            if not ok:
-                sys.stderr.write(
-                    f"agenttalk lane abandon: branch {lane_mod.lane_branch(lane_id)!r} "
-                    f"not deleted - {reason}.\n")
-            else:
-                rc, _out, err = _git_write(store.root, ["branch", "-D", "--", lane_mod.lane_branch(lane_id)])
-                if rc == 0:
-                    deleted = True
-                else:
+            deleted = False  # still under the config lock: no lane writer gets in before the branch is gone
+            if getattr(args, "delete_branch", False):
+                ok, reason = (
+                    (False, branch_delete_block_reason)
+                    if branch_delete_block_reason else
+                    _lane_branch_delete_safe(store.root, lane_id, args.target)
+                )
+                if ok:
+                    # List after our removal; Git's delete below also protects a checkout made after this snapshot.
+                    registered = _worktree_records(store.root)
+                    if registered is None:
+                        ok, reason = (
+                            False,
+                            (
+                                "which worktrees are registered could not be established after the removal, so the "
+                                "branch is kept; fix `git worktree list` in the store before trying again"
+                            ),
+                        )
+                    else:
+                        left = [str(r.get("worktree")) for r in registered
+                                if r.get("branch") == lane_mod.lane_ref(lane_id)]
+                        if left:
+                            ok, reason = False, _other_checkouts_text(left)
+                if not ok:
                     sys.stderr.write(
-                        f"agenttalk lane abandon: Git did not delete the branch: {err.strip() or 'no reason given'}\n"
-                    )
+                        f"agenttalk lane abandon: branch {lane_mod.lane_branch(lane_id)!r} "
+                        f"not deleted - {reason}.\n")
+                else:
+                    rc, _out, err = _git_write(store.root, ["branch", "-D", "--", lane_mod.lane_branch(lane_id)])
+                    if rc == 0:
+                        deleted = True
+                    else:
+                        sys.stderr.write("agenttalk lane abandon: Git did not delete the branch: "
+                                         f"{err.strip() or 'no reason given'}\n")
         if kept_reason is not None:
             sys.stderr.write(
                 f"agenttalk lane abandon: lane {lane_id} is abandoned, but its worktree cleanup is not finished: "
@@ -6623,17 +8727,40 @@ def cmd_lane(args: argparse.Namespace) -> int:
             name = rec.get("branch")
             if isinstance(name, str) and name.startswith("refs/heads/lane/"):
                 regs_by_branch.setdefault(name.removeprefix("refs/heads/"), []).append(rec)
-        wt_by_branch = {branch: recs[-1] for branch, recs in regs_by_branch.items()}
+        # gc may take a checkout from Git's repository-wide list only when it lies inside THIS store's folder. Git lists
+        # every store's checkouts, and lane branches belong to the whole repository, so a `lane/x` checked out by
+        # another store is not this store's to remove (nor is its branch to delete): it stays in `regs_by_branch`, so it
+        # keeps the branch, but it is never a target.
+        wt_by_branch = {
+            branch: ours[-1] for branch, recs in regs_by_branch.items()
+            if (ours := [r for r in recs
+                         if isinstance(r.get("worktree"), str)
+                         and _lane_checkout_outside_store(store, r["worktree"]) is None])
+        }
         managed_wt_by_branch = _managed_worktree_paths(store)
         rc, refs_out = _git(store.root, ["for-each-ref", "--format=%(refname:short)", "refs/heads/lane/"])
         branches = [b.strip() for b in refs_out.splitlines() if rc == 0 and b.strip()]
         items = []
+        # The claim and lock of the lane being looked at; let go of before the next lane, or when the command ends
+        # (the command's own stack closes this one, so a raised error cannot leave them in a kept traceback).
+        claims = args._lane_claims.enter_context(contextlib.ExitStack())
         for branch in sorted(set(branches) | set(wt_by_branch) | set(managed_wt_by_branch)):
+            claims.close()
             lane_id = branch.removeprefix("lane/")
             try:
                 lane_mod.validate_lane_id(lane_id)
             except lane_mod.LaneError:
                 continue
+            if getattr(args, "delete", False):
+                # Taken before anything is judged, then the lane is read again: gc started from cached records.
+                in_use = claims.enter_context(lane_occupancy.cleanup_claim(store, lane_id))
+                try:
+                    lane_records = {k: v for k, v in (lane_mod.load_lanes(store).get("lanes") or {}).items()
+                                    if isinstance(v, dict)}
+                except lane_mod.LaneError:
+                    lane_records = {}
+            else:
+                in_use = lane_occupancy.peek(store, lane_id)  # a look only: it creates nothing
             lane = lane_records.get(lane_id)
             status = lane.get("status") if isinstance(lane, dict) else "orphaned"
             wt_rec = wt_by_branch.get(branch)
@@ -6651,8 +8778,18 @@ def cmd_lane(args: argparse.Namespace) -> int:
             if not branch_allowed:
                 safe = False
                 reason = branch_allowed_reason if reason.startswith("branch tip is") else reason
+            if isinstance(lane, dict) and (identity := lane_mod.row_identity_reason(lane_id, lane)) is not None:
+                safe, reason = False, identity  # #834: a damaged record keeps its branch too, with the reason
             wt_safe, wt_reason = _lane_worktree_remove_safe(
                 store, lane_id, lane if isinstance(lane, dict) else None, wt_path, safe)
+            if not wt_path and others:  # Git lists it, but not inside this store's folder: say that, remove nothing
+                wt_reason = (
+                    "no checkout of this branch lies inside this store's folder; it is checked out at "
+                    f"{', '.join(pc.line(path) for path in others)}, which this store did not make, so it is left "
+                    "alone (and so is the branch)")
+            if in_use is not None:  # a session is on the lane (or that could not be established): nothing of it goes
+                wt_safe, wt_reason = False, lane_occupancy.refusal(lane_id, in_use)
+                safe, reason = False, wt_reason
             # A registered worktree that gc did not remove keeps the branch, whether or not its folder exists: a missing
             # folder can also mean it was moved or redirected, and Git then still lists the old path.
             kept_reason = (
@@ -6685,6 +8822,15 @@ def cmd_lane(args: argparse.Namespace) -> int:
                 "reason": reason,
             }
             if getattr(args, "delete", False):
+                seen = lane if isinstance(lane, dict) else None
+                try:  # every lane writer takes this lock: held until the next lane, it fences look and removals
+                    claims.enter_context(store._config_lock())
+                    changed = _lane_changed(store, lane_id, seen)
+                except OSError:
+                    changed = True
+                if changed:
+                    wt_safe = item["worktree_remove_safe"] = safe = item["branch_delete_safe"] = False
+                    item["worktree_reason"] = item["reason"] = "the lane changed while gc was judging it; run gc again"
                 if wt_path and wt_safe:
                     try:
                         rc1, _out1, err1 = _git_write(store.root, ["worktree", "remove", "--", wt_path])
@@ -6738,6 +8884,7 @@ def cmd_lane(args: argparse.Namespace) -> int:
                                 "check the branch with `git show-ref` in the store before trying again"
                             )
             items.append(item)
+        claims.close()
         if getattr(args, "json", False):
             print(json.dumps({"dry_run": not bool(getattr(args, "delete", False)),
                               "items": items}, indent=2))
@@ -6767,22 +8914,87 @@ def cmd_lane(args: argparse.Namespace) -> int:
 
     if action == "status":
         data = lane_mod.load_lanes(store)
-        active = lane_mod.active_lanes(data)
-        recovery = []
+        # What THIS run found, by row. The annotation goes on the copies that are printed, never on a stored row, and
+        # a `checkout_path_error` key a row already carries (`load_lanes` keeps extra fields, so a hand edit can leave
+        # one) is just data: it is never read back as a finding, so it cannot relabel a healthy row or hide its real
+        # diagnosis.
+        found: dict[int, str] = {}
+        damaged = []
+        for lane_id, row in (data.get("lanes") or {}).items():
+            if isinstance(row, dict) and (
+                    lane_mod.canonical_checkout_problem(row, root=store.root) is not None
+                    or not lane_mod.checkout_damage_acknowledged(row)
+                    or lane_mod.acknowledged_damage_remains(row)):
+                try:
+                    lane_mod.require_checkout_paths(row, lane_id=lane_id, root=store.root)
+                except lane_mod.LaneError as exc:
+                    found[id(row)] = str(exc)
+                    damaged.append(row)
+
+        # Decided on the record BEFORE text or JSON is chosen, so both say the same thing. A valid committed final
+        # that no command can complete (the rule `lane deliver` and `lane recover` share) is reported as exactly
+        # that, whether or not its current row is also damaged or was repaired since (the signed saved copy is what
+        # cannot be located): its only line is the report. Every other step (recover, repair, abandon) names
+        # something that cannot finish it, so the damage annotation, which carries those steps, is not shown for it.
+        unfinishable = {}  # id(row) -> its recovery diagnosis (state, detail)
         for lane in lane_mod.recovery_lanes(data):
-            diagnosis, detail = _lane_recovery_diagnosis(store, lane)
+            if _lane_row_delivery_unlocatable(store, lane):
+                state, state_detail = _lane_recovery_diagnosis(store, lane)
+                if state == "final_pending_marker":
+                    unfinishable[id(lane)] = (state, f"{state_detail} ({_LANE_CANNOT_COMPLETE_REPORT})")
+
+        def shown(row: dict) -> dict:
+            if id(row) in found and id(row) not in unfinishable:
+                return {**row, "checkout_path_error": found[id(row)]}
+            return row
+
+        # #834: the text names each lane by its registry key, and marks a record whose inside id is not that key.
+        active_items = [(key, shown(row)) for key, row in lane_mod.active_lane_items(data)]
+        active = [row for _key, row in active_items]
+        identity = {key: why for key, row in (data.get("lanes") or {}).items()
+                    if isinstance(row, dict) and (why := lane_mod.row_identity_reason(key, row)) is not None}
+
+        def damaged_line(key: str) -> None:
+            if key in identity:
+                print(f"    DAMAGED: {identity[key]}. Lane commands refuse it until then.")
+        recovery = []
+        recovery_keys = []  # the registry key of each recovery row, for advice that names a record in lanes.json
+        recovery_found = {}  # key -> True for a row the shared damage check found damaged (and has its own step)
+        key_of = {id(row): key for key, row in (data.get("lanes") or {}).items()}
+        for lane in lane_mod.recovery_lanes(data):
+            recovery_keys.append(key_of.get(id(lane)))
+            recovery_found[key_of.get(id(lane))] = id(lane) in found or id(lane) in unfinishable
+            if id(lane) in unfinishable:
+                diagnosis, detail = unfinishable[id(lane)]
+            elif id(lane) in found:
+                diagnosis, detail = "damaged checkout", found[id(lane)]
+            else:
+                diagnosis, detail = _lane_recovery_diagnosis(store, lane)
             recovery.append({
-                **lane,
+                **shown(lane),
                 "recovery_state": diagnosis,
                 "recovery_detail": detail,
             })
         if getattr(args, "json", False):
-            print(json.dumps([*active, *recovery], indent=2))
+            extra = [
+                shown(lane)
+                for lane in damaged
+                if lane.get("status") != lane_mod.STATUS_ACTIVE
+                and not lane_mod.delivery_recovery_required(lane)
+                and not lane_mod.cleanup_recovery_required(lane)
+            ]
+            print(json.dumps([*active, *recovery, *extra], indent=2))
             return 0
+        for lane in damaged:
+            if id(lane) not in unfinishable:  # that row's only line is the report, in its recovery line below
+                print(f"damaged checkout: {found[id(lane)]}")
         unfinished = sorted(
             (lane_id, lane) for lane_id, lane in (data.get("lanes") or {}).items()
             if isinstance(lane, dict) and lane.get("status") == lane_mod.STATUS_ABANDONED
             and lane.get("worktree_state") in (lane_mod.STATUS_CLEANUP_PENDING, lane_mod.STATUS_CLEANUP_FAILED))
+        listed = {key for key, _row in active_items} | set(recovery_keys) | {key for key, _row in unfinished}
+        for key in sorted(set(identity) - listed):  # a damaged record that no section below lists is still named
+            print(f"damaged lane record: {identity[key]}")
         if not active and not recovery and not unfinished:
             print("active lanes: none")
             return 0
@@ -6791,7 +9003,7 @@ def cmd_lane(args: argparse.Namespace) -> int:
             reg = _load_domain_registry(store)
             cur_epoch = store.current_epoch()
             print(f"active lanes ({len(active)}):")
-            for lane in active:
+            for key, lane in active_items:
                 stale = []
                 if lane.get("epoch_at_assign") != cur_epoch:
                     stale.append("epoch")
@@ -6805,27 +9017,50 @@ def cmd_lane(args: argparse.Namespace) -> int:
                 else:
                     wt = " worktree=missing"
                 print(
-                    f"  {lane['lane_id']}: {lane.get('assignee')} @ {lane.get('domain_id')} "
+                    f"  {key}: {lane.get('assignee')} @ {lane.get('domain_id')} "
                     f"{lane.get('path_subset') or '[whole domain]'} -> "
                     f"{lane.get('target_ref')}{tag}{wt}"
                 )
+                damaged_line(key)
         else:
             print("active lanes: none")
         if recovery:
             print(f"recovery lanes ({len(recovery)}):")
-            for lane in recovery:
-                print(
-                    f"  {lane.get('lane_id', '?')}: {lane['recovery_state']} - "
-                    f"{lane['recovery_detail']} (run `lane deliver` or `lane recover`)"
-                )
+            for lane, key in zip(recovery, recovery_keys, strict=True):
+                # `lane recover` refuses a lane whose publication is complete (only its cleanup is pending), so the
+                # step named there is `lane deliver` alone. If the cleanup marker is not an explicit true or false
+                # (null, missing, 0, ""), `lane deliver` reads it as "nothing pending", exits 0 and leaves it as it
+                # is, and no other command changes it: the only step that works is to set the field in the lane's
+                # record, so that is what is printed.
+                if recovery_found.get(key):
+                    # `lane deliver` refuses on a damaged row: its damage message carries the step. A committed final
+                    # that cannot be completed has no step at all: its recovery detail is the report.
+                    step = None
+                elif lane_mod.delivery_recovery_required(lane):
+                    step = "run `lane deliver` or `lane recover`"
+                elif lane.get("cleanup_pending") is not True and lane.get("cleanup_pending") is not False:
+                    step = (
+                        f"no command repairs this: edit lanes.json lane {key!r} and set cleanup_pending to `true` if "
+                        "the checkout still needs removing, or to `false` if the cleanup is already done"
+                    )
+                else:
+                    step = "run `lane deliver` to retry the cleanup"
+                shown_step = f" ({step})" if step is not None else ""
+                print(f"  {key}: {lane['recovery_state']} - {lane['recovery_detail']}{shown_step}")
+                damaged_line(key)
         if unfinished:
             print(f"abandoned lanes with the worktree cleanup still pending ({len(unfinished)}):")
             for lane_id, lane in unfinished:
                 state = str(lane.get("worktree_state")).replace("_", " ")
-                print(
-                    f"  {lane_id}: {state} - {lane.get('worktree_cleanup_error') or 'no reason saved'} "
-                    f"(if the worktree is gone: `lane abandon --id {lane_id} --acknowledge-missing-worktree`)"
+                # A damaged row is listed above under "damaged checkout:" with its own step; the generic hint is only
+                # for a row the shared damage check does not find damaged.
+                hint = (
+                    ""
+                    if id(lane) in found
+                    else f" (if the worktree is gone: `lane abandon --id {lane_id} --acknowledge-missing-worktree`)"
                 )
+                print(f"  {lane_id}: {state} - {lane.get('worktree_cleanup_error') or 'no reason saved'}{hint}")
+                damaged_line(lane_id)
         return 0
 
     sys.stderr.write(
@@ -7197,7 +9432,8 @@ def _kn_print_note(note: dict, verdict: dict) -> None:
     body0 = (note.get("body", "") or "").splitlines()
     print(f"  [{note.get('type')}] {note.get('domain_id')}/{note.get('key')} ({tag}){flags}")
     print(f"      {(body0[0] if body0 else '')[:200]}")
-    print(f"      -> {a.get('kind')}:{a.get('path') or a.get('request_id') or a.get('sha') or a.get('wp_id') or ''}")
+    ref = a.get("path") or a.get("request_id") or a.get("sha") or a.get("wp_id") or ""
+    print(f"      -> {a.get('kind')}:{pc.line(str(ref))}")
 
 
 def _kn_pack_registry(store):
@@ -7407,8 +9643,8 @@ def cmd_knowledge(args: argparse.Namespace) -> int:
         scope_hint = (
             f" (--scope {scope} labels the lesson; it does not choose the domain)"
             if scope and scope != domain_id else "")
-        print(f"stored in domain {domain_id}{scope_hint}. To verify it: agenttalk "
-              f"knowledge curate verify --domain {domain_id} --key {args.key}")
+        print(f"stored in domain {domain_id}{scope_hint}. To verify it: "
+              + pc.cmd("agenttalk knowledge curate verify --domain {d} --key {k}", d=domain_id, k=args.key))
         return 0
 
     if action == "curate":
@@ -7669,7 +9905,7 @@ def _onboarding_print_run(run: dict, *, detail: bool = False) -> None:
     counts = run.get("counts") or {}
     state = run.get("state") or "unknown"
     title = run.get("title") or run.get("id") or "onboarding"
-    print(f"{run.get('id')}: {title} [{state}]")
+    print(f"{pc.meta_text(run.get('id'))}: {pc.line(str(title))} [{state}]")
     if run.get("objective"):
         print(f"  objective: {run.get('objective')}")
     if run.get("base_ref"):
@@ -7706,7 +9942,10 @@ def _onboarding_print_run(run: dict, *, detail: bool = False) -> None:
             if row.get("blocking"):
                 extras.append("blocking")
             suffix = f" ({', '.join(extras)})" if extras else ""
-            print(f"    - {row.get('key')} [{row.get('status')}]{suffix}: {row.get('summary')}")
+            print(
+                f"    - {pc.line(str(row.get('key')))} [{row.get('status')}]{suffix}: "
+                f"{pc.line(str(row.get('summary')))}"
+            )
 
 
 def cmd_onboarding(args: argparse.Namespace) -> int:
@@ -7869,7 +10108,7 @@ def cmd_prune(args: argparse.Namespace) -> int:
     verb = "would move" if args.dry_run else "moved"
     if not args.quiet:
         for r in records:
-            print(f"  {r['id']}  {verb} -> {r['to']}   ({r['reason']})")
+            print(f"  {pc.meta_text(r['id'])}  {verb} -> {r['to']}   ({pc.line(str(r['reason']))})")
     print(f"({len(records)} file(s) {verb}; quarantine is recoverable — "
           f"restore by moving the file back into messages/)")
     return 0
@@ -7930,6 +10169,9 @@ def cmd_escalate(args: argparse.Namespace) -> int:
     # the lead ..." notice - that notice must never appear ahead of a bad
     # work_item/stage that goes on to refuse the whole send.
     meta = _parse_meta(args.meta)
+    refused = _refuse_bad_new_request_id("escalate", "question", meta, args.meta)
+    if refused is not None:
+        return refused
     meta["needs_operator"] = "true"  # force-set: the bucket discriminator
     from agenttalk import work_tags
     try:
@@ -8050,7 +10292,7 @@ def cmd_escalate(args: argparse.Namespace) -> int:
         _after_durable_write(True, None, fallback_notice)
         if not args.quiet:
             print(f"(escalation operation already recorded: id={existing.id})")
-        print(f"request_id={(existing.meta or {}).get('request_id', meta['request_id'])}")
+        print(f"request_id={pc.meta_text((existing.meta or {}).get('request_id', meta['request_id']))}")
         return 0
     try:
         if operation_nonce is not None:
@@ -8081,14 +10323,14 @@ def cmd_escalate(args: argparse.Namespace) -> int:
         _after_durable_write(True, None, fallback_notice)
         if not args.quiet:
             print(f"(escalation operation already recorded: id={msg.id})")
-        print(f"request_id={(msg.meta or {}).get('request_id', meta['request_id'])}")
+        print(f"request_id={pc.meta_text((msg.meta or {}).get('request_id', meta['request_id']))}")
         return 0
     rid = _after_durable_write(True, meta["request_id"], fallback_notice)
     if not args.quiet:
         print(render(msg, header=f"AGENTTALK :: ESCALATE  {sender} -> {target}"))
     # Always print the machine-parseable correlation line: the caller's
     # next move is `agenttalk wait --to-request <this>`.
-    print(f"request_id={rid}")
+    print(f"request_id={pc.meta_text(rid)}")
     return 0
 
 
@@ -8448,7 +10690,7 @@ def _print_attention(rows: list[dict], summary: dict, for_agent: str | None,
     for it in rows:
         prio = it.get("priority", "unknown")
         title = it.get("title") or it.get("decision") or it["item_id"]
-        line = f"  [{prio:<6}] {it['source']:<15} {title}"
+        line = f"  [{prio:<6}] {it['source']:<15} {pc.line(str(title))}"
         if it.get("state") != "active":
             line += f"  ({it['state']})"
         dups = len(it.get("duplicates", []))
@@ -8638,7 +10880,7 @@ def _relay_operator_answer(store, sender: str, roster: list, args) -> int:
     target = msg.recipient                           # back to the asking lead-loop / agent
     if not args.quiet:
         print(render(msg, header=f"AGENTTALK :: RELAY operator-answer  {sender} -> {target}"))
-    print(f"request_id={rid}")
+    print(f"request_id={pc.meta_text(rid)}")
     return 0
 
 
@@ -8725,7 +10967,7 @@ def _relay_operator_command(store, sender: str, roster: list, args) -> int:
     if not args.quiet:
         print(render(msg, header=f"AGENTTALK :: RELAY operator-command  {sender} -> {target}"))
     if meta.get("request_id"):
-        print(f"request_id={meta['request_id']}")
+        print(f"request_id={pc.meta_text(meta['request_id'])}")
     return 0
 
 
@@ -8778,7 +11020,7 @@ def _relay_waiting(store, sender: str, args) -> int:
         return 0
     for o in obligations:
         extra = f" ({lead_relay.UNRESOLVED_TEXT})" if o.state == lead_relay.UNRESOLVED else ""
-        print(f"  {o.request_id}: {o.state}{extra}; lead {o.lead}; since {o.since}")
+        print(f"  {pc.meta_text(o.request_id)}: {o.state}{extra}; lead {o.lead}; since {o.since}")
     return 0
 
 
@@ -8856,6 +11098,9 @@ def cmd_propose(args: argparse.Namespace) -> int:
         )
         return 2
     meta = _parse_meta(args.meta)
+    refused = _refuse_bad_new_request_id("propose", "proposal", meta, args.meta)
+    if refused is not None:
+        return refused
     if args.in_reply_to:
         meta.setdefault("in_reply_to", args.in_reply_to)
     refused = _refuse_bad_work_tags("propose", "proposal", meta)
@@ -8876,7 +11121,7 @@ def cmd_propose(args: argparse.Namespace) -> int:
     if args.print_id:
         # Print the correlation id (the "proposal id"), not the message
         # id — that's the token a counter references via --in-reply-to.
-        print(msg.meta.get("request_id", msg.id))
+        print(pc.meta_text(msg.meta.get("request_id", msg.id)))
     return 0
 
 
@@ -8917,7 +11162,7 @@ def _recipients_behind_kind(store: Store, recipients: list[str], *,
                            if _never_started(store, agent) else "no health record")
                 raw = None
                 break
-            except (OSError, ValueError) as exc:
+            except (OSError, ValueError, RecursionError) as exc:
                 problem = f"could not read its health record: {type(exc).__name__}; try again"
                 if attempt < 2:
                     time.sleep(0.05)
@@ -8997,6 +11242,9 @@ def cmd_task(args: argparse.Namespace) -> int:
             "stdin) — a work order needs actual instructions.\n")
         return 2
     meta = _parse_meta(args.meta)
+    refused = _refuse_bad_new_request_id("task", "task", meta, args.meta)
+    if refused is not None:
+        return refused
     from agenttalk import work_tags
     try:
         meta = work_tags.task_metadata(meta, args)
@@ -9058,6 +11306,13 @@ def cmd_task(args: argparse.Namespace) -> int:
                 f"agenttalk task: --force — sending anyway. This recipient will "
                 f"NOT see it (agenttalk build predates task-kind support): "
                 f"{names}.\n")
+    # #923: advisory drift lines on stderr BEFORE the write; never changes delivery or the exit code.
+    try:
+        from agenttalk import drift
+        for line in drift.order_warnings(store.valid_messages(), meta):
+            sys.stderr.write(f"agenttalk task: drift: {line}\n")
+    except Exception:  # noqa: BLE001 - advisory only
+        sys.stderr.write("agenttalk task: drift: check unavailable\n")
     minted_id = _maybe_autogen_request_id("task", meta)
     msg = store.send(
         sender=sender,
@@ -9067,12 +11322,17 @@ def cmd_task(args: argparse.Namespace) -> int:
         subject=args.subject or "",
         meta=meta,
     )
-    minted_id = _after_durable_write(True, minted_id, force_notice)
+    replacement_notice = (
+        f"Replacing a request does not cancel it. If the old work must stop, its requester should run "
+        f"rescind --to-request {pc.meta_text(meta['supersedes'])}.\n"
+        if meta.get("supersedes") else None
+    )
+    minted_id = _after_durable_write(True, minted_id, force_notice, replacement_notice)
     _print_autogen_request_id("task", minted_id, quiet=args.quiet)
     if not args.quiet:
         print(render(msg, header=f"AGENTTALK :: TASK  {msg.sender} -> {msg.recipient}"))
     if args.print_id:
-        print(msg.meta.get("request_id", msg.id))
+        print(pc.meta_text(msg.meta.get("request_id", msg.id)))
     return 0
 
 
@@ -9155,7 +11415,7 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
         if not copies:
             sys.stderr.write(
                 f"agenttalk broadcast: no broadcast {resume!r} is visible - "
-                f"check the id (`agenttalk threads --for {sender}`).\n")
+                f"check the id (`{pc.cmd('agenttalk threads --for {n}', n=sender)}`).\n")
             return 2
         proto = copies[0]
         if proto.sender != sender:
@@ -9341,6 +11601,14 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
     # reject a conflicting pair.
     supplied_bid = meta_base.pop("broadcast_id", None)
     supplied_rid = meta_base.pop("request_id", None)
+    for _what, _key, _supplied in (
+        ("broadcast id", "broadcast_id", supplied_bid), ("request id", "request_id", supplied_rid)
+    ):
+        for _raw in _raw_meta_values(args.meta, _key) or ([_supplied] if _supplied is not None else []):
+            _refusal = pc.new_id_refusal("broadcast", _raw, _what)
+            if _refusal is not None:
+                sys.stderr.write(_refusal + "\n")
+                return 2
     if supplied_bid and supplied_rid and supplied_bid != supplied_rid:
         sys.stderr.write(
             "agenttalk broadcast: --meta request_id and --meta broadcast_id "
@@ -9441,9 +11709,9 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
             sys.stderr.write(
                 f"agenttalk broadcast: PARTIAL fan-out — copy for "
                 f"{missed[0]!r} failed: {failure}\n"
-                f"  Recover with `agenttalk broadcast --from {sender} "
-                f"--resume {bid}` (re-sends the missing frozen copies), or "
-                f"rescind the thread (`agenttalk rescind --to-request {bid}`).\n"
+                f"  Recover with `{pc.cmd('agenttalk broadcast --from {n} --resume {r}', n=sender, r=bid)}` "
+                "(re-sends the missing frozen copies), or "
+                f"rescind the thread (`{pc.cmd('agenttalk rescind --to-request {r}', r=bid)}`).\n"
             )
         else:
             # Zero copies landed: there is nothing on disk to resume or
@@ -9710,7 +11978,7 @@ def cmd_roster(args: argparse.Namespace) -> int:
             sys.stderr.write(
                 f"agenttalk roster remove: removing {args.name!r} breaks "
                 f"historical readability for its messages. Use "
-                f"`agenttalk roster retire {args.name}` to keep history valid "
+                f"`{pc.cmd('agenttalk roster retire {n}', n=args.name)}` to keep history valid "
                 f"(recommended), or pass --force to remove anyway.\n")
             return 2
         store.remove_agent(args.name)
@@ -9740,8 +12008,8 @@ def cmd_roster(args: argparse.Namespace) -> int:
                     f"{len(owed)} open thread(s) owed to/from it:\n")
                 for r in owed:
                     sys.stderr.write(
-                        f"  {r.get('request_id')}  {r.get('state')}  "
-                        f"(peer {r.get('peer')})\n")
+                        f"  {pc.meta_text(r.get('request_id'))}  {r.get('state')}  "
+                        f"(peer {pc.line(str(r.get('peer')))})\n")
                 sys.stderr.write(
                     "drain them, or omit --drain-check to rename anyway.\n")
                 return 2
@@ -9757,14 +12025,15 @@ def cmd_roster(args: argparse.Namespace) -> int:
             args.name, args.to, args.to_request,
             from_agent=getattr(args, "from_agent", None),
             reason=getattr(args, "reason", None))
-        print(f"roster: forwarded {args.name}'s request {args.to_request} "
+        print(f"roster: forwarded {args.name}'s request {pc.meta_text(args.to_request)} "
               f"to {args.to} (sender {msg.sender}; note {msg.id}).")
         return 0
     if action == "set-model-vendor":
         if bool(args.clear) == bool(args.vendor):
             raise ValueError("provide a model vendor or --clear")
         store.set_model_vendor(args.name, None if args.clear else args.vendor)
-        print("roster: updated operator-configured model vendor (not provider attestation).")
+        change = "cleared" if args.clear else f"set to {args.vendor}"
+        print(f"roster: {args.name} model vendor {change} (operator-configured, not provider attestation).")
         return 0
     if action == "set-role":
         demoted = store.set_role(args.name, args.role)
@@ -10091,7 +12360,7 @@ def _do_recv(
         # inspection) and when --ack already consumed.
         sys.stderr.write(
             f"hint: recv only peeks — cursor[{agent}] did NOT move. "
-            f"Use `agenttalk drain --for {agent}` (or `recv --ack`) to "
+            f"Use `{pc.cmd('agenttalk drain --for {n}', n=agent)}` (or `recv --ack`) to "
             f"consume + advance.\n"
         )
     return 0
@@ -10244,8 +12513,7 @@ def _wait_was_superseded(store: Store, agent: str, wait_token: str) -> bool:
 def _print_wait_superseded(agent: str, *, rid: str | None) -> None:
     if rid:
         sys.stderr.write(
-            f"(superseded: wait on thread {rid} for {agent} "
-            "was replaced by a newer waiter)\n"
+            f"(superseded: wait on thread {pc.meta_text(rid)} for {agent} was replaced by a newer waiter)\n"
         )
     else:
         sys.stderr.write(
@@ -10293,7 +12561,7 @@ def _clamp_sleep(desired: float, now: float, deadline: float | None,
 
 def _print_rescinded(store: Store, rid: str, row) -> None:
     """Render the RESCINDED wake: banner + the deciding rescind message."""
-    print(f"AGENTTALK :: RESCINDED (thread {rid}) — do not act on this request")
+    print(f"AGENTTALK :: RESCINDED (thread {pc.meta_text(rid)}) — do not act on this request")
     deciding = next(
         (m for m in store.valid_messages() if m.id == row.rescind_msg_id), None,
     )
@@ -10304,7 +12572,7 @@ def _print_rescinded(store: Store, rid: str, row) -> None:
         print(f"  rescinded by {row.rescinded_by} at {row.rescind_at} "
               f"(msg {row.rescind_msg_id})")
         if row.rescind_reason:
-            print(f"  reason: {row.rescind_reason}")
+            print(f"  reason: {pc.line(row.rescind_reason)}")
 
 
 def _print_requester_terminal(terminal: dict) -> int:
@@ -10460,16 +12728,25 @@ def _scoped_wait(store: Store, agent: str, args: argparse.Namespace, wait_token:
                 match = m
                 break
             if match is not None:
-                print(render(match, header=f"AGENTTALK :: RECEIVED (thread {rid})  "
-                                           f"{match.sender} -> {match.recipient}"))
+                print(
+                    render(
+                        match,
+                        header=(
+                            f"AGENTTALK :: RECEIVED (thread {pc.meta_text(rid)})  "
+                            f"{match.sender} -> {match.recipient}"
+                        ),
+                    )
+                )
                 store.mark_thread_seen(agent, rid, match.id)  # thread pointer only
                 return 0
             if deadline is not None and time.time() >= deadline:
                 if grace_used or grace <= 0:
                     if not args.quiet:
                         suffix = f" + {total_extended:.0f}s extended" if total_extended else ""
-                        print(f"(timeout: no new messages on thread {rid} for "
-                              f"{agent} in {args.timeout}s{suffix})")
+                        print(
+                            f"(timeout: no new messages on thread {pc.meta_text(rid)} "
+                            f"for {agent} in {args.timeout}s{suffix})"
+                        )
                     return 1
                 grace_used = True
                 time.sleep(grace)
@@ -10735,10 +13012,12 @@ def cmd_ack(args: argparse.Namespace) -> int:
         seen = matches[-1].id if matches else None
         store.close_thread(agent, rid, seen_msg_id=seen, reason="manual")
         if matches:
-            print(f"thread[{agent}:{rid}] closed")
+            print(f"thread[{agent}:{pc.meta_text(rid)}] closed")
         else:
-            print(f"thread[{agent}:{rid}] closed (note: no messages found for "
-                  f"request_id {rid} — recorded closure anyway)")
+            print(
+                f"thread[{agent}:{pc.meta_text(rid)}] closed (note: no messages found for "
+                f"request_id {pc.meta_text(rid)} — recorded closure anyway)"
+            )
         return 0
     if args.id:
         store.advance_cursor(agent, args.id)
@@ -10792,14 +13071,16 @@ def cmd_sync(args: argparse.Namespace) -> int:
 
     def _hint(t) -> str:
         if t.needs_operator and t.operator_state == "pending" and t.state == "owed-inbound":
-            return (f"agenttalk reply --to-request {t.request_id}   "
-                    f"# OPERATOR INPUT NEEDED — ask your human, then relay")
+            return (pc.cmd("agenttalk reply --to-request {r}", r=t.request_id, lookup=_THREAD_LOOKUP)
+                    + "   # OPERATOR INPUT NEEDED — ask your human, then relay")
         if t.state == "reply-waiting":
-            return f"agenttalk drain --for {agent}   # a reply landed — read it first"
+            return pc.cmd("agenttalk drain --for {n}", n=agent) + "   # a reply landed — read it first"
         if t.state == "owed-inbound":
-            return f"agenttalk reply --to-request {t.request_id}   # you owe a response"
+            return (pc.cmd("agenttalk reply --to-request {r}", r=t.request_id, lookup=_THREAD_LOOKUP)
+                    + "   # you owe a response")
         if t.state == "open-outbound":
-            return f"agenttalk wait --to-request {t.request_id}    # awaiting {t.peer}"
+            return (pc.cmd("agenttalk wait --to-request {r}", r=t.request_id, lookup=_THREAD_LOOKUP)
+                    + f"    # awaiting {pc.line(t.peer)}")
         return ""
 
     thread_payload = []
@@ -10902,15 +13183,15 @@ def cmd_sync(args: argparse.Namespace) -> int:
         print(f"RESCINDED ({len(rescinded)} — do NOT act on these):")
         for d in rescinded:
             r = d.get("rescind") or {}
-            reason = f' — "{r.get("reason")}"' if r.get("reason") else ""
-            print(f"  {d['request_id']}  {d['opener_kind']}  rescinded by "
+            reason = f' — "{pc.line(r.get("reason"))}"' if r.get("reason") else ""
+            print(f"  {pc.meta_text(d['request_id'])}  {d['opener_kind']}  rescinded by "
                   f"{r.get('by')}{reason}")
     if agent == liaison and escalations:
         print(f"OPERATOR INPUT NEEDED ({len(escalations)} pending):")
         for d in escalations:
             age = _format_age(d["age_seconds"]) if d["age_seconds"] is not None else "?"
-            subj = f' "{d["subject"]}"' if d["subject"] else ""
-            print(f"  {d['request_id']}  from {d['peer']}  age={age}{subj}")
+            subj = f' "{pc.line(d["subject"])}"' if d["subject"] else ""
+            print(f"  {pc.meta_text(d['request_id'])}  from {pc.line(d['peer'])}  age={age}{subj}")
             print(f"      -> {d['hint']}")
     if lesson_warnings:
         for warning in lesson_warnings:
@@ -10927,9 +13208,9 @@ def cmd_sync(args: argparse.Namespace) -> int:
             if d["last_decision"]:
                 ld = d["last_decision"]
                 dec = f"  last={ld['kind']}={ld.get('status') or '?'}"
-            subj = f' "{d["subject"]}"' if d["subject"] else ""
-            print(f"  [{d['state']}] {d['request_id']}  {d['opener_kind']}  "
-                  f"peer={d['peer']}  owe={d['owe']}  age={age}{subj}{dec}")
+            subj = f' "{pc.line(d["subject"])}"' if d["subject"] else ""
+            print(f"  [{d['state']}] {pc.meta_text(d['request_id'])}  {d['opener_kind']}  "
+                  f"peer={pc.line(d['peer'])}  owe={d['owe']}  age={age}{subj}{dec}")
             print(f"      -> {d['hint']}")
     else:
         print("  (no actionable threads — you're caught up)")
@@ -10937,9 +13218,9 @@ def cmd_sync(args: argparse.Namespace) -> int:
         print(f"unread FYI (not owed work; {len(fyi)} recent):")
         for f in fyi:
             tag = "broadcast " if f["broadcast"] else ""
-            subj = f' "{f["subject"]}"' if f["subject"] else ""
+            subj = f' "{pc.line(f["subject"])}"' if f["subject"] else ""
             print(f"  {f['id']}  {tag}{f['kind']} from {f['from']}{subj}")
-        print(f"  (consume with `agenttalk drain --for {agent}`)")
+        print(f"  (consume with `{pc.cmd('agenttalk drain --for {n}', n=agent)}`)")
     return 0
 
 
@@ -11363,7 +13644,7 @@ def cmd_backup(args: argparse.Namespace) -> int:
     print(f"  manifest:   {result.manifest_path}")
     print(f"  hash:       {result.manifest_hash}")
     print(f"  files:      {result.file_count} ({result.total_bytes} bytes)")
-    print(f"  mode:       {'hardlink' if result.hardlink_used else 'copy (no hardlink support)'}")
+    print(f"  mode:       {recovery_mod.mode_summary(result)}")
     print(f"  sequence:   {result.sequence_at_snapshot}")
     print(f"  fence:      {result.fence_seconds:.3f}s")
     return 0
@@ -11393,8 +13674,9 @@ def _fmt_pct(used: object) -> str:
 
 
 _CAPACITY_REASONS = {
-    "claude_source_not_configured": "Claude capacity source not configured: no status-line "
-                                    "dump and no rate-limit event from the seat yet",
+    "claude_source_not_configured": "no Claude reading yet: no rate-limit event from the seat's turns so far "
+                                    "and no status-line dump. A new seat usually gets one after its first "
+                                    "turn. If it stays this way after turns, set up a status line",
     "codex_no_thread_yet": "no Codex session of its own yet in the shared Codex home",
     "codex_no_reading": "no readable Codex session file",
     "claude_seat_source_unknown": "this shell cannot see another seat's Claude folder, and the "
@@ -11490,7 +13772,9 @@ def _capacity_text(snap: dict, *, threshold: float, reset_soon_min: int,
     snap = capmod.current_view(snap)
     conf = snap["confidence"]
     if conf == "unknown":
-        return f"budget unknown ({_CAPACITY_REASONS.get(snap.get('reason'), 'no readable signal on its side')})"
+        reason = snap.get("reason")  # read from a file anyone can edit: a list or an object must not crash the table
+        text = _CAPACITY_REASONS.get(reason) if isinstance(reason, str) else None
+        return f"budget unknown ({text or 'no readable signal on its side'})"
     if conf == "stale":
         last_known = f"; last known: {'; '.join(older.values())}" if older else ""
         return f"stale: last reading {age} ({source}); no current figures{last_known}"
@@ -11570,13 +13854,16 @@ def cmd_capacity(args: argparse.Namespace) -> int:
     # show: the published reading, with any newer window the seat's wrapper kept since (#596)
     from .wrapper import session as wsession
 
+    readings, unreadable = store.read_capacities_checked()
     caps = {
         agent: capmod.with_saved_reading(snap, wsession.load_session(store, agent, "claude").claude_rate_limit)
-        for agent, snap in store.read_all_capacities().items()
+        for agent, snap in readings.items()
     }
     if not caps:
         print("agenttalk capacity: no budgets published yet — each agent runs "
               "`agenttalk capacity refresh` (advisory; lead reads this to plan work).")
+        for w in _unreadable_capacity_warnings(unreadable):
+            print(f"WARN: {w}")
         return 0
     print(f"team budget (advisory; flag ≥{args.threshold:.0f}% used, reset within "
           f"{args.reset_soon_min}m, or context ≥{args.context_threshold:.0f}%):")
@@ -11584,20 +13871,29 @@ def cmd_capacity(args: argparse.Namespace) -> int:
     # is shown under the account, newest first, never merged with another seat's.
     accounts: dict[str, list[str]] = {}
     for agent in sorted(caps):
-        accounts.setdefault(str(caps[agent].get("account") or ""), []).append(agent)
+        account = caps[agent].get("account")
+        if args.show_personal:
+            account = str(account or "")
+        elif not _groupable_capacity_account(account):
+            account = ""
+        accounts.setdefault(account, []).append(agent)
     kw = {"threshold": args.threshold, "reset_soon_min": args.reset_soon_min,
           "context_threshold": args.context_threshold}
     for account, agents in sorted(accounts.items()):
         indent = "  "
         if account:  # a file written before #301 names no account: rows stand alone
             provider, _, rest = account.partition(":")
-            user, _, home = rest.partition(":")
-            print(f"  {provider} account of OS user {user}{f' ({home})' if home else ''}, "
-                  f"{len(agents)} seat{'s' if len(agents) != 1 else ''}: {', '.join(agents)}")
+            label = f"{provider} account"
+            if args.show_personal:
+                user, _, home = rest.partition(":")
+                label += f" of OS user {user}{f' ({home})' if home else ''}"
+            print(f"  {label}, {len(agents)} seat{'s' if len(agents) != 1 else ''}: {', '.join(agents)}")
             indent = "    "
         ages = {a: capmod.age_seconds(str(capmod.newest_observed_at(caps[a]) or "")) for a in agents}
         for agent in sorted(agents, key=lambda a: float("inf") if ages[a] is None else ages[a]):
             print(f"{indent}{agent:<14} {_capacity_text(caps[agent], **kw)}")
+    for w in _unreadable_capacity_warnings(unreadable):
+        print(f"WARN: {w}")
     return 0
 
 
@@ -11669,18 +13965,43 @@ def _scratch_store(args: argparse.Namespace, root: Path) -> int:
 
 def cmd_janitor(args: argparse.Namespace) -> int:
     """Report (default) or clean up (--apply) scratch sprawl (#148)."""
+    if name := index_safety.git_repository_override():  # first, before the store fence and any read (#942)
+        sys.stderr.write(f"agenttalk janitor: {index_safety.git_override_text(name)}\n")
+        return 2
     root = Path(args.root).absolute() if getattr(args, "root", None) else find_root(resolve_links=False)
     store_mod.check_store_fence(root)          # before its config is read
+    if (code := _store_repository_refusal("janitor", root)) is not None:  # the store's own repository (#946)
+        return code
     cfg = janitormod.JanitorConfig.load(root)
     releasing = getattr(args, "release", None) is not None or getattr(args, "release_report", False)
     origin = "origin"
+    listing = None
     if os.environ.get(store_mod.STORE_FENCE_ENV):
-        # In every mode, nothing is listed, read, removed or asked of git outside the fence.
-        folders = [cfg.scratch_root, cfg.tmp_root, cfg.repo / ".worktrees",
-                   *janitormod.get_registered_worktrees(cfg.repo)]
+        # In every mode, the refusal comes before any file outside the fence is read, written, removed or asked of git.
+        # Checking a path follows its links, which reads folder metadata (never contents) wherever they lead.
+        # The checkouts fenced are the EXACT paths the probes below use, read the way the probes read them (#858):
+        # the report and the sweep probe the strict list (bytes, NUL boundaries) and are handed this very reading; a
+        # release probes its own NUL-framed list, so that one is fenced too. The older text reader cuts a name with
+        # U+2028 short, to a path that does not exist, so a link with such a name would pass a fence it must fail.
+        # No list that can be read: nothing is probed. The folders that need no listing are checked first.
+        folders = [cfg.scratch_root, cfg.tmp_root, cfg.repo / ".worktrees"]
         if getattr(args, "release", None) is not None:
             folders.append(Path(args.release).absolute())     # the checkout --release would remove
         for folder in folders:
+            store_mod.check_folder_fence(folder)
+        listing = janitormod._strict_listing(cfg.repo)
+        if listing[0] is None:
+            store_mod.refuse_unplaced("the registered checkouts, which Git could not list reliably")
+        registered = list(listing[0])
+        if releasing:
+            from .worktree_release import Refused, _registered as release_inventory
+            try:
+                registered += [path for path in release_inventory(cfg.repo) if path not in registered]
+            except store_mod.StoreFenceError:
+                raise  # the reader fenced a path: that refusal (and its report line) is the answer
+            except (Refused, OSError, ValueError):
+                store_mod.refuse_unplaced("the registered checkouts, which Git could not list for a release")
+        for folder in registered:
             store_mod.check_folder_fence(folder)
         if releasing:
             from .worktree_release import check_fence
@@ -11692,12 +14013,12 @@ def cmd_janitor(args: argparse.Namespace) -> int:
         return code
     if args.keep_days is not None:
         cfg.keep_days = args.keep_days
-    report = janitormod.build_report(cfg)
+    report = janitormod.build_report(cfg, listing)  # under a fence: the list that was just fenced
     if args.apply:
         print(janitormod.apply(cfg, report))
     else:
         print(janitormod.format_report(report, cfg, apply=False))
-    return 1 if report.access_errors or report.apply_failed else 0
+    return 1 if report.access_errors or report.apply_failed or report.check_failures else 0  # #909: a check broke
 
 
 def cmd_install_skills(args: argparse.Namespace) -> int:
@@ -11749,6 +14070,13 @@ def cmd_install_skills(args: argparse.Namespace) -> int:
     counts = res.counts()
     summary = ", ".join(f"{k}={v}" for k, v in sorted(counts.items()))
     print(f"\nagenttalk install-skills: {summary or 'no actions'}")
+    flag = "--claude-only" if args.claude_only else "--codex-only" if args.codex_only else None
+    if flag and args.devkit_only:
+        print(f"{flag} has no effect with --devkit-only: the dev-discipline pack goes to both the Claude "
+              "and the Codex skills folders.")
+    elif flag and devkit:
+        print(f"{flag} covers only the agenttalk bus skills: the dev-discipline pack still goes to both "
+              "the Claude and the Codex skills folders. Add --no-devkit to leave it out.")
 
     if res.retired:
         print(
@@ -11817,7 +14145,8 @@ def cmd_codex_config(args: argparse.Namespace) -> int:
 
 
 def _resolve_reply_anchor(
-    store: Store, sender: str, args: argparse.Namespace,
+    inbox: list[Message], sender: str, args: argparse.Namespace,
+    messages: list[Message] | None = None,
 ) -> tuple[object | None, str | None]:
     """Pick the message a `reply` is anchored to.
 
@@ -11828,14 +14157,13 @@ def _resolve_reply_anchor(
     - ``--to-id <message_id>``: the specific received message with that
       id. It MUST be addressed to ``sender`` (validated inbox only) —
       you can't reply to a message that wasn't sent to you.
-    - ``--to-request <request_id>``: the latest non-control received
-      message in that correlation thread.
+    - ``--to-request <request_id>``: the received message that last handed
+      this seat the current obligation, falling back to the latest match.
     - neither: the most recent received non-control message (legacy).
 
     Returns ``(message, None)`` on success or ``(None, reason)`` so the
     caller can emit a precise error.
     """
-    inbox = store.messages_for(sender)  # validated + addressed to me
     to_id = getattr(args, "to_id", None)
     to_request = getattr(args, "to_request", None)
     if to_id:
@@ -11843,22 +14171,18 @@ def _resolve_reply_anchor(
             if m.id == to_id:
                 return m, None
         return None, (
-            f"--to-id {to_id} not found: no validated message with that id "
+            f"--to-id {pc.meta_text(to_id)} not found: no validated message with that id "
             f"is addressed to {sender}."
         )
     if to_request:
-        matches = [
-            m for m in inbox
-            if (m.meta or {}).get("request_id") == to_request
-            and m.kind not in CONTROL_KINDS
-        ]
-        if matches:
-            return matches[-1], None
+        anchor = th.reply_anchor(messages if messages is not None else inbox, sender, to_request)
+        if anchor:
+            return anchor, None
         return None, (
-            f"--to-request {to_request}: no validated message addressed to "
+            f"--to-request {pc.meta_text(to_request)}: no validated message addressed to "
             f"{sender} carries that request_id."
         )
-    last = store.last_received_for(sender)
+    last = next((m for m in reversed(inbox) if m.kind not in CONTROL_KINDS), None)
     if last is None:
         return None, (
             f"no messages in {sender}'s inbox to reply to. Use `agenttalk "
@@ -11880,7 +14204,10 @@ def cmd_reply(args: argparse.Namespace) -> int:
     cfg = store.load_config()
     roster = cfg.get("agents") or []
     sender = _resolve_self(args.sender, roster=roster)
-    anchor, err = _resolve_reply_anchor(store, sender, args)
+    # Share the validated history with the reminder; do not scan it again.
+    messages = store.valid_messages()
+    inbox = [m for m in messages if m.recipient == sender]
+    anchor, err = _resolve_reply_anchor(inbox, sender, args, messages)
     if anchor is None:
         sys.stderr.write(f"agenttalk reply: {err}\n")
         return 2
@@ -11962,6 +14289,9 @@ def cmd_reply(args: argparse.Namespace) -> int:
             sys.stderr.write("agenttalk reply: empty body (use -m TEXT, --file PATH, pipe stdin, or --allow-empty)\n")
             return 2
     meta = _parse_meta(args.meta)
+    refused = _refuse_bad_new_request_id("reply", kind, meta, args.meta)
+    if refused is not None:
+        return refused
     if na:
         meta["response"] = "not-applicable"  # the display discriminator
     # Correlation echo lives in reply_transport so the wrapper's draft
@@ -12008,11 +14338,10 @@ def cmd_reply(args: argparse.Namespace) -> int:
         # wrong request_id when multiple threads are open. The reply routes
         # to the ANCHOR's sender, which for a broadcast is the thread
         # originator (who may not be the agent that needs the answer).
-        rid = meta.get("request_id", "(none)")
-        print(f"(dry-run) reply {sender} -> {anchor.sender}  thread={rid}  "
-              f"kind={kind}; nothing sent.")
+        rid = pc.meta_text(meta["request_id"]) if "request_id" in meta else "(none)"
+        print(f"(dry-run) reply {sender} -> {anchor.sender}  thread={rid}  kind={kind}; nothing sent.")
         return 0
-    gate_mod.validate_response_status(kind, meta)
+    _validate_response_status_with_guidance(kind, meta, messages=messages, anchor=anchor, sender=sender)
     gate_mod.validate_review_result_evidence(kind, meta)
     try:
         if operation_nonce is not None:
@@ -12036,6 +14365,9 @@ def cmd_reply(args: argparse.Namespace) -> int:
                 meta=meta,
             )
             published = True
+    except store_mod.RescindedResponseRefused as exc:
+        sys.stderr.write(f"agenttalk reply: {exc}.\n")
+        return 3
     except ValueError as exc:
         sys.stderr.write(f"agenttalk reply: {exc}.\n")
         return 2
@@ -12044,6 +14376,18 @@ def cmd_reply(args: argparse.Namespace) -> int:
             print(f"(reply operation already recorded: id={msg.id})")
         _print_autogen_request_id(kind, minted_id, quiet=args.quiet)
         return 0
+    _warn_unrecognized_task_verdict(msg)
+    rows = th.derive_threads(
+        messages, agent=sender, cursor=store.cursor(sender),
+        closed_rids=_closed_rids(store, sender), retired=set(store.retired_agents()),
+    )
+    for row in rows:
+        if row.role == "opener" and row.opener_kind == "question" and row.state == "reply-waiting":
+            sys.stderr.write(
+                f"agenttalk reply: the answer to your question {pc.meta_text(row.request_id)} "
+                "is still marked unread; if wrapped, let the wrapper deliver it.\n"
+            )
+            break
     if kind == "task-response" and "status" not in meta and not str(meta.get("verdict") or "").strip():
         sys.stderr.write(
             "agenttalk reply: warning: this task will stay open; close it with --meta status=done.\n"
@@ -12114,13 +14458,13 @@ def cmd_tail(args: argparse.Namespace) -> int:
                     # Valid shape but failed roster/kind check — surface
                     # as a warning, never render the body.
                     sys.stderr.write(
-                        f"AGENTTALK :: TAIL INVALID  id={m.id}  reason={e}\n"
+                        f"AGENTTALK :: TAIL INVALID  id={pc.meta_text(m.id)}  reason={pc.line(str(e))}\n"
                     )
                     continue
                 if require_sig:
                     if sig_key is None:
                         sys.stderr.write(
-                            f"AGENTTALK :: TAIL INVALID  id={m.id}  "
+                            f"AGENTTALK :: TAIL INVALID  id={pc.meta_text(m.id)}  "
                             f"reason=signatures enforced but no key file loadable\n"
                         )
                         continue
@@ -12130,7 +14474,7 @@ def cmd_tail(args: argparse.Namespace) -> int:
                         )
                     except ValueError as e:
                         sys.stderr.write(
-                            f"AGENTTALK :: TAIL INVALID  id={m.id}  reason={e}\n"
+                            f"AGENTTALK :: TAIL INVALID  id={pc.meta_text(m.id)}  reason={pc.line(str(e))}\n"
                         )
                         continue
                 print(render(m, header=f"AGENTTALK :: TAIL  {m.sender} -> {m.recipient}"))
@@ -12140,7 +14484,7 @@ def cmd_tail(args: argparse.Namespace) -> int:
                     continue
                 seen.add(mid)
                 sys.stderr.write(
-                    f"AGENTTALK :: TAIL INVALID  id={mid}  reason={reason}\n"
+                    f"AGENTTALK :: TAIL INVALID  id={pc.meta_text(mid)}  reason={pc.line(str(reason))}\n"
                 )
             if deadline is not None and time.time() >= deadline:
                 return 0
@@ -12165,20 +14509,20 @@ def cmd_reset(args: argparse.Namespace) -> int:
                 "repair lanes.json before reset.\n"
             )
             return 2
-        recovery = lane_mod.recovery_lanes(lane_data)
+        recovery = lane_mod.recovery_lane_items(lane_data)  # #834: named by their registry keys
         if recovery:
-            lane_ids = ", ".join(str(lane.get("lane_id") or "?") for lane in recovery)
+            lane_ids = ", ".join(key for key, _lane in recovery)
             sys.stderr.write(
                 "agenttalk reset: refusing to erase incomplete lane delivery journal(s) "
-                f"({lane_ids}) while artifacts/worktrees survive; run `lane status`, then "
-                "`lane deliver` or `lane recover` first.\n"
+                f"({lane_ids}) while artifacts/worktrees survive; run `lane status` and follow the step it prints "
+                "for each lane first.\n"
             )
             return 2
-        active = lane_mod.active_lanes(lane_data)
+        active = lane_mod.active_lane_items(lane_data)
         if active:
             sys.stderr.write(
                 f"warning: reset will clear {len(active)} ACTIVE lane(s) "
-                f"({', '.join(ln.get('lane_id', '?') for ln in active)}); lane "
+                f"({', '.join(key for key, _ln in active)}); lane "
                 "coordination state does not survive reset (delivery artifacts under "
                 ".agenttalk/lane-deliveries/ are NOT touched).\n")
         cfg, archive_path = store.reset(archive=args.archive)
@@ -12728,9 +15072,11 @@ def cmd_session_fresh(args: argparse.Namespace) -> int:
         sys.stderr.write(f"agenttalk session fresh: a request for {agent!r} is already "
                          "pending; the wrapper has not applied it yet (see `agenttalk status`)\n")
         return 1
-    print(f"session fresh: queued a fresh start for {agent!r} [{rid}]; its wrapper applies it "
-          "between turns (a turn that is running finishes first). The old conversation is "
-          "not resumed afterwards.")
+    print(
+        f"session fresh: queued a fresh start for {agent!r} [{pc.meta_text(rid)}]; its wrapper applies it "
+        "between turns (a turn that is running finishes first). The old conversation is "
+        "not resumed afterwards."
+    )
     return 0
 
 
@@ -12796,7 +15142,7 @@ def cmd_request_restart(args: argparse.Namespace) -> int:
     store.write_restart_request(agent, marker)
     if clear_budget:
         print(
-            f"request-restart: queued restart-budget clear for {agent!r} [{rid}]; "
+            f"request-restart: queued restart-budget clear for {agent!r} [{pc.meta_text(rid)}]; "
             "the supervisor re-arms the budget when it assesses the request and "
             "does not restart the seat for it."
         )
@@ -12815,14 +15161,14 @@ def cmd_request_restart(args: argparse.Namespace) -> int:
         blocked = False
     if blocked:
         print(
-            f"request-restart: recorded request for {agent!r} [{rid}]{extra}, "
+            f"request-restart: recorded request for {agent!r} [{pc.meta_text(rid)}]{extra}, "
             "but automatic recovery is currently refused by a process-tree "
             "HOLD. This request is blocked, not pending progress; see "
             "`agenttalk attention`."
         )
     else:
         print(
-            f"request-restart: queued request for {agent!r} [{rid}]{extra} "
+            f"request-restart: queued request for {agent!r} [{pc.meta_text(rid)}]{extra} "
             "for supervisor assessment; recording the request does not establish "
             "that relaunch is currently admissible."
         )
@@ -12891,8 +15237,10 @@ def cmd_request_launch(args: argparse.Namespace) -> int:
     except ValueError as e:
         sys.stderr.write(f"agenttalk request-launch: {e}\n")
         return 2
-    print(f"request-launch: queued ephemeral review [{rid}] for {revision[:12]} "
-          f"(profile={args.profile}, skill={args.skill})")
+    print(
+        f"request-launch: queued ephemeral review [{pc.meta_text(rid)}] for {revision[:12]} "
+        f"(profile={args.profile}, skill={args.skill})"
+    )
     return 0
 
 
@@ -12917,7 +15265,7 @@ def _usage_limit_notice_body(info: dict) -> str:
         state = (f"its Claude {window} allowance is used up and no usable reset time was stated. "
                  "It tries once more each time it is started again.")
     return (
-        f"[usage-limit-parked] {head}Seat {ag} is parked: {state} Message {mid} from "
+        f"[usage-limit-parked] {head}Seat {ag} is parked: {state} Message {pc.meta_text(mid)} from "
         f"{info.get('from')} was NOT lost and was NOT dead-lettered. " + usage_park.recovery_text(ag, mid)
     )
 
@@ -12936,7 +15284,8 @@ def _provider_wait_notice_body(info: dict, facts: dict, kind: str) -> str:
     # Only the saved next try: the wait after it depends on the step, so no schedule is attached to it.
     first = f"at {when}" if when else "shortly"
     return (
-        f"[provider-wait-parked] Seat {ag} is waiting: {cause}. Message {mid} from {info.get('from')} was NOT "
+        f"[provider-wait-parked] Seat {ag} is waiting: {cause}. Message {pc.meta_text(mid)} from "
+        f"{info.get('from')} was NOT "
         f"lost and was NOT dead-lettered. It tries again {first}. "
         + usage_park.recovery_text(ag, mid, kind)
     )
@@ -13010,12 +15359,12 @@ def _dead_letter_notifier(store, agent: str):
             if info.get("failure_class") == "config_blocked":
                 summary = str(info.get("summary") or "deterministic exec/permission denial")
                 body = (
-                    f"[wrapper-config-blocked] agent {ag} is PARKED on message {mid} "
+                    f"[wrapper-config-blocked] agent {ag} is PARKED on message {pc.meta_text(mid)} "
                     f"from {info.get('from')} (kind={info.get('kind')}, "
                     f"attempts={info.get('attempts')}). Cursor is unchanged; the message "
                     "was NOT committed or disposed. "
-                    f"Command/error/remediation: {summary}. After repairing the child "
-                    f"bus invocation/config, run: agenttalk request-restart --for {ag}"
+                    f"Command/error/remediation: {pc.line(summary)}. After repairing the child "
+                    f"bus invocation/config, run: {pc.cmd('agenttalk request-restart --for {n}', n=ag)}"
                 )
                 store.send(sender=agent, recipient=target, kind="question",
                            subject="wrapper config-blocked", body=body,
@@ -13042,13 +15391,16 @@ def _dead_letter_notifier(store, agent: str):
             # #202 D3 (review finding 9): carry the REAL reason/remedy, not only the
             # class - e.g. the interruption-budget escalation's concrete remedy.
             reason = str(info.get("summary") or "")
-            body = (f"[dead-letter] agent {ag} {verb} message {mid} from "
+            body = (f"[dead-letter] agent {ag} {verb} message {pc.meta_text(mid)} from "
                     f"{info.get('from')} (kind={info.get('kind')}, "
                     f"attempts={info.get('attempts')}, class={info.get('failure_class')}). "
-                    + (f"Reason: {reason}  " if reason else "")
-                    + f"Inspect: agenttalk dead-letter show --agent {ag} --id {mid}")
+                    + (f"Reason: {pc.line(reason)}  " if reason else "")
+                    + "Inspect: " + pc.cmd("agenttalk dead-letter show --agent {a} --id {i}", a=ag, i=mid))
             if disposed:
-                body += f"  Requeue: agenttalk dead-letter requeue --agent {ag} --id {mid}"
+                body += ("  If it still makes sense to send it again (the requeue command refuses, and says why, "
+                         "when the message cannot be retried), requeue it once: "
+                         + pc.cmd("agenttalk dead-letter requeue --agent {a} --id {i}", a=ag, i=mid)
+                         + ". To resend it deliberately when allowed, add --again --reason TEXT.")
             store.send(sender=agent, recipient=target, kind="question",
                        subject="dead-letter notice", body=body,
                        meta={"needs_operator": "true", "dead_letter": "true",
@@ -13090,8 +15442,8 @@ def _cadence_health_notifier(store, agent: str):
             body = (f"[controller-health] lead-loop controller {agent} cadence sweep has "
                     f"FAILED {fails} consecutive times ({reason}). This is a CONTROLLER "
                     f"health problem, not a poisoned message. Inspect: agenttalk doctor / "
-                    f"agenttalk status --json; consider agenttalk request-restart "
-                    f"--for {agent} if it does not recover.")
+                    f"agenttalk status --json; consider {pc.cmd('agenttalk request-restart --for {n}', n=agent)} "
+                    "if it does not recover.")
             store.send(sender=agent, recipient=target, kind="question",
                        subject="cadence controller-health notice", body=body,
                        meta={"needs_operator": "true", "cadence_health": "true",
@@ -13124,7 +15476,7 @@ def _launch_config_blocked_notifier(store, agent: str):
             # the agent, so without one it would do nothing.
             if _supervisor_running(store):
                 next_step = ("After repairing the launch config, run: "
-                             f"agenttalk request-restart --for {agent}")
+                             + pc.cmd("agenttalk request-restart --for {n}", n=agent))
             else:
                 next_step = (
                     "No supervisor is running, so agenttalk request-restart would "
@@ -13488,6 +15840,9 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
                     supervisor_launch_nonce: str | None = None,
                     lifecycle_log: object | None = None,
                     reply_shell: str = "powershell",
+                    draft_reply_shell: str | None = None,
+                    reply_invocation: str | None = None,
+                    source: bool = False,
                     turn_events: bool = False) -> int:
     """The long-running supervised wrapper loop (design C): own the idle bus-wait +
     heartbeat, drive the CLI ONE turn per inbound message in structured-stream mode
@@ -13536,7 +15891,7 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
         if not store.is_managed_lead_loop(agent):
             sys.stderr.write(
                 f"agenttalk wrap --lead-loop: {agent!r} is not a configured managed "
-                f"lead-loop identity (run `agenttalk managed-lead-loop set {agent}`)\n")
+                f"lead-loop identity (run `{pc.cmd('agenttalk managed-lead-loop set {n}', n=agent)}`)\n")
             return _wrapper_exit(2, "managed_lead_loop_not_configured")
         timing = lead_loop_runtime.resolve_timing(
             store, agent, supervisor_config=supervisor_config)
@@ -13632,7 +15987,8 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
         # replacement superseded leaves it for the replacement.
         wrapper_run._apply_fresh_request(
             store, agent, state, save_and_settle,
-            owner_check=lambda: wrapper_run.is_active_wrapper(store, agent, wrapper_generation))
+            owner_check=lambda: wrapper_run.is_active_wrapper(store, agent, wrapper_generation),
+            lifecycle_log=lifecycle_log)
     # The optional turn journal: built here (no I/O), started just before the loop.
     journal = None
     if turn_events and one_shot_request_id is None:
@@ -13643,6 +15999,9 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
             min_interval=min_interval, render=render, heartbeat=heartbeat,
             persist=lambda st: wsession.save_session(store, agent, st),
             reply_shell=reply_shell,
+            draft_reply_shell=draft_reply_shell,
+            reply_invocation=reply_invocation,
+            source=source,
             turn_watchdog=turn_watchdog,
             health_writer=health_writer,
             runtime_writer=runtime_writer,
@@ -13731,16 +16090,20 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
     cadence_hook = None
     if lead_loop and not one_shot_request_id:
         from . import lead_loop_cadence as _cad
+        cadence_refusals: list[str] = []  # why the last cadence turn was refused, for the controller's notice (#714)
         cadence_drive = wrapper_run.make_cadence_drive(
             store, agent, cli, state, base_argv, sender=sender,
             min_interval=min_interval, render=render, heartbeat=heartbeat,
             persist=lambda st: wsession.save_session(store, agent, st),
             reply_shell=reply_shell,
+            reply_invocation=reply_invocation,
+            source=source,
             runtime_writer=runtime_writer,
             work_heartbeat=work_heartbeat,
             lifecycle_log=lifecycle_log,
             lease_lost_exceptions=(_LeadLoopLeaseLost,),
-            wrapper_generation=wrapper_generation, health_writer=health_writer)
+            wrapper_generation=wrapper_generation, health_writer=health_writer,
+            on_refused=cadence_refusals.append)
         cadence_health = _cadence_health_notifier(store, agent)
 
         def _cadence() -> "wloop.CadenceResult":
@@ -13755,13 +16118,13 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
             # raise propagates out (run_loop -> _wrap_loop_mode handles lease-loss exit).
             _renew_or_lost()
 
-            def _fail() -> "wloop.CadenceResult":
+            def _fail(reason: str = "snapshot/sweep failure") -> "wloop.CadenceResult":
                 new, esc = _cad.apply_tick_failure(
                     cstate, now_epoch=now_epoch,
                     base=LEAD_LOOP_CADENCE_FAIL_BACKOFF_BASE,
                     max_backoff=LEAD_LOOP_CADENCE_FAIL_BACKOFF_MAX,
                     health_threshold=LEAD_LOOP_CADENCE_HEALTH_THRESHOLD)
-                if esc and cadence_health(new["cadence_fails"], "snapshot/sweep failure"):
+                if esc and cadence_health(new["cadence_fails"], reason):
                     # latch the controller-health escalation ONLY after it ROUTED. An
                     # unrouted notice (no operator-facing / sole-lead target) leaves
                     # health_escalated False so the NEXT failure RETRIES it - never
@@ -13802,6 +16165,7 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
                     cstate, now_epoch=now_epoch, reminded_keys=[], escalation_keys=[]))
                 _note_sweep()
                 return wloop.CadenceResult(ran=True, ok=True, drove_turn=False)
+            cadence_refusals.clear()
             try:
                 ok = bool(cadence_drive(_cad.snapshot_for_prompt(snap), items))
             except _LeadLoopLeaseLost:
@@ -13809,7 +16173,7 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
             except Exception:  # noqa: BLE001 - any drive error is a cadence failure
                 ok = False
             if not ok:
-                return _fail()
+                return _fail(cadence_refusals[-1] if cadence_refusals else "snapshot/sweep failure")
             reminded_keys = [(it["request_id"], it.get("last_msg_id"))
                              for it in items if it.get("type") == "outbound_reminder"]
             escalation_keys = [it["key"] for it in items
@@ -14238,20 +16602,34 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
     if getattr(args, "lane_id", None):
         try:
             lane_id = lane_mod.validate_lane_id(args.lane_id)
+            # Refuse damaged paths before acquiring a token, then read again under it. A cleanup holding the lane
+            # refuses this launch; one that arrives later finds a session on it. Held until this process ends.
+            preflight = (lane_mod.load_lanes(store).get("lanes") or {}).get(lane_id)
+            if isinstance(preflight, dict):
+                lane_mod.require_row_identity(lane_id, preflight)  # #834: before the token is taken
+                lane_mod.require_checkout_paths(preflight, lane_id=lane_id, root=store.root)
+            lane_occupancy.hold(store, lane_id)
             data = lane_mod.load_lanes(store)
             lane = (data.get("lanes") or {}).get(lane_id)
             if not isinstance(lane, dict):
                 raise lane_mod.LaneError(f"lane {lane_id!r} has no active provisioned worktree")
+            lane_mod.require_row_identity(lane_id, lane)  # #834: the row the launch folder comes from
+            lane_mod.require_checkout_paths(lane, lane_id=lane_id, root=store.root)
             if lane.get("status") != lane_mod.STATUS_ACTIVE:
                 raise lane_mod.LaneError(f"lane {lane_id!r} is not active for launch")
             if not lane.get("worktree_path"):
                 raise lane_mod.LaneError(f"lane {lane_id!r} has no provisioned worktree")
+            # A Codex on a lane must be proved to be the real program, except for a supervised ephemeral launch that
+            # has positive evidence of the CURRENT request (then an unproved program starts as it does today).
+            lane_occupancy.require_proof(
+                "codex" if args.cli == "codex" and not lane_occupancy.current_ephemeral_launch(
+                    store, getattr(args, "to_request", None), agent, lane_id) else None)
             launch_cwd = Path(lane["worktree_path"])
             if args.cli == "codex" and not any(
                     argv[i] == "--add-dir" and i + 1 < len(argv)
                     and str(argv[i + 1]) == str(launch_cwd) for i in range(len(argv))):
                 argv = ["--add-dir", str(launch_cwd), *argv]
-        except lane_mod.LaneError as e:
+        except (lane_mod.LaneError, lane_occupancy.LaneOccupied) as e:
             sys.stderr.write(f"agenttalk wrap: {e}\n")
             return 2
     sup_cfg: dict = {}
@@ -14385,6 +16763,14 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
         profile_env=profile_env,
         agent=agent,
     )
+    try:
+        runtime_mode = wrapper_run.select_runtime_mode(child_env["AGENTTALK_PY"], Path(launch_cwd), child_env)
+    except (OSError, ValueError) as exc:
+        mode = ("lead-loop" if lead_loop else "wrapper-one-shot" if args.one_shot else
+                "wrapper-loop" if getattr(args, "loop", False) else "wrapper")
+        return _handle_launch_config_blocked(
+            store, agent, args.cli, mode=mode, min_interval=args.min_interval, summary=str(exc))
+    child_env["AGENTTALK_RUNTIME_MODE"] = runtime_mode
     if backend_profile == "ovh-qwen":
         Path(child_env["CLAUDE_CONFIG_DIR"]).mkdir(parents=True, exist_ok=True)
     launch = wrapper_run.preflight_launch_runtime(
@@ -14521,6 +16907,17 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
         # #wrapper-reply-channels increment B: per-agent -> global -> per-CLI
         # default, same precedence chain as the dead-letter caps above.
         reply_shell = _sup.resolve_reply_shell(sup_cfg, cfg_agent, cli=args.cli)
+        # #822: a Claude seat in a stricter permission mode is given the interpreter's written-out path. Whether
+        # the seat may run it is the team's decision, so the wrapper never adds the rule; it only names it.
+        from agenttalk.wrapper import prompt as _wprompt
+        reply_invocation = _wprompt.strict_reply_invocation(
+            args.cli, argv, child_env.get("AGENTTALK_PY"), source=runtime_mode == "source")
+        if reply_invocation:
+            sys.stderr.write(
+                f"agenttalk wrap: {agent} runs in a Claude permission mode other than bypassPermissions, so its "
+                f"instructions write agenttalk commands as {reply_invocation} <subcommand>. To let the seat run "
+                f"them, replace every agenttalk allow and deny rule in its settings to use {reply_invocation}; "
+                f"allow rule: Bash({reply_invocation} *)\n")
         return _wrap_loop_mode(
             store,
             agent,
@@ -14562,6 +16959,11 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
                 None,
             ),
             reply_shell=reply_shell,
+            draft_reply_shell=(None if _wprompt.strict_reply_required(args.cli, argv) and not reply_invocation
+                               else _sup.resolve_draft_reply_shell(
+                                   sup_cfg, cfg_agent, cli=args.cli, strict=bool(reply_invocation))),
+            reply_invocation=reply_invocation,
+            source=runtime_mode == "source",
             turn_events=_turn_events_wanted(args),
         )
     try:
@@ -14804,7 +17206,8 @@ def _close_dead_letter_notice_threads(
     """
     if resolution is None:
         sys.stderr.write(
-            f"agenttalk dead-letter: no recorded resolution for {agent}/{msg_id}; notices left open.\n"
+            f"agenttalk dead-letter: no recorded resolution for {agent}/"
+            f"{pc.meta_text(msg_id)}; notices left open.\n"
         )
         return 0
     actor = resolution["actor"]
@@ -14832,7 +17235,8 @@ def _close_dead_letter_notice_threads(
                 recipient=agent,
                 kind="message",
                 subject=f"dead-letter resolved ({msg_id})",
-                body=f"Dead-letter {agent}/{msg_id} was resolved by {actor}: {reason}",
+                body=f"Dead-letter {agent}/{pc.meta_text(msg_id)} "
+                     f"was resolved by {actor}: {reason}",
                 meta=meta,
             )
             closed += 1
@@ -14851,6 +17255,7 @@ def _cmd_dead_letter_resolve(store: Store, args: argparse.Namespace) -> int:
     if not (getattr(args, "agent", None) and getattr(args, "id", None)):
         sys.stderr.write("agenttalk dead-letter resolve: --agent and --id are required.\n")
         return 2
+    validate_agent_name(args.agent)
     reason = getattr(args, "reason", None)
     if not reason or not reason.strip():
         sys.stderr.write("agenttalk dead-letter resolve: --reason is required.\n")
@@ -14862,13 +17267,13 @@ def _cmd_dead_letter_resolve(store: Store, args: argparse.Namespace) -> int:
         return 2
     if not _is_listed_dead_letter(store, args.agent, args.id):
         sys.stderr.write(f"agenttalk dead-letter resolve: no dead-letter "
-                         f"{args.agent}/{args.id}.\n")
+                         f"{args.agent}/{pc.meta_text(args.id, source=pc.SUPPLIED_SOURCE)}.\n")
         return 2
     entry = next((m for m in store.list_dead_letters(args.agent)
                   if m.get("message_id") == args.id), None)
     if entry is None:
         sys.stderr.write(f"agenttalk dead-letter resolve: no dead-letter "
-                         f"{args.agent}/{args.id}.\n")
+                         f"{args.agent}/{pc.meta_text(args.id, source=pc.SUPPLIED_SOURCE)}.\n")
         return 2
     src_hash = A.dead_letter_entry_source_hash(entry)
     recorded = _recorded_dead_letter_resolution(store, agent=args.agent, msg_id=args.id)
@@ -14884,7 +17289,7 @@ def _cmd_dead_letter_resolve(store: Store, args: argparse.Namespace) -> int:
         _close_dead_letter_notice_threads(
             store, agent=args.agent, msg_id=args.id, resolution=recorded,
         )
-        print(f"dead-letter {args.agent}/{args.id} already resolved")
+        print(f"dead-letter {args.agent}/{pc.meta_text(args.id, source=pc.SUPPLIED_SOURCE)} already resolved")
         return 0
     event_id = "att-" + uuid.uuid4().hex[:12]
     A.append_disposition(store, {
@@ -14912,7 +17317,7 @@ def _cmd_dead_letter_resolve(store: Store, args: argparse.Namespace) -> int:
         resolution=_recorded_dead_letter_resolution(store, agent=args.agent, msg_id=args.id),
     )
     extra = f"; closed {closed} related escalation thread(s)" if closed else ""
-    print(f"resolved dead-letter {args.agent}/{args.id} by {actor} "
+    print(f"resolved dead-letter {args.agent}/{pc.meta_text(args.id, source=pc.SUPPLIED_SOURCE)} by {actor} "
           f"(payload preserved; requeue with --force-resolved --reason to reopen{extra})")
     return 0
 
@@ -14966,8 +17371,12 @@ def _cmd_dead_letter_purge(store: Store, args: argparse.Namespace) -> int:
             )
             pending = _pending_dead_letter_notices(store, agent=ag, msg_id=mid)
             if recorded is None or pending:
-                detail = ", ".join(m.meta["request_id"] for m in pending) if recorded else "no recorded resolution"
-                blocked.append(f"{ag}/{mid} ({detail})")
+                detail = (
+                    ", ".join(pc.meta_text(m.meta["request_id"]) for m in pending)
+                    if recorded
+                    else "no recorded resolution"
+                )
+                blocked.append(f"{ag}/{pc.meta_text(mid)} ({detail})")
         if blocked:
             sys.stderr.write(
                 "agenttalk dead-letter purge: refusing to archive resolved item(s) "
@@ -15054,9 +17463,10 @@ def cmd_dead_letter(args: argparse.Namespace) -> int:
             return 0
         print(f"dead-letter ({len(items)}):")
         for m in items:
-            print(f"  {m.get('agent')}/{m.get('message_id')}  from={m.get('from')} "
-                  f"kind={m.get('kind')} attempts={m.get('attempts')} "
-                  f"class={m.get('class')} reason={(m.get('last_reason') or '')[:60]}")
+            print(f"  {pc.meta_text(m.get('agent'))}/{pc.meta_text(m.get('message_id'))}  "
+                  f"from={pc.meta_text(m.get('from'))} "
+                  f"kind={pc.meta_text(m.get('kind'))} attempts={m.get('attempts')} "
+                  f"class={pc.meta_text(m.get('class'))} reason={pc.line(str(m.get('last_reason') or '')[:60])}")
         # A `requeue` re-injects a FRESH copy but PRESERVES the original here, so a handled
         # dead-letter keeps showing until you `resolve` it. We deliberately do NOT auto-quiet
         # (that could hide a real unhandled poison) - we point at the flow instead (fable-max #2).
@@ -15073,13 +17483,14 @@ def cmd_dead_letter(args: argparse.Namespace) -> int:
         raw = store.read_dead_letter_payload(args.agent, args.id)
         if meta is None and raw is None:
             sys.stderr.write(
-                f"agenttalk dead-letter show: no dead-letter {args.agent}/{args.id}.\n")
+                f"agenttalk dead-letter show: no dead-letter {args.agent}/"
+                f"{pc.meta_text(args.id, source=pc.SUPPLIED_SOURCE)}.\n")
             return 2
         body = ""
         if raw is not None:
             try:
                 body = (json.loads(raw.decode("utf-8")) or {}).get("body", "")
-            except (ValueError, UnicodeDecodeError):
+            except (ValueError, UnicodeDecodeError, RecursionError):  # RecursionError: nested too deeply (#874)
                 body = "<unreadable payload>"
         child_output_tail = (
             meta.get("child_output_tail")
@@ -15116,14 +17527,23 @@ def cmd_dead_letter(args: argparse.Namespace) -> int:
         if not (getattr(args, "agent", None) and getattr(args, "id", None)):
             sys.stderr.write("agenttalk dead-letter requeue: --agent and --id are required.\n")
             return 2
+        again = bool(getattr(args, "again", False))
+        reason = getattr(args, "reason", None)
+        if again and (not reason or not reason.strip()):
+            sys.stderr.write("agenttalk dead-letter requeue: --again needs a non-empty --reason.\n")
+            return 2
         if not _is_listed_dead_letter(store, args.agent, args.id):   # F5 traversal/typo guard
             sys.stderr.write(
-                f"agenttalk dead-letter requeue: no dead-letter {args.agent}/{args.id}.\n")
+                "agenttalk dead-letter requeue: no dead-letter "
+                f"{escape_controls(args.agent)}/{pc.meta_text(args.id, source=pc.SUPPLIED_SOURCE)}.\n"
+            )
             return 2
         raw = store.read_dead_letter_payload(args.agent, args.id)
         if raw is None:
             sys.stderr.write(
-                f"agenttalk dead-letter requeue: no dead-letter {args.agent}/{args.id}.\n")
+                "agenttalk dead-letter requeue: no dead-letter "
+                f"{escape_controls(args.agent)}/{pc.meta_text(args.id, source=pc.SUPPLIED_SOURCE)}.\n"
+            )
             return 2
         # A RESOLVED dead-letter requires an explicit --force-resolved + a non-empty --reason
         # to requeue. We VALIDATE + resolve authority here, but BUILD the reopen audit event
@@ -15154,7 +17574,9 @@ def cmd_dead_letter(args: argparse.Namespace) -> int:
                           if m.get("message_id") == args.id), None)
             if entry is None:
                 sys.stderr.write(
-                    f"agenttalk dead-letter requeue: no dead-letter {args.agent}/{args.id}.\n")
+                    "agenttalk dead-letter requeue: no dead-letter "
+                    f"{escape_controls(args.agent)}/{pc.meta_text(args.id, source=pc.SUPPLIED_SOURCE)}.\n"
+                )
                 return 2
             reopen_event = {
                 "schema_version": A.SCHEMA_VERSION, "event_id": "att-" + uuid.uuid4().hex[:12],
@@ -15164,30 +17586,257 @@ def cmd_dead_letter(args: argparse.Namespace) -> int:
                 "reason": reason, "at": _attn_now_iso(),
                 "source_snapshot": {"source_hash": A.dead_letter_entry_source_hash(entry),
                                     "refs": []}}
-        try:
-            orig = json.loads(raw.decode("utf-8"))
-        except (ValueError, UnicodeDecodeError) as e:
-            sys.stderr.write(f"agenttalk dead-letter requeue: corrupt payload ({e}).\n")
+        orig, problem = _requeue_payload(store, raw)
+        if problem:
+            sys.stderr.write(f"agenttalk dead-letter requeue: {escape_controls(problem)}.\n")
             return 2
-        meta = dict(orig.get("meta") or {})
-        meta["requeued_from"] = args.id   # provenance; preserves request_id/broadcast_id
+        sendargs, shape_ok = _requeue_send_args(orig, args.id)
+        meta = sendargs["meta"]
+        from agenttalk import work_tags as _dl_tags
+        rid = meta.get("request_id")
+        # A live copy is a valid task or review request with this request id and recipient still in the
+        # message store, even after it was answered or rescinded; dead-lettering or compaction removes it.
+        live_copy = next((
+            m for m in store.valid_messages()
+            if m.kind in _dl_tags.OPENERS and m.recipient == orig.get("to") and m.meta.get("request_id") == rid
+        ), None) if rid and orig.get("kind") in _dl_tags.OPENERS else None
+        if live_copy is not None:
+            sys.stderr.write(
+                f"agenttalk dead-letter requeue: {pc.line(orig.get('to'))} already has a live copy "
+                f"of request {pc.meta_text(rid)}; nothing was published. "
+                f"Existing copy: {pc.meta_text(live_copy.id)}. "
+                "Use the existing copy, or resend by hand with a new request id.\n"
+            )
+            return 2
+        if not shape_ok:
+            sys.stderr.write(
+                "agenttalk dead-letter requeue: the stored vendor stamp or frozen audience has an "
+                "unsupported shape; nothing was published. Review it and resend by hand.\n"
+            )
+            return 2
         try:
             new = store.send(
-                sender=orig.get("from"), recipient=orig.get("to"),
-                body=orig.get("body", ""), kind=orig.get("kind", "message"),
-                subject=orig.get("subject", ""), meta=meta)
+                **sendargs,
+                _refuse_live_request=True,
+                _requeue_source=(args.agent, args.id),
+                _requeue_again=reason if again else None,
+            )
+        except PreparedMessageRefused as e:
+            note, command = _requeue_retry_command(store, args, reason, reopen_event)
+            route = (
+                "After the reset has finished, retry the same dead letter: run this command once in PowerShell "
+                "or a POSIX shell to keep the dead letter's original correlation.\n" + note + "  " + command
+            )
+            sys.stderr.write(
+                f"agenttalk dead-letter requeue: {pc.line(str(e))} "
+                + route + "\n"
+            )
+            return 2
+        except RequeueRefused as e:
+            # The advice is decided here, after the publication lock is released and from the resolution as it is now:
+            # a retry is named only when the ordinary command would be accepted (a resolved one needs --force-resolved).
+            resolution = _dead_letter_resolution_state(store) if e.retry else {}
+            retry = e.retry if resolution.get((args.agent, e.retry)) != "resolved" else None
+            # ...and only when its stored message passes the same checks that command runs before publishing
+            problem = _retry_problem(store, args.agent, retry) if retry else None
+            attention = (
+                f"The copy {pc.meta_text(retry)} cannot be retried as it is ({pc.line(str(problem))}); it needs "
+                "attention. "
+                if problem
+                else ""
+            )
+            if (orig.get("kind") not in _dl_tags.OPENERS
+                    and (e.again_allowed or isinstance(e, store_mod.RequeueStateDamaged))):
+                advice = "If the earlier requeue is why it was refused, pass --again --reason TEXT."
+            elif orig.get("kind") not in _dl_tags.OPENERS:
+                note, command = _requeue_retry_command(store, args, reason, reopen_event)
+                if isinstance(e, store_mod.RequeueStateReadError):
+                    record = pc.shown(
+                        str(store._requeue_state_path(args.agent, args.id)), pc.PATH_SHOWN_MAX_CHARACTERS,
+                        source="is the requeue record beside this dead letter in the store",
+                    )
+                    fix = f"Resolve the reported access problem first; the requeue record is {record}. "
+                else:
+                    fix = attention + "Resolve the refusal above first. "
+                advice = fix + "Then retry the same dead letter once:\n" + note + "  " + command
+            else:
+                if retry and not problem:
+                    note, command = _requeue_retry_command(store, args, reason, reopen_event, message_id=retry)
+                    advice = "Retry that copy instead:\n" + note + "  " + command
+                else:
+                    advice = attention + _requeue_route(args, orig)
+            sys.stderr.write(f"agenttalk dead-letter requeue: {pc.line(str(e))} {advice}\n")
+            return 2
+        except store_mod.RescindedResponseRefused as e:
+            sys.stderr.write(f"agenttalk dead-letter requeue: {pc.line(str(e))}\n")
+            return 3
         except (ValueError, FileNotFoundError) as e:
-            sys.stderr.write(f"agenttalk dead-letter requeue: {e}\n")
+            sys.stderr.write(f"agenttalk dead-letter requeue: {pc.line(str(e))}\n")
             return 2
         # Send SUCCEEDED - NOW record the reopen audit (ordering closes fable-max #6).
         if reopen_event is not None:
             from agenttalk import attention as A
             A.append_disposition(store, reopen_event)
-        print(f"requeued dead-letter {args.id} as fresh message {new.id} "
+        if getattr(store, "requeue_mark_failure", None):
+            sys.stderr.write(
+                f"agenttalk dead-letter requeue: warning: the copy was published, but its record could not be marked "
+                f"published ({pc.line(str(store.requeue_mark_failure))}); it stays claimed. Do not requeue "
+                f"{pc.meta_text(args.id, source=pc.SUPPLIED_SOURCE)} again "
+                f"while the copy is in the store.\n"
+            )
+        if again:
+            print(f"requeued again as {pc.meta_text(new.id)} after {pc.meta_text(new.meta['requeued_again_after'])}: "
+                  f"{pc.line(reason)}")
+        print(f"requeued dead-letter {pc.meta_text(args.id, source=pc.SUPPLIED_SOURCE)} as fresh message {new.id} "
               "(new id, own fresh attempt count; original evidence preserved in the sink)")
         return 0
     sys.stderr.write("agenttalk dead-letter: expected list, show, requeue, resolve, or purge.\n")
     return 2
+
+
+def _requeue_payload(store: Store, raw: bytes) -> tuple[dict | None, str | None]:
+    """A dead letter's stored message if `dead-letter requeue` accepts it (readable, a valid message, a good
+    signature when signing is on), else why not."""
+    try:
+        orig = json.loads(raw.decode("utf-8"))
+        Message.from_raw(orig)
+    except (ValueError, UnicodeDecodeError) as e:
+        return None, f"corrupt payload ({e})"
+    except RecursionError:  # nested too deeply to read: the same refusal (#874)
+        return None, "corrupt payload (nested too deeply)"
+    if store.signing_enforced():
+        try:
+            project_id = store.project_id()
+            _signing.verify_message(orig, _signing.load_key(project_id), expected_key_id=project_id)
+        except (ValueError, TypeError, OSError) as e:
+            return None, f"stored message failed its signature check ({e})"
+    return orig, None
+
+
+def _requeue_shape_ok(meta: dict) -> bool:
+    """The vendor stamp and frozen audience of a task or review request have a shape `requeue` can carry over."""
+    stamped, audience = "assignee_model_vendors" in meta, meta.get("audience_resolved", "")
+    return not (
+        (stamped and not isinstance(meta["assignee_model_vendors"], dict))
+        or not isinstance(audience, str)
+        or (not stamped and len(audience.split(",")) > 1)
+    )
+
+
+def _requeue_send_args(orig: dict, dead_letter_id: str) -> tuple[dict, bool]:
+    """The arguments `dead-letter requeue` gives `Store.send` for a stored message, and whether its vendor stamp and
+    frozen audience have a shape it can carry over. The retry preflight builds them the same way."""
+    from agenttalk import work_tags as _wt
+
+    meta = dict(orig.get("meta") or {})
+    meta["requeued_from"] = dead_letter_id  # provenance; preserves request_id/broadcast_id
+    opener = orig.get("kind") in _wt.OPENERS
+    shape_ok = not opener or _requeue_shape_ok(meta)
+    vendors = meta.pop("assignee_model_vendors", None) if opener and shape_ok else None
+    return {
+        "sender": orig.get("from"),
+        "recipient": orig.get("to"),
+        "body": orig.get("body", ""),
+        "kind": orig.get("kind", "message"),
+        "subject": orig.get("subject", ""),
+        "meta": meta,
+        "_dispatch_vendors": vendors,
+    }, shape_ok
+
+
+def _retry_problem(store: Store, agent: str, copy_id: str) -> str | None:
+    """Why `dead-letter requeue` on this copy would stop before publishing, or None when it would get that far."""
+    raw = store.read_dead_letter_payload(agent, copy_id) if _is_listed_dead_letter(store, agent, copy_id) else None
+    if raw is None:
+        return "its stored message cannot be read"
+    orig, problem = _requeue_payload(store, raw)
+    if problem:
+        return problem
+    sendargs, shape_ok = _requeue_send_args(orig, copy_id)
+    if not shape_ok:
+        return "its vendor stamp or frozen audience has an unsupported shape"
+    try:  # the real checks (roster, kind, vendor map against the audience, work metadata), without publishing
+        store.send(**sendargs, _validate_only=True)
+    except (ValueError, FileNotFoundError) as e:
+        return str(e)
+    return None
+
+
+def _requeue_retry_command(store, args, reason, reopen_event, *, message_id=None):
+    """Render a retry for the selected store; an override applies only to its original item."""
+    template = "agenttalk --root {root} dead-letter requeue --agent {agent} --id {id}"
+    values = {"root": str(store.root), "agent": args.agent, "id": message_id or args.id}
+    again = message_id is None and getattr(args, "again", False)
+    if message_id is not None:
+        reopen_event = None
+    if again:
+        template += " --again"
+    if reopen_event is not None:
+        template += " --force-resolved --from {actor}"
+        values["actor"] = reopen_event["actor"]
+    if reopen_event is not None or again:
+        retry_reason = reopen_event["reason"] if reopen_event is not None else reason
+        template += " --reason={reason}" if retry_reason.startswith("-") else " --reason {reason}"
+        values["reason"] = retry_reason
+    rendered = {}
+    unsafe = []
+    for name, value in values.items():
+        if pc.is_plain(value):
+            rendered[name] = value
+        elif (isinstance(value, str) and (name == "reason" or not value.startswith("-"))
+              and re.fullmatch(r"[A-Za-z0-9_./:\\ -]+", value)):
+            rendered[name] = shlex.quote(value)
+        else:
+            rendered[name] = f"<{name}>"
+            source = "is the resolved store folder named by --root" if name == "root" else pc.SUPPLIED_SOURCE
+            unsafe.append(f"<{name}> is {pc.shown(value, pc.PATH_SHOWN_MAX_CHARACTERS, source=source)}")
+    note = ("Not a ready command: " + ", ".join(unsafe) + "; replace the placeholders safely.\n"
+            if unsafe else "")
+    return note, template.format(**rendered)
+
+
+def _requeue_route(args: argparse.Namespace, orig: dict) -> str:
+    """The commands that send a dead letter's work again as new work (not a retry), for a refusal to name.
+
+    The new request id is minted here from hex digits and never copies the old one (any characters but a comma are
+    allowed in a request id, so copying it could add a second command). The other values are inserted only when
+    they are plain words: a dead letter's id is its file name, which can hold anything, so a command that would
+    need one that is not plain is left out."""
+
+    def plain(*words: object) -> bool:
+        return all(pc.is_plain(w) for w in words)
+
+    show = (
+        f"agenttalk dead-letter show --agent {args.agent} --id {args.id} --json" if plain(args.agent, args.id) else None
+    )
+    send = None
+    if plain(orig.get("to"), orig.get("kind")):
+        if orig.get("kind") == "task":  # `agenttalk task` makes the new request id; only the lead or liaison may use it
+            send = f"agenttalk task --from <lead-or-liaison> --to {orig.get('to')} --file <body-file>"
+        else:
+            send = (
+                f"agenttalk send --from <you> --to {orig.get('to')} --kind {orig.get('kind')} "
+                f"--meta request_id=tk-{uuid.uuid4().hex[:12]} --file <body-file>"
+            )
+    commands = "".join(f"  {c}\n" for c in (show, send) if c)
+    left_out = (
+        "This dead letter's id (its file name) or its recipient or kind is not a plain id, so the command that "
+        "would need it is not printed; it needs attention: read the payload in the dead-letter folder by hand.\n"
+        if not (show and send)
+        else ""
+    )
+    # `agenttalk task` refuses a seat that has not recorded its health (a reset removes the record) unless --force
+    needs = (
+        "`agenttalk task` needs the seat to have started and recorded its health: after a reset, start or restart "
+        "the seat first; or, as the lead or liaison, add --force on purpose to queue the task for when it starts.\n"
+        if orig.get("kind") == "task"
+        else ""
+    )
+    return (
+        "To send the work again as new work (not a retry) under a new request id: read the dead letter, save its "
+        f'"body" to a file, and send it:\n{commands}{left_out}{needs}'
+        "Add any other fields the work needs (for a task, for example --subject and --work-item)."
+    )
 
 
 def cmd_reply_refusal(args: argparse.Namespace) -> int:
@@ -15220,9 +17869,9 @@ def cmd_reply_refusal(args: argparse.Namespace) -> int:
             return 0
         print(f"reply-refusal ({len(items)}):")
         for m in items:
-            print(f"  {m.get('_agent')}/{m.get('original_message_id')}  "
-                  f"from={m.get('original_from')} kind={m.get('intended_kind')} "
-                  f"reason={(m.get('reason') or '')[:60]}")
+            print(f"  {pc.meta_text(m.get('_agent'))}/{pc.meta_text(m.get('original_message_id'))}  "
+                  f"from={pc.meta_text(m.get('original_from'))} kind={pc.meta_text(m.get('intended_kind'))} "
+                  f"reason={pc.line((m.get('reason') or '')[:60])}")
         if not show_resolved:
             print("  tip: `agenttalk reply-refusal show --agent A --id ID` for the full "
                   "reason + draft path; `resolve --reason ...` once handled to quiet it.")
@@ -15234,7 +17883,8 @@ def cmd_reply_refusal(args: argparse.Namespace) -> int:
         record = reply_refusals.read_reply_refusal(store, args.agent, args.id)
         if record is None:
             sys.stderr.write(
-                f"agenttalk reply-refusal show: no reply-refusal {args.agent}/{args.id}.\n")
+                f"agenttalk reply-refusal show: no reply-refusal {args.agent}/"
+                f"{pc.meta_text(args.id, source=pc.SUPPLIED_SOURCE)}.\n")
             return 2
         resolved = reply_refusals.is_resolved(store, args.agent, args.id)
         out = {"record": record, "resolved": resolved}
@@ -15243,11 +17893,13 @@ def cmd_reply_refusal(args: argparse.Namespace) -> int:
             return 0
         print(json.dumps(record, indent=2))
         print(f"---- resolved: {resolved} ----")
-        print(f"reason: {record.get('reason')}")
-        print(f"draft path: {record.get('draft_path')}")
+        print(f"reason: {pc.line(record.get('reason'))}")
+        print(f"draft path: {pc.line(record.get('draft_path'))}")
         print("---- re-publish recipe (run as the affected seat) ----")
-        print(f"agenttalk reply --from {args.agent} --to-id {record.get('original_message_id')} "
-              f"--file {record.get('draft_path')}")
+        print(pc.cmd("agenttalk reply --from {a} --to-id {m} --file {f}", a=args.agent,
+                     m=record.get("original_message_id"), f=record.get("draft_path"),
+                     lookup="the whole path is on the draft path: line above",
+                     source="is on the draft path: line above", shown_limit=pc.PATH_SHOWN_MAX_CHARACTERS))
         return 0
     if action == "resolve":
         if not (getattr(args, "agent", None) and getattr(args, "id", None)):
@@ -15270,7 +17922,7 @@ def cmd_reply_refusal(args: argparse.Namespace) -> int:
         except FileNotFoundError as e:
             sys.stderr.write(f"agenttalk reply-refusal resolve: {e}\n")
             return 2
-        print(f"resolved reply-refusal {args.agent}/{args.id}")
+        print(f"resolved reply-refusal {args.agent}/{pc.meta_text(args.id, source=pc.SUPPLIED_SOURCE)}")
         return 0
     sys.stderr.write("agenttalk reply-refusal: expected list, show, or resolve.\n")
     return 2
@@ -15307,9 +17959,12 @@ def cmd_supervise(args: argparse.Namespace) -> int:
             "script-use supervisor mutation\n"
         )
         return 3
+    if getattr(args, "source_checkout", False) and not args.init:
+        sys.stderr.write("agenttalk supervise: --source-checkout requires --init (and --force to replace scripts)\n")
+        return 3
     if args.init:
         try:
-            res = sup.init(store, force=args.force)
+            res = sup.init(store, force=args.force, source_checkout=getattr(args, "source_checkout", False))
         except (OSError, sup.ArtifactValidationError,
                 supervisor_lifecycle.SupervisorLifecycleError) as e:
             sys.stderr.write(f"agenttalk supervise --init: {e}\n")
@@ -15317,6 +17972,9 @@ def cmd_supervise(args: argparse.Namespace) -> int:
         for path, status in res.items():
             print(f"  {status}: {path}")
         wrote = [p for p, s in res.items() if s == "written"]
+        if (str(store.dir / "supervisor.ps1") in wrote and not getattr(args, "source_checkout", False)
+                and (store.root / "src" / "agenttalk" / "__init__.py").is_file()):
+            print("supervise --init: installed mode selected; use --source-checkout for source mode.")
         missing = [p for p, s in res.items() if s == "missing"]
         if missing:
             print(
@@ -16317,9 +18975,12 @@ def cmd_supervise(args: argparse.Namespace) -> int:
         # clear restarts nothing, so it never supersedes one either.
         if cleared and not budget_only:
             store.clear_lead_loop_exit(args.agent)
-        print(f"cleared restart-request for {args.agent!r}" if cleared
-              else f"no matching restart-request for {args.agent!r} "
-                   f"[{args.request_id}] (already cleared or superseded)")
+        print(
+            f"cleared restart-request for {args.agent!r}"
+            if cleared
+            else f"no matching restart-request for {args.agent!r} "
+            f"[{pc.meta_text(args.request_id)}] (already cleared or superseded)"
+        )
         return 0
     try:
         config = _load_supervisor_config(
@@ -16368,10 +19029,17 @@ def cmd_supervise(args: argparse.Namespace) -> int:
             snapshot = _read_snapshot_file(args.snapshot_file)
         plan = sup.plan_actions(report, _read_state(), config,
                                 now_epoch=now, snapshot=snapshot)
+        try:
+            source_mode = (args.launch_src_on_pythonpath == "true" if args.launch_src_on_pythonpath is not None
+                           else sup.recorded_source_mode(store))
+        except sup.ArtifactValidationError as exc:
+            sys.stderr.write(f"agenttalk supervise --plan: {exc}\n")
+            return 3
         sup.attach_regular_launch_admissions(
             plan,
             config,
             root=store.root,
+            source_checkout=source_mode,
         )
         print(json.dumps(plan, indent=2))
         if getattr(args, "record_events", False):
@@ -16453,6 +19121,8 @@ def _dev_gate_forward_argv(args: argparse.Namespace) -> list[str]:
     argv = ["--profile", args.profile]
     if args.ci_leg:
         argv.extend(["--ci-leg", args.ci_leg])
+    if args.part:
+        argv.extend(["--part", args.part])
     if args.aggregate:
         argv.extend(["--aggregate", str(Path(args.aggregate).resolve())])
     if args.evidence:
@@ -16486,6 +19156,8 @@ def cmd_dev_gate(args: argparse.Namespace) -> int:
                 raise dev_gate_mod.GateBlock(
                     "aggregate_argument_invalid", "--python is not valid with --aggregate"
                 )
+            if args.part:
+                raise dev_gate_mod.GateBlock("aggregate_argument_invalid", "--part is not valid with --aggregate")
             result = dev_gate_mod.execute_aggregate(
                 root=root,
                 input_root=Path(args.aggregate),
@@ -16501,6 +19173,7 @@ def cmd_dev_gate(args: argparse.Namespace) -> int:
                 evidence_path=Path(args.evidence) if args.evidence else None,
                 temp_base=Path(args.temp_root) if args.temp_root else None,
                 python_overrides=dev_gate_mod.parse_python_overrides(args.python),
+                part=args.part,
             )
     except Exception as caught:
         exc = (
@@ -16582,6 +19255,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Aggregate a directory of exact CI-leg JSON artifacts into authoritative evidence.",
     )
     pdev.add_argument(
+        "--part",
+        help="With a Windows or macOS --ci-leg: run only this declared part of the leg "
+        "(checks.pytest.windows_parts or macos_parts).",
+    )
+    pdev.add_argument(
         "--evidence",
         type=Path,
         help="Output JSON path; must be outside the candidate worktree and any AgentTalk store.",
@@ -16615,6 +19293,8 @@ def build_parser() -> argparse.ArgumentParser:
     ps = sub.add_parser("status", help="Show roster, message count, per-agent cursor + unread.")
     ps.add_argument("--json", action="store_true",
                     help="Emit structured JSON instead of human-readable text.")
+    ps.add_argument("--show-personal", action="store_true",
+                    help="Show personal paths, project ID, operating-system login name and folder fingerprint.")
     ps.set_defaults(func=cmd_status)
 
     pov = sub.add_parser(
@@ -16624,6 +19304,9 @@ def build_parser() -> argparse.ArgumentParser:
                      help="Emit the dashboard's own data as JSON instead of text.")
     pov.add_argument("--enable-budget", action="store_true",
                      help="Also show this machine's paid-model ledger figures. Off by default.")
+    pov.add_argument("--drift", action="store_true",
+                     help="Read-only drift report: challenge evidence, elapsed task-hours, fix rounds.")
+    pov.add_argument("--since", help="With --drift: only orders at or after this UTC time (ISO 8601).")
     pov.set_defaults(func=cmd_overview)
 
     psview = sub.add_parser(
@@ -16931,6 +19614,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     presc = sub.add_parser(
         "rescind",
+        description="Withdraw a request. Later task responses and review results are refused with exit 3.",
         help="Mark one of your own tracked requests as no-longer-current. "
              "Transcript-visible; the thread becomes closed-superseded, a "
              "peer blocked in `wait --to-request` wakes with exit 3, and "
@@ -17001,7 +19685,7 @@ def build_parser() -> argparse.ArgumentParser:
     glist = gatesub.add_parser("list", help="List known gates.")
     glist.add_argument("--json", action="store_true", help="Emit full gate state.")
     glist.set_defaults(func=cmd_gate)
-    gcheck = gatesub.add_parser("check", help="Print GO or HOLD from current gate state.")
+    gcheck = gatesub.add_parser("check", help="Print GO, HOLD or nothing checked from current gate state.")
     gscope = gcheck.add_mutually_exclusive_group()
     gscope.add_argument("--release", action="store_true", help="Check release-scoped gates.")
     gscope.add_argument("--scope", help="Check this scope plus global gates.")
@@ -17166,7 +19850,8 @@ def build_parser() -> argparse.ArgumentParser:
     copen.add_argument("--allow", action="append",
                        help="Authorize a lens ack: LENS:AGENT or LENS:@ROLE (repeatable).")
     copen.add_argument("--dirty-artifact", help="Pointer to a recorded diff when the worktree is dirty.")
-    copen.add_argument("--allow-dirty", action="store_true", help="Proceed on a dirty worktree (records dirty).")
+    copen.add_argument("--allow-dirty", action="store_true",
+                       help="Kept for compatibility; a checkout not shown clean is recorded as not clean.")
     copen.add_argument("--lane-artifact",
                        help="Path to a lane delivery artifact proving worktree isolation.")
     copen.add_argument("--non-lane-isolation-not-asserted", action="store_true",
@@ -17369,12 +20054,21 @@ def build_parser() -> argparse.ArgumentParser:
                          help="Repo-relative path PREFIX in scope (repeatable; omit = whole domain).")
     lassign.add_argument("--notes", help="Free-text notes.")
     lassign.add_argument("--force", action="store_true", help="Overwrite an existing lane id.")
-    lassign.add_argument("--worktrees-root",
-                         help="Managed worktree root (default: <repo>/.worktrees).")
     lassign.add_argument(
-        "--advisory", action="store_true",
-        help="Non-release coordination lane; may use --no-worktree but can never "
-             "satisfy release isolation.",
+        "--worktrees-root",
+        help="Managed worktree root (default: <store folder>/.worktrees; "
+        "the store folder holds .agenttalk). "
+        "A relative path is read from the store folder wherever the command runs. "
+        "The folder must lie inside the store folder. A .. path component is refused. "
+        "On Windows, components made only of dots and spaces or ending in a dot or space "
+        "(except a single dot), "
+        "drive-relative (C:x), rooted-without-drive (\\x), device, extended and stream "
+        "spellings are refused.",
+    )
+    lassign.add_argument(
+        "--advisory",
+        action="store_true",
+        help="Non-release coordination lane; may use --no-worktree but can never satisfy release isolation.",
     )
     lassign.add_argument("--no-worktree", action="store_true",
                          help="Assign an --advisory lane without isolation (requires reason).")
@@ -17420,12 +20114,31 @@ def build_parser() -> argparse.ArgumentParser:
     lworkspace.add_argument("--json", action="store_true")
     lworkspace.set_defaults(func=cmd_lane)
 
+    lrestamp = lsub.add_parser(
+        "restamp",
+        help="Refresh stale stamps, keeping the lane's folder, branch and base.",
+        description="Refresh stamps; keep the folder, branch and base. "
+        "Approves nothing; lane check still decides GO or HOLD.",
+    )
+    lrestamp.add_argument("--id", required=True)
+    lrestamp.add_argument("--from", dest="actor")
+    lrestamp.add_argument("--reason", required=True)
+    lrestamp.add_argument("--json", action="store_true")
+    lrestamp.set_defaults(func=cmd_lane)
+
     labandon = lsub.add_parser(
         "abandon", help="Mark a lane abandoned and clean up its worktree.",
         description=(
             "Mark a lane abandoned and clean up its worktree. "
             "Exit 0: the lane was abandoned; a lane that is already abandoned also exits 0, "
             "because abandoning again retries a cleanup that did not finish. "
+            "Exit 3: a running session is using the lane; nothing was changed. "
+            "Stop it or wait, then try again. "
+            "If the session check could not be completed, plain abandon also exits 3 without changing the lane; "
+            "resolve the reported error before retrying. "
+            "With --acknowledge-missing-worktree, a launch that uses the lane, or one that cannot be checked, "
+            "exits 2 instead; a session holding the lane's occupancy token still exits 3. "
+            "If the token itself cannot be checked, both forms exit 3. "
             "Exit 2: the command was refused or failed. A refusal at the start changes nothing: "
             "there is no record of a lane with this id (never created, or mistyped), the id is not "
             "a valid lane id, the lanes file cannot be read, or a delivered lane's publication "
@@ -17439,7 +20152,8 @@ def build_parser() -> argparse.ArgumentParser:
             "removes a checkout and never deletes a branch, cannot be combined with --delete-branch, and "
             "is refused while the worktree folder exists; a later abandon or `lane gc` does not take it as "
             "proof that the branch is unused. The worktree is also kept while a launch uses it, or when that "
-            "cannot be established. " + _LANE_WRAP_NOT_DETECTED + _LANE_UPGRADE_STOP_FIRST
+            "cannot be established. With --acknowledge-missing-worktree, resolve the reported launch or "
+            "supervisor problem before retrying. " + _LANE_WRAP_NOT_DETECTED + _LANE_UPGRADE_STOP_FIRST
         ),
     )
     labandon.add_argument("--id", required=True)
@@ -17448,7 +20162,8 @@ def build_parser() -> argparse.ArgumentParser:
     labandon.add_argument("--delete-branch", action="store_true",
                           help="Delete lane branch only when merge-base --is-ancestor proves it safe.")
     labandon.add_argument("--acknowledge-missing-worktree", action="store_true",
-                          help="Finish the bookkeeping for a lane whose worktree is already gone: records your "
+                          help="Finish the bookkeeping for a lane with a missing worktree or damaged checkout path: "
+                               "records your "
                                "acknowledgement, not a check. Never removes a checkout or deletes a branch. "
                                + _LANE_WRAP_NOT_DETECTED)
     labandon.set_defaults(func=cmd_lane)
@@ -18140,7 +20855,10 @@ def build_parser() -> argparse.ArgumentParser:
                                "component caps it) without moving any file.")
     pcompact.add_argument("--keep-count", dest="keep_count", type=int, default=None,
                           help="Override config: always keep at least this many "
-                               "newest messages live.")
+                               "newest messages live. 0 means no count-based "
+                               "minimum (the age, unread, epoch, thread and "
+                               "relay protections still apply); a negative "
+                               "count is refused.")
     pcompact.add_argument("--keep-age-days", dest="keep_age_days", type=float,
                           default=None,
                           help="Override config: always keep messages younger "
@@ -18482,13 +21200,18 @@ def build_parser() -> argparse.ArgumentParser:
     dls.add_argument("--json", action="store_true")
     dls.set_defaults(func=cmd_dead_letter)
     dlr = dlsub.add_parser("requeue",
-                           help="Re-inject as a FRESH message (new id, own fresh attempt "
-                                "count); original evidence preserved. No cursor rewind.")
+                           description="Requeue any kind of dead letter once. Repeating it is refused unless "
+                                       "--again and a non-empty --reason are given. A live task or review request "
+                                       "with the same request ID still blocks requeue.",
+                           help="Requeue any dead-letter kind once as a fresh message; the original is preserved. "
+                                "Use --again --reason to send again; live task/review request copies still block.")
     dlr.add_argument("--agent", required=True)
     dlr.add_argument("--id", required=True, help="The dead-lettered message id.")
     dlr.add_argument("--force-resolved", dest="force_resolved", action="store_true",
                      help="Requeue an item that was RESOLVED (requires --reason).")
-    dlr.add_argument("--reason", help="Reason (required with --force-resolved).")
+    dlr.add_argument("--again", action="store_true", help="Send again intentionally; requires --reason and records it. "
+                     "A live task or review request with the same request id still blocks requeue.")
+    dlr.add_argument("--reason", help="Non-empty reason required with --force-resolved or --again.")
     dlr.add_argument("--from", dest="sender", help="Actor for the audit event.")
     dlr.set_defaults(func=cmd_dead_letter)
     dlres = dlsub.add_parser("resolve",
@@ -18580,6 +21303,8 @@ def build_parser() -> argparse.ArgumentParser:
     gsup = psup.add_mutually_exclusive_group(required=True)
     gsup.add_argument("--init", action="store_true",
                       help="Scaffold supervisor.json + PowerShell supervisor helpers.")
+    psup.add_argument("--source-checkout", action="store_true",
+                      help="With --init, explicitly select the source checkout runtime.")
     gsup.add_argument("--refresh-scripts", dest="refresh_scripts", action="store_true",
                       help="Refresh generated PowerShell helpers and shim; preserve config/state.")
     gsup.add_argument("--select-pwsh", dest="select_pwsh", action="store_true",
@@ -18821,6 +21546,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     prpl = sub.add_parser(
         "reply",
+        description="Reply to a message. A task response or review result to a rescinded request "
+        "is refused with exit 3.",
         help="Reply to the most recent received message. Auto-derives "
              "recipient (= sender of last message) and echoes request_id "
              "for correlation. Use --meta to override / extend defaults.",
@@ -18836,7 +21563,7 @@ def build_parser() -> argparse.ArgumentParser:
                                  "to you). Use when several threads are open so "
                                  "you echo the right request_id.")
     anchor_grp.add_argument("--to-request", dest="to_request",
-                            help="Anchor to the latest received message in this "
+                            help="Answer the current obligation in this "
                                  "correlation thread (by request_id).")
     prpl.add_argument("--kind", default=None,
                       help="Message kind (default: message; see `agenttalk send --help`)")
@@ -18964,6 +21691,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     prst = sub.add_parser(
         "reset",
+        description="Stop the agents first: while reset runs, every send waits, "
+                    "and one that waits longer than 10 seconds fails.",
         help="Clear active bus state (messages + cursors + heartbeats); "
              "preserves historical transcripts in .agenttalk/sessions/. "
              "Preserves config (roster). Use --archive to move EVERYTHING "
@@ -19205,20 +21934,26 @@ def build_parser() -> argparse.ArgumentParser:
         "janitor",
         help="Report (default) or clean up (--apply) scratch sprawl: config-driven "
              "allow-listed name families in the repo root, .worktrees/, the OS temp "
-             "root, and stale per-agent scratch directories (#148).",
+             "root, and stale per-agent scratch directories (#148). Exit 1 can mean that a check broke "
+             "(`KEPT <path>: could not check (<type>): ...`, counted in `could not check: N`); read the reasons. A "
+             "record that cannot be read keeps its checkout as an ordinary refusal, which alone does not exit 1.",
     )
     janitor_action = pjanitor.add_mutually_exclusive_group()
     janitor_action.add_argument("--release", metavar="WORKTREE",
-                                help="Remove one clean, unused worktree after fetching origin and proving its HEAD "
-                                     "is on the remote default branch. Keeps the branch; never forces removal.")
+                                help="Remove one clean worktree, unused by any `wrap --lane-id` session, whose HEAD "
+                                     "is on origin's fetched default branch. Keeps the branch; never forces removal.")
     janitor_action.add_argument("--release-report", action="store_true",
                                 help="Fetch origin and list registered worktrees eligible for release, with sizes; "
-                                     "remove nothing.")
+                                     "remove nothing. Exits 1 when a check of a worktree broke. An estimate at the "
+                                     "time it checks: `--release` repeats every check, and anything can change right "
+                                     "after either look. Its fetch updates Git's tracking ref for origin.")
     janitor_action.add_argument("--apply", action="store_true",
                           help="WIP-commit dirty registered worktrees on their own "
                                "branch (never the default branch), remove allow-listed "
                                "paths, and prune stale worktree registrations. Default "
-                               "is report-only.")
+                               "is report-only. A candidate whose check broke in the preview is kept and listed "
+                               "as not checked; `could not check: N` counts checkouts, the not-checked list "
+                               "counts candidates, so the two can differ.")
     pjanitor.add_argument("--keep-days", type=int, default=None,
                           help="Override the scratch-root staleness window "
                                "(default: config's scratch.keep_days, else 3)")
@@ -19242,9 +21977,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="(#156) Write a verified out-of-tree snapshot of the store to "
              "the per-user recovery directory (same base as hmac-init's "
              "keys dir), keyed by project identity - survives `rm -rf "
-             ".agenttalk` / `git clean -fdx`. Briefly fences writers for a "
-             "hardlink clone only (bounded by file count, not store size), "
-             "then hashes and writes the manifest unlocked.",
+             ".agenttalk` / `git clean -fdx`. Holds the message publication lock "
+             "while the store is cloned (hard links; launch requests, lane delivery "
+             "records, any file whose link fails and disks without hard links are "
+             "copied byte by byte, which takes longer with more data) and while the "
+             "publication order is read and checked; hashing and the manifest are "
+             "written outside the lock. Launch requests and "
+             "lane delivery records are always copied, not linked, so \"hardlink_used\" "
+             "means every file was linked. If disappearances it detects use up the "
+             "retry budget, it stops with exit code 2 and no snapshot: run it again.",
     )
     pbk.add_argument("--json", action="store_true", help="Machine-readable output.")
     pbk.set_defaults(func=cmd_backup)
@@ -19257,6 +21998,8 @@ def build_parser() -> argparse.ArgumentParser:
     pcap.add_argument("mode", nargs="?", choices=["show", "refresh"], default="show",
                       help="show (default) the team's published budgets, or refresh (publish your own)")
     pcap.add_argument("--for", dest="agent", help="Agent name (default: $AGENTTALK_SELF)")
+    pcap.add_argument("--show-personal", action="store_true",
+                      help="On show, print the operating-system login name and home-folder fingerprint")
     pcap.add_argument("--source", choices=["auto", "claude", "codex"], default="auto",
                       help="On refresh, which local source to read (default: auto-detect)")
     pcap.add_argument("--threshold", type=float, default=80.0,
@@ -19275,13 +22018,21 @@ def build_parser() -> argparse.ArgumentParser:
              "~/.codex/skills/, and the dev-discipline pack to ~/.claude/skills/ + "
              "~/.codex/skills/ (skip with --no-devkit).",
     )
-    pis.add_argument("--claude-only", action="store_true", help="Install only Claude-side bus skills")
-    pis.add_argument("--codex-only", action="store_true", help="Install only Codex-side bus skills")
-    pis.add_argument("--no-devkit", action="store_true",
-                     help="Skip the dev-discipline pack; install only the agenttalk bus skills")
-    pis.add_argument("--devkit-only", action="store_true",
-                     help="Install ONLY the dev-discipline pack (to the Agent-Skills dirs), "
-                          "not the agenttalk bus skills")
+    pis.add_argument("--claude-only", action="store_true",
+                     help="Install only Claude-side bus skills (the dev-discipline pack still goes to both "
+                          "the Claude and the Codex skills folders unless --no-devkit; no effect with "
+                          "--devkit-only)")
+    pis.add_argument("--codex-only", action="store_true",
+                     help="Install only Codex-side bus skills (the dev-discipline pack still goes to both "
+                          "the Claude and the Codex skills folders unless --no-devkit; no effect with "
+                          "--devkit-only)")
+    # #829: the two contradict each other, and --devkit-only used to win silently.
+    devkit_choice = pis.add_mutually_exclusive_group()
+    devkit_choice.add_argument("--no-devkit", action="store_true",
+                               help="Skip the dev-discipline pack; install only the agenttalk bus skills")
+    devkit_choice.add_argument("--devkit-only", action="store_true",
+                               help="Install ONLY the dev-discipline pack (to the Agent-Skills dirs), "
+                                    "not the agenttalk bus skills")
     pis.add_argument("--claude-dir", help="Override Claude bus-command dir (default: ~/.claude/commands)")
     pis.add_argument("--codex-dir", help="Override Codex bus-skills dir (default: ~/.codex/skills)")
     pis.add_argument("--claude-skills-dir",
@@ -19348,6 +22099,9 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         sys.stderr.write("\nagenttalk: interrupted\n")
         return 130
+    except store_mod.RescindedResponseRefused as e:
+        sys.stderr.write(f"agenttalk: {e}\n")
+        return 3
     except (ValueError, FileNotFoundError, OSError) as e:
         sys.stderr.write(f"agenttalk: {e}\n")
         return 2

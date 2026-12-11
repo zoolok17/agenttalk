@@ -129,6 +129,19 @@ def _dt(text: str) -> datetime:
 
 # ---- loading from an outside folder
 
+def test_load_refuses_redirected_git_without_claiming_checkout_absent(root, outside, monkeypatch, capsys):
+    folder, write = outside
+    write([_line("alpha")])
+    before = _notes(root).read_bytes() if _notes(root).exists() else None
+    monkeypatch.setenv("GIT_DIR", str(folder / "private-repository"))
+    assert _load(root, folder, "team-x", "--json") == 2
+    captured = capsys.readouterr()
+    assert "GIT_DIR" in captured.err and "private-repository" not in captured.err
+    assert "not a git checkout" not in captured.out + captured.err
+    assert (_notes(root).read_bytes() if _notes(root).exists() else None) == before
+    assert not _ledger_file(root).exists()
+
+
 def test_dry_run_then_load_from_a_folder(root: Path, outside, capsys) -> None:
     folder, write = outside
     write([_line("alpha"), _line("beta")])

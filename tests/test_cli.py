@@ -400,7 +400,9 @@ def test_status_json_schema(
     assert rc == 0
     payload = _json.loads(capsys.readouterr().out)
     # Required top-level keys
-    assert payload["root"] == str(store_root)
+    assert "root" not in payload and "project_id" not in payload
+    assert _run(["status", "--json", "--show-personal"], store_root) == 0
+    assert _json.loads(capsys.readouterr().out)["root"] == str(store_root)
     assert payload["session_id"]
     assert payload["message_count"] == 1
     assert payload["stale_threshold_seconds"] == 60.0
@@ -414,9 +416,19 @@ def test_status_json_schema(
         assert a["stale"] is None
         # cursor is None until something ack'd
         assert a["cursor"] is None
+        assert "capacity" not in a
     # beta got the message, so beta is unread=1
     beta = next(a for a in payload["agents"] if a["name"] == "beta")
     assert beta["unread"] == 1
+    from agenttalk import capacity as capmod
+    Store(store_root).write_capacity(
+        "alpha", capmod.CapacitySnapshot.unknown("alpha", account="codex:test:home-12345678").to_dict()
+    )
+    assert _run(["status", "--json"], store_root) == 0
+    rows = {a["name"]: a for a in _json.loads(capsys.readouterr().out)["agents"]}
+    assert set(rows["alpha"]["capacity"]) == {"state", "observed_at", "reason", "account_group"}
+    assert rows["alpha"]["capacity"]["account_group"] == ["alpha"]
+    assert "capacity" not in rows["beta"]
 
 
 def test_status_json_includes_heartbeat_when_set(
@@ -1500,7 +1512,7 @@ def test_drain_consumes_and_advances_to_newest(
     rc = _run(["drain", "--for", "beta"], store_root)
     assert rc == 0
     out = capsys.readouterr().out
-    assert "one" in out and "two" in out
+    assert "one" in out.split("\n") and "two" in out.split("\n")
     assert store.cursor("beta") == m2.id
     # A second drain has nothing left to consume.
     rc = _run(["drain", "--for", "beta"], store_root)
@@ -1587,22 +1599,23 @@ def test_drain_limit_pages_visible_messages_with_control_interleaving(
     store_root: Path,
     capsys: pytest.CaptureFixture,
 ) -> None:
-    store.send(sender="alpha", recipient="beta", body="before", kind="composing")
+    before = store.send(sender="alpha", recipient="beta", body="before", kind="composing")
     first = store.send(sender="alpha", recipient="beta", body="one", kind="message")
-    store.send(sender="alpha", recipient="beta", body="between", kind="composing")
+    between = store.send(sender="alpha", recipient="beta", body="between", kind="composing")
     second = store.send(sender="alpha", recipient="beta", body="two", kind="message")
     trailing = store.send(sender="alpha", recipient="beta", body="after", kind="composing")
 
     assert _run(["drain", "--for", "beta", "-n", "1"], store_root) == 0
     first_page = capsys.readouterr().out
-    assert "one" in first_page and "two" not in first_page
-    assert "before" not in first_page and "between" not in first_page
+    # a page also prints the message id, whose random end can spell a short body word (#795): absence is by id
+    assert "one" in first_page and first.id in first_page and second.id not in first_page
+    assert before.id not in first_page and between.id not in first_page
     assert store.cursor("beta") == first.id
 
     assert _run(["drain", "--for", "beta", "--limit", "1"], store_root) == 0
     second_page = capsys.readouterr().out
-    assert "two" in second_page and "one" not in second_page
-    assert "between" not in second_page and "after" not in second_page
+    assert "two" in second_page and second.id in second_page and first.id not in second_page
+    assert between.id not in second_page and trailing.id not in second_page
     assert store.cursor("beta") == second.id
 
     assert _run(["drain", "--for", "beta", "--quiet"], store_root) == 0
@@ -1643,12 +1656,12 @@ def test_recv_limit_peeks_one_message_without_advancing(
     capsys: pytest.CaptureFixture,
 ) -> None:
     store.send(sender="alpha", recipient="beta", body="one", kind="message")
-    store.send(sender="alpha", recipient="beta", body="two", kind="message")
+    second = store.send(sender="alpha", recipient="beta", body="two", kind="message")
 
     assert _run(["recv", "--for", "beta", "--limit", "1"], store_root) == 0
 
     output = capsys.readouterr().out
-    assert "one" in output and "two" not in output
+    assert "one" in output and second.id not in output  # by id: the printed id can spell "two" (#795)
     assert store.cursor("beta") == ""
 
 
@@ -1712,7 +1725,7 @@ def test_recv_hint_fires_on_plain_peek(
     rc = _run(["recv", "--for", "beta"], store_root)
     assert rc == 0
     captured = capsys.readouterr()
-    assert "one" in captured.out
+    assert "one" in captured.out.split("\n")
     assert "hint:" in captured.err
     assert "drain" in captured.err
     assert store.cursor("beta") == ""  # peek did not move the cursor
@@ -1848,15 +1861,361 @@ def test_status_warns_never_acked_unread(
     store_root: Path,
     capsys: pytest.CaptureFixture,
 ) -> None:
-    """An agent with unread but cursor=(none) is flagged as never-acked."""
+    """An agent that has run (it has a heartbeat) with unread but cursor=(none) is flagged as never-acked."""
+    store.write_heartbeat("beta")
     store.send(sender="alpha", recipient="beta", body="one", kind="message")
     capsys.readouterr()
     rc = _run(["status"], store_root)
     assert rc == 0
     out = capsys.readouterr().out
-    assert "WARN" in out
+    assert f"WARN:       {_OLD}" in out.split("\n")
     assert "never acked" in out
     assert "drain --for beta" in out
+    # #726: the advice says what drain does and who should run it, not that it is a repair anyone can run
+    assert "reads and consumes the messages for whoever runs it" in out
+    assert "only beta itself, or someone who will hand the messages on, should run it" in out
+    assert "to consume + advance" not in out
+
+
+# ----------------------------- #716: no recorded sign of running is not proof that a seat never ran
+
+# Plain `recv` without --ack leaves no heartbeat, waiting or health file, so a seat that peeks looks exactly like a
+# seat that never started, and there are other ways to the same state. With no sign at all the warning says what is
+# known and gives the causes as examples, and says what `drain` does.
+_NO_SIGN = (
+    "beta: 1 unread, no saved acknowledgement (no cursor) and no recorded sign that it has run. Possible causes "
+    "include: it has not started yet; it reads with `recv` without --ack; its records were moved or removed. "
+    "`agenttalk drain --for beta` reads and consumes the messages for whoever runs it, so only beta itself, or "
+    "someone who will hand the messages on, should run it."
+)
+# What the recorded-sign rule says for a seat that has run. The selection rule is the same as ever; since #726 the
+# advice says what `drain` does and who should run it, as the line for a seat with no sign does.
+_OLD = (
+    "beta: 1 unread but cursor=(none) \u2014 never acked. It is likely peeking with `recv`. "
+    "`agenttalk drain --for beta` reads and consumes the messages for whoever runs it, so only beta itself, or "
+    "someone who will hand the messages on, should run it."
+)
+# #726: a capacity snapshot is shown in the seat's row but is not counted as a sign that the seat ran.
+_CAPACITY_NOTE = (
+    " Its capacity snapshot is not counted as a sign that it ran, because anyone can publish one for a seat "
+    "(`agenttalk capacity refresh --for beta`)."
+)
+_DEFINITELY_NOT_STARTED = "has not started yet. Start it to read them"
+
+
+def _beta_warnings(store: Store, store_root: Path, capsys: pytest.CaptureFixture) -> tuple[list[str], str]:
+    """The `status --json` warnings that name beta, and the plain `status` output."""
+    capsys.readouterr()
+    assert _run(["status", "--json"], store_root) == 0
+    warnings = [w for w in json.loads(capsys.readouterr().out)["warnings"] if w.startswith("beta:")]
+    assert _run(["status"], store_root) == 0
+    return warnings, capsys.readouterr().out
+
+
+def test_status_a_seat_with_no_recorded_sign_gets_the_wording_that_is_true_both_ways(
+    store: Store, store_root: Path, capsys: pytest.CaptureFixture
+) -> None:
+    """No heartbeat, waiting or health file and nothing sent: it may not have started, or it may be a `recv` peeker."""
+    store.send(sender="alpha", recipient="beta", body="one", kind="message")
+
+    warnings, out = _beta_warnings(store, store_root, capsys)
+
+    assert warnings == [_NO_SIGN]
+    assert _NO_SIGN in out and _DEFINITELY_NOT_STARTED not in out
+    assert "either" not in out  # no invented either/or: the causes are examples
+    assert "reads and consumes the messages for whoever runs it" in out
+
+
+def test_status_a_real_recv_peeker_is_never_told_it_has_not_started(
+    store: Store, store_root: Path, capsys: pytest.CaptureFixture
+) -> None:
+    """The reviewer's case: beta reads its message with plain `recv` (no --ack), which leaves no sign at all."""
+    store.send(sender="alpha", recipient="beta", body="one", kind="message")
+    assert _run(["recv", "--for", "beta"], store_root) == 0
+    assert not store.cursor("beta") and store.read_heartbeat("beta") is None
+
+    warnings, out = _beta_warnings(store, store_root, capsys)
+
+    assert warnings == [_NO_SIGN]
+    assert _DEFINITELY_NOT_STARTED not in out and "drain --for beta" in out
+
+
+def test_status_a_sent_message_that_moved_to_dead_letter_never_makes_a_definite_not_started(
+    store: Store, store_root: Path, capsys: pytest.CaptureFixture
+) -> None:
+    """Beta's own valid message left the live store (alpha dead-lettered it): the history is unknown, not empty."""
+    sent = store.send(sender="beta", recipient="alpha", body="hello", kind="message")
+    store.dead_letter(
+        "alpha",
+        {"id": sent.id, "from": "beta", "to": "alpha", "subject": "", "kind": "message", "request_id": None},
+        reason="test",
+        failure_class="test",
+        at="2026-11-09T00:00:00Z",
+    )
+    store.send(sender="alpha", recipient="beta", body="one", kind="message")
+
+    warnings, out = _beta_warnings(store, store_root, capsys)
+
+    # Beta did start and never called recv, so neither "not started" nor "reads with recv" is the whole story: the
+    # line says what is known, and "records were moved or removed" is one of its examples.
+    assert warnings == [_NO_SIGN] and "Possible causes include" in warnings[0] and "either" not in warnings[0]
+    assert "records were moved or removed" in warnings[0] and _DEFINITELY_NOT_STARTED not in out
+
+
+@pytest.mark.parametrize("marker", ["heartbeat", "waiting"])
+@pytest.mark.parametrize("how", ["empty", "corrupt", "unreadable"])
+def test_status_a_heartbeat_or_waiting_file_that_cannot_be_read_is_never_a_definite_not_started(
+    store: Store,
+    store_root: Path,
+    capsys: pytest.CaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    marker: str,
+    how: str,
+) -> None:
+    path = store.state_dir / f"beta.{marker}"
+    path.write_text("" if how == "empty" else "[1, 2" if how == "corrupt" else "2026-11-09T10:00:00Z", encoding="utf-8")
+    if how == "unreadable":
+        real = Path.read_text
+
+        def read(self: Path, *args, **kwargs):
+            if self == path:
+                raise PermissionError(13, "held by another program", str(self))
+            return real(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", read)
+    store.send(sender="alpha", recipient="beta", body="one", kind="message")
+
+    warnings, out = _beta_warnings(store, store_root, capsys)
+
+    assert len(warnings) == 1 and "never acked" in warnings[0] and _DEFINITELY_NOT_STARTED not in out
+
+
+@pytest.mark.parametrize("sign", ["heartbeat", "health-record", "sent-a-message"])
+def test_status_a_seat_that_has_run_but_never_acked_keeps_the_old_warning(
+    store: Store, store_root: Path, capsys: pytest.CaptureFixture, sign: str
+) -> None:
+    if sign == "heartbeat":
+        store.write_heartbeat("beta")
+    elif sign == "health-record":
+        store.write_health("beta", {"agenttalk_version": "0.104.0"})
+    else:
+        store.send(sender="beta", recipient="alpha", body="hello", kind="message")
+    store.send(sender="alpha", recipient="beta", body="one", kind="message")
+
+    warnings, out = _beta_warnings(store, store_root, capsys)
+
+    assert warnings == [_OLD] and "not started" not in out
+
+
+@pytest.mark.parametrize(
+    "damage", ["empty-heartbeat", "garbage-heartbeat", "naive-heartbeat", "garbage-waiting", "garbage-health"]
+)
+def test_status_a_damaged_sign_of_running_still_counts_as_running(
+    store: Store, store_root: Path, capsys: pytest.CaptureFixture, damage: str
+) -> None:
+    """A torn or odd file reads as nothing, but it is still a file the seat wrote: never say "not started" on doubt."""
+    marker, content = {
+        "empty-heartbeat": ("heartbeat", ""),
+        "garbage-heartbeat": ("heartbeat", "not a time"),
+        "naive-heartbeat": ("heartbeat", "2026-11-09T10:00:00"),
+        "garbage-waiting": ("waiting", "{"),
+        "garbage-health": ("health.json", "["),
+    }[damage]
+    path = store.state_dir / f"beta.{marker}"
+    path.write_text(content, encoding="utf-8")
+    store.send(sender="alpha", recipient="beta", body="one", kind="message")
+
+    warnings, out = _beta_warnings(store, store_root, capsys)
+
+    assert len(warnings) == 1 and "never acked" in warnings[0] and "not started" not in out
+
+
+@pytest.mark.parametrize(
+    "content",
+    ["2026-11-10T01", "zzz", "\x00\x00", " ", "\n", "\t", "\r\n", "\u2003"],
+    ids=["truncated", "garbage", "nul", "space", "newline", "tab", "crlf", "unicode-space"],
+)
+def test_status_a_torn_nonempty_cursor_file_is_a_sign_of_running(
+    store: Store, store_root: Path, capsys: pytest.CaptureFixture, content: str
+) -> None:
+    """`Store.cursor()` reads a truncated or blank cursor as "" on purpose, but a nonempty file (whitespace
+    included: only a zero-byte file is the sentinel the store writes) is something a seat wrote."""
+    (store.state_dir / "beta.cursor").write_bytes(content.encode("utf-8"))
+    assert store.cursor("beta") == ""
+    store.send(sender="alpha", recipient="beta", body="one", kind="message")
+
+    warnings, out = _beta_warnings(store, store_root, capsys)
+
+    assert warnings == [_OLD] and "Possible causes" not in out
+
+
+def _deny_reading(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
+    """Reading ``path`` fails as under a Windows sharing lock or a changed permission; its size stays visible."""
+    real = Path.read_text
+
+    def read(self: Path, *args, **kwargs):
+        if self == path:
+            raise PermissionError(13, "held by another program", str(self))
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read)
+
+
+def test_status_an_unreadable_nonempty_cursor_file_is_a_sign_of_running(
+    store: Store, store_root: Path, capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = store.state_dir / "beta.cursor"
+    path.write_bytes(b"2026-11-10T01")  # something a seat wrote
+    _deny_reading(monkeypatch, path)
+    store.send(sender="alpha", recipient="beta", body="one", kind="message")
+
+    warnings, _out = _beta_warnings(store, store_root, capsys)
+
+    assert warnings == [_OLD]
+
+
+def test_status_an_unreadable_zero_byte_cursor_file_is_the_stores_own_sentinel_and_no_sign(
+    store: Store, store_root: Path, capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#726: `Store.init()` writes a zero-byte cursor file for every new seat. When a brief lock or a changed
+    permission stops it being read, its size still says nothing was ever written there: a seat that never started is
+    told the careful wording, not that it is "likely peeking"."""
+    path = store.state_dir / "beta.cursor"
+    assert path.stat().st_size == 0
+    _deny_reading(monkeypatch, path)
+    store.send(sender="alpha", recipient="beta", body="one", kind="message")
+
+    warnings, out = _beta_warnings(store, store_root, capsys)
+
+    assert warnings == [_NO_SIGN] and "likely peeking" not in out
+
+
+def test_status_a_cursor_file_that_can_neither_be_read_nor_measured_stays_a_sign(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With nothing known about the file, the older, more cautious wording is kept."""
+    path = store.state_dir / "beta.cursor"
+    _deny_reading(monkeypatch, path)
+    real = Path.stat
+
+    def stat(self: Path, *args, **kwargs):
+        if self == path:
+            raise PermissionError(13, "no access", str(self))
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat)
+
+    assert cli._seat_left_a_sign(store, "beta", None) is True
+
+
+@pytest.mark.parametrize("state", ["empty-sentinel", "missing-file"])
+def test_status_an_empty_or_missing_cursor_file_is_no_sign(
+    store: Store, store_root: Path, capsys: pytest.CaptureFixture, state: str
+) -> None:
+    """The store writes an empty cursor file for every new seat; that, or no file, is no cursor and no sign."""
+    path = store.state_dir / "beta.cursor"
+    if state == "missing-file":
+        path.unlink()
+    else:
+        assert path.read_text(encoding="utf-8") == ""
+    store.send(sender="alpha", recipient="beta", body="one", kind="message")
+
+    warnings, _out = _beta_warnings(store, store_root, capsys)
+
+    assert warnings == [_NO_SIGN]
+
+
+_SNAPSHOT = {
+    "source_agent": "beta",
+    "observed_at": "2026-11-11T00:00:00Z",
+    "source": "unknown",
+    "confidence": "unknown",
+    "reason": "claude_seat_source_unknown",
+    "schema_version": 2,
+}
+
+
+def test_status_a_seat_with_only_a_capacity_snapshot_is_told_why_it_still_counts_as_no_sign(
+    store: Store, store_root: Path, capsys: pytest.CaptureFixture
+) -> None:
+    """#726: `agenttalk capacity refresh --for beta` leaves a snapshot that `status` shows in beta's row, but anyone
+    can publish it for a seat, so it is not a sign that beta ran. The line says so instead of contradicting the row."""
+    store.write_capacity("beta", dict(_SNAPSHOT))
+    store.send(sender="alpha", recipient="beta", body="one", kind="message")
+
+    warnings, out = _beta_warnings(store, store_root, capsys)
+
+    assert warnings == [_NO_SIGN + _CAPACITY_NOTE]
+    assert "capacity=unknown(claude_seat_source_unknown)" in out  # the row still shows the snapshot it names
+
+
+@pytest.mark.parametrize("reason,shown", [
+    ("claude_source_not_configured", "no reading yet"),
+    ("claude_seat_source_unknown", "claude_seat_source_unknown"),
+    (None, "no signal"),
+    (["not", "text"], "['not', 'text']"),
+    ("line" + chr(10) + "break", "line" + chr(92) + "u000abreak"),  # a stored line break never starts a line
+])
+def test_status_shows_a_claude_seat_with_no_reading_yet_in_plain_words(
+    store: Store, store_root: Path, capsys: pytest.CaptureFixture, reason, shown
+) -> None:
+    """#824: a new Claude seat has no reading until its first turn, so the plain line says so instead of naming a
+    fault; every other reason is shown as it is, and `status --json` keeps the stored reason that programs read."""
+    store.write_capacity("beta", dict(_SNAPSHOT, reason=reason))
+    capsys.readouterr()
+
+    assert _run(["status", "--json"], store_root) == 0
+    beta = next(a for a in json.loads(capsys.readouterr().out)["agents"] if a["name"] == "beta")
+    assert _run(["status"], store_root) == 0
+    out = capsys.readouterr().out
+
+    assert beta["capacity"]["reason"] == reason
+    assert f"capacity=unknown({shown})" in out
+    assert reason != "claude_source_not_configured" or "claude_source_not_configured" not in out
+
+
+def test_status_a_seat_without_a_capacity_snapshot_gets_no_capacity_note(
+    store: Store, store_root: Path, capsys: pytest.CaptureFixture
+) -> None:
+    store.send(sender="alpha", recipient="beta", body="one", kind="message")
+
+    warnings, _out = _beta_warnings(store, store_root, capsys)
+
+    assert warnings == [_NO_SIGN] and "capacity" not in warnings[0]
+
+
+def test_status_a_seat_with_a_capacity_snapshot_and_a_real_sign_keeps_the_ran_wording(
+    store: Store, store_root: Path, capsys: pytest.CaptureFixture
+) -> None:
+    store.write_capacity("beta", dict(_SNAPSHOT))
+    store.write_heartbeat("beta")
+    store.send(sender="alpha", recipient="beta", body="one", kind="message")
+
+    warnings, _out = _beta_warnings(store, store_root, capsys)
+
+    assert warnings == [_OLD]
+
+
+@pytest.mark.parametrize("name", ["../ghost", "a/b", ".hidden", "x\n", ""])
+def test_status_a_name_that_is_not_a_safe_seat_name_is_not_looked_up_as_a_file(store: Store, name: str) -> None:
+    """A name is checked before it becomes part of a file name; one that fails counts as a sign (the older wording)."""
+    assert cli._seat_left_a_sign(store, name, None) is True
+    assert cli._seat_left_a_sign(store, "beta", None) is False  # a real seat with no files is still no sign
+
+
+@pytest.mark.parametrize("more_unread", [False, True], ids=["all-read", "new-unread"])
+def test_status_a_seat_that_has_acked_gets_neither_warning(
+    store: Store, store_root: Path, capsys: pytest.CaptureFixture, more_unread: bool
+) -> None:
+    first = store.send(sender="alpha", recipient="beta", body="one", kind="message")
+    store.set_cursor("beta", first.id)
+    if more_unread:
+        store.send(sender="alpha", recipient="beta", body="two", kind="message")
+
+    warnings, out = _beta_warnings(store, store_root, capsys)
+
+    assert warnings == []
+    assert "not started" not in out and "never acked" not in out and "peeking" not in out
 
 
 def test_status_json_exposes_warnings_and_waiting_keys(
@@ -1866,6 +2225,7 @@ def test_status_json_exposes_warnings_and_waiting_keys(
 ) -> None:
     """JSON gains `warnings` (top level) and `waiting`/`waiting_stale`
     (per agent) without dropping any pre-existing agent fields."""
+    store.write_heartbeat("beta")
     store.send(sender="alpha", recipient="beta", body="one", kind="message")
     capsys.readouterr()
     rc = _run(["status", "--json"], store_root)
@@ -3259,7 +3619,7 @@ def test_scoped_wait_wakes_rescinded_immediately(store_root: Path, capsys) -> No
     assert time.time() - t0 < 5  # immediate, not a timeout
     out = capsys.readouterr().out
     assert "RESCINDED" in out
-    assert "hold" in out
+    assert "hold" in out.split("\n")
 
 
 def test_scoped_wait_rescind_beats_kind_filter(store_root: Path) -> None:
@@ -3636,8 +3996,9 @@ def test_301_an_old_reading_is_shown_stale_by_capacity_and_status(
     assert "capacity" not in rows["beta"]
 
 
+@pytest.mark.parametrize("show_personal", [False, True])
 def test_301_r2_seats_on_one_account_each_show_their_own_row(
-    tmp_path: Path, capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch, show_personal: bool,
 ) -> None:
     from agenttalk import capacity as capmod
 
@@ -3646,20 +4007,134 @@ def test_301_r2_seats_on_one_account_each_show_their_own_row(
     now = datetime.now(timezone.utc)
     store = Store(tmp_path)
     for agent, used, plan, minutes in (("alpha", 12.0, "pro", 3), ("beta", 40.0, "plus", 1)):
-        snap = capmod.CapacitySnapshot.unknown(agent, account="codex:tester")
+        snap = capmod.CapacitySnapshot.unknown(agent, account="codex:tester:home-12345678")
         snap.source, snap.confidence, snap.plan_type = "codex_rollout", "observed", plan
         snap.observed_at = (now - timedelta(minutes=minutes)).isoformat(timespec="seconds")
         snap.primary_used_percent = used
         store.write_capacity(agent, snap.to_dict())
     capsys.readouterr()
 
-    assert cli.main(["--root", str(tmp_path), "capacity"]) == 0
+    assert cli.main(["--root", str(tmp_path), "capacity", *(["--show-personal"] if show_personal else [])]) == 0
     out = capsys.readouterr().out
-    assert out.count("codex account of OS user tester") == 1 and "2 seats: alpha, beta" in out
+    header = "  codex account of OS user tester (home-12345678), 2 seats: alpha, beta" if show_personal else (
+        "  codex account, 2 seats: alpha, beta")
+    assert header in out.splitlines()
     rows = {line.split()[0]: line for line in out.splitlines() if line.startswith("    ")}
     assert "12% used" in rows["alpha"] and "plan=pro" in rows["alpha"] and "3min ago" in rows["alpha"]
     assert "40% used" in rows["beta"] and "plan=plus" in rows["beta"] and "1min ago" in rows["beta"]
     assert out.index("    beta") < out.index("    alpha")          # newest first
+
+
+def test_616_capacity_account_display_privacy_and_grouping(tmp_path: Path, capsys, monkeypatch) -> None:
+    from agenttalk import capacity as capmod
+
+    monkeypatch.setattr(capmod.getpass, "getuser", lambda: "invented-login")
+    cli.main(["init", "--path", str(tmp_path), "--agents", "beta,alpha,gamma,legacy,empty"])
+    store = Store(tmp_path)
+    read_all = Store.read_all_capacities
+    monkeypatch.setattr(Store, "read_all_capacities", lambda self: dict(reversed(list(read_all(self).items()))))
+    first = capmod.account_key("codex", tmp_path / "invented-home-one")
+    second = capmod.account_key("codex", tmp_path / "invented-home-two")
+    for agent, account in (("alpha", first), ("beta", first), ("gamma", second), ("legacy", None)):
+        snapshot = capmod.CapacitySnapshot.unknown(agent, account=account).to_dict()
+        if account is None:
+            snapshot.pop("account")
+            snapshot.pop("schema_version")
+        store.write_capacity(agent, snapshot)
+    capsys.readouterr()
+
+    assert cli.main(["--root", str(tmp_path), "capacity"]) == 0
+    out = capsys.readouterr().out
+    assert "invented-login" not in out and "home-" not in out
+    headers = [line for line in out.splitlines() if line.startswith("  codex account,")]
+    assert len(headers) == 2
+    assert set(headers) == {"  codex account, 2 seats: alpha, beta", "  codex account, 1 seat: gamma"}
+    assert any(line.startswith("  legacy") for line in out.splitlines())
+
+    assert cli.main(["--root", str(tmp_path), "capacity", "--show-personal"]) == 0
+    out = capsys.readouterr().out
+    first_header = f"  codex account of OS user invented-login ({first.rsplit(':', 1)[1]}), 2 seats: alpha, beta"
+    second_header = f"  codex account of OS user invented-login ({second.rsplit(':', 1)[1]}), 1 seat: gamma"
+    assert first_header in out.splitlines()
+    assert second_header in out.splitlines()
+    assert store.read_capacity("alpha")["account"] == first
+
+    assert cli.main(["--root", str(tmp_path), "status", "--json"]) == 0
+    output = capsys.readouterr().out
+    assert "invented-login" not in output and "home-" not in output
+    rows = {row["name"]: row for row in json.loads(output)["agents"]}
+    assert rows["alpha"]["capacity"]["account_group"] == ["alpha", "beta"]
+    assert rows["beta"]["capacity"]["account_group"] == ["alpha", "beta"]
+    assert rows["gamma"]["capacity"]["account_group"] == ["gamma"]
+    assert "account_group" not in rows["legacy"]["capacity"]
+    assert all("account" not in row["capacity"] for row in rows.values() if "capacity" in row)
+    assert "capacity" not in rows["empty"]
+
+    assert cli.main(["--root", str(tmp_path), "status", "--json", "--show-personal"]) == 0
+    shown = {row["name"]: row for row in json.loads(capsys.readouterr().out)["agents"]}
+    for agent, account in (("alpha", first), ("beta", first), ("gamma", second), ("legacy", None)):
+        expected = dict(rows[agent]["capacity"])
+        expected.pop("account_group", None)
+        expected["account"] = account
+        assert shown[agent]["capacity"] == expected
+    assert "capacity" not in shown["empty"]
+
+
+@pytest.mark.parametrize("command", ["capacity", "status"])
+@pytest.mark.parametrize("account", [["invented-login"], "invented-login", "invented-login:x:home-1",
+                                     "inventedlogin:x:home-12345678"])
+def test_867_malformed_account_list_does_not_expose_login(tmp_path: Path, capsys, command, account) -> None:
+    from agenttalk import capacity as capmod
+
+    assert cli.main(["init", "--path", str(tmp_path), "--agents", "alpha"]) == 0
+    snapshot = capmod.CapacitySnapshot.unknown("alpha").to_dict()
+    snapshot["account"] = account
+    Store(tmp_path).write_capacity("alpha", snapshot)
+    capsys.readouterr()
+
+    assert cli.main(["--root", str(tmp_path), command, *(["--json"] if command == "status" else [])]) == 0
+    output = capsys.readouterr().out
+    assert "invented-login" not in output and "inventedlogin" not in output
+    if command == "status":
+        row = json.loads(output)["agents"][0]["capacity"]
+        assert "account" not in row and "account_group" not in row
+        assert cli.main(["--root", str(tmp_path), "status", "--json", "--show-personal"]) == 0
+        shown = json.loads(capsys.readouterr().out)["agents"][0]["capacity"]
+        assert shown["account"] == account
+    else:
+        assert cli.main(["--root", str(tmp_path), "capacity", "--show-personal"]) == 0
+        explicit = capsys.readouterr().out
+        assert "invented-login" in explicit or "inventedlogin" in explicit
+
+
+@pytest.mark.parametrize("provider", ["claude", "codex", "ovh-qwen"])
+def test_867_supported_account_keys_are_grouped(tmp_path: Path, capsys, monkeypatch, provider) -> None:
+    from agenttalk import capacity as capmod
+
+    monkeypatch.setattr(capmod.getpass, "getuser", lambda: "invented-login")
+    assert cli.main(["init", "--path", str(tmp_path), "--agents", "alpha"]) == 0
+    account = capmod.account_key(provider, tmp_path)
+    Store(tmp_path).write_capacity("alpha", capmod.CapacitySnapshot.unknown("alpha", account=account).to_dict())
+    capsys.readouterr()
+    assert cli.main(["--root", str(tmp_path), "capacity"]) == 0
+    assert f"{provider} account, 1 seat: alpha" in capsys.readouterr().out
+    assert cli.main(["--root", str(tmp_path), "status", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["agents"][0]["capacity"]["account_group"] == ["alpha"]
+
+
+def test_867_status_show_personal_help(capsys) -> None:
+    with pytest.raises(SystemExit) as result:
+        cli.main(["status", "--help"])
+    assert result.value.code == 0
+    text = " ".join(capsys.readouterr().out.split())
+    assert "operating-system login" in text and "folder fingerprint" in text
+
+
+def test_616_capacity_show_personal_help(capsys) -> None:
+    with pytest.raises(SystemExit) as result:
+        cli.main(["capacity", "--help"])
+    assert result.value.code == 0
+    assert "operating-system login name" in capsys.readouterr().out
 
 
 def test_301_r2_an_expired_reading_is_never_shown_as_current(
@@ -3765,10 +4240,27 @@ def test_301_capacity_says_when_the_claude_source_is_not_configured(
     rc = cli.main(["--root", str(tmp_path), "capacity", "refresh", "--for", "alpha",
                    "--source", "claude", "--statusline-path", str(tmp_path / "nope.json")])
     assert rc == 0
-    assert "Claude capacity source not configured" in capsys.readouterr().out
+    no_reading_yet = ("no Claude reading yet: no rate-limit event from the seat's turns so far and no status-line "
+                      "dump. A new seat usually gets one after its first turn. If it stays this way after turns, "
+                      "set up a status line")
+    assert no_reading_yet in capsys.readouterr().out  # #824: worded as "not yet", not as a fault
     assert cli.main(["--root", str(tmp_path), "capacity"]) == 0
-    assert "Claude capacity source not configured" in capsys.readouterr().out
+    assert f"budget unknown ({no_reading_yet})" in capsys.readouterr().out
+    assert Store(tmp_path).read_capacity("alpha")["reason"] == "claude_source_not_configured"
 
+
+
+@pytest.mark.parametrize("reason", [["not", "text"], {"a": 1}, "line" + chr(10) + "break", None])
+def test_capacity_table_survives_a_stored_reason_it_does_not_know(
+    tmp_path: Path, capsys: pytest.CaptureFixture, reason,
+) -> None:
+    """#824: the reason comes from a file anyone can edit; a list or an object used to crash `agenttalk capacity`."""
+    cli.main(["init", "--path", str(tmp_path), "--agents", "alpha,beta"])
+    Store(tmp_path).write_capacity("beta", dict(_SNAPSHOT, reason=reason))
+    capsys.readouterr()
+
+    assert cli.main(["--root", str(tmp_path), "capacity"]) == 0
+    assert "budget unknown (no readable signal on its side)" in capsys.readouterr().out
 
 # --------------------------------------- roster set-operator-facing (T012)
 
@@ -5332,3 +5824,286 @@ def test_backup_refuses_uninitialized_store(
     empty_root = tmp_path / "never-initialized"
     empty_root.mkdir()
     _run_expect_exit(["backup"], empty_root, 2)
+
+@pytest.mark.parametrize("signing", [False, True])
+@pytest.mark.parametrize("as_json", [False, True])
+@pytest.mark.parametrize("home_style", ["windows", "unix"])
+def test_870_status_hides_personal_paths_and_recovers(tmp_path, capsys, monkeypatch, signing, as_json, home_style):
+    import copy
+
+    home = tmp_path / ("Users" if home_style == "windows" else "home") / "invented-login"
+    # LOCALAPPDATA is a Windows folder: status reads it only on Windows, so off Windows the
+    # path holds no login and is expected to stay as it is.
+    local_owner = "invented-login" if os.name == "nt" else "shared"
+    local = tmp_path / "outside" / local_owner / "appdata"
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    assert cli.main(["init", "--path", str(tmp_path / "store"), "--agents", "alpha"]) == 0
+    capsys.readouterr()
+    pid = "invented-project-id"
+    path = str(home / "some" / "file")
+    alt = path.replace("\\", "/")
+    local_path = str(local / "file")
+    payload = {
+        "root": str(home / "project"), "session_id": "session", "project_id": pid,
+        "signing_enforced": signing, "message_count": 0, "invalid_messages": [{"id": "bad", "reason": path}],
+        "agents": [], "warnings": [alt, local_path], "lead_chat": {"request_id": "req", "detail": path},
+        "powershell_host": {"status": "ok", "edition": "Core", "version": {"major": 7}, "age_seconds": 1,
+                            "path": path, "identity": {"final_path": path}, "project_id": pid,
+                            "warning": local_path, "future": path},
+    }
+    if signing:
+        payload["hmac_key"] = {"path": str(home / pid), "exists": True, "readable": True,
+                               "mode_warning": path, "in_project_dir": False}
+    monkeypatch.setattr(cli, "_gather_status", lambda store: copy.deepcopy(payload))
+    monkeypatch.setattr(Store, "legacy_config_project_id", lambda self: pid)
+    args = ["--root", str(tmp_path / "store"), "status", *(["--json"] if as_json else [])]
+    assert cli.main(args) == 0
+    default = capsys.readouterr().out
+    assert "invented-login" not in default and pid not in default
+    assert "<home>" in default
+    assert ("<localappdata>" in default) is (os.name == "nt")
+    if as_json:
+        data = json.loads(default)
+        assert "root" not in data and "project_id" not in data
+        assert set(data["powershell_host"]) == {"status", "edition", "version", "age_seconds", "warning"}
+        assert data["lead_chat"]["detail"].startswith("<home>")
+        if signing:
+            assert "path" not in data["hmac_key"]
+    else:
+        assert "root:       (hidden; add --show-personal" in default
+        assert "legacy project_id = (hidden; add --show-personal)" in default
+        if signing:
+            assert "path hidden; add --show-personal" in default
+    assert cli.main(args + ["--show-personal"]) == 0
+    shown = capsys.readouterr().out
+    if as_json:
+        assert shown == json.dumps(payload, indent=2) + "\n"
+    else:
+        lines = [f"root:       {payload['root']}", "session_id: session", "agents:     ", "messages:   0",
+                 "operator:   0 operator question(s) pending", f"powershell: OK {path}",
+                 f"  warning:  {local_path}"]
+        if signing:
+            lines.extend([f"hmac:       enforced · key PROBLEM ({payload['hmac_key']['path']})",
+                          f"  warning:  {path}"])
+        lines.extend(["hmac:       NOTE: legacy fields in config.json are IGNORED",
+                      "            (enforcement is anchored to the per-user key file at the",
+                      "             PATH-DERIVED project_id, not to anything in config.json).",
+                      f"            legacy project_id = {pid}",
+                      "INVALID:    1 message failed schema/roster validation "
+                      "(see `agenttalk status --json` for details under invalid_messages[]; "
+                      "`agenttalk prune --invalid --dry-run` to inspect)",
+                      f"WARN:       {alt}", f"WARN:       {local_path}"])
+        assert shown == "\n".join(lines) + "\n"
+
+
+@pytest.mark.parametrize("command", ["status", "capacity"])
+def test_870_old_option_rejected(command, capsys, tmp_path):
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--root", str(tmp_path), command, "--show-account"])
+    assert exc.value.code == 2
+    capsys.readouterr()
+
+
+def test_870_web_status_keeps_project_and_key_values(tmp_path):
+    from agenttalk import signing, web
+
+    store = Store(tmp_path)
+    store.init(["alpha"])
+    data = web.status_payload(store)
+    assert data["project_root"] == str(store.root)
+    assert data["project_id"] == store.project_id()
+    assert data["hmac_key"]["path"] == signing.inspect_key(store.project_id(), store.root).to_dict()["path"]
+
+
+@pytest.mark.parametrize("platform,home,local,sample,expected", [
+    ("nt", r"C:\Users\Invented-Login", r"C:\Users\Invented-Login\AppData\Local",
+     "c:/users/invented-login/AppData/Local/file", "<home>/AppData/Local/file"),
+    ("nt", r"C:\Users\Invented-Login", r"D:\private\Invented-Login",
+     r"d:/PRIVATE/invented-login/file", "<localappdata>/file"),
+    ("posix", "/home/invented-login", "", "/home/invented-login/file", "<home>/file"),
+])
+def test_870_redaction_platform_paths(monkeypatch, platform, home, local, sample, expected):
+    with monkeypatch.context() as patch:
+        patch.setattr(cli.os, "name", platform)
+        patch.setattr(cli.os.path, "expanduser", lambda _: home)
+        patch.setenv("LOCALAPPDATA", local)
+        result = cli._status_redact_home(sample)
+    assert result == expected
+
+
+@pytest.mark.parametrize("signing", [False, True])
+@pytest.mark.parametrize("as_json", [False, True])
+def test_870_real_store_under_home(tmp_path, monkeypatch, capsys, signing, as_json):
+    from agenttalk import signing as signing_module
+
+    home = tmp_path / "invented-login"
+    root = home / "project"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("LOCALAPPDATA", str(home / "appdata"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / "config"))
+    assert cli.main(["init", "--path", str(root), "--agents", "alpha"]) == 0
+    store = Store(root)
+    pid = store.project_id()
+    if signing:
+        signing_module.init_key(pid)
+    capsys.readouterr()
+    args = ["--root", str(root), "status", *(["--json"] if as_json else [])]
+    assert cli.main(args) == 0
+    hidden = capsys.readouterr().out
+    assert "invented-login" not in hidden and pid not in hidden
+    assert cli.main(args + ["--show-personal"]) == 0
+    shown = capsys.readouterr().out
+    assert "invented-login" in shown
+    if as_json:
+        assert json.loads(shown)["project_id"] == pid
+    elif signing:
+        assert pid in shown
+
+
+def test_870_r1_damaged_key_hides_project_id(tmp_path, monkeypatch, capsys):
+    from agenttalk import signing
+
+    home = tmp_path / "invented-login"
+    root = home / "project"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("LOCALAPPDATA", str(home / "appdata"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / "config"))
+    assert cli.main(["init", "--path", str(root), "--agents", "alpha"]) == 0
+    store = Store(root)
+    pid = store.project_id()
+    key = signing.init_key(pid)
+    key.write_text("not-a-hex-key", encoding="utf-8")
+    capsys.readouterr()
+    args = ["--root", str(root), "status", "--json"]
+    assert cli.main(args) == 0
+    default = capsys.readouterr().out
+    assert pid not in default
+    assert "<project_id>" in json.loads(default)["hmac_key"]["key_error"]
+    assert cli.main(args + ["--show-personal"]) == 0
+    assert pid in json.loads(capsys.readouterr().out)["hmac_key"]["key_error"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX key permissions")
+@pytest.mark.parametrize("as_json", [False, True])
+def test_870_r1_key_mode_warning_hides_project_id(tmp_path, monkeypatch, capsys, as_json):
+    from agenttalk import signing
+
+    home = tmp_path / "invented-login"
+    root = home / "project"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / "config"))
+    assert cli.main(["init", "--path", str(root), "--agents", "alpha"]) == 0
+    pid = Store(root).project_id()
+    key = signing.init_key(pid)
+    key.chmod(0o644)
+    capsys.readouterr()
+    args = ["--root", str(root), "status", *(["--json"] if as_json else [])]
+    assert cli.main(args) == 0
+    output = capsys.readouterr().out
+    assert pid not in output and "<project_id>" in output
+    assert cli.main(args + ["--show-personal"]) == 0
+    assert pid in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_870_r1_exception_paths_hidden(tmp_path, monkeypatch, capsys, as_json):
+    home = tmp_path / "invented-login"
+    root = tmp_path / "project"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    assert cli.main(["init", "--path", str(root), "--agents", "alpha"]) == 0
+    capsys.readouterr()
+    original = cli._gather_status
+    detail = str(PermissionError(13, "invented failure", str(home / "secret.txt")))
+
+    def gather(store):
+        data = original(store)
+        data["warnings"].append(detail)
+        data["powershell_host"] = {"status": "error", "warning": detail}
+        return data
+
+    monkeypatch.setattr(cli, "_gather_status", gather)
+    args = ["--root", str(root), "status", *(["--json"] if as_json else [])]
+    assert cli.main(args) == 0
+    default = capsys.readouterr().out
+    assert "invented-login" not in default
+    if as_json:
+        data = json.loads(default)
+        assert "<home>" in data["warnings"][-1]
+        assert "<home>" in data["powershell_host"]["warning"]
+    else:
+        assert default.count("<home>") == 2
+    assert cli.main(args + ["--show-personal"]) == 0
+    assert "invented-login" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("platform,home,root,sample,expected", [
+    ("nt", r"C:\Users\invented-login", None, r"C:\Users\invented-login2\file",
+     r"C:\Users\invented-login2\file"),
+    ("nt", r"C:\Users\invented-login", None, r"C:\Users\invented-login.old\file",
+     r"C:\Users\invented-login.old\file"),
+    ("nt", r"C:\Users\invented-login", None, r"C:\Users\invented-loginX\file",
+     r"C:\Users\invented-loginX\file"),
+    ("nt", "C:\\", None, r"C:\Windows\file and D:\C:\x", r"C:\Windows\file and D:\C:\x"),
+    ("nt", "\\\\", None, "abc", "abc"),
+    ("nt", r"C:\Users\invented-login", None, r"under C:\Users\invented-login.", "under <home>."),
+    ("nt", r"C:\Users\invented-login", None, r"under C:\Users\invented-login, then D:", "under <home>, then D:"),
+    ("nt", r"C:\Users\invented-login", None, r"(home C:\Users\invented-login)", "(home <home>)"),
+    ("nt", r"C:\Users\invented-login", None, r"C:\Users\invented-login: access denied", "<home>: access denied"),
+    ("nt", r"C:\Users\invented-login", None, r"C:\Users\invented-login; retry", "<home>; retry"),
+    ("nt", r"C:\Users\invented-login", r"D:\invented-login-work", r"(D:\invented-login-work)", "(<root>)"),
+    ("posix", "/home/invented-login", None, "under /home/invented-login.", "under <home>."),
+])
+def test_870_r1_home_boundary_and_root(monkeypatch, platform, home, root, sample, expected):
+    with monkeypatch.context() as patch:
+        patch.setattr(cli.os, "name", platform)
+        patch.setattr(cli.os.path, "expanduser", lambda _: home)
+        patch.delenv("LOCALAPPDATA", raising=False)
+        result = cli._status_redact_home(sample, root=root)
+    assert result == expected
+
+
+def test_870_r2_root_home_keeps_local_and_project(monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setattr(cli.os, "name", "nt")
+        patch.setattr(cli.os.path, "expanduser", lambda _: "C:\\")
+        patch.setenv("USERPROFILE", "C:\\")
+        patch.setenv("LOCALAPPDATA", r"C:\Users\invented-login\AppData\Local")
+        result = cli._status_redact_home(
+            r"C:\Users\invented-login\AppData\Local\file and C:\project\file",
+            root=r"C:\project",
+        )
+    assert result == r"<localappdata>\file and <root>\file"
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_870_r1_project_root_outside_home_hidden(tmp_path, monkeypatch, capsys, as_json):
+    home = tmp_path / "invented-home"
+    root = tmp_path / "outside-project"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    assert cli.main(["init", "--path", str(root), "--agents", "alpha"]) == 0
+    capsys.readouterr()
+    original = cli._gather_status
+
+    def gather(store):
+        data = original(store)
+        data["warnings"].append(str(root / "file"))
+        return data
+
+    monkeypatch.setattr(cli, "_gather_status", gather)
+    args = ["--root", str(root), "status", *(["--json"] if as_json else [])]
+    assert cli.main(args) == 0
+    output = capsys.readouterr().out
+    assert "<root>" in output
+    if as_json:
+        assert "<root>" in json.loads(output)["warnings"][-1]
+    else:
+        assert str(root) not in output
+    assert cli.main(args + ["--show-personal"]) == 0
+    output = capsys.readouterr().out
+    assert str(root) in (json.loads(output)["warnings"][-1] if as_json else output)

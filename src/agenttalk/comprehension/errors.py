@@ -140,20 +140,22 @@ class ScanLockContended(ScanLockError):
 class VcsPrivacyRefused(ComprehensionError):
     """The private-store VCS-ignore disposition could not be proven before
     any plane output would be written (design, "Privacy and offline
-    enforcement"). Only the attended ``--acknowledge-unignored-private-
-    store`` action may proceed from here — this refusal fires BEFORE any
+    enforcement"). Where allowed, only the attended
+    ``--acknowledge-unignored-private-store`` action may proceed — this refusal fires BEFORE any
     lock or staging file exists, so refusing here leaves nothing to clean
     up."""
 
     reason_code = "comprehension_vcs_privacy_refused"
 
-    def __init__(self, detail: str, *, vcs_kind: str) -> None:
+    def __init__(self, detail: str, *, vcs_kind: str, acknowledge_allowed: bool = True) -> None:
         self.detail = detail
         self.vcs_kind = vcs_kind
-        super().__init__(
-            f"{self.reason_code}: {detail}; only an attended operator running "
-            "--acknowledge-unignored-private-store may proceed"
+        self.acknowledge_allowed = acknowledge_allowed
+        remedy = (
+            "; only an attended operator running --acknowledge-unignored-private-store may proceed"
+            if acknowledge_allowed else ""
         )
+        super().__init__(f"{self.reason_code}: {detail}{remedy}")
 
 
 class InvalidReadinessStateFilter(ComprehensionError):

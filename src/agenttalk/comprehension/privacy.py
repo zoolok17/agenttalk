@@ -60,6 +60,8 @@ import subprocess  # nosec B404 - invokes the real git binary for the VCS ignore
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from agenttalk.git_index_safety import excludes_file_reason, git_repository_override
+
 from .digests import root_binding_digest
 from .envelope import path_is_reparse_point_or_symlink
 from .errors import VcsPrivacyRefused
@@ -191,6 +193,10 @@ class PrivacyPreflightResult:
 
 
 def _run_git(root: Path, *args: str) -> subprocess.CompletedProcess | None:
+    override = git_repository_override()
+    if override is not None:
+        raise VcsPrivacyRefused(
+            f"{override} is set; clear it and run again", vcs_kind="git", acknowledge_allowed=False)
     try:
         return subprocess.run(  # noqa: S603,S607  # nosec B603 B607
             ["git", "-C", str(root), *args],
@@ -216,6 +222,10 @@ def _run_git_with_stdin(
     argument. A dedicated sibling to :func:`_run_git` rather than
     widening it for every caller - no other call site in this module
     needs to feed git anything over stdin at all."""
+    override = git_repository_override()
+    if override is not None:
+        raise VcsPrivacyRefused(
+            f"{override} is set; clear it and run again", vcs_kind="git", acknowledge_allowed=False)
     try:
         return subprocess.run(  # noqa: S603,S607  # nosec B603 B607
             ["git", "-C", str(root), *args],
@@ -294,6 +304,13 @@ def _check_ignore_one(root: Path, relative_path: str) -> tuple[bool, str | None]
     ``--stdin``, itself requiring the query path over NUL-terminated
     stdin rather than a command-line argument) - unambiguous regardless
     of what characters ``<source>`` itself contains."""
+    override = git_repository_override()
+    if override is not None:
+        raise VcsPrivacyRefused(
+            f"{override} is set; clear it and run again", vcs_kind="git", acknowledge_allowed=False)
+    reason = excludes_file_reason(root)
+    if reason:
+        raise VcsPrivacyRefused(reason, vcs_kind="git", acknowledge_allowed=False)
     result = _run_git_with_stdin(
         root, "check-ignore", "--no-index", "-v", "-z", "--stdin",
         input_text=relative_path + "\0",
@@ -465,6 +482,13 @@ def verify_store_ignored(
                     "location; refusing rather than trusting git's answer about a path "
                     "that does not denote where the content actually is", vcs_kind="git",
                 )
+    override = git_repository_override()
+    if override is not None:
+        raise VcsPrivacyRefused(
+            f"{override} is set; clear it and run again", vcs_kind="git", acknowledge_allowed=False)
+    reason = excludes_file_reason(root)
+    if reason:
+        raise VcsPrivacyRefused(reason, vcs_kind="git", acknowledge_allowed=False)
     result = _run_git(root, "ls-files", "--others", "--exclude-standard", "--", relative_store_dir)
     if result is None or result.returncode != 0:
         raise VcsPrivacyRefused(

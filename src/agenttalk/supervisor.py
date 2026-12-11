@@ -31,7 +31,8 @@ import os
 import re
 import shlex
 import shutil
-import subprocess  # nosec B404 - list2cmdline formats argv; no process is launched
+import stat
+import subprocess  # nosec B404 - executable probes use argument lists
 import sys
 import tempfile
 import time
@@ -56,9 +57,11 @@ from agenttalk.store import (
     validate_agent_name,
 )
 from agenttalk import powershell_host as psh
+from agenttalk import printed_commands as pc
 from agenttalk import supervisor_lifecycle as lifecycle
 from agenttalk import wrapper_runtime as runtime_obs
 from agenttalk import wrapper_logs as wrapper_log
+from agenttalk.wrapper.run import _NO_CHILD_WINDOW_ENV
 
 WRAPPER_LOG_GENERATIONS = wrapper_log.WRAPPER_LOG_GENERATIONS
 WRAPPER_LOG_MAX_BYTES = wrapper_log.WRAPPER_LOG_MAX_BYTES
@@ -374,7 +377,7 @@ def _validate_supervisor_state(value: object, *, source: str) -> dict:
 def _read_supervisor_json(path: Path, *, source: str) -> dict:
     try:
         value = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:  # #871: RecursionError = nested too deeply
         raise SupervisorPersistenceError(
             f"{source} is unreadable or invalid: {type(exc).__name__}"
         ) from exc
@@ -611,7 +614,7 @@ def load_supervisor_config(
             _validate_powershell_config_transport(powershell_transport_store, raw)
         try:
             value = json.loads(raw.decode("utf-8-sig"))
-        except (UnicodeDecodeError, ValueError) as exc:
+        except (UnicodeDecodeError, ValueError, RecursionError) as exc:  # #871: nested too deeply
             raise SupervisorPersistenceError(
                 f"supervisor config is unreadable or invalid: {type(exc).__name__}"
             ) from exc
@@ -788,6 +791,20 @@ _DIAGNOSTIC_COUNTERS = (
 # errors is exactly a qwen seat wrongly TOLD to use the PowerShell form).
 _REPLY_SHELLS = frozenset({"bash", "powershell"})
 _REPLY_SHELL_DEFAULT_BY_CLI = {"claude": "bash", "codex": "powershell", "qwen": "bash"}
+
+
+def resolve_draft_reply_shell(config: dict, cfg_agent: dict, *, cli: str, strict: bool = False) -> str | None:
+    """Resolve a known dialect for a ready draft command, preserving uncertainty."""
+    if strict:
+        return "bash"
+    for source in (cfg_agent, config):
+        if isinstance(source, dict) and "reply_shell" in source:
+            raw = source["reply_shell"]
+            if not isinstance(raw, str):
+                return None
+            normalized = raw.strip().lower()
+            return normalized if normalized in _REPLY_SHELLS else None
+    return _REPLY_SHELL_DEFAULT_BY_CLI.get(cli)
 
 
 def resolve_reply_shell(config: dict, cfg_agent: dict, *, cli: str) -> str:
@@ -1250,7 +1267,7 @@ def read_coordination_availability_observation(store: Store) -> tuple[dict, list
         if path.stat().st_size > _COORDINATION_AVAILABILITY_MAX_BYTES:
             raise ValueError("oversized")
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, json.JSONDecodeError):
+    except (OSError, ValueError, json.JSONDecodeError, RecursionError):
         return {}, [{"code": "availability_observation_invalid"}]
     if (
         not isinstance(raw, dict)
@@ -1793,7 +1810,7 @@ def read_coordination_barrier_observations(store: Store) -> tuple[list[dict], li
                 "last_observed_epoch": last_epoch,
                 "consecutive_blocked_polls": consecutive,
             })
-        except (OSError, TypeError, ValueError, json.JSONDecodeError):
+        except (OSError, TypeError, ValueError, json.JSONDecodeError, RecursionError):
             if len(problems) < _COORDINATION_MAX_DIAGNOSTICS:
                 problems.append({
                     "code": "restart_barrier_observation_invalid",
@@ -4718,6 +4735,14 @@ def _resolve_module_flag_index(
     return -1
 
 
+def _observed_module_flag_index(tokens: list[str], configured: object) -> int:
+    index = _resolve_module_flag_index(tokens, configured)
+    if index < 0 and tokens and tokens[0] == "-I":
+        index = _resolve_module_flag_index(tokens[1:], configured)
+        return index + 1 if index >= 0 else -1
+    return index
+
+
 def process_tree_operator_gap(
     *,
     status: object,
@@ -4959,6 +4984,10 @@ def _valid_launch_token(value: object, *, allow_empty: bool) -> str | None:
     return value
 
 
+def _launch_cli(row: dict, population: str) -> object:
+    return row.get("cli", "codex" if population == "ephemeral" else "claude")
+
+
 def _effective_launch_candidate(
     row: object,
     *,
@@ -4968,6 +4997,7 @@ def _effective_launch_candidate(
     session_args: Sequence[object] | None = None,
     request_id: str | None = None,
     lane_id: str | None = None,
+    source_checkout: bool | None = None,
 ) -> tuple[EffectiveLaunchCandidate | None, str | None]:
     """Build and admit one post-substitution launch candidate.
 
@@ -4985,8 +5015,7 @@ def _effective_launch_candidate(
         validated_agent = validate_agent_name(agent)
     except (TypeError, ValueError):
         return None, "the configured launch agent is invalid"
-    default_cli = "codex" if population == "ephemeral" else "claude"
-    cli = row.get("cli", default_cli)
+    cli = _launch_cli(row, population)
     if not isinstance(cli, str) or cli not in {"claude", "codex"}:
         return None, "the configured launch cli is invalid"
     # Ephemeral launch specs are intrinsically supervised one-shot wrappers;
@@ -5160,6 +5189,11 @@ def _effective_launch_candidate(
         nonce_insert_at = None
         child_argv = ()
 
+    if wrapped and python_module_dispatch and source_checkout is False:
+        argv.insert(0, "-I")
+        module_args_from = (module_args_from or 0) + 1
+        nonce_insert_at += 1
+
     effective_module_args_from = (
         _resolve_module_flag_index(argv, module_args_from)
         if wrapped and python_module_dispatch
@@ -5329,9 +5363,8 @@ def _ephemeral_recovery_environment(
         agenttalk_python = launch_agenttalk_python
     src_path = root_path / "src"
     src_on_pythonpath = (
-        (src_path / "agenttalk" / "__init__.py").is_file()
-        if launch_src_on_pythonpath is None
-        else launch_src_on_pythonpath
+        _read_recorded_source_mode(root_path / ".agenttalk" / "supervisor.ps1")
+        if launch_src_on_pythonpath is None else launch_src_on_pythonpath
     )
     codex_home = None
     if spec.get("cli") == "codex" and bool(spec.get("codex_home_isolation")):
@@ -5341,7 +5374,7 @@ def _ephemeral_recovery_environment(
         "AGENTTALK_PY": agenttalk_python,
         "PYTHONPATH_prepend": str(src_path) if src_on_pythonpath else None,
         "CODEX_HOME": codex_home,
-        "AGENTTALK_NO_CHILD_WINDOW": (
+        _NO_CHILD_WINDOW_ENV: (
             "1"
             if str(spec.get("window_style", "Hidden")).casefold() == "hidden"
             else None
@@ -5799,6 +5832,7 @@ def configured_detached_launch(
             root=root_text,
             request_id=request_id,
             lane_id=marker_lane,
+            source_checkout=bool(recovery_environment.get("PYTHONPATH_prepend")),
         )
         if launch_candidate is None:
             return None, launch_problem or (
@@ -5853,6 +5887,8 @@ def configured_detached_launch(
             population="regular",
             agent=agent,
             root=root_text,
+            source_checkout=(_read_recorded_source_mode(Path(root_text) / ".agenttalk" / "supervisor.ps1")
+                             if root_text is not None else None),
         )
         if launch_candidate is None:
             return None, launch_problem or "the configured launch is unavailable"
@@ -5899,7 +5935,7 @@ def configured_detached_launch(
             "AGENTTALK_PY": agenttalk_python,
             "supervisor_json_env_keys": env_keys,
         }
-        if root_text is not None and (Path(root_text) / "src" / "agenttalk").is_dir():
+        if root_text is not None and _read_recorded_source_mode(Path(root_text) / ".agenttalk" / "supervisor.ps1"):
             environment["PYTHONPATH_prepend"] = str(Path(root_text) / "src")
     rendered = subprocess.list2cmdline([executable, *args])
     rendered_utf16_units = len(rendered.encode("utf-16-le")) // 2 + 1
@@ -6067,6 +6103,9 @@ def active_ephemeral_one_shot_deliveries(
     return deliveries
 
 
+_workspace_damage_warned: set[tuple[str, str]] = set()
+
+
 def active_ephemeral_lane_workspaces(store: Store) -> dict[str, str] | None:
     """Return exact active lane-to-workspace bindings, or unavailable."""
     try:
@@ -6083,6 +6122,14 @@ def active_ephemeral_lane_workspaces(store: Store) -> dict[str, str] | None:
         try:
             lane_id = lane_mod.validate_lane_id(raw_lane_id)
         except (TypeError, ValueError, lane_mod.LaneError):
+            continue
+        try:
+            lane_mod.require_checkout_paths(row, lane_id=lane_id, root=store.root)
+        except lane_mod.LaneError as exc:
+            warning_key = (str(store.root), lane_id)
+            if warning_key not in _workspace_damage_warned:
+                _workspace_damage_warned.add(warning_key)
+                sys.stderr.write(f"agenttalk supervisor workspace map: {exc}\n")
             continue
         raw_path = row.get("worktree_path")
         if (
@@ -6109,7 +6156,7 @@ def _agenttalk_argv(command_line: object, module_args_from: object = None) -> li
     if first in _SHELL_HOSTS:
         return None
     if first in {"python", "python3", "py"}:
-        rel_index = _resolve_module_flag_index(tokens[1:], module_args_from)
+        rel_index = _observed_module_flag_index(tokens[1:], module_args_from)
         if rel_index < 0:
             return None
         return tokens[1 + rel_index + 2:]
@@ -6291,7 +6338,7 @@ def recognize_agenttalk_wrap_invocation(
             "shell_host",
         )
     if first in {"python", "python3", "py"}:
-        rel_index = _resolve_module_flag_index(tokens[1:], module_args_from)
+        rel_index = _observed_module_flag_index(tokens[1:], module_args_from)
         if rel_index < 0:
             incomplete_selector = tokens[-1] == "-m" or (
                 len(tokens) >= 2
@@ -8891,6 +8938,8 @@ def bootstrap_check(store: Store, *, now_epoch: float,
                     agent=name,
                 )
             else:
+                from agenttalk.ovh_gateway import MODEL_ALIAS
+
                 trust_class = cfg_agent.get("trust_class")
                 roster_trust = (cfg.get("trust_classes") or {}).get(name)
                 errors = []
@@ -8898,8 +8947,8 @@ def bootstrap_check(store: Store, *, now_epoch: float,
                     errors.append("cli must be claude")
                 if cfg_agent.get("wrapped") is not True:
                     errors.append("wrapped must be true")
-                if cfg_agent.get("model") != "Qwen3.8-27B":
-                    errors.append("model must be Qwen3.8-27B")
+                if cfg_agent.get("model") != MODEL_ALIAS:
+                    errors.append(f"model must be {MODEL_ALIAS}")
                 if trust_class != "external-worker" or roster_trust != "external-worker":
                     errors.append("supervisor and roster trust_class must be external-worker")
                 if cfg_agent.get("env"):
@@ -9576,8 +9625,8 @@ def _plan_one(name: str, rpt: dict, st: dict, config: dict, cfg_agent: dict,
             f"restart budget exhausted for {name}: {spent} without {window:.0f}s "
             f"of continuous health (budget {limit:.0f} per {window:.0f}s window); "
             "STOPPED relaunching until an audited "
-            f"`agenttalk request-restart --for {name}` (relaunch now) or "
-            f"`agenttalk request-restart --for {name} --clear-restart-budget` "
+            f"`{pc.cmd('agenttalk request-restart --for {n}', n=name)}` (relaunch now) or "
+            f"`{pc.cmd('agenttalk request-restart --for {n} --clear-restart-budget', n=name)}` "
             "(re-arm only)"
         )
 
@@ -9807,7 +9856,7 @@ def _plan_one(name: str, rpt: dict, st: dict, config: dict, cfg_agent: dict,
     if wrapped:
         remediation = (
             "agenttalk supervise --refresh-scripts; "
-            f"agenttalk request-restart --for {name}"
+            + pc.cmd("agenttalk request-restart --for {n}", n=name)
         )
         if not runtime_valid:
             return _result(
@@ -11393,6 +11442,7 @@ def attach_regular_launch_admissions(
     config: dict,
     *,
     root: str | Path,
+    source_checkout: bool | None = None,
     session_id_factory: Callable[[], str] | None = None,
 ) -> dict:
     """Attach exact typed launch artifacts to executable regular actions.
@@ -11455,6 +11505,7 @@ def attach_regular_launch_admissions(
             agent=str(agent),
             root=root,
             session_args=effective_session_args,
+            source_checkout=source_checkout,
         )
         decision["launch_admission"] = (
             candidate.artifact()
@@ -11599,6 +11650,7 @@ def prepare_launch_request(store: Store, state: dict, config: dict, request_id: 
             lane = (lanes_data.get("lanes") or {}).get(lane_id)
             if not isinstance(lane, dict):
                 raise lane_mod.LaneError(f"lane {lane_id!r} has no active provisioned worktree")
+            lane_mod.require_checkout_paths(lane, lane_id=lane_id, root=store.root)
             if lane.get("status") != lane_mod.STATUS_ACTIVE:
                 raise lane_mod.LaneError(f"lane {lane_id!r} is not active for launch")
             if not lane.get("worktree_path"):
@@ -11768,6 +11820,7 @@ def prepare_launch_request(store: Store, state: dict, config: dict, request_id: 
             root=store.root,
             request_id=request_id,
             lane_id=lane_id,
+            source_checkout=bool(spec["recovery_environment"].get("PYTHONPATH_prepend")),
         )
         if launch_candidate is None:
             raise eph.EphemeralError(
@@ -12800,6 +12853,7 @@ $cfgSha256 = $script:SupervisorConfigSha256
 # source checkout (prepend <root>/src to PYTHONPATH) vs a pip install.
 $AgenttalkPython = '__AGENTTALK_PYTHON__'
 $SrcOnPyPath = __SRC_ON_PYPATH__
+$AgenttalkModuleFlags = @(if ($SrcOnPyPath) { } else { '-I' })
 $WrapperLogRoot = '__AGENTTALK_WRAPPER_LOG_ROOT__'
 $WrapperLogFallbackRoot = Join-Path (
   Join-Path ([IO.Path]::GetTempPath()) 'agenttalk-wrapper-logs'
@@ -13130,7 +13184,7 @@ function Resolve-AgenttalkScratchRoot($agentName) {
   $savedPP = $env:PYTHONPATH
   if ($SrcOnPyPath) { $env:PYTHONPATH = (Join-Path $Root 'src') + ';' + $env:PYTHONPATH }
   try {
-    $out = & $AgenttalkPython -m agenttalk --root $Root scratch root --for $agentName 2>$null
+    $out = & $AgenttalkPython @AgenttalkModuleFlags -m agenttalk --root $Root scratch root --for $agentName 2>$null
     if ($LASTEXITCODE -ne 0 -or -not $out) { return $null }
     # Reviewer-3 H5: $out can be an array of lines (multi-line stdout, e.g.
     # stray output ahead of the real path) - take the LAST non-empty line,
@@ -13427,7 +13481,7 @@ function Preflight($name, $plan, $file, $codexHome, [object[]]$prefixTokens = @(
         }
         $rc = $LASTEXITCODE
         if ($rc -eq 0) {
-          & $AgenttalkPython -m agenttalk --version | Out-Null
+          & $AgenttalkPython @AgenttalkModuleFlags -m agenttalk --version | Out-Null
           $rc = $LASTEXITCODE
         }
       } finally {
@@ -13456,7 +13510,7 @@ function Preflight($name, $plan, $file, $codexHome, [object[]]$prefixTokens = @(
       $saved = $env:CODEX_HOME; $savedPP = $env:PYTHONPATH
       if ($codexHome) { $env:CODEX_HOME = $codexHome }
       if ($SrcOnPyPath) { $env:PYTHONPATH = (Join-Path $Root 'src') + ';' + $env:PYTHONPATH }
-      try { & $AgenttalkPython -m agenttalk --version | Out-Null; $rc = $LASTEXITCODE }
+      try { & $AgenttalkPython @AgenttalkModuleFlags -m agenttalk --version | Out-Null; $rc = $LASTEXITCODE }
       finally {
         if ($null -eq $saved) { Remove-Item Env:CODEX_HOME -ErrorAction SilentlyContinue } else { $env:CODEX_HOME = $saved }
         if ($null -eq $savedPP) { Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue } else { $env:PYTHONPATH = $savedPP }
@@ -13468,7 +13522,7 @@ function Preflight($name, $plan, $file, $codexHome, [object[]]$prefixTokens = @(
       # PYTHONPATH (the in-sandbox-robust invocation the skills use).
       $savedPP = $env:PYTHONPATH
       if ($SrcOnPyPath) { $env:PYTHONPATH = (Join-Path $Root 'src') + ';' + $env:PYTHONPATH }
-      try { & $AgenttalkPython -m agenttalk --version | Out-Null; $rc = $LASTEXITCODE }
+      try { & $AgenttalkPython @AgenttalkModuleFlags -m agenttalk --version | Out-Null; $rc = $LASTEXITCODE }
       finally { if ($null -eq $savedPP) { Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue } else { $env:PYTHONPATH = $savedPP } }
       if ($rc -ne 0) { Write-Warning ("supervisor: {0}: CONFIG ERROR - preflight `AGENTTALK_PY -m agenttalk --version` exited {1}; NOT launching (fail closed)" -f $name, $rc); return $false }
       return $true
@@ -14773,7 +14827,7 @@ function Launch($name, $plan, $codexHome, $acceptedAdmission = $null) {
   # Deliberately case-insensitive - see Start-WrapperProcess's own $window
   # switch: this value feeds the same -WindowStyle enum parameter, whose
   # .NET binding is inherently case-insensitive on the fallback path.
-  if ($windowStyle -eq 'Hidden') { $applied['AGENTTALK_NO_CHILD_WINDOW'] = '1' }
+  if ($windowStyle -eq 'Hidden') { $applied['__NO_CHILD_WINDOW_ENV__'] = '1' }
   if ($a.env) {
     foreach ($k in $a.env.PSObject.Properties.Name) {
       Set-AgenttalkEnvironmentMapEntry $applied $k $a.env.$k
@@ -14902,7 +14956,7 @@ function Launch-Spec($name, $spec, $codexHome, $acceptedAdmission = $null) {
   # Deliberately case-insensitive - see Start-WrapperProcess's own $window
   # switch: this value feeds the same -WindowStyle enum parameter, whose
   # .NET binding is inherently case-insensitive on the fallback path.
-  if ($windowStyle -eq 'Hidden') { $applied['AGENTTALK_NO_CHILD_WINDOW'] = '1' }
+  if ($windowStyle -eq 'Hidden') { $applied['__NO_CHILD_WINDOW_ENV__'] = '1' }
   if ($spec.env) {
     foreach ($k in $spec.env.PSObject.Properties.Name) {
       Set-AgenttalkEnvironmentMapEntry $applied $k $spec.env.$k
@@ -15037,7 +15091,8 @@ $pollNum = 0
   $now = [int][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
   $eventArgs = @(); if (-not $DryRun) { $eventArgs += @('--record-events') }
   $planText = & $AgenttalkCmd --root $Root supervise --plan --state-file $StatePath `
-    --supervisor-config-sha256 $cfgSha256 @snapshotArgs @eventArgs --now $now
+    --supervisor-config-sha256 $cfgSha256 --launch-src-on-pythonpath ([string]$SrcOnPyPath).ToLowerInvariant() `
+    @snapshotArgs @eventArgs --now $now
   if ($LASTEXITCODE -ne 0) {
     Write-Warning "supervisor: plan config binding failed; holding this poll"
     Wait-ForNextPoll $cfg
@@ -15443,9 +15498,13 @@ $pollNum = 0
 }
 """
 
+PS_TEMPLATE = PS_TEMPLATE.replace("__NO_CHILD_WINDOW_ENV__", _NO_CHILD_WINDOW_ENV)
+
+
 def agenttalk_shim(
     python_exe: str,
     checkout_id: str = "__AGENTTALK_CHECKOUT_ID__",
+    source_checkout: bool = False,
 ) -> str:
     """A project-local Windows shim so a bare ``agenttalk`` resolves regardless
     of console-script PATH discovery. It runs ``python -m agenttalk`` with a
@@ -15462,9 +15521,16 @@ def agenttalk_shim(
         "setlocal\r\n"
         f'if not defined AGENTTALK_PYTHON set "AGENTTALK_PYTHON={py}"\r\n'
         # %~dp0 = <root>\\.agenttalk\\bin\\ ; ..\\..\\src = <root>\\src
-        'if exist "%~dp0..\\..\\src\\agenttalk\\__init__.py" '
-        'set "PYTHONPATH=%~dp0..\\..\\src;%PYTHONPATH%"\r\n'
-        '"%AGENTTALK_PYTHON%" -m agenttalk %*\r\n'
+        + ('set "PYTHONPATH=%~dp0..\\..\\src;%PYTHONPATH%"\r\n' if source_checkout else '')
+        + ('"%AGENTTALK_PYTHON%" -m agenttalk %*\r\n' if source_checkout else
+           'set "ERRORLEVEL="\r\n'
+           '"%AGENTTALK_PYTHON%" -I -m agenttalk %*\r\n'
+           'set "AGENTTALK_EXIT=%ERRORLEVEL%"\r\n'
+           'if not "%AGENTTALK_EXIT%"=="0" (\r\n'
+           '  "%AGENTTALK_PYTHON%" -I -c "import agenttalk" >nul 2>nul\r\n'
+           '  if errorlevel 1 echo If agenttalk is missing, -I cannot see pip --user installs; install it in this Python environment. 1>&2\r\n'
+           ')\r\n'
+           'exit /b %AGENTTALK_EXIT%\r\n')
     )
 
 
@@ -15595,23 +15661,33 @@ def expected_task_action(store: Store) -> dict[str, str]:
 
 def task_recovery_remediation(store: Store, selected_path: str, task_name: str) -> str:
     """Render the deliberate stop/uninstall/select/refresh/install/start workflow."""
-    def quote(value: str) -> str:
-        return "'" + value.replace("'", "''") + "'"
-
-    prefix = (
-        f"& {quote(selected_path)} -NoLogo -NoProfile -NonInteractive "
-        f"-File {quote(str(store.dir / 'supervisor-task.ps1'))}"
+    # #727: a path is never a plain token, so these commands are shown with <placeholders> and ONE note that
+    # shows the real values escaped (see printed_commands); nothing is quoted, because no quoting is right in
+    # every shell and launcher.
+    prefix = "& {p} -NoLogo -NoProfile -NonInteractive -File {s}"
+    (stop, uninstall, select, install, start), note = pc.cmds(
+        [
+            prefix + " -Action stop -TaskName {t}",
+            prefix + " -Action uninstall -TaskName {t}",
+            "agenttalk supervise --select-pwsh --pwsh {p}",
+            prefix + " -Action install -TaskName {t}",
+            prefix + " -Action start -TaskName {t}",
+        ],
+        p=selected_path, s=str(store.dir / "supervisor-task.ps1"), t=task_name,
+        shown_limit=pc.PATH_SHOWN_MAX_CHARACTERS,
+        lookup="the whole PowerShell path is the path field of powershell-host.json in the store folder",
+        source="is in the store folder: the PowerShell path is the path field of powershell-host.json",
     )
-    name = quote(task_name)
-    return (
-        f"run `{prefix} -Action stop -TaskName {name}`; wait until task status is "
+    text = (
+        f"run `{stop}`; wait until task status is "
         "not Running and the old supervisor process has exited; "
-        f"run `{prefix} -Action uninstall -TaskName {name}`; "
-        f"run `agenttalk supervise --select-pwsh --pwsh {quote(selected_path)}`; "
+        f"run `{uninstall}`; "
+        f"run `{select}`; "
         "run `agenttalk supervise --refresh-scripts`; "
-        f"run `{prefix} -Action install -TaskName {name}`; "
-        f"run `{prefix} -Action start -TaskName {name}`"
+        f"run `{install}`; "
+        f"run `{start}`"
     )
+    return text if note is None else f"{text} ({note})"
 _GENERATION_PLACEHOLDER = "__AGENTTALK_GENERATION__"
 _PS_MARKER = (
     f'# agenttalk-artifact: {{"artifact_schema":{ARTIFACT_SCHEMA},'
@@ -15629,6 +15705,32 @@ _SHIM_PYTHON_PIN_RE = re.compile(
 
 class ArtifactValidationError(RuntimeError):
     pass
+
+
+def _read_recorded_source_mode(path: Path) -> bool:
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        if any((path.parent / name).exists() for name in (
+            "supervisor-task.ps1", "deadman.ps1",
+        )):
+            raise ArtifactValidationError(
+                "supervisor.ps1 is missing; run `agenttalk supervise --init --force` "
+                "and add --source-checkout if source mode is intended"
+            ) from None
+        return False
+    matches = re.findall(r"(?m)^\$SrcOnPyPath = \$(true|false)\s*$", text, re.IGNORECASE)
+    if len(matches) != 1:
+        raise ArtifactValidationError(
+            "supervisor.ps1 has a missing or duplicate source mode; "
+            "run `agenttalk supervise --init --force` and add --source-checkout if source mode is intended"
+        )
+    return matches[0].lower() == "true"
+
+
+def recorded_source_mode(store: Store) -> bool:
+    """Read the mode baked into the existing supervisor, if one exists."""
+    return _read_recorded_source_mode(store.dir / "supervisor.ps1")
 
 
 def _baked_python_pin(raw: bytes) -> str:
@@ -15651,10 +15753,11 @@ def _marker_placeholder_bundle(
     store: Store,
     *,
     python_exe: str | None = None,
+    source_checkout: bool = False,
 ) -> dict[str, bytes]:
     py = python_exe or sys.executable
     checkout_id = hashlib.sha256(str(store.root).encode("utf-8")).hexdigest()
-    src_is_checkout = (store.root / "src" / "agenttalk" / "__init__.py").exists()
+    src_is_checkout = source_checkout
     wrapper_log_root = wrapper_log.default_wrapper_log_root(store.root)
     substitutions = {
         "__AGENTTALK_ARTIFACT_MARKER__": _PS_MARKER,
@@ -15681,7 +15784,7 @@ def _marker_placeholder_bundle(
         "supervisor.ps1": render_ps(PS_TEMPLATE),
         "supervisor-task.ps1": render_ps(TASK_PS_TEMPLATE),
         "deadman.ps1": render_ps(DEADMAN_PS_TEMPLATE),
-        "bin/agenttalk.cmd": agenttalk_shim(py, checkout_id).encode("utf-8"),
+        "bin/agenttalk.cmd": agenttalk_shim(py, checkout_id, source_checkout).encode("utf-8"),
     }
 
 
@@ -15699,8 +15802,9 @@ def render_artifact_bundle(
     store: Store,
     *,
     python_exe: str | None = None,
+    source_checkout: bool = False,
 ) -> dict[str, bytes]:
-    placeholder = _marker_placeholder_bundle(store, python_exe=python_exe)
+    placeholder = _marker_placeholder_bundle(store, python_exe=python_exe, source_checkout=source_checkout)
     generation = artifact_generation(placeholder)
     token = _GENERATION_PLACEHOLDER.encode("ascii")
     return {relative: data.replace(token, generation.encode("ascii"))
@@ -15744,7 +15848,18 @@ def inspect_artifact_bundle(
             errors.append(str(exc))
     if python_exe is None:
         return {"ok": False, "errors": errors, "markers": {}}
-    expected = render_artifact_bundle(store, python_exe=python_exe)
+    try:
+        source_checkout = recorded_source_mode(store)
+    except (ArtifactValidationError, OSError, UnicodeError) as exc:
+        if isinstance(exc, ArtifactValidationError):
+            errors.append(str(exc))
+        else:
+            errors.append(
+                f"supervisor.ps1 source mode could not be read ({exc}); "
+                "run `agenttalk supervise --init --force` and add --source-checkout if source mode is intended"
+            )
+        return {"ok": False, "errors": errors, "markers": {}}
+    expected = render_artifact_bundle(store, python_exe=python_exe, source_checkout=source_checkout)
     for relative in required:
         path = store.dir / Path(relative)
         try:
@@ -15797,6 +15912,7 @@ def refresh_artifacts(
     store: Store,
     *,
     python_exe: str | None = None,
+    source_checkout: bool | None = None,
     replace: Callable[[str | os.PathLike[str], str | os.PathLike[str]], None] = os.replace,
     replace_hook: Callable[[str, str], None] | None = None,
 ) -> dict[str, str]:
@@ -15805,7 +15921,9 @@ def refresh_artifacts(
     The replacements are deliberately per-file, not group-atomic.  A partial
     failure is detected by boundary validation and a rerun converges.
     """
-    bundle = render_artifact_bundle(store, python_exe=python_exe)
+    if source_checkout is None:
+        source_checkout = recorded_source_mode(store)
+    bundle = render_artifact_bundle(store, python_exe=python_exe, source_checkout=source_checkout)
     staged: dict[str, Path] = {}
     for relative, data in bundle.items():
         destination = store.dir / Path(relative)
@@ -15844,12 +15962,75 @@ def refresh_artifacts(
     return {str(store.dir / Path(relative)): "written" for relative in ARTIFACT_RELATIVE_PATHS}
 
 
-def init(store: Store, *, force: bool = False, python_exe: str | None = None) -> dict:
+def _check_launch_cwd(cwd: Path) -> None:
+    if not stat.S_ISDIR(os.stat(os.path.join(cwd, os.curdir)).st_mode):
+        raise NotADirectoryError
+
+
+def _require_source_checkout(
+    store: Store, python_exe: str, *, launch_env: dict[str, str] | None = None, cwd: Path | None = None,
+    prefix: Sequence[str] = (),
+) -> None:
+    """Check the chosen interpreter resolves the explicitly requested checkout."""
+    src = store.root / "src"
+    package = src / "agenttalk"
+    remedy = (
+        "--source-checkout needs a runnable agenttalk source tree in src/agenttalk; "
+        "use a source checkout or omit --source-checkout for the installed package"
+    )
+    if not (package / "__init__.py").is_file() or not (package / "__main__.py").is_file():
+        raise ArtifactValidationError(remedy)
+    if cwd is not None:
+        try:
+            _check_launch_cwd(cwd)
+        except ValueError as exc:
+            raise ArtifactValidationError("invalid launch cwd setting") from exc
+        except OSError as exc:
+            raise ArtifactValidationError("the configured cwd folder cannot be opened; check the cwd setting") from exc
+    probe = (
+        "import importlib.util, json; "
+        "spec = importlib.util.find_spec('agenttalk'); "
+        "print(json.dumps(spec.origin if spec else None))"
+    )
+    env = os.environ.copy() if launch_env is None else launch_env.copy()
+    if launch_env is None:
+        env["PYTHONPATH"] = str(src) + os.pathsep + env.get("PYTHONPATH", "")
+    python_remedy = (
+        f"cannot run Python {pc.line(python_exe)}; run "
+        "`python -m agenttalk supervise --init --force --source-checkout` using a working Python"
+    )
+    try:
+        result = subprocess.run(  # noqa: S603  # nosec B603
+            [python_exe, *prefix, "-c", probe], cwd=cwd or store.root, env=env,
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=10, check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except ValueError as exc:
+        raise ArtifactValidationError("invalid Python path or launch environment") from exc
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ArtifactValidationError(python_remedy) from exc
+    if result.returncode != 0:
+        raise ArtifactValidationError(python_remedy)
+    try:
+        origin = json.loads(result.stdout.splitlines()[-1])
+        if not isinstance(origin, str) or not os.path.samefile(origin, package / "__init__.py"):
+            raise ArtifactValidationError(remedy)
+    except (OSError, ValueError, IndexError) as exc:
+        raise ArtifactValidationError(remedy) from exc
+
+
+def init(store: Store, *, force: bool = False, python_exe: str | None = None,
+         source_checkout: bool = False) -> dict:
     """Create config once and render the four detectable generated artifacts.
 
     ``force`` refreshes only generated scripts/shim.  An existing
     ``supervisor.json`` is never opened for write and runtime state is untouched.
     """
+    paths = [store.dir / Path(relative) for relative in ARTIFACT_RELATIVE_PATHS]
+    if source_checkout and not force and any(path.exists() for path in paths):
+        raise ArtifactValidationError("--source-checkout requires --force to replace existing scripts")
+    if source_checkout:
+        _require_source_checkout(store, python_exe or sys.executable)
     out: dict[str, str] = {}
     config_path = store.dir / "supervisor.json"
     if config_path.exists():
@@ -15859,9 +16040,8 @@ def init(store: Store, *, force: bool = False, python_exe: str | None = None) ->
         _atomic_write_text(config_path, CONFIG_TEMPLATE)
         out[str(config_path)] = "written"
 
-    paths = [store.dir / Path(relative) for relative in ARTIFACT_RELATIVE_PATHS]
     if force or not any(path.exists() for path in paths):
-        out.update(refresh_artifacts(store, python_exe=python_exe))
+        out.update(refresh_artifacts(store, python_exe=python_exe, source_checkout=source_checkout))
     else:
         for path in paths:
             out[str(path)] = "exists" if path.exists() else "missing"

@@ -13,6 +13,10 @@ lead-loop/relay refresh exposed). This module adds a DETERMINISTIC source-conten
     warns (patch-lag does not), forcing periodic re-read.
   * frontmatter well-formedness - required fields present (name/description/reviewed-against
     + category/evidence-profile for devkit).
+  * pinned-runtime rule - a plain ``python -m agenttalk`` (``python``/``python3``/``py``, any
+    spacing, continued lines joined) is flagged in a Claude skill (whose own form is the bare
+    ``agenttalk``), and in a Codex or devkit skill unless that skill states the rule itself: use
+    ``"$AGENTTALK_PY" -m agenttalk`` when ``AGENTTALK_PY`` is set, otherwise the project's form.
 
 It is MECHANICAL: it proves referenced commands/flags EXIST and metadata is present. It does
 NOT prove the surrounding prose is semantically correct (that stays a human review job). The
@@ -31,6 +35,84 @@ from pathlib import Path
 _PLACEHOLDER_RE = re.compile(r"^(<.*>|REPLACE:.*|[A-Z][A-Z0-9_]{1,}|\.{3}|\$\{.*\}|%.*%)$")
 _IGNORE_NEXT = "agenttalk-skill-lint: ignore-next"
 _IGNORE_LINE = "agenttalk-skill-lint: ignore-line"
+# The plain module form in any spelling of the interpreter and the spaces (`python`, `python3`, `python3.14`,
+# `python.exe`, `py`, `py.exe`, a quoted name, a path ending in the name; also `python -m agenttalk.assurance`), with
+# flags that take no value between the interpreter and `-m` (`py -3.14`, `python -I`). A shell continuation is joined
+# before this is applied, so it is one command here. Known limit: a flag WITH a separate value (`python -X utf8 -m
+# agenttalk`, `python -W ignore -m agenttalk`) and an interpreter under another name are not recognised.
+_PLAIN_PYTHON_RE = re.compile(
+    r"""(?:^|[\s(;&|"'\\/])"""
+    r"""(?:python[\d.]*(?:\.exe)?|py(?:\.exe)?)["']?"""
+    r"""(?:\s+-(?!m\s)[\w.-]+)*"""
+    r"""\s+-m\s+agenttalk(?![\w-])"""
+)
+_PLAIN_PYTHON_FORM = "python -m agenttalk"
+# A rule needs the condition, a Bash or PowerShell invocation, then the fallback nearby.
+# Reject negation between the condition and invocation; require the invocation before the fallback. What follows the
+# invocation, up to the fallback, is read by `_forbids_the_pinned_command` (a guide that says the pinned command "must
+# not be used" states the opposite of the rule, but a "do not" about another command, or "not optional", does not).
+# PowerShell accepts both quoted and unquoted executable variables after its call operator.
+# Conditions may wrap at a line end or quote the name in backticks; bare mentions and
+# HTML comments do not state the rule.
+_FALLBACK = r"\botherwise\b|\bis\s+not\s+set\b|\bfall(?:s)?\s*back\b"
+_NEGATION = r"\b(?:not|never|avoid|without|refrain|cannot|no|don['’]t|mustn['’]t|shouldn['’]t|can['’]t)\b"
+_UP_TO_FALLBACK_WITHOUT_NEGATION = rf"(?:(?!{_FALLBACK}|{_NEGATION})[\s\S]){{0,600}}?"
+_RULE_RE = re.compile(
+    r"\b(?:if|when)\b[^.]{0,60}?(?<![\w])AGENTTALK_PY(?![\w])`?\s+is\s+set"
+    + _UP_TO_FALLBACK_WITHOUT_NEGATION
+    + r'(?:"\$AGENTTALK_PY"|&\s+(?:"\$env:AGENTTALK_PY"|\$env:AGENTTALK_PY))\s+(?:(?-i:-I)\s+)?-m\s+agenttalk(?![\w-])'
+    + r"(?P<after>[\s\S]{0,600}?)"
+    + rf"(?:{_FALLBACK})",
+    re.IGNORECASE,
+)
+# A negation that supports the rule ("not optional", "never skip it") is not a prohibition of the pinned command.
+_REINFORCEMENT_RE = re.compile(
+    rf"{_NEGATION}\s+(?:to\s+)?(?:be\s+)?(?:optional|negotiable|skipp?(?:ed)?|omitt?(?:ed)?|ignor(?:ed?)|"
+    r"replac(?:ed?)|bypass(?:ed)?|dropp?(?:ed)?|left\s+out)\b",
+    re.IGNORECASE,
+)
+# A negation counts as a prohibition when it points back at the pinned command:
+# "do not use it", "it must not be used", "do not use the pinned command" (but not "do not use the unpinned form").
+_POINTS_BACK_RE = re.compile(
+    rf"{_NEGATION}[^;.:!?]{{0,20}}?\b(?:use|used|run|call|invoke|follow|permit\w*|allow\w*)\b"
+    r"\s+(?:it|this|that|them)\b"
+    rf"|\b(?:it|this|that|the\s+pinned\s+(?:command|form|interpreter))\s+(?:\w+\s+){{0,2}}?{_NEGATION}"
+    rf"|{_NEGATION}[^;.:!?]*\bpinned\b",
+    re.IGNORECASE,
+)
+# A clause ends at ; ! ? a blank line, any colon except the two below, or a period before whitespace or the end of the
+# text, closing quotes, brackets and emphasis allowed before that whitespace ("... is required.** Do not ..."). URL
+# punctuation is masked before splitting; drive-letter colons and URL schemes are also exempt here. A period is exempt
+# inside a word (`agenttalk.assurance`, `reply.md`, 0.105.0), written without backticks. A drive is one letter that is
+# no part of a longer word, the colon, and a path character at once: `C:\temp`, `C:/temp`, and also `C:file`, a path
+# with no slash. Without a slash after the colon, the lone letter must also stand at the start or after whitespace, a
+# quote, = ( or [ , so a one-letter word before a colon ("Option A:do not ...", "x:y") reads as a drive: that choice
+# merges the next words into the command's clause, which is the stricter reading. Any other colon, one followed by
+# whitespace, `**` or a backtick, one after a digit ("Step 1:do", 10:30) or after two letters, still ends the clause.
+_PATH_CHAR = "[^\\s*`\"'\u2019\u201d)\\]},;:!?]"  # what may follow a drive colon: not whitespace, emphasis, a closer
+_ALONE_BEFORE_A_DRIVE_LETTER = "\\s\"'=(\\[\u2018\u2019\u201c\u201d"
+_CLAUSE_END_RE = re.compile(
+    "[;!?]"
+    f"|:(?!{_PATH_CHAR})"  # a colon followed by whitespace, the end, emphasis, a closer: no path
+    "|(?<![A-Za-z]):"  # a colon after no letter (a digit, a mark, the start)
+    "|(?<=[A-Za-z]{2}):(?!//)"  # after two letters (not a drive letter), unless it is a URL scheme
+    f"|(?<=[^{_ALONE_BEFORE_A_DRIVE_LETTER}A-Za-z][A-Za-z]):(?![\\\\/])"  # one letter after a mark, no slash: no drive
+    "|\\.[)*_\\]}\"'\u2019\u201d]*(?!\\S)"
+    "|\\n\\s*\\n"
+)
+_INLINE_CODE_RE = re.compile(r"(?<!`)`(?!`)[^`\n]+`(?!`)")
+_CLAUSE_PUNCTUATION_RE = re.compile(r"[;.:!?]")
+_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+_URL_RE = re.compile(r"(?<![\w.+-])[a-z][a-z0-9+.-]*://[^\s`<>]+", re.IGNORECASE)
+_SHELL_QUOTED_ARGUMENT_RE = re.compile(r"(?:^|\s)--?\w[\w-]*(?:=|\s+)([\"'])(.*?)\1")
+_OTHER_TARGET_RE = re.compile(
+    rf"{_NEGATION}\s+(?:(?:use|run|call|invoke|using)\s+)?"
+    r"(?:(?:the\s+)?(?:unpinned|plain|bare)\s+(?:\w+\s+){0,2}?"
+    r"(?:form|command|interpreter|one|python)\b|`(?![^`]*AGENTTALK_PY)[^`\n]+`)",
+    re.IGNORECASE,
+)
+_SHELL_FLAG_RE = re.compile(r"(?<!\w)--?\w[\w-]*")
+_NEGATION_RE = re.compile(_NEGATION, re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -139,7 +221,21 @@ def _command_spans(text: str) -> tuple[list[tuple[int, str]], list[int]]:
     LATER fenced command is hidden - the cascade both delta reviewers caught). It stops, flags
     the dangling line, and leaves the delimiter for the outer loop to toggle the fence.
     Honors ``ignore-next`` / ``ignore-line`` comments."""
+    candidates, dangling = _scan_candidates(text)
     spans: list[tuple[int, str]] = []
+    for start_line, cand in candidates:
+        m = _CMD_RE.search(cand)
+        if m:
+            spans.append((start_line, m.group(1).strip()))
+    return spans, dangling
+
+
+def _scan_candidates(text: str, *, prose: bool = False) -> tuple[list[tuple[int, str]], list[int]]:
+    """The scanner behind ``_command_spans``: ``(candidates, dangling_lines)`` where a candidate is
+    ``(first_line_no, text)``: a fenced command with its shell continuations joined, or an inline-backtick span (and,
+    with ``prose``, the whole prose line as well). Fences, continuations, boundaries and the ignore comments are decided
+    here, once, so every lint that reads commands out of a skill sees the same thing."""
+    candidates_found: list[tuple[int, str]] = []
     dangling: list[int] = []
     in_fence = False
     ignore_next = False
@@ -183,12 +279,11 @@ def _command_spans(text: str) -> tuple[list[tuple[int, str]], list[int]]:
             candidates.append(joined)
         else:
             candidates.extend(re.findall(r"`([^`]*)`", raw))
-        for cand in candidates:
-            m = _CMD_RE.search(cand)
-            if m:
-                spans.append((start_line, m.group(1).strip()))
+            if prose:
+                candidates.append(raw)
+        candidates_found.extend((start_line, cand) for cand in candidates)
         i += 1
-    return spans, dangling
+    return candidates_found, dangling
 
 
 def _is_placeholder(tok: str) -> bool:
@@ -315,6 +410,96 @@ def current_major_minor(version: str) -> tuple[int, int]:
 
 
 # --------------------------------------------------------------------------- per-file
+
+def _join_fenced_continuations(text: str) -> str:
+    """``text`` with every shell continuation inside a fenced block joined into one line, as the command scan joins it
+    (a trailing ``\\`` for Bash or a trailing backtick for PowerShell, never across a boundary line), so a pinned
+    command split over two lines reads as one. Prose is left as it is."""
+    lines, joined_lines, in_fence, i = text.splitlines(), [], False, 0
+    while i < len(lines):
+        line = lines[i]
+        if _is_fence(line):
+            in_fence = not in_fence
+        elif in_fence:
+            while line.rstrip().endswith(("\\", "`")) and i + 1 < len(lines) and not _is_boundary_line(lines[i + 1]):
+                i += 1
+                line = line.rstrip()[:-1] + " " + lines[i]
+        joined_lines.append(line)
+        i += 1
+    return "\n".join(joined_lines)
+
+
+def _forbids_the_pinned_command(after: str) -> bool:
+    """Find prohibitions of the pinned command, not negation about other commands or shell arguments."""
+    for number, clause in enumerate(_CLAUSE_END_RE.split(after)):
+        clause = _SHELL_QUOTED_ARGUMENT_RE.sub(lambda m: " " * len(m.group(0)), clause)
+        clause = re.sub(r"(?<!\w)_{1,2}|_{1,2}(?!\w)", " ", clause)
+        clause = _REINFORCEMENT_RE.sub("", clause)
+        if number == 0:
+            if any(
+                re.match(r"\s+or\s+(?:this|that)(?:\s+one)?\b", clause[match.end():], re.IGNORECASE)
+                for match in _OTHER_TARGET_RE.finditer(clause)
+            ):
+                return True
+            clause = _OTHER_TARGET_RE.sub("", clause)
+            if _NEGATION_RE.search(_SHELL_FLAG_RE.sub("", clause)):
+                return True
+        elif _POINTS_BACK_RE.search(clause):
+            return True
+    return False
+
+
+def _mask_inline_code_punctuation(text: str) -> str:
+    """``text`` with every clause-ending character inside a one-line inline code span replaced by a space, so the copy
+    is as long as the text and every word stays where it was: the dot in `` `agenttalk.assurance` `` or the colon in
+    `` `--meta status:done` `` does not end the clause the command is in. A span that is not closed on its line, and a
+    double-backtick span, are left as they are. URL punctuation is also masked."""
+    text = _INLINE_CODE_RE.sub(lambda span: _CLAUSE_PUNCTUATION_RE.sub(" ", span.group(0)), text)
+    def mask_url(url: re.Match[str]) -> str:
+        token = url.group(0)
+        body = token.rstrip(";.,)'\"")
+        return _CLAUSE_PUNCTUATION_RE.sub(" ", body) + token[len(body):]
+
+    return _URL_RE.sub(mask_url, text)
+
+
+def _states_pinned_rule(text: str) -> bool:
+    """True when the skill states the pinned-runtime rule itself: a condition on ``AGENTTALK_PY`` being set, then the
+    pinned command (not forbidden, and a command split over two lines counts), with what to do otherwise close by. A
+    mention, the name inside an HTML comment or inside a longer name, or the condition without its fallback does not
+    count."""
+    joined = _join_fenced_continuations(_HTML_COMMENT_RE.sub("", text))
+    masked = _mask_inline_code_punctuation(joined)  # read only to cut clauses; the pattern reads `joined`
+    return any(
+        not _forbids_the_pinned_command(masked[found.start("after"):found.end("after")])
+        for found in _RULE_RE.finditer(joined)
+    )
+
+
+def _pinned_runtime_findings(rel: str, text: str, kind: str) -> list[Finding]:
+    """The pinned-runtime rule. A Claude skill uses the bare ``agenttalk``, so a plain module form (``python``,
+    ``python3`` or ``py`` with ``-m agenttalk``, any spacing, continued lines joined) is flagged on every line it
+    appears. A Codex or devkit skill may use it only when it states the rule (``_states_pinned_rule``); otherwise one
+    finding for the file, at the first such line. Fences, continuations and the ignore comments are read by the same
+    scanner as the CLI-token lint. This checks what the skills SAY; it cannot make any agenttalk newer or prove which
+    release a runtime is."""
+    if kind not in {"claude", "codex", "devkit"}:
+        return []
+    candidates, _dangling = _scan_candidates(text, prose=True)
+    hits = sorted({line for line, cand in candidates if _PLAIN_PYTHON_RE.search(cand)})
+    if not hits:
+        return []
+    if kind == "claude":
+        return [Finding(rel, n, _PLAIN_PYTHON_FORM,
+                        "plain `python -m agenttalk` in a Claude skill: use the bare `agenttalk` form this skill "
+                        "family uses (the seat's shim resolves its pinned runtime)") for n in hits]
+    if _states_pinned_rule(text):
+        return []
+    return [Finding(rel, hits[0], _PLAIN_PYTHON_FORM,
+                    "plain `python -m agenttalk` without the pinned-runtime rule: state it once, in a sentence: run "
+                    'agenttalk commands as `"$AGENTTALK_PY" -m agenttalk` when AGENTTALK_PY is set, otherwise the form '
+                    "your project's agent manual gives")]
+
 
 _DEVKIT_CATEGORIES = {"coordination", "production", "assurance", "reference"}
 
@@ -492,6 +677,7 @@ def check_skill_file(path: Path, *, kind: str, inventory: _Node,
     for line_no, tail in spans:
         for reason in _validate_command(tail, inventory):
             findings.append(Finding(rel, line_no, "agenttalk", reason))
+    findings.extend(_pinned_runtime_findings(rel, text, kind))
     return findings
 
 

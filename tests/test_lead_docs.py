@@ -57,9 +57,10 @@ def _shipped_text(page: str) -> bytes:
 
 
 def _lead_documents_section(skill: str) -> str:
-    """The section in the same words for both skills: the Codex skill writes `python -m agenttalk`."""
+    """The section in the same words for both skills: the Codex skill writes `python -I -m agenttalk`, the Claude
+    skill the bare `agenttalk` its seat's shim resolves; the wrapped-seat lines carry `-I` in both."""
     section = skill.replace("\r\n", "\n").split("\n## Lead documents\n", 1)[1].split("\n## ", 1)[0]
-    return section.replace("python -m agenttalk", "agenttalk")
+    return section.replace("python -I -m agenttalk", "agenttalk").replace("python -m agenttalk", "agenttalk")
 
 
 def test_the_wheel_carries_the_lead_pages_and_leaves_agenttalks_own_pages_out() -> None:
@@ -105,15 +106,40 @@ def test_a_lead_page_names_in_its_text_only_pages_that_ship(page: str) -> None:
 
 def test_both_lead_skills_send_a_lead_to_the_installed_pages_the_same_way() -> None:
     claude, codex = ((REPO / "src" / "agenttalk" / skill).read_text(encoding="utf-8") for skill in LEAD_SKILLS)
+    for skill, command in ((claude, "agenttalk"), (codex, "python -I -m agenttalk")):
+        original = skill.split("\n## Lead documents\n", 1)[1].split("\n## ", 1)[0]
+        assert f"`{command} doctor`" in original
+        assert f"`{command} doctor --json`" in original
+        assert '`"$AGENTTALK_PY" -I -m agenttalk doctor`' in original
+        assert '`& "$env:AGENTTALK_PY" -I -m agenttalk doctor`' in original
     section = _lead_documents_section(claude)
     assert section == _lead_documents_section(codex)
-    assert "`agenttalk doctor`" in section and "`module path`" in section and "`agenttalk_module_path`" in section
+    assert "`agenttalk doctor`" in section
+    assert "`module path`" in section and "`agenttalk_module_path`" in section
     named = set(DOCS_PATH.findall(section))
     assert "docs/LEAD-GUIDE.md" in named and named <= set(SHIPPED_PAGES)
     for skill in (claude, codex):
         # The secure-coding standard's own part is a rule for agenttalk's own repository only (#675).
         assert "(in agenttalk's own repository: `docs/SECURE-CODING.md`, sections 7 and 8," in " ".join(skill.split())
         assert set(DOCS_PATH.findall(skill)) - set(SHIPPED_PAGES) == {"docs/SECURE-CODING.md"}
+
+
+def test_strict_brief_agenttalk_rules_match_the_wrappers_installed_invocation() -> None:
+    from agenttalk.wrapper.prompt import strict_reply_invocation
+
+    brief = (REPO / "docs/LEAD-SETUP-BRIEF.md").read_text(encoding="utf-8")
+    section = brief.split("### 10a. A strict mode for Claude seats", 1)[1].split("## Step 11.", 1)[0]
+    invocation = strict_reply_invocation("claude", ["claude", "--permission-mode", "dontAsk"], sys.executable)
+    assert invocation is not None
+    expected = invocation.replace(sys.executable.replace("\\", "/"), "<py>")
+    assert f'`{expected}`' in section
+    example = section.split("```json\n", 1)[1].split("\n```", 1)[0]
+    rules = json.loads(example)["permissions"]
+    allow = [rule for rule in rules["allow"] if "agenttalk" in rule]
+    deny = [rule for rule in rules["deny"] if "agenttalk" in rule]
+    assert len(allow) == 1 and len(deny) == 2
+    assert all(rule.startswith(f"Bash({expected} ") for rule in allow + deny)
+    assert f"`{expected}`, or `agenttalk`" in section
 
 
 def _require_build_tools() -> None:

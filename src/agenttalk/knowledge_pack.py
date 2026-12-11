@@ -49,6 +49,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from agenttalk import _atomic, knowledge as kn
+from agenttalk.git_index_safety import git_repository_override
 
 PACKS_DIR = Path(__file__).resolve().parent / "knowledge_packs"
 LEDGER_FILENAME = "packs.json"
@@ -295,6 +296,9 @@ def _read_retired(name: str, path: Path) -> tuple[str, ...]:
 def _git_head(folder: Path) -> str | None:
     """The HEAD commit of the git checkout that holds ``folder``, or None. Read only: ``rev-parse``
     changes nothing, and agenttalk never fetches or authenticates."""
+    override = git_repository_override()
+    if override is not None:
+        raise kn.KnowledgeError(f"{override} is set; clear it before reading the pack's Git revision")
     git = shutil.which("git")
     if git is None:
         return None

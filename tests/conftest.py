@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 import warnings
+from collections.abc import Iterator
 from pathlib import Path
 
 import experiment_record
@@ -19,9 +20,11 @@ import gateway_port_guard
 from doc_read_guard import DocReadGuard
 import pytest
 import _store_fence as store_fence
+from _repo_only import pytest_pycollect_makemodule  # noqa: F401  (skips a module whose repository-only input is absent)
 from _store_fence import _no_store_outside_the_test_folder, _store_fence  # noqa: F401
 
 from agenttalk.comprehension.privacy import VcsPrivacyRefused, run_privacy_preflight
+from agenttalk.git_index_safety import GIT_REPOSITORY_OVERRIDES
 from agenttalk.store import Store
 
 
@@ -44,6 +47,26 @@ def pytest_sessionstart(session):
 def pytest_sessionfinish(session, exitstatus):
     if session.doc_read_guard is not None:
         session.doc_read_guard.reads = None
+
+
+WIZARD_TESTS = "test_first_team_wizard.py"
+
+
+def pytest_terminal_summary(terminalreporter, exitstatus, config):
+    """#1011 item 13: once per run, when the first-team wizard's tests ran, the room their short case folders leave a
+    team folder under the guide's 158-character rule. Only the process that reports runs this hook: the run itself,
+    or under xdist its controller (a worker has no terminal), so the line is printed exactly once either way."""
+    # only the reports of tests that ran (they have a phase); the deselected items are in the stats too
+    reports = [r for found in terminalreporter.stats.values() for r in found if hasattr(r, "when")]
+    if not any(WIZARD_TESTS in r.nodeid for r in reports):
+        return
+    base = config._tmp_path_factory.getbasetemp()
+    parallel = getattr(config.option, "numprocesses", None) and getattr(config.option, "dist", "no") != "no"
+    folder = len(str(base / "popen-gw0" / "w000" if parallel else base / "w000"))  # a worker's base is popen-gwN
+    terminalreporter.write_line(
+        f"wizard tests: base folder {len(str(base))} characters, each case's folder {folder}; "
+        f"a team folder named in it has {158 - folder - 1} characters within the 158 limit"
+    )
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -423,6 +446,71 @@ def _clear_agenttalk_env(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(var, raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _clear_git_repository_overrides() -> Iterator[None]:
+    """#948: a run started from a Git hook inherits GIT_DIR and its relatives; agenttalk refuses Git work with them
+    set (#942) and a test's own Git call would hit the outer repository. A patcher of its own, so that a test's
+    `monkeypatch.undo()` cannot bring them back; a test of the refusal sets what it needs."""
+    with pytest.MonkeyPatch.context() as patcher:
+        for var in GIT_REPOSITORY_OVERRIDES:
+            patcher.delenv(var, raising=False)
+        yield
+
+
+class _NoJobNative:
+    """The native layer of `agenttalk.git_job` with job creation refused: a write then runs as it did before #907."""
+
+    def create_job(self):
+        return None
+
+
+@pytest.fixture(autouse=True)
+def _git_jobs_off_unless_asked(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#907: in the product a changing Git command on Windows runs in a Windows job of its own. Many tests are about
+    another subject and stand in for `subprocess.Popen` (a stand-in has no process handle), so no job is made for them
+    (the layer refuses to create one, which is the path without a job). The tests of the job itself install a fake
+    layer of their own, or carry the marker `real_git_job` and use the real one. So that the rest of the suite does not
+    lose the default path altogether, representative REAL flows carry the marker too, and end with
+    `job_starts.assert_used()` to show a job was really used: a real lane assignment (the success case) and a real
+    rollback that removes the checkout (the recovery case), in `tests/test_lanes.py`. The host check
+    (`windows_capability`) uses no product code."""
+    if request.node.get_closest_marker("real_git_job") or request.node.get_closest_marker("windows_capability"):
+        return  # the host check tests the operating system and imports nothing of the product
+    from agenttalk import git_job
+
+    monkeypatch.setattr(git_job, "_load_native", _NoJobNative)
+
+
+class _JobStarts(list):
+    """The `(command, job)` of every changing Git command that went through `git_job.start_in_job`."""
+
+    def assert_used(self) -> None:
+        """On Windows: the default job path really ran (at least one start, each with a job, each closed). Elsewhere the
+        product never uses a job and nothing is checked."""
+        if os.name == "nt":
+            assert self, "the product's default job path was not used: no changing Git command went through a job"
+            assert all(job is not None for _cmd, job in self), "a changing Git command ran without a job"
+            assert all(job.handle is None for _cmd, job in self), "a job was not closed when its write ended"
+
+
+@pytest.fixture
+def job_starts(monkeypatch: pytest.MonkeyPatch) -> _JobStarts:
+    """For a test that carries `real_git_job` and runs a real flow: it ends with `job_starts.assert_used()`, so the
+    marker cannot hide that the job was silently off."""
+    from agenttalk import git_job
+
+    starts = _JobStarts()
+    real = git_job.start_in_job
+
+    def watching(cmd, **kwargs):
+        proc, job = real(cmd, **kwargs)
+        starts.append((cmd, job))
+        return proc, job
+
+    monkeypatch.setattr(git_job, "start_in_job", watching)
+    return starts
+
+
 # --- #50: wheel-isolation test scoping ------------------------------------
 def _running_against_installed_wheel() -> bool:
     """True when agenttalk is imported from OUTSIDE this checkout (an installed
@@ -444,6 +532,8 @@ def _running_against_installed_wheel() -> bool:
 
 @pytest.hookimpl(trylast=True)   # after the tmp_path plugin, which the store fence needs
 def pytest_configure(config: pytest.Config) -> None:
+    for var in GIT_REPOSITORY_OVERRIDES:   # #948: before any fixture, session ones too, and for their teardown
+        os.environ.pop(var, None)
     store_fence.configure(config)   # before any test module is collected
     experiment_record.configure(config)  # registers nothing unless --experiment-record or a nested handoff asks
     gateway_port_guard.configure(config, _GATEWAY_PORT_TEST_NAMES)  # the one port decision, handed to workers

@@ -7,6 +7,7 @@ import pytest
 import test_acceptance as fixtures
 
 from agenttalk import acceptance
+from git_launches import ignores_replace_refs, protected_project_read, split_launch
 from test_acceptance import command, git, open_attempt
 
 case = fixtures.case
@@ -85,7 +86,13 @@ def test_resolver_reuses_enclosing_cli_command_scope(case, monkeypatch):
     monkeypatch.setattr(acceptance, "resolve", resolve)
     assert command(case, "check", "--id", "attempt", "--json") == 3
     assert resolved
-    assert len(metadata_reads) == 1
+    # One combined fixed-commit metadata read, and one live root read for
+    # each of the explicit and resolver calls within the command scope.
+    commands = [split_launch(args)[1] for args in metadata_reads]
+    assert commands.count(["rev-parse", "--show-toplevel", "--verify", "--end-of-options",
+                           f"{case['sha']}^{{commit}}"]) == 1
+    assert commands.count(["rev-parse", "--show-toplevel"]) == 2
+    assert len(commands) == 3
 
 
 def test_command_reads_project_metadata_once_but_rechecks_live_state(case, monkeypatch):
@@ -93,17 +100,26 @@ def test_command_reads_project_metadata_once_but_rechecks_live_state(case, monke
     original = subprocess.run
 
     def counted(args, *a, **kw):
-        if args[:3] == ["git", "-C", str(case["project"])]:
-            calls.append(args[3:])
+        if args[0] == "git" and split_launch(args)[0].path == str(case["project"]):
+            calls.append(split_launch(args)[1])
         return original(args, *a, **kw)
 
     monkeypatch.setattr(subprocess, "run", counted)
     assert open_attempt(case) == 0
-    assert sum("--show-toplevel" in args for args in calls) == 1
+    # Open verifies twice: one combined fixed-commit metadata read, two
+    # independent live checkout-root reads, and two live status reads.
+    metadata = ["rev-parse", "--show-toplevel", "--verify", "--end-of-options", f"{case['sha']}^{{commit}}"]
+    root_read = ["rev-parse", "--show-toplevel"]
+    assert calls.count(metadata) == 1
+    assert calls.count(root_read) == 2
+    assert sum("--show-toplevel" in args for args in calls) == 3
     assert sum(args[0] == "status" for args in calls) == 2
     calls.clear()
     assert command(case, "check", "--id", "attempt", "--json") == 3
-    assert sum("--show-toplevel" in args for args in calls) == 1
+    # Check has its own command scope and verifies the checkout once.
+    assert calls.count(metadata) == 1
+    assert calls.count(root_read) == 1
+    assert sum("--show-toplevel" in args for args in calls) == 2
 
 
 @pytest.mark.parametrize("change", ["dirty", "head"])
@@ -120,6 +136,47 @@ def test_command_cannot_reuse_live_success_after_prepare(case, monkeypatch, caps
     monkeypatch.setattr(acceptance, "prepare", prepare)
     assert open_attempt(case) != 0
     assert "acceptance_project_unverified" in capsys.readouterr().err
+
+
+def test_index_is_rechecked_within_one_command_scope(case):
+    from agenttalk.acceptance_git import command_scope
+
+    with command_scope():
+        acceptance.verify_project(case["project"], case["sha"])
+        git(case["project"], "update-index", "--assume-unchanged", "source.txt")
+        with pytest.raises(acceptance.AcceptanceError, match="index is not verifiably clean"):
+            acceptance.verify_project(case["project"], case["sha"])
+
+
+@pytest.mark.parametrize("live", [True, False])
+@pytest.mark.parametrize("remove_checkout", [False, True])
+def test_checkout_root_is_rechecked_within_command_scope(tmp_path, live, remove_checkout):
+    from agenttalk.acceptance_git import command_scope
+
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    git(parent, "init")
+    git(parent, "config", "user.email", "test@example.invalid")
+    git(parent, "config", "user.name", "Test")
+    (parent / "source.txt").write_text("original\n", encoding="utf-8")
+    (parent / ".gitignore").write_text("/nested/\n", encoding="utf-8")
+    git(parent, "add", "source.txt", ".gitignore")
+    git(parent, "commit", "-m", "initial")
+    git(parent, "clone", ".", "nested")
+    nested = parent / "nested"
+    sha = git(nested, "rev-parse", "HEAD").strip()
+    with command_scope():
+        assert acceptance.verify_project(nested, sha, live=live)["revision"] == sha
+        if remove_checkout:
+            (nested / ".git").rename(tmp_path / "saved-git")
+            (nested / "source.txt").write_text("unverified change\n", encoding="utf-8")
+            assert git(nested, "rev-parse", "--show-toplevel").strip().replace("\\", "/").lower() == (
+                str(parent).replace("\\", "/").lower()
+            )
+            with pytest.raises(acceptance.AcceptanceError, match="checkout root"):
+                acceptance.verify_project(nested, sha, live=live)
+        else:
+            assert acceptance.verify_project(nested, sha, live=live)["revision"] == sha
 
 
 def test_direct_project_reads_are_fresh_without_a_command(case):
@@ -155,10 +212,22 @@ def test_project_read_scopes_reset_on_nested_calls_and_exceptions(case, monkeypa
                 acceptance.verify_project(case["project"], case["sha"], live=False)
             again = acceptance.verify_project(case["project"], case["sha"], live=False)
             assert again["roots"] == [case["sha"]]
-            assert len(calls) == 2
+            commands = [split_launch(args)[1] for args in calls]
+            metadata = ["rev-parse", "--show-toplevel", "--verify", "--end-of-options",
+                        f"{case['sha']}^{{commit}}"]
+            root_read = ["rev-parse", "--show-toplevel"]
+            # Two scopes each fetch fixed-commit metadata; all three calls
+            # independently recheck the live checkout root.
+            assert commands.count(metadata) == 2
+            assert commands.count(root_read) == 3
+            assert len(commands) == 5
             raise RuntimeError("abort")
     acceptance.verify_project(case["project"], case["sha"], live=False)
-    assert len(calls) == 3
+    commands = [split_launch(args)[1] for args in calls]
+    # The scope exited exceptionally, so this call gets fresh metadata and root.
+    assert commands.count(metadata) == 3
+    assert commands.count(root_read) == 4
+    assert len(commands) == 7
 
 
 def test_template_copy_keeps_objects_index_and_config_independent(case, acceptance_project_template):
@@ -195,3 +264,67 @@ def test_project_query_failure_remains_unverified(case, monkeypatch, fault):
     with pytest.raises(acceptance.AcceptanceError) as error:
         acceptance.verify_project(case["project"], case["sha"])
     assert error.value.code == "acceptance_project_unverified"
+
+
+def test_project_git_reads_disable_replace_objects_on_fresh_and_cached_verify(case, monkeypatch):
+    from agenttalk.acceptance_git import command_scope
+
+    calls = []
+    original = subprocess.run
+
+    def observed(args, *a, **kw):
+        if args and args[0] == "git":
+            calls.append(list(args))
+        return original(args, *a, **kw)
+
+    monkeypatch.setattr(subprocess, "run", observed)
+    with command_scope():
+        acceptance.verify_project(case["project"], case["sha"])
+        first = len(calls)
+        acceptance.verify_project(case["project"], case["sha"])
+    # A fresh live verification: 5 project reads (commit and toplevel, tree and HEAD, roots, the live toplevel, status)
+    # and the 2 index listings of the index-safety helper; a cached one: the 3 live project reads (toplevel, HEAD,
+    # status) and the same 2 listings.
+    fresh, cached = calls[:first], calls[first:]
+    subcommands = lambda group: sorted(split_launch(call)[1][0] for call in group)  # noqa: E731
+    assert subcommands(fresh) == ["ls-files", "ls-files", "rev-list", "rev-parse", "rev-parse", "rev-parse", "status"]
+    assert subcommands(cached) == ["ls-files", "ls-files", "rev-parse", "rev-parse", "status"]
+    assert len(fresh) == 7 and len(cached) == 5
+    # Each launch carries the option wherever it sits, and the configuration pair that also reaches the Git that a
+    # submodule's status starts: the two launchers write them in different places.
+    assert all(ignores_replace_refs(call) and protected_project_read(call) for call in calls)
+    assert all("--is-shallow-repository" not in call for call in calls)
+
+
+@pytest.mark.parametrize("shallow", [True, False])
+def test_project_mismatch_adds_shallow_advice_only_when_applicable(case, monkeypatch, shallow):
+    original = subprocess.run
+    calls = []
+
+    def observed(args, *a, **kw):
+        if "--is-shallow-repository" in args:
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, "true\n" if shallow else "false\n", "")
+        return original(args, *a, **kw)
+
+    monkeypatch.setattr(subprocess, "run", observed)
+    with pytest.raises(acceptance.AcceptanceError) as error:
+        acceptance._project_mismatch(case["project"], "project changed")
+    assert error.value.code == "acceptance_project_unverified"
+    assert str(error.value).count("shallow clone") == int(shallow)
+    assert len(calls) == 1
+
+
+def test_shallow_clone_still_verifies_and_explains_mismatch(case, tmp_path):
+    shallow = tmp_path / "shallow clone"
+    subprocess.run(
+        ["git", "clone", "--quiet", "--depth=1", case["project"].as_uri(), str(shallow)],
+        check=True,
+        capture_output=True,
+    )
+    project = acceptance.verify_project(shallow, case["sha"])
+    assert project["revision"] == case["sha"]
+    with pytest.raises(acceptance.AcceptanceError) as error:
+        acceptance._project_mismatch(shallow, "project changed")
+    assert error.value.code == "acceptance_project_unverified"
+    assert str(error.value).count("shallow clone") == 1

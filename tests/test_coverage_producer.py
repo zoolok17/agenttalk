@@ -3525,9 +3525,13 @@ def test_git_status_error_is_unknown_and_cannot_attest(
 ) -> None:
     revision = _init_git_project(tmp_path)
     _set_github_ci(monkeypatch, revision)
-    bad_index = tmp_path / "bad-index"
-    bad_index.mkdir()
-    monkeypatch.setenv("GIT_INDEX_FILE", str(bad_index))
+    (tmp_path / ".git" / "index").write_bytes(b"corrupt index")
+    status = subprocess.run(
+        ["git", "-C", str(tmp_path), "status", "--porcelain"],
+        capture_output=True,
+        check=False,
+    )
+    assert status.returncode != 0
     manifest = {"schema_version": 1}
     baseline = {"schema_version": 1, "findings": []}
 

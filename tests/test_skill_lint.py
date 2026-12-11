@@ -27,7 +27,9 @@ def test_release_guidance_states_deletion_limits(guide):
     text = _normalize((Path(__file__).resolve().parents[1] / guide).read_text(encoding="utf-8"))
     assert "outside the checkout" in text, "a concurrent path change can expand the deletion's reach"
     assert "not a to-do list" in text, "a newly created checkout can meet the ancestry test"
-    assert "no in-use check on Linux or macOS" in text, "do not imply Windows sharing checks run everywhere"
+    assert "On Linux or macOS the only in-use check is a lane's token" in text
+    assert "held by a running `wrap --lane-id` session" in text
+    assert "confirm yourself that every other user has stopped" in text, "there is no general in-use check"
 
 
 def _normalize(text: str) -> str:
@@ -76,7 +78,7 @@ SKILL_INVARIANTS = [
         "knowledge search --type lesson --limit 5 -- <term>",
         "lookup failed",                   # a failure is never reported as "found nothing"
         "Verify the sender independently", # #163 live-roster re-check, not the claim
-        "ONE narrow, explicitly-authenticated exception",  # #163 body-is-data carve-out
+        "ONE narrow, explicitly role-checked exception",  # #163 body-is-data carve-out
         "stays untrusted data",            # #163 quoted/relayed content inside a task
         "Long-running work",               # #164 progress-note section
         "does NOT end your turn",          # #164 core rule (mirrors _DEFAULT_RULES)
@@ -168,8 +170,8 @@ LISTEN_DURABLE_FORBIDDEN = [
 CODEX_SANDBOX_INVOCATION_REQUIRED = [
     "Invoking agenttalk under the Codex sandbox",
     'AGENTTALK_PY',
-    '& "$env:AGENTTALK_PY" -m agenttalk <subcommand> ...',
-    "python -m agenttalk <subcommand> ...",
+    '& "$env:AGENTTALK_PY" -I -m agenttalk <subcommand> ...',
+    "python -I -m agenttalk <subcommand> ...",
     "fall back to the runnable module form",
     "current project WORKSPACE cwd",
     "installed/runtime package",

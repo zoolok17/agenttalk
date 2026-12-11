@@ -56,20 +56,27 @@ decisions are what make a GO credible.
 
 ## 2. Install and initialize
 
-Install once per machine. Pin the version in repeatable setups.
+Install once per machine.
 
-```powershell
-python -m pip install git+https://github.com/zoolok17/agenttalk.git@v0.104.0
-agenttalk --version
-agenttalk --help
-agenttalk install-skills
-```
+Install agenttalk with the README's do-it-yourself steps in [Get started](../README.md#get-started): start at
+"Give agenttalk its own Python environment" and stop before the line "Then set up the team with the first-team wizard:".
+Do not follow the README's project setup after that line: this manual sets up the project below, and a second
+`init` without `--force` keeps the team list of the first. (The setup brief the README opens with is a
+different route to the same release.) The steps you follow give agenttalk its own Python environment, name
+that environment's Python in `AGENTTALK_PY`, install the skills, and put its command folder first on PATH, so a
+plain `agenttalk` runs that copy. In any terminal where you or an assistant
+run agenttalk, do not activate another Python environment: it would put its own folder first on PATH, and an
+older agenttalk installed there could run instead. To check which copy a terminal runs, type
+`(Get-Command agenttalk).Source` in PowerShell or `command -v agenttalk` in sh: the path it shows must be
+inside the `agenttalk-env` folder (or the folder name you chose). The README also says how to call a
+project's own Python by its full path, without activating it.
 
 If you run commands from inside a Codex sandbox and bare `agenttalk` is denied,
-use the module form:
+use the module form with that environment's Python (on Linux or macOS write `"$AGENTTALK_PY"` instead of
+`& $env:AGENTTALK_PY`):
 
 ```powershell
-python -m agenttalk --help
+& $env:AGENTTALK_PY -I -m agenttalk --help
 ```
 
 Initialize once per project from the repository root:
@@ -124,6 +131,8 @@ agenttalk --root D:\Projects\example sync --for claude
 `agenttalk init --force` overwrites project config, not messages, cursors, or
 heartbeats. Use `agenttalk reset` only when you intentionally want to clear
 active bus state.
+
+Stop the agents first: while reset runs, every send waits, and one that waits longer than 10 seconds fails.
 
 ## 3. First two-agent workflow
 
@@ -703,6 +712,14 @@ up to ten prior snapshots under
 `.agenttalk/checkpoints/history/<agent>/`. `agenttalk reset` deletes checkpoint
 state; `agenttalk reset --archive` moves it with the prior session.
 
+If an environment setting prevents a Git read, `checkpoint show --json` includes
+`git.reason`, naming the setting without its value. Repository overrides such as
+`GIT_DIR` leave all three Git fields null; an environment-supplied
+`core.excludesFile`, or an unverifiable origin for it, leaves `dirty_files` null
+while keeping the available revision and branch. The optional reason is absent
+for an ordinary read or when no Git checkout is found. Resume text still shows
+unavailable Git fields as `unknown`.
+
 If the bounded bus scan is incomplete, the saved `bus.truncated: true` means
 every bus list may be incomplete or out of date, and `bus.unread` is null (unknown).
 Empty lists do not mean there is no work; a listed question may already have
@@ -888,6 +905,39 @@ Check before delivery:
 agenttalk lane check --id docs-manual
 agenttalk lane check --id docs-manual --json
 ```
+
+
+### When a lane is held as stale
+
+A changed domain registry gives `stale_registry`; a barrier can give `stale_epoch`.
+After reviewing the change, any roster member can acknowledge the current stamps:
+
+```powershell
+agenttalk lane restamp --id docs-manual --from claude-lead --reason "Reviewed the updated domain registry"
+agenttalk lane check --id docs-manual
+```
+
+This keeps the lane's worktree, branch, original base, identity and generation.
+It refreshes both stamps and records who did it, when and why. It approves nothing:
+approvals under older stamps remain stale; run `lane check` to see which need renewal.
+Approvals already given under the current stamps remain valid. Path, overlap, gate,
+merge and shared-path checks still apply. Same-domain disjointness is checked during
+restamping; containment in domain globs is checked per changed path by check/deliver.
+
+Choosing the old lane tip as a new lane's base hides earlier changes from the diff,
+including changes outside its folder. Abandoning while keeping the original base
+does not hide them. Use restamp to keep the original evidence and existing checkout.
+
+The lane must be active, without recovery or cleanup underway, and its worker claim
+must be free. Busy or unavailable claims exit 3; other refusals exit 2. A refusal
+leaves `lanes.json` unchanged, though taking the claim can create its token file.
+An already-current lane is a successful no-op: no write or new history entry.
+`lane restamp --json` reports the old/new stamps and entry. `lane status --json`
+includes the additive `restamps` history; workspace output keeps its five fields.
+The history has no cap, and gc does not remove it. Its whole-record fingerprint is
+bound into the signed evaluation snapshot. Scripts should use hold codes, not detail
+text. `lane assign --force` still creates a replacement; it does not refresh an
+existing provisioned lane in place.
 
 Deliver:
 
@@ -1302,6 +1352,9 @@ Common cases:
   Use `agenttalk dead-letter purge --resolved --from <liaison>` to archive old
   resolved payloads out of the live sink; archived rows are no longer requeueable
   by the live `dead-letter requeue` command unless restored.
+  A requeue of any kind is recorded, so a dead letter cannot normally be requeued twice: once it was requeued, repeating it is refused even after its copy was answered and compacted away, dead-lettered or purged. If that copy itself failed and can be retried (its stored message is readable and passes the same checks the requeue runs before it publishes: a valid message, a good signature when signing is on, a vendor stamp and frozen audience that can be carried over, a known kind, a sender and recipient on the roster), the message names the retry command; if it cannot, the message says the copy needs attention and names the commands that send the work again as new work. To deliberately send the same dead letter again, use `--again --reason TEXT`; the reason and earlier copy are recorded in the new message. A live task or review request with the same request ID still blocks requeue. Older non-opener dead letters requeued before this rule have no record, so their next requeue is accepted once. The record is the small file `.agenttalk/dead-letter/<agent>/<id>.requeue-state`. The record is claimed before the copy is published and marked published right after, and it names the copy and the store session. A record marked published normally refuses a repeat, wherever the copy has gone (quarantine, compaction, purge, a reset). A record that is only claimed lets the repeat through only when the store session is the same (a finished reset changes it, but a plain `reset` that is interrupted can delete messages before it saves the new session) and the copy is found nowhere, the quarantine folder and the folders `reset --archive` fills included: the publish is then taken not to have happened, which these observations do not prove (see below). In every other case where the copy is not found nothing can tell what happened, so the requeue is refused and the message names the record and the commands that send the work again as new work: for a task `agenttalk task`, which only the lead or the liaison may run, and for a review request `agenttalk send --kind review-request` under a new request id. `agenttalk task` also needs the seat to have started and recorded its health (a reset removes that record, so start or restart the seat first); the lead or liaison can instead add `--force` on purpose to queue the task for when the seat starts. A requeue of an older task or review request with no vendor stamp is refused while another copy of that request is still live.
+  Reset and retry now take turns: a reset that completes cannot let a claimed retry publish a second copy during deletion or before the new session is saved. Stop the agents first: while reset runs, every send waits, and one that waits longer than 10 seconds fails. A send whose temporary payload reset deletes fails without publishing; send it again after reset. Wrapper operation sends and compaction batches can also report that their publication lock could not be released because reset deleted its marker in state/. In that case the waiting operation send publishes nothing and the waiting compaction batch moves no old message; the original data follows the chosen reset policy (deleted by plain reset, retained by archive reset). Restart agents after reset. What is not protected: only requeues made by this version are recorded. Every earlier requeue is outside the protection and cannot be told apart from a first retry: requeues made by an older version, including those of the older tasks and review requests without a vendor stamp that `dead-letter requeue` accepted before #665 and #705, and any requeue made while an older agenttalk shares the store. Older reset writers that bypass the publication lock can still overlap a retry; upgrade every reset entry point sharing the store. A record or message deleted or edited by hand is outside the protection as well, and so is a crash between publishing the copy and writing the published mark, followed by a way of removing the copy that the lookup does not search. The same goes for a published mark that could not be written, followed by a plain `reset` that was interrupted after it deleted the copy but before it saved the new session: the copy was published, yet a repeat is let through. Where the system refuses a file rename (the Codex workspace sandbox on Windows) or has no room to write, the first claim cannot be written safely, so the requeue is refused, nothing is published and no record is changed; run it where renames work, or send the work as new work. If only the later published mark cannot be written, the copy is published, the record stays claimed, and the command prints a warning and still exits 0; do not requeue that dead letter again while the copy is in the store.
+  Cost: the check runs while the message-publication lock is held. Finding the earlier copy by its name is one file lookup per place; only when it is not found are these folders listed, once each: the compacted-message folder, the dead-letter folder, the quarantine folder, the purge archive (one folder per purge) and the reset archive (one folder per archived session). Measured, with an earlier version of the check that listed only the compacted-message folder, the dead-letter folder and the purge archive: on a Windows machine with a local disk, 100,000 names in each of the compacted and dead-letter folders and 1,000 purge-archive folders: a lookup that finds the copy by its name took 0.2 ms, one that finds nothing and so lists the folders took 0.9 s (about 4 microseconds per name), and one answered from the purge archive took 0.6 s. With 5,000 names the slowest was 76 ms. Other sends wait for the lock for that time, so the cost grows with the folder sizes. The quarantine folder and the reset-archive folders were not part of that workload and have not been timed: each adds its own listing, so a quarantine folder or an archived session with very many names adds to the wait in the same way. Compacted-message folders beyond about 100,000 files would hold other sends for more than a second during a requeue.
 - Wrapper crash. Check `supervise --report`, `supervise --plan`, wrapper
   health files, and the dead-letter sink. The wrapper owns the heartbeat for
   wrapped agents.

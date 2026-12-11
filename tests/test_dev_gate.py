@@ -172,7 +172,7 @@ def _check(check_id: str, manifest: dict, minor: str, *, status: str = "pass", o
         ]
     else:
         raise AssertionError(f"unsupported check fixture {check_id}")
-    return {
+    record = {
         "id": check_id,
         "kind": kind,
         "mode": mode,
@@ -190,8 +190,86 @@ def _check(check_id: str, manifest: dict, minor: str, *, status: str = "pass", o
         "runtime_environment": runtime_environment,
     }
 
+    if os_id == "windows" and check_id.startswith("pytest-"):
+        return group_proof(record, manifest)
+    return record
 
-def _leg_artifact(manifest: dict, leg: str, *, status: str = "pass") -> dict:
+
+def group_proof(check, manifest):
+    """Turn a synthetic full-run check into a grouped mode, without calling the validator."""
+    spec = manifest["checks"]["pytest"]
+    full = [f"{path}::test_one" for path in [*dev_gate.WINDOWS_GROUP_A, *dev_gate.WINDOWS_GROUP_C]]
+    full.append("tests/test_new.py::test_new")
+    original = check["argv"]
+    launcher = original.index("pytest")
+    argv = original[:]
+    argv[launcher - 1] = dev_gate._ISOLATED_PYTEST_GROUP_LAUNCHER
+    argv.insert(launcher + 2, str(Path("selection.json").resolve()))
+    prefix = argv[: -len(spec["paths"])]
+    check["argv"] = [*prefix, "--collect-only", *spec["paths"]]
+    check["selection"] = full
+    check["duration_ms"] = 45
+    check["collection_duration_ms"] = 5
+    check["group_runs"] = [
+        {
+            "group": group,
+            "argv": [*prefix, *selectors],
+            "status": "pass",
+            "exit_code": 0,
+            "duration_ms": duration,
+            "collection_duration_ms": {"A": 3, "B": 4, "C": 2}[group],
+            "selection": [node for node in full if dev_gate.windows_group_of(spec, node) == group],
+            "log": {"path": str(Path(f"{check['id']}-{group}.log").resolve()), "sha256": "a" * 64},
+        }
+        for group, selectors, duration in [
+            ("A", dev_gate.WINDOWS_GROUP_A, 10),
+            ("B", ["tests", *[f"--ignore={path}" for path in [*dev_gate.WINDOWS_GROUP_A, *dev_gate.WINDOWS_GROUP_C]]],
+             15),
+            ("C", dev_gate.WINDOWS_GROUP_C, 12),
+        ]
+    ]
+    return check
+
+
+def _ci_inputs(manifest: dict, *, status: str = "pass") -> list[dict]:
+    """One passing artifact per declared aggregate input: each leg, and each part of a Windows leg (#378)."""
+    return [
+        _leg_artifact(manifest, leg, status=status, part=part)
+        for leg, part in dev_gate.expected_ci_inputs(manifest, "release")
+    ]
+
+
+def _leg_artifact(manifest: dict, leg: str, *, status: str = "pass", part: str | None = None) -> dict:
+    artifact = _whole_leg_artifact(manifest, leg, status=status)
+    return artifact if part is None else _as_part(artifact, manifest, part)
+
+
+def _as_part(artifact: dict, manifest: dict, part: str) -> dict:
+    """Keep only the checks one Windows part runs, and only that part's test group."""
+    mode, group = dev_gate.parse_ci_part(part, manifest, artifact["ci_leg"])
+    required = dev_gate.required_check_ids(
+        manifest, "release", execution_scope="ci-leg", ci_leg=artifact["ci_leg"], part=part
+    )
+    checks = [check for check in artifact["checks"] if check["id"] in required]
+    for check in checks:
+        if "group_runs" in check:
+            check["group_runs"] = [run for run in check["group_runs"] if run["group"] == group]
+    failed = [check["id"] for check in checks if check["status"] != "pass"]
+    artifact.update(
+        part=part,
+        run_id=f"{artifact['run_id']}-{part}",
+        required_check_ids=required,
+        checks=checks,
+        artifacts={} if mode == "source" else artifact["artifacts"],
+        external_inputs=[item for item in artifact["external_inputs"] if item["check_id"] in required],
+        blockers=[{"code": "check_failed", "check_id": check_id, "detail": "x"} for check_id in failed],
+        summary={"required": len(checks), "passed": len(checks) - len(failed), "blocked": len(failed)},
+        verdict="block" if failed else "pass",
+    )
+    return artifact
+
+
+def _whole_leg_artifact(manifest: dict, leg: str, *, status: str = "pass") -> dict:
     profile = manifest["profiles"]["release"]
     common_digest = dev_gate.logical_plan_digest(manifest, "release")
     required = dev_gate.required_check_ids(manifest, "release", execution_scope="ci-leg", ci_leg=leg)
@@ -476,13 +554,13 @@ def test_committed_pytest_timeout_has_wheel_leg_headroom() -> None:
     # fast source legs (~9min) and the slow wheel legs (isolated venv + install +
     # full suite, ~30min on loaded Windows runners). At 1800s the wheel leg hit the
     # cap at ~92-99% and forced multi-cycle CI rerun loops. Keep generous headroom
-    # so it cannot silently regress; the CI job allows timeout-minutes: 90.
+    # so it cannot silently regress; the CI job allows 90 minutes on Linux and 120 on macOS.
     manifest = _manifest()
     assert manifest["checks"]["pytest"]["timeout_seconds"] >= 2400
 
 
 def test_committed_pytest_timeout_matches_the_windows_capacity_stopgap() -> None:
-    """CI capacity stopgap: pin the exact cap every OS but Windows uses (raised 5400 ->
+    """Pin the full-run cap Linux and macOS use (raised 5400 ->
     7200, following the #197 precedent 87c529a) so a silent drift is a test failure, not
     a rediscovery under load - PR #230's dev-gate windows/3.11 run had its source
     pytest killed at the old 5400s cap at 93% complete. Windows has its own, higher
@@ -810,13 +888,13 @@ def test_canonical_external_input_types_cannot_crash_validation() -> None:
 
 def test_aggregate_requires_exact_unique_matrix_and_common_binding(tmp_path: Path) -> None:
     manifest = dev_gate.validate_manifest(_manifest())
-    artifacts = [_leg_artifact(manifest, leg) for leg in dev_gate.expected_ci_legs(manifest, "release")]
+    artifacts = _ci_inputs(manifest)
     binding = _binding(manifest, root=_gate_repo(tmp_path))
 
     aggregate = dev_gate.aggregate_leg_artifacts(manifest, "release", artifacts, binding)
     assert aggregate["complete"] is True
     assert aggregate["verdict"] == "pass"
-    assert len(aggregate["legs"]) == 12
+    assert len(aggregate["legs"]) == 36  # 4 Linux legs, 6 parts per Windows leg (#378), 2 per macOS leg (#1064)
 
     with pytest.raises(dev_gate.GateBlock, match="missing"):
         dev_gate.aggregate_leg_artifacts(manifest, "release", artifacts[:-1], binding)
@@ -834,7 +912,7 @@ def test_aggregate_requires_exact_unique_matrix_and_common_binding(tmp_path: Pat
 
 def test_aggregate_is_complete_but_blocked_when_one_leg_failed(tmp_path: Path) -> None:
     manifest = dev_gate.validate_manifest(_manifest())
-    artifacts = [_leg_artifact(manifest, leg) for leg in dev_gate.expected_ci_legs(manifest, "release")]
+    artifacts = _ci_inputs(manifest)
     artifacts[0] = _leg_artifact(manifest, artifacts[0]["ci_leg"], status="fail")
 
     aggregate = dev_gate.aggregate_leg_artifacts(
@@ -850,7 +928,7 @@ def test_aggregate_is_complete_but_blocked_when_one_leg_failed(tmp_path: Path) -
 
 def test_malformed_aggregate_header_blocks_without_type_error(tmp_path: Path) -> None:
     manifest = dev_gate.validate_manifest(_manifest())
-    artifacts = [_leg_artifact(manifest, leg) for leg in dev_gate.expected_ci_legs(manifest)]
+    artifacts = _ci_inputs(manifest)
     aggregate = dev_gate.aggregate_leg_artifacts(
         manifest,
         "release",
@@ -865,7 +943,7 @@ def test_malformed_aggregate_header_blocks_without_type_error(tmp_path: Path) ->
 
 def test_aggregate_rejects_leg_set_not_bound_to_current_checkout(tmp_path: Path) -> None:
     manifest = dev_gate.validate_manifest(_manifest())
-    artifacts = [_leg_artifact(manifest, leg) for leg in dev_gate.expected_ci_legs(manifest)]
+    artifacts = _ci_inputs(manifest)
     root = _gate_repo(tmp_path)
     current = _binding(manifest, root=root)
     current = dev_gate.CandidateBinding(
@@ -1394,6 +1472,10 @@ def _write_check_logs(artifact: dict, directory: Path) -> None:
         path = directory / f"{check['id']}.log"
         path.write_text(f"Output for {check['id']}\n", encoding="utf-8")
         check["log"] = {"path": str(path.resolve()), "sha256": dev_gate.sha256_bytes(path.read_bytes())}
+        for group in check.get("group_runs", []):
+            group_path = directory / f"{check['id']}-{group['group']}.log"
+            group_path.write_text("Group output\n", encoding="utf-8")
+            group["log"] = {"path": str(group_path.resolve()), "sha256": dev_gate.sha256_bytes(group_path.read_bytes())}
 
 
 def test_historical_evidence_without_artifact_path_still_validates() -> None:
@@ -1409,17 +1491,18 @@ def test_aggregate_reverifies_collected_logs(tmp_path: Path, damage: str) -> Non
     binding = _binding(manifest, root=_gate_repo(tmp_path))
     artifacts = []
     roots = {}
-    for index, leg in enumerate(dev_gate.expected_ci_legs(manifest)):
-        artifact = _leg_artifact(manifest, leg)
+    for index, (leg, part) in enumerate(dev_gate.expected_ci_inputs(manifest)):
+        artifact = _leg_artifact(manifest, leg, part=part)
         _write_check_logs(artifact, tmp_path / f"runner-{index}")
         evidence = tmp_path / f"leg-{index}" / "evidence.json"
         dev_gate.write_run_evidence(evidence, artifact, manifest)
         artifacts.append(json.loads(evidence.read_text(encoding="utf-8")))
-        roots[leg] = evidence.parent
+        roots[dev_gate.ci_input_label(leg, part)] = evidence.parent
     dev_gate.aggregate_leg_artifacts(manifest, "release", artifacts, binding, bundle_roots=roots)
     with pytest.raises(dev_gate.GateBlock, match="bundle root required"):
         dev_gate.aggregate_leg_artifacts(manifest, "release", artifacts, binding)
-    log = roots[artifacts[-1]["ci_leg"]] / artifacts[-1]["checks"][-1]["log"]["artifact_path"]
+    last = artifacts[-1]
+    log = roots[dev_gate.ci_input_label(last["ci_leg"], last.get("part"))] / last["checks"][-1]["log"]["artifact_path"]
     if damage == "missing":
         log.unlink()
     else:
@@ -1544,9 +1627,9 @@ def test_collected_pytest_log_preserves_full_output(
 def test_aggregate_evidence_roundtrips_with_exact_leg_input_digests(tmp_path: Path) -> None:
     manifest = dev_gate.validate_manifest(_manifest())
     binding = _binding(manifest, root=_gate_repo(tmp_path))
-    artifacts = [_leg_artifact(manifest, leg) for leg in dev_gate.expected_ci_legs(manifest)]
+    artifacts = _ci_inputs(manifest)
     input_digests = {
-        artifact["ci_leg"]: format(index + 1, "x") * 64
+        dev_gate.ci_input_label(artifact["ci_leg"], artifact.get("part")): format(index % 15 + 1, "x") * 64
         for index, artifact in enumerate(artifacts)
     }
     aggregate = dev_gate.aggregate_leg_artifacts(
@@ -1778,13 +1861,21 @@ def test_manifest_rejects_pytest_args_without_the_timing_or_skip_flags(args: lis
 
 
 def test_committed_pytest_time_limits_are_pinned_per_os() -> None:
-    """#378: a temporary Windows margin (9,000 s) next to the unchanged 7,200 s for Linux
-    and macOS, with its reason and expiry recorded beside the value."""
+    """#378: retain 9,000 s per Windows group and 7,200 s per full POSIX run
+    after two hosted runs showed the remaining room and runner variation; the
+    Windows job ceiling went from 330 to 360 minutes on 2026-11-18 (ceiling stops)."""
     spec = dev_gate.validate_manifest(_manifest())["checks"]["pytest"]
     assert spec["timeout_seconds"] == 7200
     assert spec["windows_timeout_seconds"] == 9000
     assert "#378" in spec["windows_timeout_reason"]
-    assert "2026-11-06" in spec["windows_timeout_reason"]
+    reason = spec["windows_timeout_reason"]
+    for observed in ("3962 s (44%)", "4 h 18 min (78%)", "72 minutes", "A and B balanced on every leg",
+                     "234", "240", "five recent ungrouped runs", "41-65 s", "42306971465", "42419154846",
+                     "+17.5%", "retain 9000 seconds", "330-minute", "360 minutes", "44264760386",
+                     "no failing test", "four jobs", "165-minute", "37 master runs", "sample maximum", "6449 s",
+                     "4566 s", "1.95 times", "214 minutes", "44956093100", "116.4 minutes", "119.75 minutes",
+                     "six jobs", "8636 s", "46253439182", "5219 s", "1.92 times", "8625 s"):
+        assert observed in reason, observed
 
 
 @pytest.mark.parametrize("change", [

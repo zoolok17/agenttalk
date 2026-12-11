@@ -26,6 +26,7 @@ from agenttalk import conversation_size as convsize
 from agenttalk import signing as signing_mod
 from agenttalk import threads as th
 from agenttalk._atomic import write_text as _atomic_write_text
+from agenttalk.git_index_safety import excludes_file_reason, git_override_text, git_repository_override
 from agenttalk.store import (
     Message,
     Store,
@@ -331,7 +332,7 @@ def _closed_request_ids(store: Store, agent: str) -> tuple[set[str], bool]:
         return set(), True
     try:
         payload = json.loads(raw.decode("utf-8"))
-    except (UnicodeError, ValueError):
+    except (UnicodeError, ValueError, RecursionError):
         return set(), True
     if not isinstance(payload, dict):
         return set(), True
@@ -427,7 +428,7 @@ def _bounded_valid_messages(
                         key,
                         expected_key_id=project_id,
                     )
-            except (UnicodeError, ValueError):
+            except (UnicodeError, ValueError, RecursionError):  # RecursionError: nested too deeply (#874)
                 continue
             messages.append(message)
 
@@ -518,6 +519,8 @@ def collect_bus_state(store: Store, agent: str) -> dict:
 
 
 def _git_output(root: Path, *args: str) -> str | None:
+    if git_repository_override() is not None:
+        return None
     try:
         completed = subprocess.run(  # noqa: S603,S607  # nosec B603 B607
             ["git", "-C", str(root), *args],
@@ -538,21 +541,28 @@ def _git_output(root: Path, *args: str) -> str | None:
 
 def collect_git_state(root: Path) -> dict:
     """Read cheap Git plumbing, degrading every unavailable field to null."""
+    override = git_repository_override()
+    if override is not None:
+        return {"head": None, "branch": None, "dirty_files": None, "reason": git_override_text(override)}
     head = _git_output(root, "rev-parse", "--verify", "HEAD")
     if not head:
         return {"head": None, "branch": None, "dirty_files": None}
     branch = _git_output(root, "rev-parse", "--abbrev-ref", "HEAD")
-    status = _git_output(
+    reason = excludes_file_reason(root)
+    status = None if reason else _git_output(  # a hidden new file must not read as zero (#962)
         root,
         "status",
         "--porcelain",
         "--untracked-files=normal",
     )
-    return {
+    state = {
         "head": head,
         "branch": branch or None,
         "dirty_files": len(status.splitlines()) if status is not None else None,
     }
+    if reason:
+        state["reason"] = reason
+    return state
 
 
 def _safe_hook_text(value: object, *, limit: int = 512) -> str | None:
@@ -636,7 +646,7 @@ def _read_json_object(path: Path, *, expected_agent: str) -> dict | None:
         return None
     try:
         payload = json.loads(raw.decode("utf-8"))
-    except (UnicodeError, ValueError):
+    except (UnicodeError, ValueError, RecursionError):  # a damaged file may be nested too deeply
         return None
     if not isinstance(payload, dict) or payload.get("agent") != expected_agent:
         return None

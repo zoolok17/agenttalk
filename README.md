@@ -162,38 +162,88 @@ assistant that talks to you.
 
 ## Get started
 
-New here? Give your assistant [`docs/LEAD-SETUP-BRIEF.md`](https://github.com/zoolok17/agenttalk/blob/v0.104.0/docs/LEAD-SETUP-BRIEF.md) and ask it to set up
+New here? Give your assistant [`docs/LEAD-SETUP-BRIEF.md`](https://github.com/zoolok17/agenttalk/blob/v0.107.0/docs/LEAD-SETUP-BRIEF.md) and ask it to set up
 agenttalk: it sets up a first team without the supervisor and tells you what only a person can decide.
-Once agenttalk is installed, the brief and the other guides for leads are on your machine too: `agenttalk doctor`
-prints the installed `module path`, and the brief is `docs/LEAD-SETUP-BRIEF.md` under it.
+Once agenttalk is installed, the brief and the other guides for leads are on your machine too. After the steps below, which set `AGENTTALK_PY`,
+`& $env:AGENTTALK_PY -I -m agenttalk doctor` in PowerShell, or `"$AGENTTALK_PY" -I -m agenttalk doctor` on Linux and macOS, prints the installed `module path`, and the brief is `docs/LEAD-SETUP-BRIEF.md` under it.
 To do it yourself, follow the steps below.
 
-Install a released version and the instructions each assistant reads:
+Give agenttalk its own Python environment, a folder that keeps its packages separate from your other software.
+Open a terminal in a folder outside your project's code and team folder. The following commands create a new
+`agenttalk-env` folder there, install a released version and install the instructions each assistant reads. If that
+folder already exists, choose another name and use it throughout.
+
+Windows (PowerShell):
 
 ```powershell
-python -m pip install "git+https://github.com/zoolok17/agenttalk.git@v0.104.0"
-agenttalk install-skills
+python -m venv agenttalk-env
+$env:AGENTTALK_PY = (Resolve-Path .\agenttalk-env\Scripts\python.exe).Path
+& $env:AGENTTALK_PY -m pip install "git+https://github.com/zoolok17/agenttalk.git@v0.107.0"
+& $env:AGENTTALK_PY -I -m agenttalk install-skills
 ```
 
-Then, in your project's top folder:
+If Windows refuses to start `agenttalk.exe` or `pip.exe` (a security policy such as Device Guard can do
+this, with exit code 4551), keep using the `& $env:AGENTTALK_PY -m pip` and `& $env:AGENTTALK_PY -I -m agenttalk` forms shown here.
+Ask your assistant to use them too, instead of a plain `agenttalk`. If Python itself is refused, ask the machine's administrator.
 
-1. Name the seats: `agenttalk init --here --agents claude-dev,codex-rev`.
-2. In each terminal, set that seat's name before you start the assistant, for example
-   `$env:AGENTTALK_SELF = 'claude-dev'` in PowerShell, or
-   `export AGENTTALK_SELF=claude-dev` in bash or zsh.
-3. For Codex, read what `agenttalk codex-config --enable` allows, then run it.
-4. Start one assistant and tell it to add itself as the lead. Start the other and tell
-   it to join as a reviewer and wait for the lead.
-5. Ask the lead to hand a piece of work to the other assistant for review.
+Linux and macOS (sh):
 
-This two-terminal pair is the simplest first try. For a bigger team you still start
-only one assistant, the lead. The lead adds the teammates to the roster and writes a
-start script that runs each of them in the background, and you run that script once.
+On Debian or Ubuntu, install the venv package first: `sudo apt install python3-venv` (on Python 3.14 this brings `python3.14-venv`).
+
+```sh
+python3 -m venv agenttalk-env
+export AGENTTALK_PY="$(pwd)/agenttalk-env/bin/python"
+"$AGENTTALK_PY" -m pip install "git+https://github.com/zoolok17/agenttalk.git@v0.107.0"
+"$AGENTTALK_PY" -I -m agenttalk install-skills
+```
+
+`AGENTTALK_PY` names the Python you just installed agenttalk into. Keep using that Python after you change folders.
+In the first terminal, type `$env:AGENTTALK_PY` in PowerShell or `echo "$AGENTTALK_PY"` in sh to see its full path.
+In each new terminal, set `AGENTTALK_PY` again to that same full path. Then put its command folder first on PATH,
+so assistants that run a plain `agenttalk` use this environment too. Do this in every terminal before starting an assistant.
+
+Windows (PowerShell):
+
+```powershell
+$env:PATH = (Split-Path $env:AGENTTALK_PY) + ';' + $env:PATH
+```
+
+Linux and macOS (sh):
+
+```sh
+export PATH="$(dirname "$AGENTTALK_PY"):$PATH"
+```
+
+This also makes `python` and `pip` in that terminal the ones in `agenttalk-env`. If your project has its own Python environment, do not activate it in any terminal where you or an assistant run agenttalk: activating puts that environment's folder first on PATH, and an older agenttalk installed there would then run instead of this one, against the same team folder. Call the project's Python by its full path instead, for example `& "<project-env>\Scripts\python.exe"` in PowerShell or `"<project-env>/bin/python"` in sh, where `<project-env>` stands for the full path of that environment's folder. To check which agenttalk a terminal runs, type `(Get-Command agenttalk).Source` in PowerShell or `command -v agenttalk` in sh: the path it shows must be inside `agenttalk-env`.
+
+The steps below show PowerShell; on Linux or macOS, replace `& $env:AGENTTALK_PY` with `"$AGENTTALK_PY"`.
+
+Then set up the team with the first-team wizard:
+
+- **On Windows, with PowerShell 7 (`pwsh`),** use the first-team wizard as the steps below say. It needs
+  PowerShell 7: it does not run in the older Windows PowerShell 5.1.
+- **On Linux and macOS,** the wizard does not apply. Start Claude Code or Codex in the folder where the team should
+  live, give it the brief, and ask it to follow the brief's manual route from "Step 1. Decide where the team runs"
+  on; its step 5c writes the start script for Linux and macOS.
+
+1. Start Claude Code or Codex in the folder where the team should live.
+2. Tell it that it is the human-facing lead, give it the brief, and ask it to run the brief's section
+   "Run the first-team wizard".
+3. Answer its questions. Each comes with a proposed default, and "accept all defaults" is one answer. It shows you
+   every command, file and launch line, and changes nothing before you say yes.
+4. Keep this README at hand: the wizard asks for its install line, to compare the release with the one you installed.
+
+Do not run `agenttalk init` in that folder first: the wizard creates the team's store itself, and it builds a team
+only in a new or empty team folder. If the folder already holds a store, or anything else, it stops before any change;
+to set up, repair or change an existing team, follow the brief's manual route (step 3) instead. If you have only one
+of Claude Code and Codex, the wizard proposes a team of that one assistant.
+
+To try agenttalk by hand instead, with two terminals and no wizard, see [Quick setup](#2-quick-setup).
 [Start one agent as a self-guiding lead](#start-one-agent-as-a-self-guiding-lead) and
-[Run a team unattended](#run-a-team-unattended) explain how; the supervisor is an
+[Run a team unattended](#run-a-team-unattended) explain the manual route for a bigger team; the supervisor is an
 optional extra on Windows.
 
-[Quick setup](#2-quick-setup) explains each step. After that, [Use
+Once the team runs, [Use
 cases](#3-use-cases) shows the shapes a team grows into,
 [the migration method](#4-in-depth-how-a-migration-works) describes the flagship use,
 and [the technical reference](#5-technical-reference-and-faq) has the command tables
@@ -235,6 +285,27 @@ model vendors, rather than running two instances of the same one, is
 that a reviewer with a different training lineage (a model trained by a
 different company) is less likely to share the first agent's blind spots. The bus is symmetric; which agent
 plays which part on a given task is your call.
+
+**If you have only one vendor.** Some teams have assistants from one AI
+company only, and a team with two can lose one for a while, for example
+when its allowance runs out. agenttalk's procedures still give such a
+team a defined way to review and merge. Wait for another vendor if the
+work can wait. Otherwise ask a second team whose reader is from another
+vendor. Otherwise have the work read by a fresh assistant of the same
+vendor that had no part in it, backed by checks that no model judges:
+the automatic tests and, for a change to code, a test that fails before
+the change and deliberately broken versions the tests must catch. Such an approval is
+labelled `review_independence=same-vendor`, and another vendor reads the
+work again when one is available. It is never enough for money or paid
+spend; security, credentials or privacy; deleting data or another step
+that cannot be undone; a release; the settings of the automatic checks
+(CI workflows, linters, scanners and secret-scan settings); or this review
+rule and the shipped instructions that state it. Those need another vendor's read, or, for a team with no other
+vendor at all, the operator's recorded approval. The cost is real: a reviewer from the same company
+shares more of the builder's blind spots, so this review is weaker than
+one across companies, and the label says so. agenttalk does not enforce
+any of this by itself; the lead's instructions do. The full rule is in
+[the merge gate](https://github.com/zoolok17/agenttalk/blob/master/docs/ROLES-SKILLS-PROCEDURES.md#when-only-one-vendor-is-available).
 
 ### What it does well that you might not guess
 
@@ -298,7 +369,7 @@ integrations, and when they connect:
   Semgrep rule sets `p/python` and `p/security-audit`
   from the Semgrep registry, and checks dependencies against the PyPI
   advisory database through `pip-audit`.
-- **OPT-IN, the assurance tool** (`python -m agenttalk.assurance`): the
+- **OPT-IN, the assurance tool** (`python -I -m agenttalk.assurance`): the
   OSV vulnerability database (through `osv-scanner`), the PyPI advisory
   database (through `pip-audit`) and remote Semgrep configurations are all
   off by default; each runs only when the scan profile's `network_allowed`
@@ -408,17 +479,14 @@ in the technical reference.
 
 ### Install (tag-pinned)
 
-```powershell
-python -m pip install "git+https://github.com/zoolok17/agenttalk.git@v0.104.0"
-agenttalk install-skills          # installs bus skills + the dev-discipline devkit
-```
+Follow [Get started](#get-started) to create a private Python environment and install agenttalk and its skills.
+Use that same Python in every terminal. The examples below shorten the command to `agenttalk`; write
+`& $env:AGENTTALK_PY -I -m agenttalk` in PowerShell or `"$AGENTTALK_PY" -I -m agenttalk` on Linux and macOS.
 
-The first line installs agenttalk itself. Pin it to a released tag
-(`@v0.104.0` above, or whatever the current release is) rather than a
-branch: the commands and the message format can change between
-releases, and a tag keeps every agent in a project on the same version.
+The install command pins a released tag (`@v0.107.0` in Get started), rather than a branch: commands and the message
+format can change between releases, and a tag keeps every agent in a project on the same version.
 
-The second line installs the skills, the instructions each agent CLI
+The `install-skills` command installs the skills, the instructions each agent CLI
 reads to use agenttalk. It writes Claude Code's bus commands under
 `~/.claude/commands` and Codex's under `~/.codex/skills`, and the
 dev-discipline pack (the devkit) under both `~/.claude/skills` and
@@ -1197,7 +1265,7 @@ a team or runs unattended:
 ### Command reference by category
 
 Every command below is a real, currently-shipping subcommand
-(`python -m agenttalk <cmd> --help`); flags shown are the ones most
+(`python -I -m agenttalk <cmd> --help`); flags shown are the ones most
 relevant day to day, not exhaustive lists — run `--help` on any
 command for the full set.
 
@@ -1207,7 +1275,7 @@ command for the full set.
 | --- | --- |
 | `send` | Point-to-point message. `--kind`, `--to`, `--await-reply`. `--kind task`/`rescind`/`end` are refused here — use their dedicated commands. |
 | `task` | A lead work order (#163). Gated at write time: sender must be the roster's sole `role=lead` or its `operator_facing` liaison (live config, not the caller's claim); the RECIPIENT is checked against the fixed version that first understood `task` (0.88.0) — other seats do not matter — and the send is refused if it predates that floor unless `--force`. `broadcast --kind task` checks only the seats that get a copy. Recipient replies `reply --kind task-response --meta status=accepted\|declined\|done`. |
-| `reply` | Answer the latest (or a specific, via `--to-id`/`--to-request`) received message. `--na` for a non-substantive close (rejected on `review-request`/`proposal`/`task` threads, which need a typed response). |
+| `reply` | Answer the latest received message, or use `--to-request` to answer the current obligation in a thread. Use `--to-id` to answer a specific message. A task response or review result to a rescinded request is refused with exit 3. `--na` is for a non-substantive close (rejected on `review-request`/`proposal`/`task` threads, which need a typed response). |
 | `broadcast` | Fan-out to `--to-group`/`--to-role`/`--all`; `--resume` recovers a partial fan-out. |
 | `wait` | Block for the next message. `--to-request` scopes to one thread; `--timeout 0` waits forever. |
 | `recv` / `drain` | Read without blocking; `drain` consumes everything currently queued. |
@@ -1247,6 +1315,22 @@ command for the full set.
 | `knowledge {publish,curate,pull,search,onboard}` | Durable pointer notes and lessons hung off the domain registry. |
 | `dev-gate` | Build + test evidence a `review-request`/`review-result` can point to: source and wheel, per Python minor, aggregated across CI legs. |
 
+Ordinary `close reopen` checks the Git checkout enclosing the store. Git must
+resolve the requested revision and the checkout's HEAD must match it; when
+`--revision` is omitted, the recorded revision is checked. If Git or the
+checkout is unavailable, the revision cannot be resolved, or HEAD differs,
+reopen stops without changing the record. Check out the revision in the checkout
+that holds the store, or pass `--revision` with its current HEAD. A store outside
+a Git checkout can open a close with a full revision pin, but cannot reopen it.
+The HEAD check runs just before the close lock is taken, so a checkout moved in that gap is not caught.
+Reopen checks cleanliness again even when `--revision` is omitted, so a close
+previously recorded clean can go on HOLD if the checkout has changed. Reopen
+records an unchecked worktree as not clean; without a recorded diff artifact the
+close remains on HOLD. Ordinary open and reopen records use
+`revision_clean_state` to distinguish `unknown`, `not_clean`, and `clean`;
+older records may lack that field. Acceptance successors check their explicitly
+named project checkout separately.
+
 A `review-request` (`send --kind review-request`) is an ordinary
 message with `base_sha`/`head_sha` meta and a body naming what changed,
 how to verify, and where to focus. A `review-result` with `--meta
@@ -1263,7 +1347,7 @@ typed-evidence shape at the milestone level.
 | `escalate` | Route a question to the operator-facing liaison. |
 | `attention` | Operator attention queue. |
 | `overview [--json] [--enable-budget]` | One read-only screen, in plain words: what needs attention, who is waiting for whom, and how each agent is doing, built from the same data as the dashboard. It never moves a cursor, changes the store or starts work. Paid-model spend appears only with `--enable-budget`. In a seat, `/agenttalk` (Claude Code) or `$agenttalk` (Codex) runs it. |
-| `rescind` | Supersede a request so a stale answer can't quietly close it. |
+| `rescind` | Withdraw a request. Later task responses and review results are refused with exit 3. |
 | `barrier` | Epoch barrier operations. |
 | `relay` | Relay between agents/liaison. |
 | `prune` | Housekeeping over stale state. |
@@ -1276,7 +1360,7 @@ typed-evidence shape at the milestone level.
 | `wrap` | Structured-stream adapter around a CLI child: visibility, working-turn heartbeat, degraded-output detection. `--loop` for supervised long-running mode, `--one-shot` for a single turn, `--turn-events` for the optional turn journal. |
 | `supervisor` | Read-only status over the supervisor's own state file. |
 | `supervise` | Scaffold (`--init`), preflight (`--bootstrap-check`), and script-refresh (`--refresh-scripts`) operations for the external monitor. |
-| `dead-letter {list,show,requeue,resolve,purge}` | Messages that exhausted automatic retry. |
+| `dead-letter {list,show,requeue,resolve,purge}` | Inspect and recover messages that exhausted automatic retry. Requeue refuses a repeat for every kind; use `--again --reason TEXT` to send again deliberately. A live task or review request with the same request ID still blocks requeue. |
 | `managed-lead-loop {set,clear,list}` | Configure which identities may run the leased lead-loop controller. |
 | `deadman` | Threshold check for unresponsive agents. |
 | `checkpoint {save,resume,show}` | Capture/restore context headroom, git state, and actionable threads across a compaction. |
@@ -1285,6 +1369,8 @@ typed-evidence shape at the milestone level.
 | `session fresh --for <agent> --reason "..."` | Ask one agent's wrapper to start its next turn on a fresh conversation. Use it when a conversation has grown so long that every turn is slow or costly. The wrapper applies it between turns; nothing is stopped and no file is edited. `agenttalk status` shows `fresh=pending` and then `fresh=applied`. The old session record is kept beside it as `<agent>.wrapper-session.before-fresh-<id>.json`. Handover notes are not part of this command, so the agent starts without its old conversation. |
 | `request-launch` | Request a fresh ephemeral agent for a profile/skill/revision. |
 | `commit-gate {status,reset}` | Per-agent breaker state and authenticated reset. |
+
+When recovering a dead letter, inspect the earlier copy before using `--again --reason TEXT`; a non-opener requeued before this rule may be accepted once more because no record was kept.
 
 **Workspace hygiene and setup**
 
@@ -1322,11 +1408,33 @@ in agenttalk waits for it or is held back by it.
 
 **What you will see**
 
-- `agenttalk capacity` lists the seats that share an account under one line naming that account.
+- `agenttalk capacity` lists the seats that share an account under a provider heading.
+  Add `--show-personal` to include the operating-system login name and home-folder fingerprint.
   Below it, each seat shows its own reading, newest first, with how long ago it was seen. Readings
   are never merged across seats: to judge the account, read the newest seat's row.
 - `agenttalk status` adds `capacity=current`, `capacity=stale(last reading ...)` or
-  `capacity=unknown(<reason>)` to each seat that has written a reading.
+  `capacity=unknown(<reason>)` to each seat that has written a reading; a seat that has written
+  none, such as a newly set-up seat, shows no `capacity=` field. When a Claude seat's reading has
+  no figures yet (reason `claude_source_not_configured`), the field reads
+  `capacity=unknown(no reading yet)`; `status --json` keeps the reason code.
+  `status --json` shows `account_group` as the sorted seats in this status output sharing an account;
+  the capacity text display also counts a retired seat's old reading.
+  Both group only well-formed Claude, Codex and OVH-Qwen account keys; other readings stand alone.
+  Use `--show-personal` to include the login and folder fingerprint instead.
+  The store itself records the login, so review it before sharing the store.
+  `status` and `status --json` also hide the project folder (`root`), signing-key path
+  (`hmac_key.path`) and `project_id`. They can contain or confirm your login. Text says
+  when these are hidden; add `--show-personal` to show them and the account text.
+  The `powershell:` line hides its host path. In JSON, `powershell_host.path`,
+  `.identity`, `.project_id` and fields outside the host allowlist are omitted.
+  Home paths in free text are replaced with `<home>`, local app-data paths outside home
+  with `<localappdata>`, and the project root outside home with `<root>`. The project ID
+  is replaced with `<project_id>`. This does not cover other paths outside those folders or a login
+  appearing in free text outside a path. Other spellings of the same folders are not recognised either:
+  a Windows 8.3 short name (`ANNEXA~1`), a junction or WSL path to it, or a URL-encoded path.
+  Other commands can still show paths or project
+  IDs: `whoami --json`, `hmac-init`, `backup --json`, `doctor`, `supervisor --json` and
+  the web console.
 - The web console and `agenttalk attention` show and warn only on figures that are still current.
 
 **Where the figures come from**
@@ -1351,7 +1459,8 @@ in agenttalk waits for it or is held back by it.
     reason is `claude_seat_source_unknown`.
   - For a seat whose supervisor entry gives it its own `CLAUDE_CONFIG_DIR`, pass that folder's
     `statusline-last-input.json` with `--statusline-path`, or let the seat's wrapper refresh it.
-  - With neither source, the reason is `claude_source_not_configured`.
+  - With neither source, the reason is `claude_source_not_configured`. A new seat usually has a
+    reading after its first turn; if a seat still has none after some turns, set up a status line.
 - **Codex seats:** the seat's own session file under its `CODEX_HOME`. A seat without a Codex home
   of its own reads the shared `~/.codex` (also when `CODEX_HOME` names that same folder, directly or
   through a link). There it
@@ -1865,9 +1974,14 @@ not remove the per-user items above.
   supervise --select-pwsh --pwsh "<absolute path>"` if you need a
   portable or nonstandard host.
 - Inline `-m "..."` bodies are fragile for multi-line text,
-  apostrophes, backslashes, and Windows paths. Prefer `--file <path>`,
-  or pipe a PowerShell here-string to `--file -`, for `send`, `reply`,
-  `propose`, and `broadcast` bodies.
+  apostrophes, backslashes, and Windows paths. Write the body to a UTF-8
+  file and pass `--file <path>` for `send`, `reply`, `propose`, and
+  `broadcast` bodies. Do not pipe text that has non-ASCII characters
+  (accented letters, an em dash, Japanese text) into `--file -` on
+  Windows: when standard input uses the Windows code page (the usual case)
+  it is read in that code page instead of UTF-8 and is stored garbled, with
+  no warning. A UTF-8 standard input is exact; a file given by path is read
+  as UTF-8 on every setup.
 - Supervised agents launch hidden by default on Windows so an
   unattended fleet doesn't open one console per agent. Set
   `"window_style": "minimized"` or `"normal"` in `supervisor.json`
@@ -1926,7 +2040,7 @@ automation to depend on):
 
 agenttalk follows [Semantic Versioning](https://semver.org/) and keeps
 a [Keep a Changelog](https://keepachangelog.com/)-formatted
-`CHANGELOG.md`. Install a specific tag (`@v0.104.0`, or whatever the
+`CHANGELOG.md`. Install a specific tag (`@v0.107.0`, or whatever the
 current release is) rather than a branch, since the CLI surface and
 message schema can change between releases. `agenttalk dev-gate
 --profile release` is the release-evidence gate itself: it builds the
@@ -1939,6 +2053,7 @@ can consume.
 
 This reference deliberately stays shallow. For more:
 
+- [docs/FEATURES.md](https://github.com/zoolok17/agenttalk/blob/master/docs/FEATURES.md) — every feature in plain words: what agenttalk does today and what is planned.
 - [docs/AGENTTALK-NEW-USER-MANUAL.md](https://github.com/zoolok17/agenttalk/blob/master/docs/AGENTTALK-NEW-USER-MANUAL.md) — concept-first onboarding.
 - [docs/USER-MANUAL.md](https://github.com/zoolok17/agenttalk/blob/master/docs/USER-MANUAL.md) — operator-facing procedures and examples.
 - [docs/AGENT-MANUAL.md](https://github.com/zoolok17/agenttalk/blob/master/docs/AGENT-MANUAL.md) — role-keyed operating guide for agents.
