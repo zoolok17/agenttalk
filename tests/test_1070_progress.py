@@ -200,3 +200,104 @@ def test_cli_summary_stays_json_while_progress_goes_to_stderr(tmp_path, monkeypa
     assert len(captured.out.splitlines()) == 1
     assert json.loads(captured.out)["verdict"] == "pass"
     assert captured.err.splitlines() == ["dev-gate: tests/test_cli_example.py"]
+
+
+_TWO_PIECE_CHILD = """\
+import pathlib, sys, time
+first, rest, ready, go = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3]), pathlib.Path(sys.argv[4])
+out = sys.stdout.buffer
+out.write(first.encode("utf-8"))
+out.flush()
+ready.touch()
+deadline = time.monotonic() + 30
+while not go.exists() and time.monotonic() < deadline:
+    time.sleep(0.01)
+out.write(rest.encode("utf-8") + (b"\\n" if sys.argv[5] == "newline" else b""))
+out.flush()
+"""
+
+
+def _run_in_two_pieces(tmp_path, monkeypatch, first, rest, *, newline):
+    """Run a child that writes one progress line in two pieces, with the gate's reader guaranteed to have read the
+    first piece on its own before the second piece is written.
+
+    The ordering is controlled, not timed: the child writes the first piece, flushes it and creates ``ready``, then
+    waits for ``go``. The reader idles on the run's stop event whenever it has read everything in the log so far.
+    ``go`` is created at the reader's second idle that starts after ``ready`` exists: between that idle and the one
+    before it, the reader read the log to its end, which then held only the first piece."""
+    import sys
+    import threading
+    from types import SimpleNamespace
+
+    ready, go = tmp_path / "first-piece-written", tmp_path / "reader-saw-first-piece"
+    idles = []
+
+    class ObservedStop(threading.Event):
+        def wait(self, timeout=None):
+            if ready.exists() and not self.is_set():
+                idles.append(True)
+                if len(idles) == 2:
+                    go.touch()
+            return super().wait(timeout)
+
+    monkeypatch.setattr(gate, "threading", SimpleNamespace(Event=ObservedStop, Thread=threading.Thread))
+    script = tmp_path / "two_pieces.py"
+    script.write_text(_TWO_PIECE_CHILD, encoding="utf-8")
+    outcome = gate.run_command(
+        check_id="pytest-source-partial",
+        argv=[sys.executable, str(script), first, rest, str(ready), str(go), "newline" if newline else "none"],
+        cwd=tmp_path,
+        env=gate._base_env(tmp_path),
+        timeout_seconds=60,
+        logs_dir=tmp_path / "logs",
+    )
+    assert outcome.status == "pass", outcome.diagnostic
+    assert go.exists(), "the reader never idled after reading the first piece, so the ordering was not tested"
+    return outcome
+
+
+@pytest.mark.parametrize(
+    ("first", "rest"),
+    [
+        ("dev-ga", "te: tests/test_split.py"),  # split inside the prefix: both pieces fail the prefix check
+        ("dev-gate: tests/te", "st_split.py"),  # split after the prefix: a cut-off name would be forwarded
+    ],
+)
+def test_a_progress_line_read_half_written_is_forwarded_whole_and_once(tmp_path, monkeypatch, capsys, first, rest):
+    """#1070 P3-1: a progress line the reader catches before its newline is kept and joined to the rest, then
+    forwarded once, whole, to stderr. Nothing is forwarded for a piece on its own."""
+    _run_in_two_pieces(tmp_path, monkeypatch, first, rest, newline=True)
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.splitlines() == ["dev-gate: tests/test_split.py"]
+
+
+@pytest.mark.parametrize("split", [True, False])
+def test_a_last_progress_line_without_a_newline_is_forwarded_once_when_the_run_ends(
+    tmp_path, monkeypatch, capsys, split
+):
+    """The child ends with a progress line it never finished with a newline (it exited, crashed or was stopped right
+    after writing it).
+
+    Expected: forwarded once, whole, when the run ends; not dropped. The line names the test file that was running
+    last, which is exactly what someone reading the gate's output needs when a run ends early, and the gate already
+    knows the child is gone (the stop event is set), so the text cannot grow any more. It is forwarded only if it is
+    a progress line (the same "dev-gate: " prefix check as every other line), and only once.
+
+    ``split=False`` is a control: the reader sees the unfinished line in one piece, which the gate already forwards
+    today; a fix must keep doing so."""
+    if split:
+        _run_in_two_pieces(tmp_path, monkeypatch, "dev-gate: tests/te", "st_last.py", newline=False)
+    else:
+        import sys
+
+        outcome = gate.run_command(
+            check_id="pytest-source-unfinished",
+            argv=[sys.executable, "-c", 'import sys; sys.stdout.write("dev-gate: tests/test_last.py")'],
+            cwd=tmp_path,
+            env=gate._base_env(tmp_path),
+            timeout_seconds=60,
+            logs_dir=tmp_path / "logs",
+        )
+        assert outcome.status == "pass", outcome.diagnostic
+    assert capsys.readouterr().err.splitlines() == ["dev-gate: tests/test_last.py"]
