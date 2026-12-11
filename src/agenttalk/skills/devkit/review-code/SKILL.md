@@ -36,7 +36,7 @@ perfect. Verify every claim against the real code; never review on "this looks r
 
 ## WALK — findings in priority order
 Spend effort top-down; a naming nit on broken data flow is wasted effort.
-1. [ ] **Design / architecture** — does this change belong here? Right layer, right approach?
+1. [ ] **Design / architecture** — does this change belong here? Right layer, right approach? If the project has a profile and the change adds production behaviour (a new function, class, module or cross-area import), check the `placement:` line, or the rows that apply if it is absent, against the code and cite the confirmed row for any placement finding; "profile silent" is a proposal for a row, not a blocker. Documentation-only and test-only changes skip this, and profile silence never suppresses a correctness or security finding. A language with no configured checker is "not checked", not "compliant".
 2. [ ] **Correctness / functionality** — does it do what it intends, including edge cases?
 3. [ ] **Complexity / over-engineering** — simpler way? speculative generality to cut?
 4. [ ] **Tests** — present for the new behavior, asserting it, and would they FAIL if it broke?
@@ -59,6 +59,16 @@ Spend effort top-down; a naming nit on broken data flow is wasted effort.
       remove each `executed` line's protection and see its command fail, and name the
       principle (`S<n>`) each finding breaks (see the last section of
       [`references/security.md`](references/security.md)).
+- [ ] **Misleading success** (only where the change adds or alters a check, gate,
+      validation or workflow step): look for one plausible way someone could follow the
+      visible instructions, or get a passing result, while the intended outcome is still
+      unmet; no guess about anyone's motive is needed. "Closed by the change" or "none found"
+      is a valid result: say what you inspected and why it covers the outcome. A path you can
+      show (quote the lines or run it) that the author closed neither with a simpler correct
+      default nor with a proportionate check is a finding. Where no tool can enforce the
+      outcome, list the remaining human judgment in `residual_risk`; that is a disposition,
+      not a defect. Check that a refusal still lets legitimate work through and says how to
+      proceed.
 - [ ] **Targeted performance** on hot paths only: N+1 queries, missing batching,
       unbounded caches/queues, leaked handles/connections across success AND error
       paths, obviously wrong complexity. Don't flag speculative micro-optimizations.

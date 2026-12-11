@@ -2124,3 +2124,114 @@ def test_630_only_the_record_after_the_closing_record_says_its_counts_are_final(
     assert seen[-1]["state"] == "closed" and seen[-1]["counts_final"] is True
     assert all("counts_final" not in record for record in seen[:-1])
     assert status_of(sink) == seen[-1]
+
+
+def _issue_997_history(tmp_path, lines):
+    directory = agent_dir(tmp_path)
+    directory.mkdir(parents=True)
+    registry = directory / "streams.jsonl"
+    content = b"".join(lines)
+    registry.write_bytes(content)
+    return registry, content
+
+
+def _issue_997_previous(name="alpha.old"):
+    return json.dumps({"stream": name, "previous_stream": None, "started_at": MESSAGE_AT}).encode("ascii") + b"\n"
+
+
+def _issue_997_run(tmp_path, lines, expected_previous):
+    registry, original = _issue_997_history(tmp_path, lines)
+    sink = make(tmp_path)
+    try:
+        assert sink.start(), (sink.state, sink.off_reason)
+        started(sink, mid="issue-997")
+    finally:
+        sink.close()
+    records = read_checked(agent_dir(tmp_path))
+    header = next(record for record in records if record["kind"] == "stream_started")
+    assert header["previous_stream"] == expected_previous
+    assert any(record["kind"] == "dispatch_started" and record["message_id"] == "issue-997" for record in records)
+    assert registry.read_bytes().startswith(original)
+    return sink
+
+
+def _issue_997_deep_line():
+    line = b"[" * 200_000 + b"0" + b"]" * 200_000
+    try:
+        json.loads(line.decode("ascii"))
+    except RecursionError:
+        return line + b"\n"
+    pytest.skip("the real JSON decoder accepts the 200000-level fixture on this runtime")
+
+
+@pytest.mark.parametrize("older", [False, True])
+def test_997_real_decoder_skips_deep_history_and_records_event(tmp_path, older):
+    deep = _issue_997_deep_line()
+    lines = ([_issue_997_previous()] if older else []) + [deep, b'{"ordinary":true}\n']
+    sink = _issue_997_run(tmp_path, lines, "alpha.old" if older else None)
+    records, damaged = te.read_streams_checked(agent_dir(tmp_path))
+    assert damaged == 2
+    assert records[-1]["stream"] == sink.stream
+
+
+@pytest.mark.parametrize("older", [False, True])
+def test_997_injected_decoder_recursion_skips_one_line(tmp_path, monkeypatch, older):
+    sentinel = '{"issue_997_force_recursion":true}'
+    real_json = te.json
+
+    class DecoderProxy:
+        def loads(self, value, *args, **kwargs):
+            if value == sentinel:
+                raise RecursionError("injected")
+            return real_json.loads(value, *args, **kwargs)
+
+        def __getattr__(self, name):
+            return getattr(real_json, name)
+
+    monkeypatch.setattr(te, "json", DecoderProxy())
+    lines = ([_issue_997_previous()] if older else []) + [sentinel.encode("ascii") + b"\n", b"{}\n"]
+    _issue_997_run(tmp_path, lines, "alpha.old" if older else None)
+
+
+def test_997_newer_valid_entry_short_circuits_deep_line(tmp_path):
+    deep = _issue_997_deep_line()
+    _issue_997_run(tmp_path, [deep, _issue_997_previous("alpha.newer")], "alpha.newer")
+
+
+@pytest.mark.parametrize("bad_line", [b"not-json\n", b'{"bad":"\xff"}\n'])
+def test_997_prior_unreadable_lines_still_skipped(tmp_path, bad_line):
+    _issue_997_run(tmp_path, [_issue_997_previous(), bad_line, b"{}\n"], "alpha.old")
+
+
+def test_997_torn_last_line_still_skipped(tmp_path):
+    sink = _issue_997_run(tmp_path, [_issue_997_previous(), b'{"stream":"alpha.torn'], "alpha.old")
+    records, damaged = te.read_streams_checked(agent_dir(tmp_path))
+    assert damaged == 1 and records[-1]["stream"] == sink.stream
+
+
+@pytest.mark.parametrize("near_boundary", [False, True])
+def test_997_valid_nested_previous_remains_readable(tmp_path, near_boundary):
+    def line_at(depth):
+        return b'{"stream":"alpha.nested","value":' + b"[" * depth + b"0" + b"]" * depth + b"}"
+
+    depth = 10
+    if near_boundary:
+        low, high = 0, 200_000
+        try:
+            json.loads(line_at(high).decode("ascii"))
+        except RecursionError:
+            pass
+        else:
+            pytest.skip("the decoder accepts the largest boundary probe")
+        while low + 1 < high:
+            middle = (low + high) // 2
+            try:
+                json.loads(line_at(middle).decode("ascii"))
+            except RecursionError:
+                high = middle
+            else:
+                low = middle
+        depth = max(10, low - 50)
+    line = line_at(depth)
+    assert json.loads(line.decode("ascii"))["stream"] == "alpha.nested"
+    _issue_997_run(tmp_path, [line + b"\n"], "alpha.nested")

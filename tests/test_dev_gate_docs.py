@@ -46,7 +46,7 @@ def test_dev_gate_reference_tracks_the_committed_authority_split() -> None:
     assert "Python 3.10 and 3.14" in reference
     assert "Python 3.10 through 3.13" in reference
     flat = " ".join(reference.split())
-    assert "one for each part of each Windows leg, 32 in all" in flat
+    assert "one for each part of each Windows and macOS leg, 36 in all" in flat
     assert "`linux/3.12`" in reference
 
 
@@ -68,6 +68,8 @@ def test_378_reference_describes_groups_selection_proof_times_and_retained_limit
     for phrase in (
         "`source-a`, `source-b`, `source-c`, `wheel-a`, `wheel-b` and `wheel-c`",
         "`checks.pytest.windows_parts`",
+        "`checks.pytest.macos_parts`",
+        "Each macOS part: 90 minutes",
         "`checks.pytest.windows_group_c`",
         "a missing part never passes",
         "the same SHA-256",

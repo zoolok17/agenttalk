@@ -1239,11 +1239,13 @@ def _derive_root_thread_sets(
     collapses to ONE row per request_id using the ball-holder rule
     (research D5):
 
-    1. prefer a non-terminal view whose ``next_owner`` is the viewing
+    1. prefer the requester's non-terminal task broadcast view, which carries
+       the whole audience and its progress;
+    2. otherwise prefer a non-terminal view whose ``next_owner`` is the viewing
        agent itself — the ball-holder's own perspective;
-    2. else the requester's non-terminal view (everyone is waiting on a
+    3. else the requester's non-terminal view (everyone is waiting on a
        peer / a broadcast pending set);
-    3. all views terminal → the thread is closed: excluded from rows,
+    4. all views terminal → the thread is closed: excluded from rows,
        counted instead.
 
     ``next_owner``/``next_action`` from the derivation are already
@@ -1286,14 +1288,16 @@ def _derive_root_thread_sets(
             terminal_rows.append(_terminal_thread_row(
                 terminal, openers.get(rid), last_msgs.get(rid)))
             continue
-        chosen: tuple[str, Thread] | None = None
-        for a, t in open_pairs:  # rule 1: the ball-holder's own view
-            if getattr(t, "next_owner", None) == a:
+        opener = openers.get(rid)
+        requester = opener.sender if opener is not None else None
+        chosen: tuple[str, Thread] | None = next(
+            ((a, t) for a, t in open_pairs if a == requester and t.is_broadcast and t.opener_kind == "task"), None,
+        )
+        for a, t in open_pairs:  # rule 2: the ball-holder's own view
+            if chosen is None and getattr(t, "next_owner", None) == a:
                 chosen = (a, t)
                 break
-        if chosen is None:  # rule 2: the requester's view
-            opener = openers.get(rid)
-            requester = opener.sender if opener is not None else None
+        if chosen is None:  # rule 3: the requester's view
             for a, t in open_pairs:
                 if a == requester:
                     chosen = (a, t)

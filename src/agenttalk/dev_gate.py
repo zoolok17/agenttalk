@@ -69,6 +69,9 @@ WINDOWS_GROUPS = ("A", "B", "C")
 # #378: each Windows CI leg runs as these jobs, one package mode and one test group each, so no job comes near the
 # hosted six-hour limit. The aggregate expects every part of every Windows leg.
 WINDOWS_PARTS = ["source-a", "source-b", "source-c", "wheel-a", "wheel-b", "wheel-c"]
+# #1064: each macOS CI leg runs as these two jobs, one package mode each (the whole suite, no groups), so a job
+# stays well under its ceiling. The aggregate expects both parts of every macOS leg.
+MACOS_PARTS = ["source", "wheel"]
 REQUIRED_CHECK_KINDS = {
     "pytest",
     "ruff",
@@ -362,6 +365,7 @@ def validate_manifest(data: Any) -> dict[str, Any]:
         "windows_group_a",
         "windows_group_c",
         "windows_parts",
+        "macos_parts",
     }
     for check_id, expected_kind in REQUIRED_CONFIGURED_CHECKS.items():
         spec = _require_object(checks.get(check_id), f"checks.{check_id}")
@@ -383,6 +387,7 @@ def validate_manifest(data: Any) -> dict[str, Any]:
             "windows_group_a": WINDOWS_GROUP_A,
             "windows_group_c": WINDOWS_GROUP_C,
             "windows_parts": WINDOWS_PARTS,
+            "macos_parts": MACOS_PARTS,
             # -rs: every skipped test and its reason in the log, so a test that
             # silently never runs on a leg is visible (#320). --durations: the
             # time of every setup, call and teardown, printed into this same
@@ -480,10 +485,15 @@ def parse_ci_leg(value: str, manifest: dict[str, Any], profile: str = DEFAULT_PR
     return normalized
 
 
-def parse_ci_part(part: Any, manifest: dict[str, Any], leg: str | None) -> tuple[str, str]:
-    """The package mode and test group of one declared Windows part: "source-a" is ("source", "A")."""
+def parse_ci_part(part: Any, manifest: dict[str, Any], leg: str | None) -> tuple[str, str | None]:
+    """The package mode and test group of one declared part: a Windows "source-a" is ("source", "A"); a macOS
+    "source" is ("source", None), the whole suite in one mode."""
+    if leg is not None and leg.startswith("macos/"):
+        if part not in manifest["checks"]["pytest"]["macos_parts"]:
+            raise GateBlock("ci_part_invalid", f"undeclared macOS CI part {part!r}")
+        return part, None
     if leg is None or not leg.startswith("windows/"):
-        raise GateBlock("ci_part_invalid", "only a declared Windows CI leg runs in parts")
+        raise GateBlock("ci_part_invalid", "only a declared Windows or macOS CI leg runs in parts")
     if not isinstance(part, str) or part not in manifest["checks"]["pytest"]["windows_parts"]:
         raise GateBlock("ci_part_invalid", f"undeclared Windows CI part {part!r}")
     mode, group = part.split("-")
@@ -495,13 +505,14 @@ def ci_input_label(leg: str, part: str | None) -> str:
 
 
 def expected_ci_inputs(manifest: dict[str, Any], profile: str = DEFAULT_PROFILE) -> list[tuple[str, str | None]]:
-    """Every evidence file the aggregate expects, in order: one per leg, and one per part of a Windows leg."""
+    """Every evidence file the aggregate expects, in order: one per leg, and one per part of a Windows or macOS leg."""
     validated = validate_manifest(manifest)
-    parts = validated["checks"]["pytest"]["windows_parts"]
+    spec = validated["checks"]["pytest"]
+    parts = {"windows": spec["windows_parts"], "macos": spec["macos_parts"]}
     return [
         (leg, part)
         for leg in expected_ci_legs(validated, profile)
-        for part in (parts if leg.startswith("windows/") else [None])
+        for part in parts.get(leg.split("/", 1)[0], [None])
     ]
 
 
@@ -4328,8 +4339,8 @@ def validate_aggregate_artifact(
                 raise GateBlock("evidence_schema_invalid", f"aggregate.legs[{index}]: {exc.detail}") from exc
         suffix = _python_suffix(item["ci_leg"].split("/")[1])
         expected_modes = (
-            {f"pytest-{part_mode}-{suffix}"} if part is not None
-            else {f"pytest-{mode}-{suffix}" for mode in REQUIRED_MODES} if windows
+            {f"pytest-{part_mode}-{suffix}"} if part is not None and windows
+            else {f"pytest-{mode}-{suffix}" for mode in REQUIRED_MODES} if windows and part is None
             else set()
         )
         expected_groups = {part_group} if part is not None else set(WINDOWS_GROUPS)

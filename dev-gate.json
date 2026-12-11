@@ -112,6 +112,10 @@
         "wheel-a",
         "wheel-b",
         "wheel-c"
+      ],
+      "macos_parts": [
+        "source",
+        "wheel"
       ]
     },
     "ruff": {

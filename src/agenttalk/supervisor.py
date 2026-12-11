@@ -31,6 +31,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess  # nosec B404 - executable probes use argument lists
 import sys
 import tempfile
@@ -790,6 +791,20 @@ _DIAGNOSTIC_COUNTERS = (
 # errors is exactly a qwen seat wrongly TOLD to use the PowerShell form).
 _REPLY_SHELLS = frozenset({"bash", "powershell"})
 _REPLY_SHELL_DEFAULT_BY_CLI = {"claude": "bash", "codex": "powershell", "qwen": "bash"}
+
+
+def resolve_draft_reply_shell(config: dict, cfg_agent: dict, *, cli: str, strict: bool = False) -> str | None:
+    """Resolve a known dialect for a ready draft command, preserving uncertainty."""
+    if strict:
+        return "bash"
+    for source in (cfg_agent, config):
+        if isinstance(source, dict) and "reply_shell" in source:
+            raw = source["reply_shell"]
+            if not isinstance(raw, str):
+                return None
+            normalized = raw.strip().lower()
+            return normalized if normalized in _REPLY_SHELLS else None
+    return _REPLY_SHELL_DEFAULT_BY_CLI.get(cli)
 
 
 def resolve_reply_shell(config: dict, cfg_agent: dict, *, cli: str) -> str:
@@ -8923,6 +8938,8 @@ def bootstrap_check(store: Store, *, now_epoch: float,
                     agent=name,
                 )
             else:
+                from agenttalk.ovh_gateway import MODEL_ALIAS
+
                 trust_class = cfg_agent.get("trust_class")
                 roster_trust = (cfg.get("trust_classes") or {}).get(name)
                 errors = []
@@ -8930,8 +8947,8 @@ def bootstrap_check(store: Store, *, now_epoch: float,
                     errors.append("cli must be claude")
                 if cfg_agent.get("wrapped") is not True:
                     errors.append("wrapped must be true")
-                if cfg_agent.get("model") != "Qwen3.8-27B":
-                    errors.append("model must be Qwen3.8-27B")
+                if cfg_agent.get("model") != MODEL_ALIAS:
+                    errors.append(f"model must be {MODEL_ALIAS}")
                 if trust_class != "external-worker" or roster_trust != "external-worker":
                     errors.append("supervisor and roster trust_class must be external-worker")
                 if cfg_agent.get("env"):
@@ -15945,6 +15962,11 @@ def refresh_artifacts(
     return {str(store.dir / Path(relative)): "written" for relative in ARTIFACT_RELATIVE_PATHS}
 
 
+def _check_launch_cwd(cwd: Path) -> None:
+    if not stat.S_ISDIR(os.stat(os.path.join(cwd, os.curdir)).st_mode):
+        raise NotADirectoryError
+
+
 def _require_source_checkout(
     store: Store, python_exe: str, *, launch_env: dict[str, str] | None = None, cwd: Path | None = None,
     prefix: Sequence[str] = (),
@@ -15960,8 +15982,7 @@ def _require_source_checkout(
         raise ArtifactValidationError(remedy)
     if cwd is not None:
         try:
-            with os.scandir(cwd):
-                pass
+            _check_launch_cwd(cwd)
         except ValueError as exc:
             raise ArtifactValidationError("invalid launch cwd setting") from exc
         except OSError as exc:

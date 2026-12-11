@@ -755,8 +755,11 @@ def test_damaged_exit_checks_launches_by_the_registry_lane_id(damaged_lane, caps
     code = cli.main(["--root", str(store.root), "lane", "abandon", "--id", "damaged", "--acknowledge-missing-worktree"])
     err = capsys.readouterr().err
     assert code == 2, err
-    assert "active or pending launch" in err and "lr-damaged" in err and "'queued'" in err
-    assert "nothing was changed" in err
+    if embedded_id == "damaged":
+        assert "active or pending launch" in err and "lr-damaged" in err and "'queued'" in err
+        assert "nothing was changed" in err
+    else:  # #834: refused for the identity first; the lane is not retired either way
+        assert "lane row damaged holds the lane id otherid" in err, err
     assert lanes.lanes_path(store).read_bytes() == before
     assert json.loads(request.read_text())["state"] == "queued"
 
@@ -1767,10 +1770,11 @@ def test_status_without_embedded_lane_id_is_read_only_and_lists_each_row_once(
                 assert shown["recovery_state"] == ("damaged checkout" if damaged_path else "cleanup_pending")
     else:
         assert output.out.count("damaged checkout:") == int(damaged_path)
-        assert output.out.count("?: missing-id-seat @") == int(bucket == "active")
+        assert output.out.count("  damaged: missing-id-seat @") == int(bucket == "active")
         if bucket == "recovery":
             diagnosis = "damaged checkout" if damaged_path else "cleanup_pending"
-            assert output.out.count(f"?: {diagnosis} -") == 1
+            assert output.out.count(f"  damaged: {diagnosis} -") == 1
+        assert output.out.count("lane row damaged holds no lane id") == 1  # #834: marked damaged, once
         assert output.out.count("  healthy:") == 1
         assert output.out.count("  healthy-recovery:") == 1
     assert lanes.lanes_path(store).read_bytes() == before
@@ -1817,6 +1821,8 @@ def test_an_empty_registry_key_gets_the_placeholder_not_another_lanes_id():
 # ======================================================================================================================
 
 BAD, OTHER = "bad", "other"
+# #834: the advice for a row copied from another lane
+COPIED_ROW_ADVICE = "restore this lane's own record or remove the lane and provision it again"
 RELATIVE_CANONICALS = ["absent-relative-canonical", "./dot/relative", "sub/dir/checkout"]
 if os.name == "nt":
     RELATIVE_CANONICALS += ["C:drive-relative", "\\rooted-without-drive"]
@@ -1829,14 +1835,15 @@ def _hint(key: str) -> str:
 
 @pytest.fixture
 def keyed(tmp_path, monkeypatch):
-    """A store with a healthy lane "other" and a lane registered under `key` whose record says `embedded`."""
+    """A store with a healthy lane "other" and a lane registered under `key` whose record says `embedded` (by default
+    its own key: #834 refuses a record whose inside id is another, or missing, before any other check)."""
     monkeypatch.delenv("AGENTTALK_ROOT", raising=False)
     monkeypatch.delenv("AGENTTALK_SELF", raising=False)
     store = Store(tmp_path)
     store.init(["lead", "dev"])
     store.set_role("lead", "lead")
 
-    def make(*, key=BAD, embedded=OTHER, **fields):
+    def make(*, key=BAD, embedded=_SAME, **fields):
         row = lanes.new_lane(
             "seed",
             assignee="bad-seat",
@@ -1856,7 +1863,7 @@ def keyed(tmp_path, monkeypatch):
         if embedded is _MISSING:
             del row["lane_id"]
         else:
-            row["lane_id"] = embedded
+            row["lane_id"] = key if embedded is _SAME else embedded
         healthy = dict(
             row,
             lane_id=OTHER,
@@ -1872,6 +1879,7 @@ def keyed(tmp_path, monkeypatch):
 
 
 _MISSING = object()
+_SAME = object()  # the record names its own key (healthy identity)
 
 
 def _run(store, *argv):
@@ -1972,7 +1980,9 @@ def test_lane_check_names_the_selected_registry_key(keyed, capsys, embedded):
     before = lanes.lanes_path(store).read_bytes()
     assert _run(store, "lane", "check", "--id", BAD) == 2
     err = capsys.readouterr().err
-    assert _hint(BAD) in err and f"lane abandon --id {OTHER}" not in err
+    # #834: a record whose inside id is not its key is refused for that first, naming the key.
+    assert f"lane row {BAD} holds" in err and COPIED_ROW_ADVICE in err, err
+    assert f"lane abandon --id {OTHER}" not in err
     assert lanes.lanes_path(store).read_bytes() == before
 
 
@@ -2008,7 +2018,7 @@ def test_the_verifier_refuses_a_row_whose_own_lane_id_is_another_lanes_before_an
     with pytest.raises(lanes.LaneError) as caught:
         cli._verify_lane_worktree(store, row, lane_id=BAD)
     assert f"lane row {BAD} holds the lane id {OTHER}" in str(caught.value)
-    assert "repair lane_id in that row of lanes.json" in str(caught.value)
+    assert COPIED_ROW_ADVICE in str(caught.value)
     assert folder.is_dir()
 
 
@@ -2096,7 +2106,7 @@ def test_acknowledgement_still_retires_an_empty_path_with_an_absolute_absent_can
     assert _run(store, "lane", "abandon", "--id", BAD, ACK_HINT) == 0
     row = lanes.load_lanes(store)["lanes"][BAD]
     assert row["status"] == lanes.STATUS_ABANDONED and row["worktree_state"] == lanes.STATUS_CLEANUP_ACKNOWLEDGED
-    assert row["lane_id"] == OTHER  # the saved record is not rewritten
+    assert row["lane_id"] == BAD  # the saved record is not rewritten
 
 
 @pytest.mark.parametrize("case", ["registered", "prunable", "locked", "truncated", "duplicate", "nonzero",
@@ -2614,7 +2624,7 @@ def test_check_evaluates_against_the_row_that_only_names_the_selected_lane(keyed
     monkeypatch.setattr(cli, "_lane_eval", evaluate)
     with pytest.raises(Stop):
         _run(store, "lane", "check", "--id", "sel")
-    assert sorted(row["assignee"] for row in seen[0]) == ["other-seat", "x-seat"]  # the selected row is not there
+    assert sorted(row["assignee"] for _key, row in seen[0]) == ["other-seat", "x-seat"]  # the selected row is not there
 
 
 def test_reservation_rows_are_never_filtered_by_the_id_inside_them():
@@ -2694,16 +2704,25 @@ def _assert_old_row_refusal(err):
     assert "lane abandon --id" not in err and OTHER not in err  # no command at all, so none can name another lane
 
 
-@pytest.mark.parametrize("embedded", [OTHER, _MISSING], ids=["names-another-lane", "no-id-inside"])
+@pytest.mark.parametrize(
+    "embedded", [_SAME, OTHER, _MISSING], ids=["own-key", "names-another-lane", "no-id-inside"]
+)
 @pytest.mark.parametrize("command", sorted(COMMANDS) + ["abandon-acknowledge"])
 def test_a_row_saved_with_a_relative_canonical_gets_exit_2_and_a_repair_that_names_no_command(
     keyed, capsys, embedded, command
 ):
+    """#834: a record whose inside id is another lane's, or missing, is refused for that first, naming its key."""
     store = keyed(embedded=embedded, **OLD_STYLE)
     before = lanes.lanes_path(store).read_bytes()
     argv = ["abandon", ACK_HINT] if command == "abandon-acknowledge" else COMMANDS[command]
     assert _run(store, "lane", argv[0], "--id", BAD, *argv[1:]) == 2
-    _assert_old_row_refusal(capsys.readouterr().err)
+    err = capsys.readouterr().err
+    if embedded is _SAME:
+        _assert_old_row_refusal(err)
+    else:
+        found = "holds no lane id" if embedded is _MISSING else f"holds the lane id {OTHER}"
+        assert f"lane row {BAD} {found}" in err and COPIED_ROW_ADVICE in err, err
+        assert "lane abandon --id" not in err
     assert lanes.lanes_path(store).read_bytes() == before
 
 

@@ -20,6 +20,7 @@ import gateway_port_guard
 from doc_read_guard import DocReadGuard
 import pytest
 import _store_fence as store_fence
+from _repo_only import pytest_pycollect_makemodule  # noqa: F401  (skips a module whose repository-only input is absent)
 from _store_fence import _no_store_outside_the_test_folder, _store_fence  # noqa: F401
 
 from agenttalk.comprehension.privacy import VcsPrivacyRefused, run_privacy_preflight
@@ -46,6 +47,26 @@ def pytest_sessionstart(session):
 def pytest_sessionfinish(session, exitstatus):
     if session.doc_read_guard is not None:
         session.doc_read_guard.reads = None
+
+
+WIZARD_TESTS = "test_first_team_wizard.py"
+
+
+def pytest_terminal_summary(terminalreporter, exitstatus, config):
+    """#1011 item 13: once per run, when the first-team wizard's tests ran, the room their short case folders leave a
+    team folder under the guide's 158-character rule. Only the process that reports runs this hook: the run itself,
+    or under xdist its controller (a worker has no terminal), so the line is printed exactly once either way."""
+    # only the reports of tests that ran (they have a phase); the deselected items are in the stats too
+    reports = [r for found in terminalreporter.stats.values() for r in found if hasattr(r, "when")]
+    if not any(WIZARD_TESTS in r.nodeid for r in reports):
+        return
+    base = config._tmp_path_factory.getbasetemp()
+    parallel = getattr(config.option, "numprocesses", None) and getattr(config.option, "dist", "no") != "no"
+    folder = len(str(base / "popen-gw0" / "w000" if parallel else base / "w000"))  # a worker's base is popen-gwN
+    terminalreporter.write_line(
+        f"wizard tests: base folder {len(str(base))} characters, each case's folder {folder}; "
+        f"a team folder named in it has {158 - folder - 1} characters within the 158 limit"
+    )
 
 
 @pytest.hookimpl(hookwrapper=True)

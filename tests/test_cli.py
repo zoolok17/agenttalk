@@ -1512,7 +1512,7 @@ def test_drain_consumes_and_advances_to_newest(
     rc = _run(["drain", "--for", "beta"], store_root)
     assert rc == 0
     out = capsys.readouterr().out
-    assert "one" in out and "two" in out
+    assert "one" in out.split("\n") and "two" in out.split("\n")
     assert store.cursor("beta") == m2.id
     # A second drain has nothing left to consume.
     rc = _run(["drain", "--for", "beta"], store_root)
@@ -1725,7 +1725,7 @@ def test_recv_hint_fires_on_plain_peek(
     rc = _run(["recv", "--for", "beta"], store_root)
     assert rc == 0
     captured = capsys.readouterr()
-    assert "one" in captured.out
+    assert "one" in captured.out.split("\n")
     assert "hint:" in captured.err
     assert "drain" in captured.err
     assert store.cursor("beta") == ""  # peek did not move the cursor
@@ -1868,7 +1868,7 @@ def test_status_warns_never_acked_unread(
     rc = _run(["status"], store_root)
     assert rc == 0
     out = capsys.readouterr().out
-    assert "WARN" in out
+    assert f"WARN:       {_OLD}" in out.split("\n")
     assert "never acked" in out
     assert "drain --for beta" in out
     # #726: the advice says what drain does and who should run it, not that it is a repair anyone can run
@@ -3619,7 +3619,7 @@ def test_scoped_wait_wakes_rescinded_immediately(store_root: Path, capsys) -> No
     assert time.time() - t0 < 5  # immediate, not a timeout
     out = capsys.readouterr().out
     assert "RESCINDED" in out
-    assert "hold" in out
+    assert "hold" in out.split("\n")
 
 
 def test_scoped_wait_rescind_beats_kind_filter(store_root: Path) -> None:

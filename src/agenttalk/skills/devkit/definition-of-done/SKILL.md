@@ -116,8 +116,8 @@ manual page meets the documentation rows for that page.
 | `bug-fix` | A defect to remove | The defect is shown on the original revision. A test fails without the fix and passes with it. The test uses the real behaviour, not a stand-in. Nearby cases are named. The affected suites ran. |
 | `refactor` | Restructuring that keeps behaviour | The behaviour that must not change is named. The same tests ran before and after, with the same results, test by test. No test was weakened. Anything that does change is listed. |
 | `ci-fix` | A red check to turn green | The failing command and its log are quoted. The root cause is classified (a defect, a test bug, a flaky test, the environment). The same command now passes, run on the pushed revision. Nothing was skipped or weakened to get the green. |
-| `feature` | A feature or a slice of a new project | The acceptance criteria are listed. Each behaviour has a test, including the failure paths and anything that must survive an interruption or a restart. User-visible change is in the changelog. No new warnings from the project's checks. The independent reader is named as the next owner (see "Rows that need someone else's read"). |
-| `project-or-release` | A whole new project, or a release candidate | Exit criteria agreed at the start. A clean checkout builds, and the built artifact installs and runs. Every place that names the version agrees. The summary states each guarantee exactly, with its exceptions. Known limits are listed. CI ran on this revision (run id). Rollback is stated. |
+| `feature` | A feature or a slice of a new project | The acceptance criteria are listed. Each behaviour has a test, including the failure paths and anything that must survive an interruption or a restart. User-visible change is in the changelog. No new warnings from the project's checks. The independent reader is named as the next owner (see "Rows that need someone else's read"). Where the project has a profile and the change adds production behaviour: one handoff line is present (`placement: <row id>` or `profile silent: <what is missing>`; silence is a proposal for a row, never a block), and the checker (where one is configured for the language) shows no new violation; a language with no configured checker says 'not checked'. Documentation-only and test-only work skips this. Evidence goes in the existing `evidence` field. |
+| `project-or-release` | A whole new project, or a release candidate | Exit criteria agreed at the start. A clean checkout builds, and the built artifact installs and runs. Every place that names the version agrees. The summary states each guarantee exactly, with its exceptions. Known limits are listed. CI ran on this revision (run id). Rollback is stated. A new project has a confirmed profile before its first code. |
 | `migration-slice` | One piece of a platform or data migration | See `references/migration.md`, part 1. |
 | `migration` | A whole migration | See `references/migration.md`, part 2. |
 
@@ -182,6 +182,13 @@ the task when it is assigned:
   (`git rev-parse <tag>:src/agenttalk/skills/devkit/_shared/references/evidence.md`). If it
   changes while this directory does not, the pin changes and the label is reviewed.
   (`plain-language.md` is style only and is not pinned.)
+- **The shared profile rules:** `../_shared/references/project-profile.md` states the profile
+  format, the approval rule and the trigger that the skills `craft-code`, `review-code`,
+  `refactor-code` and this one apply, so it is pinned the same way: `profile-ref <blob>` is the blob id of
+  `src/agenttalk/skills/devkit/_shared/references/project-profile.md` at the same tag
+  (`git rev-parse <tag>:src/agenttalk/skills/devkit/_shared/references/project-profile.md`).
+  A running task does not silently receive changed profile rules. The project's own profile
+  file is a different thing: it is pinned like an overlay (next bullet and `references/project-overlay.md`).
 - **The overlay:** `overlay: <repository> <path> blob <id>` or a commit id. The overlay file
   never states its own identity; the task does. A change to the overlay is a new identity.
 - **Checking it:** the doer and the checker compare the identity in the task with the files
