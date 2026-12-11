@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.107.0] - 2026-12-11
+
+This release adds a guided first-team set-up, a first project profile that the coding skills point to, and a way to stop and restart a seat through your lead. A task sent to several seats now gives each seat its own thread, and a replacement task reaches every seat. Installed wrapper and supervisor commands now run in isolated Python, so a local `agenttalk` file can no longer take the place of the installed package. Checks of a checkout no longer pass work that Git hides or that an inherited Git setting makes look clean, and `doctor` reports a damaged generated script instead of stopping. An answer now attaches to the request it answers, even after a reminder or another seat's note. The macOS test jobs no longer run close to their time limit.
+
+After upgrading, preview the skill update with `agenttalk install-skills --dry-run --force`, back up any local edits you want to keep, then run `agenttalk install-skills --force`; this release changes several skills, so every seat needs the update. A seat with strict Claude permissions needs its agenttalk allow and deny rules rewritten to the command form printed at startup, and a supervisor script generated before this release keeps its old setting until you generate it again.
+
 ### Added
 
 - **A changed check or workflow is now examined for ways to pass without doing its job (#1047).** Before, the
@@ -23,11 +29,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   let legitimate work through and say how to proceed. It applies only to the changed check or workflow, adds no new
   step, field or review round, and changes no product code. Technical: one bullet each in
   `skills/devkit/craft-code/SKILL.md` (WHILE) and `skills/devkit/review-code/SKILL.md` (VERIFY).
-- **A warning helps spot a missing waiting request (#1022).** Before, a `waiting_on` value with no live request was
+- **A warning helps spot a missing waiting request (#1022, #1049).** Before, a `waiting_on` value with no live request was
   accepted silently and could leave an unresolved reminder. Now the message still sends and a warning points out values
   not found in live history; an unopened or archived request can also cause the warning.
 
-- **A first-team wizard: your assistant sets up the first team with you in one guided conversation (#866).** Before,
+- **A first-team wizard: your assistant sets up the first team with you in one guided conversation (#866, #1011, #1057; pull requests #1010, #1055).** Before,
   a newcomer had two routes that collided: the README's "Get started" ran `init --here`, and the lead set-up brief then
   ran its own `init --path`, which refused with a nested-store error. Now "Get started" sends you one way: start
   Claude Code or Codex in the folder where the team should live, tell it that it is the human-facing lead, and ask it
@@ -46,14 +52,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   made for Windows with PowerShell 7. Technical details: `docs/LEAD-SETUP-BRIEF.md`, section "Run the first-team
   wizard" (steps W1 to W14, with the templates and the start and check scripts); no product code changed; each lead
   skill points to the section, and the two user manuals now stop at the README's new lead-in line.
-- **A first project profile for agenttalk itself, and four skills that point to it.** The profile (`docs/profile/PROJECT-PROFILE.md`) says how the code is organised, where a new piece of code should go and which part may use which, lists the known breaches, and says for whom the code is written; every row is still a proposal until the maintainer confirms it. `craft-code`, `review-code`, `refactor-code` and `definition-of-done` now ask a builder to read a project's profile, if it has one, before adding a new function, class, module or cross-area import, and a reviewer to cite it; changes to documentation or tests only are left out. Nothing checks it automatically yet. Technical: new shared reference `_shared/references/project-profile.md`, pinned with the skill text under PINNING; one new test file.
+- **A first project profile for agenttalk itself, and four skills that point to it (#998).** The profile (`docs/profile/PROJECT-PROFILE.md`) says how the code is organised, where a new piece of code should go and which part may use which, lists the known breaches, and says for whom the code is written; every row is still a proposal until the maintainer confirms it. `craft-code`, `review-code`, `refactor-code` and `definition-of-done` now ask a builder to read a project's profile, if it has one, before adding a new function, class, module or cross-area import, and a reviewer to cite it; changes to documentation or tests only are left out. Nothing checks it automatically yet. Technical: new shared reference `_shared/references/project-profile.md`, pinned with the skill text under PINNING; one new test file.
 
 ### Changed
 
 - **Linux test jobs are shorter and show progress in their logs (#1070).** Each Python version now runs source and
   wheel tests in separate jobs, and the gate reports each test file as it starts.
 
-- **The macOS test jobs no longer run close to their time limit (#1064).** Each macOS check used to run the whole
+- **The macOS test jobs no longer run close to their time limit (#1064, #1065).** Each macOS check used to run the whole
   test suite twice, from the source and from the built package, in one job with a 120-minute limit. On master those
   jobs took 90 to 115 minutes and Python 3.12 was stopped at the limit in 3 of the last 5 runs, which turned the run
   red although no test failed. Now each macOS check is two jobs, one per way of running the tests, as the Windows
@@ -94,18 +100,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and if it stood down, you confirm it ended and start it once more. The manual route now starts the dashboard
   separately with the team's own Python.
 
-- **Wrapped seats can see an older unsent task draft on a later turn (#1015).** Before, a completed draft written during a later turn could stay unsent while the operator received an alert. Now a continuous wrapper can remind the seat on its next eligible ordinary turn, so the seat can inspect and send the completed answer itself. The reminder is snapshot advice; unknown evidence gets no ready command. An ignored draft or one unresolved for 30 minutes can still prompt an operator notice. A same-turn draft written alongside an accepted reply remains a superseded trace, and a later broadcast recipient's draft still falls back to an operator notice.
+- **Wrapped seats can see an older unsent task draft on a later turn (#1015, #1034).** Before, a completed draft written during a later turn could stay unsent while the operator received an alert. Now a continuous wrapper can remind the seat on its next eligible ordinary turn, so the seat can inspect and send the completed answer itself. The reminder is snapshot advice; unknown evidence gets no ready command. An ignored draft or one unresolved for 30 minutes can still prompt an operator notice. A same-turn draft written alongside an accepted reply remains a superseded trace, and a later broadcast recipient's draft still falls back to an operator notice.
 
-- **Replacement work stays open (#1015).** Thread and currentness views now point to an open replacement while reminding you that the old request remains open. A replacement task also reminds its requester to rescind the old request if the old work must stop.
+- **Replacement work stays open (#1015, #1035).** Thread and currentness views now point to an open replacement while reminding you that the old request remains open. A replacement task also reminds its requester to rescind the old request if the old work must stop.
 
-- **Acceptance reads original Git objects (#887).** Project verification ignores replacement refs and legacy graft files when reading files and history. Shallow clones still work; identity mismatch guidance now notes shallow history. Plans prepared with replacement refs or grafts must be prepared again.
+- **A late answer to a withdrawn request is refused (#1015, #1032).** Before, a seat could go on working on a request that its requester had already withdrawn with `rescind`, send a "done" answer, and have it accepted, so the requester saw a finished task they had cancelled. Now a task answer or review result to a withdrawn request is refused before it is published, and nothing is stored. The sender sees a refusal with exit code 3 that names the request, who withdrew it and when, and says nothing was published. This is the same whether the answer comes from `reply`, `send`, a wrapper delivering a seat's draft, a captured operation or a message requeued from the dead-letter folder; a withdrawal that lands just before the answer wins. A wrapped seat whose draft is refused keeps the draft's text, records why, sends its lead one notice, and shows `reply_refused` in its health. An answer published before the withdrawal stays as it is. Sending that answer again after the withdrawal returns the original only when the repeat carries the same operation nonce (`--operation-nonce`); without one, an identical repeat is refused like any new answer. Plain messages, answers to questions, consults, challenges, `--na` and proposal responses are unchanged. Replaced (not withdrawn) requests are not covered here; see the entry above. A script that answers a request without checking whether it was withdrawn must now handle this refusal. Technical details: one check in `store.py` inside the final publication lock, mapped to exit code 3 in `cli.py`; tests in `tests/test_1015_rescinded_reply.py`.
+
+- **Acceptance reads original Git objects (#887, #1000).** Project verification ignores replacement refs and legacy graft files when reading files and history. Shallow clones still work; identity mismatch guidance now notes shallow history. Plans prepared with replacement refs or grafts must be prepared again.
 
 - **Agent startup and supervisor checks now share the gateway's model name (#1009).** Before, changing
   the gateway's model name in code left these two checks using the old name. Now they read the shared
   name. The current model and profile stay the same; no configuration changes are needed.
 
 - **Each Windows test leg in CI now runs as six jobs instead of four, so no job gets near its time limit
-  (#378).** On Windows, CI runs the whole test suite twice for each Python version, once from the source and
+  (#378, #970).** On Windows, CI runs the whole test suite twice for each Python version, once from the source and
   once from the built package, and each run was split into two groups of test files, one job each. One group
   kept growing: in scheduled run 46253439182 it took 8,636 seconds (about 144 minutes) against a limit of
   150 minutes, and no other way of dividing the files into two groups could keep both under the 120-minute
@@ -123,10 +131,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **A replacement task broadcast reaches every seat (#1038).** Before, only the first seat got the replacement and
+- **A replacement task broadcast reaches every seat (#1038, #1052).** Before, only the first seat got the replacement and
   `--resume` failed. Now every seat gets its copy, and an interrupted delivery can be resumed.
 
-- **A task broadcast now gives every seat that got a copy its own thread (#1037).** Before, only the first seat had
+- **A task broadcast now gives every seat that got a copy its own thread (#1037, #1042).** Before, only the first seat had
   one: every later seat saw nothing in `threads`, owed nothing, and its `check --to-request` answered "unknown" (exit
   4), so it could never pass the pre-action check. The sender's view also followed the first seat only, and the
   lead's result showed the request as answered as soon as that first seat said done. Now each seat that got a copy
@@ -140,9 +148,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Technical details: `threads._task_copies` and `_task_broadcast_replay`, used by `derive_threads` and
   `terminal_responses`; nothing new is stored.
 
-- The turn journal keeps recording when a stream history line is too deeply nested to read (#997).
+- **The dashboard keeps a task broadcast's progress row (#1044, #1048).** Before, once the lead had read one seat's
+  answer to a task sent to several seats, the dashboard showed the task as an ordinary one-seat task, and a lead
+  watching it lost track of which seats still owed it. Now the sender's row stays, with who was sent the task, who has
+  answered and who is still pending; the same holds for a task broadcast to a single seat. In the agent task view an
+  open task broadcast now shows as current work for every seat that still owes it, not only the first. Question
+  broadcasts and plain tasks look as before. Technical details: `web._derive_root_thread_sets`.
 
-- `reply` now reminds you when an answer to your own question is still marked unread, naming the question on stderr; the reply still goes through, and wrapped agents leave delivery to their wrapper (#990).
+- **The turn journal keeps recording when a stream history line is too deeply nested to read (#997, #1008).**
+
+- **`reply` now reminds you when an answer to your own question is still marked unread (#990, #999).** The reminder names the question on stderr; the reply still goes through, and wrapped agents leave delivery to their wrapper.
+
+- **An answer to a request now lands on the request it answers, even after a reminder or another seat's note (#1017, #1016, #1028).**
+  Before, `reply --to-request` attached the answer to the newest message about the request. After the requester sent
+  "Any update?" or another seat sent a note about the task, the answer attached to that message. It could be refused,
+  so the seat could not finish the task (#1017); or, if the seat's turn then failed, the wrapper did not see the task as
+  answered and delivered it again, so a seat could do the work twice (#1016, one cause of it). Now the answer attaches to
+  the message that gave the seat its current job: the request itself, the same request sent again after it was
+  answered, or the answer to a question the seat asked. Messages to many seats, replaced requests and
+  `--to-id` work as before; a withdrawn request is the one exception (#1015, #1032: a late answer to it is now refused), and a reply still only answers a request addressed to the seat replying. Known limit: a task
+  sent a second time before the seat has answered it at all is covered by one answer for only one of the two
+  deliveries, as before. #1016 stays open for its other causes. Technical details: `threads.reply_anchor`, used by
+  `cli._resolve_reply_anchor` and `intents.resolve_reply_anchor`; the agent manual says a reply without an anchor
+  still answers the most recent message.
+
+- **A task answer with the wrong verdict or status now says which form is accepted (#1018, #1039).** Before, a task
+  answer with a verdict its stage does not take (for example `verdict=FIX` on a `design` task, which takes only
+  `done`) was stored as "unrecognized verdict" and nothing more was said; and an answer refused for a review status
+  such as `status=rejected` listed the allowed statuses but not the right form, so the seat tried again. Now `reply`
+  and `send` print one note after the message is sent: the verdict does not fit the stage, which verdicts that stage
+  takes, that GO, FIX and HOLD are review verdicts and which stages take them, and that the answer was sent and is
+  stored as unrecognized. The refusal also shows the accepted forms (`status=done` with `verdict=FIX`, GO or HOLD for a
+  review task; `verdict=done` for a design, build or fix task), and when the request being answered is a review request
+  it names `--kind review-result` with the status and verdict pairs that kind accepts. The lead skills and
+  `docs/STEP-WORK-BOARD.md` now say which stages take GO, FIX or HOLD and which take `done`. What is stored, the
+  normal output, which answers pass and the exit codes are unchanged. Technical details: `work_tags.py` and `cli.py`.
 
 - **Doctor now reports a damaged generated script instead of stopping, and checks a launch folder the way a launch uses
   it (#1007).** Before, if `bin/agenttalk.cmd` held bytes that are not UTF-8 (for example a script saved as UTF-16),
@@ -153,7 +193,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   folder is checked by entering it, as the launch does: a folder a launch can use is no longer refused, and one it
   cannot enter still is.
 
-- **Source-mode supervisor setup now checks the source checkout (#976).**
+- **Source-mode supervisor setup now checks the source checkout (#976, #984, #991).**
   Doctor also checks wrapped Claude profiles and identifies inaccessible launch folders.
   Its probe does not reproduce launch-time values such as the nonce, per-launch log paths or `AGENTTALK_SCRATCH`.
   `supervise --init --source-checkout` refuses when its Python cannot resolve
@@ -167,7 +207,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refresh preserves the recorded source mode without repeating this check; run
   doctor after refreshing if the checkout may have changed.
 
-- **An agent that asked a question is now told to read the answer before it carries on or reports (#988).**
+- **An agent that asked a question is now told to read the answer before it carries on or reports (#988, #989).**
   An agent that asked the lead a question in the middle of a task could keep working and report that no
   answer came, while the answer sat unread in its inbox. `status` and `threads` already showed that an
   answer was waiting, and `wait` printed its text, but nothing told the agent to look. The send and listen skills now say: do not
@@ -181,7 +221,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in a throwaway store. A scoped wait leaves the answer marked unread for `status` and `threads`. The four
   skills keep their 0.105 review stamp, because only this rule was added; the stamp records a full review.
 
-- **Lane and acceptance checks no longer pass a checkout whose work Git hides (#797).** Three ways of hiding work
+- **Lane and acceptance checks no longer pass a checkout whose work Git hides (#797, #1000).** Three ways of hiding work
   still got through. (1) A file-system monitor named in a checkout's own Git settings (`core.fsmonitor`) can tell
   `git status` that nothing changed when a file was edited, and Git runs that program while it reads: the acceptance
   check of a project checkout and the lane check now read status with the monitor and the untracked cache turned off,
@@ -200,9 +240,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Technical: `git_index_safety.status_args`, `_records` and `_path`; `acceptance.verify_project`;
   `cli._verify_lane_worktree` and `_lane_refuse_ignore_stat`.
 
-- Assurance scans, submodule checks and comprehension privacy checks refuse when an environment-carried Git ignore setting could hide new files (#977). Assurance scans still run without Git; if Git cannot report the ignore setting origin (for example Git older than 2.26), they explain why the changed files cannot be checked.
+- **Assurance scans, submodule checks and comprehension privacy checks refuse when an environment-carried Git ignore setting could hide new files (#977, #1000).** Assurance scans still run without Git; if Git cannot report the ignore setting origin (for example Git older than 2.26), they explain why the changed files cannot be checked.
 
-- **A lane is known by the name its record is filed under, never by the id written inside it (#834).** A record in
+- **A lane is known by the name its record is filed under, never by the id written inside it (#834, #1002).** A record in
   lanes.json whose inside `lane_id` differs from the name it is filed under, or is missing, is damaged, and every lane
   command now refuses it with the reason before it changes anything: `lane abandon` no longer marks it abandoned,
   `lane gc --delete` keeps its checkout and branch and says why, a lane without a checkout is no longer checked or
@@ -220,9 +260,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   check no longer skips a record whose inside id names the lane being checked, so a real overlap is not hidden.
   Healthy lanes behave as before. Technical: `lanes.row_identity_reason` (shared with the checkout check from #771);
   `compute_verdict` takes the other lanes as (key, record) pairs.
-- **Doctor now reports a damaged supervisor script instead of stopping (#974).** If its recorded source mode is missing, duplicated or malformed, or the script is unreadable or not UTF-8, doctor shows the problem and how to regenerate the scripts.
+- **Doctor now reports a damaged supervisor script instead of stopping (#974, #978).** If its recorded source mode is missing, duplicated or malformed, or the script is unreadable or not UTF-8, doctor shows the problem and how to regenerate the scripts.
 
-- **Refused repository reads now name the setting that stopped them (#966).**
+- **Refused repository reads now name the setting that stopped them (#966, #980).**
   Checkpoint JSON and the three Git index checks previously reported missing
   information without its cause. They now name the refusing repository override,
   without exposing its value. Checkpoints also keep the reason when an ignore-file
@@ -231,7 +271,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their existing result shape. An uncertain `core.excludesFile` origin is also
   recorded, and unavailable Git fields remain null.
 
-- **The release preview no longer promises a release that would refuse (#895).** `agenttalk janitor --release-report`
+- **The release preview no longer promises a release that would refuse (#895, #1000).** `agenttalk janitor --release-report`
   said `WOULD RELEASE` without the release's last look at paths that a record names but that were missing when the
   records were read; such a path can appear right after, even as a link to the checkout, and the release then keeps
   the checkout. The preview now makes the same second look and says `KEPT` with the release's own reason ("exists
@@ -239,7 +279,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still only reads: no lane lock, no claim kept, nothing removed, and nothing written beyond its existing fetch of the
   default branch. The preview stays an estimate at the time it checks; the release repeats every check. Technical:
   `worktree_release.release` (the preview branch uses `_watching_absent` and `_still_absent`).
-- **Installed wrapper and supervisor commands use isolated Python** so a local
+- **Installed wrapper and supervisor commands use isolated Python (#973)** so a local
   `agenttalk` file or package does not replace the installed package. Choose
   `supervise --init --source-checkout --force` for a deliberate source launch. Existing
   generated scripts retain their recorded `SrcOnPyPath` until regenerated.
@@ -258,7 +298,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Repository evidence now stays tied to the checkout being checked (#963).** Before, inherited Git settings could make checkpoints, outside lesson packs, assurance scans, index checks and comprehension privacy checks use another repository's evidence. Now those reads refuse or report unknown; a blocked read cannot count as clean or mean that Git is absent. Clear the named setting or run outside the Git hook before retrying. Readers that already discard inherited Git settings keep working, including callers that pass a cleaned environment.
 
-- **A capacity reading nested too deeply no longer crashes status or capacity (#871).** A damaged
+- **A capacity reading nested too deeply no longer crashes status or capacity (#871, #967).** A damaged
   capacity reading file holding JSON nested so deeply that Python cannot read it made `agenttalk
   status`, `status --json` and `agenttalk capacity` stop with an error, and made the dashboard fail the
   same way. That file is now skipped like any other damaged one, and the other seats' readings still
@@ -276,7 +316,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reported as unreadable instead of making the command stop or being skipped without a word, depending on
   the Python version.
 
-- **A per-seat state file nested too deeply no longer crashes agenttalk (#872).** Before this, one of a
+- **A per-seat state file nested too deeply no longer crashes agenttalk (#872, #967).** Before this, one of a
   seat's small state files holding JSON nested so deeply that Python cannot read it made `agenttalk status`,
   `status --json`, `doctor`, `threads`, `send`, the dashboard, the supervisor report, checkpoints, and the
   lead loop's wait and lease steps stop with an error, so one damaged file for one seat hid the whole team.
@@ -291,9 +331,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and no message changes; what a damaged file means for each is unchanged (for example, a damaged lease
   still means no lease).
 
-- **A deeply nested lock owner record no longer stops lock recovery (#875).** It is handled like a damaged record, preserving the existing checks for live owners and the waiting period for ownerless locks.
+- **A deeply nested lock owner record no longer stops lock recovery (#875, #967).** It is handled like a damaged record, preserving the existing checks for live owners and the waiting period for ownerless locks.
 
-- **A comprehension record nested too deeply no longer stops the scan with a Python error (#876).** The
+- **A comprehension record nested too deeply no longer stops the scan with a Python error (#876, #967).** The
   comprehension scan keeps a small lock record, and every comprehension file (the lock, the owner record of
   a staging folder, `index.json` and the files of a run) is read by one shared reader that only expected
   plainly damaged text. A file holding JSON nested so deeply that Python cannot read it used to stop
@@ -304,9 +344,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   could not be read, as for any damaged record. The error says `malformed JSON: nested too deeply`. No size
   limit, schema or stored file changes.
 
-- **Lane and janitor commands no longer act on another repository when a Git variable points elsewhere (#942).** With `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY` or `GIT_ALTERNATE_OBJECT_DIRECTORIES` set (even empty), `lane abandon --delete-branch` could delete a branch there and `janitor --apply` could prune there. Now every `lane` and `janitor` command stops first with exit 2, names the variable and changes nothing.
+- **Lane and janitor commands no longer act on another repository when a Git variable points elsewhere (#942, #945).** With `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY` or `GIT_ALTERNATE_OBJECT_DIRECTORIES` set (even empty), `lane abandon --delete-branch` could delete a branch there and `janitor --apply` could prune there. Now every `lane` and `janitor` command stops first with exit 2, names the variable and changes nothing.
   Git sets `GIT_DIR` for commands run from its hooks, so these commands now refuse inside a Git hook: run them outside the hook, or clear the variable. Commands that do not run Git (`send`, `reply` and the like) still work in hooks; release and the missing-checkout acknowledgement now refuse such a variable when it is empty too.
-- **A janitor check that breaks is now shown as a failure, not as an ordinary kept checkout (#909).** When the
+- **A janitor check that breaks is now shown as a failure, not as an ordinary kept checkout (#909, #940).** When the
   check of whether a checkout is in use failed with an unexpected error (a folder that cannot be read, for example),
   `janitor` and `janitor --release-report` showed it like a checkout that is simply in use and exited 0. Now they
   say `KEPT <path>: could not check (<error type>): <detail>`, count such checkouts in `could not check: N`, and exit
@@ -315,15 +355,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   where it said `REFUSED (kept)` (the sweep still says `REFUSED (kept)`); scripts matching the old preview wording
   need `KEPT`. A record that cannot be read still keeps its checkout as an ordinary refusal and does not exit 1.
 
-- **Any unexpected error in that check is now "could not check", not a crash (#941).** Before, only some kinds of error
+- **Any unexpected error in that check is now "could not check", not a crash (#941, #951).** Before, only some kinds of error
   were shown that way; any other stopped the whole janitor run with an internal error. Now every such error keeps the
   checkout, is listed and counted as above, and exits 1, in `janitor`, `--release-report` and the checks `--apply` makes
   before a removal. Once a removal has begun (`--apply`, `--release`), an unexpected error other than a file-system
   error, a bad value or a wrong type still stops the run, as before, and so does an interruption (Ctrl+C).
 
-- Under a store fence, a Git registration file (a checkout's `gitdir`, its `.git` file or `commondir`) that names a path with a NUL character now gives the janitor's usual "could not list the registered checkouts" failure, and the checkout is kept, instead of being trusted or ending in an internal error (#928).
+- **A Git registration file that names a path with a NUL character no longer ends in an internal error (#928, #940).** Under a store fence, a Git registration file (a checkout's `gitdir`, its `.git` file or `commondir`) that names a path with a NUL character now gives the janitor's usual "could not list the registered checkouts" failure, and the checkout is kept, instead of being trusted or ending in an internal error.
 
-- **On Linux and macOS, backslashes in folder names stay part of the name when folders are compared (#910).**
+- **On Linux and macOS, backslashes in folder names stay part of the name when folders are compared (#910, #940).**
   Before this, a backslash could be mistaken for a separator, so different folders could look the same.
   The Windows comparison token is unchanged. A saved canonical path containing doubled slashes after the start
   is treated as possible damage, even if it was typed by hand, and the command asks for the real absolute folder.
@@ -338,19 +378,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and is not detected by the acknowledgement's branch check.
   Release keeps a checkout if an older saved claim may name it with slashes; inspect the lane before freeing it.
 
-- **A Git write that runs out of time keeps its warning when the stopped programs cannot be counted (#920).**
+- **A Git write that runs out of time keeps its warning when the stopped programs cannot be counted (#920, #935).**
   On Windows, after a time-out agenttalk counts what is still running in Git's job. If that count failed with an
   ordinary error twice, the raw error came out instead of the time-out, and `lane assign` skipped its advice for a
   half-made checkout. Now a count that fails is treated like one that could not be read: the time-out error and its
   warning that a program may still be running are kept, and so is the recovery advice.
-- The maintainers' checks for #907 are stricter (#920): the scheduled-task check fails, and does not start its
+- **The maintainers' checks for #907 are stricter (#920, #935).** The scheduled-task check fails, and does not start its
   second run, when it cannot confirm that a task was stopped, and it makes a relative `-Repo` absolute; the planted-fault
   runner reads relative paths from where it was started, fails when no fault ran any test, and keeps only counts in its
   results file, so no test name or failure text is written there. The source package now ships the scheduled-task check.
 - **The manual no longer promises more than the store fence does (#960).** It said that nothing is listed, read or written before the fence refuses. Now it says that the refusal comes before any file is read, written, removed or backed up, and names two things the check can still do: it follows a path's links, which reads folder metadata (never contents) wherever they lead, and on Windows a path that points at a network share can contact that host before the refusal. Nothing in agenttalk's behaviour changes. The decision is recorded in #913.
 - **`janitor` and `lane gc` now refuse a store folder that has no Git repository of its own (#965).** If the folder with `.agenttalk` sat inside another repository without its own `.git`, Git found the outer repository from there, and these two commands pruned its checkout registrations and counted them as the store's. Now they stop with exit code 2 and one message, before reading or changing anything: run `git init` in the store folder, or move the store to the top of its repository. They also stop, and say so, when Git cannot be started, does not answer, or finds a repository above the store folder but gives no top level for it (a bare repository), instead of assuming the store owns its repository; only Git's own "not a git repository" counts as no repository. Lanes are unchanged: `lane assign`, `deliver` and `abandon` keep working in such a store, as before, and so does a store that is its own repository, a linked worktree, or a folder with no repository at all. Reported as #946.
 - **A Git setting carried by the environment can no longer make a checkout with new work look clean (#971).** `core.excludesFile` set through `GIT_CONFIG_PARAMETERS` or a numbered `GIT_CONFIG_COUNT` pair (directly, or through an `include.path` they carry), or in a config file that `GIT_CONFIG_GLOBAL` or `GIT_CONFIG_SYSTEM` points at, even when `GIT_CONFIG` points the check at some other file, naming a file that holds `*`, hides an unsaved new file from `git status`, so the janitor, the command line's clean check and the release status line could call the checkout clean (nothing was deleted by the janitor or the worktree release, which keep ignored content apart from known disposable cache folders; lane removal does not have that protection yet, see #842). Now they ask Git where `core.excludesFile` comes from: if it comes from the environment, or Git cannot say, the checkout is not reported clean (an answer Git gives that cannot be told from a normal one counts as "cannot be verified"). The assurance record's clean flag and a saved checkpoint's changed-file count follow the same rule: they say "unknown" instead of clean or zero. The release refusal, and the janitor's refusal after it saves tracked work, name the setting (and the variable, never its value) and say to unset it. Git tells the environment apart from your own files by the scope it reports, which needs Git 2.26 or newer; with an older Git these checks cannot say where the setting comes from, so they report "cannot be verified" and do not call a checkout clean. Limit: `HOME` and `XDG_CONFIG_HOME` say where your own Git files are, including Git's default ignore file, so a setting found there counts as yours and passes. Some other checks (the command line's clean check, worktree removal and the janitor's other reads) report only that cleanliness is unknown, without the reason. A global or system ignore file of your own, and other environment settings, work as before; nothing that writes changed. Reported as #962.
-- **A lane id that is not a safe name can no longer shape where a lane's occupancy token is made (#927).** The place a lane's occupancy token lives was built from whatever id it was given, so an id holding `..` or a separator could make or open a file outside the `lane-occupancy` folder. It now refuses any id that the lane id rules reject, before touching a folder. Nothing you run today could reach it: `wrap`, `lane restamp`, `lane abandon`, `lane gc`, delivery and worktree release already check the id first; this guards direct callers too. Reproduced by the contributor team.
+- **A lane id that is not a safe name can no longer shape where a lane's occupancy token is made (#927, #993).** The place a lane's occupancy token lives was built from whatever id it was given, so an id holding `..` or a separator could make or open a file outside the `lane-occupancy` folder. It now refuses any id that the lane id rules reject, before touching a folder. Nothing you run today could reach it: `wrap`, `lane restamp`, `lane abandon`, `lane gc`, delivery and worktree release already check the id first; this guards direct callers too. Reproduced by the contributor team.
 
 ## [0.106.0] - 2026-11-27
 

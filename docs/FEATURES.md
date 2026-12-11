@@ -2,7 +2,7 @@
 
 This page lists agenttalk's features in plain words: what it does today (Part 1) and what the team plans to build (Part 2). The [roadmap](https://github.com/zoolok17/agenttalk/blob/master/docs/ROADMAP.md) holds the detail: the order of the work, who builds it, and why.
 
-**Which version this describes.** Everything in Part 1 is in release 0.106.0, from 2026-11-27. The [change log](https://github.com/zoolok17/agenttalk/blob/master/CHANGELOG.md) lists every change.
+**Which version this describes.** Everything in Part 1 is in release 0.106.0, from 2026-11-27. Release 0.107.0, from 2026-12-11, also adds a first-team wizard (your assistant sets up a first team with you in one guided conversation), a first project profile with the skills that point to it, a warning for a `waiting_on` value that matches no live request, and a separate thread for each seat that receives a task broadcast, which this page does not describe yet. The [change log](https://github.com/zoolok17/agenttalk/blob/master/CHANGELOG.md) lists every change.
 
 **Words used on this page.**
 - A **seat** is one AI assistant with its own name on the team, for example a Claude Code or a Codex assistant.
