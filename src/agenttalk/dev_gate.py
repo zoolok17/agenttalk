@@ -2380,12 +2380,18 @@ def run_command(
 
             def forward_progress():
                 with log_path.open("r", encoding="utf-8", errors="replace") as reader:
+                    tail = ""
                     while True:
                         line = reader.readline()
                         if line:
-                            if line.startswith("dev-gate: "):
-                                print(line.rstrip(), file=sys.stderr, flush=True)
+                            tail += line
+                            if tail.endswith("\n"):
+                                if tail.startswith("dev-gate: "):
+                                    print(tail.rstrip(), file=sys.stderr, flush=True)
+                                tail = ""
                         elif stop.is_set():
+                            if tail.startswith("dev-gate: "):
+                                print(tail.rstrip(), file=sys.stderr, flush=True)
                             break
                         else:
                             stop.wait(0.2)
