@@ -92,12 +92,12 @@ def test_a_part_exists_only_for_a_declared_windows_leg(leg, part, scope):
 
 def test_expected_inputs_are_every_leg_and_every_windows_part_in_order():
     inputs = gate.expected_ci_inputs(_manifest())
-    assert len(inputs) == 4 + 4 * 6 + 4 * 2
-    assert inputs[:6] == [
-        ("linux/3.10", None), ("linux/3.11", None), ("linux/3.12", None), ("linux/3.13", None),
-        ("windows/3.10", "source-a"), ("windows/3.10", "source-b"),
+    assert len(inputs) == 4 * 2 + 4 * 6 + 4 * 2
+    assert inputs[:4] == [
+        ("linux/3.10", "source"), ("linux/3.10", "wheel"),
+        ("linux/3.11", "source"), ("linux/3.11", "wheel"),
     ]
-    assert [gate.ci_input_label(leg, part) for leg, part in inputs][4:10] == [
+    assert [gate.ci_input_label(leg, part) for leg, part in inputs][8:14] == [
         f"windows/3.10/{part}" for part in PARTS
     ]
 
@@ -162,7 +162,7 @@ def test_aggregate_passes_with_every_part_of_every_windows_leg(tmp_path):
     assert labels == [gate.ci_input_label(leg, part) for leg, part in gate.expected_ci_inputs(manifest)]
     assert {row["part"] for row in aggregate["legs"] if row["ci_leg"].startswith("windows/")} == set(PARTS)
     assert {row["part"] for row in aggregate["legs"] if row["ci_leg"].startswith("macos/")} == set(MACOS_PARTS)
-    assert {row["part"] for row in aggregate["legs"] if row["ci_leg"].startswith("linux/")} == {None}
+    assert {row["part"] for row in aggregate["legs"] if row["ci_leg"].startswith("linux/")} == set(MACOS_PARTS)
     gate.validate_aggregate_artifact(aggregate, manifest)
 
 
@@ -289,7 +289,7 @@ def test_aggregate_is_complete_but_blocked_when_one_part_failed(tmp_path, failed
 @pytest.mark.parametrize(
     "damage,reason",
     [("row-missing", "exact ordered CI matrix"), ("row-without-part", "group times are incomplete"),
-     ("part-on-linux", "only a declared Windows or macOS CI leg runs in parts"),
+     ("part-on-linux", "undeclared Linux CI part"),
      ("both-groups", "group times are malformed"),
      ("other-mode", "group times are incomplete")],
 )
@@ -343,7 +343,7 @@ def test_execute_aggregate_reads_one_file_per_part(tmp_path, monkeypatch, case):
     )
     if case == "every-part":
         assert result.exit_code == 0 and result.artifact["verdict"] == "pass"
-        assert len(result.artifact["legs"]) == 36
+        assert len(result.artifact["legs"]) == 40
         return
     assert result.exit_code == 1 and result.artifact["complete"] is False
     blocker = result.artifact["blockers"][0]
