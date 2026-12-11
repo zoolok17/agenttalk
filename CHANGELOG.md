@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.107.0] - 2026-12-11
+
+This release adds a guided first-team set-up, a first project profile that the coding skills point to, and a way to stop and restart a seat through your lead. A task sent to several seats now gives each seat its own thread, and a replacement task reaches every seat. Installed wrapper and supervisor commands now run in isolated Python, so a local `agenttalk` file can no longer take the place of the installed package. Checks of a checkout no longer pass work that Git hides or that an inherited Git setting makes look clean, and `doctor` reports a damaged generated script instead of stopping. The macOS test jobs no longer run close to their time limit.
+
+After upgrading, preview the skill update with `agenttalk install-skills --dry-run --force`, back up any local edits you want to keep, then run `agenttalk install-skills --force`; this release changes several skills, so every seat needs the update. A seat with strict Claude permissions needs its agenttalk allow and deny rules rewritten to the command form printed at startup, and a supervisor script generated before this release keeps its old setting until you generate it again.
+
 ### Added
 
 - **A changed check or workflow is now examined for ways to pass without doing its job (#1047).** Before, the
