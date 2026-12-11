@@ -25,9 +25,9 @@ Companion docs:
 
 **Features only:** [the features page](https://github.com/zoolok17/agenttalk/blob/master/docs/FEATURES.md) lists, in plain words, what agenttalk does today and what is planned, without the fixes and issues.
 
-This section is the one current view of what is being built and in what order. The core team and the contributor team update it after each planning meeting and after each merge. §6 stays unchanged as background; §0 decides what is scheduled now. S, M and L in the tables are rough effort sizes (small, medium, large), guessed before the work starts.
+This section is the last plan the teams wrote, and it is dated: the plan below was written on 2026-11-16 for release 0.106.0, which shipped on 2026-11-27, and it has not been rewritten for 0.107.0 or later. When it is next updated it is again the one current view of what is being built and in what order. The core team and the contributor team update it after each planning meeting and after each merge. §6 stays unchanged as background; §0 decides what is scheduled now. S, M and L in the tables are rough effort sizes (small, medium, large), guessed before the work starts.
 
-### NOW: release 0.106.0
+### The plan for release 0.106.0 (written 2026-11-16, shipped 2026-11-27)
 
 The rows are in the order the contributor team builds them. At most three of its pull requests (proposed changes) are open at a time. "Both reads GO" means two independent readers checked the change and said it can go ahead. A lane is one builder's own working folder.
 
