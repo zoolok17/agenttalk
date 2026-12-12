@@ -257,3 +257,36 @@ def test_a_capture_style_stderr_keeps_every_line(tmp_path, monkeypatch):
         sys.stderr.write("second, no newline")
     stream.flush()
     assert stream.buffer.getvalue() == b"first\nsecond, no newline"
+
+
+# ------------------------------------------------------------------ a real file, but no raw writer to go below
+class FileBackedBuffer(io.BufferedIOBase):
+    """The cross-vendor read of cdefbd51: a working buffer over a real file that gives its file number but has no raw
+    writer (no .raw, and not a RawIOBase)."""
+
+    def __init__(self, file):
+        self.file = file
+
+    def writable(self):
+        return True
+
+    def fileno(self):
+        return self.file.fileno()
+
+    def write(self, data):
+        return self.file.write(data)
+
+    def flush(self):
+        self.file.flush()
+
+
+def test_a_file_backed_buffer_without_a_raw_writer_still_receives_the_line(tmp_path, monkeypatch):
+    """With no raw writer to go below, the installed stderr keeps the buffered path rather than forward nothing."""
+    with (tmp_path / "real-stderr.txt").open("wb", buffering=0) as real:
+        stream = io.TextIOWrapper(FileBackedBuffer(real), encoding="utf-8", write_through=True)
+        monkeypatch.setattr(sys, "stderr", stream)
+        with wrapper_logs.installed_standard_streams_from_environment(env_for(tmp_path), expected_nonce=NONCE):
+            sys.stderr.write("diagnostic\n")
+        stream.close()
+    assert (tmp_path / "real-stderr.txt").read_bytes() == b"diagnostic\n"
+    assert tail_bytes(tmp_path) == b"diagnostic\n"  # the log copy is unchanged
