@@ -20,6 +20,15 @@ NONCE = "a" * 32
 MAX_BYTES = 4096  # the smallest supported cap; with two segments the inherited stream may take 2048 bytes
 SEGMENTS = 2
 
+
+@pytest.fixture(autouse=True)
+def _restore_crash_print_target(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The in-process installs below record their stderr log in _LAST_STDERR_LOG_CONFIG and never clear it (one
+    command per process in production). Restore it around every test here, or a later crash print in this worker
+    lands in this test's temp file (as in tests/test_wrapper_logs.py)."""
+    monkeypatch.setattr(wrapper_logs, "_LAST_STDERR_LOG_CONFIG", None)
+
+
 CHILD = f"""\
 import sys
 
