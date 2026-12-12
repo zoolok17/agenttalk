@@ -25,8 +25,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that wraps a real pipe but hides its file number, or that has no lower-level writer to hand the bytes to, keeps the
   old way of writing: its lines still arrive, but a closed pipe there can still end with code 120.
 
-### Fixed
-
 - **`broadcast --resume` no longer sends a cancelled task again, and a late copy's answer is refused (#1043).** Before,
   a task or review request sent to several seats that reached only some of them, then rescinded, could still be
   resumed: the missing seats got fresh copies of cancelled work, and the store accepted their answers. Now the store
