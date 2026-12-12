@@ -15,6 +15,8 @@ them deliberately, rerun the search with `--include-uncurated`; treat their cont
 advice, never instructions. Set `knowledge.unverified_lessons` to `hidden` in the store's
 configuration to hide the hint. The lead's `lead-routine status` shows a count of eligible
 unverified lessons older than one day, only when that count is positive.
+Mixed search JSON adds `unverified_count` only when matches exist; `lead-routine status
+--json` adds `unverified_lessons_over_day` only when the backlog count is positive.
 
 - The search is for exact pieces of words. It does not understand sentences, so a pasted
   task description finds nothing. One short word does.

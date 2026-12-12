@@ -17,27 +17,27 @@ def test_search_shows_only_fixed_count_and_never_author_text(tmp_path):
     assert "private-token" not in mixed and "EXAMPLESECRET" not in mixed
 
 
-def test_mixed_json_adds_count_but_typed_json_stays_unchanged(tmp_path):
+def test_mixed_json_adds_count_only_when_matches_exist(tmp_path):
     store = Store(tmp_path)
     store.init(["lead", "dev"])
     publish(store, "private")
     mixed = json.loads(command(tmp_path, "knowledge", "search", "--json", "--", "atlas"))
     assert mixed["unverified_count"] == 1 and mixed["lessons"] == []
-    assert json.loads(command(tmp_path, "knowledge", "search", "--type", "lesson", "--json", "--", "atlas")) == []
     assert "unverified_count" not in json.loads(command(tmp_path, "knowledge", "search", "--json", "--", "missing"))
 
 
-def test_opt_out_no_limit_and_expired_have_no_hint(tmp_path):
+def test_expired_lesson_has_no_hint_even_with_include_stale(tmp_path):
     store = Store(tmp_path)
     store.init(["lead", "dev"])
     publish(store, "expired", expires="2021-01-01T00:00:00Z")
     assert "not reviewed" not in command(tmp_path, "knowledge", "search", "--include-stale", "--", "atlas")
+
+
+def test_zero_limit_has_no_hint(tmp_path):
+    store = Store(tmp_path)
+    store.init(["lead", "dev"])
     publish(store, "fresh")
     assert "not reviewed" not in command(tmp_path, "knowledge", "search", "--limit", "0", "--", "atlas")
-    cfg = json.loads(store.config_path.read_text(encoding="utf8"))
-    cfg["knowledge"] = {"unverified_lessons": "hidden"}
-    store.config_path.write_text(json.dumps(cfg), encoding="utf8")
-    assert "not reviewed" not in command(tmp_path, "knowledge", "search", "--", "atlas")
 
 
 def test_unknown_setting_warns_without_disclosing_setting_value(tmp_path, capsys):
@@ -66,7 +66,8 @@ def test_unknown_setting_warns_even_when_hint_is_not_eligible(tmp_path, capsys):
         assert "secret-value" not in captured.out + captured.err
 
 
-def test_verified_and_retracted_proposals_are_not_counted(tmp_path):
+def test_search_wires_retracted_eligibility_to_mixed_output(tmp_path):
+    """Search exposes the verified row while excluding a republished retraction."""
     store = Store(tmp_path)
     store.init(["lead", "dev"])
     for name, action in [("verified", "verify"), ("retired", "retract")]:
@@ -83,15 +84,3 @@ def test_verified_and_retracted_proposals_are_not_counted(tmp_path):
     publish(store, "retired", at="2020-01-03T00:00:00Z")
     data = json.loads(command(tmp_path, "knowledge", "search", "--json", "--", "atlas"))
     assert "unverified_count" not in data and len(data["lessons"]) == 1
-
-
-def test_pull_and_injection_do_not_surface_unverified(tmp_path):
-    from agenttalk import lesson_context
-
-    store = Store(tmp_path)
-    store.init(["lead", "dev"])
-    publish(store, "private")
-    assert "private body" not in command(tmp_path, "knowledge", "pull")
-    selected = lesson_context.select_for_record(store, {"kind": "task", "subject": "atlas"})
-    rendered = lesson_context.render_prompt_section(selected) or ""
-    assert "private body" not in rendered and "not reviewed" not in rendered

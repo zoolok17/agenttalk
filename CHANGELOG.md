@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Lesson lookup guidance now distinguishes hints from findings (#1023).** The wrapper's turn text and both listen skills say a hint is not a finding, so one retry remains available, and ask for a trial self-report line; `knowledge.unverified_lessons=hidden` opts out of hints, mixed search JSON may add `unverified_count`, and lead-routine status JSON may add `unverified_lessons_over_day`.
+
 - **A broadcast member's reply answers the broadcaster's newest message (#1031, #1067).** A broadcast member's `reply --to-request` now answers the newest message received from the broadcaster, even when another member sent a later side note.
 
 ## [0.107.0] - 2026-12-11

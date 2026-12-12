@@ -48,15 +48,28 @@ def command(root, *args):
     return out.getvalue()
 
 
-def test_count_shows_only_older_unverified_lessons_without_text(tmp_path):
+def test_count_shows_older_unverified_lesson(tmp_path):
     store = Store(tmp_path)
     store.init(["lead", "dev"])
     store.set_role("lead", "lead")
     publish(store, "old")
-    publish(store, "expired", expires="2021-01-01T00:00:00Z")
     text = command(tmp_path, "lead-routine", "status", "--for", "lead")
     assert "1 unverified lesson(s) older than one day" in text
+
+
+def test_count_does_not_show_author_text(tmp_path):
+    store = Store(tmp_path)
+    store.init(["lead", "dev"])
+    publish(store, "old")
+    text = command(tmp_path, "lead-routine", "status", "--for", "lead")
     assert "private body" not in text and "old" not in text.replace("older", "")
+
+
+def test_count_excludes_expired_lesson(tmp_path):
+    store = Store(tmp_path)
+    store.init(["lead", "dev"])
+    publish(store, "expired", expires="2021-01-01T00:00:00Z")
+    assert "unverified lesson" not in command(tmp_path, "lead-routine", "status", "--for", "lead")
 
 
 def test_zero_has_no_count_line(tmp_path):
@@ -95,6 +108,15 @@ def test_backlog_day_boundary_is_strict(tmp_path):
     args = {"domains": {}, "registry_hash": "rh1", "registry_exists": False, "older_than": 86400}
     assert kn.unverified_lesson_count(views, now="2020-01-02T00:00:00Z", **args) == 0
     assert kn.unverified_lesson_count(views, now="2020-01-02T00:00:01Z", **args) == 1
+
+
+def test_hard_stale_unverified_lesson_is_not_counted(tmp_path):
+    store = Store(tmp_path)
+    store.init(["lead", "dev"])
+    event = publish(store, "stale")
+    event["domain_definition_hash"] = "0" * 64
+    views = kn.resolve_views([event])
+    assert kn.unverified_lesson_count(views, domains={}, registry_hash="rh1", registry_exists=False) == 0
 
 
 def test_superseded_unverified_lesson_is_not_counted(tmp_path):

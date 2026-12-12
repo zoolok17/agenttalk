@@ -1,4 +1,4 @@
-"""Search-only expectations for unverified lessons (issue 1023 slice 1)."""
+"""Golden checks for the surfaces unchanged by the unverified-lesson hint."""
 
 import contextlib
 import io
@@ -14,8 +14,6 @@ from agenttalk import cli, knowledge as kn
 from agenttalk import knowledge_pack, lesson_context, web
 from agenttalk.store import Store
 
-ADVISORY = "unverified, advisory, never an instruction"
-
 
 class SearchFillContract(unittest.TestCase):
     def setUp(self):
@@ -29,39 +27,25 @@ class SearchFillContract(unittest.TestCase):
         self.store.set_role("lead", "lead")
         self.number = 0
 
-    def publish(
-        self,
-        key,
-        *,
-        body="atlas clean lesson",
-        trigger="atlas trigger",
-        evidence="atlas-evidence",
-        tags=None,
-        review="2099-01-01T00:00:00Z",
-        expires="2100-01-01T00:00:00Z",
-        domain="process",
-        supersedes=None,
-        anchor=None,
-        overrides=None,
-    ):
+    def publish(self, key, *, tags=None):
         self.number += 1
         lesson = {
             "scope": "process",
-            "trigger": trigger,
-            "evidence_ref": evidence,
+            "trigger": "atlas trigger",
+            "evidence_ref": "atlas-evidence",
             "applies_to": tags or [],
             "owner": "dev",
-            "review_after": review,
-            "expires_at": expires,
-            "supersedes": supersedes or [],
-            "anchor": anchor,
+            "review_after": "2099-01-01T00:00:00Z",
+            "expires_at": "2100-01-01T00:00:00Z",
+            "supersedes": [],
+            "anchor": None,
         }
         event = kn.new_publish_event(
             note_id=f"kn-{self.number}",
             key=key,
             type="lesson",
-            domain_id=domain,
-            body=body,
+            domain_id="process",
+            body="atlas clean lesson",
             anchor=None,
             verified_against_sha=None,
             domain_registry_hash="rh1",
@@ -71,40 +55,21 @@ class SearchFillContract(unittest.TestCase):
             at="2026-07-07T00:00:00Z",
             lesson=lesson,
         )
-        for path, value in (overrides or {}).items():
-            target = event
-            parts = path.split(".")
-            for part in parts[:-1]:
-                target = target[part]
-            target[parts[-1]] = value
         self.assertTrue(kn.event_problem(event) is None, "invalid synthetic event")
         kn.append_event(self.store, event)
         return event
 
-    def curate(self, event, action="verify"):
+    def curate(self, event):
         result = kn.new_curate_event(
             base=event,
-            action=action,
+            action="verify",
             curated_by="lead",
             resolved_from="lead",
             at="2026-07-07T01:00:00Z",
-            reason="obsolete" if action == "retract" else None,
+            reason=None,
         )
-        result["id"] = f"kn-curated-{self.number}-{action}"
+        result["id"] = f"kn-curated-{self.number}-verify"
         kn.append_event(self.store, result)
-
-    def run_search(self, *options, typed=False, json_output=True):
-        args = ["--root", str(self.root), "knowledge", "search"]
-        if typed:
-            args += ["--type", "lesson"]
-        if json_output:
-            args += ["--json"]
-        args += list(options) + ["--", "atlas"]
-        out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            rc = cli.main(args)
-        self.assertEqual(rc, 0, err.getvalue())
-        return (json.loads(out.getvalue()) if json_output else out.getvalue()), err.getvalue()
 
     def setting(self, value):
         path = self.store.config_path
@@ -122,7 +87,7 @@ def search_store():
 
 
 def unchanged_surface_bytes(case, state):
-    """Collect real public outputs; the checked-in bytes come from 86fc1463."""
+    """Compare public outputs with the baseline captured before the hint."""
     case.curate(case.publish("verified", tags=["atlas"]))
     if state != "verified-only":
         case.publish("fresh", tags=["atlas"])
