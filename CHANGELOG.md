@@ -100,8 +100,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tried to write them again on the way out. Now the copy hands those bytes straight to the operating system, and
   drops them if the stream refuses, so nothing is left over; the log files and their size limit are unchanged. Text
   written to standard error before the wrapper's logging starts can still cause the old exit code. A standard error
-  that wraps a real pipe but hides its file number is treated like an in-memory stream, so a closed pipe there can
-  still end with code 120.
+  that wraps a real pipe but hides its file number, or that has no lower-level writer to hand the bytes to, keeps the
+  old way of writing: its lines still arrive, but a closed pipe there can still end with code 120.
 
 - **A replacement task broadcast reaches every seat (#1038).** Before, only the first seat got the replacement and
   `--resume` failed. Now every seat gets its copy, and an interrupted delivery can be resumed.
