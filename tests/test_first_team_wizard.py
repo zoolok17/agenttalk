@@ -15,6 +15,7 @@ launch lines, 6 stop, report and hand over,
 from __future__ import annotations
 
 import ctypes
+import functools
 import json
 import os
 import re
@@ -103,7 +104,11 @@ ASSISTANTS_QUESTION = "Which assistants will the team use?"
 
 
 def _section() -> str:
-    text = BRIEF.read_text(encoding="utf-8")
+    return _section_of(BRIEF.read_text(encoding="utf-8"))
+
+
+@functools.lru_cache(maxsize=4)
+def _section_of(text: str) -> str:
     match = re.search(r"^## Run the first-team wizard\n(.*?)(?=^## Step 1\. )", text, re.M | re.S)
     assert match, "the brief has no 'Run the first-team wizard' section"
     return match.group(1)
@@ -129,7 +134,12 @@ def _table(name: str) -> list[dict]:
 
 def _prose() -> str:
     """The section's text with its code blocks left out, lines joined."""
-    return re.sub(r"\s+", " ", re.sub(r"```.*?```", "", _section(), flags=re.S))
+    return _prose_of(_section())
+
+
+@functools.lru_cache(maxsize=4)
+def _prose_of(section: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"```.*?```", "", section, flags=re.S))
 
 
 def _fill(text: str, values: dict) -> str:
@@ -988,6 +998,47 @@ NEWER_THAN_3_10 = [
     "case_sens" + "itive=",
     "split" + "root(",
 ]
+
+
+def test_0_the_guide_is_parsed_once_per_text(tmp_path, monkeypatch) -> None:
+    brief = tmp_path / "brief.md"
+    brief.write_text(BRIEF.read_text(encoding="utf-8") + "\nunique cache test\n", encoding="utf-8")
+    monkeypatch.setattr(sys.modules[__name__], "BRIEF", brief)
+    _section_of.cache_clear()
+    _prose_of.cache_clear()
+    read_text = Path.read_text
+    search = re.search
+    reads = searches = 0
+
+    def counted_read(path, *args, **kwargs):
+        nonlocal reads
+        if path == brief:
+            reads += 1
+        return read_text(path, *args, **kwargs)
+
+    def counted_search(pattern, *args, **kwargs):
+        nonlocal searches
+        if pattern == r"^## Run the first-team wizard\n(.*?)(?=^## Step 1\. )":
+            searches += 1
+        return search(pattern, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", counted_read)
+    monkeypatch.setattr(re, "search", counted_search)
+    for _ in range(100):
+        _prose()
+    assert reads == 100
+    assert searches == 1
+
+
+def test_0_a_changed_guide_is_read_afresh(tmp_path, monkeypatch) -> None:
+    brief = tmp_path / "brief.md"
+    text = BRIEF.read_text(encoding="utf-8")
+    assert RULE_FILES in text
+    brief.write_text(text, encoding="utf-8")
+    monkeypatch.setattr(sys.modules[__name__], "BRIEF", brief)
+    assert RULE_FILES in _prose()
+    brief.write_text(text.replace(RULE_FILES, ""), encoding="utf-8")
+    assert RULE_FILES not in _prose()
 
 
 def test_0_the_wizard_tests_use_nothing_newer_than_python_3_10() -> None:
