@@ -25,6 +25,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that wraps a real pipe but hides its file number, or that has no lower-level writer to hand the bytes to, keeps the
   old way of writing: its lines still arrive, but a closed pipe there can still end with code 120.
 
+### Fixed
+
+- **`broadcast --resume` no longer sends a cancelled task again, and a late copy's answer is refused (#1043).** Before,
+  a task or review request sent to several seats that reached only some of them, then rescinded, could still be
+  resumed: the missing seats got fresh copies of cancelled work, and the store accepted their answers. Now the store
+  refuses any new copy of such a batch, whether it comes from `--resume`, a hand re-send or a dead-letter requeue.
+  `--resume` exits 3 with "agenttalk broadcast: this batch was cancelled; new work needs a new request." and, if it
+  had already sent a copy, the delivered and missed lists. An answer to a copy stored before this fix is refused too
+  (exit 3). A complete batch still has nothing to resume, and a plain task under the same request id is still a new
+  ask. A broadcast uses its request id as its batch id, so the same request id stays cancelled for broadcasts of the
+  same kind from the same requester: a rescinded task broadcast cannot be broadcast again as a task by the same sender
+  under its id (exit 3, before any copy is sent), so use a new request id for that work; a broadcast of another kind
+  or from another requester is a different request.
+
 ## [0.107.0] - 2026-12-11
 
 This release adds a guided first-team set-up, a first project profile that the coding skills point to, and a way to stop and restart a seat through your lead. A task sent to several seats now gives each seat its own thread, and a replacement task reaches every seat. Installed wrapper and supervisor commands now run in isolated Python, so a local `agenttalk` file can no longer take the place of the installed package. Checks of a checkout no longer pass work that Git hides or that an inherited Git setting makes look clean, and `doctor` reports a damaged generated script instead of stopping. An answer now attaches to the request it answers, even after a reminder or another seat's note. The macOS test jobs no longer run close to their time limit.
