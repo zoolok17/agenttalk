@@ -219,16 +219,24 @@ def test_a_requeued_copy_of_a_cancelled_batch_is_refused_and_not_claimed(store, 
 
 
 # ------------------------------------------------------------------------------------------- answers
-def test_a_late_copy_stored_before_this_fix_cannot_be_answered(store, monkeypatch, capsys):
+LATE_ANSWERS = {  # the opener kind, and its typed answer with a status that needs no further evidence
+    "task": ("task-response", "status=done"),
+    "review-request": ("review-result", "status=rejected"),  # the legacy review answer (cross-vendor read of 7a60a3fa)
+}
+
+
+@pytest.mark.parametrize("kind", list(LATE_ANSWERS))
+def test_a_late_copy_stored_before_this_fix_cannot_be_answered(store, monkeypatch, capsys, kind):
     """History from before this fix: the resume after the rescind was not refused, so beta and gamma hold copies
     newer than the rescind. Every member's typed answer is refused, from the broadcast's first copy."""
-    bid = fan_out(store, monkeypatch)
+    answer_kind, status = LATE_ANSWERS[kind]
+    bid = fan_out(store, monkeypatch, kind)
     rescind(store)
     with monkeypatch.context() as before_the_fix:
         before_the_fix.setattr(Store, "_refuse_cancelled_broadcast", lambda *args, **kwargs: None, raising=False)
         assert resume(store, bid, "--quiet") == 0
-    assert sorted(m.recipient for m in copies(store)) == ["alpha", "beta", "gamma"]
-    answer = ["reply", "--to-request", RID, "--kind", "task-response", "--meta", "status=done", "-m", "x", "--quiet"]
+    assert sorted((m.kind, m.recipient) for m in copies(store)) == [(kind, s) for s in ("alpha", "beta", "gamma")]
+    answer = ["reply", "--to-request", RID, "--kind", answer_kind, "--meta", status, "-m", "x", "--quiet"]
     for seat in ("alpha", "beta", "gamma"):
         assert run(store, *answer, "--from", seat) == 3, seat
-    assert not [m for m in store.valid_messages() if m.kind == "task-response"]
+    assert not [m for m in store.valid_messages() if m.kind == answer_kind]
