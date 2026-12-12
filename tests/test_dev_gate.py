@@ -894,7 +894,7 @@ def test_aggregate_requires_exact_unique_matrix_and_common_binding(tmp_path: Pat
     aggregate = dev_gate.aggregate_leg_artifacts(manifest, "release", artifacts, binding)
     assert aggregate["complete"] is True
     assert aggregate["verdict"] == "pass"
-    assert len(aggregate["legs"]) == 32  # 8 legs, and 6 parts for each Windows leg (#378)
+    assert len(aggregate["legs"]) == 36  # 4 Linux legs, 6 parts per Windows leg (#378), 2 per macOS leg (#1064)
 
     with pytest.raises(dev_gate.GateBlock, match="missing"):
         dev_gate.aggregate_leg_artifacts(manifest, "release", artifacts[:-1], binding)
@@ -1501,7 +1501,8 @@ def test_aggregate_reverifies_collected_logs(tmp_path: Path, damage: str) -> Non
     dev_gate.aggregate_leg_artifacts(manifest, "release", artifacts, binding, bundle_roots=roots)
     with pytest.raises(dev_gate.GateBlock, match="bundle root required"):
         dev_gate.aggregate_leg_artifacts(manifest, "release", artifacts, binding)
-    log = roots[artifacts[-1]["ci_leg"]] / artifacts[-1]["checks"][-1]["log"]["artifact_path"]
+    last = artifacts[-1]
+    log = roots[dev_gate.ci_input_label(last["ci_leg"], last.get("part"))] / last["checks"][-1]["log"]["artifact_path"]
     if damage == "missing":
         log.unlink()
     else:
