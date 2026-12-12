@@ -21,6 +21,8 @@ unverified lessons older than one day, only when that count is positive.
 - It is one search. One retry is allowed, only when the first search found nothing, with a
   different word. It is not repeated on every turn and it is not a full catch-up on everything the
   team knows.
+- A hint is not a finding; zero verified results plus a hint still permits the one retry.
+- In the reply, use trial self-report: hint=yes|no; reran=yes|no; relevant=yes|no; cited=yes|no.
 - The word goes last, after `--`, so a word that looks like an option (for example `--gates`)
   is still read as the word to search for. A word with spaces or shell characters is quoted.
 - Quick turns skip it: an acknowledgement, a status question.

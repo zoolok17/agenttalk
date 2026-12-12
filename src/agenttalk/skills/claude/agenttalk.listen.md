@@ -287,6 +287,8 @@ agenttalk knowledge search --type lesson --limit 5 -- <term>
   read as the term; quote a term that contains spaces or shell characters.
   One retry is allowed, only when the first search found nothing, with a
   different word.
+- A hint is not a finding; zero verified results plus a hint still permits the one retry.
+- In the reply, use trial self-report: hint=yes|no; reran=yes|no; relevant=yes|no; cited=yes|no.
 - Do it once per task. Do not repeat onboarding every turn and do not search
   until you have something specific to look for. Skip it for trivial turns
   (an acknowledgement, a status question).
