@@ -147,12 +147,11 @@ agenttalk dev-gate [--profile release]
 - `--part` runs one declared part of a Windows leg: `source-a`, `source-b`, `source-c`, `wheel-a`, `wheel-b`
   or `wheel-c` (`checks.pytest.windows_parts`; see [Windows parts](#windows-parts)). It needs a Windows `--ci-leg` and
   writes a `part` field into the leg artifact. Without it, a Windows leg runs whole, as a local run or the
-  mode trial does. It also runs one declared part of a macOS leg, `source` or `wheel` (`checks.pytest.macos_parts`; see
-  [macOS parts](#macos-parts)): the whole suite in that one package mode.
+  mode trial does. It also runs one declared part of a Linux or macOS leg, `source` or `wheel` (`checks.pytest.linux_parts` or `checks.pytest.macos_parts`; see
+  [Linux and macOS parts](#linux-and-macos-parts)): the whole suite in that one package mode.
 - `--aggregate` reads leg artifacts recursively, rejects malformed, missing, duplicate, stale, or mixed-bound
   evidence, and compares the common SHA/tree/manifest binding with the current clean checkout. Only the exact
-  set can produce `complete: true`: one artifact for each Linux leg and one for each part of each
-  Windows and macOS leg, 36 in all.
+  set can produce `complete: true`: one for each part of each Linux, Windows and macOS leg, 40 in all.
 - `--evidence` and `--temp-root` must resolve outside both the candidate worktree and `AGENTTALK_ROOT`. Defaults
   use the system temporary directory. Pytest basetemps are short children of that external run directory.
 - The same rule applies when running `pytest` directly (not via `agenttalk dev-gate`), e.g. for a targeted
@@ -309,8 +308,8 @@ Every local run checks:
   without pip re-resolution, Semgrep, and zizmor;
 - clean and stable Git binding before and after execution.
 
-Every CI leg runs the source/wheel, packaging, and binding checks for its one interpreter. The canonical
-`linux/3.12` leg additionally runs Ruff, Bandit, gitleaks, pip-audit, Semgrep, and zizmor. Two checks are
+Each CI leg's parts run the source and wheel, packaging, and binding checks for its one interpreter. The canonical
+`linux/3.12` wheel part additionally runs Ruff, Bandit, gitleaks, pip-audit, Semgrep, and zizmor. Two checks are
 declared CI-native exceptions, each for a stated reason rather than left to be discovered: CodeQL, because
 GitHub owns its analysis runtime, and the client-reference tripwire (`.github/workflows/security.yml`),
 because its pre-commit and CI halves must run with different fail-open/fail-closed semantics (task #216) -
@@ -373,15 +372,15 @@ and together they must equal it. The three wheel parts must have tested the same
 wheel (the same SHA-256). Each part has its own row in the aggregate's `legs`,
 with a `part` field and the times of its one group.
 
-### macOS parts
+### Linux and macOS parts
 
-Each macOS leg runs in CI as two jobs, `source` and `wheel`, the parts declared in
-`checks.pytest.macos_parts` and pinned in the gate's code (#1064). A part is the whole suite in one
+Each Linux and macOS leg runs in CI as two jobs, `source` and `wheel`, the parts declared in
+`checks.pytest.linux_parts` and `checks.pytest.macos_parts` and pinned in the gate's code (#1070, #1064). A part is the whole suite in one
 package mode, with two workers, and no groups: a source part runs the source tests, and a wheel part
 builds the package and runs the wheel checks and the wheel tests. Its artifact carries `ci_leg` and
-`part`, and the CI artifact is named `dev-gate-leg-macos-<python>-<part>`. The aggregate expects both
-parts of every macOS leg; a missing, duplicate, extra or wrong-commit part blocks it, and so does a whole
-macOS leg in place of its parts. A macOS row in the aggregate's `legs` has a `part` field and no group times.
+`part`, and the CI artifact is named `dev-gate-leg-<os>-<python>-<part>`. The aggregate expects both
+parts of every Linux and macOS leg; a missing, duplicate, extra or wrong-commit part blocks it, and so does a whole
+leg in place of its parts. Each Linux or macOS row in the aggregate's `legs` has a `part` field and no group times.
 
 The existing `pytest-source-py310` and `pytest-wheel-py310` check IDs (and their
 other Python versions) remain mode summaries. Each Windows summary records
@@ -418,8 +417,11 @@ version, manifest blob/digest, and logical plan digest and that the current chec
 CI uploads every leg artifact even when its gate command blocks. The always-run aggregate converts a crashed
 or evidence-less leg into an incomplete blocking artifact instead of silently reducing the matrix.
 
-To investigate a red lane, download its `dev-gate-leg-<os>-<python>` artifact (for a
-Windows part, `dev-gate-leg-windows-<python>-<part>`) and open
+The gate prints `dev-gate: <test file>` to standard error once per file when its first test starts; standard output
+contains the single JSON summary line. With xdist, the last progress line is the last file started, which is not
+necessarily the file still running or stuck.
+
+To investigate a red lane, download its `dev-gate-leg-<os>-<python>-<part>` artifact and open
 `dev-gate-evidence.json`. For each failing check, follow `checks[].log.artifact_path`
 to `logs/<check-id>.log` in the same artifact. This file contains the complete combined
 stdout/stderr, including pytest's captured product output and output written before a
@@ -476,12 +478,13 @@ The CI job ceilings in `.github/workflows/tests.yml` follow from these limits:
   interrupted. Before the split (#378) one job ran every group of both modes and needed the hosted
   maximum of 360 minutes; 18 such jobs stopped at the previous
   330-minute ceiling with no failing test (see `windows_timeout_reason`).
-- **Linux: 90 minutes. Each macOS part: 90 minutes** (#378, #1064): on 23 November 2026, eight
+- **Each Linux and macOS part: 90 minutes** (#378, #1064, #1070): a Linux job with both modes took up to
+  86 minutes, and Python 3.10 was stopped at 90 minutes on #1058. On 23 November 2026, eight
   macOS jobs were stopped at the earlier 90-minute limit without a failing test. After that one
   macOS job per leg ran both modes and took 90 to 115 minutes against a 120-minute ceiling (3.12
   was stopped at it in 3 of 5 master runs); split into parts, the longest mode took 58 minutes.
-  These ceilings come from observed job times, not from the test limit: a Linux job runs the
-  source and the wheel tests one after the other, each with its own 7,200-second limit, so the job
+  These ceilings come from observed job times, not from the test limit: a Linux part runs one suite
+  with its own 7,200-second limit, so the job
   ceiling can stop a run before a test limit is reached, and then the evidence file may not be
   written.
 

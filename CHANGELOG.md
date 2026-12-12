@@ -56,6 +56,9 @@ After upgrading, preview the skill update with `agenttalk install-skills --dry-r
 
 ### Changed
 
+- **Linux test jobs are shorter and show progress in their logs (#1070).** Each Python version now runs source and
+  wheel tests in separate jobs, and the gate reports each test file as it starts.
+
 - **The macOS test jobs no longer run close to their time limit (#1064, #1065).** Each macOS check used to run the whole
   test suite twice, from the source and from the built package, in one job with a 120-minute limit. On master those
   jobs took 90 to 115 minutes and Python 3.12 was stopped at the limit in 3 of the last 5 runs, which turned the run

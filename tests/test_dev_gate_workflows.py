@@ -143,15 +143,17 @@ def test_windows_ci_job_ceiling_matches_the_windows_capacity_stopgap() -> None:
             f"            {ceiling}\n" in matrix
     assert matrix.count("- id: windows") == len(parts) == 6
     assert matrix.count(ceiling) == len(parts)
-    # Linux keeps 90 minutes; each macOS part has 90 too (#1064: the longest part took 58 minutes, the two modes
-    # together 90 to 115 against the old 120). Both are pinned exactly, so neither drifts silently.
-    assert "          - id: linux\n            runner: ubuntu-latest\n            timeout_minutes: 90\n" in matrix
+    # Each Linux and macOS part has 90 minutes. Both are pinned exactly, so neither drifts silently.
+    for part in manifest["checks"]["pytest"]["linux_parts"]:
+        assert f"          - id: linux\n            part: {part}\n            runner: ubuntu-latest\n" \
+            "            timeout_minutes: 90\n" in matrix
+    assert matrix.count("- id: linux") == 2
     macos = "timeout_minutes: 90  # #1064: the longest macOS part took 58 minutes"
     for part in manifest["checks"]["pytest"]["macos_parts"]:
         assert f"          - id: macos\n            part: {part}\n            runner: macos-latest\n" \
             f"            {macos}\n" in matrix
     assert matrix.count("- id: macos") == len(manifest["checks"]["pytest"]["macos_parts"]) == 2
-    assert workflow.count("timeout_minutes: 90") == 3
+    assert workflow.count("timeout_minutes: 90") == 4
     assert "timeout_minutes: 120" not in workflow
     for stale in ("timeout_minutes: 360", "timeout_minutes: 270", "timeout_minutes: 180"):
         assert stale not in workflow

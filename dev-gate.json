@@ -113,6 +113,10 @@
         "wheel-b",
         "wheel-c"
       ],
+      "linux_parts": [
+        "source",
+        "wheel"
+      ],
       "macos_parts": [
         "source",
         "wheel"
