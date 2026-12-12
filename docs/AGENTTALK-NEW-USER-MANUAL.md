@@ -133,7 +133,7 @@ Keep these rules in mind before learning commands.
 ## 3. Install and initialize
 
 Install agenttalk with the README's do-it-yourself steps in [Get started](../README.md#get-started): start at
-"Give agenttalk its own Python environment" and stop before the line "Then, in your project's top folder:".
+"Give agenttalk its own Python environment" and stop before the line "Then set up the team with the first-team wizard:".
 Do not follow the README's project setup after that line: this manual sets up the project below, and a second
 `init` without `--force` keeps the team list of the first. (The setup brief the README opens with is a
 different route to the same release.) The steps you follow give agenttalk its own Python environment, name

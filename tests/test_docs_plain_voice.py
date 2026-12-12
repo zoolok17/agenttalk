@@ -75,7 +75,7 @@ def test_a_manual_sends_the_reader_to_the_readme_install_steps(path: Path, headi
 
 # the lines of the README's Get started that mark where the do-it-yourself install starts and stops
 README_INSTALL_START = "Give agenttalk its own Python environment"
-README_PROJECT_SETUP = "Then, in your project's top folder:"
+README_PROJECT_SETUP = "Then set up the team with the first-team wizard:"
 
 
 @pytest.mark.parametrize("path, heading", INSTALL_SECTIONS)
@@ -262,8 +262,9 @@ def test_quick_start_uses_the_environment_python(shell, create, capture, invoke,
     version = re.search(r'^version = "([^"]+)"', (REPO / "pyproject.toml").read_text(encoding="utf-8"), re.M).group(1)
     assert pins and set(pins) == {f"v{version}"}
     assert commands[3] == invoke + " -I -m agenttalk install-skills"
-    assert "& $env:AGENTTALK_PY -I -m agenttalk init --here --agents claude-dev,codex-rev" in started
-    assert "& $env:AGENTTALK_PY -I -m agenttalk codex-config --enable" in started
+    # #866: Get started hands the set-up to the first-team wizard; it runs no init and no codex-config itself
+    assert "Run the first-team wizard" in started
+    assert "init --here" not in started and "codex-config --enable" not in started
     assert any(path_setup == line.strip() for block in blocks[1:] for line in block.splitlines())
     assert f"`{show_path}`" in started
     assert "`& $env:AGENTTALK_PY -I -m agenttalk doctor`" in started

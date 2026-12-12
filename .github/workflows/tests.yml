@@ -161,9 +161,10 @@ jobs:
     # group B reached 8636 s (windows_timeout_reason in dev-gate.json). Each group
     # keeps its 9000s run limit, and a part's 165-minute ceiling is that limit
     # plus setup and the evidence upload. The aggregate requires every part.
-    # Linux/macOS keep one run per mode. Linux keeps the 90-minute job ceiling; macOS has 120 minutes
-    # (#378: on 23 November 2026, 8 macOS jobs were stopped at 90 minutes without a failing test,
-    # while passing macOS jobs took 81 to 89 minutes).
+    # Linux keeps one run per mode and a 90-minute job ceiling. #1064: each macOS leg runs as two jobs, source and
+    # wheel, the parts declared in checks.pytest.macos_parts, each with the whole suite in its mode. One job for both
+    # modes took 90 to 115 minutes against a 120-minute ceiling and 3.12 was stopped at it in 3 of 5 master runs; one
+    # mode took 30 to 58 minutes in 9 master runs (11 days of runs, 28 November to 9 December 2026).
     timeout-minutes: ${{ matrix.os.timeout_minutes }}
     strategy:
       fail-fast: false
@@ -197,8 +198,13 @@ jobs:
             runner: windows-latest
             timeout_minutes: 165  # #378: the 9000s group limit plus 15 minutes for setup and upload
           - id: macos
+            part: source
             runner: macos-latest
-            timeout_minutes: 120  # #378: passing macOS jobs take 81 to 89 minutes
+            timeout_minutes: 90  # #1064: the longest macOS part took 58 minutes
+          - id: macos
+            part: wheel
+            runner: macos-latest
+            timeout_minutes: 90  # #1064: the longest macOS part took 58 minutes
         python-version: ['3.10', '3.11', '3.12', '3.13']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

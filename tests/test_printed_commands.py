@@ -1309,13 +1309,8 @@ def test_legacy_id_echo_is_one_safe_line_on_real_cli_paths(tmp_path, capsys, mon
         draft = tmp_path / (rid + ".md")
         escaped_path = str(draft).replace("\n", "\\u000a").replace("\u2028", "\\u2028")
         out = (
-            f"[stray-draft] agent beta has an orphaned reply draft for message {shown} that was never delivered "
-            "by any turn - the turn that wrote it committed without ever publishing it, and nothing has "
-            f"revisited it since. Draft: {escaped_path}  "
-            "This is exactly the failure mode #201/#wrapper-reply-channels increment A closed for kind=task; "
-            "a stray draft for another kind may signal a similar gap, or simply an attempt that was superseded "
-            "by a CLI reply without this increment's own dedupe recognizing it. Inspect the file directly - "
-            "its content is the child's own unpublished answer.\n"
+            f"[stray-draft] agent beta has an unresolved reply draft for message {shown}. "
+            f"Inspect the unpublished draft: {escaped_path}\n"
         )
 
         def invoke():

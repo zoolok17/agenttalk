@@ -549,6 +549,8 @@ def _child_env(
     name or stop them. Without ``agent`` the environment is left exactly as inherited."""
     workspace = Path(workspace_root).resolve() if workspace_root else _workspace_root()
     if backend_profile == "ovh-qwen":
+        from agenttalk.ovh_gateway import MODEL_ALIAS
+
         allowed_names = {
             "path",
             "systemroot",
@@ -577,9 +579,9 @@ def _child_env(
             raise ValueError("ovh-qwen requires the pinned loopback gateway URL")
         if not injected.get("ANTHROPIC_AUTH_TOKEN"):
             raise ValueError("ovh-qwen requires an injected front token")
-        if injected.get("ANTHROPIC_MODEL") not in {None, "Qwen3.8-27B"}:
+        if injected.get("ANTHROPIC_MODEL") not in {None, MODEL_ALIAS}:
             raise ValueError("ovh-qwen requires the pinned model alias")
-        injected["ANTHROPIC_MODEL"] = "Qwen3.8-27B"
+        injected["ANTHROPIC_MODEL"] = MODEL_ALIAS
         if injected.get("CLAUDE_CODE_MAX_OUTPUT_TOKENS") not in {
             None,
             OVH_QWEN_CLAUDE_MAX_OUTPUT,
@@ -2819,6 +2821,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                sender: str | None = None, min_interval: float = 5.0,
                render: bool = True, rules: str | None = None,
                reply_shell: str = "powershell",
+               draft_reply_shell: str | None = None,
                reply_invocation: str | None = None,
                source: bool = False,
                clock: Callable[[], float] = time.monotonic,
@@ -3403,8 +3406,21 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
             relay_notice = _lead_relay.notice_for(store, agent) or None
         except Exception:  # noqa: BLE001, S110 - advisory only  # nosec B110
             relay_notice = None
+        prompt_record = record
+        shown_reminder = False
+        reminder = record.get("unsent_task_draft")
+        if isinstance(reminder, dict):
+            from . import unsent_drafts
+            from agenttalk import reply_transport
+            path = Path(str(reminder.get("path", "")))
+            prompt_record = dict(record)
+            prompt_record.pop("unsent_task_draft", None)
+            if (unsent_drafts.eligible_task(store, agent, path) is not None
+                    and reply_transport._draft_hash(path) == reminder.get("sha256")):
+                prompt_record["unsent_task_draft"] = dict(reminder, dialect=draft_reply_shell)
+                shown_reminder = True
         prompt = _prompt.assemble_turn_prompt(
-            record, rules=rules, rejoin=rejoin, lessons=lesson_prompt,
+            prompt_record, rules=rules, rejoin=rejoin, lessons=lesson_prompt,
             sender_is_lead=sender_is_lead, reply_shell=reply_shell, reply_invocation=reply_invocation, seat=agent,
             relay_notice=relay_notice, source=source)
         _apply_fresh_request(store, agent, session_state, persist,
@@ -3541,6 +3557,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                 health_writer.idle(reason_code="turn_completed")
             return DriveOutcome(
                 ok=True,
+                context_delivered=shown_reminder and bool(sig.get("started")),
                 bus_action_attempted=bool(sig.get("bus_action_attempted")),
                 bus_action_infra=bool(sig.get("bus_action_infra")),
                 bus_action_rejected=bool(sig.get("bus_action_rejected")),

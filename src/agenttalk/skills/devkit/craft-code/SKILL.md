@@ -37,6 +37,7 @@ Work the checklist top to bottom; don't skip the AFTER gate.
 - [ ] Read the target file **plus 1–2 neighbors**. Note the naming style,
       error-handling pattern, formatter/linter config, and test layout. Match them —
       inconsistency is the top agent failure mode.
+- [ ] If the project has a profile ([profile reference](../_shared/references/project-profile.md)) and your change adds production behaviour (a new function, class, module or cross-area import), read its placement and dependency rows first and write one handoff line: `placement: <row id>` or `profile silent: <what is missing>`. Edits inside existing functions, documentation-only and test-only changes skip this. The code's existing conventions win over the profile's reader note.
 - [ ] Search for code that already does part of the job and **reuse/extend it**
       rather than adding a parallel implementation.
 - [ ] Find the project's build/test/lint commands in `AGENTS.md` / `CLAUDE.md`
@@ -79,6 +80,17 @@ Work the checklist top to bottom; don't skip the AFTER gate.
       If a function balloons, extract a **genuinely deeper** helper, not shallow shards.
 - [ ] **Design it twice**: for any non-trivial implementation, sketch one alternative
       and pick deliberately. Build in small increments and sanity-check each.
+
+- [ ] **Misleading success** (only for a check, gate, test, validation or workflow step
+      that you add or change): look for one plausible way someone could follow the visible
+      instructions, or get a passing result, while the intended outcome is still unmet (a
+      mistake, a stale input or a shortcut all count; no guess about anyone's motive is
+      needed). If your change already closes it, or you find none after a bounded look, say
+      in the handoff what you inspected and why it covers the outcome. If a gap is left, make
+      the correct path the simpler one or add one proportionate check on that outcome. If no
+      tool can enforce it, say in the handoff what still needs a person's judgment; that is a
+      valid result. A refusal your change adds must still let legitimate work through and say
+      how to proceed.
 
 ## AFTER — verify (mandatory gate, not optional)
 - [ ] Add the security lines to the handoff ([secure coding

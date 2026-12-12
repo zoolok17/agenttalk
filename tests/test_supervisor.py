@@ -3309,6 +3309,49 @@ def test_supervise_bootstrap_check_accepts_constrained_ovh_qwen_profile(
     assert profile["status"] == "ok"
 
 
+@pytest.mark.parametrize("configured_model", ["trial-model", "Qwen3.8-27B"])
+def test_supervise_bootstrap_check_follows_gateway_model_alias(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    configured_model: str,
+) -> None:
+    from agenttalk import ovh_gateway
+
+    monkeypatch.setattr(ovh_gateway, "MODEL_ALIAS", "trial-model")
+    s = _team(tmp_path, "Polaris,qwen-dev-1")
+    s.set_role("Polaris", "lead")
+    s.set_operator_facing("Polaris")
+    s.set_trust_class("qwen-dev-1", "external-worker")
+    for name in ("Polaris", "qwen-dev-1"):
+        s.write_heartbeat(name)
+    qwen = _wrapped_supervisor_agent("qwen-dev-1", "claude")
+    qwen.pop("env")
+    qwen.update({
+        "backend_profile": "ovh-qwen",
+        "model": configured_model,
+        "trust_class": "external-worker",
+    })
+    _write_supervisor_config(s, {"qwen-dev-1": qwen})
+    monkeypatch.delenv("OVH_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+
+    rc = _run(["supervise", "--bootstrap-check"], tmp_path)
+
+    payload = json.loads(capsys.readouterr().out)
+    profile = next(
+        check for check in payload["checks"]
+        if check["id"] == "supervisor_ovh_qwen_profile"
+    )
+    if configured_model == "trial-model":
+        assert rc == 0
+        assert profile["status"] == "ok"
+    else:
+        assert rc == 2
+        assert profile["status"] == "error"
+        assert profile["detail"] == "model must be trial-model"
+
+
 def test_supervise_bootstrap_check_rejects_uncapped_qwen_lead_loop(
     tmp_path: Path,
     capsys: pytest.CaptureFixture,

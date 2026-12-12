@@ -162,7 +162,7 @@ assistant that talks to you.
 
 ## Get started
 
-New here? Give your assistant [`docs/LEAD-SETUP-BRIEF.md`](https://github.com/zoolok17/agenttalk/blob/v0.106.0/docs/LEAD-SETUP-BRIEF.md) and ask it to set up
+New here? Give your assistant [`docs/LEAD-SETUP-BRIEF.md`](https://github.com/zoolok17/agenttalk/blob/v0.107.0/docs/LEAD-SETUP-BRIEF.md) and ask it to set up
 agenttalk: it sets up a first team without the supervisor and tells you what only a person can decide.
 Once agenttalk is installed, the brief and the other guides for leads are on your machine too. After the steps below, which set `AGENTTALK_PY`,
 `& $env:AGENTTALK_PY -I -m agenttalk doctor` in PowerShell, or `"$AGENTTALK_PY" -I -m agenttalk doctor` on Linux and macOS, prints the installed `module path`, and the brief is `docs/LEAD-SETUP-BRIEF.md` under it.
@@ -178,7 +178,7 @@ Windows (PowerShell):
 ```powershell
 python -m venv agenttalk-env
 $env:AGENTTALK_PY = (Resolve-Path .\agenttalk-env\Scripts\python.exe).Path
-& $env:AGENTTALK_PY -m pip install "git+https://github.com/zoolok17/agenttalk.git@v0.106.0"
+& $env:AGENTTALK_PY -m pip install "git+https://github.com/zoolok17/agenttalk.git@v0.107.0"
 & $env:AGENTTALK_PY -I -m agenttalk install-skills
 ```
 
@@ -193,7 +193,7 @@ On Debian or Ubuntu, install the venv package first: `sudo apt install python3-v
 ```sh
 python3 -m venv agenttalk-env
 export AGENTTALK_PY="$(pwd)/agenttalk-env/bin/python"
-"$AGENTTALK_PY" -m pip install "git+https://github.com/zoolok17/agenttalk.git@v0.106.0"
+"$AGENTTALK_PY" -m pip install "git+https://github.com/zoolok17/agenttalk.git@v0.107.0"
 "$AGENTTALK_PY" -I -m agenttalk install-skills
 ```
 
@@ -218,25 +218,32 @@ This also makes `python` and `pip` in that terminal the ones in `agenttalk-env`.
 
 The steps below show PowerShell; on Linux or macOS, replace `& $env:AGENTTALK_PY` with `"$AGENTTALK_PY"`.
 
-Then, in your project's top folder:
+Then set up the team with the first-team wizard:
 
-1. Name the seats: `& $env:AGENTTALK_PY -I -m agenttalk init --here --agents claude-dev,codex-rev`.
-2. In each terminal, set that seat's name before you start the assistant, for example
-   `$env:AGENTTALK_SELF = 'claude-dev'` in PowerShell, or
-   `export AGENTTALK_SELF=claude-dev` in bash or zsh.
-3. For Codex, read what `& $env:AGENTTALK_PY -I -m agenttalk codex-config --enable` allows, then run it.
-4. Start one assistant and tell it to add itself as the lead. Start the other and tell
-   it to join as a reviewer and wait for the lead.
-5. Ask the lead to hand a piece of work to the other assistant for review.
+- **On Windows, with PowerShell 7 (`pwsh`),** use the first-team wizard as the steps below say. It needs
+  PowerShell 7: it does not run in the older Windows PowerShell 5.1.
+- **On Linux and macOS,** the wizard does not apply. Start Claude Code or Codex in the folder where the team should
+  live, give it the brief, and ask it to follow the brief's manual route from "Step 1. Decide where the team runs"
+  on; its step 5c writes the start script for Linux and macOS.
 
-This two-terminal pair is the simplest first try. For a bigger team you still start
-only one assistant, the lead. The lead adds the teammates to the roster and writes a
-start script that runs each of them in the background, and you run that script once.
+1. Start Claude Code or Codex in the folder where the team should live.
+2. Tell it that it is the human-facing lead, give it the brief, and ask it to run the brief's section
+   "Run the first-team wizard".
+3. Answer its questions. Each comes with a proposed default, and "accept all defaults" is one answer. It shows you
+   every command, file and launch line, and changes nothing before you say yes.
+4. Keep this README at hand: the wizard asks for its install line, to compare the release with the one you installed.
+
+Do not run `agenttalk init` in that folder first: the wizard creates the team's store itself, and it builds a team
+only in a new or empty team folder. If the folder already holds a store, or anything else, it stops before any change;
+to set up, repair or change an existing team, follow the brief's manual route (step 3) instead. If you have only one
+of Claude Code and Codex, the wizard proposes a team of that one assistant.
+
+To try agenttalk by hand instead, with two terminals and no wizard, see [Quick setup](#2-quick-setup).
 [Start one agent as a self-guiding lead](#start-one-agent-as-a-self-guiding-lead) and
-[Run a team unattended](#run-a-team-unattended) explain how; the supervisor is an
+[Run a team unattended](#run-a-team-unattended) explain the manual route for a bigger team; the supervisor is an
 optional extra on Windows.
 
-[Quick setup](#2-quick-setup) explains each step. After that, [Use
+Once the team runs, [Use
 cases](#3-use-cases) shows the shapes a team grows into,
 [the migration method](#4-in-depth-how-a-migration-works) describes the flagship use,
 and [the technical reference](#5-technical-reference-and-faq) has the command tables
@@ -476,7 +483,7 @@ Follow [Get started](#get-started) to create a private Python environment and in
 Use that same Python in every terminal. The examples below shorten the command to `agenttalk`; write
 `& $env:AGENTTALK_PY -I -m agenttalk` in PowerShell or `"$AGENTTALK_PY" -I -m agenttalk` on Linux and macOS.
 
-The install command pins a released tag (`@v0.106.0` in Get started), rather than a branch: commands and the message
+The install command pins a released tag (`@v0.107.0` in Get started), rather than a branch: commands and the message
 format can change between releases, and a tag keeps every agent in a project on the same version.
 
 The `install-skills` command installs the skills, the instructions each agent CLI
@@ -1268,7 +1275,7 @@ command for the full set.
 | --- | --- |
 | `send` | Point-to-point message. `--kind`, `--to`, `--await-reply`. `--kind task`/`rescind`/`end` are refused here — use their dedicated commands. |
 | `task` | A lead work order (#163). Gated at write time: sender must be the roster's sole `role=lead` or its `operator_facing` liaison (live config, not the caller's claim); the RECIPIENT is checked against the fixed version that first understood `task` (0.88.0) — other seats do not matter — and the send is refused if it predates that floor unless `--force`. `broadcast --kind task` checks only the seats that get a copy. Recipient replies `reply --kind task-response --meta status=accepted\|declined\|done`. |
-| `reply` | Answer the latest (or a specific, via `--to-id`/`--to-request`) received message. `--na` for a non-substantive close (rejected on `review-request`/`proposal`/`task` threads, which need a typed response). |
+| `reply` | Answer the latest received message, or use `--to-request` to answer the current obligation in a thread. Use `--to-id` to answer a specific message. A task response or review result to a rescinded request is refused with exit 3. `--na` is for a non-substantive close (rejected on `review-request`/`proposal`/`task` threads, which need a typed response). |
 | `broadcast` | Fan-out to `--to-group`/`--to-role`/`--all`; `--resume` recovers a partial fan-out. |
 | `wait` | Block for the next message. `--to-request` scopes to one thread; `--timeout 0` waits forever. |
 | `recv` / `drain` | Read without blocking; `drain` consumes everything currently queued. |
@@ -1340,7 +1347,7 @@ typed-evidence shape at the milestone level.
 | `escalate` | Route a question to the operator-facing liaison. |
 | `attention` | Operator attention queue. |
 | `overview [--json] [--enable-budget]` | One read-only screen, in plain words: what needs attention, who is waiting for whom, and how each agent is doing, built from the same data as the dashboard. It never moves a cursor, changes the store or starts work. Paid-model spend appears only with `--enable-budget`. In a seat, `/agenttalk` (Claude Code) or `$agenttalk` (Codex) runs it. |
-| `rescind` | Supersede a request so a stale answer can't quietly close it. |
+| `rescind` | Withdraw a request. Later task responses and review results are refused with exit 3. |
 | `barrier` | Epoch barrier operations. |
 | `relay` | Relay between agents/liaison. |
 | `prune` | Housekeeping over stale state. |
@@ -2033,7 +2040,7 @@ automation to depend on):
 
 agenttalk follows [Semantic Versioning](https://semver.org/) and keeps
 a [Keep a Changelog](https://keepachangelog.com/)-formatted
-`CHANGELOG.md`. Install a specific tag (`@v0.106.0`, or whatever the
+`CHANGELOG.md`. Install a specific tag (`@v0.107.0`, or whatever the
 current release is) rather than a branch, since the CLI surface and
 message schema can change between releases. `agenttalk dev-gate
 --profile release` is the release-evidence gate itself: it builds the

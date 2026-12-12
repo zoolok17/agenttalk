@@ -143,18 +143,46 @@ def _opener(messages, request_id):
     return matches
 
 
-def validate_replacement(meta, sender, messages, authorities):
+def _replacement_copies(meta, sender, kind, recipient, messages, body, subject):
+    rid = meta.get("request_id")
+    audience = meta.get("audience_resolved")
+    copies = [m for m in messages if m.meta.get("request_id") == rid]
+    if not copies or not kind or not recipient or not isinstance(audience, str):
+        return []
+    seats = audience.split(",")
+    if not rid or meta.get("broadcast_id") != rid or recipient not in seats:
+        return []
+    for m in copies:
+        if (m.kind != kind or m.kind not in OPENERS or m.sender != sender
+                or m.meta.get("broadcast_id") != rid or m.meta.get("supersedes") != meta.get("supersedes")
+                or m.meta.get("audience_resolved") != audience or m.recipient not in seats
+                or m.recipient == recipient):
+            return []
+        if body is not None:
+            ignored = COPY_ONLY_META | {"signature_version", "signature_alg", "key_id"}
+            if (m.body != body or m.subject != subject or
+                    {k: v for k, v in m.meta.items() if k not in ignored} !=
+                    {k: v for k, v in meta.items() if k not in ignored}):
+                return []
+    if len({m.recipient for m in copies}) != len(copies):
+        return []
+    return copies
+
+
+def validate_replacement(meta, sender, messages, authorities, *, kind=None, recipient=None, body=None, subject=None):
     """Also called under publication lock: competing replacements cannot both land."""
     target = meta.get("supersedes")
     if target is None:
         return
     rid = meta.get("request_id")
-    if not rid or rid == target or any(m.meta.get("request_id") == rid for m in messages):
+    copies = _replacement_copies(meta, sender, kind, recipient, messages, body, subject)
+    remaining = [m for m in messages if m not in copies]
+    if not rid or rid == target or any(m.meta.get("request_id") == rid for m in remaining):
         raise ValueError("replacement requires a fresh request ID; self-links/cycles are invalid")
     original = replacement_target(meta, messages)
     if sender not in {original.sender, *authorities}:
         raise ValueError("replacement requires original dispatch authority or current lead/liaison")
-    if any(m.kind in OPENERS and m.meta.get("supersedes") == target for m in messages):
+    if any(m.kind in OPENERS and m.meta.get("supersedes") == target for m in remaining):
         raise ValueError("ambiguous branching replacement; replace the surviving dispatch instead")
     return original
 
@@ -281,6 +309,22 @@ def reply_verdict(kind, stage, status, raw):
     return canonical, None
 
 
+def verdict_hint(stage, raw):
+    """Describe the stage's accepted verdicts without changing stored metadata."""
+    if stage not in STAGES:
+        return (
+            f"verdict {_quoted(str(raw))} does not fit unknown stage {_quoted(str(stage))}. "
+            "The reply was sent; its verdict is stored as unrecognized."
+        )
+    accepted = "GO, FIX and HOLD" if stage in REVIEWS else "done"
+    reviews = ", ".join(s for s in STAGES if s in REVIEWS)
+    return (
+        f"verdict {_quoted(str(raw))} does not fit stage {_quoted(str(stage))}, which takes {accepted}. "
+        f"GO, FIX and HOLD are review verdicts, for stages {reviews}. "
+        "The reply was sent; its verdict is stored as unrecognized."
+    )
+
+
 def normalize(store, sender, recipient, kind, meta):
     reject_vendor_override(meta)
     result = validate_field_formats(meta, kind=kind)
@@ -289,6 +333,7 @@ def normalize(store, sender, recipient, kind, meta):
             raise ValueError("supersedes belongs on a replacement dispatch")
         original = validate_replacement(
             result, sender, store.valid_messages(), (store.sole_lead(), store.operator_facing()),
+            kind=kind, recipient=recipient,
         )
         result = inherit_dispatch(original.meta, result)
     if result.get("external_deliverable") is True and kind not in REPLIES:

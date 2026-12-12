@@ -20,6 +20,7 @@ must not hold locks from two different stores at once.
 | 70 | `locks/lane-reset.lock`: lane delivery/reset. |
 | 80 | `locks/lane-*.transaction.lock`: delivery, resume and recovery. |
 | 90 | `state/lane-*.cleanup.lock`: serialized lane cleanup. |
+| 95 | `state/*.unsent-drafts.lock`: serializes a seat's unsent draft state and notices. |
 | 100 | `state/operation-publication.lock`: wrapper intent persistence and deduplicated send. |
 | 110 | `.acceptance-write.lock`: all close writers, gate and knowledge writes, config transactions and administrative config/reset paths. |
 | 120 | `closes/.*.lock`: per-close update. Nested successor creation is serialized by rank 110; same-ID reentry remains refused. |

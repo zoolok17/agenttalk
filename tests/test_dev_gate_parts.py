@@ -14,6 +14,7 @@ from agenttalk.cli import build_parser, cmd_dev_gate
 from test_dev_gate import _binding, _ci_inputs, _gate_repo, _leg_artifact, _manifest
 
 PARTS = ["source-a", "source-b", "source-c", "wheel-a", "wheel-b", "wheel-c"]
+MACOS_PARTS = ["source", "wheel"]
 GROUP_A = gate.WINDOWS_GROUP_A
 GROUP_C = gate.WINDOWS_GROUP_C
 
@@ -91,7 +92,7 @@ def test_a_part_exists_only_for_a_declared_windows_leg(leg, part, scope):
 
 def test_expected_inputs_are_every_leg_and_every_windows_part_in_order():
     inputs = gate.expected_ci_inputs(_manifest())
-    assert len(inputs) == 8 + 4 * 6
+    assert len(inputs) == 4 + 4 * 6 + 4 * 2
     assert inputs[:6] == [
         ("linux/3.10", None), ("linux/3.11", None), ("linux/3.12", None), ("linux/3.13", None),
         ("windows/3.10", "source-a"), ("windows/3.10", "source-b"),
@@ -160,7 +161,8 @@ def test_aggregate_passes_with_every_part_of_every_windows_leg(tmp_path):
     labels = [gate.ci_input_label(row["ci_leg"], row["part"]) for row in aggregate["legs"]]
     assert labels == [gate.ci_input_label(leg, part) for leg, part in gate.expected_ci_inputs(manifest)]
     assert {row["part"] for row in aggregate["legs"] if row["ci_leg"].startswith("windows/")} == set(PARTS)
-    assert {row["part"] for row in aggregate["legs"] if not row["ci_leg"].startswith("windows/")} == {None}
+    assert {row["part"] for row in aggregate["legs"] if row["ci_leg"].startswith("macos/")} == set(MACOS_PARTS)
+    assert {row["part"] for row in aggregate["legs"] if row["ci_leg"].startswith("linux/")} == {None}
     gate.validate_aggregate_artifact(aggregate, manifest)
 
 
@@ -287,7 +289,8 @@ def test_aggregate_is_complete_but_blocked_when_one_part_failed(tmp_path, failed
 @pytest.mark.parametrize(
     "damage,reason",
     [("row-missing", "exact ordered CI matrix"), ("row-without-part", "group times are incomplete"),
-     ("part-on-linux", "only a declared Windows CI leg runs in parts"), ("both-groups", "group times are malformed"),
+     ("part-on-linux", "only a declared Windows or macOS CI leg runs in parts"),
+     ("both-groups", "group times are malformed"),
      ("other-mode", "group times are incomplete")],
 )
 def test_aggregate_record_must_hold_every_part_row_with_only_its_own_times(tmp_path, damage, reason):
@@ -340,7 +343,7 @@ def test_execute_aggregate_reads_one_file_per_part(tmp_path, monkeypatch, case):
     )
     if case == "every-part":
         assert result.exit_code == 0 and result.artifact["verdict"] == "pass"
-        assert len(result.artifact["legs"]) == 32
+        assert len(result.artifact["legs"]) == 36
         return
     assert result.exit_code == 1 and result.artifact["complete"] is False
     blocker = result.artifact["blockers"][0]
@@ -406,3 +409,70 @@ def test_cli_refuses_a_part_with_the_aggregate(tmp_path, monkeypatch, capsys):
     args = build_parser().parse_args(["dev-gate", "--aggregate", str(tmp_path), "--part", "source-a"])
     assert cmd_dev_gate(args) == 2
     assert "[aggregate_argument_invalid] --part is not valid with --aggregate" in capsys.readouterr().err
+
+
+# --- #1064: each macOS leg runs as two parts, the whole suite in one package mode each
+
+
+def test_manifest_declares_the_two_macos_parts_and_refuses_any_other_list():
+    spec = gate.validate_manifest(_manifest())["checks"]["pytest"]
+    assert spec["macos_parts"] == gate.MACOS_PARTS == MACOS_PARTS
+    for change in (["source"], ["wheel", "source"], ["source", "wheel", "extra"], []):
+        manifest = _manifest()
+        manifest["checks"]["pytest"]["macos_parts"] = change
+        with pytest.raises(gate.GateBlock, match="macos_parts"):
+            gate.validate_manifest(manifest)
+    manifest = _manifest()
+    manifest["checks"]["pytest"].pop("macos_parts")
+    with pytest.raises(gate.GateBlock, match="macos_parts"):
+        gate.validate_manifest(manifest)
+
+
+def test_macos_parts_split_one_leg_without_losing_or_adding_a_check():
+    manifest = _manifest()
+    whole = gate.required_check_ids(manifest, execution_scope="ci-leg", ci_leg="macos/3.12")
+    source, wheel = (
+        gate.required_check_ids(manifest, execution_scope="ci-leg", ci_leg="macos/3.12", part=part)
+        for part in MACOS_PARTS
+    )
+    assert source == ["git-binding", "pytest-source-py312", "final-binding"]
+    assert wheel == [check for check in whole if check != "pytest-source-py312"]
+    assert [gate.parse_ci_part(part, manifest, "macos/3.12") for part in MACOS_PARTS] == [
+        ("source", None), ("wheel", None),
+    ]
+
+
+@pytest.mark.parametrize("part", MACOS_PARTS)
+def test_macos_part_evidence_is_valid_with_only_its_own_checks_and_no_groups(part):
+    manifest = _manifest()
+    record = gate.validate_run_artifact(_leg_artifact(manifest, "macos/3.11", part=part), manifest)
+    assert record["part"] == part and "group_runs" not in _pytest_check(record)
+
+
+@pytest.mark.parametrize("missing", MACOS_PARTS)
+def test_aggregate_fails_when_a_macos_part_is_missing(tmp_path, missing):
+    manifest = gate.validate_manifest(_manifest())
+    artifacts = [a for a in _ci_inputs(manifest) if (a["ci_leg"], a.get("part")) != ("macos/3.12", missing)]
+    with pytest.raises(gate.GateBlock, match="missing CI leg") as refused:
+        _aggregate(manifest, artifacts, tmp_path)
+    assert refused.value.code == "aggregate_missing_leg" and f"macos/3.12/{missing}" in refused.value.detail
+
+
+@pytest.mark.parametrize("damage", ["duplicate", "cancelled", "whole-leg"])
+def test_aggregate_refuses_a_duplicate_a_blocked_or_a_whole_leg_macos_part(tmp_path, damage):
+    manifest = gate.validate_manifest(_manifest())
+    artifacts = _ci_inputs(manifest)
+    if damage == "duplicate":
+        artifacts.append(copy.deepcopy(_part(artifacts, "macos/3.12", "wheel")))
+    elif damage == "cancelled":  # a part that never produced passing evidence blocks the whole aggregate
+        artifacts[artifacts.index(_part(artifacts, "macos/3.12", "wheel"))] = _leg_artifact(
+            manifest, "macos/3.12", status="fail", part="wheel"
+        )
+    else:  # the old shape: one artifact for the whole leg instead of its two parts
+        artifacts = [a for a in artifacts if a["ci_leg"] != "macos/3.12"] + [_leg_artifact(manifest, "macos/3.12")]
+    if damage == "cancelled":
+        assert _aggregate(manifest, artifacts, tmp_path)["verdict"] == "block"
+        return
+    with pytest.raises(gate.GateBlock) as refused:
+        _aggregate(manifest, artifacts, tmp_path)
+    assert refused.value.code in {"aggregate_duplicate_leg", "aggregate_missing_leg"}
