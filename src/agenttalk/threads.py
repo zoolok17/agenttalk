@@ -686,8 +686,9 @@ def _replay_step(opener: Message, m: Message, requester: str, responder: str, ba
 def reply_anchor(messages: list[Message], agent: str, request_id: str) -> Message | None:
     """Select the received message that most recently handed this seat the move.
 
-    The input must be the validated history. Broadcasts, superseded requests,
-    and threads without a usable opener retain the previous newest-message rule.
+    The input must be the validated history. Broadcast members answer their newest
+    received message from the broadcaster. Superseded requests and threads without
+    a usable opener retain the previous newest-message rule.
     """
     group = sorted((m for m in messages if (m.meta or {}).get("request_id") == request_id), key=lambda m: m.id)
     matches = [m for m in group if m.recipient == agent and m.kind not in CONTROL_KINDS]
@@ -695,13 +696,15 @@ def reply_anchor(messages: list[Message], agent: str, request_id: str) -> Messag
         return None
     fallback = matches[-1]
     opener = next((m for m in group if m.kind in OPENER_KINDS), None)
-    if opener is None or agent not in (opener.sender, opener.recipient):
-        return fallback
-    if (opener.meta or {}).get("broadcast_id"):
+    if opener is None:
         return fallback
     if _find_superseding_rescind(group, opener.sender, opener.id) is not None:
         return fallback
     if any((m.meta or {}).get("supersedes") == request_id and m.kind in OPENER_KINDS for m in messages):
+        return fallback
+    if (opener.meta or {}).get("broadcast_id"):
+        return next((m for m in reversed(matches) if m.sender == opener.sender), fallback)
+    if agent not in (opener.sender, opener.recipient):
         return fallback
     requester, responder = opener.sender, opener.recipient
     anchor = opener if responder == agent else None

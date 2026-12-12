@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **A broadcast member's reply answers the broadcaster's newest message (#1031, #1067).** A broadcast member's `reply --to-request` now answers the newest message received from the broadcaster, even when another member sent a later side note.
+
 ## [0.107.0] - 2026-12-11
 
 This release adds a guided first-team set-up, a first project profile that the coding skills point to, and a way to stop and restart a seat through your lead. A task sent to several seats now gives each seat its own thread, and a replacement task reaches every seat. Installed wrapper and supervisor commands now run in isolated Python, so a local `agenttalk` file can no longer take the place of the installed package. Checks of a checkout no longer pass work that Git hides or that an inherited Git setting makes look clean, and `doctor` reports a damaged generated script instead of stopping. An answer now attaches to the request it answers, even after a reminder or another seat's note. The macOS test jobs no longer run close to their time limit.
