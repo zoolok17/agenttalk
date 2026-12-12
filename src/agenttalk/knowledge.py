@@ -1133,7 +1133,7 @@ def _lesson_rank_key(row: tuple[dict, dict], context_scope: str,
 
 
 def unverified_lesson_count(views: dict[tuple, dict], *, domains: dict, registry_hash: str,
-                            registry_exists: bool = True, older_than: float = 0, **filters) -> int:
+                            registry_exists: bool = True, older_than: float | None = None, **filters) -> int:
     """Count eligible proposals without exposing their contents."""
     now = _coerce_now(filters.get("now"))
     superseded = lesson_superseded_keys([
@@ -1145,7 +1145,7 @@ def unverified_lesson_count(views: dict[tuple, dict], *, domains: dict, registry
         and (note := rec.get("latest")) is not None
         and note.get("type") == TYPE_LESSON and not is_curated(note) and not is_retracted(note)
         and note.get("key") not in superseded
-        and (now - lesson_updated_at(note)).total_seconds() > older_than
+        and (older_than is None or (now - lesson_updated_at(note)).total_seconds() > older_than)
     }
     selected = select_knowledge_view(
         candidates, domains=domains, registry_hash=registry_hash, registry_exists=registry_exists,

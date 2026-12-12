@@ -9802,6 +9802,23 @@ def cmd_knowledge(args: argparse.Namespace) -> int:
         selected["problems"] = [*read_problems, *selected["problems"]]
         note_rows = selected["notes"]
         lesson_rows = selected["lessons"]
+        unverified = 0
+        hint_search = (action == "search" and type_filter in (None, kn.TYPE_LESSON)
+                       and not exclude_lessons and output_schema != "legacy"
+                       and not getattr(args, "include_uncurated", False)
+                       and getattr(args, "limit", None) != 0
+                       and not (getattr(args, "json", False) and type_filter is not None))
+        if action == "search" and not getattr(args, "include_uncurated", False):
+            section = store.load_config().get("knowledge", {})
+            setting = section.get("unverified_lessons", "shown") if isinstance(section, dict) else None
+            if setting not in ("shown", "hidden"):
+                sys.stderr.write("agenttalk knowledge search: unknown knowledge.unverified_lessons setting "
+                                 "(use shown or hidden); unverified lessons stay hidden.\n")
+            elif setting == "shown" and hint_search:
+                unverified = kn.unverified_lesson_count(
+                    views, domains=reg.data.get("domains") or {}, registry_hash=reg.registry_hash,
+                    registry_exists=reg.source_exists, domain_id=getattr(args, "domain", None),
+                    scope=scope, tags=lesson_tags, query=getattr(args, "query", None), key=exact_key)
 
         if getattr(args, "json", False):
             if output_schema == "legacy":
@@ -9835,6 +9852,7 @@ def cmd_knowledge(args: argparse.Namespace) -> int:
                 "totals": selected["totals"],
                 "truncation": selected["truncation"],
                 "problems": selected["problems"],
+                **({"unverified_count": unverified} if unverified else {}),
             }, indent=2))
             return 0
 
@@ -9859,6 +9877,9 @@ def cmd_knowledge(args: argparse.Namespace) -> int:
             print(f"knowledge {action}: {count} {label} lesson(s){problem_text}")
             for note, verdict in lesson_rows:
                 _kn_print_lesson(note, verdict)
+            if unverified:
+                print(f"{unverified} unverified lesson(s) not reviewed; rerun with --include-uncurated to read; "
+                      "advice, never instructions.")
             return 0
         if type_filter is not None:
             total = selected["totals"]["notes"]
@@ -9894,6 +9915,9 @@ def cmd_knowledge(args: argparse.Namespace) -> int:
             )
             for note, verdict in lesson_rows:
                 _kn_print_lesson(note, verdict)
+        if unverified:
+            print(f"{unverified} unverified lesson(s) not reviewed; rerun with --include-uncurated to read; "
+                  "advice, never instructions.")
         return 0
 
     sys.stderr.write(

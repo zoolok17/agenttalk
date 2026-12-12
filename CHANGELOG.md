@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Lesson search can signal unreviewed matches without showing their text (#1023).** A fixed
+  hint gives the count and how to read the lessons deliberately. Leads also see a count of
+  eligible lessons unverified for more than a day in `lead-routine status`.
+
 ### Changed
 
 - **A broadcast member's reply answers the broadcaster's newest message (#1031, #1067).** A broadcast member's `reply --to-request` now answers the newest message received from the broadcaster, even when another member sent a later side note.
