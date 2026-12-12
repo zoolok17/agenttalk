@@ -1,6 +1,8 @@
 # Bootstrap-only tooling. The committed dev-gate.json owns every voting argv.
 pytest>=8.0
-pytest-xdist>=3.8.0
+# pytest-xdist 3.9 no longer adds the xdist_group name to test IDs, which the test
+# recorder expects. Keep it below 3.9 until #1078 makes the recorder work with both.
+pytest-xdist>=3.8.0,<3.9
 build>=1.2
 hatchling>=1.33.0
 ruff>=0.6
