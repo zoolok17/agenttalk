@@ -216,9 +216,9 @@ What you propose depends on the confirmed assistants:
 > **Tell your human:** "Which README did you install agenttalk from? Please give me the README file, or copy me its
 > install line."
 
-- The install line names the release, for example `@v0.106.0`. **The version must be that release exactly:**
-  `agenttalk --version` must print `agenttalk` and the release without its leading `v` (`agenttalk 0.106.0` for
-  `@v0.106.0`). An older or a newer version stops the wizard at this step, and so does a version command that failed,
+- The install line names the release, for example `@v0.107.0`. **The version must be that release exactly:**
+  `agenttalk --version` must print `agenttalk` and the release without its leading `v` (`agenttalk 0.107.0` for
+  `@v0.107.0`). An older or a newer version stops the wizard at this step, and so does a version command that failed,
   printed nothing or printed anything else: tell your human which release the README names and what the command
   answered, and that installing that release is their step. Change nothing.
 - If your human declined W1's checks, W3 runs the version command first and makes this comparison there, before its
@@ -803,7 +803,7 @@ have launched it, give your human its message; only your human may run it again 
   assistants is single-vendor too when W6's table does not confirm different companies: one company behind both
   tools, or any `unverified` row (W6 says how to leave this branch).
 - **Reviews follow the single-vendor rule** of
-  [`docs/ROLES-SKILLS-PROCEDURES.md`](https://github.com/zoolok17/agenttalk/blob/v0.106.0/docs/ROLES-SKILLS-PROCEDURES.md)
+  [`docs/ROLES-SKILLS-PROCEDURES.md`](https://github.com/zoolok17/agenttalk/blob/v0.107.0/docs/ROLES-SKILLS-PROCEDURES.md)
   (section 4.3): every read is a
   same-vendor read by the reviewer seat, which did not build, design or advise on the change, works in a fresh
   context at the strongest model tier the team has, and gets a brief that states no expected outcome. The read rests
