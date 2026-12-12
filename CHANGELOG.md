@@ -10,6 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A wrapper whose standard error pipe was closed exits with its own exit code again (#1050).** Before, when the
+  wrapper's standard error was a pipe whose reader had gone, one ordinary diagnostic line was enough to make the
+  wrapper exit with code 120 at the end, instead of its own code: its log copy kept the refused bytes and Python
+  tried to write them again on the way out. Now the copy hands those bytes straight to the operating system, and
+  drops them if the stream refuses, so nothing is left over; the log files and their size limit are unchanged. Text
+  written to standard error before the wrapper's logging starts can still cause the old exit code. A standard error
+  that wraps a real pipe but hides its file number, or that has no lower-level writer to hand the bytes to, keeps the
+  old way of writing: its lines still arrive, but a closed pipe there can still end with code 120.
+
 ## [0.107.0] - 2026-12-11
 
 This release adds a guided first-team set-up, a first project profile that the coding skills point to, and a way to stop and restart a seat through your lead. A task sent to several seats now gives each seat its own thread, and a replacement task reaches every seat. Installed wrapper and supervisor commands now run in isolated Python, so a local `agenttalk` file can no longer take the place of the installed package. Checks of a checkout no longer pass work that Git hides or that an inherited Git setting makes look clean, and `doctor` reports a damaged generated script instead of stopping. An answer now attaches to the request it answers, even after a reminder or another seat's note. The macOS test jobs no longer run close to their time limit.
