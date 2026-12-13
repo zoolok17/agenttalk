@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from agenttalk import cli, lead_routine
+from agenttalk import cli, domains, lead_routine
 from agenttalk.store import Store
 
 
@@ -60,4 +60,29 @@ def test_long_registry_reason_is_bounded(tmp_path, capsys):
     assert cli.main(["--root", str(tmp_path), "lead-routine", "status", "--for", "lead"]) == 0
     out = capsys.readouterr().out
     line = next(line for line in out.splitlines() if line.startswith("unverified lesson count unavailable:"))
-    assert len(line) <= 200 and line.endswith("...")
+    assert len(line) <= 200 and "..." in line
+
+
+def test_bad_json_in_long_path_keeps_reason(tmp_path, capsys):
+    root = tmp_path / ("a" * 40) / ("b" * max(20, 130 - len(str(tmp_path)) - 42))
+    store = Store(root)
+    store.init(["lead"])
+    (store.dir / "domains.json").write_text("{", encoding="utf8")
+    assert cli.main(["--root", str(root), "lead-routine", "status", "--for", "lead"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    line = next(line for line in lines if line.startswith("unverified lesson count unavailable:"))
+    assert len(line) <= 200
+    assert "is not valid JSON" in line
+
+
+def test_status_survives_plain_value_error_from_registry(tmp_path, capsys):
+    store = Store(tmp_path)
+    store.init(["lead"])
+    (store.dir / "domains.json").write_text('{"schema_version": ' + "1" * 5000 + "}", encoding="utf8")
+    with pytest.raises(ValueError) as exc:
+        domains.load_registry(store.dir / "domains.json", store.load_config())
+    assert type(exc.value) is ValueError
+    assert cli.main(["--root", str(tmp_path), "lead-routine", "status", "--for", "lead", "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["unverified_lessons_over_day"] is None
+    assert "4300" in result["unverified_lessons_error"]

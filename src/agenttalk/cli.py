@@ -11078,7 +11078,7 @@ def cmd_lead_routine(args: argparse.Namespace) -> int:
         except (ValueError, TypeError, RecursionError) as exc:
             error = pc.line(str(exc))
             if len(error) > 160:
-                error = error[:157] + "..."
+                error = error[:37] + "..." + error[-120:]
         else:
             unverified = kn.unverified_lesson_count(
                 kn.resolve_views(events), domains=registry.data.get("domains") or {},
