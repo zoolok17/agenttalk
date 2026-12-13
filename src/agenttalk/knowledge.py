@@ -1132,6 +1132,27 @@ def _lesson_rank_key(row: tuple[dict, dict], context_scope: str,
     )
 
 
+def unverified_lesson_stats(views: dict[tuple, dict], *, domains: dict, registry_hash: str,
+                            registry_exists: bool = True, older_than: float | None = None,
+                            **filters) -> tuple[int, int]:
+    """Count eligible proposals and locate the last one in the opted-in ranking."""
+    now = _coerce_now(filters.get("now"))
+    selected = select_knowledge_view(
+        views, domains=domains, registry_hash=registry_hash, registry_exists=registry_exists,
+        anchor_status_by_id={}, include_uncurated=True, type_filter=TYPE_LESSON, **filters)
+    positions = [index for index, (note, verdict) in enumerate(selected["lessons"], 1)
+                 if note.get("view") == "proposal" and not verdict["hard_stale"]
+                 and (older_than is None or (now - lesson_updated_at(note)).total_seconds() > older_than)]
+    return len(positions), positions[-1] if positions else 0
+
+
+def unverified_lesson_count(views: dict[tuple, dict], *, domains: dict, registry_hash: str,
+                            registry_exists: bool = True, older_than: float | None = None, **filters) -> int:
+    """Count eligible proposals without exposing their contents."""
+    return unverified_lesson_stats(views, domains=domains, registry_hash=registry_hash,
+                                   registry_exists=registry_exists, older_than=older_than, **filters)[0]
+
+
 def select_knowledge_view(
     views: dict[tuple, dict],
     *,

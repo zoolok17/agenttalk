@@ -162,7 +162,7 @@ assistant that talks to you.
 
 ## Get started
 
-New here? Give your assistant [`docs/LEAD-SETUP-BRIEF.md`](https://github.com/zoolok17/agenttalk/blob/v0.106.0/docs/LEAD-SETUP-BRIEF.md) and ask it to set up
+New here? Give your assistant [`docs/LEAD-SETUP-BRIEF.md`](https://github.com/zoolok17/agenttalk/blob/v0.107.0/docs/LEAD-SETUP-BRIEF.md) and ask it to set up
 agenttalk: it sets up a first team without the supervisor and tells you what only a person can decide.
 Once agenttalk is installed, the brief and the other guides for leads are on your machine too. After the steps below, which set `AGENTTALK_PY`,
 `& $env:AGENTTALK_PY -I -m agenttalk doctor` in PowerShell, or `"$AGENTTALK_PY" -I -m agenttalk doctor` on Linux and macOS, prints the installed `module path`, and the brief is `docs/LEAD-SETUP-BRIEF.md` under it.
@@ -178,7 +178,7 @@ Windows (PowerShell):
 ```powershell
 python -m venv agenttalk-env
 $env:AGENTTALK_PY = (Resolve-Path .\agenttalk-env\Scripts\python.exe).Path
-& $env:AGENTTALK_PY -m pip install "git+https://github.com/zoolok17/agenttalk.git@v0.106.0"
+& $env:AGENTTALK_PY -m pip install "git+https://github.com/zoolok17/agenttalk.git@v0.107.0"
 & $env:AGENTTALK_PY -I -m agenttalk install-skills
 ```
 
@@ -193,7 +193,7 @@ On Debian or Ubuntu, install the venv package first: `sudo apt install python3-v
 ```sh
 python3 -m venv agenttalk-env
 export AGENTTALK_PY="$(pwd)/agenttalk-env/bin/python"
-"$AGENTTALK_PY" -m pip install "git+https://github.com/zoolok17/agenttalk.git@v0.106.0"
+"$AGENTTALK_PY" -m pip install "git+https://github.com/zoolok17/agenttalk.git@v0.107.0"
 "$AGENTTALK_PY" -I -m agenttalk install-skills
 ```
 
@@ -237,6 +237,13 @@ Do not run `agenttalk init` in that folder first: the wizard creates the team's 
 only in a new or empty team folder. If the folder already holds a store, or anything else, it stops before any change;
 to set up, repair or change an existing team, follow the brief's manual route (step 3) instead. If you have only one
 of Claude Code and Codex, the wizard proposes a team of that one assistant.
+
+To work on a project you already have, ask your assistant to run the project-setup wizard: it follows
+[`docs/PROJECT-SETUP-WIZARD.md`](https://github.com/zoolok17/agenttalk/blob/v0.106.0/docs/PROJECT-SETUP-WIZARD.md)
+(once agenttalk is installed, under the `module path` that `doctor` prints, like the brief). It reads the code, drafts a
+short map of how the project is organised, has a second reader check it, and asks you to confirm each row. For a new
+project it asks how you want the code arranged and, once you confirm, writes a small Java starter (it needs a JDK 17 or
+newer and Maven).
 
 To try agenttalk by hand instead, with two terminals and no wizard, see [Quick setup](#2-quick-setup).
 [Start one agent as a self-guiding lead](#start-one-agent-as-a-self-guiding-lead) and
@@ -483,7 +490,7 @@ Follow [Get started](#get-started) to create a private Python environment and in
 Use that same Python in every terminal. The examples below shorten the command to `agenttalk`; write
 `& $env:AGENTTALK_PY -I -m agenttalk` in PowerShell or `"$AGENTTALK_PY" -I -m agenttalk` on Linux and macOS.
 
-The install command pins a released tag (`@v0.106.0` in Get started), rather than a branch: commands and the message
+The install command pins a released tag (`@v0.107.0` in Get started), rather than a branch: commands and the message
 format can change between releases, and a tag keeps every agent in a project on the same version.
 
 The `install-skills` command installs the skills, the instructions each agent CLI
@@ -1276,7 +1283,7 @@ command for the full set.
 | `send` | Point-to-point message. `--kind`, `--to`, `--await-reply`. `--kind task`/`rescind`/`end` are refused here — use their dedicated commands. |
 | `task` | A lead work order (#163). Gated at write time: sender must be the roster's sole `role=lead` or its `operator_facing` liaison (live config, not the caller's claim); the RECIPIENT is checked against the fixed version that first understood `task` (0.88.0) — other seats do not matter — and the send is refused if it predates that floor unless `--force`. `broadcast --kind task` checks only the seats that get a copy. Recipient replies `reply --kind task-response --meta status=accepted\|declined\|done`. |
 | `reply` | Answer the latest received message, or use `--to-request` to answer the current obligation in a thread. Use `--to-id` to answer a specific message. A task response or review result to a rescinded request is refused with exit 3. `--na` is for a non-substantive close (rejected on `review-request`/`proposal`/`task` threads, which need a typed response). |
-| `broadcast` | Fan-out to `--to-group`/`--to-role`/`--all`; `--resume` recovers a partial fan-out. |
+| `broadcast` | Fan-out to `--to-group`/`--to-role`/`--all`; `--resume` recovers the one incomplete batch under an id. Two live batches under one id with missing active recipients are refused with exit 2; the message names each sender, kind, and missing recipients. After a rescind, `--resume` of a task or review-request batch is refused with exit 3 ("this batch was cancelled; new work needs a new request"); a complete batch still has nothing to resume. |
 | `wait` | Block for the next message. `--to-request` scopes to one thread; `--timeout 0` waits forever. |
 | `recv` / `drain` | Read without blocking; `drain` consumes everything currently queued. |
 | `threads` | List open request/reply obligations. |
@@ -2030,9 +2037,9 @@ automation to depend on):
 | `0` | Success. For `wait`: a message was received. |
 | `1` | `wait` timeout — treat as "keep waiting," not an error. A few other commands also return `1` for a not-found/blocked case (e.g. `attention show` on an unknown item, `checkpoint show` with no checkpoint, `wrap` on a config-blocked launch) or an uncaught error — check the command's own output to tell those apart from a `wait` timeout. |
 | `2` | Usage error: bad/missing identity, unsafe name, corrupt config, missing `.agenttalk/`, or a `serve`/`dashboard` bind failure. |
-| `3` | The request was superseded/rescinded, or `close`/`gate`/`lane` check is `HOLD`. |
+| `3` | The request was superseded/rescinded (also `broadcast --resume` of a cancelled batch), or `close`/`gate`/`lane` check is `HOLD`. |
 | `4` | Unknown request id (`check`). |
-| `5` | Partial broadcast fan-out — see the delivered/missed manifest, or `--resume`. |
+| `5` | Partial broadcast fan-out — see the delivered/missed manifest, or `--resume`. A rescind that lands during a fresh broadcast also stops it here; `--resume` then exits `3`. |
 | `6` | `wait` duplicate-wait class: `--refuse-stacked-wait` refusal, or superseded by a newer same-thread waiter. |
 | `130` | `SIGINT` (Ctrl-C). |
 
@@ -2040,7 +2047,7 @@ automation to depend on):
 
 agenttalk follows [Semantic Versioning](https://semver.org/) and keeps
 a [Keep a Changelog](https://keepachangelog.com/)-formatted
-`CHANGELOG.md`. Install a specific tag (`@v0.106.0`, or whatever the
+`CHANGELOG.md`. Install a specific tag (`@v0.107.0`, or whatever the
 current release is) rather than a branch, since the CLI surface and
 message schema can change between releases. `agenttalk dev-gate
 --profile release` is the release-evidence gate itself: it builds the

@@ -17,6 +17,7 @@ except ImportError:  # the tests read LEAD_DOCS and rewrite_links without Hatchl
 REPO_WEB = "https://github.com/zoolok17/agenttalk/blob/"
 LEAD_DOCS = (
     "docs/LEAD-SETUP-BRIEF.md",
+    "docs/PROJECT-SETUP-WIZARD.md",
     "docs/LEAD-GUIDE.md",
     "docs/playbook/index.md",
     "docs/playbook/build-and-test.md",
