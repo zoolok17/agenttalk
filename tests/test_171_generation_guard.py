@@ -67,3 +67,21 @@ def test_a_stalled_message_read_inside_the_guard_does_not_block_another_sender(t
     assert not errors, errors
     assert not stalled  # the guarded part of a send no longer reads every message
     assert sorted(m.body for m in store.messages_for("beta")) == ["before", "first", "second"]
+
+
+def test_sends_to_a_new_store_read_no_message_file(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    reads = []
+    read_all = Store.valid_messages
+
+    def counted_read_all(self):
+        reads.append(None)
+        return read_all(self)
+
+    monkeypatch.setattr(Store, "valid_messages", counted_read_all)
+    store.send(sender="alpha", recipient="beta", body="first")  # no publication order and no message yet
+    store.send(sender="alpha", recipient="beta", body="second")
+    assert reads == []
+    monkeypatch.undo()
+    assert [m.body for m in store.messages_for("beta")] == ["first", "second"]

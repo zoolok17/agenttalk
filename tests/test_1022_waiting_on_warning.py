@@ -59,15 +59,14 @@ def test_history_read_failure_after_publication_is_reported(bus, monkeypatch, ca
     original = bus.valid_messages
     calls = []
 
-    def fail_second_read():
+    def fail_read():
         calls.append(None)
-        if len(calls) == 2:
-            raise OSError("private details")
-        return original()
+        raise OSError("private details")
 
-    monkeypatch.setattr(bus, "valid_messages", fail_second_read)
+    monkeypatch.setattr(bus, "valid_messages", fail_read)
     msg = bus.send(sender="builder", recipient="lead", body="wait", meta={"waiting_on": "R"})
     assert msg in original()
+    assert len(calls) == 1  # only the waiting_on check reads history; publication does not (#171)
     assert capsys.readouterr().err == "agenttalk: warning: could not check waiting_on against live history.\n"
 
 

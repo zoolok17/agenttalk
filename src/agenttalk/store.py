@@ -2675,7 +2675,8 @@ class Store:
                 if self.messages_dir.exists()
                 else set()
             )
-            existing_messages = self.valid_messages() if order is None or names - order["messages"].keys() else []
+            unordered = names if order is None else names - order["messages"].keys()
+            existing_messages = self.valid_messages() if unordered else []
         if order is None:
             ordered_legacy = sorted(existing_messages, key=lambda message: message.id)
             messages = {

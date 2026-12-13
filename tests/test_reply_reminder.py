@@ -140,9 +140,10 @@ def test_reminder_reuses_anchor_history_read(store, monkeypatch, capsys, anchor_
     anchors = {"id": ["--to-id", anchor.id], "request": ["--to-request", "q-own"], "latest": []}
     assert run(store.root, "reply", "--from", "beta", "-m", "Done.", *anchors[anchor_mode]) == 0
     assert "still marked unread" in capsys.readouterr().err
-    # Routing reads once; Store.send already reads once for publication order.
-    # The reminder must not add a third history read, with any anchor choice.
-    assert scans == [store.root, store.root]
+    # Routing reads once; Store.send reads no history for publication order when
+    # the order already lists every message (#171). The reminder must not add a
+    # second history read, with any anchor choice.
+    assert scans == [store.root]
 
 
 @pytest.mark.parametrize("case", ["dry-run", "empty-body", "invalid-answer", "control-answer", "superseded"])
