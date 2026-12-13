@@ -22,6 +22,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A refused turn's unfinished answer is not offered to a later turn (#1076).** A leftover draft is offered only
+  when a non-overlapping turn with a known safe outcome wrote the same bytes. Unproven drafts remain available to the
+  lead through a stray-draft notice. On retry, the wrapper moves an unproven draft to a file named
+  `<id>.set-aside-unproven-leftover-<time>-<code>.bad` in the same reply-drafts folder, without deleting its bytes.
+  If the lead has already been told about those bytes, that notice also explains where to find the moved file.
+
 - **A partial broadcast resumes the right batch (#1053).** Before, a partly sent review request after a cancelled task could be reported complete, leaving its missing copies unsent. Now the one live incomplete batch resumes; if more than one has missing active recipients, resume refuses and sends nothing. With a cancelled incomplete task or review request and no live batch under the id, resume now refuses with exit 3 instead of re-sending an earlier question copy. A complete live batch still reports exit 0 even if a cancelled partial question shares its id.
 
 - **A wrapper whose standard error pipe was closed exits with its own exit code again (#1050).** Before, when the

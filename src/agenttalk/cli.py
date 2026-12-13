@@ -15910,9 +15910,12 @@ def _interruption_rejoin_for(store, agent: str, k_interrupted: int):
         else:
             lines.append(f"Consecutive interruptions on this message: {count}.")
         if isinstance(head_id, str) and head_id:
-            preserved = _rt.reply_draft_path(store, agent, head_id).with_suffix(
-                ".interrupted.md")
-            if preserved.is_file():
+            from agenttalk.wrapper import draft_proof
+
+            live = _rt.reply_draft_path(store, agent, head_id)
+            preserved = live.with_suffix(".interrupted.md")
+            digest = _rt._draft_hash(preserved)  # #1076: name it only when a good turn proved these bytes
+            if digest is not None and draft_proof.offerable(store, agent, live, digest):
                 lines.append(f"Your interrupted draft was preserved at: {preserved}")
         lines.append("Verify state before repeating side-effectful work; prefer "
                      "resuming over redoing.")

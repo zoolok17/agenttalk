@@ -15,6 +15,7 @@ import os
 import re
 import secrets
 import stat
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -394,6 +395,22 @@ def write_superseded_note(draft_path: Path, *, at: str, digest: str | None = Non
         _atomic_write_text(target, note)
     except OSError:
         return None
+    return target
+
+
+def set_aside_draft(draft_path: Path, reason: str) -> Path:
+    """#1076: move a draft aside with its bytes, never delete it. ``<id>.set-aside-<reason>-<UTC>-<hex>.bad`` is a
+    fresh name each time, reported to the lead once. Raises OSError."""
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    target = draft_path.with_name(f"{draft_path.stem}.set-aside-{reason}-{stamp}-{secrets.token_hex(4)}.bad")
+    os.replace(draft_path, target)
+    digest = _draft_hash(target)
+    marker = stray_draft_notified_path(draft_path)
+    if digest and _read_bounded_regular(marker, 256) == f"sha256:{digest}\n".encode():
+        try:
+            os.replace(marker, target.with_name(target.name + ".notified"))
+        except OSError:
+            pass  # A later scan can send a new notice when the marker cannot move.
     return target
 
 
