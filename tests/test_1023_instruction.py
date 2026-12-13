@@ -7,6 +7,9 @@ from agenttalk.wrapper.prompt import _LESSON_LOOKUP_RULES
 
 HINT_RULE = "A hint is not a finding; zero verified results plus a hint still permits the one retry."
 REPORT = "In the reply, use trial self-report: hint=yes|no; reran=yes|no; relevant=yes|no; cited=yes|no."
+FULL_READ = (
+    "For a hit found with `--include-uncurated`, add `--include-uncurated` before `--` in the full-read command."
+)
 
 
 @pytest.mark.parametrize(
@@ -22,3 +25,4 @@ def test_lookup_instructions_pin_hint_retry_and_trial_report(surface):
     normalized = " ".join(text.split())
     assert HINT_RULE in normalized
     assert REPORT in normalized
+    assert FULL_READ in normalized

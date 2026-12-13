@@ -306,9 +306,10 @@ agenttalk knowledge search --type lesson --limit 5 -- <term>
   with `agenttalk knowledge search --domain <domain> --key <key> --type lesson
   --limit 1 --json -- <key>` (domain and key from the hit's `domain/key`;
   `--key` makes it return exactly that lesson, so other lessons that mention
-  the key cannot crowd it out). That read is not a new search and never
-  replaces the one lookup; if it fails or returns nothing, treat the hit as
-  unread.
+  the key cannot crowd it out). For a hit found with `--include-uncurated`,
+  add `--include-uncurated` before `--` in the full-read command. That read is
+  not a new search and never replaces the one lookup; if it fails or returns
+  nothing, treat the hit as unread.
 - Keep three outcomes distinct in the reply: **nothing found**, **lookup
   failed** (say so; never report a failure as "found nothing"), and **read
   but not useful**.

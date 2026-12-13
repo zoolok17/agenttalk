@@ -330,9 +330,11 @@ above.
   with `python -I -m agenttalk knowledge search --domain <domain> --key <key> --type lesson
   --limit 1 --json -- <key>` (domain and key from the hit's `domain/key`;
   `--key` makes it return exactly that lesson, so other lessons that mention
-  the key cannot crowd it out). That read is not a new search and never
-  replaces the one lookup; if it fails or returns nothing, treat the hit as
-  unread. If `AGENTTALK_PY` is set, use it in place of `python` for this read too,
+  the key cannot crowd it out). For a hit found with `--include-uncurated`,
+  add `--include-uncurated` before `--` in the full-read command. That read is
+  not a new search and never replaces the one lookup; if it fails or returns
+  nothing, treat the hit as unread.
+  If `AGENTTALK_PY` is set, use it in place of `python` for this read too,
   as in the invocation rules above.
 - Keep three outcomes distinct in the reply: **nothing found**, **lookup
   failed** (say so; never report a failure as "found nothing"), and **read

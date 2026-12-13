@@ -410,6 +410,8 @@ def test_without_no_devkit_the_same_refresh_would_write_outside_the_two_folders(
 
 READ_COMMAND = "knowledge search --domain <domain> --key <key> --type lesson --limit 1 --json -- <key>"
 EXACT_READ = "makes it return exactly that lesson, so other lessons that mention the key cannot crowd it out"
+UNCURATED_READ = ("For a hit found with `--include-uncurated`, add `--include-uncurated` "
+                  "before `--` in the full-read command.")
 LONG_BODY = ("Always resolve the junction before comparing paths; the plain comparison is fine for ordinary folders. "
              "This holds for every caller we know of, and it has held for a long time, so most readers stop reading "
              "here. EXCEPT when the target is on another drive: then do not resolve it, compare the drive letters.")
@@ -514,6 +516,25 @@ def _json_rows(root: list[str], argv: list[str], capsys: pytest.CaptureFixture) 
     capsys.readouterr()
     assert cli.main([*root, *argv]) == 0
     return json.loads(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("label,path", SURFACES, ids=[s[0] for s in SURFACES])
+def test_full_read_keeps_uncurated_opt_in(label: str, path: Path | None) -> None:
+    assert UNCURATED_READ in _surface_text(path), label
+
+
+def test_full_read_by_exact_key_requires_uncurated_opt_in(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    store = Store(tmp_path)
+    store.init(["dev"])
+    root = ["--root", str(tmp_path)]
+    assert cli.main([*root, "knowledge", "publish", "--from", "dev", "--type", "lesson", "--key", "junction-trap",
+                     "--scope", "ops", "--trigger", "junction", "-m", LONG_BODY, "--evidence-ref", "t-1",
+                     "--review-after", "2099-01-01", "--expires-at", "2099-06-01"]) == 0
+    taught = READ_COMMAND.replace("<domain>", "process").replace("<key>", "junction-trap").split()
+    assert _json_rows(root, taught, capsys) == []
+    opted_in = [*taught[:-2], "--include-uncurated", *taught[-2:]]
+    rows = _json_rows(root, opted_in, capsys)
+    assert [(row["key"], row["body"]) for row in rows] == [("junction-trap", LONG_BODY)]
 
 
 def test_the_taught_read_returns_the_found_lesson_even_when_five_others_mention_its_key(
