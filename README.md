@@ -238,6 +238,13 @@ only in a new or empty team folder. If the folder already holds a store, or anyt
 to set up, repair or change an existing team, follow the brief's manual route (step 3) instead. If you have only one
 of Claude Code and Codex, the wizard proposes a team of that one assistant.
 
+To work on a project you already have, ask your assistant to run the project-setup wizard: it follows
+[`docs/PROJECT-SETUP-WIZARD.md`](https://github.com/zoolok17/agenttalk/blob/v0.106.0/docs/PROJECT-SETUP-WIZARD.md)
+(once agenttalk is installed, under the `module path` that `doctor` prints, like the brief). It reads the code, drafts a
+short map of how the project is organised, has a second reader check it, and asks you to confirm each row. For a new
+project it asks how you want the code arranged and, once you confirm, writes a small Java starter (it needs a JDK 17 or
+newer and Maven).
+
 To try agenttalk by hand instead, with two terminals and no wizard, see [Quick setup](#2-quick-setup).
 [Start one agent as a self-guiding lead](#start-one-agent-as-a-self-guiding-lead) and
 [Run a team unattended](#run-a-team-unattended) explain the manual route for a bigger team; the supervisor is an
@@ -1276,7 +1283,7 @@ command for the full set.
 | `send` | Point-to-point message. `--kind`, `--to`, `--await-reply`. `--kind task`/`rescind`/`end` are refused here — use their dedicated commands. |
 | `task` | A lead work order (#163). Gated at write time: sender must be the roster's sole `role=lead` or its `operator_facing` liaison (live config, not the caller's claim); the RECIPIENT is checked against the fixed version that first understood `task` (0.88.0) — other seats do not matter — and the send is refused if it predates that floor unless `--force`. `broadcast --kind task` checks only the seats that get a copy. Recipient replies `reply --kind task-response --meta status=accepted\|declined\|done`. |
 | `reply` | Answer the latest received message, or use `--to-request` to answer the current obligation in a thread. Use `--to-id` to answer a specific message. A task response or review result to a rescinded request is refused with exit 3. `--na` is for a non-substantive close (rejected on `review-request`/`proposal`/`task` threads, which need a typed response). |
-| `broadcast` | Fan-out to `--to-group`/`--to-role`/`--all`; `--resume` recovers a partial fan-out. |
+| `broadcast` | Fan-out to `--to-group`/`--to-role`/`--all`; `--resume` recovers a partial fan-out. After a rescind, `--resume` of a task or review-request batch is refused with exit 3 ("this batch was cancelled; new work needs a new request"); a complete batch still has nothing to resume. |
 | `wait` | Block for the next message. `--to-request` scopes to one thread; `--timeout 0` waits forever. |
 | `recv` / `drain` | Read without blocking; `drain` consumes everything currently queued. |
 | `threads` | List open request/reply obligations. |
@@ -2030,9 +2037,9 @@ automation to depend on):
 | `0` | Success. For `wait`: a message was received. |
 | `1` | `wait` timeout — treat as "keep waiting," not an error. A few other commands also return `1` for a not-found/blocked case (e.g. `attention show` on an unknown item, `checkpoint show` with no checkpoint, `wrap` on a config-blocked launch) or an uncaught error — check the command's own output to tell those apart from a `wait` timeout. |
 | `2` | Usage error: bad/missing identity, unsafe name, corrupt config, missing `.agenttalk/`, or a `serve`/`dashboard` bind failure. |
-| `3` | The request was superseded/rescinded, or `close`/`gate`/`lane` check is `HOLD`. |
+| `3` | The request was superseded/rescinded (also `broadcast --resume` of a cancelled batch), or `close`/`gate`/`lane` check is `HOLD`. |
 | `4` | Unknown request id (`check`). |
-| `5` | Partial broadcast fan-out — see the delivered/missed manifest, or `--resume`. |
+| `5` | Partial broadcast fan-out — see the delivered/missed manifest, or `--resume`. A rescind that lands during a fresh broadcast also stops it here; `--resume` then exits `3`. |
 | `6` | `wait` duplicate-wait class: `--refuse-stacked-wait` refusal, or superseded by a newer same-thread waiter. |
 | `130` | `SIGINT` (Ctrl-C). |
 

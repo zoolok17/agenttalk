@@ -86,7 +86,7 @@ SHIPPED_DOCS_PAGES = (
     "docs/DANGER-AREAS.md", "docs/DASHBOARD-CONTROL-PLANE-DESIGN-HISTORY.md", "docs/DESIGN.md", "docs/DEV-GATE.md",
     "docs/DashboardDesign/BUILD-SPEC.md", "docs/DashboardDesign/design_handoff_team_console/README.md",
     "docs/ISSUES.md", "docs/LEAD-GUIDE.md", "docs/LEAD-SETUP-BRIEF.md",
-    "docs/MIGRATION-PLAYBOOK.md", "docs/OPERATIONS.md", "docs/OVERVIEW.md",
+    "docs/MIGRATION-PLAYBOOK.md", "docs/OPERATIONS.md", "docs/OVERVIEW.md", "docs/PROJECT-SETUP-WIZARD.md",
     "docs/ROADMAP-ARCHIVE-2026-06.md", "docs/ROLES-SKILLS-PROCEDURES.md", "docs/SECURE-CODING.md",
     "docs/USER-MANUAL.md",
     "docs/agenttalk-delivery-os-field-notes.md", "docs/audit-2026-06-28.md",
