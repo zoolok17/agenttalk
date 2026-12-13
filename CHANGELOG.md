@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Windows gate jobs have more room to finish (#1070).** Each package mode now runs in five
+  groups, while new test files automatically join group B. The gate checks that all groups
+  together cover the suite and that every part reports evidence.
+
 - **A broadcast member's reply answers the broadcaster's newest message (#1031, #1067).** A broadcast member's `reply --to-request` now answers the newest message received from the broadcaster, even when another member sent a later side note.
 
 ### Fixed
