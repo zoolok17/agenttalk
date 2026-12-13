@@ -22,6 +22,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The gateway recognises its own scheduled task when `USERDOMAIN` is not set (#1077).** Before, to name the
+  Windows account that owns the task, the gateway used `USERDOMAIN` and `USERNAME`, and wrote `.\<user>` when
+  `USERDOMAIN` was missing, for example when a launcher passed only a short list of settings. Windows cannot turn
+  that name into an account, so gateway start and status could treat the product's own task as someone else's. Now,
+  on Windows, when `USERDOMAIN` is missing, the gateway asks Windows which account it runs as, which is right for a
+  local and a domain account alike. If that question cannot be asked or gets no answer (for example the Windows
+  library that answers it cannot be loaded), the gateway uses the bare user name, which Windows looks up itself. When
+  `USERDOMAIN` is set, and on any other system, nothing changes. Technical: `_current_account` (`GetUserNameExW`,
+  `NameSamCompatible`) in `src/agenttalk/ovh_gateway_service.py`; a loader `OSError` or a missing entry point
+  (`AttributeError`) takes the bare-name fallback.
+
 - **A partial broadcast resumes the right batch (#1053).** Before, a partly sent review request after a cancelled task could be reported complete, leaving its missing copies unsent. Now the one live incomplete batch resumes; if more than one has missing active recipients, resume refuses and sends nothing. With a cancelled incomplete task or review request and no live batch under the id, resume now refuses with exit 3 instead of re-sending an earlier question copy. A complete live batch still reports exit 0 even if a cancelled partial question shares its id.
 
 - **A wrapper whose standard error pipe was closed exits with its own exit code again (#1050).** Before, when the
