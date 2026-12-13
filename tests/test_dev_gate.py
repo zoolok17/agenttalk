@@ -894,7 +894,7 @@ def test_aggregate_requires_exact_unique_matrix_and_common_binding(tmp_path: Pat
     aggregate = dev_gate.aggregate_leg_artifacts(manifest, "release", artifacts, binding)
     assert aggregate["complete"] is True
     assert aggregate["verdict"] == "pass"
-    assert len(aggregate["legs"]) == 36  # 4 Linux legs, 6 parts per Windows leg (#378), 2 per macOS leg (#1064)
+    assert len(aggregate["legs"]) == 40  # 2 Linux, 6 Windows and 2 macOS parts per Python version
 
     with pytest.raises(dev_gate.GateBlock, match="missing"):
         dev_gate.aggregate_leg_artifacts(manifest, "release", artifacts[:-1], binding)
@@ -913,7 +913,7 @@ def test_aggregate_requires_exact_unique_matrix_and_common_binding(tmp_path: Pat
 def test_aggregate_is_complete_but_blocked_when_one_leg_failed(tmp_path: Path) -> None:
     manifest = dev_gate.validate_manifest(_manifest())
     artifacts = _ci_inputs(manifest)
-    artifacts[0] = _leg_artifact(manifest, artifacts[0]["ci_leg"], status="fail")
+    artifacts[0] = _leg_artifact(manifest, artifacts[0]["ci_leg"], status="fail", part=artifacts[0]["part"])
 
     aggregate = dev_gate.aggregate_leg_artifacts(
         manifest,

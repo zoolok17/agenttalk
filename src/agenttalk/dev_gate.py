@@ -20,6 +20,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import threading
 import uuid
 import zipfile
 from dataclasses import dataclass
@@ -72,6 +73,7 @@ WINDOWS_PARTS = ["source-a", "source-b", "source-c", "wheel-a", "wheel-b", "whee
 # #1064: each macOS CI leg runs as these two jobs, one package mode each (the whole suite, no groups), so a job
 # stays well under its ceiling. The aggregate expects both parts of every macOS leg.
 MACOS_PARTS = ["source", "wheel"]
+LINUX_PARTS = ["source", "wheel"]
 REQUIRED_CHECK_KINDS = {
     "pytest",
     "ruff",
@@ -102,6 +104,22 @@ CHECK_STATUSES = {"pass", "fail", "error", "missing", "timeout", "blocked_depend
 TIMEOUT_CHECKS = set(REQUIRED_CONFIGURED_CHECKS)
 
 
+_PYTEST_PROGRESS_CODE = '\n'.join([
+    'class PytestProgress:',
+    '    """Emit a marker the parent can forward once per test file."""',
+    '',
+    '    def __init__(self):',
+    '        self.seen = set()',
+    '',
+    '    def pytest_runtest_logstart(self, nodeid, location):',
+    '        del location',
+    '        path = nodeid.split("::", 1)[0]',
+    '        if path not in self.seen:',
+    '            self.seen.add(path)',
+    '            print(f"\\ndev-gate: {path}", flush=True)',
+])
+
+
 # Resolve a Python-backed gate tool while isolated from the candidate CWD and
 # PYTHONPATH, then add the candidate import root only after the real tool's
 # ``__main__`` module has been fixed.  This prevents a checked-in or ignored
@@ -112,6 +130,7 @@ import sys
 
 module = sys.argv.pop(1)
 candidate_import_root = sys.argv.pop(1)
+_progress_code = __PROGRESS_CODE__
 spec = importlib.util.find_spec(module + ".__main__")
 if spec is None or spec.loader is None:
     raise SystemExit("required module has no executable __main__: " + module)
@@ -129,8 +148,12 @@ namespace = {
     "__package__": spec.parent,
     "__spec__": spec,
 }
+if module == "pytest" and "--basetemp" in sys.argv:
+    import pytest
+    exec(_progress_code, globals())
+    raise SystemExit(pytest.main(sys.argv[1:], plugins=[PytestProgress()]))
 exec(code, namespace, namespace)
-""".strip()
+""".replace("__PROGRESS_CODE__", repr(_PYTEST_PROGRESS_CODE)).strip()
 
 
 # Resolve pytest before exposing candidate imports, as in the ordinary tool launcher.
@@ -161,8 +184,9 @@ class Selection:
             json.dump({"ids": sorted(item.nodeid for item in session.items),
                        "collection_duration_ms": elapsed}, stream)
 
-raise SystemExit(pytest.main(sys.argv[1:], plugins=[Selection()]))
-""".strip()
+exec(__PROGRESS_CODE__, globals())
+raise SystemExit(pytest.main(sys.argv[1:], plugins=[Selection(), PytestProgress()]))
+""".replace("__PROGRESS_CODE__", repr(_PYTEST_PROGRESS_CODE)).strip()
 
 
 # Re-entry is different from a tool launch: the committed export is the only
@@ -366,6 +390,7 @@ def validate_manifest(data: Any) -> dict[str, Any]:
         "windows_group_c",
         "windows_parts",
         "macos_parts",
+        "linux_parts",
     }
     for check_id, expected_kind in REQUIRED_CONFIGURED_CHECKS.items():
         spec = _require_object(checks.get(check_id), f"checks.{check_id}")
@@ -388,6 +413,7 @@ def validate_manifest(data: Any) -> dict[str, Any]:
             "windows_group_c": WINDOWS_GROUP_C,
             "windows_parts": WINDOWS_PARTS,
             "macos_parts": MACOS_PARTS,
+            "linux_parts": LINUX_PARTS,
             # -rs: every skipped test and its reason in the log, so a test that
             # silently never runs on a leg is visible (#320). --durations: the
             # time of every setup, call and teardown, printed into this same
@@ -490,12 +516,14 @@ def parse_ci_leg(value: str, manifest: dict[str, Any], profile: str = DEFAULT_PR
 def parse_ci_part(part: Any, manifest: dict[str, Any], leg: str | None) -> tuple[str, str | None]:
     """The package mode and test group of one declared part: a Windows "source-a" is ("source", "A"); a macOS
     "source" is ("source", None), the whole suite in one mode."""
-    if leg is not None and leg.startswith("macos/"):
-        if part not in manifest["checks"]["pytest"]["macos_parts"]:
-            raise GateBlock("ci_part_invalid", f"undeclared macOS CI part {part!r}")
+    if leg is not None and leg.split("/", 1)[0] in {"linux", "macos"}:
+        os_name = leg.split("/", 1)[0]
+        if part not in manifest["checks"]["pytest"][f"{os_name}_parts"]:
+            label = "macOS" if os_name == "macos" else "Linux"
+            raise GateBlock("ci_part_invalid", f"undeclared {label} CI part {part!r}")
         return part, None
     if leg is None or not leg.startswith("windows/"):
-        raise GateBlock("ci_part_invalid", "only a declared Windows or macOS CI leg runs in parts")
+        raise GateBlock("ci_part_invalid", "only a declared CI leg runs in parts")
     if not isinstance(part, str) or part not in manifest["checks"]["pytest"]["windows_parts"]:
         raise GateBlock("ci_part_invalid", f"undeclared Windows CI part {part!r}")
     mode, group = part.split("-")
@@ -507,10 +535,10 @@ def ci_input_label(leg: str, part: str | None) -> str:
 
 
 def expected_ci_inputs(manifest: dict[str, Any], profile: str = DEFAULT_PROFILE) -> list[tuple[str, str | None]]:
-    """Every evidence file the aggregate expects, in order: one per leg, and one per part of a Windows or macOS leg."""
+    """Every evidence file the aggregate expects, in order: one per declared part of each leg."""
     validated = validate_manifest(manifest)
     spec = validated["checks"]["pytest"]
-    parts = {"windows": spec["windows_parts"], "macos": spec["macos_parts"]}
+    parts = {name: spec[f"{name}_parts"] for name in ("linux", "windows", "macos")}
     return [
         (leg, part)
         for leg in expected_ci_legs(validated, profile)
@@ -2350,16 +2378,44 @@ def run_command(
     try:
         with log_path.open("w", encoding="utf-8", errors="replace", newline="\n") as log:
             # The caller supplies an explicit argv sequence; shell execution is disabled.
-            completed = subprocess.run(  # nosec B603
-                [str(item) for item in argv],
-                cwd=cwd,
-                env=env,
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                text=True,
-                timeout=timeout_seconds,
-                check=False,
-            )
+            stop = threading.Event()
+
+            def forward_progress():
+                with log_path.open("rb") as reader:
+                    tail = b""
+                    while True:
+                        line = reader.readline()
+                        if line:
+                            tail += line
+                            if tail.endswith(b"\n"):
+                                if tail.startswith(b"dev-gate: "):
+                                    print(tail.decode("utf-8", "replace").rstrip(), file=sys.stderr, flush=True)
+                                tail = b""
+                        elif stop.is_set():
+                            if tail.startswith(b"dev-gate: "):
+                                print(tail.decode("utf-8", "replace").rstrip(), file=sys.stderr, flush=True)
+                            break
+                        else:
+                            stop.wait(0.2)
+
+            monitor = threading.Thread(target=forward_progress, daemon=True) if check_id.startswith("pytest-") else None
+            if monitor:
+                monitor.start()
+            try:
+                completed = subprocess.run(  # nosec B603
+                    [str(item) for item in argv],
+                    cwd=cwd,
+                    env=env,
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    timeout=timeout_seconds,
+                    check=False,
+                )
+            finally:
+                stop.set()
+                if monitor:
+                    monitor.join()
         returncode = completed.returncode
         if returncode == 0:
             status = "pass"

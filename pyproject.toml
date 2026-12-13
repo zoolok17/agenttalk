@@ -87,6 +87,7 @@ include = [
     "/docs/MIGRATION-PLAYBOOK.md",
     "/docs/OPERATIONS.md",
     "/docs/OVERVIEW.md",
+    "/docs/PROJECT-SETUP-WIZARD.md",
     "/docs/research/DOD-REPLAY-2026-10-ledger.csv",
     "/docs/research/DOD-REPLAY-2026-10.md",
     "/docs/ROADMAP-ARCHIVE-2026-06.md",

@@ -161,7 +161,7 @@ jobs:
     # group B reached 8636 s (windows_timeout_reason in dev-gate.json). Each group
     # keeps its 9000s run limit, and a part's 165-minute ceiling is that limit
     # plus setup and the evidence upload. The aggregate requires every part.
-    # Linux keeps one run per mode and a 90-minute job ceiling. #1064: each macOS leg runs as two jobs, source and
+    # Linux runs one mode per job, each with a 90-minute ceiling (#1070). #1064: each macOS leg runs as two jobs, source and
     # wheel, the parts declared in checks.pytest.macos_parts, each with the whole suite in its mode. One job for both
     # modes took 90 to 115 minutes against a 120-minute ceiling and 3.12 was stopped at it in 3 of 5 master runs; one
     # mode took 30 to 58 minutes in 9 master runs (11 days of runs, 28 November to 9 December 2026).
@@ -171,6 +171,11 @@ jobs:
       matrix:
         os:
           - id: linux
+            part: source
+            runner: ubuntu-latest
+            timeout_minutes: 90
+          - id: linux
+            part: wheel
             runner: ubuntu-latest
             timeout_minutes: 90
           - id: windows

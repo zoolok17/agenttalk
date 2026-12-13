@@ -238,6 +238,13 @@ only in a new or empty team folder. If the folder already holds a store, or anyt
 to set up, repair or change an existing team, follow the brief's manual route (step 3) instead. If you have only one
 of Claude Code and Codex, the wizard proposes a team of that one assistant.
 
+To work on a project you already have, ask your assistant to run the project-setup wizard: it follows
+[`docs/PROJECT-SETUP-WIZARD.md`](https://github.com/zoolok17/agenttalk/blob/v0.106.0/docs/PROJECT-SETUP-WIZARD.md)
+(once agenttalk is installed, under the `module path` that `doctor` prints, like the brief). It reads the code, drafts a
+short map of how the project is organised, has a second reader check it, and asks you to confirm each row. For a new
+project it asks how you want the code arranged and, once you confirm, writes a small Java starter (it needs a JDK 17 or
+newer and Maven).
+
 To try agenttalk by hand instead, with two terminals and no wizard, see [Quick setup](#2-quick-setup).
 [Start one agent as a self-guiding lead](#start-one-agent-as-a-self-guiding-lead) and
 [Run a team unattended](#run-a-team-unattended) explain the manual route for a bigger team; the supervisor is an
