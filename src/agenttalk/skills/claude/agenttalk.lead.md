@@ -24,6 +24,8 @@ are under that path:
 
 - `docs/LEAD-SETUP-BRIEF.md`: setting up a first team. When your human asks you to set one up, run its section
   "Run the first-team wizard".
+- `docs/PROJECT-SETUP-WIZARD.md`: setting up an existing project (a map of how it is organised, checked by a second
+  reader, and brought into each seat's folder). When your human asks you to run the project-setup wizard, follow it.
 - `docs/LEAD-GUIDE.md`: running a team with the supervisor.
 - `docs/playbook/index.md`: the team playbook, the standing rules and why each exists.
 - `docs/supervisor-tutorial.md` and `docs/supervisor-hosting.md`: the supervisor, and

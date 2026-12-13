@@ -11336,6 +11336,9 @@ def cmd_task(args: argparse.Namespace) -> int:
     return 0
 
 
+_BROADCAST_CANCELLED = "agenttalk broadcast: this batch was cancelled; new work needs a new request.\n"
+
+
 def cmd_broadcast(args: argparse.Namespace) -> int:
     """Send one message to a whole group (or `--all`) via fan-out.
 
@@ -11411,12 +11414,49 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
                 "copies - it takes no body/subject/kind/meta overrides.\n"
             )
             return 2
-        copies = [m for m in store.valid_messages() if (m.meta or {}).get("broadcast_id") == resume]
+        history = store.valid_messages()
+        copies = [m for m in history if (m.meta or {}).get("broadcast_id") == resume]
         if not copies:
             sys.stderr.write(
                 f"agenttalk broadcast: no broadcast {resume!r} is visible - "
                 f"check the id (`{pc.cmd('agenttalk threads --for {n}', n=sender)}`).\n")
             return 2
+        from agenttalk import threads as _threads
+
+        batches = {}
+        for copy in copies:
+            batches.setdefault((copy.sender, copy.kind), []).append(copy)
+        live, retired_only, live_complete, cancelled_batches = [], [], [], []
+        retired = set(store.retired_agents())
+        for batch in batches.values():
+            first = batch[0]
+            audience = [r for r in (first.meta.get("audience_resolved") or "").split(",") if r]
+            missing = [r for r in audience if r not in {m.recipient for m in batch}]
+            group = [m for m in history if m.meta.get("request_id") == first.meta.get("request_id")]
+            cancelled = _threads._find_superseding_rescind(group, first.sender, first.id)
+            if audience and not missing:
+                if not cancelled:
+                    live_complete.append((batch, missing))
+                continue
+            if not cancelled and audience and not any(r not in retired for r in missing):
+                retired_only.append((batch, missing))
+                continue
+            (cancelled_batches if cancelled else live).append((batch, missing))
+        if len(live) > 1:
+            details = "; ".join(
+                f"{pc.meta_text(batch[0].kind)} from {pc.meta_text(batch[0].sender)}, "
+                f"missing {', '.join(pc.meta_text(r) for r in missing)}"
+                for batch, missing in live
+            )
+            sys.stderr.write(
+                f"agenttalk broadcast: request {pc.meta_text(resume)} has {len(live)} incomplete batches ({details})"
+                " - resume cannot tell which you mean. Nothing was sent; "
+                "send the missing copies again under a new request id.\n"
+            )
+            return 2
+        cancelled_openers = [entry for entry in cancelled_batches if entry[0][0].kind in work_tags.OPENERS]
+        copies = (live or retired_only or live_complete[-1:] or cancelled_openers or cancelled_batches
+                  or [(list(batches.values())[-1], [])])[0][0]
         proto = copies[0]
         if proto.sender != sender:
             sys.stderr.write(
@@ -11455,7 +11495,6 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
         # `dropped` instead of trapping the broadcaster at a permanent exit 5
         # ("resume again" could never succeed). Only genuinely-active missing
         # copies are (re)sent.
-        retired = set(store.retired_agents())
         dropped = [r for r in missed if r in retired]
         to_send = [r for r in missed if r not in retired]
         if not to_send:
@@ -11484,6 +11523,7 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
         resume_force_notice = check_task_dispatch(proto.kind, audience=to_send)
         sent_resume: list = []
         failure: Exception | None = None
+        cancelled = False
         for r in to_send:
             try:
                 msg = store.send(
@@ -11492,6 +11532,9 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
                     meta={k: v for k, v in proto.meta.items() if k != "assignee_model_vendors"},
                     _dispatch_vendors=vendors,
                 )
+            except store_mod.CancelledBroadcastRefused:  # #1043: before the catch-all, so it is never exit 5
+                cancelled = True
+                break
             except Exception as e:  # noqa: BLE001 - account every failure
                 failure = e
                 break
@@ -11501,7 +11544,7 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
         # of them durably - `existing` (already-durable from an earlier call)
         # never substitutes for that (#297/#326 recast).
         _after_durable_write(bool(sent_resume), None, resume_force_notice)
-        if failure is not None:
+        if failure is not None or cancelled:
             delivered = sorted(existing | {m.recipient for m in sent_resume})
             # still_missed = ACTIVE recipients we failed to (re)send; retired
             # names are reported under `dropped`, never as a partial-failure.
@@ -11510,13 +11553,18 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
                         "missed": still_missed}
             if dropped:
                 manifest["dropped"] = sorted(dropped)
-            if getattr(args, "json", False):
+            if cancelled and (not sent_resume or (args.quiet and not getattr(args, "json", False))):
+                pass  # nothing sent by this call, or quiet: only the line below
+            elif getattr(args, "json", False):
                 print(json.dumps(manifest, indent=2))
             else:
                 print(f"delivered=[{', '.join(delivered)}]")
                 print(f"missed=[{', '.join(still_missed)}]")
                 if dropped:
                     print(f"dropped=[{', '.join(sorted(dropped))}]  (retired)")
+            if cancelled:
+                sys.stderr.write(_BROADCAST_CANCELLED)
+                return 3
             sys.stderr.write(
                 f"agenttalk broadcast: resume of {resume} STILL partial - "
                 f"copy for {still_missed[0]!r} failed: {failure}\n")
@@ -11686,6 +11734,12 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
                 kind=args.kind, subject=args.subject or "", meta=meta,
                 _dispatch_vendors=vendors,
             )
+        except store_mod.CancelledBroadcastRefused as e:
+            if not sent:  # #1043: the batch id is the cancelled request id; a re-run meets the same refusal
+                sys.stderr.write(_BROADCAST_CANCELLED)
+                return 3
+            failure = e  # after a copy landed: the partial fan-out below (exit 5)
+            break
         except Exception as e:  # noqa: BLE001 — any failure must be accounted
             failure = e
             break
@@ -19256,8 +19310,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     pdev.add_argument(
         "--part",
-        help="With a Windows or macOS --ci-leg: run only this declared part of the leg "
-        "(checks.pytest.windows_parts or macos_parts).",
+        help="With a Linux, Windows or macOS --ci-leg: run only this declared part of the leg "
+        "(checks.pytest.windows_parts, linux_parts or macos_parts).",
     )
     pdev.add_argument(
         "--evidence",
@@ -20780,9 +20834,11 @@ def build_parser() -> argparse.ArgumentParser:
                       help="Target the whole roster (implicit group).")
     bgrp.add_argument("--resume", dest="resume",
                       help="Recover a PARTIAL fan-out: re-send the missing "
-                           "frozen copies of this batch id (kind/subject/"
+                           "frozen copies of the one incomplete batch under this id (kind/subject/"
                            "body/meta come from the original copies). "
-                           "Broadcaster-only; takes no body/kind overrides.")
+                           "Broadcaster-only; takes no body/kind overrides. "
+                           "A task or review-request batch whose request was "
+                           "rescinded is refused (exit 3): new work needs a new request.")
     pbc.add_argument("--force", action="store_true", help="Override old or unknown task-kind support refusal.")
     pbc.add_argument("--kind", default="message",
                      choices=["message", "note", "question", "task", "review-request"],
