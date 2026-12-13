@@ -198,7 +198,7 @@ def _check(check_id: str, manifest: dict, minor: str, *, status: str = "pass", o
 def group_proof(check, manifest):
     """Turn a synthetic full-run check into a grouped mode, without calling the validator."""
     spec = manifest["checks"]["pytest"]
-    full = [f"{path}::test_one" for path in [*dev_gate.WINDOWS_GROUP_A, *dev_gate.WINDOWS_GROUP_C]]
+    full = [f"{path}::test_one" for files in spec["windows_groups"].values() for path in files]
     full.append("tests/test_new.py::test_new")
     original = check["argv"]
     launcher = original.index("pytest")
@@ -217,16 +217,12 @@ def group_proof(check, manifest):
             "status": "pass",
             "exit_code": 0,
             "duration_ms": duration,
-            "collection_duration_ms": {"A": 3, "B": 4, "C": 2}[group],
+            "collection_duration_ms": {"A": 3, "B": 4, "C": 2, "D": 1, "E": 1}[group],
             "selection": [node for node in full if dev_gate.windows_group_of(spec, node) == group],
             "log": {"path": str(Path(f"{check['id']}-{group}.log").resolve()), "sha256": "a" * 64},
         }
-        for group, selectors, duration in [
-            ("A", dev_gate.WINDOWS_GROUP_A, 10),
-            ("B", ["tests", *[f"--ignore={path}" for path in [*dev_gate.WINDOWS_GROUP_A, *dev_gate.WINDOWS_GROUP_C]]],
-             15),
-            ("C", dev_gate.WINDOWS_GROUP_C, 12),
-        ]
+        for group, duration in [("A", 10), ("B", 15), ("C", 12), ("D", 3), ("E", 3)]
+        for selectors in [dev_gate.pytest_group_selectors(spec, group)]
     ]
     return check
 
@@ -894,7 +890,7 @@ def test_aggregate_requires_exact_unique_matrix_and_common_binding(tmp_path: Pat
     aggregate = dev_gate.aggregate_leg_artifacts(manifest, "release", artifacts, binding)
     assert aggregate["complete"] is True
     assert aggregate["verdict"] == "pass"
-    assert len(aggregate["legs"]) == 40  # 2 Linux, 6 Windows and 2 macOS parts per Python version
+    assert len(aggregate["legs"]) == 56  # 2 Linux, 10 Windows and 2 macOS parts per Python version
 
     with pytest.raises(dev_gate.GateBlock, match="missing"):
         dev_gate.aggregate_leg_artifacts(manifest, "release", artifacts[:-1], binding)

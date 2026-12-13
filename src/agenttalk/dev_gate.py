@@ -45,31 +45,65 @@ REQUIRED_CI_OSES = ("linux", "windows", "macos")
 REQUIRED_CI_PYTHONS = ("3.10", "3.11", "3.12", "3.13")
 REQUIRED_LOCAL_PYTHONS = ("3.10", "3.14")
 REQUIRED_MODES = ("source", "wheel")
-WINDOWS_GROUP_A = [
-    "tests/test_acceptance.py",
-    "tests/test_lanes.py",
-    "tests/test_supervisor.py",
-    "tests/test_web.py",
-    "tests/test_cli.py",
-    "tests/test_owed_action_detection.py",
-]
-# #378 step 3: the heaviest files that would otherwise be in B, so every group stays under 120 minutes.
-WINDOWS_GROUP_C = [
-    "tests/test_lane_checkout_paths.py",
-    "tests/test_git_job_scheduled_task_check.py",
-    "tests/test_worktree_release.py",
-    "tests/test_dev_gate_experiment.py",
-    "tests/test_store_fence.py",
-    "tests/test_dead_letter.py",
-    "tests/test_git_job_fault_runner.py",
-    "tests/test_acceptance_staging.py",
-    "tests/test_experiment_record.py",
-]
-# A and C are explicit lists; B is every other test file, so a new test file lands in B.
-WINDOWS_GROUPS = ("A", "B", "C")
-# #378: each Windows CI leg runs as these jobs, one package mode and one test group each, so no job comes near the
-# hosted six-hour limit. The aggregate expects every part of every Windows leg.
-WINDOWS_PARTS = ["source-a", "source-b", "source-c", "wheel-a", "wheel-b", "wheel-c"]
+# #1070: B is every test file not listed here, including new files.
+WINDOWS_LISTED_GROUPS = {
+    "A": [
+        "tests/test_acceptance.py",
+        "tests/test_attention_liaison_handover.py",
+        "tests/test_cli.py",
+        "tests/test_console2_browser.py",
+        "tests/test_coordination.py",
+        "tests/test_ovh_gateway_service.py",
+        "tests/test_owed_action_detection.py",
+        "tests/test_stop_retries_off_golden.py",
+        "tests/test_work_board_facts.py",
+        "tests/test_worktree_release.py",
+        "tests/test_wrapper_lock_contention.py",
+    ],
+    "C": [
+        "tests/test_acceptance_policy.py",
+        "tests/test_acceptance_staging.py",
+        "tests/test_close.py",
+        "tests/test_comprehension_scan_pipeline.py",
+        "tests/test_dead_letter.py",
+        "tests/test_dev_gate.py",
+        "tests/test_first_team_wizard.py",
+        "tests/test_git_job_fault_runner.py",
+        "tests/test_janitor.py",
+        "tests/test_knowledge.py",
+        "tests/test_ovh_gateway_binding.py",
+    ],
+    "D": [
+        "tests/test_console2_web.py",
+        "tests/test_experiment_record.py",
+        "tests/test_gateway_port_guard.py",
+        "tests/test_janitor_active_lanes.py",
+        "tests/test_json_depth_seat_files.py",
+        "tests/test_lane_checkout_paths.py",
+        "tests/test_lane_record_identity.py",
+        "tests/test_python_clock_independence.py",
+        "tests/test_store_fence.py",
+        "tests/test_supervisor.py",
+        "tests/test_task_done_draft_1015.py",
+        "tests/test_web.py",
+    ],
+    "E": [
+        "tests/test_cli_body.py",
+        "tests/test_coverage_producer.py",
+        "tests/test_dev_gate_experiment.py",
+        "tests/test_git_job_scheduled_task_check.py",
+        "tests/test_hidden_index_real.py",
+        "tests/test_lane_cross_store_cleanup.py",
+        "tests/test_lane_occupancy.py",
+        "tests/test_lanes.py",
+        "tests/test_ovh_gateway_front.py",
+        "tests/test_ovh_gateway_report.py",
+        "tests/test_supervisor_spawn_seam.py",
+        "tests/test_wrapper_loop.py",
+    ],
+}
+WINDOWS_GROUPS = ("A", "B", "C", "D", "E")
+WINDOWS_PARTS = [f"{mode}-{group.lower()}" for mode in REQUIRED_MODES for group in WINDOWS_GROUPS]
 # #1064: each macOS CI leg runs as these two jobs, one package mode each (the whole suite, no groups), so a job
 # stays well under its ceiling. The aggregate expects both parts of every macOS leg.
 MACOS_PARTS = ["source", "wheel"]
@@ -386,8 +420,7 @@ def validate_manifest(data: Any) -> dict[str, Any]:
         "dependency_index",
         "test_requirement",
         "xdist_requirement",
-        "windows_group_a",
-        "windows_group_c",
+        "windows_groups",
         "windows_parts",
         "macos_parts",
         "linux_parts",
@@ -405,12 +438,29 @@ def validate_manifest(data: Any) -> dict[str, Any]:
         if check_id != "pytest" and {"windows_timeout_seconds", "windows_timeout_reason"} & set(spec):
             raise GateBlock("manifest_schema_invalid", f"checks.{check_id}: windows_timeout_* is only for pytest")
     _validate_windows_pytest_limit(checks["pytest"])
+    pytest_spec = checks["pytest"]
+    listed = _require_object(pytest_spec.get("windows_groups"), "checks.pytest.windows_groups")
+    if "B" in listed:
+        raise GateBlock("manifest_schema_invalid", "checks.pytest.windows_groups must not list B")
+    files = []
+    for name, entries in listed.items():
+        if (
+            not isinstance(name, str)
+            or not isinstance(entries, list)
+            or not entries
+            or not all(isinstance(path, str) and path for path in entries)
+        ):
+            raise GateBlock("manifest_schema_invalid", "checks.pytest.windows_groups must contain nonempty file lists")
+        files.extend(entries)
+    if len(files) != len(set(files)):
+        raise GateBlock("manifest_schema_invalid", "checks.pytest.windows_groups contains a duplicate file")
+    if pytest_spec.get("windows_parts") != WINDOWS_PARTS:
+        raise GateBlock("manifest_schema_invalid", "checks.pytest.windows_parts must contain each mode and group")
 
     required_contract = {
         "pytest": {
             "paths": ["tests"],
-            "windows_group_a": WINDOWS_GROUP_A,
-            "windows_group_c": WINDOWS_GROUP_C,
+            "windows_groups": WINDOWS_LISTED_GROUPS,
             "windows_parts": WINDOWS_PARTS,
             "macos_parts": MACOS_PARTS,
             "linux_parts": LINUX_PARTS,
@@ -424,7 +474,13 @@ def validate_manifest(data: Any) -> dict[str, Any]:
             # the run at once; without it xdist hands the same test to each
             # replacement worker (nine runs with two workers).
             "posix_parallel_args": [
-                "-p", "xdist.plugin", "-n", "2", "--dist", "loadgroup", "--max-worker-restart=0",
+                "-p",
+                "xdist.plugin",
+                "-n",
+                "2",
+                "--dist",
+                "loadgroup",
+                "--max-worker-restart=0",
             ],
             "test_requirement": "pytest>=8.0",
             # Below 3.9 until #1078: 3.9 no longer adds the xdist_group name to
@@ -460,7 +516,7 @@ def validate_manifest(data: Any) -> dict[str, Any]:
             "required_wheel_resources": [
                 "agenttalk/web_static/console.css",
                 "agenttalk/web_static/console.js",
-            ]
+            ],
         },
     }
     for check_id, expected_fields in required_contract.items():
@@ -972,7 +1028,7 @@ MAX_CHECK_LOG_BYTES = 16 * 1024 * 1024
 
 
 def _listed_windows_groups(spec: dict[str, Any]) -> dict[str, list[str]]:
-    return {"A": spec["windows_group_a"], "C": spec["windows_group_c"]}
+    return spec["windows_groups"]
 
 
 def windows_group_of(spec: dict[str, Any], node: str) -> str:
@@ -1023,7 +1079,8 @@ def _validate_pytest_groups(
     if len(groups) != len(names):
         raise GateBlock(
             "pytest_selection_invalid",
-            "every pytest group A, B and C is required" if only_group is None
+            "every pytest group is required"
+            if only_group is None
             else f"a part runs exactly its pytest group {only_group}",
         )
     selected = {}
@@ -1037,7 +1094,7 @@ def _validate_pytest_groups(
         name = names[index]
         if row["group"] != name:
             if only_group is None:
-                raise GateBlock("pytest_selection_invalid", "pytest group order must be A, B, C")
+                raise GateBlock("pytest_selection_invalid", "pytest groups must be in declared order")
             raise GateBlock("pytest_selection_invalid", f"a part runs exactly its pytest group {name}")
         selected[name] = _selection_ids(row["selection"])
         if (
@@ -1105,7 +1162,7 @@ def _validate_pytest_groups(
                 "pytest_selection_invalid", f"pytest group {only_group} is not its share of the full collection"
             )
         return
-    # The two properties for three groups: no two groups overlap, and together they are the full collection; and
+    # The properties for all groups: no two groups overlap, and together they are the full collection; and
     # each test ID sits in the group its file belongs to.
     if any(selected[x] & selected[y] for i, x in enumerate(names) for y in names[i + 1:]):
         raise GateBlock("pytest_selection_invalid", "pytest groups overlap")
