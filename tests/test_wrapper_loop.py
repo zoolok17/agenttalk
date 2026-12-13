@@ -1562,6 +1562,11 @@ def test_rejoin_for_builds_block_from_ledger_and_names_the_preserved_draft(tmp_p
         ".interrupted.md")
     preserved.parent.mkdir(parents=True, exist_ok=True)
     preserved.write_text("partial progress", encoding="utf-8")
+    import hashlib
+
+    from agenttalk.wrapper import draft_proof  # #1076: a good turn proved these bytes (setup only)
+
+    draft_proof.record(s, "beta", {m.id + ".md": hashlib.sha256(b"partial progress").hexdigest()})
     rejoin_for = cli._interruption_rejoin_for(s, "beta", 3)
     block = rejoin_for({"id": m.id})
     assert "INTERRUPTED (turn_watchdog)" in block
