@@ -163,3 +163,46 @@ def test_the_profile_carries_the_reader_note_and_the_exceptions_part() -> None:
     text = _read(PROFILE)
     assert "## Reader note" in text and "write for the least experienced person who could plausibly inherit it" in text
     assert "## Exceptions" in text
+
+
+# ---- the project-setup wizard's additions to the format (slice 1) -------------------------------------------------
+
+WIZARD = ROOT / "docs" / "PROJECT-SETUP-WIZARD.md"
+
+
+def _template_map() -> str:
+    pattern = r"<!-- project-setup:template-map -->\n```markdown\n(.*?)\n```"
+    return re.search(pattern, _read(WIZARD), re.S).group(1)
+
+
+def test_the_starting_map_template_is_the_998_format_with_the_x_rows_added() -> None:
+    template = _template_map()
+    for heading in ("## Areas", "## Where a new thing goes", "## Dependency rows", "## Today's known violations",
+                    "## Reader note", "## Exceptions"):
+        assert heading in template, heading
+    rows = [[c.strip() for c in line.strip().strip("|").split("|")] for line in template.splitlines()
+            if re.match(r"\| [APDX]\d+ \|", line)]
+    assert {row[0] for row in rows} >= {"A1", "P1", "D1", "X1", "X2", "X3"}
+    for row in rows:  # the same status and source words as agenttalk's own profile
+        assert row[-2] in STATUSES and row[-1].startswith(SOURCES), row[0]
+
+
+def test_the_skills_and_the_reference_carry_the_access_duty_and_the_reference_stays_current() -> None:
+    for skill in ("craft-code", "review-code", "definition-of-done"):
+        text = " ".join(_read(DEVKIT / skill / "SKILL.md").split())
+        assert "access: not applicable: <true reason>" in text, skill
+        assert "an entry point or a way to reach data" in text, skill
+    reference = " ".join(_read(REFERENCE).split())
+    for words in ("X1", "X2", "X3", "`target: T<n> blob <id>`", "The access duty needs no profile",
+                  "never \"none, deliberately\" for access"):
+        assert words in reference, words
+    version = re.search(r'^version = "(\d+)\.(\d+)', _read(ROOT / "pyproject.toml"), re.M)
+    assert f'reviewed-against: "{version.group(1)}.{version.group(2)}"' in reference  # the stamp moves with the package
+
+
+def test_the_reference_gives_one_answer_about_which_rule_wins_for_new_code() -> None:
+    reference = " ".join(_read(REFERENCE).split())
+    general = "conventions win over the profile, except that for new code a confirmed placement or dependency row wins"
+    detail = "For new code a confirmed placement or dependency row wins over \"match the surrounding code\""
+    assert general in reference and detail in reference
+    assert "The code's own conventions win over the profile." not in reference  # the unqualified statement is gone
