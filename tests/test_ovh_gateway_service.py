@@ -258,8 +258,6 @@ def test_current_windows_principal_round_trips_as_scheduler_sid(tmp_path) -> Non
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows account SID lookup")
 def test_default_principal_matches_current_windows_account_sid(tmp_path) -> None:
-    if not os.environ.get("USERDOMAIN"):
-        pytest.skip("USERDOMAIN is missing; default principal fallback is tracked in #1077")
     current = subprocess.run(["whoami.exe"], capture_output=True, text=True, check=True, timeout=60).stdout.strip()
     assert current
     current_sid = service._resolve_principal_sid(current)
