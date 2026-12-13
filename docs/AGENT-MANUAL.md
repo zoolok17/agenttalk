@@ -141,7 +141,7 @@ repair it.
 
 **Your commands.**
 - Setup/roster: `roster set-operator-facing <name>`; `roster add <name> --unique`; `roster set-role` / `set-group` / `forward` / `retire`.
-- Coordination: `send --from --to --kind question --meta assignment=...`; `broadcast --to-group/--to-role/--all --kind question` (`--resume <bid>` on exit 5); `threads --for $SELF`; `sync --for $SELF`; `status`.
+- Coordination: `send --from --to --kind question --meta assignment=...`; `broadcast --to-group/--to-role/--all --kind question` (`--resume <bid>` on exit 5; a rescinded task batch is refused with exit 3: new work needs a new request); `threads --for $SELF`; `sync --for $SELF`; `status`.
 - Round-trips: `wait --for $SELF --to-request <id>`; `reply --to-request` (use `--dry-run` to preview); `rescind`; `check --for --to-request --epoch --gates`; `ack --to-request`.
 - Operator relay (v0.42.0, see Section 6): `relay operator-answer --to-request <rid> -m "..."`; `relay operator-command [--to <agent>] [--kind ...] [--override --reason ...] -m "..."`.
 - Stand-down: `release --relay-human --reason "..."` (relay a human's stand-down) or `release --emergency --reason "..."` (narrow override - **must report to operator**).
