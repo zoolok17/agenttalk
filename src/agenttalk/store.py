@@ -2652,7 +2652,7 @@ class Store:
     def _reserve_message_publication_sequence(
         self,
         message_id: str,
-        existing_messages: list[Message],
+        existing_messages: list[Message] | None = None,
     ) -> int:
         """Durably reserve physical append order before publishing message bytes.
 
@@ -2660,8 +2660,22 @@ class Store:
         or bypassing writer appended message files without an order entry) instead
         of wedging every send (#37); also re-anchors an anchor-absent sidecar,
         because the tail unconditionally rewrites both files below.
+
+        Without ``existing_messages`` the message folder is read and validated only
+        when it can hold a message the order lacks (#171): a send holds the guard
+        here, and reading every message file each time made that hold grow with the
+        store until waiting senders ran out of time.
         """
         order = self._read_message_publication_order()
+        if existing_messages is None:
+            # A valid message file is named "<id>.json", so when every such name
+            # already has an order entry no message can be missing from the order.
+            names = (
+                {path.stem for path in self.messages_dir.iterdir() if path.suffix == ".json"}
+                if self.messages_dir.exists()
+                else set()
+            )
+            existing_messages = self.valid_messages() if order is None or names - order["messages"].keys() else []
         if order is None:
             ordered_legacy = sorted(existing_messages, key=lambda message: message.id)
             messages = {
@@ -4190,10 +4204,7 @@ class Store:
                         **({"again_after": previous_requeue, "again_reason": _requeue_again}
                            if _requeue_again is not None else {}),
                     )
-                self._reserve_message_publication_sequence(
-                    msg.id,
-                    self.valid_messages(),
-                )
+                self._reserve_message_publication_sequence(msg.id)
                 try:
                     os.replace(pending, path)
                     _fsync_directory(path.parent)

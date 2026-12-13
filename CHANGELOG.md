@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Many senders at once no longer time out waiting for each other (#171).** Before, every send re-read and checked every message already in the store while it held the store's publication lock, so each send held that lock longer as the store grew. With many senders on a busy Windows machine, a waiting sender could give up after 10 seconds with "could not acquire the generation guard". Now a send re-reads the messages only when the message folder holds a message the publication order does not know yet, so the lock is held for the same short time however large the store is. No message can be lost, as before. Technical detail: `_reserve_message_publication_sequence` now compares file names with the order instead of calling `valid_messages()` on every send; with 8 threads × 25 sends the median hold fell from 47 ms to 14 ms (69 ms to 18 ms under CPU load).
+
 - **A partial broadcast resumes the right batch (#1053).** Before, a partly sent review request after a cancelled task could be reported complete, leaving its missing copies unsent. Now the one live incomplete batch resumes; if more than one has missing active recipients, resume refuses and sends nothing. With a cancelled incomplete task or review request and no live batch under the id, resume now refuses with exit 3 instead of re-sending an earlier question copy. A complete live batch still reports exit 0 even if a cancelled partial question shares its id.
 
 - **A wrapper whose standard error pipe was closed exits with its own exit code again (#1050).** Before, when the
