@@ -11068,17 +11068,28 @@ def cmd_lead_routine(args: argparse.Namespace) -> int:
         field = lead_routine.status_field(store, agent)
         notice = lead_relay.notice_for(store, agent, force=True)   # explicit: shown whatever the role now is
         events, _ = kn.read_events(store)
-        registry = _load_domain_registry(store)
-        unverified = kn.unverified_lesson_count(
-            kn.resolve_views(events), domains=registry.data.get("domains") or {},
-            registry_hash=registry.registry_hash, registry_exists=registry.source_exists, older_than=86400)
+        error = None
+        unverified = None
+        try:
+            registry = _load_domain_registry(store)
+        except (dom.DomainError, UnicodeDecodeError) as exc:
+            error = " ".join(str(exc).splitlines())
+        else:
+            unverified = kn.unverified_lesson_count(
+                kn.resolve_views(events), domains=registry.data.get("domains") or {},
+                registry_hash=registry.registry_hash, registry_exists=registry.source_exists, older_than=86400)
         if args.json:
             result = {"agent": agent, "lead_routine": field}
-            if unverified:
+            if error is not None:
+                result["unverified_lessons_over_day"] = None
+                result["unverified_lessons_error"] = error
+            elif unverified:
                 result["unverified_lessons_over_day"] = unverified
             print(json.dumps(result, indent=2))
             return 0
-        if unverified:
+        if error is not None:
+            print(f"unverified lesson count unavailable: {error}")
+        elif unverified:
             print(f"{unverified} unverified lesson(s) older than one day")
         if field is None:
             print(f"lead-routine: nothing recorded and nothing owed for {agent}.")
