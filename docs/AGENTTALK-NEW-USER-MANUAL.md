@@ -577,7 +577,10 @@ agenttalk reply --from codex-reviewer --to-request b-... -m "approve"
 ```
 
 If broadcast exits `5`, some copies were written and some were missed. Use
-`broadcast --resume <broadcast-id>` or rescind the batch.
+`broadcast --resume <broadcast-id>` or rescind the batch. If two live batches under
+that id still have recipients who can receive a copy, resume exits `2` and sends
+nothing. Its message names each sender, kind, and missing recipients; send the
+missing copies under a new request id.
 
 After a rescind, `--resume` refuses a task or review-request batch. It exits `3`,
 prints `agenttalk broadcast: this batch was cancelled; new work needs a new request.`
