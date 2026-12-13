@@ -33,6 +33,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `NameSamCompatible`) in `src/agenttalk/ovh_gateway_service.py`; a loader `OSError` or a missing entry point
   (`AttributeError`) takes the bare-name fallback.
 
+- **A seat whose output agenttalk cannot read now says so, and the brief's manual route no longer treats a growing
+  log as proof that a seat works (#1004).** Before, a wrapped turn whose assistant printed nothing agenttalk
+  recognised left an empty log and no explanation, and the manual route of the setup brief told the lead to judge
+  a seat stuck or working by whether its log kept growing. Now the wrapper writes one line to the seat's error log
+  the first time a turn ends with no recognised events, naming the assistant and asking to check that its version
+  is supported; a failure to write that line never ends the turn. The manual route says what the wizard already
+  said: `status` shows that a seat is alive, and a fresh question answered under its name shows that it works.
+  Technical: `make_drive` in `src/agenttalk/wrapper/run.py`; tests in `tests/test_wrapper_log_1004.py`.
+
 - **A partial broadcast resumes the right batch (#1053).** Before, a partly sent review request after a cancelled task could be reported complete, leaving its missing copies unsent. Now the one live incomplete batch resumes; if more than one has missing active recipients, resume refuses and sends nothing. With a cancelled incomplete task or review request and no live batch under the id, resume now refuses with exit 3 instead of re-sending an earlier question copy. A complete live batch still reports exit 0 even if a cancelled partial question shares its id.
 
 - **A wrapper whose standard error pipe was closed exits with its own exit code again (#1050).** Before, when the

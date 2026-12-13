@@ -1912,8 +1912,9 @@ A seat is one command: `agenttalk wrap --for <name> --cli claude|codex --loop --
   `Get-Command claude` on Windows; Claude Code's installer uses `~/.local/bin/claude`) and
   paste it in. Do the same for `codex`. Keep a symbolic link as it is, so updates are
   followed.
-- Leave `--no-render` out, so the log fills up while the seat works. A log that stops
-  growing is your best sign of a stuck assistant (step 12).
+- Leave `--no-render` out, so the log shows what the seat did. Use `agenttalk status` to
+  see whether the wrapper is alive; a fresh question and reply show whether the seat works
+  (step 12). If the log is empty, the error log may explain that the output was not recognised.
 - Add `--model` and `--effort` from step 3c. Checked: with `--model haiku --effort low`
   the seat recorded exactly those settings.
 
@@ -2112,7 +2113,9 @@ start_seat reviewer  codex  "$TEAM/seats/reviewer"  --effort high -- "$CODEX_BIN
    A reply of `ok` in a few seconds means that seat works. Do the same for each seat.
    `wait` consumes the reply: once it has printed, the message is no longer unread. Tell
    your human what each seat answered before you run anything else.
-4. Look at `<team>\logs`: each seat's `.out.log` should have grown.
+4. Look at `<team>\logs`: after its first reply, each seat's `.out.log` should have a few
+   lines. If it is empty, read the seat's `.err.log`. `status` shows whether the wrapper is
+   alive; the reply above shows that the seat works.
 
 > **Tell your human:** "To start the team, run the start script in the team folder once
 > (`.\start-team.ps1` on Windows, `./start-team.sh` on Linux or macOS). It starts the seats in
@@ -2947,9 +2950,14 @@ works from a fresh shell; and your human knows how to start, stop and restart.
   `idle_waiting`, and send the order again. Do not use `--force`; it only queues the order until
   the seat starts.
 - **A frozen assistant can look busy forever.** While a seat works, its status shows a
-  working health state, even if the assistant inside is stuck. Check the **log file**:
-  `<team>/logs/<seat>.out.log` should keep growing during a turn. If a seat shows
-  `working_turn` and its log has not changed for a long time, tell your human. Follow W11:
+  working health state, even if the assistant inside is stuck. Its heartbeat and `last_seen` in
+  `agenttalk --root '<team>' status` show only that the wrapper is alive, and a log gaining lines is
+  activity, not proof of work (W10). To see whether the seat works, send it a fresh question and check for
+  a reply under its name. A long command can be silent for several minutes; if it takes longer than
+  expected, look at the last lines of `<team>/logs/<seat>.out.log`, and at its `.err.log` if output is
+  missing. With the default timeout, health may be unknown after five minutes without a health write;
+  `last_seen` shows the time since the latest heartbeat and resets when a new one arrives. If the seat
+  does not answer, tell your human. Follow W11:
   relay their decision. A hung seat has no supplied tool; your human ends it by hand; follow
   the safety line in step 5. Never end programs by name or pattern (`Stop-Process -Name`,
   `pkill`, `killall`, or every Claude or Python entry in Task Manager): other assistants, including
