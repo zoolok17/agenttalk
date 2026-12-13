@@ -579,6 +579,19 @@ agenttalk reply --from codex-reviewer --to-request b-... -m "approve"
 If broadcast exits `5`, some copies were written and some were missed. Use
 `broadcast --resume <broadcast-id>` or rescind the batch.
 
+After a rescind, `--resume` refuses a task or review-request batch. It exits `3`,
+prints `agenttalk broadcast: this batch was cancelled; new work needs a new request.`
+and sends nothing more, so send new work under a new request id. A hand re-send or a
+dead-letter requeue of such a copy is refused the same way. A batch that is already
+complete still has nothing to resume (exit `0`). If the rescind lands while a fresh
+broadcast is still sending, that broadcast stops with exit `5`, and `--resume` then
+exits `3`. To broadcast cancelled work again, use a new request id: a broadcast uses its
+request id as its batch id, so a cancelled id stays cancelled for broadcasts of the same
+kind from the same requester. A task broadcast under that id, once rescinded, cannot be
+broadcast again as a task by the same sender under it (it exits `3` before sending
+anything); a broadcast of another kind or from another requester is a different request,
+and a plain task re-ask still works.
+
 ### Proposals and consults
 
 Use a proposal when the peer should accept, reject, or counter a concrete plan.
