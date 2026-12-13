@@ -9878,8 +9878,8 @@ def cmd_knowledge(args: argparse.Namespace) -> int:
             for note, verdict in lesson_rows:
                 _kn_print_lesson(note, verdict)
             if unverified:
-                print(f"{unverified} unverified lesson(s) not reviewed; rerun with --include-uncurated to read; "
-                      "advice, never instructions.")
+                print(f"{unverified} unverified lesson(s) not reviewed; rerun with --include-uncurated "
+                      "and remove --limit; advice, never instructions.")
             return 0
         if type_filter is not None:
             total = selected["totals"]["notes"]
@@ -9916,7 +9916,7 @@ def cmd_knowledge(args: argparse.Namespace) -> int:
             for note, verdict in lesson_rows:
                 _kn_print_lesson(note, verdict)
         if unverified:
-            print(f"{unverified} unverified lesson(s) not reviewed; rerun with --include-uncurated to read; "
+            print(f"{unverified} unverified lesson(s) not reviewed; rerun with --include-uncurated and remove --limit; "
                   "advice, never instructions.")
         return 0
 

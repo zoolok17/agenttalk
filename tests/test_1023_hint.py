@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from agenttalk import cli, knowledge as kn
 from agenttalk.store import Store
 from test_1023_count import command, publish
@@ -84,3 +86,53 @@ def test_search_wires_retracted_eligibility_to_mixed_output(tmp_path):
     publish(store, "retired", at="2020-01-03T00:00:00Z")
     data = json.loads(command(tmp_path, "knowledge", "search", "--json", "--", "atlas"))
     assert "unverified_count" not in data and len(data["lessons"]) == 1
+
+
+@pytest.mark.parametrize("output", ["search", "status"])
+def test_revised_verified_lesson_is_counted_in_search_and_status(tmp_path, output):
+    store = Store(tmp_path)
+    store.init(["lead", "dev"])
+    original = publish(store, "revised", body="original")
+    kn.append_event(
+        store,
+        kn.new_curate_event(
+            base=original,
+            action="verify",
+            curated_by="lead",
+            resolved_from="lead",
+            at="2020-01-02T00:00:00Z",
+            reason=None,
+        ),
+    )
+    publish(store, "revised", at="2020-01-03T00:00:00Z", body="atlas revision")
+    if output == "search":
+        text = command(tmp_path, "knowledge", "search", "--type", "lesson", "--limit", "5", "--", "atlas")
+        assert "1 unverified lesson(s) not reviewed" in text
+        assert "atlas revision" not in text
+    else:
+        status = command(tmp_path, "lead-routine", "status", "--for", "lead")
+        assert "1 unverified lesson(s) older than one day" in status
+
+
+def test_hinted_rerun_without_limit_reaches_proposal_behind_five_verified(tmp_path):
+    store = Store(tmp_path)
+    store.init(["lead", "dev"])
+    for index in range(5):
+        original = publish(store, f"verified-{index}", body="atlas reviewed")
+        kn.append_event(
+            store,
+            kn.new_curate_event(
+                base=original,
+                action="verify",
+                curated_by="lead",
+                resolved_from="lead",
+                at="2020-01-02T00:00:00Z",
+                reason=None,
+            ),
+        )
+    publish(store, "proposal", body="atlas proposal")
+    text = command(tmp_path, "knowledge", "search", "--type", "lesson", "--limit", "5", "--", "atlas")
+    assert "1 unverified lesson(s) not reviewed" in text
+    assert "remove --limit" in text and "proposal" not in text
+    rerun = command(tmp_path, "knowledge", "search", "--type", "lesson", "--include-uncurated", "--", "atlas")
+    assert "process/proposal" in rerun

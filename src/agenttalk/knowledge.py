@@ -1141,7 +1141,7 @@ def unverified_lesson_count(views: dict[tuple, dict], *, domains: dict, registry
     ])
     candidates = {
         key: rec for key, rec in views.items()
-        if rec.get("curated") is None and not rec.get("tombstoned")
+        if not rec.get("tombstoned")
         and (note := rec.get("latest")) is not None
         and note.get("type") == TYPE_LESSON and not is_curated(note) and not is_retracted(note)
         and note.get("key") not in superseded
