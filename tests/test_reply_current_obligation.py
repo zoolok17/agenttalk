@@ -213,14 +213,14 @@ def test_broadcast_uses_this_seats_copy(bus):
     assert bus.valid_messages()[-1].meta["in_reply_to"] == own.id
 
 
-def test_broadcast_opener_uses_newest_received_fallback(bus):
+def test_broadcast_opener_uses_broadcasters_copy(bus):
     opener = send(bus, "lead", "worker", "question", "rq-fanout", broadcast_id="bc-fanout")
     followup = send(bus, "observer", "worker", "message", "rq-fanout")
 
     anchor = threads.reply_anchor(bus.valid_messages(), "worker", "rq-fanout")
 
-    assert anchor is not None and anchor.id == followup.id
-    assert anchor.id != opener.id
+    assert anchor is not None and anchor.id == opener.id
+    assert anchor.id != followup.id
 
 
 def test_terminal_response_does_not_hand_requester_a_move(bus):
