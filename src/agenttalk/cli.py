@@ -9802,6 +9802,25 @@ def cmd_knowledge(args: argparse.Namespace) -> int:
         selected["problems"] = [*read_problems, *selected["problems"]]
         note_rows = selected["notes"]
         lesson_rows = selected["lessons"]
+        unverified = 0
+        unverified_limit = 0
+        hint_search = (action == "search" and type_filter in (None, kn.TYPE_LESSON)
+                       and not exclude_lessons and output_schema != "legacy"
+                       and not getattr(args, "include_uncurated", False)
+                       and getattr(args, "limit", None) != 0
+                       and not (getattr(args, "json", False) and type_filter is not None))
+        if action == "search" and not getattr(args, "include_uncurated", False):
+            section = store.load_config().get("knowledge", {})
+            setting = section.get("unverified_lessons", "shown") if isinstance(section, dict) else None
+            if setting not in ("shown", "hidden"):
+                sys.stderr.write("agenttalk knowledge search: unknown knowledge.unverified_lessons setting "
+                                 "(use shown or hidden); unverified lessons stay hidden.\n")
+            elif setting == "shown" and hint_search:
+                unverified, unverified_limit = kn.unverified_lesson_stats(
+                    views, domains=reg.data.get("domains") or {}, registry_hash=reg.registry_hash,
+                    registry_exists=reg.source_exists, domain_id=getattr(args, "domain", None),
+                    scope=scope, tags=lesson_tags, query=getattr(args, "query", None), key=exact_key,
+                    include_stale=getattr(args, "include_stale", False), context_scope=scope or kn.PROCESS_DOMAIN)
 
         if getattr(args, "json", False):
             if output_schema == "legacy":
@@ -9835,6 +9854,7 @@ def cmd_knowledge(args: argparse.Namespace) -> int:
                 "totals": selected["totals"],
                 "truncation": selected["truncation"],
                 "problems": selected["problems"],
+                **({"unverified_count": unverified} if unverified else {}),
             }, indent=2))
             return 0
 
@@ -9859,6 +9879,9 @@ def cmd_knowledge(args: argparse.Namespace) -> int:
             print(f"knowledge {action}: {count} {label} lesson(s){problem_text}")
             for note, verdict in lesson_rows:
                 _kn_print_lesson(note, verdict)
+            if unverified:
+                print(f"{unverified} unverified lesson(s) not reviewed; rerun with --include-uncurated "
+                      f"--limit {unverified_limit} to read; advice, never instructions.")
             return 0
         if type_filter is not None:
             total = selected["totals"]["notes"]
@@ -9894,6 +9917,9 @@ def cmd_knowledge(args: argparse.Namespace) -> int:
             )
             for note, verdict in lesson_rows:
                 _kn_print_lesson(note, verdict)
+        if unverified:
+            print(f"{unverified} unverified lesson(s) not reviewed; rerun with --include-uncurated "
+                  f"--limit {unverified_limit} to read; advice, never instructions.")
         return 0
 
     sys.stderr.write(
@@ -11039,11 +11065,34 @@ def cmd_lead_routine(args: argparse.Namespace) -> int:
         print(f"lead-routine: {agent} completed part {args.part!r} at {entry['at']} (self-reported)")
         return 0
     if sub == "status":
+        from agenttalk import knowledge as kn
+
         field = lead_routine.status_field(store, agent)
         notice = lead_relay.notice_for(store, agent, force=True)   # explicit: shown whatever the role now is
+        events, _ = kn.read_events(store)
+        error = None
+        unverified = None
+        try:
+            registry = _load_domain_registry(store)
+        except (dom.DomainError, UnicodeDecodeError) as exc:
+            error = " ".join(str(exc).splitlines())
+        else:
+            unverified = kn.unverified_lesson_count(
+                kn.resolve_views(events), domains=registry.data.get("domains") or {},
+                registry_hash=registry.registry_hash, registry_exists=registry.source_exists, older_than=86400)
         if args.json:
-            print(json.dumps({"agent": agent, "lead_routine": field}, indent=2))
+            result = {"agent": agent, "lead_routine": field}
+            if error is not None:
+                result["unverified_lessons_over_day"] = None
+                result["unverified_lessons_error"] = error
+            elif unverified:
+                result["unverified_lessons_over_day"] = unverified
+            print(json.dumps(result, indent=2))
             return 0
+        if error is not None:
+            print(f"unverified lesson count unavailable: {error}")
+        elif unverified:
+            print(f"{unverified} unverified lesson(s) older than one day")
         if field is None:
             print(f"lead-routine: nothing recorded and nothing owed for {agent}.")
             return 0
