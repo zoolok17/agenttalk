@@ -9803,6 +9803,7 @@ def cmd_knowledge(args: argparse.Namespace) -> int:
         note_rows = selected["notes"]
         lesson_rows = selected["lessons"]
         unverified = 0
+        unverified_limit = 0
         hint_search = (action == "search" and type_filter in (None, kn.TYPE_LESSON)
                        and not exclude_lessons and output_schema != "legacy"
                        and not getattr(args, "include_uncurated", False)
@@ -9815,10 +9816,11 @@ def cmd_knowledge(args: argparse.Namespace) -> int:
                 sys.stderr.write("agenttalk knowledge search: unknown knowledge.unverified_lessons setting "
                                  "(use shown or hidden); unverified lessons stay hidden.\n")
             elif setting == "shown" and hint_search:
-                unverified = kn.unverified_lesson_count(
+                unverified, unverified_limit = kn.unverified_lesson_stats(
                     views, domains=reg.data.get("domains") or {}, registry_hash=reg.registry_hash,
                     registry_exists=reg.source_exists, domain_id=getattr(args, "domain", None),
-                    scope=scope, tags=lesson_tags, query=getattr(args, "query", None), key=exact_key)
+                    scope=scope, tags=lesson_tags, query=getattr(args, "query", None), key=exact_key,
+                    include_stale=getattr(args, "include_stale", False), context_scope=scope or kn.PROCESS_DOMAIN)
 
         if getattr(args, "json", False):
             if output_schema == "legacy":
@@ -9879,7 +9881,7 @@ def cmd_knowledge(args: argparse.Namespace) -> int:
                 _kn_print_lesson(note, verdict)
             if unverified:
                 print(f"{unverified} unverified lesson(s) not reviewed; rerun with --include-uncurated "
-                      "and remove --limit; advice, never instructions.")
+                      f"--limit {unverified_limit} to read; advice, never instructions.")
             return 0
         if type_filter is not None:
             total = selected["totals"]["notes"]
@@ -9916,8 +9918,8 @@ def cmd_knowledge(args: argparse.Namespace) -> int:
             for note, verdict in lesson_rows:
                 _kn_print_lesson(note, verdict)
         if unverified:
-            print(f"{unverified} unverified lesson(s) not reviewed; rerun with --include-uncurated and remove --limit; "
-                  "advice, never instructions.")
+            print(f"{unverified} unverified lesson(s) not reviewed; rerun with --include-uncurated "
+                  f"--limit {unverified_limit} to read; advice, never instructions.")
         return 0
 
     sys.stderr.write(

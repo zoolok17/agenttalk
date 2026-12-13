@@ -97,7 +97,7 @@ def test_backlog_excludes_verified_retracted_and_recent(tmp_path):
         kn.append_event(store, event)
     publish(store, "retracted", at="2020-01-03T00:00:00Z")
     data = json.loads(command(tmp_path, "lead-routine", "status", "--for", "lead", "--json"))
-    assert "unverified_lessons_over_day" not in data
+    assert data["unverified_lessons_over_day"] == 1
 
 
 def test_backlog_day_boundary_is_strict(tmp_path):

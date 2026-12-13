@@ -74,7 +74,7 @@ def test_the_prompt_words_the_three_outcomes_apart() -> None:
 
 
 def test_the_lookup_text_is_short_and_has_no_inbox_command() -> None:
-    assert len(_LESSON_LOOKUP_RULES) < 2600
+    assert len(_LESSON_LOOKUP_RULES) < 3100
     assert not INBOX.search(_norm(_LESSON_LOOKUP_RULES))
     prompt = _norm(assemble_turn_prompt(RECORD))
     assert "NEVER run agenttalk sync / threads / drain / recv / wait / ack" in prompt, "the inbox ban is unchanged"

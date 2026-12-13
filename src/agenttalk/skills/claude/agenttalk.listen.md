@@ -288,7 +288,12 @@ agenttalk knowledge search --type lesson --limit 5 -- <term>
   One retry is allowed, only when the first search found nothing, with a
   different word.
 - A hint is not a finding; zero verified results plus a hint still permits the one retry.
+- When a search prints an unverified hint, you may run its named rerun once with exactly its --limit;
+  it is not a new search and does not use the retry.
 - In the reply, use trial self-report: hint=yes|no; reran=yes|no; relevant=yes|no; cited=yes|no.
+  Put it at the end of the reply: hint means the first search printed the hint; reran means its rerun
+  ran; relevant means that rerun showed an unreviewed lesson relevant to this task; cited means such
+  a lesson appears in lessons_used. If no lookup ran or it failed, write trial self-report: unavailable.
 - Do it once per task. Do not repeat onboarding every turn and do not search
   until you have something specific to look for. Skip it for trivial turns
   (an acknowledgement, a status question).

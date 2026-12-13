@@ -35,6 +35,19 @@ def test_expired_lesson_has_no_hint_even_with_include_stale(tmp_path):
     assert "not reviewed" not in command(tmp_path, "knowledge", "search", "--include-stale", "--", "atlas")
 
 
+def test_hinted_bound_includes_stale_rows_that_rank_before_a_counted_proposal(tmp_path):
+    store = Store(tmp_path)
+    store.init(["lead", "dev"])
+    publish(store, "eligible", at="2020-01-01T00:00:00Z")
+    publish(store, "expired", at="2020-01-03T00:00:00Z", expires="2021-01-01T00:00:00Z")
+    text = command(tmp_path, "knowledge", "search", "--include-stale", "--limit", "5", "--", "atlas")
+    assert "1 unverified lesson(s) not reviewed" in text and "--limit 2" in text
+    rerun = command(
+        tmp_path, "knowledge", "search", "--include-stale", "--include-uncurated", "--limit", "2", "--", "atlas"
+    )
+    assert "process/expired" in rerun and "process/eligible" in rerun
+
+
 def test_zero_limit_has_no_hint(tmp_path):
     store = Store(tmp_path)
     store.init(["lead", "dev"])
@@ -69,7 +82,7 @@ def test_unknown_setting_warns_even_when_hint_is_not_eligible(tmp_path, capsys):
 
 
 def test_search_wires_retracted_eligibility_to_mixed_output(tmp_path):
-    """Search exposes the verified row while excluding a republished retraction."""
+    """Search counts a fresh proposal after a retraction, and the rerun shows it."""
     store = Store(tmp_path)
     store.init(["lead", "dev"])
     for name, action in [("verified", "verify"), ("retired", "retract")]:
@@ -85,7 +98,9 @@ def test_search_wires_retracted_eligibility_to_mixed_output(tmp_path):
         kn.append_event(store, curation)
     publish(store, "retired", at="2020-01-03T00:00:00Z")
     data = json.loads(command(tmp_path, "knowledge", "search", "--json", "--", "atlas"))
-    assert "unverified_count" not in data and len(data["lessons"]) == 1
+    assert data["unverified_count"] == 1 and len(data["lessons"]) == 1
+    rerun = command(tmp_path, "knowledge", "search", "--type", "lesson", "--include-uncurated", "--", "atlas")
+    assert "process/retired" in rerun
 
 
 @pytest.mark.parametrize("output", ["search", "status"])
@@ -114,10 +129,11 @@ def test_revised_verified_lesson_is_counted_in_search_and_status(tmp_path, outpu
         assert "1 unverified lesson(s) older than one day" in status
 
 
-def test_hinted_rerun_without_limit_reaches_proposal_behind_five_verified(tmp_path):
+@pytest.mark.parametrize("verified_count", [5, 51])
+def test_hinted_rerun_reaches_last_proposal(tmp_path, verified_count):
     store = Store(tmp_path)
     store.init(["lead", "dev"])
-    for index in range(5):
+    for index in range(verified_count):
         original = publish(store, f"verified-{index}", body="atlas reviewed")
         kn.append_event(
             store,
@@ -133,6 +149,22 @@ def test_hinted_rerun_without_limit_reaches_proposal_behind_five_verified(tmp_pa
     publish(store, "proposal", body="atlas proposal")
     text = command(tmp_path, "knowledge", "search", "--type", "lesson", "--limit", "5", "--", "atlas")
     assert "1 unverified lesson(s) not reviewed" in text
-    assert "remove --limit" in text and "proposal" not in text
-    rerun = command(tmp_path, "knowledge", "search", "--type", "lesson", "--include-uncurated", "--", "atlas")
+    limit = verified_count + 1
+    assert f"--limit {limit}" in text and "proposal" not in text
+    shorter = command(
+        tmp_path,
+        "knowledge",
+        "search",
+        "--type",
+        "lesson",
+        "--include-uncurated",
+        "--limit",
+        str(limit - 1),
+        "--",
+        "atlas",
+    )
+    assert "process/proposal" not in shorter
+    rerun = command(
+        tmp_path, "knowledge", "search", "--type", "lesson", "--include-uncurated", "--limit", str(limit), "--", "atlas"
+    )
     assert "process/proposal" in rerun
