@@ -818,6 +818,28 @@ def test_control_resume_of_a_partial_tagged_broadcast_after_one_member_finished(
     assert _item(store)["issues"] == []
 
 
+def test_dead_letter_requeue_of_completed_tagged_task_is_refused_without_claim(tmp_path, monkeypatch, capsys):
+    from test_dead_letter import _dead_payload, _requeue, _requeue_store
+
+    store = _requeue_store(tmp_path, monkeypatch, False)
+    meta = {"request_id": RID, "work_item": ITEM, "stage": "build"}
+    task = store.send(sender="lead", recipient="beta", kind="task", body="work", meta=meta)
+    store.send(
+        sender="beta",
+        recipient="lead",
+        kind="task-response",
+        body="done",
+        meta={"request_id": RID, "in_reply_to": task.id, "status": "done"},
+    )
+    _dead_payload(store, task)
+    before = {m.id for m in store.valid_messages()}
+    capsys.readouterr()
+    assert _requeue(store, task) == 2
+    assert "fresh request id" in capsys.readouterr().err
+    assert {m.id for m in store.valid_messages()} == before
+    assert store._read_requeue_state("beta", task.id) is None
+
+
 def test_control_dead_letter_requeue_of_a_tagged_copy_after_another_member_finished(tmp_path, monkeypatch):
     """A requeue re-delivers a copy that left the live store: a retry, not a re-ask."""
     from test_dead_letter import _board_request, _dead_payload, _dispatch_copies, _requeue, _requeue_store

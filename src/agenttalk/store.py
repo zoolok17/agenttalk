@@ -4106,12 +4106,13 @@ class Store:
                     allow_reserved_sender=_allow_reserved_sender,
                 )
                 if kind == "task":
-                    from agenttalk import tagged_reask
-
                     task_history = self.valid_messages()
-                    tagged_reask.refuse(
-                        self, cfg, sender, {recipient, *(_reask_audience or ())}, meta, history=task_history
-                    )
+                    if _requeue_source is None:
+                        from agenttalk import tagged_reask
+
+                        tagged_reask.refuse(
+                            self, cfg, sender, {recipient, *(_reask_audience or ())}, meta, history=task_history
+                        )
                 if kind in ("task-response", "review-result"):
                     from agenttalk import threads as _threads
 
@@ -4192,6 +4193,15 @@ class Store:
                     raise PreparedMessageRefused(
                         "The prepared message is missing or has changed while waiting to be published; "
                         f"nothing was published. {cause}; send it again."
+                    )
+                if kind == "task" and _requeue_source is not None:
+                    from agenttalk import tagged_reask
+
+                    self._check_requeue(
+                        _requeue_source, str(cfg.get("session_id") or ""), again_after=previous_requeue
+                    )
+                    tagged_reask.refuse(
+                        self, cfg, sender, {recipient, *(_reask_audience or ())}, meta, history=task_history
                     )
                 claimed = None
                 if _requeue_source is not None:
@@ -5526,11 +5536,9 @@ class Store:
             ) from exc
         return state["requeued_as"]
 
-    def _claim_requeue(self, source: tuple[str, str], new_id: str, session_id: str,
-                       *, again_after: str | None = None, again_reason: str | None = None) -> tuple[str, str, dict]:
-        """Refuse a replay, else record this requeue as claimed before it is published."""
+    def _check_requeue(self, source: tuple[str, str], session_id: str, *, again_after: str | None = None) -> None:
+        """Check the prior requeue without writing a claim."""
         agent, dead_letter_id = source
-        self.requeue_mark_failure = None
         try:
             if again_after is not None and self._requeue_previous(agent, dead_letter_id) != again_after:
                 raise RequeueRefused("the earlier requeue changed while preparing; retry; nothing was published.")
@@ -5542,6 +5550,25 @@ class Store:
             else:
                 if block is not None and again_after is None:
                     raise RequeueRefused(f"{block[0]}; nothing was published.", block[1], again_allowed=True)
+        except OSError as exc:
+            hint = (
+                " If this host refuses file renames (the Codex workspace sandbox on Windows does), the record cannot "
+                "be kept safely here."
+                if isinstance(exc, PermissionError)
+                else ""
+            )
+            raise RequeueStateReadError(
+                f"could not check the earlier copy or update its record ({escape_controls(exc)}); nothing was "
+                f"published and no record was changed.{hint}"
+            ) from exc
+
+    def _claim_requeue(self, source: tuple[str, str], new_id: str, session_id: str,
+                       *, again_after: str | None = None, again_reason: str | None = None) -> tuple[str, str, dict]:
+        """Refuse a replay, else record this requeue as claimed before it is published."""
+        agent, dead_letter_id = source
+        self.requeue_mark_failure = None
+        self._check_requeue(source, session_id, again_after=again_after)
+        try:
             claim = {"requeued_as": new_id, "session_id": session_id, "state": "claimed"}
             if again_after is not None:
                 claim.update(requeued_again=again_reason, requeued_again_after=again_after)
