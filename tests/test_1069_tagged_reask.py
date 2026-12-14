@@ -348,18 +348,10 @@ def test_escaped_live_request_id_still_refuses_tagged_reask(tmp_path):
         store.send(sender="lead", recipient="alpha", kind="task", body="again", meta=meta)
 
 
-def test_unreadable_live_completion_still_refuses_tagged_reask(tmp_path, monkeypatch):
+def test_unreadable_unrelated_message_does_not_block_fresh_task(tmp_path, monkeypatch):
     store = _team(tmp_path)
-    meta = {"request_id": RID, "work_item": ITEM, "stage": "build"}
-    task = store.send(sender="lead", recipient="alpha", kind="task", body="work", meta=meta)
-    answer = store.send(
-        sender="alpha",
-        recipient="lead",
-        kind="task-response",
-        body="done",
-        meta={"request_id": RID, "in_reply_to": task.id, "status": "done"},
-    )
-    unreadable = store.messages_dir / f"{answer.id}.json"
+    note = store.send(sender="lead", recipient="alpha", kind="note", body="unrelated")
+    unreadable = store.messages_dir / f"{note.id}.json"
     actual = Path.read_text
 
     def read(path, *args, **kwargs):
@@ -368,7 +360,31 @@ def test_unreadable_live_completion_still_refuses_tagged_reask(tmp_path, monkeyp
         return actual(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "read_text", read)
-    with pytest.raises(ValueError, match="cannot inspect live history"):
+    task = store.send(sender="lead", recipient="alpha", kind="task", body="work", meta={"request_id": RID})
+    assert task.meta["request_id"] == RID
+
+
+def test_unreadable_opener_with_visible_done_still_refuses(tmp_path, monkeypatch):
+    store = _team(tmp_path)
+    meta = {"request_id": RID, "work_item": ITEM, "stage": "build"}
+    task = store.send(sender="lead", recipient="alpha", kind="task", body="work", meta=meta)
+    store.send(
+        sender="alpha",
+        recipient="lead",
+        kind="task-response",
+        body="done",
+        meta={"request_id": RID, "in_reply_to": task.id, "status": "done"},
+    )
+    unreadable = store.messages_dir / f"{task.id}.json"
+    actual = Path.read_text
+
+    def read(path, *args, **kwargs):
+        if path == unreadable:
+            raise OSError("injected unreadable opener")
+        return actual(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read)
+    with pytest.raises(ValueError, match="fresh request id"):
         store.send(sender="lead", recipient="alpha", kind="task", body="again", meta=meta)
 
 

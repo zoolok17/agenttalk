@@ -4108,13 +4108,7 @@ class Store:
                 if kind == "task":
                     from agenttalk import tagged_reask
 
-                    task_history, _, _, _, scan_failures = self._validated_message_snapshot(collect_problems=False)
-                    if meta.get("request_id") and any(
-                        reason.startswith("cannot read file:") for _, _, reason in scan_failures
-                    ):
-                        raise tagged_reask.TaggedReaskRefused(
-                            "cannot inspect live history; send no task until unreadable messages are resolved"
-                        )
+                    task_history = self.valid_messages()
                     tagged_reask.refuse(
                         self, cfg, sender, {recipient, *(_reask_audience or ())}, meta, history=task_history
                     )
