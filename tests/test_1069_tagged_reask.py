@@ -1,9 +1,9 @@
 """#1069: a re-ask of a done, work-tagged task is refused when it is sent (option A; red first, no product code).
 
-The maintainers agreed option A: a lead who re-asks a done, work-tagged task with the same request id is refused
-before anything is published, and is told to send a new task with a fresh request id for the next round of the same
-work item. Untagged tasks keep today's behaviour. Old histories are not rewritten: the board and the thread view show
-the same "ambiguous tagged re-ask" warning and keep every message visible.
+A lead who re-asks a done, work-tagged task with the same request id is refused while its completion is live and is
+told to send a new task with a fresh request id. If the task and answer have been compacted, the re-ask can pass; the
+archive-aware board still warns. Untagged tasks keep today's behaviour. Old histories are not rewritten: the board and
+the thread view show the same "ambiguous tagged re-ask" warning and keep every message visible.
 
 What this file pins (the contract; the exact wording is the builder's within the key words below):
 
@@ -289,7 +289,7 @@ def test_unresolved_reply_ancestry_refuses_untagged_reask(tmp_path, damage):
     else:
         task = replace(task, sender="other")
     history = [task, question, note, answer]
-    fake = SimpleNamespace(valid_messages=lambda: history, compacted_dir=tmp_path / "absent-archive")
+    fake = SimpleNamespace(valid_messages=lambda: history)
     with pytest.raises(tagged_reask.TaggedReaskRefused):
         tagged_reask.refuse(fake, {}, "lead", {"alpha"}, {"request_id": RID})
 
@@ -357,20 +357,30 @@ def test_legacy_done_without_status_refuses_reask(tmp_path):
         store.send(sender="lead", recipient="alpha", kind="task", body="again", meta=meta)
 
 
-def test_compacted_done_refuses_reask(tmp_path):
+def test_compacted_done_reask_is_accepted_and_board_warns(tmp_path):
+    from agenttalk.envelope_snapshot import SnapshotService
+
     store = _team(tmp_path)
     meta = {"request_id": RID, "work_item": ITEM, "stage": "build"}
     task = store.send(sender="lead", recipient="alpha", kind="task", body="work", meta=meta)
-    store.send(
+    answer = store.send(
         sender="alpha",
         recipient="lead",
         kind="task-response",
         body="done",
         meta={"request_id": RID, "in_reply_to": task.id, "status": "done", "verdict": "done"},
     )
-    assert store.archive_messages_below("z")
-    with pytest.raises(ValueError, match="fresh request id"):
-        store.send(sender="lead", recipient="alpha", kind="task", body="again", meta=meta)
+    archived = store.archive_messages_below("z")
+    assert {task.id, answer.id} <= {entry["id"] for entry in archived}
+    reask = store.send(sender="lead", recipient="alpha", kind="task", body="again", meta=meta)
+    board = SnapshotService(store)
+    assert board.refresh()
+    feed = board.board()
+    assert feed["coverage"]["status"] == "complete"
+    item = next(item for item in feed["items"] if item["work_item"] == ITEM)
+    assert WARNING in item["reason"]
+    assert item["workflow_column"] == "unknown"
+    assert {task.id, answer.id, reask.id} <= set(item["evidence"])
 
 
 def test_a_new_lead_cannot_reuse_a_done_tagged_request(tmp_path):

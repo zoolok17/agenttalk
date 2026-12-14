@@ -22,9 +22,14 @@ Done needs integration evidence recorded by the lead-run `agenttalk board
 verify-merges` (below); task completion alone never means Done. External CI is
 labelled `local checks not tracked`.
 
-A done work-tagged task cannot be asked again of the same member with the same
-request id. Send a new task with a fresh request id for the same work item. Older
-ambiguous tagged re-asks stay Unknown with their messages as evidence.
+A done work-tagged task must not be asked again of the same member with the same
+request id. Send a new task with a fresh request id for the same work item. The
+send-time check only reads live messages: if the done answer has been compacted
+away, it can allow a same-id re-ask. With the default compact
+settings, messages younger than 30 days and the newest 1,000 messages stay live;
+these settings can be changed, and automatic compaction is off by default. The
+board reads compacted history and marks ambiguous tagged re-asks Unknown with their
+messages as evidence when its coverage is complete.
 
 There are at most 100 tagged cards and 256 KiB of UTF-8 JSON, including groups and
 coverage. Overflow omits whole cards, sets `truncated`, and reports known totals

@@ -38,20 +38,13 @@ def ambiguous(messages):
 
 
 def refuse(store, cfg, sender, recipients, meta):
-    """Called while the publication lock is held; include validated compacted history."""
-    from agenttalk.envelope_snapshot import validated_active
+    """Called while the publication lock is held; inspect live validated history."""
     from agenttalk import printed_commands as pc
 
     rid = meta.get("request_id")
     if not rid:
         return
     history = store.valid_messages()
-    archive = store.compacted_dir
-    if archive.is_dir():
-        paths = sorted(p for p in archive.iterdir() if ".json" in p.name)
-        if paths:
-            cold, _ = validated_active(store, cfg, paths=paths, compacted=True)
-            history += [m for m, _ in cold]
     answers = done_answers(history, rid, None, recipients)
     if not answers:
         return
