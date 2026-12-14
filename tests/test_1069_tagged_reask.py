@@ -521,6 +521,86 @@ def test_compacted_done_reask_is_accepted_and_board_warns(tmp_path):
     assert {task.id, answer.id, reask.id} <= set(item["evidence"])
 
 
+@pytest.mark.parametrize("anchor", ["nowhere", "crafted-path"])
+def test_an_anchor_not_in_the_compacted_folder_stays_untraceable(tmp_path, monkeypatch, anchor):
+    """A well-formed id that exists nowhere, and a crafted path whose file exists outside the store, both leave the
+    answer untraceable: the re-ask is refused, and no file outside the compacted folder is looked at."""
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from agenttalk import tagged_reask
+
+    store = _team(tmp_path / "store")
+    task = store.send(sender="lead", recipient="alpha", kind="task", body="work", meta={"request_id": RID})
+    note = store.send(
+        sender="lead", recipient="alpha", kind="note", body="detail", meta={"request_id": RID, "in_reply_to": task.id}
+    )
+    answer = store.send(
+        sender="alpha",
+        recipient="lead",
+        kind="task-response",
+        body="done",
+        meta={"request_id": RID, "in_reply_to": note.id, "status": "done"},
+    )
+    if anchor == "nowhere":
+        target = store_mod._new_id()
+        assert store_mod._ID_RE.fullmatch(target)
+        expected = [store.compacted_dir / f"{target}.json"]
+    else:
+        target = "../../../../evil"
+        evil = tmp_path / "evil.json"
+        evil.write_text(json.dumps(task.to_dict()), encoding="utf-8")
+        assert (store.compacted_dir / f"{target}.json").resolve() == evil.resolve()
+        expected = []
+    note = replace(note, meta={"request_id": RID, "in_reply_to": target})
+    looked = []
+    actual = Path.is_file
+
+    def is_file(path, *args, **kwargs):
+        looked.append(path)
+        return actual(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "is_file", is_file)
+    fake = SimpleNamespace(valid_messages=lambda: [task, note, answer], compacted_dir=store.compacted_dir)
+    with pytest.raises(tagged_reask.TaggedReaskRefused):
+        tagged_reask.refuse(fake, {}, "lead", {"alpha"}, {"request_id": RID})
+    assert looked == expected
+
+
+@pytest.mark.parametrize("tagged", [False, True])
+def test_an_error_checking_the_compacted_folder_fails_closed(tmp_path, monkeypatch, tagged):
+    """If the compacted-folder check itself fails (for example access denied), the link counts as untraceable: the
+    normal refusal, not a raw file error, and nothing is published."""
+    store = _team(tmp_path)
+    meta = {"request_id": RID}
+    if tagged:
+        meta.update({"work_item": ITEM, "stage": "build"})
+    task = store.send(sender="lead", recipient="alpha", kind="task", body="work", meta=meta)
+    store.send(
+        sender="alpha",
+        recipient="lead",
+        kind="task-response",
+        body="done",
+        meta={"request_id": RID, "in_reply_to": task.id, "status": "done"},
+    )
+    store.compacted_dir.mkdir(parents=True, exist_ok=True)
+    compacted = store.compacted_dir / f"{task.id}.json"
+    (store.messages_dir / f"{task.id}.json").replace(compacted)
+    actual = Path.is_file
+
+    def is_file(path, *args, **kwargs):
+        if path == compacted:
+            raise PermissionError("injected: access denied")
+        return actual(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "is_file", is_file)
+    before = sorted(p.name for p in store.messages_dir.glob("*.json"))
+    with pytest.raises(ValueError) as caught:
+        store.send(sender="lead", recipient="alpha", kind="task", body="again", meta=meta)
+    _assert_refusal(str(caught.value), RID)
+    assert sorted(p.name for p in store.messages_dir.glob("*.json")) == before
+
+
 def test_a_new_lead_cannot_reuse_a_done_tagged_request(tmp_path):
     store = _team(tmp_path, seats=("lead", "newlead", "alpha"))
     meta = {"request_id": RID, "work_item": ITEM, "stage": "build"}
@@ -876,6 +956,37 @@ def test_dead_letter_requeue_of_completed_tagged_task_is_refused_without_claim(t
     assert "fresh request id" in capsys.readouterr().err
     assert {m.id for m in store.valid_messages()} == before
     assert store._read_requeue_state("beta", task.id) is None
+
+
+def test_repeat_requeue_after_its_copy_finished_and_died_gives_the_repeat_refusal(tmp_path, monkeypatch, capsys):
+    """Round 9: requeueing the same dead letter twice is refused as a repeat (#706), and that refusal wins over this
+    file's, even when the first copy was answered done and then dead-lettered too. Only the read-only repeat check
+    that runs before this file's check decides that here."""
+    from test_dead_letter import _dead_payload, _requeue, _requeue_store
+
+    store = _requeue_store(tmp_path, monkeypatch, False)
+    meta = {"request_id": RID, "work_item": ITEM, "stage": "build"}
+    task = store.send(sender="lead", recipient="beta", kind="task", body="work", meta=meta)
+    _dead_payload(store, task)
+    assert _requeue(store, task) == 0
+    copy = next(m for m in store.messages_for("beta") if m.meta.get("requeued_from") == task.id)
+    store.send(
+        sender="beta",
+        recipient="lead",
+        kind="task-response",
+        body="done",
+        meta={"request_id": RID, "in_reply_to": copy.id, "status": "done"},
+    )
+    _dead_payload(store, copy)
+    before = {m.id for m in store.valid_messages()}
+    record = store._read_requeue_state("beta", task.id)
+    capsys.readouterr()
+    assert _requeue(store, task) == 2
+    err = capsys.readouterr().err
+    assert "already requeued" in err and copy.id in err, err
+    assert "fresh request id" not in err, err
+    assert {m.id for m in store.valid_messages()} == before
+    assert store._read_requeue_state("beta", task.id) == record
 
 
 def test_control_dead_letter_requeue_of_a_tagged_copy_after_another_member_finished(tmp_path, monkeypatch):
