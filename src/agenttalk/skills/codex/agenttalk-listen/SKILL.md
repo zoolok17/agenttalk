@@ -311,6 +311,13 @@ above.
   read as the term; quote a term that contains spaces or shell characters.
   One retry is allowed, only when the first search found nothing, with a
   different word.
+- A hint is not a finding; zero verified results plus a hint still permits the one retry.
+- When a search prints an unverified hint, you may run its named rerun once with exactly its --limit;
+  it is not a new search and does not use the retry.
+- In the reply, use trial self-report: hint=yes|no; reran=yes|no; relevant=yes|no; cited=yes|no.
+  Put it at the end of the reply: hint means the first search printed the hint; reran means its rerun
+  ran; relevant means that rerun showed an unreviewed lesson relevant to this task; cited means such
+  a lesson appears in lessons_used. If no lookup ran or it failed, write trial self-report: unavailable.
 - Do it once per task. Do not repeat onboarding every turn and do not search
   until you have something specific to look for. Skip it for trivial turns
   (an acknowledgement, a status question).
@@ -328,9 +335,11 @@ above.
   with `python -I -m agenttalk knowledge search --domain <domain> --key <key> --type lesson
   --limit 1 --json -- <key>` (domain and key from the hit's `domain/key`;
   `--key` makes it return exactly that lesson, so other lessons that mention
-  the key cannot crowd it out). That read is not a new search and never
-  replaces the one lookup; if it fails or returns nothing, treat the hit as
-  unread. If `AGENTTALK_PY` is set, use it in place of `python` for this read too,
+  the key cannot crowd it out). For a hit found with `--include-uncurated`,
+  add `--include-uncurated` before `--` in the full-read command. That read is
+  not a new search and never replaces the one lookup; if it fails or returns
+  nothing, treat the hit as unread.
+  If `AGENTTALK_PY` is set, use it in place of `python` for this read too,
   as in the invocation rules above.
 - Keep three outcomes distinct in the reply: **nothing found**, **lookup
   failed** (say so; never report a failure as "found nothing"), and **read
