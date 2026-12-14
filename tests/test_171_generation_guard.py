@@ -10,6 +10,8 @@ still gets through.
 import contextlib
 import threading
 
+import pytest
+
 from agenttalk.store import LockContention, Store
 
 STALL_CAP = 30.0  # seconds; bounds the test if the stalled read is never released
@@ -69,19 +71,46 @@ def test_a_stalled_message_read_inside_the_guard_does_not_block_another_sender(t
     assert sorted(m.body for m in store.messages_for("beta")) == ["before", "first", "second"]
 
 
-def test_sends_to_a_new_store_read_no_message_file(tmp_path, monkeypatch):
+def test_sends_to_a_new_store_read_no_message_file_inside_the_guard(tmp_path, monkeypatch):
     store = Store(tmp_path)
     store.init(["alpha", "beta"])
-    reads = []
+    held = []
+    reads_inside = []
+    guard = Store._lock_generation_guard
     read_all = Store.valid_messages
 
+    @contextlib.contextmanager
+    def watched_guard(self, lock, *, deadline, poll, what):
+        with guard(self, lock, deadline=deadline, poll=poll, what=what) as fd:
+            held.append(None)
+            try:
+                yield fd
+            finally:
+                held.pop()
+
     def counted_read_all(self):
-        reads.append(None)
+        if held:
+            reads_inside.append(None)
         return read_all(self)
 
+    monkeypatch.setattr(Store, "_lock_generation_guard", watched_guard)
     monkeypatch.setattr(Store, "valid_messages", counted_read_all)
     store.send(sender="alpha", recipient="beta", body="first")  # no publication order and no message yet
     store.send(sender="alpha", recipient="beta", body="second")
-    assert reads == []
+    assert reads_inside == []
     monkeypatch.undo()
     assert [m.body for m in store.messages_for("beta")] == ["first", "second"]
+
+
+def test_a_send_into_a_store_with_a_corrupt_ordered_message_publishes_nothing(tmp_path):
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    first = store.send(sender="alpha", recipient="beta", body="first")  # now listed in the publication order
+    (store.messages_dir / f"{first.id}.json").write_bytes(b"\xff")  # no longer valid UTF-8
+    order_before = store._message_publication_order_path.read_bytes()
+
+    with pytest.raises(UnicodeDecodeError):
+        store.send(sender="alpha", recipient="beta", body="second")
+
+    assert sorted(p.name for p in store.messages_dir.iterdir()) == [f"{first.id}.json"]
+    assert store._message_publication_order_path.read_bytes() == order_before

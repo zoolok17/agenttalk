@@ -4094,6 +4094,10 @@ class Store:
                 msg.to_dict(), key, key_id=project_id,
             )
             msg = Message.from_dict(signed_dict)
+        # A message file that is no longer valid UTF-8 makes this full read raise, as the normal readers do, so the
+        # send stops before publishing anything. It runs before the publication lock (#171): under the lock every
+        # waiting sender paid for every other sender's full read.
+        self.valid_messages()
         path = self.messages_dir / f"{msg.id}.json"
         payload = json.dumps(msg.to_dict(), indent=2, ensure_ascii=False)
         pending = self.messages_dir / f".{msg.id}.{uuid.uuid4().hex}.pending"
