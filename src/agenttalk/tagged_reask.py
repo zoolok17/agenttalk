@@ -57,15 +57,24 @@ def refuse(store, cfg, sender, recipients, meta):
         return
     openers = [m for m in history if m.kind == "task" and m.recipient in recipients and m.meta.get("request_id") == rid]
     tagged = "work_item" in meta or any("work_item" in m.meta for m in openers)
-    missing = any(
-        not any(
-            o.sender == answer.recipient
-            and o.recipient == answer.sender
-            and (not answer.meta.get("in_reply_to") or o.id == answer.meta["in_reply_to"])
-            for o in openers
-        )
-        for answer in answers
-    )
+    by_id = {m.id: m for m in history if m.meta.get("request_id") == rid}
+
+    def has_opener(answer):
+        anchor = answer.meta.get("in_reply_to")
+        if not anchor:
+            return any(o.sender == answer.recipient and o.recipient == answer.sender for o in openers)
+        seen = set()
+        while isinstance(anchor, str) and anchor and anchor not in seen:
+            seen.add(anchor)
+            message = by_id.get(anchor)
+            if message is None:
+                return False
+            if message.kind == "task":
+                return message.sender == answer.recipient and message.recipient == answer.sender
+            anchor = message.meta.get("in_reply_to")
+        return False
+
+    missing = any(not has_opener(answer) for answer in answers)
     if tagged or missing:
         raise TaggedReaskRefused(
             f"request {pc.meta_text(rid)} was completed; send a new task with a fresh request id for the same work item"

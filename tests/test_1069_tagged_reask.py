@@ -214,6 +214,106 @@ def _seed_reask(store: Store, original: Message, body: str = "again") -> Message
 # ---------------------------------------------------------------- (1) the re-ask is refused at sending
 
 
+@pytest.mark.parametrize("tagged", [False, True])
+def test_reask_after_done_replying_to_clarification(tmp_path, tagged):
+    store = _team(tmp_path)
+    meta = {"request_id": RID}
+    if tagged:
+        meta.update({"work_item": ITEM, "stage": "build"})
+    task = store.send(sender="lead", recipient="alpha", kind="task", body="work", meta=meta)
+    question = store.send(
+        sender="alpha",
+        recipient="lead",
+        kind="question",
+        body="which?",
+        meta={"request_id": RID, "in_reply_to": task.id},
+    )
+    note = store.send(
+        sender="lead",
+        recipient="alpha",
+        kind="note",
+        body="this one",
+        meta={"request_id": RID, "in_reply_to": question.id},
+    )
+    answer = store.send(
+        sender="alpha",
+        recipient="lead",
+        kind="task-response",
+        body="done",
+        meta={"request_id": RID, "in_reply_to": note.id, "status": "done"},
+    )
+    assert threads.terminal_responses(store.valid_messages(), "lead")[RID] == (task, answer)
+    if tagged:
+        with pytest.raises(ValueError, match="fresh request id"):
+            store.send(sender="lead", recipient="alpha", kind="task", body="again", meta={"request_id": RID})
+    else:
+        store.send(sender="lead", recipient="alpha", kind="task", body="again", meta={"request_id": RID})
+        assert _state(store, "alpha", RID) == "owed-inbound"
+
+
+@pytest.mark.parametrize("damage", ["missing", "other-request", "cycle", "wrong-pair"])
+def test_unresolved_reply_ancestry_refuses_untagged_reask(tmp_path, damage):
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from agenttalk import tagged_reask
+
+    store = _team(tmp_path)
+    task = store.send(sender="lead", recipient="alpha", kind="task", body="work", meta={"request_id": RID})
+    question = store.send(
+        sender="alpha",
+        recipient="lead",
+        kind="question",
+        body="which?",
+        meta={"request_id": RID, "in_reply_to": task.id},
+    )
+    note = store.send(
+        sender="lead",
+        recipient="alpha",
+        kind="note",
+        body="this one",
+        meta={"request_id": RID, "in_reply_to": question.id},
+    )
+    answer = store.send(
+        sender="alpha",
+        recipient="lead",
+        kind="task-response",
+        body="done",
+        meta={"request_id": RID, "in_reply_to": note.id, "status": "done"},
+    )
+    if damage == "missing":
+        note = replace(note, meta={"request_id": RID, "in_reply_to": "absent"})
+    elif damage == "other-request":
+        question = replace(question, meta={"request_id": "other", "in_reply_to": task.id})
+    elif damage == "cycle":
+        question = replace(question, meta={"request_id": RID, "in_reply_to": note.id})
+    else:
+        task = replace(task, sender="other")
+    history = [task, question, note, answer]
+    fake = SimpleNamespace(valid_messages=lambda: history, compacted_dir=tmp_path / "absent-archive")
+    with pytest.raises(tagged_reask.TaggedReaskRefused):
+        tagged_reask.refuse(fake, {}, "lead", {"alpha"}, {"request_id": RID})
+
+
+def test_unreadable_reply_ancestor_refuses_untagged_reask(tmp_path):
+    store = _team(tmp_path)
+    task = store.send(sender="lead", recipient="alpha", kind="task", body="work", meta={"request_id": RID})
+    note = store.send(
+        sender="lead", recipient="alpha", kind="note", body="detail", meta={"request_id": RID, "in_reply_to": task.id}
+    )
+    store.send(
+        sender="alpha",
+        recipient="lead",
+        kind="task-response",
+        body="done",
+        meta={"request_id": RID, "in_reply_to": note.id, "status": "done"},
+    )
+    (store.messages_dir / f"{note.id}.json").write_text("{broken", encoding="utf-8")
+    before = sorted(p.name for p in store.messages_dir.glob("*.json"))
+    with pytest.raises(ValueError, match="fresh request id"):
+        store.send(sender="lead", recipient="alpha", kind="task", body="again", meta={"request_id": RID})
+    assert sorted(p.name for p in store.messages_dir.glob("*.json")) == before
+
+
 def test_tagged_reask_after_done_is_refused_and_publishes_nothing(tmp_path, capsys):
     """Red today: the second tagged send succeeds; the board then reports ambiguous openers with two done
     obligations while the thread view reopens the task (the failure message shows both)."""
