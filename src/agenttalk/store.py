@@ -4108,7 +4108,16 @@ class Store:
                 if kind == "task":
                     from agenttalk import tagged_reask
 
-                    tagged_reask.refuse(self, cfg, sender, {recipient, *(_reask_audience or ())}, meta)
+                    task_history, _, _, _, scan_failures = self._validated_message_snapshot(collect_problems=False)
+                    if meta.get("request_id") and any(
+                        reason.startswith("cannot read file:") for _, _, reason in scan_failures
+                    ):
+                        raise tagged_reask.TaggedReaskRefused(
+                            "cannot inspect live history; send no task until unreadable messages are resolved"
+                        )
+                    tagged_reask.refuse(
+                        self, cfg, sender, {recipient, *(_reask_audience or ())}, meta, history=task_history
+                    )
                 if kind in ("task-response", "review-result"):
                     from agenttalk import threads as _threads
 
@@ -4199,7 +4208,7 @@ class Store:
                     )
                 self._reserve_message_publication_sequence(
                     msg.id,
-                    self.valid_messages(),
+                    task_history if kind == "task" else self.valid_messages(),
                 )
                 try:
                     os.replace(pending, path)

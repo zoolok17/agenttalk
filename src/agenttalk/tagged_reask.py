@@ -37,14 +37,15 @@ def ambiguous(messages):
     return sorted(set(evidence))
 
 
-def refuse(store, cfg, sender, recipients, meta):
+def refuse(store, cfg, sender, recipients, meta, *, history=None):
     """Called while the publication lock is held; inspect live validated history."""
     from agenttalk import printed_commands as pc
 
     rid = meta.get("request_id")
     if not rid:
         return
-    history = store.valid_messages()
+    if history is None:
+        history = store.valid_messages()
     answers = done_answers(history, rid, None, recipients)
     if not answers:
         return

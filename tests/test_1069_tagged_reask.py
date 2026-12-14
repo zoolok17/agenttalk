@@ -314,6 +314,64 @@ def test_unreadable_reply_ancestor_refuses_untagged_reask(tmp_path):
     assert sorted(p.name for p in store.messages_dir.glob("*.json")) == before
 
 
+def test_task_reuses_one_locked_history_scan(tmp_path, monkeypatch):
+    store = _team(tmp_path)
+    scans = []
+    actual = store._validated_message_snapshot
+
+    def counted(*args, **kwargs):
+        scans.append(True)
+        return actual(*args, **kwargs)
+
+    monkeypatch.setattr(store, "_validated_message_snapshot", counted)
+    store.send(
+        sender="lead", recipient="alpha", kind="task", body="work", meta={"request_id": RID, "epoch_at_send": None}
+    )
+    assert len(scans) == 1
+
+
+def test_escaped_live_request_id_still_refuses_tagged_reask(tmp_path):
+    store = _team(tmp_path)
+    meta = {"request_id": RID, "work_item": ITEM, "stage": "build"}
+    task = store.send(sender="lead", recipient="alpha", kind="task", body="work", meta=meta)
+    answer = store.send(
+        sender="alpha",
+        recipient="lead",
+        kind="task-response",
+        body="done",
+        meta={"request_id": RID, "in_reply_to": task.id, "status": "done"},
+    )
+    for message in (task, answer):
+        path = store.messages_dir / f"{message.id}.json"
+        path.write_text(path.read_text(encoding="utf-8").replace(RID, r"\u0074" + RID[1:]), encoding="utf-8")
+    with pytest.raises(ValueError, match="fresh request id"):
+        store.send(sender="lead", recipient="alpha", kind="task", body="again", meta=meta)
+
+
+def test_unreadable_live_completion_still_refuses_tagged_reask(tmp_path, monkeypatch):
+    store = _team(tmp_path)
+    meta = {"request_id": RID, "work_item": ITEM, "stage": "build"}
+    task = store.send(sender="lead", recipient="alpha", kind="task", body="work", meta=meta)
+    answer = store.send(
+        sender="alpha",
+        recipient="lead",
+        kind="task-response",
+        body="done",
+        meta={"request_id": RID, "in_reply_to": task.id, "status": "done"},
+    )
+    unreadable = store.messages_dir / f"{answer.id}.json"
+    actual = Path.read_text
+
+    def read(path, *args, **kwargs):
+        if path == unreadable:
+            raise OSError("injected unreadable message")
+        return actual(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read)
+    with pytest.raises(ValueError, match="cannot inspect live history"):
+        store.send(sender="lead", recipient="alpha", kind="task", body="again", meta=meta)
+
+
 def test_tagged_reask_after_done_is_refused_and_publishes_nothing(tmp_path, capsys):
     """Red today: the second tagged send succeeds; the board then reports ambiguous openers with two done
     obligations while the thread view reopens the task (the failure message shows both)."""
