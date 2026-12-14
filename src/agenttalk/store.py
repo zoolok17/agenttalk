@@ -4107,12 +4107,6 @@ class Store:
                 )
                 if kind == "task":
                     task_history = self.valid_messages()
-                    if _requeue_source is None:
-                        from agenttalk import tagged_reask
-
-                        tagged_reask.refuse(
-                            self, cfg, sender, {recipient, *(_reask_audience or ())}, meta, history=task_history
-                        )
                 if kind in ("task-response", "review-result"):
                     from agenttalk import threads as _threads
 
@@ -4194,15 +4188,25 @@ class Store:
                         "The prepared message is missing or has changed while waiting to be published; "
                         f"nothing was published. {cause}; send it again."
                     )
-                if kind == "task" and _requeue_source is not None:
+                if kind == "task":
                     from agenttalk import tagged_reask
 
-                    self._check_requeue(
-                        _requeue_source, str(cfg.get("session_id") or ""), again_after=previous_requeue
-                    )
-                    tagged_reask.refuse(
-                        self, cfg, sender, {recipient, *(_reask_audience or ())}, meta, history=task_history
-                    )
+                    if _requeue_source is not None:
+                        self._check_requeue(
+                            _requeue_source, str(cfg.get("session_id") or ""), again_after=previous_requeue
+                        )
+                    try:
+                        tagged_reask.refuse(
+                            self, cfg, sender, {recipient, *(_reask_audience or ())}, meta, history=task_history
+                        )
+                    except tagged_reask.TaggedReaskRefused:
+                        # Keep existing order-integrity refusals ahead of the new guard without reserving a sequence.
+                        order = self._read_message_publication_order()
+                        if (order is not None and msg.id in order["messages"]) or any(
+                            existing.id == msg.id for existing in task_history
+                        ):
+                            raise ValueError("message id already has a durable publication order") from None
+                        raise
                 claimed = None
                 if _requeue_source is not None:
                     claimed = self._claim_requeue(
