@@ -58,6 +58,8 @@ def _parse(meta):
 
 
 def _request(rid, copies, responses, running, descends, parse=True):
+    from agenttalk import tagged_reask
+
     first, meta = copies[0], copies[0].meta
     openers = sorted(c.id for c in copies)
     req = {"request_id": rid, "kind": first.kind, "requester": first.sender, "openers": openers,
@@ -67,7 +69,8 @@ def _request(rid, copies, responses, running, descends, parse=True):
            "external": False, "policy": None, "disagreement": None}
     if (any(work_tags.opener_fields(c) != work_tags.opener_fields(first) for c in copies)
             or len({c.recipient for c in copies}) != len(copies)):
-        req["issues"].append(("ambiguous fan-out openers", openers))
+        evidence = tagged_reask.ambiguous(copies + responses)
+        req["issues"].append((tagged_reask.WARNING, evidence) if evidence else ("ambiguous fan-out openers", openers))
     if not parse:
         return req
     try:
@@ -87,6 +90,10 @@ def _request(rid, copies, responses, running, descends, parse=True):
               "verdict": None, "issue": None, "accepted": False, "holds": [], "hold_heads": {}, "hold_open": False,
               "running": (copy.recipient, rid) in running, "reply": None,
               "vendor": vendors.get(copy.recipient, "unverified")}
+        if any(reason == tagged_reask.WARNING and copy.id in ids for reason, ids in req["issues"]):
+            ob["state"] = "unknown"
+            req["obligations"].append(ob)
+            continue
         terminal = []
         for reply in responses:
             event = None if reply.kind == "rescind" else _classify_event(

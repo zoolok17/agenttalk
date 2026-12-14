@@ -139,6 +139,10 @@ def _opener(messages, request_id):
     first = matches[0]
     if (any(opener_fields(m) != opener_fields(first) for m in matches)
             or len({m.recipient for m in matches}) != len(matches)):
+        from agenttalk import tagged_reask
+
+        if tagged_reask.ambiguous([m for m in messages if m.meta.get("request_id") == request_id]):
+            raise ValueError(tagged_reask.WARNING)
         raise ValueError("work reference has ambiguous openers")
     return matches
 

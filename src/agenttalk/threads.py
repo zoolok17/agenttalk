@@ -180,6 +180,7 @@ class Thread:
     # produced by `_derive_next`: reply | read-reply | await-reply | answer-operator.
     next_owner: str | list[str] | None = None
     next_action: str | None = None
+    warning: str | None = None
 
     def to_dict(self) -> dict:
         d = {
@@ -233,6 +234,8 @@ class Thread:
         # `threads`/`sync --json` is done at the CLI layer (WP03/T015), which
         # also owns the additivity gate tests — keeping the shape change in one
         # place. Read `t.next_owner` / `t.next_action` off the Thread directly.
+        if self.warning:
+            d["warning"] = self.warning
         return d
 
 
@@ -740,6 +743,10 @@ def terminal_responses(messages: list[Message], requester: str, *,
     retired = retired or set()
     found: dict[str, tuple[Message, Message]] = {}
     for rid, group in groups.items():
+        from agenttalk import tagged_reask
+
+        if tagged_reask.ambiguous(group):
+            continue
         bcast = [m for m in group if m.kind == "question" and (m.meta or {}).get("broadcast_id")]
         if bcast:
             if bcast[0].sender != requester or _find_superseding_rescind(
@@ -986,6 +993,10 @@ def derive_threads(
     # the assembled rows (covers pairwise AND broadcast) — a pure projection of
     # state, so it cannot affect any derivation above.
     for t in threads:
+        from agenttalk import tagged_reask
+
+        if tagged_reask.ambiguous(groups[t.request_id]):
+            t.warning = tagged_reask.WARNING
         t.next_action, t.next_owner = _derive_next(t, agent, retired)
 
     # Stable, useful ordering: actionable first (by the ACTIONABLE_STATES
