@@ -7279,57 +7279,67 @@ def _lane_rebind_pending_delivery(
 
 
 def _lane_rollback_pending_delivery(
-        store, lane_id: str, pending: dict) -> tuple[str, list[str]]:
-    """Restore the active lane, or retain a recoverable HOLD if that would overlap."""
+        store, lane_id: str, pending: dict, data: dict) -> tuple[str, list[str]]:
+    """Restore the active lane, or retain a recoverable HOLD, under the config lock."""
     lane_snapshot = pending.get("lane_snapshot")
     if not isinstance(lane_snapshot, dict) or lane_snapshot.get("status") != lane_mod.STATUS_ACTIVE:
         raise lane_mod.LaneError("pending delivery cannot restore its active lane snapshot")
-    with store._config_lock():
-        data = lane_mod.load_lanes(store)
-        latest = (data.get("lanes") or {}).get(lane_id)
-        current_pending = latest.get("publish_pending") if isinstance(latest, dict) else None
-        if (not isinstance(latest, dict) or not isinstance(current_pending, dict)
-                or not _lane_transaction_matches(latest, current_pending)):
-            raise lane_mod.LaneError("lane transaction changed before terminal rollback")
-        if (current_pending.get("terminal_rebind_nonce")
-                != pending.get("terminal_rebind_nonce")):
-            return "bound", []
-        conflicts = lane_mod.reservation_conflicts(data, lane_snapshot, exclude=lane_id)
-        if conflicts:
-            previous_hold = current_pending.get("terminal_hold")
-            held_at = previous_hold.get("held_at") \
-                if isinstance(previous_hold, dict) else None
-            hold = {
-                "code": "terminal_rollback_overlap",
-                "detail": (
-                    "restoring the original ACTIVE lane would overlap lanes assigned "
-                    "after provisional delivery"
-                ),
-                "conflicting_lane_ids": conflicts,
-                "held_at": held_at if isinstance(held_at, str) else _iso_now(),
-            }
-            current_pending = dict(current_pending)
-            current_pending["terminal_hold"] = hold
-            latest["publish_pending"] = current_pending
-            latest["terminal_hold"] = hold
-            lane_mod.save_lanes(store, data)
-            return "held", conflicts
-        data["lanes"][lane_id] = dict(lane_snapshot)
+    latest = (data.get("lanes") or {}).get(lane_id)
+    current_pending = latest.get("publish_pending") if isinstance(latest, dict) else None
+    if (not isinstance(latest, dict) or not isinstance(current_pending, dict)
+            or not _lane_transaction_matches(latest, current_pending)
+            or not _lane_transaction_matches(latest, pending)):
+        raise lane_mod.LaneError("lane transaction changed before terminal rollback")
+    if current_pending.get("terminal_rebind_nonce") != pending.get("terminal_rebind_nonce"):
+        return "bound", []
+    conflicts = lane_mod.reservation_conflicts(data, lane_snapshot, exclude=lane_id)
+    if conflicts:
+        previous_hold = current_pending.get("terminal_hold")
+        held_at = previous_hold.get("held_at") if isinstance(previous_hold, dict) else None
+        hold = {
+            "code": "terminal_rollback_overlap",
+            "detail": (
+                "restoring the original ACTIVE lane would overlap lanes assigned "
+                "after provisional delivery"
+            ),
+            "conflicting_lane_ids": conflicts,
+            "held_at": held_at if isinstance(held_at, str) else _iso_now(),
+        }
+        current_pending = dict(current_pending)
+        current_pending["terminal_hold"] = hold
+        latest["publish_pending"] = current_pending
+        latest["terminal_hold"] = hold
         lane_mod.save_lanes(store, data)
+        return "held", conflicts
+    data["lanes"][lane_id] = dict(lane_snapshot)
+    lane_mod.save_lanes(store, data)
     return "restored", []
 
 
 def _lane_abort_terminal_binding(
         store, lane_id: str, pending: dict, *, artifact: Path | None = None) -> list[str]:
-    if artifact is not None and artifact.exists():
-        _lane_quarantine_rejected_final(store, artifact)
-    rollback, conflicts = _lane_rollback_pending_delivery(store, lane_id, pending)
+    with store._config_lock():
+        data = lane_mod.load_lanes(store)
+        latest = (data.get("lanes") or {}).get(lane_id)
+        if isinstance(latest, dict):
+            lane_mod.require_row_identity(lane_id, latest)
+        current = latest.get("publish_pending") if isinstance(latest, dict) else None
+        if (not isinstance(latest, dict) or not isinstance(current, dict)
+                or not _lane_transaction_matches(latest, current)
+                or not _lane_transaction_matches(latest, pending)):
+            raise lane_mod.LaneError("lane transaction changed before terminal rollback")
+        if current.get("terminal_rebind_nonce") != pending.get("terminal_rebind_nonce"):
+            raise lane_mod.LaneError("lane terminal binding changed before the stale transaction could be rolled back")
+        snapshot = pending.get("lane_snapshot")
+        if not isinstance(snapshot, dict) or snapshot.get("status") != lane_mod.STATUS_ACTIVE:
+            raise lane_mod.LaneError("pending delivery cannot restore its active lane snapshot")
+        if artifact is not None and artifact.exists():
+            _lane_quarantine_rejected_final(store, artifact)
+        rollback, conflicts = _lane_rollback_pending_delivery(store, lane_id, pending, data)
+        if rollback == "bound":
+            raise lane_mod.LaneError("lane terminal binding changed before the stale transaction could be rolled back")
     if rollback == "restored":
         _lane_remove_prepared(store, pending)
-    elif rollback == "bound":
-        raise lane_mod.LaneError(
-            "lane terminal binding changed before the stale transaction could be rolled back"
-        )
     return conflicts
 
 
@@ -7508,13 +7518,12 @@ def _lane_recover_delivery(
             final = None
         if final is not None:
             return "committed", []
-    if final_candidate is not None and final_candidate.exists():
-        quarantined_final = _lane_quarantine_rejected_final(store, final_candidate)
-
     restored = _lane_recovery_active_snapshot(observed)
     with store._config_lock():
         data = lane_mod.load_lanes(store)
         current = (data.get("lanes") or {}).get(lane_id)
+        if isinstance(current, dict):
+            lane_mod.require_row_identity(lane_id, current)
         if not isinstance(current, dict) or lane_mod.fingerprint(current) != expected:
             suffix = (
                 f"; rejected final was quarantined at {quarantined_final}"
@@ -7523,6 +7532,8 @@ def _lane_recover_delivery(
             raise lane_mod.LaneError(
                 f"lane changed while preparing recovery; retry{suffix}"
             )
+        if final_candidate is not None and final_candidate.exists():
+            quarantined_final = _lane_quarantine_rejected_final(store, final_candidate)
         conflicts = lane_mod.reservation_conflicts(data, restored, exclude=lane_id)
         if conflicts:
             hold = {
@@ -11074,10 +11085,13 @@ def cmd_lead_routine(args: argparse.Namespace) -> int:
         events, _ = kn.read_events(store)
         error = None
         unverified = None
+        registry_config = store.load_config()
         try:
-            registry = _load_domain_registry(store)
-        except (dom.DomainError, UnicodeDecodeError) as exc:
-            error = " ".join(str(exc).splitlines())
+            registry = dom.load_registry(store.dir / dom.FILENAME, registry_config)
+        except (ValueError, TypeError, RecursionError) as exc:
+            error = pc.line(str(exc))
+            if len(error) > 160:
+                error = error[:37] + "..." + error[-120:]
         else:
             unverified = kn.unverified_lesson_count(
                 kn.resolve_views(events), domains=registry.data.get("domains") or {},
