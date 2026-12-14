@@ -66,7 +66,11 @@ def refuse(store, cfg, sender, recipients, meta, *, history=None):
                 from agenttalk.store import _ID_RE
 
                 if anchor not in live_ids and _ID_RE.fullmatch(anchor):
-                    if (store.compacted_dir / f"{anchor}.json").is_file():
+                    try:
+                        compacted = (store.compacted_dir / f"{anchor}.json").is_file()
+                    except OSError:
+                        compacted = False  # cannot tell: untraceable, so refuse
+                    if compacted:
                         return None
                 return False
             if message.kind == "task":
