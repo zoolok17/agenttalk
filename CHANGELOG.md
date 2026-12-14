@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A damaged knowledge-area list no longer stops the lead's status command (#1093).** Before, if the team's domain list file had been edited by hand into an unusable state (for example an owner name with a space, a list where one word belongs, or extremely deep nesting), `agenttalk lead-routine status` stopped with an error and showed nothing, because the unverified-lesson count added in #1023 could not be worked out. Now it shows the lead's routine record as before, plus one short line saying the lesson count is unavailable and why. Other commands that read the domain list behave as before.
+
 - **A damaged lane record is kept intact during delivery recovery (#996).** Before, a late change to its ID could be silently undone or move delivery evidence. Now the operation refuses the damaged record before changing it or moving the evidence, so a person can repair the record and retry.
 
 - **A partial broadcast resumes the right batch (#1053).** Before, a partly sent review request after a cancelled task could be reported complete, leaving its missing copies unsent. Now the one live incomplete batch resumes; if more than one has missing active recipients, resume refuses and sends nothing. With a cancelled incomplete task or review request and no live batch under the id, resume now refuses with exit 3 instead of re-sending an earlier question copy. A complete live batch still reports exit 0 even if a cancelled partial question shares its id.

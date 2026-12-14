@@ -11083,10 +11083,13 @@ def cmd_lead_routine(args: argparse.Namespace) -> int:
         events, _ = kn.read_events(store)
         error = None
         unverified = None
+        registry_config = store.load_config()
         try:
-            registry = _load_domain_registry(store)
-        except (dom.DomainError, UnicodeDecodeError) as exc:
-            error = " ".join(str(exc).splitlines())
+            registry = dom.load_registry(store.dir / dom.FILENAME, registry_config)
+        except (ValueError, TypeError, RecursionError) as exc:
+            error = pc.line(str(exc))
+            if len(error) > 160:
+                error = error[:37] + "..." + error[-120:]
         else:
             unverified = kn.unverified_lesson_count(
                 kn.resolve_views(events), domains=registry.data.get("domains") or {},
