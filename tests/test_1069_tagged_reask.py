@@ -364,6 +364,32 @@ def test_unreadable_unrelated_message_does_not_block_fresh_task(tmp_path, monkey
     assert task.meta["request_id"] == RID
 
 
+def test_unreadable_done_answer_allows_tagged_reask(tmp_path, monkeypatch):
+    """The documented residual treats an unreadable live completion as absent."""
+    store = _team(tmp_path)
+    meta = {"request_id": RID, "work_item": ITEM, "stage": "build"}
+    task = store.send(sender="lead", recipient="alpha", kind="task", body="work", meta=meta)
+    answer = store.send(
+        sender="alpha",
+        recipient="lead",
+        kind="task-response",
+        body="done",
+        meta={"request_id": RID, "in_reply_to": task.id, "status": "done"},
+    )
+    unreadable = store.messages_dir / f"{answer.id}.json"
+    actual = Path.read_text
+
+    def read(path, *args, **kwargs):
+        if path == unreadable:
+            raise OSError("injected unreadable completion")
+        return actual(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read)
+    reopened = store.send(sender="lead", recipient="alpha", kind="task", body="again", meta=meta)
+    assert reopened.id != task.id
+    assert (store.messages_dir / f"{reopened.id}.json").is_file()
+
+
 def test_unreadable_opener_with_visible_done_still_refuses(tmp_path, monkeypatch):
     store = _team(tmp_path)
     meta = {"request_id": RID, "work_item": ITEM, "stage": "build"}

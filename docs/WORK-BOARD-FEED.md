@@ -25,7 +25,8 @@ labelled `local checks not tracked`.
 A done work-tagged task must not be asked again of the same member with the same
 request id. Send a new task with a fresh request id for the same work item. The
 send-time check only reads live messages: if the done answer has been compacted
-away, it can allow a same-id re-ask. With the default compact
+away, it can allow a same-id re-ask. A message file that cannot be read when a
+task is sent is treated as absent. With the default compact
 settings, messages younger than 30 days and the newest 1,000 messages stay live;
 these settings can be changed, and automatic compaction is off by default. The
 board reads compacted history and marks ambiguous tagged re-asks Unknown with their
