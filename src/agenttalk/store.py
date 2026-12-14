@@ -4099,7 +4099,7 @@ class Store:
         # A message file that is no longer valid UTF-8 makes this full read raise, as the normal readers do, so the
         # send stops before publishing anything. It runs before the publication lock (#171): under the lock every
         # waiting sender paid for every other sender's full read.
-        self.valid_messages()
+        prelock = self.valid_messages()
         path = self.messages_dir / f"{msg.id}.json"
         payload = json.dumps(msg.to_dict(), indent=2, ensure_ascii=False)
         pending = self.messages_dir / f".{msg.id}.{uuid.uuid4().hex}.pending"
@@ -4125,7 +4125,7 @@ class Store:
                     allow_reserved_sender=_allow_reserved_sender,
                 )
                 if kind == "task":
-                    task_history = self.valid_messages()
+                    task_history = self._live_history(prelock, cfg)
                     if _requeue_source is None:
                         from agenttalk import tagged_reask
 
@@ -5693,6 +5693,22 @@ class Store:
             return p.read_bytes()
         except OSError:
             return None
+
+    def _live_history(self, snapshot: list[Message], cfg: dict) -> list[Message]:
+        """Refresh a pre-lock snapshot while the publication lock is held."""
+        from agenttalk import envelope_snapshot
+
+        names = (
+            {p.stem: p for p in self.messages_dir.iterdir() if p.suffix == ".json"}
+            if self.messages_dir.exists() else {}
+        )
+        kept = [message for message in snapshot if message.id in names]
+        known = {message.id for message in kept}
+        rows, invalid = self._scan_messages_with_paths(
+            paths=[path for name, path in names.items() if name not in known]
+        )
+        fresh, _ = envelope_snapshot.validate_scanned_rows(self, cfg, rows, len(invalid))
+        return sorted(kept + [message for message, _ in fresh], key=lambda message: message.id)
 
     def valid_messages(self) -> list[Message]:
         """Return every roster- AND signature-valid message, ALL recipients.
