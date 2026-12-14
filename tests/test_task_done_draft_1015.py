@@ -251,12 +251,15 @@ def test_task_draft_selection_rejects_stale_or_other_seat_tasks(tmp_path, transi
     store = Store(tmp_path)
     store.init(["lead", "builder", "other"])
     store.set_role("lead", "lead")
+    task_meta = {"request_id": "task-1"}
+    if transition != "reopened":
+        task_meta.update({"work_item": "item", "stage": "build"})
     task = store.send(
         sender="lead",
         recipient="builder",
         kind="task",
         body="work",
-        meta={"request_id": "task-1", "work_item": "item", "stage": "build"},
+        meta=task_meta,
     )
     store.mark_thread_seen("builder", "task-1", task.id)
     if transition == "rescind":
