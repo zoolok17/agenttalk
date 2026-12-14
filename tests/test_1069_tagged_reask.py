@@ -457,6 +457,44 @@ def test_legacy_done_without_status_refuses_reask(tmp_path):
         store.send(sender="lead", recipient="alpha", kind="task", body="again", meta=meta)
 
 
+@pytest.mark.parametrize("tagged,clarification", [(False, False), (True, False), (False, True)])
+def test_compacted_reply_ancestor_is_absent_at_send(tmp_path, tagged, clarification):
+    from agenttalk.envelope_snapshot import SnapshotService
+
+    store = _team(tmp_path)
+    meta = {"request_id": RID}
+    if tagged:
+        meta.update({"work_item": ITEM, "stage": "build"})
+    task = store.send(sender="lead", recipient="alpha", kind="task", body="work", meta=meta)
+    anchor = task
+    if clarification:
+        anchor = store.send(
+            sender="lead",
+            recipient="alpha",
+            kind="note",
+            body="clarification",
+            meta={"request_id": RID, "in_reply_to": task.id},
+        )
+    answer = store.send(
+        sender="alpha",
+        recipient="lead",
+        kind="task-response",
+        body="done",
+        meta={"request_id": RID, "in_reply_to": anchor.id, "status": "done"},
+    )
+    store.compacted_dir.mkdir(parents=True, exist_ok=True)
+    (store.messages_dir / f"{task.id}.json").replace(store.compacted_dir / f"{task.id}.json")
+    reask = store.send(sender="lead", recipient="alpha", kind="task", body="again", meta=meta)
+    assert reask.id != task.id
+    if tagged:
+        board = SnapshotService(store)
+        assert board.refresh()
+        item = next(item for item in board.board()["items"] if item["work_item"] == ITEM)
+        assert WARNING in item["reason"]
+        assert item["workflow_column"] == "unknown"
+        assert {task.id, answer.id, reask.id} <= set(item["evidence"])
+
+
 def test_compacted_done_reask_is_accepted_and_board_warns(tmp_path):
     from agenttalk.envelope_snapshot import SnapshotService
 

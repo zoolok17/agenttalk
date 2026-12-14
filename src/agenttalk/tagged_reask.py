@@ -52,6 +52,7 @@ def refuse(store, cfg, sender, recipients, meta, *, history=None):
     openers = [m for m in history if m.kind == "task" and m.recipient in recipients and m.meta.get("request_id") == rid]
     tagged = "work_item" in meta or any("work_item" in m.meta for m in openers)
     by_id = {m.id: m for m in history if m.meta.get("request_id") == rid}
+    live_ids = {m.id for m in history}
 
     def has_opener(answer):
         anchor = answer.meta.get("in_reply_to")
@@ -62,13 +63,22 @@ def refuse(store, cfg, sender, recipients, meta, *, history=None):
             seen.add(anchor)
             message = by_id.get(anchor)
             if message is None:
+                from agenttalk.store import _ID_RE
+
+                if anchor not in live_ids and _ID_RE.fullmatch(anchor):
+                    if (store.compacted_dir / f"{anchor}.json").is_file():
+                        return None
                 return False
             if message.kind == "task":
                 return message.sender == answer.recipient and message.recipient == answer.sender
             anchor = message.meta.get("in_reply_to")
         return False
 
-    missing = any(not has_opener(answer) for answer in answers)
+    resolved = [has_opener(answer) for answer in answers]
+    resolved = [result for result in resolved if result is not None]
+    if not resolved:
+        return
+    missing = any(not result for result in resolved)
     if tagged or missing:
         raise TaggedReaskRefused(
             f"request {pc.meta_text(rid)} was completed; send a new task with a fresh request id for the same work item"
