@@ -1308,9 +1308,11 @@ def test_legacy_id_echo_is_one_safe_line_on_real_cli_paths(tmp_path, capsys, mon
         # No actual LF-bearing file is needed to exercise the filename-derived notification.
         draft = tmp_path / (rid + ".md")
         escaped_path = str(draft).replace("\n", "\\u000a").replace("\u2028", "\\u2028")
+        # #1076 names the set-aside file too; that second echo of the id must be escaped the same way.
         out = (
             f"[stray-draft] agent beta has an unresolved reply draft for message {shown}. "
-            f"Inspect the unpublished draft: {escaped_path}\n"
+            f"Inspect the unpublished draft: {escaped_path} "
+            f"If moved aside on retry, look in the same folder for {shown}.set-aside-*.bad.\n"
         )
 
         def invoke():
