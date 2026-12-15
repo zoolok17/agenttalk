@@ -29,7 +29,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Completed work-tagged tasks need a fresh request id when asked again (#1069).** Before, asking the same member
   again with the same id left the board and threads in conflict. Now the send is refused; send a new task with a fresh
   id for the same work item. This also applies after a declined answer, a verdict without a status, or an answer that
-  identifies the request only through its reply anchor. Older ambiguous
+  identifies the request only through its reply anchor. An untagged task is also refused if its finished answer's
+  live reply chain cannot be traced to the original task, including when the answer only names a note as its anchor.
+  Older ambiguous
   histories stay Unknown. Refusals that already existed keep their message
   and exit code. One change: if a file write would also have failed for such a re-ask, this refusal now comes first and
   nothing is written, so `agenttalk broadcast` exits 2 instead of 5 in that case.

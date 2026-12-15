@@ -1,6 +1,7 @@
 """Detect completed tagged tasks that cannot safely reuse a request id."""
 
 from agenttalk.gates import task_response_is_terminal
+from agenttalk.work_tags import REPLIES
 
 WARNING = "ambiguous tagged re-ask; send a new task with a fresh request id for the same work item"
 
@@ -11,7 +12,7 @@ class TaggedReaskRefused(ValueError):
 
 def effective_request_id(message, by_id):
     rid = message.meta.get("request_id")
-    if not rid:
+    if not rid and message.kind in REPLIES:
         anchor_id = message.meta.get("in_reply_to")
         anchor = by_id.get(anchor_id) if isinstance(anchor_id, str) else None
         rid = anchor.meta.get("request_id") if anchor else None
@@ -71,6 +72,17 @@ def refuse(store, cfg, sender, recipients, meta, *, history=None):
     openers = [m for m in history if m.kind == "task" and m.recipient in recipients and m.meta.get("request_id") == rid]
     tagged = "work_item" in meta or any("work_item" in m.meta for m in openers)
     by_id = {m.id: m for m in grouped_history(history).get(rid, [])}
+    # Clarification notes can link a reply to its opener without joining the request's thread.
+    for message in history:
+        anchor_id = message.meta.get("in_reply_to")
+        anchor = by_id.get(anchor_id) if isinstance(anchor_id, str) else None
+        if (
+            message.kind in ("message", "note")
+            and not message.meta.get("request_id")
+            and anchor is not None
+            and anchor.meta.get("request_id") == rid
+        ):
+            by_id[message.id] = message
     live_ids = {m.id for m in history}
 
     def has_opener(answer):
