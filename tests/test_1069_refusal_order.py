@@ -151,3 +151,18 @@ def test_duplicate_message_id_refusal_precedes_done_reask(tmp_path, capsys, monk
     with pytest.raises(ValueError, match="message id already has a durable publication order"):
         store.send(sender="lead", recipient="alpha", kind="task", body="again", meta={"request_id": RID})
     assert store.valid_messages() == before
+
+
+def test_legacy_store_duplicate_id_refusal_precedes_done_reask(tmp_path, capsys, monkeypatch):
+    # With no publication-order file, only the history half of the early duplicate check can refuse.
+    store = _team(tmp_path)
+    _ok(_task(capsys, store, RID))
+    _ok(_answer(capsys, store, "alpha", RID, "done"))
+    before = store.valid_messages()
+    store._message_publication_order_path.unlink()
+    store._message_publication_order_anchor_path.unlink(missing_ok=True)
+    assert store._read_message_publication_order() is None
+    monkeypatch.setattr(store_mod, "_new_id", lambda: before[0].id)
+    with pytest.raises(ValueError, match="message id already has a durable publication order"):
+        store.send(sender="lead", recipient="alpha", kind="task", body="again", meta={"request_id": RID})
+    assert [m.to_dict() for m in store.valid_messages()] == [m.to_dict() for m in before]
