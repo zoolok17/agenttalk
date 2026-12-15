@@ -47,9 +47,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   conflicting message lands while it is sending, it still stops with exit code 5 and lists who got a copy.
   Broadcasts and their `--resume`, dead-letter requeues, and messages without work tags that share an id work as
   before, with one exception. If an older store holds a partly sent broadcast with work tags but no recorded model
-  companies, `--resume` is now refused with exit code 5 each time; before, it sent the missing copies, but then nobody
-  could answer. Send that work again with a new request id. Requests that were already ambiguous are not changed: they
-  now also show a warning in `agenttalk threads`, and get no further copies.
+  companies, a `--resume` that would send copies to members who are still active is now refused with exit code 5;
+  before, it sent the missing copies, but then nobody could answer. Send that work again with a new request id. Requests
+  that were already ambiguous are not changed: they now also show a warning in `agenttalk threads`, and get no further
+  copies.
 
 - **A partial broadcast resumes the right batch (#1053).** Before, a partly sent review request after a cancelled task could be reported complete, leaving its missing copies unsent. Now the one live incomplete batch resumes; if more than one has missing active recipients, resume refuses and sends nothing. With a cancelled incomplete task or review request and no live batch under the id, resume now refuses with exit 3 instead of re-sending an earlier question copy. A complete live batch still reports exit 0 even if a cancelled partial question shares its id.
 
