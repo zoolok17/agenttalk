@@ -2,8 +2,10 @@
 
 The reply check counts a rescind from the member's first task under the id, so nobody could answer such a second copy.
 The send now asks the same question under the publication lock, and names a new request id as the way out (exit 3).
+A direct task is refused exactly when its answer would be; only copies sent by `agenttalk broadcast` skip the check.
 """
 
+import contextlib
 import itertools
 from pathlib import Path
 
@@ -73,6 +75,82 @@ def test_the_same_text_under_a_new_request_id_is_sent_and_answered_once(team, ru
     [answer] = [m for m in team.messages_for("lead") if m.kind == "task-response"]
     task = next(m for m in team.valid_messages() if m.meta.get("request_id") == "tk-second")
     assert answer.meta["in_reply_to"] == task.id
+
+
+INVENTED = {"broadcast_id": "b-invented"}
+FORGED = {**INVENTED, "audience": "all", "audience_kind": "all", "audience_resolved": "alpha,beta", "batch_total": "2"}
+
+
+@pytest.mark.parametrize("how", ["cli", "store"])
+@pytest.mark.parametrize("marked", [("second",), ("first",), ("first", "second")], ids="+".join)
+@pytest.mark.parametrize("marker", [INVENTED, FORGED], ids=["invented", "forged"])
+def test_a_callers_broadcast_id_does_not_open_a_cancelled_request(team, run, marker, marked, how):
+    """The caller writes this metadata, in the new task and in the stored one: neither makes a broadcast copy."""
+
+    def send(which):
+        meta = marker if which in marked else {}
+        if how == "cli":
+            return run(*_task(), *(arg for k, v in meta.items() for arg in ("--meta", f"{k}={v}")))
+        try:
+            return 0, _send(team, **meta).id, ""
+        except store_mod.RescindedResponseRefused as refused:
+            return 3, "", str(refused)
+
+    _ok(send("first"))
+    _ok(run(*RESCIND))
+    before = _ids(team)
+    rc, _, err = send("second")
+    assert rc == 3 and "was rescinded by lead" in err and "new request id" in err
+    assert _ids(team) == before
+    assert run(*_done())[0] == 3
+
+
+def test_a_callers_broadcast_id_on_a_live_request_is_still_sent(team, run):
+    _ok(run(*_task(), "--meta", "broadcast_id=b-invented"))
+    _ok(run(*_done()))
+
+
+@pytest.mark.parametrize("member", ["alpha", "beta"])
+@pytest.mark.parametrize("to", ["alpha", "beta"])
+def test_a_rescind_cancels_the_request_for_every_member_whoever_receives_it(team, run, member, to):
+    """A rescind names a request, not a member: the answer check refuses both members, so the send does too."""
+    for seat in ("alpha", "beta"):
+        _send(team, recipient=seat)
+    _send(team, "rescind", recipient=to)
+    before = _ids(team)
+    assert run(*_task(to=member))[0] == 3
+    rc, _, err = run(*_done(member=member))
+    assert rc == 3 and "was rescinded by lead" in err and _ids(team) == before
+
+
+def test_a_rescind_pinned_to_a_message_also_cancels_a_later_first_task(team, run, monkeypatch):
+    """`rescind --to-id` counts from that message, so even beta's first task under the id could not be answered."""
+    _ok(run(*_task()))
+    [first] = _ids(team)
+    _ok(run(*RESCIND, "--to-id", first))
+    before = _ids(team)
+    assert run(*_task(to="beta"))[0] == 3 and _ids(team) == before
+    monkeypatch.setattr(store_mod.Store, "_refuse_rescinded_task", lambda *a: None)
+    _ok(run(*_task(to="beta")))
+    assert run(*_done(member="beta"))[0] == 3
+
+
+def test_a_first_task_prepared_before_the_rescind_is_refused(team, run, monkeypatch):
+    """Its message id is older than the rescind, so the reply check would count the rescind against it."""
+    _send(team)
+    real_write, fired = store_mod._write_text_exclusive, []
+
+    def write(path, payload):
+        result = real_write(path, payload)
+        if not fired:
+            fired.append(True)
+            _send(team, "rescind")
+        return result
+
+    monkeypatch.setattr(store_mod, "_write_text_exclusive", write)
+    with pytest.raises(store_mod.RescindedTaskRefused):
+        _send(team, recipient="beta")
+    assert fired and not team.messages_for("beta")
 
 
 @pytest.mark.parametrize("seam", ["after the early read", "at the lock"])
@@ -176,33 +254,48 @@ def test_a_rescind_that_does_not_cancel_this_task_does_not_block_it(team, run, h
 
 EVENTS = {
     "task": lambda s: _send(s),
+    "marked task": lambda s: _send(s, **INVENTED),
     "task to beta": lambda s: _send(s, recipient="beta"),
+    "marked task to beta": lambda s: _send(s, recipient="beta", **INVENTED),
     "beta's task": lambda s: _send(s, sender="beta"),
     "review": lambda s: _send(s, "review-request"),
     "rescind": lambda s: _send(s, "rescind"),
+    "rescind to beta": lambda s: _send(s, "rescind", recipient="beta"),
+    "pinned rescind": lambda s: _send(s, "rescind", target_msg_id=(_ids(s) or ["0"])[0]),
     "beta's rescind": lambda s: _send(s, "rescind", sender="beta"),
 }
 
 
-def test_a_task_is_refused_exactly_when_its_answer_would_be(tmp_path, monkeypatch):
-    """Every short history: the send check agrees with the reply check, which decides about the published copy."""
+@pytest.mark.parametrize("marker", [{}, INVENTED], ids=["plain", "marked"])
+@pytest.mark.parametrize("member", ["alpha", "beta"])
+def test_a_task_is_refused_exactly_when_its_answer_would_be(tmp_path, monkeypatch, member, marker):
+    """Every short history, also one only an older version could write: the send check agrees with the reply check,
+    which decides about the published copy."""
+
+    @contextlib.contextmanager
+    def old_code():
+        with monkeypatch.context() as patch:
+            for check in ("_refuse_rescinded_task", "_refuse_cancelled_broadcast"):
+                patch.setattr(store_mod.Store, check, lambda *a, **k: None)
+            yield
+
     seen = {True: 0, False: 0}
     for number, names in enumerate(itertools.chain(*(itertools.product(EVENTS, repeat=n) for n in (1, 2)))):
         store = _team(tmp_path / str(number))
-        for name in names:
-            EVENTS[name](store)
+        with old_code():
+            for name in names:
+                EVENTS[name](store)
         before = _ids(store)
         try:
-            _send(store)
+            _send(store, recipient=member, **marker)
             refused = False
         except store_mod.RescindedResponseRefused:
             refused = True
             assert _ids(store) == before, names
-            with monkeypatch.context() as old_code:
-                old_code.setattr(store_mod.Store, "_refuse_rescinded_task", lambda *a, **k: None)
-                _send(store)
+            with old_code():
+                _send(store, recipient=member, **marker)
         try:
-            _send(store, "task-response", sender="alpha", recipient="lead", status="done")
+            _send(store, "task-response", sender=member, recipient="lead", status="done")
             stranded = False
         except store_mod.RescindedResponseRefused:
             stranded = True
@@ -232,14 +325,38 @@ def test_a_finished_tagged_task_keeps_the_refusal_of_1069(team, run):
 FAN = ["broadcast", "--from", "lead", "--all", "--kind", "task", "--meta", f"request_id={RID}", "-m", "work"]
 
 
-@pytest.mark.parametrize("first, second, sent", [(FAN, _task(), 1), (_task(), FAN, 2)], ids=["task", "broadcast"])
-def test_a_direct_task_and_a_broadcast_do_not_block_each_other(team, run, first, second, sent):
-    """Only a direct task after a direct task is refused; broadcast copies keep the rules of #1043."""
-    _ok(run(*first))
+def _stop_after_first_copy(monkeypatch, run):
+    """The broadcast writes alpha's copy; beta's fails."""
+    real = store_mod.Store.send
+
+    def send(self, **kwargs):
+        if kwargs["recipient"] == "beta":
+            raise OSError("disk full (injected)")
+        return real(self, **kwargs)
+
+    with monkeypatch.context() as broken:
+        broken.setattr(store_mod.Store, "send", send)
+        assert run(*FAN)[0] == 5
+
+
+def test_a_direct_task_after_a_cancelled_broadcast_is_sent_only_where_it_can_be_answered(team, run, monkeypatch):
+    """The history of #1043's "a plain task": beta never got a copy, so beta's task is new. Alpha got one."""
+    _stop_after_first_copy(monkeypatch, run)
     _ok(run(*RESCIND))
     before = _ids(team)
-    _ok(run(*second))
-    assert len(_ids(team)) == len(before) + sent
+    assert run(*_task(to="alpha"))[0] == 3 and _ids(team) == before
+    _ok(run(*_task(to="beta")))
+    _ok(run(*_done(member="beta")))
+
+
+def test_a_broadcast_after_a_cancelled_direct_task_is_still_sent_and_resumed(team, run, monkeypatch):
+    """Copies that `agenttalk broadcast` writes keep the rules of #1043, also the ones a resume adds."""
+    for seat in ("alpha", "beta"):
+        _ok(run(*_task(to=seat)))
+    _ok(run(*RESCIND))
+    _stop_after_first_copy(monkeypatch, run)
+    _ok(run("broadcast", "--from", "lead", "--resume", RID))
+    assert [m.recipient for m in team.valid_messages() if m.meta.get("broadcast_id") == RID] == ["alpha", "beta"]
 
 
 def test_a_cancelled_broadcast_keeps_its_own_refusal(team, run):
@@ -259,6 +376,20 @@ def test_a_dead_lettered_task_is_still_requeued_and_answered_after_the_rescind(t
     _ok(run(*RESCIND))
     _ok(run("dead-letter", "requeue", "--agent", "alpha", "--id", dead.id, "--force-resolved", "--reason", "retry"))
     _ok(run(*_done()))
+
+
+def test_a_requeue_is_refused_when_the_rescind_also_counts_against_it(team, run):
+    """`rescind --to-id` counts from that message, so the requeued task could not be answered either."""
+    from test_dead_letter import _dead_payload
+
+    dead = _send(team)
+    kept = _send(team, recipient="beta")
+    _dead_payload(team, dead, agent="alpha")
+    _ok(run(*RESCIND, "--to-id", kept.id))
+    before = _ids(team)
+    requeue = ["dead-letter", "requeue", "--agent", "alpha", "--id", dead.id, "--force-resolved", "--reason", "retry"]
+    rc, _, err = run(*requeue)
+    assert rc == 3 and "new request id" in err and _ids(team) == before
 
 
 def test_a_retried_publication_returns_the_first_copy_after_a_rescind(team):

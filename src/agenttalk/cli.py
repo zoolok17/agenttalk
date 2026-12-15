@@ -11596,6 +11596,7 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
                     kind=proto.kind, subject=proto.subject,
                     meta={k: v for k, v in proto.meta.items() if k != "assignee_model_vendors"},
                     _dispatch_vendors=vendors,
+                    _broadcast_copy=True,
                 )
             except store_mod.CancelledBroadcastRefused:  # #1043: before the catch-all, so it is never exit 5
                 cancelled = True
@@ -11799,6 +11800,7 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
                 kind=args.kind, subject=args.subject or "", meta=meta,
                 _dispatch_vendors=vendors,
                 _reask_audience=recipients if index == 0 and args.kind in work_tags.OPENERS else None,
+                _broadcast_copy=True,
             )
         except store_mod.CancelledBroadcastRefused as e:
             if not sent:  # #1043: the batch id is the cancelled request id; a re-run meets the same refusal

@@ -3924,7 +3924,8 @@ class Store:
     def _refuse_cancelled_broadcast(self, sender: str, kind: str, meta: dict) -> None:
         """#1043: refuse a new task or review-request copy of a broadcast once its requester rescinded the request
         after that broadcast's first valid copy. Called under the publication lock, so a rescind and a copy are
-        ordered there. A new broadcast id, a plain task or another requester is a new ask and is not refused."""
+        ordered there. A new broadcast id, a plain task or another requester is a new ask and is not refused here;
+        ``_refuse_rescinded_task`` decides about a direct task."""
         from agenttalk import threads as _threads
         from agenttalk import work_tags
 
@@ -3944,21 +3945,19 @@ class Store:
             )
 
     @staticmethod
-    def _refuse_rescinded_task(history: list[Message], sender: str, recipient: str, meta: dict) -> None:
-        """#1104: refuse a direct task whose answer would be refused, because ``sender`` already rescinded its first
-        direct task to ``recipient`` under this request id. Broadcast copies keep their own rule (#1043)."""
+    def _refuse_rescinded_task(history: list[Message], task: Message) -> None:
+        """#1104: refuse a direct ``task`` exactly when the reply check would refuse its answer. The check runs on the
+        history with ``task`` already in it, so a rescind that also covers a member's first task counts too."""
         from agenttalk import threads as _threads
 
-        rid = meta.get("request_id")
-        if meta.get("broadcast_id"):
-            return
-        cancelled = _threads.cancelled_request(history, "task", sender, recipient, rid)
-        if cancelled is None or cancelled[0].meta.get("broadcast_id"):
+        rid = task.meta.get("request_id")
+        cancelled = _threads.cancelled_request([*history, task], "task", task.sender, task.recipient, rid)
+        if cancelled is None:
             return
         rescind = cancelled[1]
         raise RescindedTaskRefused(
             f"request {pc.meta_text(rid)} was rescinded by {pc.meta_text(rescind.sender)} at "
-            f"{pc.meta_text(rescind.ts)}, so {pc.meta_text(recipient)} could not answer this task; nothing was "
+            f"{pc.meta_text(rescind.ts)}, so {pc.meta_text(task.recipient)} could not answer this task; nothing was "
             "published. Send the task with a new request id"
         )
 
@@ -3980,6 +3979,7 @@ class Store:
         _requeue_again: str | None = None,
         _validate_only: bool = False,
         _reask_audience: list[str] | None = None,
+        _broadcast_copy: bool = False,  # set by `agenttalk broadcast` only: a caller can write any broadcast_id
     ) -> Message:
         if not self.initialized():
             raise FileNotFoundError("agenttalk not initialized; run `agenttalk init`.")
@@ -4006,6 +4006,7 @@ class Store:
                     _requeue_again=_requeue_again,
                     _validate_only=_validate_only,
                     _reask_audience=_reask_audience,
+                    _broadcast_copy=_broadcast_copy,
                 )
         config_before = os.stat(self.config_path)
         cfg = self.load_config()
@@ -4253,8 +4254,8 @@ class Store:
                             tagged_reask.refuse(self, cfg, sender, audience, meta, history=opener_history)
                         # #1102: a broadcast's first copy answers for its whole audience
                         work_tags.refuse_ambiguous(opener_history, [replace(msg, recipient=r) for r in audience])
-                        if kind == "task":
-                            self._refuse_rescinded_task(opener_history, sender, recipient, meta)
+                        if kind == "task" and not _broadcast_copy:
+                            self._refuse_rescinded_task(opener_history, msg)
                     except (
                         tagged_reask.TaggedReaskRefused, work_tags.AmbiguousOpenersRefused, RescindedTaskRefused,
                     ) as refusal:

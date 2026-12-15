@@ -316,8 +316,9 @@ def cancelled_request(
 ) -> tuple[Message, Message] | None:
     """``(first opener, rescind)`` when ``requester`` cancelled its ``kind`` request to ``member``, else None.
 
-    The one rule for refusing an answer and for refusing to send a direct task again (#1104). ``history`` is
-    validated and id-sorted.
+    The one rule for refusing an answer and for refusing a direct task that could not be answered (#1104). It is
+    request-wide: it does not matter which member the rescind was addressed to. ``history`` is validated, and its
+    rescinds are id-sorted.
     """
     group = [m for m in history if request_id and m.meta.get("request_id") == request_id]
     openers = [m for m in group if m.kind == kind and m.sender == requester]
