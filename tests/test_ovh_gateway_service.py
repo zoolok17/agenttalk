@@ -71,6 +71,10 @@ _DEFAULT_LEDGER = _DefaultEnvelopeLedger()
 def _never_reach_the_live_ledger(tmp_path_factory, monkeypatch) -> None:
     # A bare SpendLedger() resolves to the host's real ledger via LOCALAPPDATA.
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path_factory.mktemp("no-live-appdata")))
+    # #1077: with USERDOMAIN missing, made-up owners such as D\u have no account id and are refused. Tests that
+    # are about a missing USERDOMAIN remove it themselves; the rest must not depend on the runner setting it.
+    if os.name == "nt" and not os.environ.get("USERDOMAIN"):
+        monkeypatch.setenv("USERDOMAIN", "TESTDOMAIN")
 
 
 class FakeCommands(TaskCommands):
