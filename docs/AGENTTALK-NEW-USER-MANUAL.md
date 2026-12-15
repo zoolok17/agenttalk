@@ -361,8 +361,14 @@ surface.
 
 Statuses are exact, case-sensitive enums. `approved` and `rejected` terminate a
 review; `needs-info` returns the ball to the requester. All three proposal
-responses terminate their proposal. Missing status remains readable in legacy
-history but is nonterminal; an invalid present status is rejected or skipped.
+responses terminate their proposal. For a task, `done` and `declined` are terminal;
+a task response with no status and a nonempty verdict is terminal too. A missing
+status on a review or proposal response remains readable in legacy history but is
+nonterminal. An invalid present status is rejected or skipped.
+
+After a terminal answer to a work-tagged task, send a new task with a fresh request
+id for the same work item rather than re-asking that member under the old id. The
+send-time check reads live messages, so compaction can remove the evidence it needs.
 
 ### Thread state machine
 

@@ -1,5 +1,7 @@
 """Detect completed tagged tasks that cannot safely reuse a request id."""
 
+from agenttalk.gates import task_response_is_terminal
+
 WARNING = "ambiguous tagged re-ask; send a new task with a fresh request id for the same work item"
 
 
@@ -15,10 +17,7 @@ def done_answers(messages, request_id, sender, recipients):
         and m.sender in recipients
         and (sender is None or m.recipient == sender)
         and m.meta.get("request_id") == request_id
-        and (
-            m.meta.get("status") == "done"
-            or (m.meta.get("status") is None and str(m.meta.get("verdict", "")).casefold() == "done")
-        )
+        and task_response_is_terminal(m.meta)
     ]
 
 
