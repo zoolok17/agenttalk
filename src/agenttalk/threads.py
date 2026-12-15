@@ -737,13 +737,14 @@ def terminal_responses(messages: list[Message], requester: str, *,
     replay has ended (``_task_broadcast_replay``, #1037).
     ``messages`` MUST be the roster+signature-validated set (``Store.valid_messages()``).
     """
+    from agenttalk import tagged_reask
+
     groups = grouped if grouped is not None else group_messages_by_request_id(messages)
+    ambiguity_groups = tagged_reask.grouped_history(messages)
     retired = retired or set()
     found: dict[str, tuple[Message, Message]] = {}
     for rid, group in groups.items():
-        from agenttalk import tagged_reask
-
-        if tagged_reask.ambiguous(group):
+        if tagged_reask.ambiguous(ambiguity_groups.get(rid, [])):
             continue
         bcast = [m for m in group if m.kind == "question" and (m.meta or {}).get("broadcast_id")]
         if bcast:
@@ -990,10 +991,11 @@ def derive_threads(
     # Read-only next-owner / next-action hint (#19 Phase A): a post-pass over
     # the assembled rows (covers pairwise AND broadcast) — a pure projection of
     # state, so it cannot affect any derivation above.
-    for t in threads:
-        from agenttalk import tagged_reask
+    from agenttalk import tagged_reask
 
-        if tagged_reask.ambiguous(groups[t.request_id]):
+    ambiguity_groups = tagged_reask.grouped_history(messages)
+    for t in threads:
+        if tagged_reask.ambiguous(ambiguity_groups.get(t.request_id, [])):
             t.warning = tagged_reask.WARNING
         t.next_action, t.next_owner = _derive_next(t, agent, retired)
 

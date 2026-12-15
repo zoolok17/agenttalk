@@ -57,7 +57,7 @@ def _parse(meta):
                   "policy": policy if any(v is not None for v in policy) else None}
 
 
-def _request(rid, copies, responses, running, descends, parse=True):
+def _request(rid, copies, responses, running, descends, parse=True, *, history=None):
     from agenttalk import tagged_reask
 
     first, meta = copies[0], copies[0].meta
@@ -69,7 +69,7 @@ def _request(rid, copies, responses, running, descends, parse=True):
            "external": False, "policy": None, "disagreement": None}
     if (any(work_tags.opener_fields(c) != work_tags.opener_fields(first) for c in copies)
             or len({c.recipient for c in copies}) != len(copies)):
-        evidence = tagged_reask.ambiguous(copies + responses)
+        evidence = tagged_reask.ambiguous(copies + responses, history=history)
         req["issues"].append((tagged_reask.WARNING, evidence) if evidence else ("ambiguous fan-out openers", openers))
     if not parse:
         return req
@@ -333,7 +333,7 @@ def _reduce(messages, lead, incidents, integrated, running, checks):
     grouped, legacy, detached = {}, [], []
     for rid, copies in openers.items():
         try:
-            req = _request(rid, copies, responses.get(rid, []), running, descends)
+            req = _request(rid, copies, responses.get(rid, []), running, descends, history=messages)
         except Exception as exc:  # noqa: BLE001 - totality: the request's item becomes Unknown
             req = _request(rid, copies, [], frozenset(), lambda later, earlier: False, parse=False)
             req["issues"].append((f"{FAULT} ({type(exc).__name__})", req["openers"]))
