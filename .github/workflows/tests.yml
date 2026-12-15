@@ -238,11 +238,15 @@ jobs:
           echo "$bindir" >> "$GITHUB_PATH"
       - name: Run the committed gate
         id: gate
+        shell: bash
+        env:
+          CI_LEG: ${{ matrix.os.id }}/${{ matrix.python-version }}
+          CI_PART: ${{ matrix.os.part }}
         run: >
           python -I -m agenttalk dev-gate
           --profile release
-          --ci-leg "${{ matrix.os.id }}/${{ matrix.python-version }}"
-          ${{ matrix.os.part && format('--part {0}', matrix.os.part) || '' }}
+          --ci-leg "$CI_LEG"
+          --part "$CI_PART"
           --evidence "${{ runner.temp }}/dev-gate-evidence/dev-gate-evidence.json"
       # #761: the evidence upload gets ONE bounded second run after a FAILED first one. A cancellation suppresses only
       # that second attempt and its wait; the first upload and the final check use always() and still run.

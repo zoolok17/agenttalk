@@ -159,14 +159,32 @@ def test_ci_matrix_uses_base_declaration_and_preserves_every_part_and_timeout(tm
         for part in manifest["checks"]["pytest"][system + "_parts"]
     ]
     assert len(matrix["os"]) == 14
-    legs = workflow.split("  dev-gate-leg:", 1)[1].split("  dev-gate-aggregate:", 1)[0]
-    assert "${{ matrix.os.part && format('--part {0}', matrix.os.part) || '' }}" in legs
     assert "each macOS leg runs as two jobs, source and" in workflow
     windows_pytest_minutes = manifest["checks"]["pytest"]["windows_timeout_seconds"] / 60
     assert windows_pytest_minutes == 150 == 165 - 15
     assert "a part's 165-minute ceiling is that limit" in workflow
     assert "name: Report Windows group times" in workflow
     assert 'leg.get("pytest_group_times_ms", {})' in workflow
+
+
+def test_gate_step_passes_matrix_values_as_quoted_arguments():
+    workflow = Path(".github/workflows/tests.yml").read_text(encoding="utf-8")
+    step = workflow.split("      - name: Run the committed gate\n", 1)[1].split("      #", 1)[0]
+    settings, command = step.split("        run: >\n", 1)
+    assert "shell: bash" in settings
+    assert "CI_LEG: ${{ matrix.os.id }}/${{ matrix.python-version }}" in settings
+    assert "CI_PART: ${{ matrix.os.part }}" in settings
+    assert "matrix." not in command
+    # Fold the YAML command and record the arguments without launching the gate.
+    command = " ".join(line.strip() for line in command.splitlines()).replace("${{ runner.temp }}", "temp")
+    script = 'python() { printf "%s\\n" "$@"; }\n' + command
+    env = {**os.environ, "CI_LEG": "test system/3.14", "CI_PART": "two words"}
+    result = subprocess.run([_bash(), "--noprofile", "--norc", "-e", "-c", script], env=env,
+                            text=True, capture_output=True, check=True, timeout=10)
+    assert result.stdout.splitlines()[-6:] == [
+        "--ci-leg", env["CI_LEG"], "--part", env["CI_PART"],
+        "--evidence", "temp/dev-gate-evidence/dev-gate-evidence.json",
+    ]
 
 
 def test_xdist_parallel_is_scoped_to_posix_legs_by_the_matrix_not_dev_gate_py() -> None:
