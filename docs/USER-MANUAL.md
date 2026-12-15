@@ -301,6 +301,14 @@ work tags. Send such a task with a fresh request ID. When neither task has
 work tags, it reopens as before. The check reads only live messages;
 [the work board guide](https://github.com/zoolok17/agenttalk/blob/master/docs/WORK-BOARD-FEED.md)
 explains what compaction changes. These rules apply to old messages too.
+
+A second task or review request under a request ID that is still in use is also
+refused (exit `2`, nothing sent) when either message has work tags and the two are
+not copies of one broadcast: nobody could answer it. Rescinding the first one does
+not free its ID. Send the work with a fresh request ID, or use one `broadcast` to
+reach several members. Resuming a broadcast and requeueing a dead letter keep their
+ID. Messages without work tags may still share one, for example across review rounds.
+
 `reply --kind task-response` with neither status nor verdict warns on stderr
 that the task stays open; use `--meta status=done` to mark completion.
 

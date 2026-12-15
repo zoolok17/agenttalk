@@ -370,6 +370,12 @@ After a terminal answer to a work-tagged task, send a new task with a fresh requ
 id for the same work item rather than re-asking that member under the old id. The
 send-time check reads live messages, so compaction can remove the evidence it needs.
 
+An unanswered request keeps its id too. A second work-tagged task or review request
+under a live id is refused with exit `2`, even after a rescind or for another member,
+because replies to it would be refused as ambiguous. Send it with a fresh request id.
+Use one `broadcast` for several members; its `--resume` and a dead-letter requeue keep
+the id. Two messages without work tags may share an id.
+
 ### Thread state machine
 
 Threads are derived from validated messages. They are not separate task objects.
@@ -599,7 +605,7 @@ request id as its batch id, so a cancelled id stays cancelled for broadcasts of 
 kind from the same requester. A task broadcast under that id, once rescinded, cannot be
 broadcast again as a task by the same sender under it (it exits `3` before sending
 anything); a broadcast of another kind or from another requester is a different request,
-and a plain task re-ask still works.
+and a plain task re-ask still works if neither message has work tags.
 
 ### Proposals and consults
 

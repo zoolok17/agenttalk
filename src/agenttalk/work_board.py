@@ -67,8 +67,7 @@ def _request(rid, copies, responses, running, descends, parse=True, *, history=N
            "work_item": meta.get("work_item") if isinstance(meta.get("work_item"), str) else None,
            "stage": None, "cycle": None, "round": None, "head": None, "supersedes": None,
            "external": False, "policy": None, "disagreement": None}
-    if (any(work_tags.opener_fields(c) != work_tags.opener_fields(first) for c in copies)
-            or len({c.recipient for c in copies}) != len(copies)):
+    if not work_tags.one_dispatch(copies):
         evidence = tagged_reask.ambiguous(copies + responses, history=history)
         req["issues"].append((tagged_reask.WARNING, evidence) if evidence else ("ambiguous fan-out openers", openers))
     if not parse:

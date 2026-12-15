@@ -991,12 +991,15 @@ def derive_threads(
     # Read-only next-owner / next-action hint (#19 Phase A): a post-pass over
     # the assembled rows (covers pairwise AND broadcast) — a pure projection of
     # state, so it cannot affect any derivation above.
-    from agenttalk import tagged_reask
+    from agenttalk import tagged_reask, work_tags
 
     ambiguity_groups = tagged_reask.grouped_history(messages)
     for t in threads:
-        if tagged_reask.ambiguous(ambiguity_groups.get(t.request_id, [])):
+        group = ambiguity_groups.get(t.request_id, [])
+        if tagged_reask.ambiguous(group):
             t.warning = tagged_reask.WARNING
+        elif work_tags.ambiguous_work(work_tags.request_openers(group, t.request_id)):
+            t.warning = work_tags.AMBIGUOUS_WARNING
         t.next_action, t.next_owner = _derive_next(t, agent, retired)
 
     # Stable, useful ordering: actionable first (by the ACTIONABLE_STATES

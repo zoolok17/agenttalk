@@ -132,13 +132,44 @@ def opener_fields(message):
     return message.sender, message.kind, {k: v for k, v in message.meta.items() if k not in COPY_ONLY_META}
 
 
+AMBIGUOUS_WARNING = "ambiguous work openers; replies are refused; send new work with a fresh request id"
+
+
+class AmbiguousOpenersRefused(ValueError):
+    """Publishing this opener would leave its request unanswerable."""
+
+
+def request_openers(messages, request_id):
+    return [m for m in messages if m.kind in OPENERS and m.meta.get("request_id") == request_id]
+
+
+def one_dispatch(openers):
+    """The one rule of the reply check, the send check and the board: copies of one dispatch, each recipient once."""
+    return (all(opener_fields(m) == opener_fields(openers[0]) for m in openers)
+            and len({m.recipient for m in openers}) == len(openers))
+
+
+def ambiguous_work(openers):
+    """Untagged openers may share a request id: plain replies to them skip the reply check."""
+    return any("work_item" in m.meta for m in openers) and not one_dispatch(openers)
+
+
+def refuse_ambiguous(history, candidates):
+    """Called under the publication lock with the final copies about to be published."""
+    rid = candidates[0].meta.get("request_id")
+    if rid and ambiguous_work([*request_openers(history, rid), *candidates]):
+        from agenttalk import printed_commands as pc
+
+        raise AmbiguousOpenersRefused(
+            f"request {pc.meta_text(rid)} would have ambiguous work openers; nothing was published; "
+            "send new work with a fresh request id")
+
+
 def _opener(messages, request_id):
-    matches = [m for m in messages if m.kind in OPENERS and m.meta.get("request_id") == request_id]
+    matches = request_openers(messages, request_id)
     if not request_id or not matches:
         raise ValueError("work reference has no available opener on this root")
-    first = matches[0]
-    if (any(opener_fields(m) != opener_fields(first) for m in matches)
-            or len({m.recipient for m in matches}) != len(matches)):
+    if not one_dispatch(matches):
         from agenttalk import tagged_reask
 
         if tagged_reask.ambiguous(tagged_reask.grouped_history(messages).get(request_id, [])):

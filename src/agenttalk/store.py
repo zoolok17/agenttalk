@@ -35,7 +35,7 @@ import unicodedata
 import uuid
 import warnings
 from collections.abc import Callable
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field, asdict, replace
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 from pathlib import Path
@@ -4105,8 +4105,8 @@ class Store:
                     recipient=recipient,
                     allow_reserved_sender=_allow_reserved_sender,
                 )
-                if kind == "task":
-                    task_history = self.valid_messages()
+                if kind in work_tags.OPENERS:
+                    opener_history = self.valid_messages()
                 if kind in ("task-response", "review-result"):
                     from agenttalk import threads as _threads
 
@@ -4188,22 +4188,24 @@ class Store:
                         "The prepared message is missing or has changed while waiting to be published; "
                         f"nothing was published. {cause}; send it again."
                     )
-                if kind == "task":
+                if kind in work_tags.OPENERS:
                     from agenttalk import tagged_reask
 
                     if _requeue_source is not None:
                         self._check_requeue(
                             _requeue_source, str(cfg.get("session_id") or ""), again_after=previous_requeue
                         )
+                    audience = {recipient, *(_reask_audience or ())}
                     try:
-                        tagged_reask.refuse(
-                            self, cfg, sender, {recipient, *(_reask_audience or ())}, meta, history=task_history
-                        )
-                    except tagged_reask.TaggedReaskRefused:
-                        # Keep existing order-integrity refusals ahead of the new guard without reserving a sequence.
+                        if kind == "task":
+                            tagged_reask.refuse(self, cfg, sender, audience, meta, history=opener_history)
+                        # #1102: a broadcast's first copy answers for its whole audience
+                        work_tags.refuse_ambiguous(opener_history, [replace(msg, recipient=r) for r in audience])
+                    except (tagged_reask.TaggedReaskRefused, work_tags.AmbiguousOpenersRefused):
+                        # Keep existing order-integrity refusals ahead of the new guards without reserving a sequence.
                         order = self._read_message_publication_order()
                         if (order is not None and msg.id in order["messages"]) or any(
-                            existing.id == msg.id for existing in task_history
+                            existing.id == msg.id for existing in opener_history
                         ):
                             raise ValueError("message id already has a durable publication order") from None
                         raise
@@ -4216,7 +4218,7 @@ class Store:
                     )
                 self._reserve_message_publication_sequence(
                     msg.id,
-                    task_history if kind == "task" else self.valid_messages(),
+                    opener_history if kind in work_tags.OPENERS else self.valid_messages(),
                 )
                 try:
                     os.replace(pending, path)

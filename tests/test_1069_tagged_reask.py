@@ -362,8 +362,8 @@ def test_unreadable_unrelated_message_does_not_block_fresh_task(tmp_path, monkey
     assert task.meta["request_id"] == RID
 
 
-def test_unreadable_done_answer_allows_tagged_reask(tmp_path, monkeypatch):
-    """The documented residual treats an unreadable live completion as absent."""
+def test_unreadable_done_answer_leaves_the_live_task_to_refuse_the_reask(tmp_path, monkeypatch):
+    """An unreadable live completion is treated as absent; the task itself is live, so #1102 refuses the re-ask."""
     store = _team(tmp_path)
     meta = {"request_id": RID, "work_item": ITEM, "stage": "build"}
     task = store.send(sender="lead", recipient="alpha", kind="task", body="work", meta=meta)
@@ -383,9 +383,9 @@ def test_unreadable_done_answer_allows_tagged_reask(tmp_path, monkeypatch):
         return actual(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "read_text", read)
-    reopened = store.send(sender="lead", recipient="alpha", kind="task", body="again", meta=meta)
-    assert reopened.id != task.id
-    assert (store.messages_dir / f"{reopened.id}.json").is_file()
+    with pytest.raises(ValueError, match="would have ambiguous work openers"):
+        store.send(sender="lead", recipient="alpha", kind="task", body="again", meta=meta)
+    assert sorted(p.stem for p in store.messages_dir.glob("*.json")) == [task.id, answer.id]
 
 
 def test_unreadable_opener_with_visible_done_still_refuses(tmp_path, monkeypatch):
@@ -1146,8 +1146,12 @@ def test_done_between_broadcast_copies_is_partial_and_no_reask_is_published(tmp_
     original = next(m for m in copies if m.recipient == "beta")
     alpha = next(m for m in copies if m.recipient == "alpha")
     (store.messages_dir / f"{alpha.id}.json").unlink()
+    beta_file = store.messages_dir / f"{original.id}.json"
+    payload = beta_file.read_bytes()
+    beta_file.unlink()  # a live copy of beta would stop the broadcast before its first copy (#1102)
 
     def finish_beta(writer):
+        beta_file.write_bytes(payload)
         writer.send(
             sender="beta",
             recipient="lead",

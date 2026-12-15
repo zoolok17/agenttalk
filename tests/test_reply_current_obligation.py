@@ -313,7 +313,11 @@ def test_replaced_request_keeps_newest_received_fallback(bus):
 
 def test_tagged_duplicate_openers_still_refuse_ambiguous_answer(bus):
     send(bus, "lead", "worker", "task", "rq-duplicate", work_item="item", stage="build")
-    send(bus, "lead", "worker", "task", "rq-duplicate", work_item="item", stage="build")
+    # Only an old store can hold the second copy: such a send is refused now (#1102).
+    second = send(bus, "lead", "worker", "task", "rq-second", work_item="item", stage="build")
+    path = bus.messages_dir / f"{second.id}.json"
+    path.write_text(path.read_text(encoding="utf-8").replace("rq-second", "rq-duplicate"), encoding="utf-8")
+    assert len([m for m in bus.valid_messages() if m.meta["request_id"] == "rq-duplicate"]) == 2
     assert (
         reply(
             bus, "worker", "rq-duplicate", "--kind", "task-response", "--meta", "status=done", "--meta", "verdict=done"
