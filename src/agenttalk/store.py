@@ -35,7 +35,7 @@ import unicodedata
 import uuid
 import warnings
 from collections.abc import Callable
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field, asdict, replace
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 from pathlib import Path
@@ -2661,11 +2661,13 @@ class Store:
 
     def _reserve_message_publication_sequence(
         self,
-        message_id: str,
+        message_id: str | None,
         existing_messages: list[Message] | None = None,
         snapshot: tuple[list[Message], set[str], dict] | None = None,
     ) -> int:
         """Durably reserve physical append order before publishing message bytes.
+
+        Without a message id, only save the order of the existing messages.
 
         Runs under the publication lock. Self-heals a version-skew store (an older
         or bypassing writer appended message files without an order entry) instead
@@ -2722,8 +2724,10 @@ class Store:
                 )
         if message_id in messages:
             raise ValueError("message id already has a durable publication order")
-        sequence = int(order["append_sequence"]) + 1
-        messages[message_id] = sequence
+        sequence = int(order["append_sequence"])
+        if message_id is not None:
+            sequence += 1
+            messages[message_id] = sequence
         updated = {
             "schema_version": _MESSAGE_PUBLICATION_ORDER_SCHEMA_VERSION,
             "append_sequence": sequence,
@@ -4144,10 +4148,10 @@ class Store:
                     allow_reserved_sender=_allow_reserved_sender,
                 )
                 refreshed = None
-                if kind == "task":
+                if kind in work_tags.OPENERS:
                     refreshed = self._hook_snapshot(prelock, prelock_fingerprints, None)
-                    task_history = (
-                        refreshed[0] if refreshed is not None and self._known_roster(cfg)
+                    opener_history = (
+                        refreshed[0] if refreshed is not None and (kind != "task" or self._known_roster(cfg))
                         else self._live_history(prelock, prelock_names, cfg)
                     )
                 if kind in ("task-response", "review-result"):
@@ -4155,7 +4159,7 @@ class Store:
 
                     history = self.valid_messages()
                     anchor = next((m for m in history if m.id == meta.get("in_reply_to")), None)
-                    response_rid = meta.get("request_id") or (anchor.meta.get("request_id") if anchor else None)
+                    response_rid = work_tags.answer_request(meta, anchor)
                     if kind == "task-response":
                         from agenttalk import tagged_reask
 
@@ -4231,24 +4235,29 @@ class Store:
                         "The prepared message is missing or has changed while waiting to be published; "
                         f"nothing was published. {cause}; send it again."
                     )
-                if kind == "task":
+                if kind in work_tags.OPENERS:
                     from agenttalk import tagged_reask
 
                     if _requeue_source is not None:
                         self._check_requeue(
                             _requeue_source, str(cfg.get("session_id") or ""), again_after=previous_requeue
                         )
+                    audience = {recipient, *(_reask_audience or ())}
                     try:
-                        tagged_reask.refuse(
-                            self, cfg, sender, {recipient, *(_reask_audience or ())}, meta, history=task_history
-                        )
-                    except tagged_reask.TaggedReaskRefused:
-                        # Keep existing order-integrity refusals ahead of the new guard without reserving a sequence.
+                        if kind == "task":
+                            tagged_reask.refuse(self, cfg, sender, audience, meta, history=opener_history)
+                        # #1102: a broadcast's first copy answers for its whole audience
+                        work_tags.refuse_ambiguous(opener_history, [replace(msg, recipient=r) for r in audience])
+                    except (tagged_reask.TaggedReaskRefused, work_tags.AmbiguousOpenersRefused) as refusal:
+                        # Keep existing order-integrity refusals ahead of the new guards without reserving a sequence.
                         order = self._read_message_publication_order()
                         if (order is not None and msg.id in order["messages"]) or any(
-                            existing.id == msg.id for existing in task_history
+                            existing.id == msg.id for existing in opener_history
                         ):
                             raise ValueError("message id already has a durable publication order") from None
+                        if isinstance(refusal, work_tags.AmbiguousOpenersRefused):
+                            # Before #1102 a failed order write stopped this send: let it still fail as itself.
+                            self._reserve_message_publication_sequence(None, opener_history)
                         raise
                 if refreshed is None:
                     try:
@@ -4264,7 +4273,8 @@ class Store:
                            if _requeue_again is not None else {}),
                     )
                 self._reserve_message_publication_sequence(
-                    msg.id, refreshed[0] if refreshed is not None else (task_history if kind == "task" else None),
+                    msg.id,
+                    refreshed[0] if refreshed is not None else (opener_history if kind in work_tags.OPENERS else None),
                     (prelock, prelock_names, cfg),
                 )
                 try:

@@ -150,7 +150,8 @@ def test_reset_in_window_refuses_prepared_message(tmp_path, monkeypatch):
 
 
 def test_unsigned_answer_in_window_is_ignored(tmp_path, monkeypatch):
-    from agenttalk import signing
+    import pytest
+    from agenttalk import signing, work_tags
     from agenttalk.store import Store
 
     monkeypatch.setenv("AGENTTALK_HMAC_KEY_FILE", str(tmp_path / "test.key"))
@@ -159,8 +160,9 @@ def test_unsigned_answer_in_window_is_ignored(tmp_path, monkeypatch):
     opener = _opener(store)
     writer = Store(tmp_path)
     _window(store, monkeypatch, lambda: _answer(writer, opener, sign=False))
-    _reask(store)
-    assert len(writer.valid_messages()) == 2
+    with pytest.raises(work_tags.AmbiguousOpenersRefused):
+        _reask(store)
+    assert [message.id for message in writer.valid_messages()] == [opener.id]
 
 
 def test_non_utf8_in_window_fails_without_publication(tmp_path, monkeypatch):

@@ -11798,7 +11798,7 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
                 sender=sender, recipient=r, body=body,
                 kind=args.kind, subject=args.subject or "", meta=meta,
                 _dispatch_vendors=vendors,
-                _reask_audience=recipients if index == 0 and args.kind == "task" else None,
+                _reask_audience=recipients if index == 0 and args.kind in work_tags.OPENERS else None,
             )
         except store_mod.CancelledBroadcastRefused as e:
             if not sent:  # #1043: the batch id is the cancelled request id; a re-run meets the same refusal
@@ -11813,7 +11813,7 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
     if failure is not None:
         from agenttalk.tagged_reask import TaggedReaskRefused
 
-        if isinstance(failure, TaggedReaskRefused) and not sent:
+        if isinstance(failure, (TaggedReaskRefused, work_tags.AmbiguousOpenersRefused)) and not sent:
             sys.stderr.write(f"agenttalk broadcast: {failure}\n")
             return 2
         delivered = [m.recipient for m in sent]

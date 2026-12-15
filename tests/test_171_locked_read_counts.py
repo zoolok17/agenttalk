@@ -19,6 +19,8 @@ from test_1069_tagged_reask import _team
         ("plain", 0),
         ("task", 0),
         ("review", 0),
+        ("tagged_task", 0),
+        ("tagged_review", 0),
         ("rescind", 0),
         ("question", 0),
         ("repair_order", 0),
@@ -78,9 +80,9 @@ def test_message_file_reads_during_publication(tmp_path, monkeypatch, case, expe
 
     meta = {"request_id": "new-request", "epoch_at_send": None}
     sender, recipient, kind = "lead", "alpha", "message"
-    if case == "task":
+    if case in ("task", "tagged_task"):
         kind = "task"
-    elif case == "review":
+    elif case in ("review", "tagged_review"):
         kind = "review-request"
     elif case in ("rescind", "question"):
         kind = case
@@ -98,6 +100,8 @@ def test_message_file_reads_during_publication(tmp_path, monkeypatch, case, expe
         meta.update(supersedes="old-task", work_item="item", stage="build")
     elif case == "requeue":
         kind = "task"
+    if case in ("tagged_task", "tagged_review"):
+        meta.update(work_item="new-item", stage="build")
 
     guard_depth = 0
     reads = []
