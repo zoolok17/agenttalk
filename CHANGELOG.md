@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A damaged knowledge-area list no longer stops the lead's status command (#1093).** Before, if the team's domain list file had been edited by hand into an unusable state (for example an owner name with a space, a list where one word belongs, or extremely deep nesting), `agenttalk lead-routine status` stopped with an error and showed nothing, because the unverified-lesson count added in #1023 could not be worked out. Now it shows the lead's routine record as before, plus one short line saying the lesson count is unavailable and why. Other commands that read the domain list behave as before.
+
+- **A damaged lane record is kept intact during delivery recovery (#996).** Before, a late change to its ID could be silently undone or move delivery evidence. Now the operation refuses the damaged record before changing it or moving the evidence, so a person can repair the record and retry.
+
 - **The gateway recognises its own scheduled task when `USERDOMAIN` is not set (#1077).** Before, to name the
   Windows account that owns the task, the gateway used `USERDOMAIN` and `USERNAME`, and wrote `.\<user>` when
   `USERDOMAIN` was missing, for example when a launcher passed only a short list of settings. Windows cannot turn
