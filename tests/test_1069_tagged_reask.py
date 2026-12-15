@@ -252,7 +252,7 @@ def test_reask_after_done_replying_to_clarification(tmp_path, tagged):
 
 
 @pytest.mark.parametrize("damage", ["missing", "other-request", "cycle", "wrong-pair"])
-def test_unresolved_reply_ancestry_refuses_untagged_reask(tmp_path, damage):
+def test_unresolved_reply_ancestry_allows_untagged_reask(tmp_path, damage):
     from dataclasses import replace
     from types import SimpleNamespace
     from agenttalk import tagged_reask
@@ -290,11 +290,10 @@ def test_unresolved_reply_ancestry_refuses_untagged_reask(tmp_path, damage):
         task = replace(task, sender="other")
     history = [task, question, note, answer]
     fake = SimpleNamespace(valid_messages=lambda: history)
-    with pytest.raises(tagged_reask.TaggedReaskRefused):
-        tagged_reask.refuse(fake, {}, "lead", {"alpha"}, {"request_id": RID})
+    tagged_reask.refuse(fake, {}, "lead", {"alpha"}, {"request_id": RID})
 
 
-def test_unreadable_reply_ancestor_refuses_untagged_reask(tmp_path):
+def test_unreadable_reply_ancestor_allows_untagged_reask(tmp_path):
     store = _team(tmp_path)
     task = store.send(sender="lead", recipient="alpha", kind="task", body="work", meta={"request_id": RID})
     note = store.send(
@@ -309,9 +308,8 @@ def test_unreadable_reply_ancestor_refuses_untagged_reask(tmp_path):
     )
     (store.messages_dir / f"{note.id}.json").write_text("{broken", encoding="utf-8")
     before = sorted(p.name for p in store.messages_dir.glob("*.json"))
-    with pytest.raises(ValueError, match="fresh request id"):
-        store.send(sender="lead", recipient="alpha", kind="task", body="again", meta={"request_id": RID})
-    assert sorted(p.name for p in store.messages_dir.glob("*.json")) == before
+    store.send(sender="lead", recipient="alpha", kind="task", body="again", meta={"request_id": RID})
+    assert len(list(store.messages_dir.glob("*.json"))) == len(before) + 1
 
 
 def test_task_reuses_one_locked_history_scan(tmp_path, monkeypatch):
@@ -563,7 +561,7 @@ def test_an_anchor_not_in_the_compacted_folder_stays_untraceable(tmp_path, monke
     monkeypatch.setattr(Path, "is_file", is_file)
     fake = SimpleNamespace(valid_messages=lambda: [task, note, answer], compacted_dir=store.compacted_dir)
     with pytest.raises(tagged_reask.TaggedReaskRefused):
-        tagged_reask.refuse(fake, {}, "lead", {"alpha"}, {"request_id": RID})
+        tagged_reask.refuse(fake, {}, "lead", {"alpha"}, {"request_id": RID, "work_item": ITEM})
     assert looked == expected
 
 
@@ -595,10 +593,14 @@ def test_an_error_checking_the_compacted_folder_fails_closed(tmp_path, monkeypat
 
     monkeypatch.setattr(Path, "is_file", is_file)
     before = sorted(p.name for p in store.messages_dir.glob("*.json"))
-    with pytest.raises(ValueError) as caught:
+    if tagged:
+        with pytest.raises(ValueError) as caught:
+            store.send(sender="lead", recipient="alpha", kind="task", body="again", meta=meta)
+        _assert_refusal(str(caught.value), RID)
+        assert sorted(p.name for p in store.messages_dir.glob("*.json")) == before
+    else:
         store.send(sender="lead", recipient="alpha", kind="task", body="again", meta=meta)
-    _assert_refusal(str(caught.value), RID)
-    assert sorted(p.name for p in store.messages_dir.glob("*.json")) == before
+        assert len(list(store.messages_dir.glob("*.json"))) == len(before) + 1
 
 
 def test_a_new_lead_cannot_reuse_a_done_tagged_request(tmp_path):
@@ -1046,15 +1048,13 @@ def test_control_a_valid_fresh_tagged_round(tmp_path, capsys):
     assert not [i for i in _item(store)["issues"] if "ambiguous" in i]
 
 
-def test_missing_opener_with_untagged_reask_is_refused(tmp_path, capsys):
+def test_missing_opener_with_untagged_reask_is_allowed(tmp_path, capsys):
     store = _team(tmp_path)
     original = _done_once(capsys, store)
     (store.messages_dir / f"{original.id}.json").unlink()
     before = sorted(p.name for p in store.messages_dir.glob("*.json"))
-    rc, _, err = _task(capsys, store, RID, tags=[])
-    assert rc == 2
-    _assert_refusal(err, RID)
-    assert sorted(p.name for p in store.messages_dir.glob("*.json")) == before
+    _ok(_task(capsys, store, RID, tags=[]))
+    assert len(list(store.messages_dir.glob("*.json"))) == len(before) + 1
 
 
 def test_legacy_reask_arriving_after_reply_validation_is_refused_under_lock(tmp_path, capsys, monkeypatch):

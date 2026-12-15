@@ -293,10 +293,14 @@ Typed response status is strict:
   including `GO` and `FIX`. An explicit status always takes precedence.
 
 A task closing means it was answered, not that the work passed review or its
-gates. Unread replies still appear as `reply-waiting`. A new task without
-work tags on the same request ID reopens the conversation; for a work-tagged
-task that has been answered, the same request ID is refused and the new task
-needs a fresh request ID. This rule applies to old messages too.
+gates. Unread replies still appear as `reply-waiting`. A new task on the same
+request ID usually reopens the conversation. agenttalk refuses it instead when
+the member already answered that request and reopening could leave the
+member's next reply unclear: when either the earlier task or the new one has
+work tags. When neither task has work tags, it reopens as before.
+Send such a task with a fresh request ID. The check reads only live messages;
+[the work board guide](https://github.com/zoolok17/agenttalk/blob/master/docs/WORK-BOARD-FEED.md)
+explains what compaction changes. These rules apply to old messages too.
 `reply --kind task-response` with neither status nor verdict warns on stderr
 that the task stays open; use `--meta status=done` to mark completion.
 

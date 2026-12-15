@@ -27,7 +27,9 @@ with the same request id. A terminal answer has status `done` or `declined`, or 
 nonempty verdict with no status. Send a new task with a fresh request id for the
 same work item. The send-time check only reads live messages: if the terminal answer
 has been compacted away, it can allow a same-id re-ask. A terminal answer whose reply
-chain leads into compacted history is treated as absent at send time. A message file
+chain leads into compacted history is treated as absent at send time. If a live terminal
+answer's reply chain cannot be traced to the task, the send is refused for a
+work-tagged task. When neither task has work tags, it reopens as before. A message file
 that cannot be read when a task is sent is treated as absent. With the default compact
 settings, messages younger than 30 days and the newest 1,000 messages stay live;
 these settings can be changed, and automatic compaction is off by default. The

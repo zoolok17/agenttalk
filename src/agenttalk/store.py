@@ -4135,7 +4135,7 @@ class Store:
                     if kind == "task-response":
                         from agenttalk import tagged_reask
 
-                        if tagged_reask.ambiguous([m for m in history if m.meta.get("request_id") == response_rid]):
+                        if tagged_reask.ambiguous(tagged_reask.grouped_history(history).get(response_rid, [])):
                             raise tagged_reask.TaggedReaskRefused(tagged_reask.WARNING)
                     opener_kind = {"task-response": "task", "review-result": "review-request"}[kind]
                     openers = [
