@@ -34,7 +34,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-from agenttalk.gates import TERMINAL_RESPONSE_STATUSES
+from agenttalk.gates import TERMINAL_RESPONSE_STATUSES, task_response_is_terminal
 from agenttalk.store import (
     CONTROL_KINDS,
     Message,
@@ -103,10 +103,8 @@ def _classify_event(opener_kind: str, m: Message, requester: str, responder: str
         if m.kind == "task-response" and m.sender == responder and m.recipient == requester:
             if meta.get("status") == "accepted":
                 return ("ball", responder)   # acked, still on the hook to finish
-            if meta.get("status") in TERMINAL_RESPONSE_STATUSES["task-response"]:
-                return ("terminal", None)    # declined / done
-            if "status" not in meta and isinstance(meta.get("verdict"), str) and meta["verdict"].strip():
-                return ("terminal", None)    # answered, including FIX; not necessarily successful
+            if task_response_is_terminal(meta):
+                return ("terminal", None)    # declined / done or answered, including FIX
         return None
     if opener_kind == "question":
         # A question is open-ended: ANY non-control response from the asked
