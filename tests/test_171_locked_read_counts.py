@@ -2,6 +2,7 @@ import builtins
 import contextlib
 import io
 import os
+import pathlib
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,7 @@ from test_1069_tagged_reask import _team
         ("rescind", 0),
         ("question", 0),
         ("repair_order", 0),
+        ("guard_gap", 15),  # planted read after guard acquisition, before publication
         # Known full-read paths: deliberate follow-up candidates.
         ("task_answer", 15),
         ("review_result", 15),
@@ -71,26 +73,35 @@ def test_message_file_reads_during_publication(tmp_path, monkeypatch, case, expe
         kind = "task"
         meta.update(supersedes="old-task", work_item="item", stage="build")
 
-    locked = False
+    guard_depth = 0
     reads = []
+    guard = Store._lock_generation_guard
     publication = Store._message_publication_lock
     io_open, builtin_open, os_open = io.open, builtins.open, os.open
 
     def record(path):
-        if locked and isinstance(path, (str, bytes, os.PathLike)):
+        if guard_depth and isinstance(path, (str, bytes, os.PathLike)):
             path = Path(os.fsdecode(path))
             if path.parent == store.messages_dir and path.suffix == ".json":
                 reads.append(path.name)
 
     @contextlib.contextmanager
-    def watched_publication(self, **kwargs):
-        nonlocal locked
-        with publication(self, **kwargs):
-            locked = True
+    def watched_guard(self, lock, *, deadline, poll, what):
+        nonlocal guard_depth
+        with guard(self, lock, deadline=deadline, poll=poll, what=what) as fd:
+            guard_depth += 1
             try:
-                yield
+                yield fd
             finally:
-                locked = False
+                guard_depth -= 1
+
+    @contextlib.contextmanager
+    def watched_publication(self, **kwargs):
+        if case == "guard_gap":
+            assert guard_depth
+            self.valid_messages()
+        with publication(self, **kwargs):
+            yield
 
     def watched_io_open(path, mode="r", *args, **kwargs):
         if "r" in mode or "+" in mode:
@@ -107,8 +118,11 @@ def test_message_file_reads_during_publication(tmp_path, monkeypatch, case, expe
             record(path)
         return os_open(path, flags, *args, **kwargs)
 
+    monkeypatch.setattr(Store, "_lock_generation_guard", watched_guard)
     monkeypatch.setattr(Store, "_message_publication_lock", watched_publication)
     monkeypatch.setattr(io, "open", watched_io_open)
+    if hasattr(pathlib, "_NormalAccessor"):
+        monkeypatch.setattr(pathlib._NormalAccessor, "open", staticmethod(watched_io_open))
     monkeypatch.setattr(builtins, "open", watched_builtin_open)
     monkeypatch.setattr(os, "open", watched_os_open)
     store.send(sender=sender, recipient=recipient, kind=kind, body="new", meta=meta)
