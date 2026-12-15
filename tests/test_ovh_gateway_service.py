@@ -328,7 +328,7 @@ def test_status_compares_saved_owner_by_sid_with_other_fields_exact(tmp_path, mo
 
     monkeypatch.setattr(service, "_resolve_principal_sid", sid)
     status = gateway_status(root, commands=commands, ledger=ledger)
-    assert status["task_identity_ok"] is (case == "same")
+    assert status["task_identity_ok"] is (case in ("same", "domain-present"))
 
 
 def test_install_is_idempotent_and_refuses_foreign_task(tmp_path) -> None:

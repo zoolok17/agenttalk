@@ -2198,11 +2198,7 @@ def gateway_status(
             and isinstance(stored_identity, dict)
             and isinstance(stored_identity.get("principal"), str)
             and {**stored_identity, "principal": identity.principal} == asdict(identity)
-            and (
-                _principal_matches(stored_identity["principal"], identity.principal)
-                if os.name == "nt" and not os.environ.get("USERDOMAIN")
-                else stored_identity["principal"] == identity.principal
-            )
+            and _principal_matches(stored_identity["principal"], identity.principal)
         )
         if not result["task_identity_ok"]:
             result["errors"].append("task_identity_invalid")
