@@ -153,6 +153,7 @@ def test_unsigned_answer_in_window_is_ignored(tmp_path, monkeypatch):
     from agenttalk import signing
     from agenttalk.store import Store
 
+    monkeypatch.setenv("AGENTTALK_HMAC_KEY_FILE", str(tmp_path / "test.key"))
     store = _team(tmp_path)
     signing.init_key(store.project_id())
     opener = _opener(store)

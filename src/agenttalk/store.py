@@ -1517,6 +1517,15 @@ def _clean_relay_buckets(value: object) -> dict:
     return out
 
 
+class _MessageReadSnapshot(list[Message]):
+    """Validated messages and the names successfully read by the same scan."""
+
+    def __init__(self, messages, names, failures):
+        super().__init__(messages)
+        unreadable = {path.stem for path, _, reason in failures if reason.startswith("cannot read file:")}
+        self.read_names = names - unreadable
+
+
 class Store:
     def __init__(self, root: Path):
         self.root = Path(root).resolve()
@@ -4107,6 +4116,7 @@ class Store:
             if self.messages_dir.exists() else set()
         )
         prelock = self.valid_messages()
+        prelock_names.intersection_update(getattr(prelock, "read_names", prelock_names))
         path = self.messages_dir / f"{msg.id}.json"
         payload = json.dumps(msg.to_dict(), indent=2, ensure_ascii=False)
         pending = self.messages_dir / f".{msg.id}.{uuid.uuid4().hex}.pending"
@@ -5733,7 +5743,8 @@ class Store:
         open thread even though ``wait`` / ``recv`` would have skipped
         it. Sorted by id (chronological).
         """
-        return self._validated_messages()
+        valid, _, names, _, failures = self._validated_message_snapshot(collect_problems=False)
+        return _MessageReadSnapshot(valid, names, failures)
 
     def publication_ordered_messages(
         self,
