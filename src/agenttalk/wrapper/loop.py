@@ -945,7 +945,29 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
             on_health_idle()
         if on_runtime_idle is not None:
             on_runtime_idle()
-        drive = draft_proof.proving(store, agent, drive)
+        draft_proof.notify_pending(store, agent)
+        health_callback = on_health_idle
+        marker_failed = False
+
+        def report_marker_failure():
+            nonlocal marker_failed
+            marker_failed = True
+            if health_callback is not None:
+                health_callback(warnings=["draft_proof_marker_unavailable"])
+
+        def health_with_proof_warning(**kwargs):
+            if marker_failed:
+                combined = {**kwargs, "warnings": [*kwargs.get("warnings", []), "draft_proof_marker_unavailable"]}
+                try:
+                    health_callback(**combined)
+                    return
+                except TypeError:
+                    pass  # Existing zero-argument callbacks cannot accept health warnings.
+            health_callback(**kwargs)
+
+        if health_callback is not None:
+            on_health_idle = health_with_proof_warning
+        drive = draft_proof.proving(store, agent, drive, report_marker_failure)
         if only_request_id is not None:
             return _run_one_shot(
                 store, agent, drive, rid=only_request_id,
@@ -1634,6 +1656,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
 
     def _scan_reminders(record: dict | None, monotonic: float | None):
         _notify_set_aside_drafts(store, agent)
+        draft_proof.notify_pending(store, agent)
         current = record.get("id") if isinstance(record, dict) else None
         current = current if isinstance(current, str) else None
         if monotonic is None:

@@ -9,6 +9,7 @@ import json
 import os
 import re
 import secrets
+import threading
 from pathlib import Path
 
 from agenttalk import reply_transport
@@ -18,10 +19,16 @@ from . import usage_park
 
 UNREADABLE = "unreadable"
 _SHA256_RE = re.compile(r"\A[0-9a-f]{64}\Z")
+_turn_lock = threading.RLock()
+_turns = {}
 
 
 def _path(store, agent: str) -> Path:
     return store.state_dir / "draft-proofs" / f"{validate_agent_name(agent)}.json"
+
+
+def _proof_lock(store, agent: str):
+    return store._exclusive_lock(store.state_dir / f"{agent}.draft-proofs.lock", what="draft proofs")
 
 
 def _absent(path: Path) -> bool:
@@ -58,19 +65,65 @@ def read(store, agent: str) -> dict | None:
 
 
 def record(store, agent: str, changed: dict) -> None:
-    """Prove ``changed`` ({draft name: sha256}) after a turn that ended well, and forget drafts that are gone. A proof
-    file that cannot be trusted is left exactly as it is (evidence) and nothing is proven. Raises on a failed write."""
+    """Prove changed drafts, preserving a readable damaged proof before starting a new one."""
     path = _path(store, agent)
-    with store._exclusive_lock(store.state_dir / f"{agent}.draft-proofs.lock", what="draft proofs"):
+    with _proof_lock(store, agent):
         proofs = read(store, agent)
         if proofs is None:
-            return
+            # Only quarantine a file that was actually read as a regular file. Failed
+            # metadata or read access is not evidence of corruption.
+            raw = reply_transport._read_bounded_regular(path, reply_transport.MAX_DRAFT_BYTES)
+            if raw is None:
+                return
+            proofs = read(store, agent)
+            if proofs is None:
+                moved = path.with_name(f"{agent}.corrupt-{secrets.token_hex(16)}.pending.bad")
+                path.rename(moved)
+                proofs = {}
         proofs.update(changed)
         directory = reply_transport.reply_draft_dir(store, agent)
         live = [n for n in proofs if any(os.path.lexists(directory / f) for f in (n, n[:-3] + ".interrupted.md"))]
         kept = {n: proofs[n] for n in live}
         path.parent.mkdir(parents=True, exist_ok=True)
         _atomic_write_text(path, json.dumps({"schema_version": 1, "agent": agent, "proofs": kept}, sort_keys=True))
+    notify_pending(store, agent)
+
+
+def notify_pending(store, agent: str) -> None:
+    """Retry notices after releasing the proof lock; the preserved file is the durable outbox."""
+    folder = _path(store, agent).parent
+    try:
+        if _absent(folder):
+            return
+        pattern = re.compile(rf"\A{re.escape(agent)}\.corrupt-([0-9a-f]{{32}})\.(pending|[0-9a-f]+)\.bad\Z")
+        recipient = store.operator_facing() or store.sole_lead()
+        with _proof_lock(store, agent):
+            for moved in _listed(folder, ".bad"):
+                match = pattern.fullmatch(moved.name)
+                if not match or match.group(2) != "pending" or not recipient or recipient == agent:
+                    continue
+                target = moved.with_name(f"{agent}.corrupt-{match.group(1)}.{recipient.encode('utf-8').hex()}.bad")
+                if _absent(target):
+                    moved.rename(target)
+            pending = _listed(folder, ".bad")
+        for moved in pending:
+            match = pattern.fullmatch(moved.name)
+            if not match or match.group(2) == "pending":
+                continue
+            nonce = match.group(1)
+            recipient = validate_agent_name(bytes.fromhex(match.group(2)).decode("utf-8"))
+            intent = store.read_operation_intent(agent, nonce)
+            if intent and intent.get("state") == "published":
+                continue
+            body = f"A damaged draft proof was moved to {moved}. Later safe turns can create a new proof file."
+            meta = {"request_id": "proof-" + nonce, "damaged_proof_path": str(moved)}
+            identity = store._operation_intent_identity(operation="terminal", kind="question", recipient=recipient,
+                                                        meta=meta)
+            digest = store._operation_digest_for_intent(identity, body)
+            store.send_operation(sender=agent, recipient=recipient, kind="question", subject="damaged draft proof",
+                                 body=body, meta=meta, operation_nonce=nonce, operation_digest=digest)
+    except Exception:  # noqa: BLE001 - a failed notice must not stop the wrapper
+        return  # Leave the preserved file for a later retry.
 
 
 def offerable(store, agent: str, draft: Path, digest: str) -> bool:
@@ -138,15 +191,23 @@ def _sweep(turns: Path) -> None:
             flag.unlink(missing_ok=True)
 
 
-def proving(store, agent: str, drive):
+def proving(store, agent: str, drive, on_marker_failure=None):
     """Wrap ``drive`` so each turn proves the drafts whose bytes it changed: only if it ended well and no other turn
     of this seat ran at the same time (a turn that starts marks every running one as overlapped). A turn that cannot
-    register (its marker, or a flag on another turn, fails) never drives: the loop keeps its message for a retry."""
-    from .loop import CLASS_INFRA, DriveOutcome, _as_outcome
+    register (its marker, or a flag on another turn, fails) drives without proving; overlapping turns in this process
+    also prove nothing."""
+    from .loop import _as_outcome
 
     def proven_drive(record_):
         mine = _path(store, agent).with_suffix(".turns") / f"{secrets.token_hex(8)}.json"
         overlapped = mine.with_suffix(".overlapped")
+        key = (os.path.normcase(str(store.root.resolve())), agent)
+        token = {"safe": True, "unmarked": False}
+        with _turn_lock:
+            active = _turns.setdefault(key, [])
+            if any(t["unmarked"] for t in active):
+                token["safe"] = False
+            active.append(token)
         try:
             try:
                 mine.parent.mkdir(parents=True, exist_ok=True)
@@ -156,9 +217,15 @@ def proving(store, agent: str, drive):
                 for other in _listed(mine.parent, ".json"):  # every other marker, unread: doubt about one flags it
                     if other != mine:
                         other.with_suffix(".overlapped").touch()
-            except Exception as error:  # noqa: BLE001 - unseen by a turn running beside it, this turn must not drive
-                why = f"draft proof: this turn could not register beside others ({type(error).__name__}); not driven"
-                return DriveOutcome(ok=False, failure_class=CLASS_INFRA, summary=why)
+            except Exception:  # noqa: BLE001 - a missing marker makes every overlapping local turn unsafe
+                with _turn_lock:
+                    token["unmarked"] = True
+                    for turn in _turns[key]:
+                        turn["safe"] = False
+                if on_marker_failure is not None:
+                    with contextlib.suppress(Exception):
+                        on_marker_failure()
+                return drive(record_)
             try:
                 others = _other_turns(mine)
                 before = snapshot(store, agent) if others == [] else None
@@ -174,10 +241,17 @@ def proving(store, agent: str, drive):
                     n: h for n, h in (after or {}).items() if h != UNREADABLE and before.get(n) not in (h, UNREADABLE)
                 }
                 if changed and alone:
-                    with contextlib.suppress(Exception):  # no proof: those drafts go to the lead
-                        record(store, agent, changed)
+                    with _turn_lock:
+                        if token["safe"]:
+                            with contextlib.suppress(Exception):  # no proof: those drafts go to the lead
+                                record(store, agent, changed)
             return ret
         finally:
+            with _turn_lock:
+                active = _turns[key]
+                active[:] = [turn for turn in active if turn is not token]
+                if not _turns[key]:
+                    del _turns[key]
             for path in (mine, overlapped):
                 with contextlib.suppress(OSError):
                     path.unlink()

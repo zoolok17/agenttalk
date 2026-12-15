@@ -255,11 +255,10 @@ def notify_unknown(store, agent: str, draft: Path) -> bool:
     try:
         with store._exclusive_lock(store.state_dir / f"{agent}.unsent-drafts.lock", what="unsent draft state"):
             digest = reply_transport._draft_hash(draft) or "unknown"
-            proven = digest != "unknown" and draft_proof.offerable(store, agent, draft, digest)  # #1076 Addendum A1
-            if proven and _terminal_answer(store, agent, draft):
+            if digest != "unknown" and _terminal_answer(store, agent, draft):
                 reply_transport.write_superseded_note(draft, at=_now_iso(), digest=digest)
                 return True
-            if proven and _known_closed(store, agent, draft):
+            if _known_closed(store, agent, draft):
                 return True
             messages, problems = store.validated_messages_with_problems()
             if problems:

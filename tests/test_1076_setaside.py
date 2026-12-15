@@ -151,6 +151,8 @@ def test_t11_refused_draft_is_not_interrupted_progress(tmp_path):
     result = loop._with_reply_draft(s.store, AGENT, record)
     assert not s.live.with_suffix(".interrupted.md").exists(), "refused draft preserved as interrupted progress"
     assert "interrupted_redelivery" not in result
+    kept = list(s.live.parent.glob(f"{s.task.id}.set-aside-unproven-leftover-*.bad"))
+    assert len(kept) == 1 and kept[0].read_text(encoding="utf-8") == TEXT
 
 
 def test_t12_set_aside_notice_once_has_path_not_content(tmp_path):

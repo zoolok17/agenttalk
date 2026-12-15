@@ -104,10 +104,10 @@ def test_u5_scoped_cleanup_after_closed_thread(tmp_path):
     s.run(lambda record: True, scoped=True)
     assert s.store.attempt_record(AGENT, s.task.id) is None, "scoped cleanup did not drop the record"
     not_offered(s.next("tk-n"), s.task)
-    # Addendum A1: the unproven draft of a closed thread stays live, and the lead is told once.
+    # A leftover draft of a closed thread stays live without another notice.
     assert s.live.read_text(encoding="utf-8") == TEXT
     s.scan()
     s.scan()
     told = [m for m in s.notices() if m.meta.get("srd_message_id") == s.task.id]
-    assert len(told) == 1 and str(s.live) in told[0].meta.values() and TEXT not in told[0].body
+    assert not told
 
