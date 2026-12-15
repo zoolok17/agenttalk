@@ -46,6 +46,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   said: `status` shows that a seat is alive, and a fresh question answered under its name shows that it works.
   Technical: `make_drive` in `src/agenttalk/wrapper/run.py`; tests in `tests/test_wrapper_log_1004.py`.
 
+- **Two Windows tests no longer fail on a slow start or a short list of settings (#1075).** Before, one test gave a
+  starting child process only 5 seconds, which a busy or freshly started Windows machine can miss, and the gateway
+  test built the expected owner of the scheduled task from `USERDOMAIN`, which is not always set. Now the child gets
+  the same start-up allowance as the other tests, and the expected owner comes from Windows itself (`whoami`). A
+  separate test still checks the default account when `USERDOMAIN` is missing. Nothing changes for users; only the
+  tests changed. Technical: `tests/test_checkpoint.py`, `tests/test_ovh_gateway_service.py`.
+
 - **A partial broadcast resumes the right batch (#1053).** Before, a partly sent review request after a cancelled task could be reported complete, leaving its missing copies unsent. Now the one live incomplete batch resumes; if more than one has missing active recipients, resume refuses and sends nothing. With a cancelled incomplete task or review request and no live batch under the id, resume now refuses with exit 3 instead of re-sending an earlier question copy. A complete live batch still reports exit 0 even if a cancelled partial question shares its id.
 
 - **A wrapper whose standard error pipe was closed exits with its own exit code again (#1050).** Before, when the
