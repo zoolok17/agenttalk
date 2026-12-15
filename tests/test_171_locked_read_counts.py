@@ -8,6 +8,8 @@ from pathlib import Path
 import pytest
 
 from agenttalk.store import Store
+from agenttalk.wrapper import loop
+from agenttalk.wrapper.obligations import DetectionCommitGate, PolicySnapshot
 from test_1069_tagged_reask import _team
 
 
@@ -27,9 +29,12 @@ from test_1069_tagged_reask import _team
         ("task_broadcast", 15),
         ("review_broadcast", 15),
         ("replacement", 15),
+        # A first untagged requeue takes no extra full read in this setup.
+        ("requeue", 0),
     ],
 )
-def test_message_file_reads_during_publication(tmp_path, monkeypatch, case, expected):
+@pytest.mark.parametrize("wrapped", [False, True], ids=["fresh", "wrapped"])
+def test_message_file_reads_during_publication(tmp_path, monkeypatch, case, expected, wrapped):
     store = _team(tmp_path)
     task = store.send(
         sender="lead",
@@ -38,6 +43,15 @@ def test_message_file_reads_during_publication(tmp_path, monkeypatch, case, expe
         body="task",
         meta={"request_id": "old-task", "work_item": "item", "stage": "build"},
     )
+    if wrapped:
+        gate = DetectionCommitGate(store, "alpha", PolicySnapshot.inactive("alpha"), fence="test")
+        assert (
+            loop.run_loop(
+                store, "alpha", lambda rec: True, clock=lambda: 0.0, sleep=lambda _: None, max_polls=1, commit_gate=gate
+            )
+            == 1
+        )
+        assert (store.state_dir / "owed-action" / "ledger.json").is_file()
     review = store.send(
         sender="lead", recipient="alpha", kind="review-request", body="review", meta={"request_id": "old-review"}
     )
@@ -51,6 +65,16 @@ def test_message_file_reads_during_publication(tmp_path, monkeypatch, case, expe
     if case == "repair_order":
         store._message_publication_order_path.unlink()
         store._message_publication_order_anchor_path.unlink()
+
+    extra = {}
+    if case == "requeue":
+        dead = store.send(
+            sender="lead", recipient="alpha", kind="task", body="dead", meta={"request_id": "dead-request"}
+        )
+        store.dead_letter(
+            "alpha", dead.to_dict(), reason="test", failure_class="poison", at="2026-12-15T00:00:00.000000Z"
+        )
+        extra["_requeue_source"] = ("alpha", dead.id)
 
     meta = {"request_id": "new-request", "epoch_at_send": None}
     sender, recipient, kind = "lead", "alpha", "message"
@@ -72,6 +96,8 @@ def test_message_file_reads_during_publication(tmp_path, monkeypatch, case, expe
     elif case == "replacement":
         kind = "task"
         meta.update(supersedes="old-task", work_item="item", stage="build")
+    elif case == "requeue":
+        kind = "task"
 
     guard_depth = 0
     reads = []
@@ -125,7 +151,7 @@ def test_message_file_reads_during_publication(tmp_path, monkeypatch, case, expe
         monkeypatch.setattr(pathlib._NormalAccessor, "open", staticmethod(watched_io_open))
     monkeypatch.setattr(builtins, "open", watched_builtin_open)
     monkeypatch.setattr(os, "open", watched_os_open)
-    store.send(sender=sender, recipient=recipient, kind=kind, body="new", meta=meta)
+    store.send(sender=sender, recipient=recipient, kind=kind, body="new", meta=meta, **extra)
     assert len(reads) == expected, (case, reads)
     if expected:
         assert set(reads) == names

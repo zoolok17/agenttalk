@@ -1520,10 +1520,11 @@ def _clean_relay_buckets(value: object) -> dict:
 class _MessageReadSnapshot(list[Message]):
     """Validated messages and the names successfully read by the same scan."""
 
-    def __init__(self, messages, names, failures):
+    def __init__(self, messages, names, failures, rows):
         super().__init__(messages)
         unreadable = {path.stem for path, _, reason in failures if reason.startswith("cannot read file:")}
         self.read_names = names - unreadable
+        self.raw_scan = (rows, failures)
 
 
 class Store:
@@ -4115,6 +4116,7 @@ class Store:
             {path.stem for path in self.messages_dir.iterdir() if path.suffix == ".json"}
             if self.messages_dir.exists() else set()
         )
+        prelock_fingerprints = self._message_file_fingerprints()
         prelock = self.valid_messages()
         prelock_names.intersection_update(getattr(prelock, "read_names", prelock_names))
         path = self.messages_dir / f"{msg.id}.json"
@@ -4141,8 +4143,13 @@ class Store:
                     recipient=recipient,
                     allow_reserved_sender=_allow_reserved_sender,
                 )
+                refreshed = None
                 if kind == "task":
-                    task_history = self._live_history(prelock, prelock_names, cfg)
+                    refreshed = self._hook_snapshot(prelock, prelock_fingerprints, None)
+                    task_history = (
+                        refreshed[0] if refreshed is not None and self._known_roster(cfg)
+                        else self._live_history(prelock, prelock_names, cfg)
+                    )
                 if kind in ("task-response", "review-result"):
                     from agenttalk import threads as _threads
 
@@ -4243,6 +4250,12 @@ class Store:
                         ):
                             raise ValueError("message id already has a durable publication order") from None
                         raise
+                if refreshed is None:
+                    try:
+                        refreshed = self._hook_snapshot(prelock, prelock_fingerprints, None)
+                    except (OSError, ValueError, RuntimeError):
+                        # Preserve best-effort hook behavior if a later reader must retry the scan.
+                        refreshed = None
                 claimed = None
                 if _requeue_source is not None:
                     claimed = self._claim_requeue(
@@ -4250,7 +4263,10 @@ class Store:
                         **({"again_after": previous_requeue, "again_reason": _requeue_again}
                            if _requeue_again is not None else {}),
                     )
-                self._reserve_message_publication_sequence(msg.id, None, (prelock, prelock_names, cfg))
+                self._reserve_message_publication_sequence(
+                    msg.id, refreshed[0] if refreshed is not None else (task_history if kind == "task" else None),
+                    (prelock, prelock_names, cfg),
+                )
                 try:
                     os.replace(pending, path)
                     _fsync_directory(path.parent)
@@ -4267,7 +4283,16 @@ class Store:
                 try:
                     from agenttalk.wrapper.obligations import note_bus_message
 
-                    note_bus_message(self, msg)
+                    hook_snapshot = (
+                        self._hook_snapshot(prelock, prelock_fingerprints, msg,
+                                            raw_scan=refreshed[2] if refreshed is not None else None)
+                        if (self.state_dir / "owed-action" / "ledger.json").exists() else None
+                    )
+                    if hook_snapshot is None:
+                        note_bus_message(self, msg)
+                    else:
+                        valid, invalid, _ = hook_snapshot
+                        note_bus_message(self, msg, snapshot=(self.publication_ordered_messages(valid), invalid))
                 except (OSError, ValueError, RuntimeError):
                     # The immutable message is authoritative. A later replay repairs
                     # a missed projection in canonical publication order.
@@ -5715,6 +5740,60 @@ class Store:
         except OSError:
             return None
 
+    def _message_file_fingerprints(self) -> dict[Path, tuple | None]:
+        result = {}
+        if self.messages_dir.exists():
+            for path in self.messages_dir.iterdir():
+                if path.suffix == ".json":
+                    try:
+                        stat = path.stat()
+                    except OSError:
+                        result[path] = None
+                    else:
+                        result[path] = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+        return result
+
+    def _hook_snapshot(self, snapshot, fingerprints, message, *, raw_scan=None):
+        """Recheck cached raw rows and read only new or changed files under the lock."""
+        if raw_scan is None:
+            raw = getattr(snapshot, "raw_scan", None)
+            if raw is None:
+                return None
+            current = self._message_file_fingerprints()
+            rows, failures = raw
+            unreadable = {path for path, _, reason in failures if reason.startswith("cannot read file:")}
+            scanned_paths = {path for _, path in rows} | {path for path, _, _ in failures}
+            unchanged = {path for path, fingerprint in current.items()
+                         if fingerprint is not None and fingerprints.get(path) == fingerprint
+                         and path in scanned_paths and path not in unreadable}
+            rows = [(row, path) for row, path in rows if path in unchanged]
+            failures = [(path, ident, reason) for path, ident, reason in failures if path in unchanged]
+            new_path = self.messages_dir / f"{message.id}.json" if message is not None else None
+            refresh = [path for path in current if path not in unchanged and path != new_path]
+            fresh_rows, fresh_failures = self._scan_messages_with_paths(paths=refresh)
+            rows.extend(fresh_rows)
+            failures.extend(fresh_failures)
+            raw_scan = (rows, failures)
+        rows, failures = list(raw_scan[0]), list(raw_scan[1])
+        if message is not None:
+            rows.append((message, self.messages_dir / f"{message.id}.json"))
+        rows.sort(key=lambda item: item[1])
+        failures.sort(key=lambda item: item[0])
+        try:
+            cfg = self.load_config()
+            roster = self._known_roster(cfg)
+        except (ValueError, OSError, FileNotFoundError):
+            roster = []
+        if roster:
+            from agenttalk import envelope_snapshot
+
+            valid_rows, _ = envelope_snapshot.validate_scanned_rows(self, cfg, rows, len(failures))
+            valid = [row for row, _ in valid_rows]
+        else:
+            valid = []
+        invalid = self._invalid_file_entries(scan_result=(rows, failures))
+        return valid, [(ident, reason) for _, ident, reason in invalid], raw_scan
+
     def _live_history(self, snapshot: list[Message], snapshot_names: set[str], cfg: dict) -> list[Message]:
         """Refresh a pre-lock snapshot while the publication lock is held."""
         from agenttalk import envelope_snapshot
@@ -5743,8 +5822,8 @@ class Store:
         open thread even though ``wait`` / ``recv`` would have skipped
         it. Sorted by id (chronological).
         """
-        valid, _, names, _, failures = self._validated_message_snapshot(collect_problems=False)
-        return _MessageReadSnapshot(valid, names, failures)
+        valid, _, names, rows, failures = self._validated_message_snapshot(collect_problems=False)
+        return _MessageReadSnapshot(valid, names, failures, rows)
 
     def publication_ordered_messages(
         self,
