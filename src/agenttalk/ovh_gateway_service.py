@@ -509,6 +509,14 @@ def _current_account(user: str) -> str:
     return user
 
 
+def _principal_matches(actual: str, expected: str) -> bool:
+    if actual == expected and (os.name != "nt" or os.environ.get("USERDOMAIN")):
+        return True
+    actual_sid = _resolve_principal_sid(actual)
+    expected_sid = _resolve_principal_sid(expected)
+    return actual_sid is not None and actual_sid == expected_sid
+
+
 def task_xml_matches(xml_text: str, identity: TaskIdentity) -> bool:
     try:
         action = _task_xml_action(xml_text)
@@ -520,12 +528,7 @@ def task_xml_matches(xml_text: str, identity: TaskIdentity) -> bool:
         identity.working_directory,
     ):
         return False
-    actual_principal = action[3]
-    if actual_principal == identity.principal:
-        return True
-    actual_sid = _resolve_principal_sid(actual_principal)
-    expected_sid = _resolve_principal_sid(identity.principal)
-    return actual_sid is not None and actual_sid == expected_sid
+    return _principal_matches(action[3], identity.principal)
 
 
 def _registered_with_console(
@@ -2192,7 +2195,14 @@ def gateway_status(
             and ledger_policy_hash is not None
             and task_xml is not None
             and _registration_matches(commands, task_xml, identity)
-            and stored_identity == asdict(identity)
+            and isinstance(stored_identity, dict)
+            and isinstance(stored_identity.get("principal"), str)
+            and {**stored_identity, "principal": identity.principal} == asdict(identity)
+            and (
+                _principal_matches(stored_identity["principal"], identity.principal)
+                if os.name == "nt" and not os.environ.get("USERDOMAIN")
+                else stored_identity["principal"] == identity.principal
+            )
         )
         if not result["task_identity_ok"]:
             result["errors"].append("task_identity_invalid")

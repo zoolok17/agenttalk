@@ -257,9 +257,12 @@ def test_current_windows_principal_round_trips_as_scheduler_sid(tmp_path) -> Non
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows account SID lookup")
-def test_default_principal_matches_current_windows_account_sid(tmp_path) -> None:
+def test_default_principal_matches_current_windows_account_sid(tmp_path, monkeypatch) -> None:
     current = subprocess.run(["whoami.exe"], capture_output=True, text=True, check=True, timeout=60).stdout.strip()
     assert current
+    domain, user = current.split("\\", 1)
+    monkeypatch.setenv("USERDOMAIN", domain)
+    monkeypatch.setenv("USERNAME", user)
     current_sid = service._resolve_principal_sid(current)
     assert current_sid is not None and current_sid.startswith("S-1-")
     identity = expected_task_identity(tmp_path, ledger=_DEFAULT_LEDGER)
@@ -267,6 +270,65 @@ def test_default_principal_matches_current_windows_account_sid(tmp_path) -> None
     assert default_sid is not None and default_sid.startswith("S-1-")
     matches_current_account = default_sid == current_sid
     assert matches_current_account
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows account identity")
+@pytest.mark.parametrize("domain", [None, ""], ids=["missing", "empty"])
+@pytest.mark.parametrize("sid", [None, "S-1-5-21-123-456-789-1001"], ids=["unresolved", "resolved"])
+def test_default_bare_principal_requires_known_sid(tmp_path, monkeypatch, domain, sid):
+    import ctypes
+
+    if domain is None:
+        monkeypatch.delenv("USERDOMAIN", raising=False)
+    else:
+        monkeypatch.setenv("USERDOMAIN", domain)
+    monkeypatch.setenv("USERNAME", "operator")
+    def unavailable(*args, **kwargs):
+        raise OSError("account name lookup unavailable")
+
+    monkeypatch.setattr(ctypes, "WinDLL", unavailable)
+    monkeypatch.setattr(service, "_resolve_principal_sid", lambda principal: sid)
+    identity = expected_task_identity(tmp_path, execute=tmp_path / "python.exe", ledger=_DEFAULT_LEDGER)
+    assert identity.principal == "operator"
+    assert task_xml_matches(render_task_xml(identity), identity) is (sid is not None)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows account identity")
+@pytest.mark.parametrize("case", ["same", "unknown", "other", "other-field", "domain-present"])
+def test_status_compares_saved_owner_by_sid_with_other_fields_exact(tmp_path, monkeypatch, case):
+    root, ledger = _initialized_project(tmp_path)
+    python = _python_pair(tmp_path)
+    commands = FakeCommands()
+    monkeypatch.setenv("USERDOMAIN", "DOMAIN")
+    monkeypatch.setenv("USERNAME", "operator")
+    install_task(root, commands=commands, execute=python, ledger=ledger)
+    saved_path = task_identity_path(root)
+    if case in ("unknown", "other", "other-field", "domain-present"):
+        saved = json.loads(saved_path.read_text(encoding="utf-8"))
+        if case == "other-field":
+            saved["working_directory"] = "different"
+        elif case == "domain-present":
+            saved["principal"] = "domain\\OPERATOR"
+        else:
+            saved["principal"] = "UNRELATED\\operator"
+        saved_path.write_text(json.dumps(saved), encoding="utf-8")
+    if case != "domain-present":
+        monkeypatch.delenv("USERDOMAIN")
+    monkeypatch.setattr(service, "_current_account", lambda user: "domain\\OPERATOR")
+    monkeypatch.setattr(sys, "executable", str(python))
+    monkeypatch.setattr(service, "exclusive_bind_probe", lambda *_: None)
+    monkeypatch.setattr(service, "_public_front_attested", lambda: False)
+
+    def sid(principal):
+        if case == "unknown" and principal == "UNRELATED\\operator":
+            return None
+        if case == "other" and principal == "UNRELATED\\operator":
+            return "S-1-5-21-999"
+        return "S-1-5-21-123"
+
+    monkeypatch.setattr(service, "_resolve_principal_sid", sid)
+    status = gateway_status(root, commands=commands, ledger=ledger)
+    assert status["task_identity_ok"] is (case == "same")
 
 
 def test_install_is_idempotent_and_refuses_foreign_task(tmp_path) -> None:
