@@ -5780,9 +5780,10 @@ class Store:
             failures = [(path, ident, reason) for path, ident, reason in failures if path in unchanged]
             new_path = self.messages_dir / f"{message.id}.json" if message is not None else None
             refresh = [path for path in current if path not in unchanged and path != new_path]
-            fresh_rows, fresh_failures = self._scan_messages_with_paths(paths=refresh)
-            rows.extend(fresh_rows)
-            failures.extend(fresh_failures)
+            if refresh:
+                fresh_rows, fresh_failures = self._scan_messages_with_paths(paths=refresh)
+                rows.extend(fresh_rows)
+                failures.extend(fresh_failures)
             raw_scan = (rows, failures)
         rows, failures = list(raw_scan[0]), list(raw_scan[1])
         if message is not None:
