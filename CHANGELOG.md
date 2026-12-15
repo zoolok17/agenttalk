@@ -26,6 +26,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A damaged lane record is kept intact during delivery recovery (#996).** Before, a late change to its ID could be silently undone or move delivery evidence. Now the operation refuses the damaged record before changing it or moving the evidence, so a person can repair the record and retry.
 
+- **Completed work-tagged tasks need a fresh request id when asked again (#1069).** Before, asking the same member
+  again with the same id left the board and threads in conflict. Now the send is refused; send a new task with a fresh
+  id for the same work item. This also applies after a declined answer, a verdict without a status, or an answer that
+  identifies the request only through its reply anchor. When neither task has work tags, it reopens as before.
+  Older ambiguous
+  histories stay Unknown. Refusals that already existed keep their message
+  and exit code. One change: if a file write would also have failed for such a re-ask, this refusal now comes first and
+  nothing is written, so `agenttalk broadcast` exits 2 instead of 5 in that case.
+
 - **A partial broadcast resumes the right batch (#1053).** Before, a partly sent review request after a cancelled task could be reported complete, leaving its missing copies unsent. Now the one live incomplete batch resumes; if more than one has missing active recipients, resume refuses and sends nothing. With a cancelled incomplete task or review request and no live batch under the id, resume now refuses with exit 3 instead of re-sending an earlier question copy. A complete live batch still reports exit 0 even if a cancelled partial question shares its id.
 
 - **A wrapper whose standard error pipe was closed exits with its own exit code again (#1050).** Before, when the

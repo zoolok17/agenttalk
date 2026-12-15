@@ -50,6 +50,14 @@ TERMINAL_RESPONSE_STATUSES = {
     "task-response": frozenset({"declined", "done"}),
 }
 
+
+def task_response_is_terminal(meta: dict) -> bool:
+    """A task ends on a terminal status or a nonempty verdict without a status."""
+    return meta.get("status") in TERMINAL_RESPONSE_STATUSES["task-response"] or (
+        "status" not in meta and isinstance(meta.get("verdict"), str) and bool(meta["verdict"].strip())
+    )
+
+
 _SAFE_NAME_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 _RISK_EXTENSION_RE = re.compile(r"\A[A-Za-z][A-Za-z0-9_.-]*:[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
 _NA_VALUES = frozenset({"na", "n/a", "none", "not-applicable", "not applicable"})
