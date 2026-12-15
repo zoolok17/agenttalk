@@ -2653,6 +2653,7 @@ class Store:
         self,
         message_id: str,
         existing_messages: list[Message] | None = None,
+        snapshot: tuple[list[Message], set[str], dict] | None = None,
     ) -> int:
         """Durably reserve physical append order before publishing message bytes.
 
@@ -2661,10 +2662,9 @@ class Store:
         of wedging every send (#37); also re-anchors an anchor-absent sidecar,
         because the tail unconditionally rewrites both files below.
 
-        Without ``existing_messages`` the message folder is read and validated only
-        when it can hold a message the order lacks (#171): a send holds the guard
-        here, and reading every message file each time made that hold grow with the
-        store until waiting senders ran out of time.
+        A send supplies its pre-lock snapshot so recovery reads only newly named
+        files when the order lacks entries. Other callers can supply validated
+        messages directly or fall back to a full read when recovery needs one.
         """
         order = self._read_message_publication_order()
         if existing_messages is None:
@@ -2676,7 +2676,10 @@ class Store:
                 else set()
             )
             unordered = names if order is None else names - order["messages"].keys()
-            existing_messages = self.valid_messages() if unordered else []
+            if unordered:
+                existing_messages = self._live_history(*snapshot) if snapshot is not None else self.valid_messages()
+            else:
+                existing_messages = []
         if order is None:
             ordered_legacy = sorted(existing_messages, key=lambda message: message.id)
             messages = {
@@ -4099,6 +4102,10 @@ class Store:
         # A message file that is no longer valid UTF-8 makes this full read raise, as the normal readers do, so the
         # send stops before publishing anything. It runs before the publication lock (#171): under the lock every
         # waiting sender paid for every other sender's full read.
+        prelock_names = (
+            {path.stem for path in self.messages_dir.iterdir() if path.suffix == ".json"}
+            if self.messages_dir.exists() else set()
+        )
         prelock = self.valid_messages()
         path = self.messages_dir / f"{msg.id}.json"
         payload = json.dumps(msg.to_dict(), indent=2, ensure_ascii=False)
@@ -4125,7 +4132,7 @@ class Store:
                     allow_reserved_sender=_allow_reserved_sender,
                 )
                 if kind == "task":
-                    task_history = self._live_history(prelock, cfg)
+                    task_history = self._live_history(prelock, prelock_names, cfg)
                 if kind in ("task-response", "review-result"):
                     from agenttalk import threads as _threads
 
@@ -4233,7 +4240,7 @@ class Store:
                         **({"again_after": previous_requeue, "again_reason": _requeue_again}
                            if _requeue_again is not None else {}),
                     )
-                self._reserve_message_publication_sequence(msg.id)
+                self._reserve_message_publication_sequence(msg.id, None, (prelock, prelock_names, cfg))
                 try:
                     os.replace(pending, path)
                     _fsync_directory(path.parent)
@@ -5698,7 +5705,7 @@ class Store:
         except OSError:
             return None
 
-    def _live_history(self, snapshot: list[Message], cfg: dict) -> list[Message]:
+    def _live_history(self, snapshot: list[Message], snapshot_names: set[str], cfg: dict) -> list[Message]:
         """Refresh a pre-lock snapshot while the publication lock is held."""
         from agenttalk import envelope_snapshot
 
@@ -5707,7 +5714,7 @@ class Store:
             if self.messages_dir.exists() else {}
         )
         kept = [message for message in snapshot if message.id in names]
-        known = {message.id for message in kept}
+        known = snapshot_names | {message.id for message in kept}
         rows, invalid = self._scan_messages_with_paths(
             paths=[path for name, path in names.items() if name not in known]
         )
