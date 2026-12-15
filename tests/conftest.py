@@ -538,8 +538,9 @@ def pytest_unconfigure(config: pytest.Config) -> None:
 @pytest.hookimpl(trylast=True)   # after the tmp_path plugin, which the store fence needs
 def pytest_configure(config: pytest.Config) -> None:
     # #1097: a failing test that shows the live environment (os.environ) prints its names, not their values.
-    # Not covered: a copy of the environment (dict(os.environ)), a comparison with another dictionary, values
-    # a test printed itself, and the document-read guard's own message. pytest_unconfigure restores the repr.
+    # Not covered: a copy of the environment (dict(os.environ)), lists made from it (list(os.environ.items())),
+    # a comparison with another dictionary, values a test printed itself, and the document-read guard's own
+    # message. pytest_unconfigure restores the repr.
     config._environment_repr = type(os.environ).__repr__
     type(os.environ).__repr__ = lambda self: f"environ({sorted(self)})"
     for var in GIT_REPOSITORY_OVERRIDES:   # #948: before any fixture, session ones too, and for their teardown

@@ -32,12 +32,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that name into an account, so gateway start and status could treat the product's own task as someone else's. Now,
   on Windows, when `USERDOMAIN` is missing or empty, the gateway asks Windows which account it runs as, which is
   right for a local and a domain account alike. If that question cannot be asked or gets no answer (for example the Windows
-  library that answers it cannot be loaded), the gateway uses the bare user name, which Windows looks up itself. In
-  that case the task counts as the product's own only when Windows can give the account id (SID) of both names and
-  they are equal; equal-looking names alone are not enough, and an unknown id means "not ours". `gateway status`
-  now compares the saved owner by account id too, so the same account written differently (for example in other
-  letter case, or saved without `USERDOMAIN` and read with it) is accepted; every other saved detail must still
-  match exactly. When `USERDOMAIN` is set, the account name is built as before; on other systems nothing changes.
+  library that answers it cannot be loaded), the gateway uses the bare user name, which Windows looks up itself.
+  Whenever `USERDOMAIN` is missing or empty, the task counts as the product's own only when Windows can give the
+  account id (SID) of both names and they are equal; equal-looking names alone are not enough, and an unknown id
+  means "not ours". `gateway status` now compares the saved owner by account id too, so the same account written
+  differently (for example in other letter case, or saved without `USERDOMAIN` and read with it) is accepted. It
+  asks Windows for the account ids when the two names differ, or when `USERDOMAIN` is missing or empty; the checks
+  on all other saved details are unchanged. When `USERDOMAIN` is set, the account name is built as before; on other
+  systems nothing changes.
   Technical: `_current_account` (`GetUserNameExW`, `NameSamCompatible`), `_principal_matches`, `task_xml_matches`
   and `gateway_status` in `src/agenttalk/ovh_gateway_service.py`; a loader `OSError` or a missing entry point
   (`AttributeError`) takes the bare-name fallback.
@@ -65,8 +67,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A failing test no longer prints the values of your environment settings when it shows the environment (#1097).**
   Before, a test failure that displayed the live environment printed every setting with its value, which could
   expose a secret in a test log. Now it shows only the names. This covers the case seen in a real log; a copy of the
-  environment, a comparison with another dictionary, values a test prints itself and the document-read guard's own
-  message are not covered. Nothing changes for users; only the test setup changed. Technical: `pytest_configure` and
+  environment, lists made from it (such as `list(os.environ.items())`), a comparison with another dictionary, values
+  a test prints itself and the document-read guard's own message are not covered. Nothing changes for users; only the test setup changed. Technical: `pytest_configure` and
   `pytest_unconfigure` in `tests/conftest.py`; test in `tests/test_environment_names.py`.
 
 - **A partial broadcast resumes the right batch (#1053).** Before, a partly sent review request after a cancelled task could be reported complete, leaving its missing copies unsent. Now the one live incomplete batch resumes; if more than one has missing active recipients, resume refuses and sends nothing. With a cancelled incomplete task or review request and no live batch under the id, resume now refuses with exit 3 instead of re-sending an earlier question copy. A complete live batch still reports exit 0 even if a cancelled partial question shares its id.
