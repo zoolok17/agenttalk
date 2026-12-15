@@ -1,0 +1,117 @@
+import builtins
+import contextlib
+import io
+import os
+from pathlib import Path
+
+import pytest
+
+from agenttalk.store import Store
+from test_1069_tagged_reask import _team
+
+
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [
+        ("plain", 0),
+        ("task", 0),
+        ("review", 0),
+        ("rescind", 0),
+        ("question", 0),
+        ("repair_order", 0),
+        # Known full-read paths: deliberate follow-up candidates.
+        ("task_answer", 15),
+        ("review_result", 15),
+        ("task_broadcast", 15),
+        ("review_broadcast", 15),
+        ("replacement", 15),
+    ],
+)
+def test_message_file_reads_during_publication(tmp_path, monkeypatch, case, expected):
+    store = _team(tmp_path)
+    task = store.send(
+        sender="lead",
+        recipient="alpha",
+        kind="task",
+        body="task",
+        meta={"request_id": "old-task", "work_item": "item", "stage": "build"},
+    )
+    review = store.send(
+        sender="lead", recipient="alpha", kind="review-request", body="review", meta={"request_id": "old-review"}
+    )
+    for index in range(8):
+        store.send(sender="lead", recipient="alpha", body=f"good {index}")
+    for index in range(5):
+        damaged = store.send(sender="lead", recipient="alpha", body=f"damaged {index}")
+        (store.messages_dir / f"{damaged.id}.json").write_text("{broken", encoding="utf-8")
+    names = {path.name for path in store.messages_dir.glob("*.json")}
+    assert len(names) == 15 and len(store.valid_messages()) == 10
+    if case == "repair_order":
+        store._message_publication_order_path.unlink()
+        store._message_publication_order_anchor_path.unlink()
+
+    meta = {"request_id": "new-request", "epoch_at_send": None}
+    sender, recipient, kind = "lead", "alpha", "message"
+    if case == "task":
+        kind = "task"
+    elif case == "review":
+        kind = "review-request"
+    elif case in ("rescind", "question"):
+        kind = case
+    elif case == "task_answer":
+        sender, recipient, kind = "alpha", "lead", "task-response"
+        meta.update(request_id="old-task", in_reply_to=task.id, status="accepted")
+    elif case == "review_result":
+        sender, recipient, kind = "alpha", "lead", "review-result"
+        meta.update(request_id="old-review", in_reply_to=review.id, status="needs-info")
+    elif case in ("task_broadcast", "review_broadcast"):
+        kind = "task" if case == "task_broadcast" else "review-request"
+        meta["broadcast_id"] = "new-request"
+    elif case == "replacement":
+        kind = "task"
+        meta.update(supersedes="old-task", work_item="item", stage="build")
+
+    locked = False
+    reads = []
+    publication = Store._message_publication_lock
+    io_open, builtin_open, os_open = io.open, builtins.open, os.open
+
+    def record(path):
+        if locked and isinstance(path, (str, bytes, os.PathLike)):
+            path = Path(os.fsdecode(path))
+            if path.parent == store.messages_dir and path.suffix == ".json":
+                reads.append(path.name)
+
+    @contextlib.contextmanager
+    def watched_publication(self, **kwargs):
+        nonlocal locked
+        with publication(self, **kwargs):
+            locked = True
+            try:
+                yield
+            finally:
+                locked = False
+
+    def watched_io_open(path, mode="r", *args, **kwargs):
+        if "r" in mode or "+" in mode:
+            record(path)
+        return io_open(path, mode, *args, **kwargs)
+
+    def watched_builtin_open(path, mode="r", *args, **kwargs):
+        if "r" in mode or "+" in mode:
+            record(path)
+        return builtin_open(path, mode, *args, **kwargs)
+
+    def watched_os_open(path, flags, *args, **kwargs):
+        if not flags & os.O_WRONLY:
+            record(path)
+        return os_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(Store, "_message_publication_lock", watched_publication)
+    monkeypatch.setattr(io, "open", watched_io_open)
+    monkeypatch.setattr(builtins, "open", watched_builtin_open)
+    monkeypatch.setattr(os, "open", watched_os_open)
+    store.send(sender=sender, recipient=recipient, kind=kind, body="new", meta=meta)
+    assert len(reads) == expected, (case, reads)
+    if expected:
+        assert set(reads) == names
