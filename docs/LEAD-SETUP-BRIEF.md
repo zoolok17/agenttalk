@@ -2955,7 +2955,7 @@ works from a fresh shell; and your human knows how to start, stop and restart.
   activity, not proof of work (W10). To see whether the seat works, send it a fresh question and check for
   a reply under its name. A long command can be silent for several minutes; if it takes longer than
   expected, look at the last lines of `<team>/logs/<seat>.out.log`, and at its `.err.log` if output is
-  missing. With the default timeout, health may be unknown after five minutes without a health write;
+  missing. With the default timeout, health may be unknown after more than five minutes without a health write;
   `last_seen` shows the time since the latest heartbeat and resets when a new one arrives. If the seat
   does not answer, tell your human. Follow W11:
   relay their decision. A hung seat has no supplied tool; your human ends it by hand; follow

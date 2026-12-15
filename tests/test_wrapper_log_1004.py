@@ -93,6 +93,29 @@ def test_recognised_event_does_not_warn(tmp_path, capsys):
     assert "no events were recognised" not in capsys.readouterr().err
 
 
+def test_missing_error_stream_does_not_end_quiet_turn(tmp_path):
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+
+    def make_drive():
+        return run.make_drive(
+            store,
+            "beta",
+            "codex",
+            session.SessionState(cli="codex"),
+            ["codex"],
+            spawn=lambda *_: ["unrecognised"],
+            render=False,
+        )
+
+    record = {"id": "msg-1", "from": "alpha", "to": "beta", "kind": "question", "body": "hello"}
+    with open(os.devnull, "w", encoding="utf-8") as null, contextlib.redirect_stderr(null):
+        expected = make_drive()(record)
+    with contextlib.redirect_stderr(None):
+        result = make_drive()(record)
+    assert (result.ok, result.failure_class) == (expected.ok, expected.failure_class)
+
+
 def test_real_child_replies_but_emits_no_recognised_events(tmp_path):
     store = Store(tmp_path)
     store.init(["alpha", "beta"])
@@ -214,4 +237,5 @@ def test_brief_distinguishes_alive_from_works():
     assert "agenttalk status" in section_5a and "alive" in section_5a
     assert ".err.log" in section_5d
     assert "alive" in section_12 and "works" in section_12 and "fresh question" in section_12
+    assert "after more than five minutes without a health write" in section_12
     assert "out.log` should keep growing" not in section_12

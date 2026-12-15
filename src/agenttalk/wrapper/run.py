@@ -3267,7 +3267,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                     f"(check that this {cli} version is supported)\n"
                 )
                 sys.stderr.flush()
-            except (OSError, ValueError):
+            except (OSError, ValueError, AttributeError):
                 pass
         # rc is None for an injected list spawn (unknown -> trust the boundary); a real
         # _ProcStream reports the child exit code (nonzero = failed turn).
