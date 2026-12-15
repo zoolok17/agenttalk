@@ -286,11 +286,20 @@ def inherit_dispatch(original_meta, meta):
     return result
 
 
-def reply_request(meta, anchor):
-    """Request a reply answers; LookupError for a named but absent anchor, ValueError for a disagreeing one."""
+def answer_request(meta, anchor):
+    """The one rule for which request a message answers: its own id, else the id of the message it replies to.
+
+    One step only: an anchor without an id leaves it unresolved. Send, the re-ask guard, threads and the board use it.
+    """
     rid = meta.get("request_id")
     if not rid and anchor is not None:
         rid = anchor.meta.get("request_id")
+    return rid
+
+
+def reply_request(meta, anchor):
+    """Request a reply answers; LookupError for a named but absent anchor, ValueError for a disagreeing one."""
+    rid = answer_request(meta, anchor)
     if meta.get("in_reply_to") and anchor is None:
         raise LookupError("missing required correlation history")
     if anchor is not None and anchor.meta.get("request_id") != rid:
@@ -376,10 +385,8 @@ def normalize(store, sender, recipient, kind, meta):
     if kind not in REPLIES:
         return result
     messages = store.valid_messages()
-    rid = result.get("request_id")
     anchor = next((m for m in messages if m.id == result.get("in_reply_to")), None)
-    if not rid and anchor is not None:
-        rid = anchor.meta.get("request_id")
+    rid = answer_request(result, anchor)
     candidates = [m for m in messages if m.kind in OPENERS and m.meta.get("request_id") == rid]
     if not any("work_item" in m.meta for m in candidates) and not any(k in result for k in FIELDS):
         return result  # Untagged legacy protocol is unchanged.

@@ -264,7 +264,7 @@ def _audit_one(m, by_id, parent, openers, responses, flag):
             flag(m, str(exc))
     elif m.kind in work_tags.REPLIES or m.kind == "rescind":
         anchor = by_id.get(anchor_id)
-        request = rid or (anchor.meta.get("request_id") if anchor is not None else None)
+        request = work_tags.answer_request(meta, anchor)
         copies = openers.get(request) if isinstance(request, str) else None
         if copies is None:
             flag(m, MISSING)

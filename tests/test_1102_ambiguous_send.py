@@ -1,9 +1,10 @@
 """#1102: a task or review request that would make its request ambiguous for the reply check is refused when sent.
 
 The reply check (``work_tags._opener``) reads every live task and review request with one request id as one dispatch:
-same sender, kind and details, each recipient once. A second send that breaks this left every member unable to answer,
-and neither a rescind nor a replacement freed them. Such a send is now refused under the publication lock (exit 2,
-nothing published) when the new copy or a live one is work-tagged. Two untagged copies keep working as before.
+same sender, kind and metadata (not subject or text), each recipient once. A second send that breaks this left every
+member unable to answer, and neither a rescind nor a replacement freed them. Such a send is now refused under the
+publication lock (exit 2, nothing published) when the new copy or a live one is work-tagged. Two untagged copies keep
+working as before.
 """
 
 from __future__ import annotations
@@ -253,6 +254,53 @@ def test_existing_refusals_come_first(tmp_path, monkeypatch, kind, case):
     with pytest.raises(ValueError, match=expected):
         store.send(sender="lead", recipient="alpha", kind=kind, body="again", meta={"request_id": RID, **TAG}, **kwargs)
     assert _ids(store) == [first.id]
+
+
+@_DL_KINDS
+@pytest.mark.parametrize("file", ["order", "order-anchor"])
+@pytest.mark.parametrize("way", ["broadcast", "direct"])
+def test_a_failed_publication_order_write_still_fails_as_itself(tmp_path, monkeypatch, capsys, kind, file, way):
+    """Before #1102 such a send reached this write and failed there (a broadcast: exit 5); no copy was published."""
+    store = _team(tmp_path)
+    live = _send(store, "beta", kind, **TAG)
+    broken = {
+        "order": store._message_publication_order_path,
+        "order-anchor": store._message_publication_order_anchor_path,
+    }
+    write = store_mod._atomic_write_text
+
+    def failing(path, *args, **kwargs):
+        if path == broken[file]:
+            raise OSError("no space left (injected)")
+        return write(path, *args, **kwargs)
+
+    monkeypatch.setattr(store_mod, "_atomic_write_text", failing)
+    if way == "direct":
+        with pytest.raises(OSError, match="no space left"):
+            _send(store, "alpha", kind, **TAG)
+    else:
+        rc, out, err = _cli(capsys, store.root, *_fan(kind))
+        assert rc == 5 and "fan-out failed before ANY copy was written (no space left (injected))" in err
+        assert "delivered=[]" in out and "ambiguous" not in err
+    assert _ids(store) == [live.id]
+
+
+@_DL_KINDS
+def test_a_refused_send_adds_nothing_to_the_publication_order(tmp_path, kind):
+    store = _team(tmp_path)
+    live = _send(store, kind=kind, **TAG)
+    files = (store._message_publication_order_path, store._message_publication_order_anchor_path)
+    before = [path.read_bytes() for path in files]
+    with pytest.raises(work_tags.AmbiguousOpenersRefused):
+        _send(store, kind=kind, **TAG)
+    assert [path.read_bytes() for path in files] == before
+    for path in files:  # an old store has no order yet
+        path.unlink()
+    with pytest.raises(work_tags.AmbiguousOpenersRefused):
+        _send(store, kind=kind, **TAG)
+    assert list(store._read_message_publication_order()["messages"]) == [live.id]
+    later = _send(store, kind=kind, rid="tk-later", **TAG)
+    assert [m.id for m in store.publication_ordered_messages()] == [live.id, later.id]
 
 
 def test_the_finished_task_refusal_comes_first(tmp_path, capsys):

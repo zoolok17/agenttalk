@@ -37,8 +37,11 @@ board reads compacted history and marks ambiguous tagged re-asks Unknown with th
 messages as evidence when its coverage is complete.
 
 All live tasks and review requests that share a request id must be copies of one
-dispatch: same sender, kind and details, and each recipient once. Replies to
-work-tagged requests are refused otherwise. A send that would break this is refused
+dispatch. That means the same sender, the same kind (task or review request) and the
+same message metadata, such as the work tags, the epoch and the recorded model
+companies, with each recipient once. A few metadata fields that belong to one copy,
+such as its signature, are not compared; neither are the subject and the text. Replies
+to work-tagged requests are refused otherwise. A send that would break this is refused
 with exit `2` and publishes nothing, if the new message or a live one under that id
 has a `work_item`. This includes a send after a rescind, because the rescinded
 message stays live. Send the work with a fresh request id; `supersedes` cannot
