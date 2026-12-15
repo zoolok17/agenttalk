@@ -604,8 +604,10 @@ exits `3`. To broadcast cancelled work again, use a new request id: a broadcast 
 request id as its batch id, so a cancelled id stays cancelled for broadcasts of the same
 kind from the same requester. A task broadcast under that id, once rescinded, cannot be
 broadcast again as a task by the same sender under it (it exits `3` before sending
-anything); a broadcast of another kind or from another requester is a different request,
-and a plain task re-ask still works if neither message has work tags.
+anything); a broadcast of another kind or from another requester is a different request.
+After a rescind, send a plain task with a fresh request id too: under the old id the
+send can succeed, but the member's answer may be refused because the request was
+rescinded.
 
 ### Proposals and consults
 
