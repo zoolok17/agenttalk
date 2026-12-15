@@ -71,6 +71,8 @@ def refuse(store, cfg, sender, recipients, meta, *, history=None):
         return
     openers = [m for m in history if m.kind == "task" and m.recipient in recipients and m.meta.get("request_id") == rid]
     tagged = "work_item" in meta or any("work_item" in m.meta for m in openers)
+    if not tagged:
+        return
     by_id = {m.id: m for m in grouped_history(history).get(rid, [])}
     # Clarification notes link ancestry without joining the request's thread.
     children = {}
@@ -114,8 +116,6 @@ def refuse(store, cfg, sender, recipients, meta, *, history=None):
     resolved = [result for result in resolved if result is not None]
     if not resolved:
         return
-    missing = any(not result for result in resolved)
-    if tagged or missing:
-        raise TaggedReaskRefused(
-            f"request {pc.meta_text(rid)} was completed; send a new task with a fresh request id for the same work item"
-        )
+    raise TaggedReaskRefused(
+        f"request {pc.meta_text(rid)} was completed; send a new task with a fresh request id for the same work item"
+    )

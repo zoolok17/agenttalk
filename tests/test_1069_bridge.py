@@ -50,16 +50,15 @@ def test_bridge_is_independent_of_history_order(tmp_path, capsys):
     tagged_reask.refuse(store, store.load_config(), "lead", {"alpha"}, {"request_id": RID}, history=history)
 
 
-def test_chain_from_other_request_remains_untraceable(tmp_path, capsys):
+def test_chain_from_other_request_allows_untagged_reask(tmp_path, capsys):
     store = _team(tmp_path)
     _ok(_task(capsys, store, RID, tags=[]))
     _ok(_task(capsys, store, "other-request", to="beta", tags=[]))
     other = _openers(store, "other-request")[0]
     _finish(store, _chain(store, other, 2))
     before = [m.id for m in store.valid_messages()]
-    rc, _, err = _task(capsys, store, RID, tags=[], body="again")
-    assert rc == 2 and "fresh request id" in err
-    assert [m.id for m in store.valid_messages()] == before
+    _ok(_task(capsys, store, RID, tags=[], body="again"))
+    assert len(store.valid_messages()) == len(before) + 1
 
 
 def test_tagged_finished_task_still_refuses_reask(tmp_path, capsys):
@@ -74,7 +73,7 @@ def test_tagged_finished_task_still_refuses_reask(tmp_path, capsys):
     assert [m.id for m in store.valid_messages()] == before
 
 
-def test_cyclic_clarifications_remain_untraceable(tmp_path, capsys):
+def test_cyclic_clarifications_allow_untagged_reask(tmp_path, capsys):
     store = _team(tmp_path)
     _ok(_task(capsys, store, RID, tags=[]))
     opener = _openers(store, RID)[0]
@@ -87,6 +86,5 @@ def test_cyclic_clarifications_remain_untraceable(tmp_path, capsys):
     path.write_text(json.dumps(payload), encoding="utf-8")
     _finish(store, second)
     before = [m.id for m in store.valid_messages()]
-    rc, _, err = _task(capsys, store, RID, tags=[], body="again")
-    assert rc == 2 and "fresh request id" in err
-    assert [m.id for m in store.valid_messages()] == before
+    _ok(_task(capsys, store, RID, tags=[], body="again"))
+    assert len(store.valid_messages()) == len(before) + 1

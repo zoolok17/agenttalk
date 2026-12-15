@@ -297,7 +297,7 @@ gates. Unread replies still appear as `reply-waiting`. A new task on the same
 request ID usually reopens the conversation. agenttalk refuses it instead when
 the member already answered that request and reopening could leave the
 member's next reply unclear: when either the earlier task or the new one has
-work tags, or when an answer cannot be traced back to the task it answers.
+work tags. When neither task has work tags, it reopens as before.
 Send such a task with a fresh request ID. The check reads only live messages;
 [the work board guide](https://github.com/zoolok17/agenttalk/blob/master/docs/WORK-BOARD-FEED.md)
 explains what compaction changes. These rules apply to old messages too.

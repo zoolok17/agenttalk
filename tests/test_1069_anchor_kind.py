@@ -41,7 +41,7 @@ def test_idless_task_anchor_does_not_change_finished_request(tmp_path, capsys, v
     )
 
 
-def test_untagged_untraceable_anchor_answer_refuses_same_id(tmp_path, capsys):
+def test_untagged_untraceable_anchor_answer_reopens_same_id(tmp_path, capsys):
     store = _team(tmp_path)
     _ok(_task(capsys, store, RID, tags=[]))
     note = store.send(sender="lead", recipient="alpha", kind="note", body="note", meta={"request_id": RID})
@@ -54,9 +54,8 @@ def test_untagged_untraceable_anchor_answer_refuses_same_id(tmp_path, capsys):
     )
     assert "request_id" not in answer.meta
     before = [m.id for m in store.valid_messages()]
-    rc, _, err = _task(capsys, store, RID, tags=[], body="again")
-    assert rc == 2 and "fresh request id" in err
-    assert [m.id for m in store.valid_messages()] == before
+    _ok(_task(capsys, store, RID, tags=[], body="again"))
+    assert len(store.valid_messages()) == len(before) + 1
 
 
 @pytest.mark.parametrize(
