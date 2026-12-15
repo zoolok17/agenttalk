@@ -57,6 +57,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that one test failed while its neighbouring console tests skipped. Now it skips too, with the reason. Nothing changes
   for users; only the test changed. Technical: `tests/test_web.py`.
 
+- **A failing test no longer prints the values of your environment settings when it shows the environment (#1097).**
+  Before, a test failure that displayed the live environment printed every setting with its value, which could
+  expose a secret in a test log. Now it shows only the names. This covers the case seen in a real log; a copy of the
+  environment, a comparison with another dictionary, values a test prints itself and the document-read guard's own
+  message are not covered. Nothing changes for users; only the test setup changed. Technical: `pytest_configure` and
+  `pytest_unconfigure` in `tests/conftest.py`; test in `tests/test_environment_names.py`.
+
 - **A partial broadcast resumes the right batch (#1053).** Before, a partly sent review request after a cancelled task could be reported complete, leaving its missing copies unsent. Now the one live incomplete batch resumes; if more than one has missing active recipients, resume refuses and sends nothing. With a cancelled incomplete task or review request and no live batch under the id, resume now refuses with exit 3 instead of re-sending an earlier question copy. A complete live batch still reports exit 0 even if a cancelled partial question shares its id.
 
 - **A wrapper whose standard error pipe was closed exits with its own exit code again (#1050).** Before, when the
