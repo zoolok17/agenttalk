@@ -42,7 +42,7 @@ DEFAULT_MANIFEST = "dev-gate.json"
 DEFAULT_PROFILE = "release"
 
 REQUIRED_CI_OSES = ("linux", "windows", "macos")
-REQUIRED_CI_PYTHONS = ("3.10", "3.11", "3.12", "3.13")
+REQUIRED_CI_PYTHONS = ("3.10", "3.11", "3.12", "3.13", "3.14")
 REQUIRED_LOCAL_PYTHONS = ("3.10", "3.14")
 REQUIRED_MODES = ("source", "wheel")
 # #1070: B is every test file not listed here, including new files.
@@ -367,19 +367,22 @@ def validate_manifest(data: Any) -> dict[str, Any]:
     ci = _require_object(profile.get("ci"), "profiles.release.ci")
     _reject_unknown(
         ci,
-        {"oses", "python_minors", "canonical_static_leg", "per_leg_checks", "canonical_checks"},
+        {"oses", "python_minors", "pull_request_python_minors", "canonical_static_leg",
+         "per_leg_checks", "canonical_checks"},
         "profiles.release.ci",
     )
     oses = _require_list(ci.get("oses"), "profiles.release.ci.oses")
     pythons = _require_list(ci.get("python_minors"), "profiles.release.ci.python_minors")
     if oses != list(REQUIRED_CI_OSES) or pythons != list(REQUIRED_CI_PYTHONS):
-        raise GateBlock("manifest_floor_weakened", "CI matrix must be 3 OS x Python 3.10-3.13")
+        raise GateBlock("manifest_floor_weakened", "CI matrix must be 3 OS x Python 3.10-3.14")
+    if ci.get("pull_request_python_minors") != ["3.14"]:
+        raise GateBlock("manifest_floor_weakened", "PRs must test Python 3.14")
     canonical = ci.get("canonical_static_leg")
     expected_legs = [f"{os_name}/{python}" for os_name in oses for python in pythons]
     if canonical not in expected_legs:
         raise GateBlock("manifest_schema_invalid", "canonical_static_leg is outside the declared matrix")
-    if canonical != "linux/3.12":
-        raise GateBlock("manifest_floor_weakened", "canonical_static_leg must remain linux/3.12")
+    if canonical != "linux/3.14":
+        raise GateBlock("manifest_floor_weakened", "canonical_static_leg must remain linux/3.14")
     per_leg = _require_list(ci.get("per_leg_checks"), "profiles.release.ci.per_leg_checks")
     canonical_checks = _require_list(ci.get("canonical_checks"), "profiles.release.ci.canonical_checks")
     required_per_leg = {
@@ -550,13 +553,16 @@ def validate_manifest(data: Any) -> dict[str, Any]:
     return manifest
 
 
-def expected_ci_legs(manifest: dict[str, Any], profile: str = DEFAULT_PROFILE) -> list[str]:
+def expected_ci_legs(
+    manifest: dict[str, Any], profile: str = DEFAULT_PROFILE, *, pr_only: bool = False
+) -> list[str]:
     validated = validate_manifest(manifest)
     try:
         ci = validated["profiles"][profile]["ci"]
     except KeyError as exc:
         raise GateBlock("profile_unknown", f"unknown profile {profile!r}") from exc
-    return [f"{os_name}/{python}" for os_name in ci["oses"] for python in ci["python_minors"]]
+    versions = ci["pull_request_python_minors" if pr_only else "python_minors"]
+    return [f"{os_name}/{python}" for os_name in ci["oses"] for python in versions]
 
 
 def parse_ci_leg(value: str, manifest: dict[str, Any], profile: str = DEFAULT_PROFILE) -> str:
@@ -590,14 +596,16 @@ def ci_input_label(leg: str, part: str | None) -> str:
     return leg if part is None else f"{leg}/{part}"
 
 
-def expected_ci_inputs(manifest: dict[str, Any], profile: str = DEFAULT_PROFILE) -> list[tuple[str, str | None]]:
+def expected_ci_inputs(
+    manifest: dict[str, Any], profile: str = DEFAULT_PROFILE, *, pr_only: bool = False
+) -> list[tuple[str, str | None]]:
     """Every evidence file the aggregate expects, in order: one per declared part of each leg."""
     validated = validate_manifest(manifest)
     spec = validated["checks"]["pytest"]
     parts = {name: spec[f"{name}_parts"] for name in ("linux", "windows", "macos")}
     return [
         (leg, part)
-        for leg in expected_ci_legs(validated, profile)
+        for leg in expected_ci_legs(validated, profile, pr_only=pr_only)
         for part in parts.get(leg.split("/", 1)[0], [None])
     ]
 
@@ -1923,11 +1931,13 @@ def _aggregate_row(artifact: dict[str, Any], artifact_sha256: str) -> dict[str, 
     }
 
 
-def _check_windows_parts(by_label: dict[str, dict[str, Any]], manifest: dict[str, Any], profile: str) -> None:
+def _check_windows_parts(
+    by_label: dict[str, dict[str, Any]], manifest: dict[str, Any], profile: str, *, pr_only: bool = False
+) -> None:
     """The parts of one Windows leg must add up to the whole leg: per mode, the groups do not overlap and together
     equal the one full collection every part made, and the wheel parts tested the same wheel."""
     parts = manifest["checks"]["pytest"]["windows_parts"]
-    for leg in expected_ci_legs(manifest, profile):
+    for leg in expected_ci_legs(manifest, profile, pr_only=pr_only):
         if not leg.startswith("windows/"):
             continue
         suffix = _python_suffix(leg.split("/", 1)[1])
@@ -1964,11 +1974,14 @@ def aggregate_leg_artifacts(
     current_binding: CandidateBinding,
     input_sha256_by_leg: dict[str, str] | None = None,
     bundle_roots: dict[str, Path] | None = None,
+    *,
+    pr_only: bool = False,
 ) -> dict[str, Any]:
     """Aggregate one evidence file per declared input (``expected_ci_inputs``). ``input_sha256_by_leg`` and
     ``bundle_roots`` are keyed by ``ci_input_label``: the leg, or the leg and part for a Windows part."""
     validated = validate_manifest(manifest)
-    expected = [ci_input_label(leg, part) for leg, part in expected_ci_inputs(validated, profile)]
+    inputs = expected_ci_inputs(validated, profile, pr_only=pr_only)
+    expected = [ci_input_label(leg, part) for leg, part in inputs]
     validated_artifacts = [
         validate_run_artifact(artifact, validated, bundle_root=(bundle_roots or {}).get(_artifact_label(artifact)))
         for artifact in artifacts
@@ -2016,7 +2029,8 @@ def aggregate_leg_artifacts(
                 f"leg {group}.{field} does not match the current checkout",
             )
     by_leg = {_artifact_label(artifact): artifact for artifact in validated_artifacts}
-    _check_windows_parts(by_leg, validated, profile)
+    matrix = expected_ci_legs(validated, profile, pr_only=pr_only)
+    _check_windows_parts(by_leg, validated, profile, pr_only=pr_only)
     ordered = [by_leg[leg] for leg in expected]
     if input_sha256_by_leg is not None:
         if set(input_sha256_by_leg) != set(expected) or not all(
@@ -2034,10 +2048,11 @@ def aggregate_leg_artifacts(
         "profile": profile,
         "verdict": verdict,
         "complete": True,
-        "execution_scope": "ci-aggregate",
+        "execution_scope": "ci-pr-aggregate" if pr_only else "ci-aggregate",
         "subject": ordered[0]["subject"],
         "manifest": ordered[0]["manifest"],
-        "authority": ordered[0]["authority"],
+        "authority": dict(ordered[0]["authority"], declared_required_ci_matrix=matrix,
+                          ci_aggregate_authoritative=not pr_only),
         "legs": [
             _aggregate_row(
                 artifact,
@@ -4343,6 +4358,7 @@ def validate_aggregate_artifact(
     manifest: dict[str, Any],
     *,
     current_binding: CandidateBinding | None = None,
+    pr_only: bool = False,
 ) -> dict[str, Any]:
     record = _require_object(artifact, "aggregate")
     required = {
@@ -4367,7 +4383,7 @@ def validate_aggregate_artifact(
         or isinstance(record["schema_version"], bool)
         or record["schema_version"] != SCHEMA_VERSION
         or record["artifact_type"] != AGGREGATE_ARTIFACT_TYPE
-        or record["execution_scope"] != "ci-aggregate"
+        or record["execution_scope"] != ("ci-pr-aggregate" if pr_only else "ci-aggregate")
         or record["profile"] != DEFAULT_PROFILE
         or not isinstance(record["verdict"], str)
         or record["verdict"] not in {"pass", "block"}
@@ -4416,14 +4432,17 @@ def validate_aggregate_artifact(
         {"declared_required_ci_matrix", "local_interpreters", "ci_aggregate_authoritative", "ci_native_exceptions"},
         "aggregate.authority",
     )
-    expected = expected_ci_legs(manifest, record["profile"])
+    expected = expected_ci_legs(manifest, record["profile"], pr_only=pr_only)
+    authoritative = not pr_only
     if (
         authority["declared_required_ci_matrix"] != expected
         or authority["local_interpreters"] != list(REQUIRED_LOCAL_PYTHONS)
-        or authority["ci_aggregate_authoritative"] is not True
+        or authority["ci_aggregate_authoritative"] is not authoritative
         or authority["ci_native_exceptions"] != manifest["ci_native_exceptions"]
     ):
         raise GateBlock("evidence_binding_mismatch", "aggregate authority declaration is invalid")
+    # Keep unexpected versions visible in blocked reports.
+    allowed = expected if record["complete"] else expected_ci_legs(manifest, record["profile"])
     legs = _require_list(record["legs"], "aggregate.legs")
     leg_ids: list[str] = []
     for index, leg in enumerate(legs):
@@ -4436,7 +4455,7 @@ def validate_aggregate_artifact(
         )
         if (
             not isinstance(item["ci_leg"], str)
-            or item["ci_leg"] not in expected
+            or item["ci_leg"] not in allowed
             or not _is_nonempty_string(item["run_id"])
             or not isinstance(item["verdict"], str)
             or item["verdict"] not in {"pass", "block"}
@@ -4486,7 +4505,8 @@ def validate_aggregate_artifact(
         if not all(_is_nonempty_string(item[field]) for field in ("code", "check_id", "detail")):
             raise GateBlock("evidence_schema_invalid", f"aggregate.blockers[{index}] is invalid")
     if record["complete"]:
-        if leg_ids != [ci_input_label(leg, part) for leg, part in expected_ci_inputs(manifest, record["profile"])]:
+        inputs = expected_ci_inputs(manifest, record["profile"], pr_only=pr_only)
+        if leg_ids != [ci_input_label(leg, part) for leg, part in inputs]:
             raise GateBlock("evidence_cardinality_invalid", "complete aggregate lacks the exact ordered CI matrix")
         should_pass = all(leg["verdict"] == "pass" for leg in legs)
         if (record["verdict"] == "pass") != should_pass or (should_pass and blockers):
@@ -4517,8 +4537,9 @@ def write_aggregate_evidence(
     manifest: dict[str, Any],
     *,
     current_binding: CandidateBinding,
+    pr_only: bool = False,
 ) -> str:
-    validate_aggregate_artifact(artifact, manifest, current_binding=current_binding)
+    validate_aggregate_artifact(artifact, manifest, current_binding=current_binding, pr_only=pr_only)
     payload = json.dumps(artifact, sort_keys=True, indent=2, ensure_ascii=False) + "\n"
     try:
         write_text(path, payload, encoding="utf-8", newline="\n")
@@ -4528,7 +4549,7 @@ def write_aggregate_evidence(
         raise GateBlock("evidence_write_failed", f"cannot write aggregate evidence {path}: {exc}") from exc
     if raw != payload.encode("utf-8"):
         raise GateBlock("evidence_roundtrip_mismatch", "aggregate evidence bytes changed during write")
-    validate_aggregate_artifact(loaded, manifest, current_binding=current_binding)
+    validate_aggregate_artifact(loaded, manifest, current_binding=current_binding, pr_only=pr_only)
     return sha256_bytes(raw)
 
 
@@ -4542,6 +4563,7 @@ def _aggregate_failure(
     problem: GateBlock,
     legs: list[dict[str, Any]],
     stable: bool,
+    pr_only: bool,
 ) -> dict[str, Any]:
     return {
         "schema_version": SCHEMA_VERSION,
@@ -4552,7 +4574,7 @@ def _aggregate_failure(
         "profile": profile,
         "verdict": "block",
         "complete": False,
-        "execution_scope": "ci-aggregate",
+        "execution_scope": "ci-pr-aggregate" if pr_only else "ci-aggregate",
         "subject": {
             "candidate_sha": binding.candidate_sha,
             "candidate_tree": binding.candidate_tree,
@@ -4569,9 +4591,9 @@ def _aggregate_failure(
             "logical_plan_sha256": logical_plan_digest(manifest, profile),
         },
         "authority": {
-            "declared_required_ci_matrix": expected_ci_legs(manifest, profile),
+            "declared_required_ci_matrix": expected_ci_legs(manifest, profile, pr_only=pr_only),
             "local_interpreters": list(manifest["profiles"][profile]["local"]["python_minors"]),
-            "ci_aggregate_authoritative": True,
+            "ci_aggregate_authoritative": not pr_only,
             "ci_native_exceptions": manifest["ci_native_exceptions"],
         },
         "legs": legs,
@@ -4612,6 +4634,10 @@ def execute_aggregate(
         store_root=store_root,
         label="aggregate evidence path",
     )
+    # Only a PR with a base declaration can use the smaller set. Releases always require every version.
+    pr_only = os.environ.get("GITHUB_EVENT_NAME") == "pull_request" and (
+        os.environ.get("AGENTTALK_DEV_GATE_PR_ONLY") == "true"
+    )
     input_dir = input_root.resolve()
     files = sorted(path for path in input_dir.rglob("*.json") if path.resolve() != output_path)
     artifacts: list[dict[str, Any]] = []
@@ -4650,6 +4676,7 @@ def execute_aggregate(
                 binding,
                 input_sha256_by_leg=digests,
                 bundle_roots=bundle_roots,
+                pr_only=pr_only,
             )
         except GateBlock as exc:
             problem = exc
@@ -4672,6 +4699,7 @@ def execute_aggregate(
             started_at=started_at,
             problem=problem,
             legs=observed_legs,
+            pr_only=pr_only,
             stable=stable,
         )
     else:
@@ -4682,6 +4710,7 @@ def execute_aggregate(
         artifact,
         manifest,
         current_binding=binding,
+        pr_only=pr_only,
     )
     return GateRunResult(
         exit_code=0 if artifact["verdict"] == "pass" else 1,

@@ -48,6 +48,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       docs_only: ${{ steps.scope.outputs.docs_only }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      pr_only: ${{ steps.plan.outputs.pr_only }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -56,6 +58,33 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.12'
+      - name: Declare the test matrix
+        id: plan
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          ref=HEAD
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then ref="${BASE_SHA:?}"; fi
+          git show "$ref:dev-gate.json" > "$RUNNER_TEMP/plan.json"
+          python -I - "$RUNNER_TEMP/plan.json" >> "$GITHUB_OUTPUT" <<'PY'
+          import json, os, sys
+          from pathlib import Path
+          plan = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          ci = plan["profiles"]["release"]["ci"]
+          # The rollout base has no PR rule. Exercise all five versions before merging it.
+          pr = os.environ["GITHUB_EVENT_NAME"] == "pull_request"
+          reduced = pr and "pull_request_python_minors" in ci
+          versions = ci["pull_request_python_minors"] if reduced else ci["python_minors"]
+          if pr and not reduced:
+              versions = ["3.10", "3.11", "3.12", "3.13", "3.14"]
+          runners = {"linux": "ubuntu-latest", "windows": "windows-latest", "macos": "macos-latest"}
+          parts = [
+              dict(id=name, runner=runners[name], part=part, timeout_minutes=165 if name == "windows" else 90)
+              for name in ci["oses"] for part in plan["checks"]["pytest"][name + "_parts"]
+          ]
+          print("matrix=" + json.dumps({"os": parts, "python-version": versions}))
+          print("pr_only=" + str(reduced).lower())
+          PY
       - name: Classify all changed paths
         id: scope
         env:
@@ -167,65 +196,7 @@ jobs:
     timeout-minutes: ${{ matrix.os.timeout_minutes }}
     strategy:
       fail-fast: false
-      matrix:
-        os:
-          - id: linux
-            part: source
-            runner: ubuntu-latest
-            timeout_minutes: 90
-          - id: linux
-            part: wheel
-            runner: ubuntu-latest
-            timeout_minutes: 90
-          - id: windows
-            part: source-a
-            runner: windows-latest
-            timeout_minutes: 165  # #378: the 9000s group limit plus 15 minutes for setup and upload
-          - id: windows
-            part: source-b
-            runner: windows-latest
-            timeout_minutes: 165  # #378: the 9000s group limit plus 15 minutes for setup and upload
-          - id: windows
-            part: source-c
-            runner: windows-latest
-            timeout_minutes: 165  # #378: the 9000s group limit plus 15 minutes for setup and upload
-          - id: windows
-            part: source-d
-            runner: windows-latest
-            timeout_minutes: 165  # #378: the 9000s group limit plus 15 minutes for setup and upload
-          - id: windows
-            part: source-e
-            runner: windows-latest
-            timeout_minutes: 165  # #378: the 9000s group limit plus 15 minutes for setup and upload
-          - id: windows
-            part: wheel-a
-            runner: windows-latest
-            timeout_minutes: 165  # #378: the 9000s group limit plus 15 minutes for setup and upload
-          - id: windows
-            part: wheel-b
-            runner: windows-latest
-            timeout_minutes: 165  # #378: the 9000s group limit plus 15 minutes for setup and upload
-          - id: windows
-            part: wheel-c
-            runner: windows-latest
-            timeout_minutes: 165  # #378: the 9000s group limit plus 15 minutes for setup and upload
-          - id: windows
-            part: wheel-d
-            runner: windows-latest
-            timeout_minutes: 165  # #378: the 9000s group limit plus 15 minutes for setup and upload
-          - id: windows
-            part: wheel-e
-            runner: windows-latest
-            timeout_minutes: 165  # #378: the 9000s group limit plus 15 minutes for setup and upload
-          - id: macos
-            part: source
-            runner: macos-latest
-            timeout_minutes: 90  # #1064: the longest macOS part took 58 minutes
-          - id: macos
-            part: wheel
-            runner: macos-latest
-            timeout_minutes: 90  # #1064: the longest macOS part took 58 minutes
-        python-version: ['3.10', '3.11', '3.12', '3.13']
+      matrix: ${{ fromJSON(needs.scope.outputs.matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -240,7 +211,7 @@ jobs:
           python -I -m pip install -r dev-gate-requirements.txt
           python -I -m pip install --no-deps --no-build-isolation .
       - name: Install pinned gitleaks on the manifest's canonical static leg
-        if: matrix.os.id == 'linux' && matrix.python-version == '3.12'
+        if: matrix.os.id == 'linux' && matrix.python-version == '3.14'
         shell: bash
         run: |
           archive="$RUNNER_TEMP/gitleaks.tar.gz"
@@ -384,6 +355,8 @@ jobs:
           path: ${{ runner.temp }}/dev-gate-legs
           merge-multiple: false
       - name: Aggregate the exact declared matrix
+        env:
+          AGENTTALK_DEV_GATE_PR_ONLY: ${{ needs.scope.outputs.pr_only }}
         if: always() && needs.scope.outputs.docs_only == 'false'
         run: >
           python -I -m agenttalk dev-gate
