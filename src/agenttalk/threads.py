@@ -311,6 +311,26 @@ def _find_superseding_rescind(
     return None
 
 
+def cancelled_request(
+    history: list[Message], kind: str, requester: str, member: str, request_id: str | None,
+) -> tuple[Message, Message] | None:
+    """``(first opener, rescind)`` when ``requester`` cancelled its ``kind`` request to ``member``, else None.
+
+    The one rule for refusing an answer and for refusing to send a direct task again (#1104). ``history`` is
+    validated and id-sorted.
+    """
+    group = [m for m in history if request_id and m.meta.get("request_id") == request_id]
+    openers = [m for m in group if m.kind == kind and m.sender == requester]
+    opener = min((m for m in openers if m.recipient == member), key=lambda m: m.id, default=None)
+    if opener is None:
+        return None
+    bid = opener.meta.get("broadcast_id")
+    if bid:  # #1043: a broadcast is cancelled from its first valid copy, for every member
+        opener = min((m for m in openers if m.meta.get("broadcast_id") == bid), key=lambda m: m.id)
+    rescind = _find_superseding_rescind(group, requester, opener.id)
+    return None if rescind is None else (opener, rescind)
+
+
 def _needs_operator(opener: Message) -> bool:
     """True when the opener carries the escalation discriminator."""
     v = (opener.meta or {}).get("needs_operator")

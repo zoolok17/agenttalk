@@ -54,6 +54,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that were already ambiguous are not changed: they now also show a warning in `agenttalk threads`, and get no further
   copies.
 
+- **A cancelled task can no longer be sent again under its old request id (#1104).** Before, a lead could cancel a task
+  (`rescind`) and send it to the same member again with the same id. The send looked successful, but the member's answer
+  was refused because the request stayed cancelled. Now `agenttalk task` refuses the second send: nothing is sent, the
+  exit code is 3, and the message says to use a new request id. What to do: send the task again with a new request id;
+  the text can stay the same. A task for another member, another id, or a rescind by someone else is not affected.
+  Broadcasts, dead-letter requeues and work-tagged tasks keep their own rules. One case is unchanged: after a cancelled
+  broadcast, a single task under the same id is still sent, and the member's answer may be refused.
+
 - **A partial broadcast resumes the right batch (#1053).** Before, a partly sent review request after a cancelled task could be reported complete, leaving its missing copies unsent. Now the one live incomplete batch resumes; if more than one has missing active recipients, resume refuses and sends nothing. With a cancelled incomplete task or review request and no live batch under the id, resume now refuses with exit 3 instead of re-sending an earlier question copy. A complete live batch still reports exit 0 even if a cancelled partial question shares its id.
 
 - **A wrapper whose standard error pipe was closed exits with its own exit code again (#1050).** Before, when the

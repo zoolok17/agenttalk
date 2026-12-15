@@ -1085,6 +1085,10 @@ class CancelledBroadcastRefused(RescindedResponseRefused):
     """A new copy of a broadcast whose requester rescinded the request after the broadcast's first copy (#1043)."""
 
 
+class RescindedTaskRefused(RescindedResponseRefused):
+    """A direct task cannot be sent again under a request id that its requester rescinded (#1104)."""
+
+
 class RequeueRefused(ValueError):
     """A requeue refused because the dead letter was already requeued. ``retry`` is a failed copy that may be
     retried instead, or None; the caller adds the advice, after the lock is released."""
@@ -3939,6 +3943,25 @@ class Store:
                 "New work needs a new request id"
             )
 
+    @staticmethod
+    def _refuse_rescinded_task(history: list[Message], sender: str, recipient: str, meta: dict) -> None:
+        """#1104: refuse a direct task whose answer would be refused, because ``sender`` already rescinded its first
+        direct task to ``recipient`` under this request id. Broadcast copies keep their own rule (#1043)."""
+        from agenttalk import threads as _threads
+
+        rid = meta.get("request_id")
+        if meta.get("broadcast_id"):
+            return
+        cancelled = _threads.cancelled_request(history, "task", sender, recipient, rid)
+        if cancelled is None or cancelled[0].meta.get("broadcast_id"):
+            return
+        rescind = cancelled[1]
+        raise RescindedTaskRefused(
+            f"request {pc.meta_text(rid)} was rescinded by {pc.meta_text(rescind.sender)} at "
+            f"{pc.meta_text(rescind.ts)}, so {pc.meta_text(recipient)} could not answer this task; nothing was "
+            "published. Send the task with a new request id"
+        )
+
     def send(
         self,
         *,
@@ -4166,31 +4189,13 @@ class Store:
                         if tagged_reask.ambiguous(tagged_reask.grouped_history(history).get(response_rid, [])):
                             raise tagged_reask.TaggedReaskRefused(tagged_reask.WARNING)
                     opener_kind = {"task-response": "task", "review-result": "review-request"}[kind]
-                    openers = [
-                        m
-                        for m in history
-                        if m.kind == opener_kind
-                        and m.sender == recipient
-                        and m.recipient == sender
-                        and response_rid
-                        and m.meta.get("request_id") == response_rid
-                    ]
-                    if openers:
-                        opener = min(openers, key=lambda m: m.id)
-                        bid = opener.meta.get("broadcast_id")
-                        if bid:  # #1043: a broadcast is cancelled from its first valid copy, for every member
-                            opener = min(
-                                (m for m in history if m.kind == opener_kind and m.sender == recipient
-                                 and m.meta.get("request_id") == response_rid and m.meta.get("broadcast_id") == bid),
-                                key=lambda m: m.id,
-                            )
-                        group = [m for m in history if m.meta.get("request_id") == response_rid]
-                        rescind = _threads._find_superseding_rescind(group, opener.sender, opener.id)
-                        if rescind is not None:
-                            raise RescindedResponseRefused(
-                                f"request {pc.meta_text(response_rid)} was rescinded by "
-                                f"{pc.meta_text(rescind.sender)} at {pc.meta_text(rescind.ts)}; nothing was published"
-                            )
+                    cancelled = _threads.cancelled_request(history, opener_kind, recipient, sender, response_rid)
+                    if cancelled is not None:
+                        _, rescind = cancelled
+                        raise RescindedResponseRefused(
+                            f"request {pc.meta_text(response_rid)} was rescinded by "
+                            f"{pc.meta_text(rescind.sender)} at {pc.meta_text(rescind.ts)}; nothing was published"
+                        )
                 rid = meta.get("request_id")
                 self._refuse_cancelled_broadcast(sender, kind, meta)  # every opener copy, whatever the flag below
                 if _refuse_live_request and kind in work_tags.OPENERS and rid:
@@ -4248,15 +4253,19 @@ class Store:
                             tagged_reask.refuse(self, cfg, sender, audience, meta, history=opener_history)
                         # #1102: a broadcast's first copy answers for its whole audience
                         work_tags.refuse_ambiguous(opener_history, [replace(msg, recipient=r) for r in audience])
-                    except (tagged_reask.TaggedReaskRefused, work_tags.AmbiguousOpenersRefused) as refusal:
+                        if kind == "task":
+                            self._refuse_rescinded_task(opener_history, sender, recipient, meta)
+                    except (
+                        tagged_reask.TaggedReaskRefused, work_tags.AmbiguousOpenersRefused, RescindedTaskRefused,
+                    ) as refusal:
                         # Keep existing order-integrity refusals ahead of the new guards without reserving a sequence.
                         order = self._read_message_publication_order()
                         if (order is not None and msg.id in order["messages"]) or any(
                             existing.id == msg.id for existing in opener_history
                         ):
                             raise ValueError("message id already has a durable publication order") from None
-                        if isinstance(refusal, work_tags.AmbiguousOpenersRefused):
-                            # Before #1102 a failed order write stopped this send: let it still fail as itself.
+                        if not isinstance(refusal, tagged_reask.TaggedReaskRefused):
+                            # Before #1102 and #1104 a failed order write stopped this send: let it fail as itself.
                             self._reserve_message_publication_sequence(None, opener_history)
                         raise
                 if refreshed is None:

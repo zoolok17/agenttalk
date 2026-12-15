@@ -1,0 +1,327 @@
+"""#1104: a direct task sent again under a request id that its requester rescinded is refused when sent.
+
+The reply check counts a rescind from the member's first task under the id, so nobody could answer such a second copy.
+The send now asks the same question under the publication lock, and names a new request id as the way out (exit 3).
+"""
+
+import itertools
+from pathlib import Path
+
+import pytest
+
+from agenttalk import store as store_mod
+from agenttalk.wrapper import loop
+from test_1069_tagged_reask import ITEM, _cli, _ok, _tags, _team
+
+RID = "tk-first"
+RESCIND = ["rescind", "--from", "lead", "--to-request", RID, "-m", "cancelled"]
+
+
+def _task(rid=RID, to="alpha", *more):
+    return ["task", "--from", "lead", "--to", to, "--subject", "Check report", "--meta", f"request_id={rid}",
+            *(more or ("-m", "Read report"))]  # fmt: skip
+
+
+def _done(rid=RID, member="alpha"):
+    return ["reply", "--from", member, "--to-request", rid, "--kind", "task-response", "--meta", "status=done",
+            "-m", "done"]  # fmt: skip
+
+
+def _send(store, kind="task", sender="lead", recipient="alpha", rid=RID, **meta):
+    return store.send(sender=sender, recipient=recipient, kind=kind, body="work", meta={"request_id": rid, **meta})
+
+
+def _ids(store):
+    return [m.id for m in store.valid_messages()]
+
+
+@pytest.fixture
+def team(tmp_path):
+    return _team(tmp_path, ("lead", "alpha", "beta"))
+
+
+@pytest.fixture
+def run(team, capsys):
+    return lambda *argv: _cli(capsys, team.root, *argv)
+
+
+# ------------------------------------------------------------------------------------------------- the refusal
+@pytest.mark.parametrize("answered", [False, True], ids=["unanswered", "answered"])
+def test_a_rescinded_direct_task_is_not_sent_again(team, run, answered):
+    _ok(run(*_task()))
+    if answered:
+        _ok(run(*_done()))
+    _ok(run(*RESCIND))
+    before = _ids(team)
+    rc, out, err = run(*_task())
+    assert rc == 3 and not out
+    assert f"request {RID} was rescinded by lead at " in err and "nothing was published" in err
+    assert "a new request id" in err
+    assert _ids(team) == before
+    assert [p for p in team.messages_dir.iterdir() if p.suffix != ".json"] == []
+    # the cancellation still holds for a late answer to the first copy
+    rc, _, err = run(*_done())
+    assert rc == 3 and "was rescinded by lead" in err and _ids(team) == before
+
+
+def test_the_same_text_under_a_new_request_id_is_sent_and_answered_once(team, run):
+    _ok(run(*_task()))
+    _ok(run(*RESCIND))
+    assert run(*_task())[0] == 3
+    _ok(run(*_task("tk-second")))
+    _ok(run(*_done("tk-second")))
+    [answer] = [m for m in team.messages_for("lead") if m.kind == "task-response"]
+    task = next(m for m in team.valid_messages() if m.meta.get("request_id") == "tk-second")
+    assert answer.meta["in_reply_to"] == task.id
+
+
+@pytest.mark.parametrize("seam", ["after the early read", "at the lock"])
+def test_a_rescind_that_lands_while_the_second_send_waits_is_seen(team, monkeypatch, seam):
+    _send(team)
+    before = len(_ids(team))
+    fired = []
+
+    def rescind_once():
+        if not fired:
+            fired.append(True)
+            _send(team, "rescind")
+
+    if seam == "at the lock":
+        real_lock = team._retirement_lock
+
+        def lock():
+            rescind_once()
+            return real_lock()
+
+        monkeypatch.setattr(team, "_retirement_lock", lock)
+    else:
+        real_write = store_mod._write_text_exclusive
+
+        def write(path, payload):
+            result = real_write(path, payload)
+            rescind_once()
+            return result
+
+        monkeypatch.setattr(store_mod, "_write_text_exclusive", write)
+    with pytest.raises(ValueError, match="was rescinded by lead"):
+        _send(team)
+    assert fired and len(_ids(team)) == before + 1
+
+
+@pytest.mark.parametrize("file", ["order", "order-anchor"])
+def test_a_failed_publication_order_write_still_fails_as_itself(team, monkeypatch, file):
+    """Such a send reached this write before #1104; an existing failure keeps its own message."""
+    _send(team)
+    _send(team, "rescind")
+    before = _ids(team)
+    broken = {
+        "order": team._message_publication_order_path,
+        "order-anchor": team._message_publication_order_anchor_path,
+    }
+    write = store_mod._atomic_write_text
+
+    def failing(path, *args, **kwargs):
+        if path == broken[file]:
+            raise OSError("no space left (injected)")
+        return write(path, *args, **kwargs)
+
+    monkeypatch.setattr(store_mod, "_atomic_write_text", failing)
+    with pytest.raises(OSError, match="no space left"):
+        _send(team)
+    assert _ids(team) == before
+
+
+# ------------------------------------------------------------------------------------------- what stays allowed
+def _other_requester(team):
+    _send(team, sender="beta")
+    _send(team, "rescind", sender="beta")
+
+
+def _rescind_by_someone_else(team):
+    _send(team)
+    _send(team, "rescind", sender="beta")
+
+
+def _task_for_another_member(team):
+    _send(team, recipient="beta")
+    _send(team, "rescind", recipient="beta")
+
+
+def _another_id(team):
+    _send(team)
+    _send(team, rid="tk-other")
+    _send(team, "rescind", rid="tk-other")
+
+
+def _another_kind(team):
+    _send(team, "review-request")
+    _send(team, "rescind")
+
+
+def _no_rescind(team):
+    _send(team)
+
+
+ALLOWED = [
+    _other_requester, _rescind_by_someone_else, _task_for_another_member, _another_id, _another_kind, _no_rescind,
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("history", ALLOWED, ids=lambda case: case.__name__.strip("_"))
+def test_a_rescind_that_does_not_cancel_this_task_does_not_block_it(team, run, history):
+    history(team)
+    _ok(run(*_task()))
+    _ok(run(*_done()))
+
+
+EVENTS = {
+    "task": lambda s: _send(s),
+    "task to beta": lambda s: _send(s, recipient="beta"),
+    "beta's task": lambda s: _send(s, sender="beta"),
+    "review": lambda s: _send(s, "review-request"),
+    "rescind": lambda s: _send(s, "rescind"),
+    "beta's rescind": lambda s: _send(s, "rescind", sender="beta"),
+}
+
+
+def test_a_task_is_refused_exactly_when_its_answer_would_be(tmp_path, monkeypatch):
+    """Every short history: the send check agrees with the reply check, which decides about the published copy."""
+    seen = {True: 0, False: 0}
+    for number, names in enumerate(itertools.chain(*(itertools.product(EVENTS, repeat=n) for n in (1, 2)))):
+        store = _team(tmp_path / str(number))
+        for name in names:
+            EVENTS[name](store)
+        before = _ids(store)
+        try:
+            _send(store)
+            refused = False
+        except store_mod.RescindedResponseRefused:
+            refused = True
+            assert _ids(store) == before, names
+            with monkeypatch.context() as old_code:
+                old_code.setattr(store_mod.Store, "_refuse_rescinded_task", lambda *a, **k: None)
+                _send(store)
+        try:
+            _send(store, "task-response", sender="alpha", recipient="lead", status="done")
+            stranded = False
+        except store_mod.RescindedResponseRefused:
+            stranded = True
+        assert refused == stranded, names
+        seen[refused] += 1
+    assert seen[True] and seen[False]
+
+
+# ------------------------------------------------------------------------------------- neighbouring rules stay
+@pytest.mark.parametrize("first, second", [(True, True), (True, False), (False, True)])
+def test_a_tagged_task_keeps_the_refusal_of_1102(team, run, first, second):
+    _ok(run(*_task(), *(_tags(stage="read") if first else ())))
+    _ok(run(*RESCIND))
+    before = _ids(team)
+    rc, _, err = run(*_task(), *(_tags(stage="read") if second else ()))
+    assert rc == 2 and "would have ambiguous work openers" in err and _ids(team) == before
+
+
+def test_a_finished_tagged_task_keeps_the_refusal_of_1069(team, run):
+    _ok(run(*_task(), *_tags(stage="read")))
+    _ok(run(*_done(), "--meta", "verdict=GO"))
+    _ok(run(*RESCIND))
+    rc, _, err = run(*_task(), *_tags(stage="read"))
+    assert rc == 2 and "was completed" in err and ITEM not in err
+
+
+FAN = ["broadcast", "--from", "lead", "--all", "--kind", "task", "--meta", f"request_id={RID}", "-m", "work"]
+
+
+@pytest.mark.parametrize("first, second, sent", [(FAN, _task(), 1), (_task(), FAN, 2)], ids=["task", "broadcast"])
+def test_a_direct_task_and_a_broadcast_do_not_block_each_other(team, run, first, second, sent):
+    """Only a direct task after a direct task is refused; broadcast copies keep the rules of #1043."""
+    _ok(run(*first))
+    _ok(run(*RESCIND))
+    before = _ids(team)
+    _ok(run(*second))
+    assert len(_ids(team)) == len(before) + sent
+
+
+def test_a_cancelled_broadcast_keeps_its_own_refusal(team, run):
+    _ok(run(*FAN))
+    _ok(run(*RESCIND))
+    before = _ids(team)
+    rc, _, err = run(*FAN)
+    assert rc == 3 and "this batch was cancelled" in err and _ids(team) == before
+
+
+def test_a_dead_lettered_task_is_still_requeued_and_answered_after_the_rescind(team, run):
+    from test_dead_letter import _dead_payload
+
+    dead = _send(team)
+    _send(team, rid=RID, recipient="beta")  # keeps the request visible for the rescind
+    _dead_payload(team, dead, agent="alpha")
+    _ok(run(*RESCIND))
+    _ok(run("dead-letter", "requeue", "--agent", "alpha", "--id", dead.id, "--force-resolved", "--reason", "retry"))
+    _ok(run(*_done()))
+
+
+def test_a_retried_publication_returns_the_first_copy_after_a_rescind(team):
+    from agenttalk import reply_transport
+
+    meta = {"request_id": RID}
+    digest = reply_transport.operation_digest_for(
+        meta, operation="terminal", body="work", kind="task", recipient="alpha"
+    )
+    send = {"sender": "lead", "recipient": "alpha", "kind": "task", "body": "work", "meta": meta}
+    send.update(operation_nonce="a" * 32, operation_digest=digest)
+    first, published = team.send_operation(**send)
+    assert published
+    _send(team, "rescind")
+    before = _ids(team)
+    again, published = team.send_operation(**send)
+    assert again.id == first.id and not published and _ids(team) == before
+
+
+# ------------------------------------------------------------------------------------------------ wrapped turns
+def _turn(store, agent, drive):
+    loop.run_loop(store, agent, drive, clock=lambda: 0.0, sleep=lambda _: None, max_polls=5, max_turns=1)
+
+
+def test_a_wrapped_lead_gets_the_refusal_and_keeps_the_drafted_task(team, run, tmp_path):
+    _ok(run(*_task()))
+    _ok(run(*RESCIND))
+    team.send(sender="beta", recipient="lead", kind="question", body="Please ask again", meta={"request_id": "q-1"})
+    drafted = tmp_path / "task.md"
+    drafted.write_bytes(b"Read report\n")
+    seen = []
+
+    def drive(record):
+        seen.append(run(*_task(RID, "alpha", "--file", str(drafted))))
+        Path(record["reply_draft"]["path"]).write_text("The old id is cancelled.", encoding="utf-8")
+        return True
+
+    _turn(team, "lead", drive)
+    [(rc, _, err)] = seen
+    assert rc == 3 and "a new request id" in err
+    assert drafted.read_bytes() == b"Read report\n"
+    assert [m.kind for m in team.messages_for("alpha")] == ["task", "rescind"]
+    # the lead's own answer of that turn is not affected
+    assert [m.body for m in team.messages_for("beta") if m.sender == "lead"] == ["The old id is cancelled."]
+    _ok(run(*_task("tk-second", "alpha", "--file", str(drafted))))
+
+
+def test_a_wrapped_members_late_draft_is_still_refused_and_kept(team, run):
+    from agenttalk import reply_refusals
+
+    _ok(run(*_task()))
+    kept = []
+
+    def drive(record):
+        draft = Path(record["reply_draft"]["path"])
+        draft.write_bytes(b"late report\n")
+        kept.append(draft.with_suffix(".refused.md"))
+        _ok(run(*RESCIND))
+        assert run(*_task())[0] == 3
+        return True
+
+    _turn(team, "alpha", drive)
+    assert kept[0].read_bytes() == b"late report\n"
+    [refusal] = reply_refusals.list_reply_refusals(team, "alpha")
+    assert "rescinded" in refusal["reason"]
+    assert not [m for m in team.messages_for("lead") if m.kind == "task-response"]

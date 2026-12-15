@@ -605,9 +605,10 @@ request id as its batch id, so a cancelled id stays cancelled for broadcasts of 
 kind from the same requester. A task broadcast under that id, once rescinded, cannot be
 broadcast again as a task by the same sender under it (it exits `3` before sending
 anything); a broadcast of another kind or from another requester is a different request.
-After a rescind, send a plain task with a fresh request id too: under the old id the
-send can succeed, but the member's answer may be refused because the request was
-rescinded.
+After a rescind, send a plain task with a fresh request id too. If the rescinded request
+was a plain task to the same member, sending it again under the old id is refused (exit
+`3`, nothing sent). After a rescinded broadcast the send can succeed, but the member's
+answer may be refused because the request was rescinded.
 
 ### Proposals and consults
 
