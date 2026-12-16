@@ -3928,7 +3928,13 @@ class Store:
         if kind not in work_tags.OPENERS or not bid or not rid:
             return
 
-        group = [m for m in self.valid_messages() if m.meta.get("request_id") == rid]
+        history = self.valid_messages()
+        if any(reason.startswith("cannot read file:") for _, _, reason in getattr(history, "raw_scan", ((), ()))[1]):
+            history = self.valid_messages()
+            if any(reason.startswith("cannot read file:")
+                   for _, _, reason in getattr(history, "raw_scan", ((), ()))[1]):
+                raise ValueError("Cannot check whether this broadcast was cancelled; nothing was published.")
+        group = [m for m in history if m.meta.get("request_id") == rid]
         first = min((m for m in group if m.kind == kind and m.sender == sender and m.meta.get("broadcast_id") == bid),
                     key=lambda m: m.id, default=None)
         rescind = _threads._find_superseding_rescind(group, sender, first.id) if first is not None else None
@@ -4126,6 +4132,7 @@ class Store:
         pending = self.messages_dir / f".{msg.id}.{uuid.uuid4().hex}.pending"
         prepared_session = cfg.get("session_id")
         pending_identity = _write_text_exclusive(pending, payload)
+        previous_pending = None
         try:
             lock = contextlib.nullcontext() if _config_locked else self._retirement_lock()
             with lock, self._message_publication_lock():
@@ -4168,6 +4175,8 @@ class Store:
                 usable_ids = []
                 for ident in set(ids):
                     try:
+                        if not ident.isascii():
+                            raise ValueError("non-ASCII ID")
                         datetime.strptime(ident[:22], "%Y%m%d-%H%M%S-%f") + timedelta(microseconds=1)
                     except (ValueError, OverflowError):
                         odd = self.messages_dir / f"{ident}.json"
@@ -4177,6 +4186,15 @@ class Store:
                         usable_ids.append(ident)
                 latest = max(usable_ids, default="")
                 if latest > msg.id:
+                    try:
+                        survived = _same_file(os.lstat(pending), pending_identity)
+                    except FileNotFoundError:
+                        survived = False
+                    if not survived:
+                        raise PreparedMessageRefused(
+                            "The prepared message is missing or has changed while waiting to be published; "
+                            "nothing was published. The store may have been reset; send it again."
+                        )
                     new_id = _id_after(latest)
                     msg = replace(msg, id=new_id, ts=_now_iso())
                     if sign:
@@ -4184,6 +4202,7 @@ class Store:
                     payload = json.dumps(msg.to_dict(), indent=2, ensure_ascii=False)
                     new_pending = self.messages_dir / f".{msg.id}.{uuid.uuid4().hex}.pending"
                     new_identity = _write_text_exclusive(new_pending, payload)
+                    previous_pending = (pending, pending_identity)
                     with contextlib.suppress(OSError):
                         _unlink_if_same_file(pending, pending_identity)
                     pending, pending_identity = new_pending, new_identity
@@ -4361,6 +4380,9 @@ class Store:
                     # a missed projection in canonical publication order.
                     pass
         finally:
+            if previous_pending is not None:
+                with contextlib.suppress(OSError):
+                    _unlink_if_same_file(*previous_pending)
             try:
                 _unlink_if_same_file(pending, pending_identity)
             except OSError:

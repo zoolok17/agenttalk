@@ -35,7 +35,7 @@ def test_temporarily_unreadable_answer_still_refuses_reask(tmp_path, monkeypatch
     answer = _answer(store, opener)
     before = {p.name for p in store.messages_dir.glob("*.json")}
     injected = _fail_early_read(store, monkeypatch, store.messages_dir / f"{answer.id}.json")
-    with pytest.raises(TaggedReaskRefused):
+    with pytest.raises(TaggedReaskRefused, match="fresh request id"):
         _reask(store)
     assert len(injected) == 1
     assert {p.name for p in store.messages_dir.glob("*.json")} == before

@@ -89,7 +89,7 @@ def test_answer_in_window_is_refused(tmp_path, monkeypatch):
         order.extend(message.id for message in writer.publication_ordered_messages())
 
     _window(store, monkeypatch, answer)
-    with pytest.raises(TaggedReaskRefused):
+    with pytest.raises(TaggedReaskRefused, match="fresh request id"):
         _reask(store)
     assert len(writer.valid_messages()) == 2
     assert [message.id for message in writer.publication_ordered_messages()] == order
@@ -131,7 +131,7 @@ def test_lower_id_answer_in_window_is_refused(tmp_path, monkeypatch):
         published.append(message)
 
     _window(store, monkeypatch, old_writer)
-    with pytest.raises(TaggedReaskRefused):
+    with pytest.raises(TaggedReaskRefused, match="fresh request id"):
         _reask(store)
     assert published[0].id < "99991231-235959-999999-AAAA"
     assert len(writer.valid_messages()) == 3
@@ -229,7 +229,7 @@ def test_requeue_answer_in_window_refused_without_claim(tmp_path, monkeypatch):
         )
 
     _window(store, monkeypatch, answer)
-    with pytest.raises(TaggedReaskRefused):
+    with pytest.raises(TaggedReaskRefused, match="fresh request id"):
         store.send(
             sender="lead",
             recipient="beta",

@@ -238,7 +238,7 @@ def test_changed_answer_is_seen_before_the_task_reask_guard(tmp_path, monkeypatc
 
     monkeypatch.setattr(Store, "valid_messages", restore_after_read)
     before = {p.name for p in store.messages_dir.glob("*.json")}
-    with pytest.raises(TaggedReaskRefused):
+    with pytest.raises(TaggedReaskRefused, match="fresh request id"):
         store.send(
             sender="lead",
             recipient="alpha",
