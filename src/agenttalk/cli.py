@@ -1838,6 +1838,8 @@ def cmd_threads(args: argparse.Namespace) -> int:
             extra += "  (reply in flight)"
         if t.request_id in replacement_notes:
             extra += f"  {replacement_notes[t.request_id]}"
+        if t.warning:
+            extra += f"  {pc.line(t.warning)}"
         print(
             f"  [{label.get(t.state, t.state)}] {pc.meta_text(t.request_id):<16} "
             f"{t.opener_kind:<15} peer={pc.line(t.peer):<10} age={age:<8}{subj}{flag}{bcast}{extra}"
@@ -11766,7 +11768,7 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
     epoch_snapshot = store.current_epoch() if args.kind in OPENER_KINDS else None
     work_tags.reject_vendor_override(meta_base)
     vendors = work_tags.vendor_snapshot(cfg, recipients) if args.kind in work_tags.OPENERS else None
-    for r in recipients:
+    for index, r in enumerate(recipients):
         meta = dict(meta_base)
         # Reuse request_id as the correlation token (so existing
         # reply/threads machinery works) AND tag the broadcast so thread
@@ -11796,6 +11798,7 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
                 sender=sender, recipient=r, body=body,
                 kind=args.kind, subject=args.subject or "", meta=meta,
                 _dispatch_vendors=vendors,
+                _reask_audience=recipients if index == 0 and args.kind in work_tags.OPENERS else None,
             )
         except store_mod.CancelledBroadcastRefused as e:
             if not sent:  # #1043: the batch id is the cancelled request id; a re-run meets the same refusal
@@ -11808,6 +11811,11 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
             break
         sent.append(msg)
     if failure is not None:
+        from agenttalk.tagged_reask import TaggedReaskRefused
+
+        if isinstance(failure, (TaggedReaskRefused, work_tags.AmbiguousOpenersRefused)) and not sent:
+            sys.stderr.write(f"agenttalk broadcast: {failure}\n")
+            return 2
         delivered = [m.recipient for m in sent]
         missed = [r for r in recipients if r not in delivered]
         # #326 finding 1 (P2, connector 4178550604): a batch_id this fresh-eyed
