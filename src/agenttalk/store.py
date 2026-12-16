@@ -3934,7 +3934,8 @@ class Store:
             group = [m for m in history if m.meta.get("request_id") == rid]
             first = min((m for m in group if m.kind == kind and m.sender == sender
                          and m.meta.get("broadcast_id") == bid), key=lambda m: m.id, default=None)
-            unread = [p.stem for p, _, reason in history.raw_scan[1] if reason.startswith("cannot read file:")]
+            unread = [p.stem for p, _, reason in history.raw_scan[1]
+                      if reason.startswith("cannot read file:") and _id_datetime(p.stem) is not None]
             rescind = _threads._find_superseding_rescind(group, sender, first.id) if first is not None else None
             if rescind is None and seen is not None and (first is None or first.id > seen.id):
                 raise ValueError("Cannot check whether this broadcast was cancelled; "
@@ -4182,9 +4183,10 @@ class Store:
                 usable_ids = []
                 for ident in set(ids):
                     try:
-                        if not ident.isascii():
-                            raise ValueError("non-ASCII ID")
-                        datetime.strptime(ident[:22], "%Y%m%d-%H%M%S-%f") + timedelta(microseconds=1)
+                        date = _id_datetime(ident)
+                        if date is None:
+                            raise ValueError("invalid ID date")
+                        date + timedelta(microseconds=1)
                     except (ValueError, OverflowError):
                         odd = self.messages_dir / f"{ident}.json"
                         if odd.exists():
@@ -9689,6 +9691,15 @@ def _same_pid_claim_allowed(pid: object, recorded_pid_start: object,
         _start_tokens_differ(observed, recorded_pid_start)
         and _start_tokens_same(observed, caller_pid_start)
     )
+
+
+def _id_datetime(ident: str) -> datetime | None:
+    try:
+        if not ident.isascii():
+            return None
+        return datetime.strptime(ident[:22], "%Y%m%d-%H%M%S-%f")
+    except ValueError:
+        return None
 
 
 def _id_after(previous: str) -> str:
