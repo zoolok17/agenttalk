@@ -64,7 +64,7 @@ def read(store, agent: str) -> dict | None:
     return proofs
 
 
-def record(store, agent: str, changed: dict) -> bool:
+def record(store, agent: str, changed: dict) -> bool | None:
     """Prove changed drafts, preserving a readable damaged proof before starting a new one."""
     path = _path(store, agent)
     with _proof_lock(store, agent):
@@ -74,11 +74,14 @@ def record(store, agent: str, changed: dict) -> bool:
             # metadata or read access is not evidence of corruption.
             raw = reply_transport._read_bounded_regular(path, reply_transport.MAX_DRAFT_BYTES)
             if raw is None:
-                return False
+                return None
             proofs = read(store, agent)
             if proofs is None:
                 moved = path.with_name(f"{agent}.corrupt-{secrets.token_hex(16)}.pending.bad")
-                path.rename(moved)
+                try:
+                    path.rename(moved)
+                except OSError:
+                    return None
                 proofs = {}
         proofs.update(changed)
         directory = reply_transport.reply_draft_dir(store, agent)
@@ -245,7 +248,10 @@ def proving(store, agent: str, drive, on_marker_failure=None, on_proof_success=N
                     with _turn_lock:
                         if token["safe"]:
                             with contextlib.suppress(Exception):  # no proof: those drafts go to the lead
-                                if record(store, agent, changed) and on_proof_success is not None:
+                                result = record(store, agent, changed)
+                                if result is None and on_marker_failure is not None:
+                                    on_marker_failure()
+                                elif result and on_proof_success is not None:
                                     on_proof_success()
             return ret
         finally:

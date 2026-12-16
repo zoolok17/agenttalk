@@ -332,10 +332,7 @@ def _with_reply_draft(store, agent: str, record: dict) -> dict:
         if path.is_file():
             digest = reply_transport._draft_hash(path)
             if digest is None or not draft_proof.offerable(store, agent, path, digest):
-                # #1076: no good turn proved these bytes (a refused or crashed turn may have written them): set them
-                # aside for the lead, never delete or resume from them. A failed move keeps them live and leaves this
-                # turn without a declared draft (the except below), so they can never be published as its answer.
-                reply_transport.set_aside_draft(path, "unproven-leftover")
+                # Unproven bytes are not interrupted progress for this attempt.
                 record = {k: v for k, v in record.items() if k != "interrupted_redelivery"}
             elif previously_interrupted:
                 reply_transport.preserve_interrupted_draft(path)
@@ -433,7 +430,6 @@ def _notify_stray_reply_draft(store, *, agent: str, draft: Path,
         body = (
             f"[stray-draft] agent {pc.meta_text(agent)} has an {reason} reply draft for message "
             f"{pc.meta_text(inbound_id)}. Inspect the unpublished draft: " + pc.line(str(draft))
-            + f" If moved aside on retry, look in the same folder for {pc.meta_text(inbound_id)}.set-aside-*.bad."
         )
         meta = {
             "needs_operator": "true",
@@ -452,27 +448,6 @@ def _notify_stray_reply_draft(store, *, agent: str, draft: Path,
         return False
 
 
-def _notify_set_aside_drafts(store, agent: str) -> None:
-    """#1076: tell the lead once about each draft set aside at a retry start (its path, never its content). Best
-    effort, never raises; a notice that fails is tried again at the next scan."""
-    try:
-        for path in sorted(reply_transport.reply_draft_dir(store, agent).glob("*.set-aside-*.bad")):
-            marker = path.with_name(path.name + ".notified")
-            target = store.operator_facing() or store.sole_lead()
-            if marker.exists() or not target or target == agent:
-                continue
-            body = (
-                f"[draft set aside] agent {pc.meta_text(agent)}: a leftover reply draft that no good turn proved "
-                "was set aside with its bytes when its message was tried again. It is never offered to the seat. "
-                "Inspect: " + pc.line(str(path))
-            )
-            meta = {"needs_operator": "true", "set_aside_path": str(path), "request_id": "esc-" + uuid.uuid4().hex[:12]}
-            store.send(sender=agent, recipient=target, kind="question", subject="draft set aside", body=body, meta=meta)
-            marker.touch()
-    except Exception:  # noqa: BLE001, S110 - a notice must never break the loop  # nosec B110
-        pass
-
-
 def _report_stray_reply_drafts(store, agent: str, record: dict) -> list[str]:
     """Scan + (best-effort, once-per-file) notify for orphaned drafts other
     than the CURRENT turn's own (#wrapper-reply-channels increment C).
@@ -484,7 +459,6 @@ def _report_stray_reply_drafts(store, agent: str, record: dict) -> list[str]:
     caller to thread into the health-warnings list), regardless of whether
     THIS call is the one that notified it or a prior call already did.
     """
-    _notify_set_aside_drafts(store, agent)
     current_id = record.get("id")
     current_id = current_id if isinstance(current_id, str) else None
     try:
@@ -1659,7 +1633,6 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
     reminder_started = False
 
     def _scan_reminders(record: dict | None, monotonic: float | None):
-        _notify_set_aside_drafts(store, agent)
         draft_proof.notify_pending(store, agent)
         current = record.get("id") if isinstance(record, dict) else None
         current = current if isinstance(current, str) else None

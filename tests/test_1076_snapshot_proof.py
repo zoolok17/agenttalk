@@ -192,35 +192,8 @@ def test_cross_refusal_of_another_message_goes_to_lead(tmp_path, writer):
     j.lead(j.next(), REFUSED)
 
 
-def test_m5_retry_sets_aside_unproven_bytes(tmp_path):
-    from test_1076_setaside import Scenario
-    s = Scenario(tmp_path)
-    s.refuse()
-    s.clock.sleep(61)
-    s.run(lambda _record: True, polls=30, generation="w2")
-    files = list(s.live.parent.glob(s.task.id + ".set-aside-unproven-leftover-*.bad"))
-    assert len(files) == 1, "unproven retry draft was not set aside"
-    assert files[0].read_text(encoding="utf-8") == REFUSED
-    notices = [m for m in s.store.messages_for("lead") if "draft set aside" in m.subject]
-    assert len(notices) == 1 and str(files[0]) in notices[0].meta.values()
-    assert REFUSED not in notices[0].body + str(notices[0].meta)
 
 
-def test_m5b_failed_set_aside_never_publishes_stale_bytes(tmp_path):
-    from test_1076_setaside import Scenario
-    s = Scenario(tmp_path)
-    s.refuse()
-    s.clock.sleep(61)
-    seen = []
-    helper = getattr(reply_transport, "set_aside_draft", None)
-    with contextlib.ExitStack() as stack:
-        if helper is not None:
-            stack.enter_context(mock.patch.object(reply_transport, "set_aside_draft", side_effect=OSError("locked")))
-        s.run(lambda record: seen.append(record) or True, polls=30, generation="w2")
-    assert s.live.exists(), "failed set-aside deleted the stale draft"
-    assert s.live.read_text(encoding="utf-8") == REFUSED
-    assert seen and "reply_draft" not in seen[-1]
-    assert all(REFUSED not in m.body for m in s.store.messages_for("lead"))
 
 
 @pytest.mark.parametrize("damage", ["oversize", "link"])
@@ -359,8 +332,7 @@ def test_unproven_interrupted_leftover_is_not_preserved(tmp_path):
     result = loop._with_reply_draft(s.store, AGENT, record)
     assert not s.live.with_suffix(".interrupted.md").exists(), "unproven bytes preserved as interrupted progress"
     assert "interrupted_redelivery" not in result, "unproven interruption was named for resume"
-    kept = list(s.live.parent.glob(f"{s.task.id}.set-aside-unproven-leftover-*.bad"))
-    assert len(kept) == 1 and kept[0].read_text(encoding="utf-8") == REFUSED
+    assert not s.live.exists()
 
 
 @pytest.mark.parametrize("path", ["continuous", "scoped"])
@@ -813,6 +785,7 @@ def _lookup_fails(m, wanted):
 
     for name in ("stat", "lstat"):
         m.setattr(os, name, failing(getattr(os, name), denied))
+        m.setattr(Path, name, failing(getattr(Path, name), denied))
     for name in ("exists", "lexists"):
         m.setattr(os.path, name, failing(getattr(os.path, name), lambda: False))
     m.setattr(Path, "exists", failing(Path.exists, lambda: False))

@@ -24,14 +24,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A refused turn's unfinished answer is not offered to a later turn (#1076).** A leftover draft is offered only
   when a non-overlapping turn with a known safe outcome wrote the same bytes. Unproven drafts remain available to the
-  lead through a stray-draft notice. On retry, the wrapper moves an unproven draft to a file named
-  `<id>.set-aside-unproven-leftover-<time>-<code>.bad` in the same reply-drafts folder, without deleting its bytes.
-  If the lead has already been told about those bytes, that notice also explains where to find the moved file.
+  lead through a stray-draft notice while they remain; a retry clears its old draft before the turn starts.
   Good drafts from before the upgrade, from when the wrapper itself crashed or was stopped, and from overlapping turns
   also go to the lead rather than back to the seat when their origin cannot be proven. A turn still runs if its marker cannot be written;
   health shows the problem and overlapping turns in the same process prove nothing. If separate wrappers for one seat
   overlap while a marker fails and a turn is refused, a refused draft can still be offered. A damaged proof is kept
-  aside, later safe turns can write a fresh proof, and a notice is retried for the lead.
+  aside, later safe turns can write a fresh proof, and a notice is retried for the lead chosen for that notice.
+  If the process stops after the move but before choosing a lead, the next scan chooses the lead then.
+  If a damaged proof cannot be moved, health warns too. The warning clears only when a later turn proves a draft;
+  a seat that always answers by command keeps it.
 
 - **A damaged knowledge-area list no longer stops the lead's status command (#1093).** Before, if the team's domain list file had been edited by hand into an unusable state (for example an owner name with a space, a list where one word belongs, or extremely deep nesting), `agenttalk lead-routine status` stopped with an error and showed nothing, because the unverified-lesson count added in #1023 could not be worked out. Now it shows the lead's routine record as before, plus one short line saying the lesson count is unavailable and why. Other commands that read the domain list behave as before.
 

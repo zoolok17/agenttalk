@@ -151,23 +151,9 @@ def test_t11_refused_draft_is_not_interrupted_progress(tmp_path):
     result = loop._with_reply_draft(s.store, AGENT, record)
     assert not s.live.with_suffix(".interrupted.md").exists(), "refused draft preserved as interrupted progress"
     assert "interrupted_redelivery" not in result
-    kept = list(s.live.parent.glob(f"{s.task.id}.set-aside-unproven-leftover-*.bad"))
-    assert len(kept) == 1 and kept[0].read_text(encoding="utf-8") == TEXT
+    assert not s.live.exists()
 
 
-def test_t12_set_aside_notice_once_has_path_not_content(tmp_path):
-    s = Scenario(tmp_path)
-    s.refuse()
-    s.clock.sleep(61)
-    s.run(lambda record: True, polls=30, generation="w2")  # the retry start sets the refused leftover aside
-    s.scan()
-    s.scan()
-    kept = sorted(s.live.parent.glob(f"{s.task.id}.set-aside-*.bad"))
-    assert len(kept) == 1 and kept[0].read_text(encoding="utf-8") == TEXT
-    notices = [m for m in s.store.messages_for("lead") if "draft set aside" in m.subject]
-    assert len(notices) == 1, "the set-aside draft was not reported once"
-    assert str(kept[0]) in notices[0].meta.values()
-    assert TEXT not in str(notices[0].meta) + notices[0].body
 
 
 def test_h1_close_held_request_never_offers(tmp_path):
@@ -214,8 +200,6 @@ def test_r2_identical_later_good_scoped_draft_is_its_own_output(tmp_path):
         return True
     with mock.patch.object(loop, "_deliver_reply_draft", return_value="reply_refused"):
         s.run(good_turn, scoped=True, polls=30, generation="w2")
-    kept = sorted(s.live.parent.glob(f"{s.task.id}.set-aside-*.bad"))
-    assert len(kept) == 1 and kept[0].read_text(encoding="utf-8") == TEXT, "the refused bytes were not kept"
     s.skip()
     offer = s.next("tk-n").get("unsent_task_draft") or {}
     assert offer.get("task_id") == s.task.id, "the good turn's own draft was not offered"
@@ -236,38 +220,3 @@ def test_p1b_a_new_record_for_the_same_task_does_not_prove_the_draft(tmp_path):
     warnings, _ = s.scan()
     assert f"stray_reply_draft:{s.task.id}" in warnings, "the withheld draft is not reported"
     assert s.notices(), "the lead was not told about the withheld draft"
-
-
-
-
-def test_one_refused_draft_has_one_notice_across_scan_and_retry(tmp_path):
-    s = Scenario(tmp_path)
-    s.refuse()
-    s.scan()
-    s.clock.sleep(61)
-    s.run(lambda record: True, polls=30, generation="w2")
-    s.scan()
-    loop._notify_set_aside_drafts(s.store, AGENT)
-    kept = list(s.live.parent.glob(f"{s.task.id}.set-aside-*.bad"))
-    assert len(kept) == 1 and kept[0].read_text(encoding="utf-8") == TEXT
-    notices = [m for m in s.store.messages_for("lead")
-               if m.subject in {"stray reply draft notice", "draft set aside"}]
-    assert len(notices) == 1
-    assert f"{s.task.id}.set-aside-*.bad" in notices[0].body
-
-
-def test_changed_draft_gets_its_own_set_aside_notice(tmp_path):
-    s = Scenario(tmp_path)
-    s.refuse()
-    s.scan()
-    s.live.write_text("different private draft", encoding="utf-8")
-    s.clock.sleep(61)
-    s.run(lambda record: True, polls=30, generation="w2")
-    loop._notify_set_aside_drafts(s.store, AGENT)
-    kept = list(s.live.parent.glob(f"{s.task.id}.set-aside-*.bad"))
-    assert len(kept) == 1 and kept[0].read_text(encoding="utf-8") == "different private draft"
-    notices = [m for m in s.store.messages_for("lead")
-               if m.subject in {"stray reply draft notice", "draft set aside"}]
-    assert len(notices) == 2
-    assert str(kept[0]) in notices[1].meta.values()
-
