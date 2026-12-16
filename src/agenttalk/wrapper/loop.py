@@ -955,6 +955,10 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
             if health_callback is not None:
                 health_callback(warnings=["draft_proof_marker_unavailable"])
 
+        def report_proof_success():
+            nonlocal marker_failed
+            marker_failed = False
+
         def health_with_proof_warning(**kwargs):
             if marker_failed:
                 combined = {**kwargs, "warnings": [*kwargs.get("warnings", []), "draft_proof_marker_unavailable"]}
@@ -967,7 +971,7 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
 
         if health_callback is not None:
             on_health_idle = health_with_proof_warning
-        drive = draft_proof.proving(store, agent, drive, report_marker_failure)
+        drive = draft_proof.proving(store, agent, drive, report_marker_failure, report_proof_success)
         if only_request_id is not None:
             return _run_one_shot(
                 store, agent, drive, rid=only_request_id,

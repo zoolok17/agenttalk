@@ -64,7 +64,7 @@ def read(store, agent: str) -> dict | None:
     return proofs
 
 
-def record(store, agent: str, changed: dict) -> None:
+def record(store, agent: str, changed: dict) -> bool:
     """Prove changed drafts, preserving a readable damaged proof before starting a new one."""
     path = _path(store, agent)
     with _proof_lock(store, agent):
@@ -74,7 +74,7 @@ def record(store, agent: str, changed: dict) -> None:
             # metadata or read access is not evidence of corruption.
             raw = reply_transport._read_bounded_regular(path, reply_transport.MAX_DRAFT_BYTES)
             if raw is None:
-                return
+                return False
             proofs = read(store, agent)
             if proofs is None:
                 moved = path.with_name(f"{agent}.corrupt-{secrets.token_hex(16)}.pending.bad")
@@ -87,6 +87,7 @@ def record(store, agent: str, changed: dict) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         _atomic_write_text(path, json.dumps({"schema_version": 1, "agent": agent, "proofs": kept}, sort_keys=True))
     notify_pending(store, agent)
+    return any(name in kept for name in changed)
 
 
 def notify_pending(store, agent: str) -> None:
@@ -191,7 +192,7 @@ def _sweep(turns: Path) -> None:
             flag.unlink(missing_ok=True)
 
 
-def proving(store, agent: str, drive, on_marker_failure=None):
+def proving(store, agent: str, drive, on_marker_failure=None, on_proof_success=None):
     """Wrap ``drive`` so each turn proves the drafts whose bytes it changed: only if it ended well and no other turn
     of this seat ran at the same time (a turn that starts marks every running one as overlapped). A turn that cannot
     register (its marker, or a flag on another turn, fails) drives without proving; overlapping turns in this process
@@ -244,7 +245,8 @@ def proving(store, agent: str, drive, on_marker_failure=None):
                     with _turn_lock:
                         if token["safe"]:
                             with contextlib.suppress(Exception):  # no proof: those drafts go to the lead
-                                record(store, agent, changed)
+                                if record(store, agent, changed) and on_proof_success is not None:
+                                    on_proof_success()
             return ret
         finally:
             with _turn_lock:
