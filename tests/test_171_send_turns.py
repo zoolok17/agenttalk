@@ -150,7 +150,7 @@ def test_retirement_wait_pauses_shrink_to_one_millisecond(tmp_path, monkeypatch)
         with store._retirement_lock(timeout=7):
             pass
     assert pauses[0] == pytest.approx(0.04)
-    assert all(a >= b >= 0.001 for a, b in zip(pauses, pauses[1:]))
+    assert all(a >= b >= 0.001 for a, b in zip(pauses, pauses[1:], strict=False))
     assert pauses[5:] == [0.001, 0.001]
 
 
