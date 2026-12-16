@@ -149,4 +149,52 @@ def test_unreadable_rescind_is_retried_and_never_publishes(tmp_path, monkeypatch
     assert failures
     assert code == (5 if persistent else 3)
     assert ("Cannot check whether this broadcast was cancelled" if persistent else "cancelled") in out.err
+    if persistent:
+        assert any(path.name in out.err for path in failures)
     assert sorted(m.recipient for m in copies(team)) == ["alpha", "beta"]
+
+
+@pytest.mark.parametrize("kind", ["task", "review-request"])
+@pytest.mark.parametrize("entry", ["file", "folder"])
+def test_old_unreadable_file_does_not_block_a_new_broadcast(tmp_path, monkeypatch, kind, entry):
+    from pathlib import Path
+
+    from test_1043_cancelled_broadcast_resume import run
+
+    team = Store(tmp_path)
+    team.init(["lead", "alpha", "beta", "gamma"])
+    team.set_role("lead", "lead")
+    for seat in ("alpha", "beta", "gamma"):
+        team.set_role(seat, "builder")
+        team.write_health(seat, {"state": "running", "agenttalk_version": "0.88.0"})
+    if entry == "folder":
+        (team.messages_dir / "20000101-000000-000000-aaaa.json").mkdir()
+    else:
+        old = team.send(sender="alpha", recipient="lead", body="old unrelated note")
+        target = team.messages_dir / f"{old.id}.json"
+        read_text = Path.read_text
+
+        def read(path, *args, **kwargs):
+            if path == target:
+                raise OSError("old unrelated message is unreadable")
+            return read_text(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", read)
+    code = run(
+        team,
+        "broadcast",
+        "--from",
+        "lead",
+        "--to-role",
+        "builder",
+        "--kind",
+        kind,
+        "--meta",
+        "request_id=rq-old-unreadable",
+        "--quiet",
+        "-m",
+        "work",
+    )
+    assert code == 0
+    copies = [m for m in team.valid_messages() if m.kind == kind and m.meta.get("request_id") == "rq-old-unreadable"]
+    assert sorted(m.recipient for m in copies) == ["alpha", "beta", "gamma"]
