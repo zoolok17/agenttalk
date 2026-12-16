@@ -12,7 +12,7 @@ under `Unreleased` in `CHANGELOG.md`.
   pull request number (it is not known at the first push), and `0` when there is no issue. Two pull requests on one issue use different slugs.
   A missing or unknown section is refused; there is no default.
 - **Body:** exactly today's entry, in the house style of `CONTRIBUTING.md`. It starts with `- **` and holds no heading line (no line
-  starting with `#`).
+  that starts with `#` and a space).
 - This `README.md` is the only other file allowed in the folder. Anything else is refused, never skipped.
 
 ## Checking a pull request
