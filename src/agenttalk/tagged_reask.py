@@ -1,7 +1,7 @@
 """Detect completed tagged tasks that cannot safely reuse a request id."""
 
+from agenttalk import work_tags
 from agenttalk.gates import task_response_is_terminal
-from agenttalk.work_tags import REPLIES
 
 WARNING = "ambiguous tagged re-ask; send a new task with a fresh request id for the same work item"
 
@@ -11,12 +11,11 @@ class TaggedReaskRefused(ValueError):
 
 
 def effective_request_id(message, by_id):
-    rid = message.meta.get("request_id")
-    if not rid and message.kind in REPLIES:
+    anchor = None
+    if message.kind in work_tags.REPLIES:
         anchor_id = message.meta.get("in_reply_to")
         anchor = by_id.get(anchor_id) if isinstance(anchor_id, str) else None
-        rid = anchor.meta.get("request_id") if anchor else None
-    return rid
+    return work_tags.answer_request(message.meta, anchor)
 
 
 def grouped_history(messages):
