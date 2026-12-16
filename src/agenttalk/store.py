@@ -4139,6 +4139,15 @@ class Store:
                 # config rewrite whose file identity, size and timestamp were retained.
                 current_cfg = self.load_config()
                 if current_cfg.get("session_id") != prepared_session:
+                    try:
+                        prepared_survived = _same_file(os.lstat(pending), pending_identity)
+                    except FileNotFoundError:
+                        prepared_survived = False
+                    if not prepared_survived:
+                        raise PreparedMessageRefused(
+                            "The prepared message is missing or has changed while waiting to be published; "
+                            "nothing was published. The store was reset; send it again."
+                        )
                     if _requeue_source is not None:
                         self._check_requeue(
                             _requeue_source, str(current_cfg.get("session_id") or ""), again_after=previous_requeue
@@ -4155,7 +4164,19 @@ class Store:
                     ids.extend(order["messages"])
                 if msg.id in ids or os.path.lexists(path):
                     raise ValueError("message id already has a durable publication order or file already exists")
-                latest = max(ids, default="")
+                usable_ids = []
+                for ident in set(ids):
+                    try:
+                        datetime.strptime(ident[:22], "%Y%m%d-%H%M%S-%f") + timedelta(microseconds=1)
+                    except (ValueError, OverflowError):
+                        odd = self.messages_dir / f"{ident}.json"
+                        if odd.exists():
+                            logger.warning(
+                                "Odd message ID in %s; move it to a backup outside the messages folder.", odd
+                            )
+                    else:
+                        usable_ids.append(ident)
+                latest = max(usable_ids, default="")
                 if latest > msg.id:
                     new_id = _id_after(latest)
                     msg = replace(msg, id=new_id, ts=_now_iso())
@@ -4164,11 +4185,8 @@ class Store:
                     payload = json.dumps(msg.to_dict(), indent=2, ensure_ascii=False)
                     new_pending = self.messages_dir / f".{msg.id}.{uuid.uuid4().hex}.pending"
                     new_identity = _write_text_exclusive(new_pending, payload)
-                    try:
+                    with contextlib.suppress(OSError):
                         _unlink_if_same_file(pending, pending_identity)
-                    except BaseException:
-                        _unlink_if_same_file(new_pending, new_identity)
-                        raise
                     pending, pending_identity = new_pending, new_identity
                     path = self.messages_dir / f"{msg.id}.json"
                 self._validate_send_principals(
@@ -9651,16 +9669,8 @@ def _id_after(previous: str) -> str:
     current = _new_id()
     if current > previous:
         return current
-    alphabet = sorted(_ID_ALPHABET)
-    suffix = list(previous[-4:])
-    for index in range(3, -1, -1):
-        position = alphabet.index(suffix[index])
-        if position + 1 < len(alphabet):
-            suffix[index] = alphabet[position + 1]
-            return previous[:-4] + "".join(suffix)
-        suffix[index] = alphabet[0]
     then = datetime.strptime(previous[:22], "%Y%m%d-%H%M%S-%f") + timedelta(microseconds=1)
-    return then.strftime("%Y%m%d-%H%M%S-%f") + "-" + "".join(suffix)
+    return then.strftime("%Y%m%d-%H%M%S-%f") + current[-5:]
 
 
 def _new_id() -> str:

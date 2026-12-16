@@ -208,7 +208,7 @@ def test_728_prepared_operations_wait_through_reset(tmp_path, monkeypatch, actio
         assert sender_result == (
             "PreparedMessageRefused",
             "The prepared message is missing or has changed while waiting to be published; "
-            "nothing was published. The store may have been reset; send it again.",
+            "nothing was published. The store was reset; send it again.",
         )
     else:
         assert "could not release the" in sender_result[1]
