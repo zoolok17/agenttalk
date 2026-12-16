@@ -885,7 +885,7 @@ def test_changelog_tells_existing_installs_to_force_refresh() -> None:
     repo = Path(__file__).resolve().parents[1]
     # The entry shipped in 0.96.0; find it wherever it now sits, bounded to its own bullet.
     changelog = (repo / "CHANGELOG.md").read_text(encoding="utf-8")
-    release = changelog.split("## [0.96.0]", 1)[1].split("\n## [", 1)[0]
+    release = changelog.split("\n## [0.96.0]", 1)[1].split("\n## [", 1)[0]
     bullet = release.split("- **One plain-language voice", 1)[1].split("\n- **", 1)[0]
     entry = _flat(bullet.split("\n## [", 1)[0])
     assert "On an existing install, a plain `agenttalk install-skills` is not enough" in entry

@@ -200,7 +200,8 @@ def test_readme_lists_the_built_in_network_integrations() -> None:
             "lists that tool") in network
     assert ("That build is not gated by `network_allowed`: it can download the project's build "
             "backend from the Python package index even when `network_allowed` allows nothing") in network
-    changelog = " ".join((REPO / "CHANGELOG.md").read_text(encoding="utf-8").split("\n## [0.95.0]", 1)[0].split())
+    changelog = (REPO / "CHANGELOG.md").read_text(encoding="utf-8")
+    changelog = " ".join(changelog.split("\n## [0.96.0]", 1)[1].split("\n## [", 1)[0].split())
     assert "release-profile build is not gated by `network_allowed`" in changelog
     assert "**DEFAULT: none.**" in network
     assert ovh_gateway_service.DEFAULT_API_BASE in network

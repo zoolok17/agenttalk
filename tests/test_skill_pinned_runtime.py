@@ -166,8 +166,8 @@ def test_installed_copies_carry_the_rule_and_match_the_bundled_files(tmp_path) -
 
 
 def test_the_changelog_entry_says_only_what_the_change_does() -> None:
-    changelog = " ".join((ROOT / "CHANGELOG.md").read_text(encoding="utf-8").split())
-    release = changelog[changelog.index("## [0.106.0]") : changelog.index("## [0.105.0]")]
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    release = " ".join(changelog.split("\n## [0.106.0]", 1)[1].split("\n## [", 1)[0].split())
     match = re.search(r"pinned runtime", release)
     assert match and "when there is one" in release[max(0, match.start() - 200) : match.end() + 200]
     for promise in ("same version", "never an older install", "prevents older client", "never an older client"):

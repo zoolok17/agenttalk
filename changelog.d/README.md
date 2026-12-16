@@ -9,7 +9,7 @@ pull requests never touch the same lines. At a release, one command gathers the 
 
 - **Name:** `<issue>-<short-slug>.<added|changed|fixed|removed>.md`, for example `285-entry-files.added.md`. Use the issue number, never the
   pull request number (it is not known at the first push), and `0` when there is no issue. Two pull requests on one issue use different slugs.
-  A missing or unknown section is refused; there is no default.
+  The short slug uses only lowercase letters, digits and hyphens. A missing or unknown section is refused; there is no default.
 - **Body:** exactly today's entry, in the house style of `CONTRIBUTING.md`. It starts with `- **` and holds no heading line (no line
   that starts with `#` and a space).
 - This `README.md` is the only other file allowed in the folder. Anything else is refused, never skipped.
@@ -20,6 +20,9 @@ pull requests never touch the same lines. At a release, one command gathers the 
 request adds a valid entry file, is a release, or a maintainer added the `no changelog` label. Three things are checked even with the label:
 the released part of `CHANGELOG.md` is unchanged (it is the exact tail, and no released heading repeats); no entry file repeats text that is
 already in `CHANGELOG.md`; and a pull request that is not a release does not edit `Unreleased`.
+
+Outside GitHub, pass `--base <base-commit> --head <head>`; without them the command expects the GitHub event file. Reviewers still check the wording: the tool does not.
+Each author touches only their own entry file; the reviewer asks about every changed or deleted entry file already on the main branch.
 
 By hand, for a stale head left behind by a release: `check --base <merge-base> --head <head> --against <master>`. It reports "no
 interaction" only if the head holds only its own entry files, the merge is clean, none of its text is in the merged `CHANGELOG.md`, no

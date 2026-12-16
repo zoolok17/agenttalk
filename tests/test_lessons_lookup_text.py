@@ -309,8 +309,8 @@ def test_the_policy_documents_the_rollout_for_manual_seats() -> None:
                    "Why `--no-devkit` is in every command above",
                    "Start a new session", "Record adoption", "installs nothing into any live seat folder"):
         assert phrase in text, phrase
-    changelog = _norm((Path(__file__).resolve().parents[1] / "CHANGELOG.md").read_text(encoding="utf-8"))
-    release = changelog.split("## [0.100.0]", 1)[1].split("## [", 1)[0]
+    changelog = (Path(__file__).resolve().parents[1] / "CHANGELOG.md").read_text(encoding="utf-8")
+    release = _norm(changelog.split("\n## [0.100.0]", 1)[1].split("\n## [", 1)[0])
     entry = release.split("**Team members now look in the lessons once before real work.**")[1].split("- **")[0]
     assert "Nothing needs to be changed" not in entry
     for phrase in ("install-skills --no-devkit --dry-run", "install-skills --no-devkit --force",
@@ -324,8 +324,8 @@ OLD_LISTEN = "an older installed listen skill\n"
 def _taught_install_commands() -> list[tuple[str, list[str]]]:
     """Every `agenttalk install-skills ...` command the policy page and the CHANGELOG entry teach, as written."""
     policy = _norm(POLICY.read_text(encoding="utf-8"))
-    changelog = _norm((Path(__file__).resolve().parents[1] / "CHANGELOG.md").read_text(encoding="utf-8"))
-    release = changelog.split("## [0.100.0]", 1)[1].split("## [", 1)[0]
+    changelog = (Path(__file__).resolve().parents[1] / "CHANGELOG.md").read_text(encoding="utf-8")
+    release = _norm(changelog.split("\n## [0.100.0]", 1)[1].split("\n## [", 1)[0])
     entry = release.split("**Team members now look in the lessons once before real work.**")[1].split("- **")[0]
     found: list[tuple[str, list[str]]] = []
     for label, text in (("policy", policy), ("changelog", entry)):

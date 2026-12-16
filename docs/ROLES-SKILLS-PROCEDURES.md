@@ -477,7 +477,7 @@ A release is its own small change, not a side effect of a green gate.
    - sets the new version in `pyproject.toml` and in `src/agenttalk/__init__.py`;
    - updates the README's install line, and its link to the lead setup brief, to the new tag (a test checks that every pin in the README names the version in `pyproject.toml`). The README is the only install pin: the user manuals point to it and carry no install line of their own, and a test keeps it that way;
    - updates the roadmap's baseline;
-   - runs `python scripts/changelog_tool.py gather --version X.Y.Z --date YYYY-MM-DD` and writes a plain-words summary. If deletion fails, restore both paths with `git restore --source=HEAD --staged --worktree -- CHANGELOG.md changelog.d`, then rerun the same gather before editing or committing anything else.
+   - runs `python scripts/changelog_tool.py gather --version X.Y.Z --date YYYY-MM-DD` and writes a plain-words summary. The tool does not stage files: stage and commit the changed `CHANGELOG.md` and removed entry files together in the release commit. If deletion fails, restore both paths with `git restore --source=HEAD --staged --worktree -- CHANGELOG.md changelog.d`, then rerun the same gather before editing or committing anything else.
 2. **Open a pull request,** and pass the merge gate ([4.3](#43-the-merge-gate)) on that exact commit.
 3. **Merge it, then tag the new head of the main branch** `v<version>` and push the tag. That head is the merge commit.
 4. **Publish the GitHub release** for the tag, and watch its CI to green before calling the release done.

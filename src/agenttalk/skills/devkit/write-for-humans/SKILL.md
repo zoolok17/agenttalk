@@ -146,7 +146,13 @@ Three worked examples follow. They show the method; they are not words to copy.
 
 ### Release notes and changelog entries
 
-If the project has a `changelog.d/` folder, add an entry file there for a change a user will notice.
+If the project has a `changelog.d/` folder, add an entry file there for a change a user will notice. Follow the project's own entry rules first; for example:
+
+```markdown
+- **Forecasts update after midnight (#42).** The app now shows today's temperature.
+```
+
+For other formats, adapt this template to the project's rules:
 ```markdown
 **<What changed, in the user's words>**
 

@@ -411,7 +411,8 @@ def test_the_windows_warning_says_when_it_happens_and_that_a_utf8_stdin_is_exact
 
 
 def test_the_changelog_warning_says_when_it_happens() -> None:
-    assert CONDITIONAL_WARNING in " ".join(read(ROOT / "CHANGELOG.md").split())
+    release = read(ROOT / "CHANGELOG.md").split("\n## [0.106.0]", 1)[1].split("\n## [", 1)[0]
+    assert CONDITIONAL_WARNING in " ".join(release.split())
 
 
 def test_the_claude_lead_skill_says_the_bare_command_and_carries_the_0105_stamp() -> None:
@@ -420,7 +421,7 @@ def test_the_claude_lead_skill_says_the_bare_command_and_carries_the_0105_stamp(
     assert re.search(r'^reviewed-against: "0\.105"$', text, re.MULTILINE)
     assert "`agenttalk lane workspace --id <id>`" in text  # the corrected, bare command
     assert "python -m agenttalk" not in text  # the Claude skills never name the plain module form
-    changelog = " ".join(read(ROOT / "CHANGELOG.md").split("## [0.106.0]", 1)[1].split("\n## [", 1)[0].split())
+    changelog = " ".join(read(ROOT / "CHANGELOG.md").split("\n## [0.106.0]", 1)[1].split("\n## [", 1)[0].split())
     assert (
         "The Claude lead skill, whose two plain `python -m agenttalk` lines now say `agenttalk`, "
         "is stamped `reviewed-against 0.105` too."
