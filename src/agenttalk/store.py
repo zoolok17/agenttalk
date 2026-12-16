@@ -4265,6 +4265,10 @@ class Store:
                     except (OSError, ValueError, RuntimeError):
                         # Preserve best-effort hook behavior if a later reader must retry the scan.
                         refreshed = None
+                # Invalid or unindexed files can already occupy a fresh ID's path.
+                # Never let either publication path overwrite one of them.
+                if os.path.lexists(path):
+                    raise ValueError("message id already has a durable publication order or file already exists")
                 claimed = None
                 if _requeue_source is not None:
                     claimed = self._claim_requeue(
@@ -5773,6 +5777,8 @@ class Store:
             rows, failures = raw
             unreadable = {path for path, _, reason in failures if reason.startswith("cannot read file:")}
             scanned_paths = {path for _, path in rows} | {path for path, _, _ in failures}
+            # An outside in-place rewrite that preserves size and times can keep this
+            # fingerprint; this send may miss it. The next send reads the files anew.
             unchanged = {path for path, fingerprint in current.items()
                          if fingerprint is not None and fingerprints.get(path) == fingerprint
                          and path in scanned_paths and path not in unreadable}
