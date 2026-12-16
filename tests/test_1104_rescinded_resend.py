@@ -259,6 +259,41 @@ def test_a_cancelled_proposal_batch_is_not_resumed(team, run):
     assert not team.messages_for("beta")
 
 
+@pytest.mark.parametrize("kind", sorted(store_mod.OPENER_KINDS))
+def test_a_cancellation_found_in_the_first_look_is_kept_for_every_kind(team, run, monkeypatch, kind):
+    """The batch is cancelled before the resume. An old folder named like a message can never be read, so the check may
+    look twice; the second look cannot read the settings and comes back empty (the #1112 repair, for every kind)."""
+    team.send(sender="lead", recipient="alpha", kind=kind, body="work", _broadcast_copy=True,
+              meta={"request_id": RID, **COPY, "audience_resolved": "alpha,beta", "batch_total": "2"},
+              _dispatch_vendors=dict.fromkeys(("alpha", "beta"), "unverified"))  # fmt: skip
+    _send(team, "rescind")
+    (team.messages_dir / "20000101-000000-000000-aaaa.json").mkdir()
+    real_guard, real_look, real_read = store_mod.Store._refuse_cancelled_broadcast, team.valid_messages, Path.read_text
+    looks = []
+
+    def read(path, *args, **kwargs):
+        if path == team.config_path:
+            raise OSError("injected failed read")
+        return real_read(path, *args, **kwargs)
+
+    def look(self):
+        looks.append(kind)
+        if len(looks) != 2:
+            return real_look()
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "read_text", read)
+            return real_look()
+
+    def guard(self, *args):
+        with monkeypatch.context() as patch:
+            patch.setattr(store_mod.Store, "valid_messages", look)
+            return real_guard(self, *args)
+
+    monkeypatch.setattr(store_mod.Store, "_refuse_cancelled_broadcast", guard)
+    assert run("broadcast", "--from", "lead", "--resume", RID) == (3, "", CANCELLED)
+    assert not [m for m in team.messages_for("beta") if m.kind == kind] and len(looks) == 1
+
+
 @pytest.mark.parametrize("change", ["someone else's rescind", "another id"])
 def test_a_rescind_that_does_not_cover_the_prepared_review_does_not_stop_it(team, monkeypatch, change):
     args = {"sender": "alpha"} if change == "someone else's rescind" else {"rid": "tk-other"}
