@@ -136,7 +136,7 @@ def test_a_rescind_pinned_to_a_message_also_cancels_a_later_first_task(team, run
 
 
 def test_a_first_task_prepared_before_the_rescind_is_refused(team, run, monkeypatch):
-    """Its message id is older than the rescind, so the reply check would count the rescind against it."""
+    """Its first message id is older than the rescind; the later id it gets under the lock (#1114) does not count."""
     _send(team)
     real_write, fired = store_mod._write_text_exclusive, []
 
@@ -151,6 +151,25 @@ def test_a_first_task_prepared_before_the_rescind_is_refused(team, run, monkeypa
     with pytest.raises(store_mod.RescindedTaskRefused):
         _send(team, recipient="beta")
     assert fired and not team.messages_for("beta")
+
+
+def test_a_first_task_prepared_after_the_rescind_is_sent_when_another_message_overtakes_it(team, run, monkeypatch):
+    """Only the first id is compared: a later id alone is no reason to refuse, and the answer is accepted."""
+    _send(team)
+    _send(team, "rescind")
+    real_write, other = store_mod._write_text_exclusive, []
+
+    def write(path, payload):
+        result = real_write(path, payload)
+        if not other:
+            other.append(None)
+            other[0] = _send(team, "note", rid="tk-other")
+        return result
+
+    monkeypatch.setattr(store_mod, "_write_text_exclusive", write)
+    sent = _send(team, recipient="beta")
+    assert sent.id > other[0].id and [m.id for m in team.messages_for("beta")] == [sent.id]
+    _ok(run(*_done(member="beta")))
 
 
 @pytest.mark.parametrize("seam", ["after the early read", "at the lock"])

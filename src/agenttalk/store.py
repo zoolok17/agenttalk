@@ -3952,8 +3952,9 @@ class Store:
 
     @staticmethod
     def _refuse_rescinded_task(history: list[Message], task: Message) -> None:
-        """#1104: refuse a direct ``task`` exactly when the reply check would refuse its answer. The check runs on the
-        history with ``task`` already in it, so a rescind that also covers a member's first task counts too."""
+        """#1104: refuse a direct ``task`` when the reply check would refuse its answer. The check runs on the history
+        with ``task`` already in it, so a rescind that also covers a member's first task counts too. ``task`` carries
+        the id it was first prepared with: a later id (#1114) must not bring cancelled work back to life."""
         from agenttalk import threads as _threads
 
         rid = task.meta.get("request_id")
@@ -4154,7 +4155,7 @@ class Store:
         path = self.messages_dir / f"{msg.id}.json"
         payload = json.dumps(msg.to_dict(), indent=2, ensure_ascii=False)
         pending = self.messages_dir / f".{msg.id}.{uuid.uuid4().hex}.pending"
-        prepared_session = cfg.get("session_id")
+        prepared_session, prepared_id = cfg.get("session_id"), msg.id
         pending_identity = _write_text_exclusive(pending, payload)
         previous_pending = None
         try:
@@ -4320,7 +4321,7 @@ class Store:
                         # #1102: a broadcast's first copy answers for its whole audience
                         work_tags.refuse_ambiguous(opener_history, [replace(msg, recipient=r) for r in audience])
                         if kind == "task" and not _broadcast_copy:
-                            self._refuse_rescinded_task(opener_history, msg)
+                            self._refuse_rescinded_task(opener_history, replace(msg, id=prepared_id))
                     except (
                         tagged_reask.TaggedReaskRefused, work_tags.AmbiguousOpenersRefused, RescindedTaskRefused,
                     ) as refusal:

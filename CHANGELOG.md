@@ -66,7 +66,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   would be refused: nothing is sent, the exit code is 3, and the message says to use a new request id. What to do: send
   the task again with a new request id; the text can stay the same. This also holds after a cancelled broadcast that
   reached the member, for a requeued dead letter, and when the sender adds a `broadcast_id` of their own. A cancellation
-  counts for every member who already had the task under that id. Another id, or a rescind by someone else, does not
+  counts for every member who already had the task under that id, and for a task that was prepared before the
+  cancellation but not yet published. Another id, or a rescind by someone else, does not
   block a task. Work-tagged tasks keep their own refusals. Broadcasts keep their own rules: after a cancelled task to
   one member, a broadcast under the same id is still sent, and that member's answer to it is refused.
 
