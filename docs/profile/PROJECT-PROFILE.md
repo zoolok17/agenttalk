@@ -23,7 +23,7 @@ Readership here covers code only, not documentation and not messages. Python onl
 | Id | Area | Owns | Modules | Status | Source |
 |---|---|---|---|---|---|
 | A1 | Primitives and shared helpers | atomic writes, JSON-lines, signing, lock order and lifecycle lock, redaction, printed-command rule, interpreter path, Git index safety (used by several areas) | `_atomic` `_jsonl` `signing` `lock_order` `lifecycle_lock` `redaction` `printed_commands` `interpreter_path` `git_index_safety` | inferred | document (DESIGN 4.7, 7; OVERVIEW appendix F), docstring |
-| A2 | The bus | mailbox, cursors, config, locking, validation, authority; views derived from messages | `store` `threads` `correlation` `display` `transcript` `reply_transport` `reply_refusals` `avatars` | inferred | document (DESIGN 7), docstring |
+| A2 | The bus | mailbox, cursors, config, locking, validation, authority; views derived from messages | `store` `threads` `correlation` `display` `transcript` `reply_transport` `reply_refusals` `tagged_reask` `avatars` | inferred | document (DESIGN 7), docstring |
 | A3 | Assurance | typed evidence, gates, milestone closes, ephemeral reviewers, scan producer, acceptance records | `gates` `close` `ephemeral` `assurance` `coverage_contract` `coverage_parse` `acceptance` `acceptance_audit` `acceptance_cold` `acceptance_coverage` `acceptance_git` `acceptance_history` `acceptance_hygiene` `acceptance_live` `acceptance_obligations` `acceptance_preflight` `acceptance_registry` `acceptance_schema` `acceptance_staging` | inferred | document (DESIGN 4.4, 7), docstring |
 | A4 | Middle tier | ownership registry, lanes, knowledge, operator attention, onboarding ledger | `domains` `lanes` `knowledge` `knowledge_pack` `lesson_context` `attention` `onboarding` `lane_occupancy` | inferred | document (DESIGN 4.5, 7), docstring |
 | A5 | Operations | supervisor and its lifecycle, PowerShell host, launch admission, wrapper, lead loop, health and mail-age alarms, stall detection | `supervisor` `supervisor_lifecycle` `powershell_host` `launch_admission` `wrapper.*` `wrapper_runtime` `wrapper_logs` `lead_loop_runtime` `lead_loop_cadence` `lead_routine` `lead_relay` `health` `deadman` `turn_events` `capacity` `checkpoint` `conversation_size` `git_job` `coordination_stall` | inferred | document (DESIGN 4.6, 7; OVERVIEW 5), docstring; `coordination_stall` none |
@@ -119,7 +119,7 @@ from one at the top of the file; this version does not record that. "Lines" are 
 Rows 4 and 10 are one import seen by two rules. In the first trial a reviewer would have acted on 7 of its 21 breaches,
 not on 4, and was unsure on 10; those judgements are in the trial's files, not repeated here.
 
-Modules that no area names: none (checked against the 130 modules of master). Rows `observed` cannot become `confirmed`
+Modules that no area names: none (checked against the 131 modules in this tree). Rows `observed` cannot become `confirmed`
 without a written reason.
 
 ## Reader note

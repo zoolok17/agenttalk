@@ -71,6 +71,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a test prints itself and the document-read guard's own message are not covered. Nothing changes for users; only the test setup changed. Technical: `pytest_configure` and
   `pytest_unconfigure` in `tests/conftest.py`; test in `tests/test_environment_names.py`.
 
+- **Completed work-tagged tasks need a fresh request id when asked again (#1069).** Before, asking the same member
+  again with the same id left the board and threads in conflict. Now the send is refused; send a new task with a fresh
+  id for the same work item. This also applies after a declined answer, a verdict without a status, or an answer that
+  identifies the request only through its reply anchor. When neither task has work tags, it reopens as before.
+  Older ambiguous
+  histories stay Unknown. Refusals that already existed keep their message
+  and exit code. One change: if a file write would also have failed for such a re-ask, this refusal now comes first and
+  nothing is written, so `agenttalk broadcast` exits 2 instead of 5 in that case.
+
+- **A second work-tagged send that nobody could answer is now refused (#1102).** Before, sending another task or
+  review request under a request id that was still in use was accepted, but the members' replies were then refused as
+  ambiguous, and neither a rescind nor a replacement helped. Now the send itself is refused when the new message or a
+  live one under that id has work tags. The sender sees "request <id> would have ambiguous work openers; nothing was
+  published; send new work with a fresh request id" and exit code 2. What to do: send the work again with a new
+  request id. This covers the same or another member, a task after a review request or the other way round, and a
+  send after a rescind. To reach several members under one id, use one `agenttalk broadcast`; separate sends never
+  match, because each records the model company of its own recipient. To send one lost copy again under the same id, use
+  `--resume` or a dead-letter requeue, not a send by hand. A broadcast checks everyone before the first copy; if a
+  conflicting message lands while it is sending, it still stops with exit code 5 and lists who got a copy.
+  Broadcasts and their `--resume`, dead-letter requeues, and messages without work tags that share an id work as
+  before, with one exception. If an older store holds a partly sent broadcast with work tags but no recorded model
+  companies, a `--resume` that would send copies to members who are still active is now refused with exit code 5;
+  before, it sent the missing copies, but then nobody could answer. Send that work again with a new request id. Requests
+  that were already ambiguous are not changed: they now also show a warning in `agenttalk threads`, and get no further
+  copies.
+
 - **A partial broadcast resumes the right batch (#1053).** Before, a partly sent review request after a cancelled task could be reported complete, leaving its missing copies unsent. Now the one live incomplete batch resumes; if more than one has missing active recipients, resume refuses and sends nothing. With a cancelled incomplete task or review request and no live batch under the id, resume now refuses with exit 3 instead of re-sending an earlier question copy. A complete live batch still reports exit 0 even if a cancelled partial question shares its id.
 
 - **A wrapper whose standard error pipe was closed exits with its own exit code again (#1050).** Before, when the
