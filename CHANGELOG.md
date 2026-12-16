@@ -26,22 +26,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **A Codex seat that is out of allowance now waits instead of losing its tasks, and resolving a dead letter no
-  longer makes new ones (#879, safety part).** Before, the wrapper did not understand Codex's message "You've hit
-  your usage limit.", in any of the wordings Codex uses for its different plans (the README lists them): it
-  retried quickly, gave up, and moved one task after the other to the dead letters. Now the task stays first in the
-  queue, you get one notice for the whole wait, and the seat tries again after 15 minutes, then 30, then every 60,
-  until it works. A restart does not make it try sooner, and
-  `AGENTTALK_STOP_RETRIES_AT_LIMIT=0` switches the wait off. Also before, when a seat could not read the note that
-  says "this dead letter is resolved", that note became a dead letter itself. Now the seat moves past it and writes
-  one line to its error log. It does so only when the note matches the saved decision exactly and the file with the
-  saved decisions has no damaged line; any other message is handled as before. During a long provider outage you
-  still get the usual notice, also when such a note is first in the queue. A Codex error with a wording that is not in
-  the list leaves one line in the seat's error log: a short check code and the length of the text, and no word of
-  it. The exact sentence has to be taken from Codex's public source or from the seat's Codex session file. Not
-  included yet: showing when the allowance comes back, naming Codex on the screens, and an outer limit for the
-  wait. One-time launches, and seats whose policy enforces replies, do not wait.
-
 - **A damaged knowledge-area list no longer stops the lead's status command (#1093).** Before, if the team's domain list file had been edited by hand into an unusable state (for example an owner name with a space, a list where one word belongs, or extremely deep nesting), `agenttalk lead-routine status` stopped with an error and showed nothing, because the unverified-lesson count added in #1023 could not be worked out. Now it shows the lead's routine record as before, plus one short line saying the lesson count is unavailable and why. Other commands that read the domain list behave as before.
 
 - **A damaged lane record is kept intact during delivery recovery (#996).** Before, a late change to its ID could be silently undone or move delivery evidence. Now the operation refuses the damaged record before changing it or moving the evidence, so a person can repair the record and retry.
@@ -71,6 +55,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before, it sent the missing copies, but then nobody could answer. Send that work again with a new request id. Requests
   that were already ambiguous are not changed: they now also show a warning in `agenttalk threads`, and get no further
   copies.
+
+- **A Codex seat that is out of allowance now waits instead of losing its tasks, and resolving a dead letter no
+  longer makes new ones (#879, safety part).** Before, the wrapper did not understand Codex's message "You've hit
+  your usage limit.", in any of the wordings Codex uses for its different plans (the README lists them): it
+  retried quickly, gave up, and moved one task after the other to the dead letters. Now the task stays first in the
+  queue, you get one notice for the whole wait, and the seat tries again after 15 minutes, then 30, then every 60,
+  until it works. A restart does not make it try sooner, and
+  `AGENTTALK_STOP_RETRIES_AT_LIMIT=0` switches the wait off. Also before, when a seat could not read the note that
+  says "this dead letter is resolved", that note became a dead letter itself. Now the seat moves past it and writes
+  one line to its error log. It does so only when the note matches the saved decision exactly and the file with the
+  saved decisions has no damaged line; any other message is handled as before. During a long provider outage you
+  still get the usual notice, also when such a note is first in the queue. A Codex error with a wording that is not in
+  the list leaves one line in the seat's error log: a short check code and the length of the text, and no word of
+  it. The exact sentence has to be taken from Codex's public source or from the seat's Codex session file. Not
+  included yet: showing when the allowance comes back, naming Codex on the screens, and an outer limit for the
+  wait. One-time launches, and seats whose policy enforces replies, do not wait.
 
 - **A partial broadcast resumes the right batch (#1053).** Before, a partly sent review request after a cancelled task could be reported complete, leaving its missing copies unsent. Now the one live incomplete batch resumes; if more than one has missing active recipients, resume refuses and sends nothing. With a cancelled incomplete task or review request and no live batch under the id, resume now refuses with exit 3 instead of re-sending an earlier question copy. A complete live batch still reports exit 0 even if a cancelled partial question shares its id.
 
