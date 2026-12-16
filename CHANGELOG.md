@@ -56,6 +56,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A partial broadcast resumes the right batch (#1053).** Before, a partly sent review request after a cancelled task could be reported complete, leaving its missing copies unsent. Now the one live incomplete batch resumes; if more than one has missing active recipients, resume refuses and sends nothing. With a cancelled incomplete task or review request and no live batch under the id, resume now refuses with exit 3 instead of re-sending an earlier question copy. A complete live batch still reports exit 0 even if a cancelled partial question shares its id.
 
+- **A send can wait longer before it fails (#171), so a brief disk pause or busy store does not stop it too soon.**
+
 - **A wrapper whose standard error pipe was closed exits with its own exit code again (#1050).** Before, when the
   wrapper's standard error was a pipe whose reader had gone, one ordinary diagnostic line was enough to make the
   wrapper exit with code 120 at the end, instead of its own code: its log copy kept the refused bytes and Python

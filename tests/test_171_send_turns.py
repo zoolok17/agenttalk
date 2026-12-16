@@ -1,0 +1,175 @@
+"""#171: a send waits on while the lock keeps changing hands, and gives up when nothing moves or at the firm limit."""
+
+import contextlib
+import subprocess
+import sys
+
+import pytest
+
+from agenttalk import store as store_mod
+from agenttalk.store import LockContention, Store
+
+WINDOWS = 6
+
+
+def _store(tmp_path):
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    return store
+
+
+def _unlucky(monkeypatch, store, *, lost, others_move=True):
+    """The next ``lost`` waits for the retirement lock end without it; no clock and no sleep."""
+    real, waits = Store._retirement_lock, []
+
+    @contextlib.contextmanager
+    def lock(self, **kwargs):
+        if len(waits) < lost:
+            waits.append("lost")
+            if others_move:
+                with real(self, **kwargs):  # another sender has its turn
+                    pass
+            raise LockContention("could not acquire the generation guard", what="retirement/message publication")
+        waits.append("got")
+        with real(self, **kwargs):
+            yield
+
+    monkeypatch.setattr(Store, "_retirement_lock", lock)
+    return waits
+
+
+@pytest.mark.parametrize("lost", [1, WINDOWS - 1])
+def test_a_send_waits_on_while_others_get_through(tmp_path, monkeypatch, lost):
+    store = _store(tmp_path)
+    waits = _unlucky(monkeypatch, store, lost=lost)
+    store.send(sender="alpha", recipient="beta", body="hello")
+    assert waits == ["lost"] * lost + ["got"]
+    assert [m.body for m in store.messages_for("beta")] == ["hello"]
+
+
+def test_a_send_gives_up_after_two_waits_when_nothing_moves(tmp_path, monkeypatch):
+    store = _store(tmp_path)
+    waits = _unlucky(monkeypatch, store, lost=99, others_move=False)
+    with pytest.raises(LockContention, match=r"waited .*tries.*nothing moved for 20 seconds"):
+        store.send(sender="alpha", recipient="beta", body="hello")
+    assert waits == ["lost", "lost"]
+    assert list(store.messages_dir.iterdir()) == []
+
+
+def test_a_send_gives_up_at_the_firm_limit(tmp_path, monkeypatch):
+    store = _store(tmp_path)
+    waits = _unlucky(monkeypatch, store, lost=99)
+    with pytest.raises(LockContention, match=r"waited .* seconds in 6 tries; other senders got through"):
+        store.send(sender="alpha", recipient="beta", body="hello")
+    assert waits == ["lost"] * WINDOWS
+    assert list(store.messages_dir.iterdir()) == []
+
+
+def test_a_send_under_another_store_lock_keeps_the_single_wait(tmp_path, monkeypatch):
+    store = _store(tmp_path)
+    waits = _unlucky(monkeypatch, store, lost=99)
+    with store.config_lock(), pytest.raises(LockContention):
+        store.send(sender="alpha", recipient="beta", body="hello")
+    assert waits == ["lost"]
+
+
+def test_contention_inside_the_send_is_not_retried(tmp_path, monkeypatch):
+    store = _store(tmp_path)
+    waits = _unlucky(monkeypatch, store, lost=0)
+
+    @contextlib.contextmanager
+    def busy(self, **kwargs):
+        raise LockContention("publication busy", what="message publication")
+        yield
+
+    monkeypatch.setattr(Store, "_message_publication_lock", busy)
+    with pytest.raises(LockContention, match="publication busy"):
+        store.send(sender="alpha", recipient="beta", body="hello")
+    assert waits == ["got"]
+
+
+def test_a_holder_that_only_waited_for_the_next_lock_is_not_a_turn(tmp_path):
+    store = _store(tmp_path)
+    guard = store.dir / ".retirement.generation"
+    store.send(sender="alpha", recipient="beta", body="first")
+    before = store_mod._read_turn(guard)
+    with pytest.raises(LockContention), store._retirement_lock():
+        raise LockContention("publication busy", what="message publication")
+    assert before and store_mod._read_turn(guard) == before
+
+
+def test_legacy_one_byte_lock_uses_two_waits_and_reports_no_progress(tmp_path, monkeypatch):
+    store = _store(tmp_path)
+    guard = store.dir / ".retirement.generation"
+    guard.write_bytes(b"\0")
+    waits = _unlucky(monkeypatch, store, lost=99, others_move=False)
+    with pytest.raises(LockContention, match=r"waited .*tries.*nothing moved for 20 seconds"):
+        store.send(sender="alpha", recipient="beta", body="hello")
+    assert waits == ["lost", "lost"]
+    assert guard.read_bytes() == b"\0"
+
+
+@pytest.mark.parametrize("movement_windows", [(2,), (2, 4)])
+def test_one_quiet_wait_followed_by_a_finished_turn_allows_the_send(tmp_path, monkeypatch, movement_windows):
+    store = _store(tmp_path)
+    real, waits = Store._retirement_lock, []
+
+    @contextlib.contextmanager
+    def lock(self):
+        waits.append("try")
+        if len(waits) <= movement_windows[-1]:
+            if len(waits) in movement_windows:
+                with real(self):
+                    pass
+            raise LockContention("busy", what="retirement/message publication")
+        with real(self):
+            yield
+
+    monkeypatch.setattr(Store, "_retirement_lock", lock)
+    store.send(sender="alpha", recipient="beta", body="hello")
+    assert waits == ["try"] * (movement_windows[-1] + 1)
+    assert [m.body for m in store.messages_for("beta")] == ["hello"]
+
+
+def test_retirement_wait_pauses_shrink_to_one_millisecond(tmp_path, monkeypatch):
+    store = _store(tmp_path)
+    now = [0.0]
+    pauses = []
+
+    def clock():
+        return now[0]
+
+    def sleep(delay):
+        pauses.append(delay)
+        now[0] += 1.0
+
+    monkeypatch.setattr(store_mod.time, "monotonic", clock)
+    monkeypatch.setattr(store_mod.time, "sleep", sleep)
+    monkeypatch.setattr(store_mod, "_try_acquire_file_lock", lambda fd: False)
+    with pytest.raises(LockContention):
+        with store._retirement_lock(timeout=7):
+            pass
+    assert pauses[0] == pytest.approx(0.04)
+    assert all(a >= b >= 0.001 for a, b in zip(pauses, pauses[1:]))
+    assert pauses[5:] == [0.001, 0.001]
+
+
+def test_another_process_shows_its_turn_while_the_lock_is_held(tmp_path):
+    store = _store(tmp_path)
+    guard = store.dir / ".retirement.generation"
+    before = store_mod._read_turn(guard)
+    code = ("import sys; from agenttalk.store import Store\n"
+            "with Store(sys.argv[1])._retirement_lock():\n"
+            "    pass\n"
+            "with Store(sys.argv[1])._retirement_lock():\n"
+            "    print('held', flush=True); sys.stdin.readline()\n")
+    with subprocess.Popen([sys.executable, "-c", code, str(tmp_path)], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True) as child:
+        assert child.stdout.readline().strip() == "held"
+        during = store_mod._read_turn(guard)
+        with pytest.raises(LockContention), store._retirement_lock(timeout=0):
+            pass
+        child.kill()  # a crash: the system frees the lock
+    assert during not in (b"", before)
+    store.send(sender="alpha", recipient="beta", body="after the crash")
+    assert store_mod._read_turn(guard) != during
