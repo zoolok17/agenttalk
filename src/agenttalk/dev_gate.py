@@ -23,6 +23,7 @@ import time
 import threading
 import uuid
 import zipfile
+import zlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1574,7 +1575,13 @@ def validate_run_artifact(
         raise GateBlock("evidence_schema_invalid", "artifact evidence contains an unknown entry")
     for artifact_id, artifact_record in artifacts.items():
         item = _require_object(artifact_record, f"artifacts.{artifact_id}")
-        _require_artifact_fields(item, {"path", "filename", "sha256", "size_bytes"}, f"artifacts.{artifact_id}")
+        fields = {"path", "filename", "sha256", "size_bytes"}
+        label = f"{_artifact_label(record) or 'local'} artifacts.{artifact_id}"
+        if artifact_id == "wheel":
+            fields.add("content_sha256")
+        _require_artifact_fields(item, fields, label)
+        if artifact_id == "wheel" and not _is_hash(item["content_sha256"], 64):
+            raise GateBlock("evidence_schema_invalid", f"{label}.content_sha256 is malformed")
         possible_names = {PurePosixPath(str(item["path"])).name, PureWindowsPath(str(item["path"])).name}
         if (
             not _is_absolute_path_text(item["path"])
@@ -1935,7 +1942,7 @@ def _check_windows_parts(
     by_label: dict[str, dict[str, Any]], manifest: dict[str, Any], profile: str, *, pr_only: bool = False
 ) -> None:
     """The parts of one Windows leg must add up to the whole leg: per mode, the groups do not overlap and together
-    equal the one full collection every part made, and the wheel parts tested the same wheel."""
+    equal the one full collection every part made, and the wheel parts tested identical wheel contents."""
     parts = manifest["checks"]["pytest"]["windows_parts"]
     for leg in expected_ci_legs(manifest, profile, pr_only=pr_only):
         if not leg.startswith("windows/"):
@@ -1959,12 +1966,17 @@ def _check_windows_parts(
             if any(full != union for full, _group in runs):
                 raise GateBlock("aggregate_part_mismatch", f"{leg} {mode} parts do not add up to the collected tests")
         wheels = {
-            by_label[ci_input_label(leg, part)]["artifacts"]["wheel"]["sha256"]
+            part: by_label[ci_input_label(leg, part)]["artifacts"]["wheel"]["content_sha256"]
             for part in parts
             if "wheel" in by_label[ci_input_label(leg, part)]["artifacts"]
         }
-        if len(wheels) > 1:
-            raise GateBlock("aggregate_part_mismatch", f"{leg} wheel parts tested different wheels")
+        if len(set(wheels.values())) > 1:
+            details = ", ".join(f"{part}={digest}" for part, digest in wheels.items())
+            raise GateBlock(
+                "aggregate_part_mismatch",
+                f"{leg} wheel parts tested different wheels. Entry names, order, modes or bytes differ. "
+                f"content_sha256 by part: {details}",
+            )
 
 
 def aggregate_leg_artifacts(
@@ -2985,19 +2997,30 @@ def _sdist_contract(sdist: Path, required_paths: Sequence[str]) -> list[str]:
     return problems
 
 
-def _wheel_archive_contract(wheel: Path, required_resources: Sequence[str]) -> list[str]:
+def _wheel_archive_contract(wheel: Path, required_resources: Sequence[str]) -> tuple[list[str], str | None]:
     problems: list[str] = []
+    digest = hashlib.sha256()
+    names: set[str] = set()
     try:
         with zipfile.ZipFile(wheel) as archive:
-            names = set(archive.namelist())
-    except (OSError, zipfile.BadZipFile) as exc:
-        return [f"cannot inspect wheel: {exc}"]
+            for entry in archive.infolist():
+                if entry.filename in names:
+                    return [f"duplicate wheel entry: {entry.filename}"], None
+                names.add(entry.filename)
+                # Frame each payload with its uncompressed length. The creator OS defines the mode bits.
+                header = [entry.orig_filename, entry.create_system, entry.external_attr, entry.file_size]
+                digest.update(json.dumps(header, separators=(",", ":")).encode("ascii"))
+                with archive.open(entry) as member:
+                    for chunk in iter(lambda: member.read(1024 * 1024), b""):
+                        digest.update(chunk)
+    except (OSError, EOFError, RuntimeError, zipfile.BadZipFile, zlib.error) as exc:
+        return [f"cannot inspect wheel: {exc}"], None
     for required in required_resources:
         package_relative = required.removeprefix("agenttalk/")
         archive_path = f"agenttalk/{package_relative}"
         if archive_path not in names:
             problems.append(f"wheel is missing {archive_path}")
-    return problems
+    return problems, digest.hexdigest()
 
 
 def run_package_build(
@@ -3056,12 +3079,12 @@ def run_package_build(
             None,
         )
     problems = _sdist_contract(sdists[0], spec.get("required_sdist_paths") or [])
-    problems.extend(
-        _wheel_archive_contract(
-            wheels[0],
-            manifest["checks"]["wheel-contract"]["required_wheel_resources"],
-        )
+    wheel_problems, content_sha256 = _wheel_archive_contract(
+        wheels[0], manifest["checks"]["wheel-contract"]["required_wheel_resources"]
     )
+    problems.extend(wheel_problems)
+    if content_sha256 is None:
+        return _change_record_failure(record, "package_contract_failed", "; ".join(problems)), {}, None
     artifacts = {
         "sdist": {
             "path": str(sdists[0]),
@@ -3073,6 +3096,7 @@ def run_package_build(
             "path": str(wheels[0]),
             "filename": wheels[0].name,
             "sha256": _sha256_file(wheels[0]),
+            "content_sha256": content_sha256,
             "size_bytes": wheels[0].stat().st_size,
         },
     }
