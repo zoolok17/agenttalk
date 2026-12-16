@@ -5849,7 +5849,9 @@ class Store:
             valid = [row for row, _ in valid_rows]
         else:
             valid = []
-        invalid = self._invalid_file_entries(scan_result=(rows, failures))
+        # The pre-publication snapshot uses only valid messages and raw rows; the
+        # ledger hook needs the invalid report only after the new message exists.
+        invalid = self._invalid_file_entries(scan_result=(rows, failures)) if message is not None else []
         return valid, [(ident, reason) for _, ident, reason in invalid], raw_scan
 
     def _live_history(self, snapshot: list[Message], snapshot_names: set[str], cfg: dict) -> list[Message]:

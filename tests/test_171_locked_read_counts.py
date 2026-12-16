@@ -159,3 +159,44 @@ def test_message_file_reads_during_publication(tmp_path, monkeypatch, case, expe
     assert len(reads) == expected, (case, reads)
     if expected:
         assert set(reads) == names
+
+
+@pytest.mark.parametrize("wrapped, expected", [(False, 0), (True, 1)], ids=["without-ledger", "with-ledger"])
+def test_signed_plain_send_only_checks_invalid_entries_for_a_ledger(tmp_path, monkeypatch, wrapped, expected):
+    from agenttalk import signing
+
+    monkeypatch.setenv("AGENTTALK_HMAC_KEY_FILE", str(tmp_path / "test-signing.key"))
+    store = _team(tmp_path)
+    signing.init_key(store.project_id())
+    store.send(sender="lead", recipient="alpha", body="signed history")
+    if wrapped:
+        gate = DetectionCommitGate(store, "alpha", PolicySnapshot.inactive("alpha"), fence="test")
+        loop.run_loop(
+            store, "alpha", lambda rec: True, clock=lambda: 0.0, sleep=lambda _: None, max_polls=1, commit_gate=gate
+        )
+        assert (store.state_dir / "owed-action" / "ledger.json").is_file()
+
+    depth = 0
+    checks = []
+    publication = Store._message_publication_lock
+    invalid = Store._invalid_file_entries
+
+    @contextlib.contextmanager
+    def watched_publication(self, **kwargs):
+        nonlocal depth
+        with publication(self, **kwargs):
+            depth += 1
+            try:
+                yield
+            finally:
+                depth -= 1
+
+    def watched_invalid(self, *args, **kwargs):
+        if depth:
+            checks.append(1)
+        return invalid(self, *args, **kwargs)
+
+    monkeypatch.setattr(Store, "_message_publication_lock", watched_publication)
+    monkeypatch.setattr(Store, "_invalid_file_entries", watched_invalid)
+    store.send(sender="lead", recipient="alpha", body="new signed message")
+    assert len(checks) == expected
