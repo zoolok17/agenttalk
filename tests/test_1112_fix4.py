@@ -198,3 +198,94 @@ def test_old_unreadable_file_does_not_block_a_new_broadcast(tmp_path, monkeypatc
     assert code == 0
     copies = [m for m in team.valid_messages() if m.kind == kind and m.meta.get("request_id") == "rq-old-unreadable"]
     assert sorted(m.recipient for m in copies) == ["alpha", "beta", "gamma"]
+
+
+def _resume_with_two_faulty_looks(tmp_path, monkeypatch, *, hidden, second, late_copy=False):
+    """Gamma's copy is prepared, the rescind lands, and the check looks twice: an old folder named like a message can
+    never be read. The first look cannot read the rescind if ``hidden``; the second cannot read ``second``."""
+    from pathlib import Path
+
+    from test_1043_cancelled_broadcast_resume import copies, fan_out, rescind, resume
+
+    team = Store(tmp_path)
+    team.init(["lead", "alpha", "beta", "gamma"])
+    team.set_role("lead", "lead")
+    for seat in ("alpha", "beta", "gamma"):
+        team.set_role(seat, "builder")
+        team.write_health(seat, {"state": "running", "agenttalk_version": "0.88.0"})
+    bid = fan_out(team, monkeypatch)
+    (team.messages_dir / "20000101-000000-000000-aaaa.json").mkdir()
+    original_guard, original_look = Store._refuse_cancelled_broadcast, Store.valid_messages
+    original_read, original_write = Path.read_text, storage._write_text_exclusive
+    if late_copy:  # history from before #1043: beta's copy was sent after the rescind
+        rescind(team)
+        real_send = Store.send
+
+        def send(self, **kwargs):
+            if kwargs["recipient"] == "gamma":
+                raise OSError("disk full (injected)")
+            return real_send(self, **kwargs)
+
+        with monkeypatch.context() as before_1043:
+            before_1043.setattr(Store, "_refuse_cancelled_broadcast", lambda *args: None)
+            before_1043.setattr(Store, "send", send)
+            resume(team, bid, "--quiet")
+        assert sorted(m.recipient for m in copies(team)) == ["alpha", "beta"]
+    else:
+        rescinded = []
+
+        def prepare(path, payload, *args, **kwargs):
+            identity = original_write(path, payload, *args, **kwargs)
+            if json.loads(payload).get("to") == "gamma" and not rescinded:  # once: an overtaken copy is prepared again
+                rescinded.append(True)
+                rescind(team)
+            return identity
+
+        monkeypatch.setattr(storage, "_write_text_exclusive", prepare)
+    looks = []
+
+    def guard(self, sender, kind, meta):
+        history = original_look(self)
+        rescinds = {self.messages_dir / f"{m.id}.json" for m in history if m.kind == "rescind"}
+        if kind != "task" or not rescinds:
+            return original_guard(self, sender, kind, meta)
+        first_copy = self.messages_dir / f"{next(m.id for m in history if m.kind == 'task')}.json"
+        faults = [rescinds if hidden else set(), {self.config_path if second == "settings" else first_copy}]
+
+        def look(self):
+            unreadable = faults[len(looks)]
+            looks.append(unreadable)
+
+            def read(path, *args, **kwargs):
+                if path in unreadable:
+                    raise OSError("injected failed read")
+                return original_read(path, *args, **kwargs)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(Path, "read_text", read)
+                return original_look(self)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Store, "valid_messages", look)
+            return original_guard(self, sender, kind, meta)
+
+    monkeypatch.setattr(Store, "_refuse_cancelled_broadcast", guard)
+    code = resume(team, bid, "--quiet")
+    return code, len(looks), sorted(m.recipient for m in copies(team))
+
+
+def test_a_cancellation_seen_in_the_first_look_is_kept(tmp_path, monkeypatch, capsys):
+    code, looks, received = _resume_with_two_faulty_looks(tmp_path, monkeypatch, hidden=False, second="settings")
+    assert received == ["alpha", "beta"]  # gamma did not get the cancelled task
+    assert (code, looks) == (3, 1)
+    assert "this batch was cancelled" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("second", ["settings", "first copy"])
+def test_a_first_copy_lost_in_the_second_look_sends_nothing(tmp_path, monkeypatch, capsys, second):
+    code, looks, received = _resume_with_two_faulty_looks(
+        tmp_path, monkeypatch, hidden=True, second=second, late_copy=second == "first copy"
+    )
+    assert received == ["alpha", "beta"]
+    assert (code, looks) == (5, 2)
+    assert "Cannot check whether this broadcast was cancelled" in capsys.readouterr().err
