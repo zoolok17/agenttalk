@@ -605,10 +605,7 @@ def test_old_base_rejects_new_pr_inputs(tmp_path, monkeypatch, pr_parts):
     assert "windows/3.14/wheel-e" in result.artifact["blockers"][0]["detail"]
 
 
-@pytest.mark.subprocess
-@pytest.mark.skipif(sys.version_info[:2] != (3, 14), reason="the PR package runs on Python 3.14")
-@pytest.mark.parametrize("omit", [False, True], ids=["intact", "missing-module"])
-def test_installed_round_trip_needs_the_pack_loader(tmp_path, monkeypatch, omit):
+def _run_package(tmp_path, monkeypatch, *, exclude=None, replace=None):
     _require_build_tools()
     root = _gate_repo(tmp_path)
     for name in ("src", "docs"):
@@ -616,9 +613,14 @@ def test_installed_round_trip_needs_the_pack_loader(tmp_path, monkeypatch, omit)
     for name in ("README.md", "dev-gate-requirements.txt", "hatch_build.py"):
         shutil.copyfile(name, root / name)
     project = Path("pyproject.toml").read_text(encoding="utf-8")
-    if omit:
+    if exclude:
         section = "[tool.hatch.build.targets.wheel]"
-        project = project.replace(section, section + '\nexclude = ["/src/agenttalk/knowledge_pack.py"]')
+        project = project.replace(section, section + f'\nexclude = ["/src/agenttalk/{exclude}"]')
+    if replace:
+        # Change one byte without changing the length. Leave the tracked source intact.
+        data = (root / "src/agenttalk" / replace).read_bytes() if exclude else b"extra"
+        (root / "replacement.bin").write_bytes(bytes([data[0] ^ 1]) + data[1:])
+        project += f'\n[tool.hatch.build.targets.wheel.force-include]\n"replacement.bin" = "agenttalk/{replace}"\n'
     (root / "pyproject.toml").write_text(project, encoding="utf-8")
     _git(root, "add", ".")
     _git(root, "commit", "-m", "package fixture")
@@ -630,8 +632,35 @@ def test_installed_round_trip_needs_the_pack_loader(tmp_path, monkeypatch, omit)
     assert result.artifact["execution_scope"] == "ci-pr-leg"
     assert result.artifact["authority"]["ci_aggregate_authoritative"] is False
     checks = {c["id"]: c for c in result.artifact["checks"]}
-    for name in ("package-build", "wheel-install-py314", "wheel-dependency-check-py314", "wheel-contract-py314"):
+    for name in ("package-build", "wheel-install-py314", "wheel-dependency-check-py314"):
         assert checks[name]["status"] == "pass", checks[name]["diagnostic"]
+    return result, checks
+
+
+@pytest.mark.subprocess
+@pytest.mark.skipif(sys.version_info[:2] != (3, 14), reason="the PR package runs on Python 3.14")
+@pytest.mark.parametrize("exclude,replace,problem,path", [
+    ("skills", None, "missing", "skills/claude/agenttalk.challenge.md"),
+    ("web_static/avatars", None, "missing", "web_static/avatars/claude-arch.png"),
+    ("web_static/avatars/claude-dev.png", "web_static/avatars/claude-dev.png", "differs",
+     "web_static/avatars/claude-dev.png"),
+    (None, "docs/unexpected.md", "unexpected", "docs/unexpected.md"),
+], ids=["skills", "avatars", "changed", "extra"])
+def test_installed_package_data_matches_git(tmp_path, monkeypatch, exclude, replace, problem, path):
+    result, checks = _run_package(tmp_path, monkeypatch, exclude=exclude, replace=replace)
+    contract = checks["wheel-contract-py314"]
+    assert result.exit_code == 1 and contract["status"] == "fail", contract["diagnostic"]
+    assert contract["reason_code"] == "wheel_resource_mismatch"
+    assert problem in contract["diagnostic"] and path in contract["diagnostic"]
+
+
+@pytest.mark.subprocess
+@pytest.mark.skipif(sys.version_info[:2] != (3, 14), reason="the PR package runs on Python 3.14")
+@pytest.mark.parametrize("omit", [False, True], ids=["intact", "missing-module"])
+def test_installed_round_trip_needs_the_pack_loader(tmp_path, monkeypatch, omit):
+    result, checks = _run_package(tmp_path, monkeypatch, exclude="knowledge_pack.py" if omit else None)
+    contract = checks["wheel-contract-py314"]
+    assert contract["status"] == "pass", contract["diagnostic"]
     trip = checks["wheel-roundtrip-py314"]
     assert not any(name.startswith("pytest-") for name in checks)
     if omit:

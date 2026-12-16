@@ -3441,8 +3441,21 @@ def _wheel_dependency_check(
     )
 
 
+# hatch_build.py adds these pages from outside src/agenttalk and rewrites their links.
+# Require their names here. test_lead_docs checks the rewritten bytes in both builds.
+_WHEEL_PAGES = {
+    "docs/LEAD-SETUP-BRIEF.md", "docs/PROJECT-SETUP-WIZARD.md", "docs/LEAD-GUIDE.md",
+    "docs/playbook/index.md", "docs/playbook/build-and-test.md", "docs/playbook/challenges.md",
+    "docs/playbook/dispatch.md", "docs/playbook/lead-conduct.md", "docs/playbook/learning.md",
+    "docs/playbook/machine-safety.md", "docs/playbook/merge-gate.md", "docs/playbook/review.md",
+    "docs/playbook/writing-for-people.md", "docs/supervisor-tutorial.md", "docs/supervisor-hosting.md",
+    "docs/USER-MANUAL.md",
+}
+
+
 def _wheel_contract(
     *,
+    binding: CandidateBinding,
     interpreter: InterpreterInfo,
     runtime_environment: dict[str, Any],
     source_root: Path,
@@ -3471,14 +3484,27 @@ def _wheel_contract(
         return _blocked_record(check_id, exc.detail, logs_dir)
     problems: list[str] = []
     installed_package = Path(provenance["observed_path"]).parent
-    for resource in manifest["checks"]["wheel-contract"]["required_wheel_resources"]:
-        relative = resource.removeprefix("agenttalk/")
-        source = source_root / "src" / "agenttalk" / relative
-        installed = installed_package / relative
-        if not source.is_file() or not installed.is_file():
-            problems.append(f"missing required resource {resource}")
-        elif source.read_bytes() != installed.read_bytes():
-            problems.append(f"installed resource differs from source: {resource}")
+    tree = _git(binding.root, ["ls-tree", "-rz", "--name-only", f"{binding.candidate_sha}:src/agenttalk"], binary=True)
+    if not isinstance(tree, bytes):
+        raise GateBlock("git_failed", "expected binary Git file list")
+    tracked = {os.fsdecode(name) for name in tree.split(b"\0") if name and not name.endswith(b".py")}
+    files = {p.relative_to(installed_package) for p in installed_package.rglob("*") if p.is_file()}
+    # Pip compiles installed Python modules. Allow only their own interpreter cache files.
+    tag = "cpython-" + interpreter.requested.replace(".", "")
+    caches = {p.parent / "__pycache__" / f"{p.stem}.{tag}.pyc" for p in files if p.suffix == ".py"}
+    actual = {p.as_posix() for p in files - caches if p.suffix != ".py"}
+    expected = tracked | _WHEEL_PAGES
+    for name in sorted(expected | actual):
+        if name not in actual:
+            problems.append(f"missing installed resource: {name}")
+        elif name not in expected:
+            problems.append(f"unexpected installed resource: {name}")
+        elif name in tracked:
+            source = source_root / "src" / "agenttalk" / name
+            if not source.is_file() or source.read_bytes() != (installed_package / name).read_bytes():
+                problems.append(f"installed resource differs from source: {name}")
+        if problems:
+            break
     outcome = run_command(
         check_id=check_id,
         argv=isolated_tool_argv(
@@ -4257,6 +4283,7 @@ def execute_gate(
                     )
                     checks_by_id[dependency_id] = dependency
                     contract = _wheel_contract(
+                        binding=binding,
                         interpreter=runtime_interpreter,
                         runtime_environment=runtime_proof,
                         source_root=wheel_source_root,

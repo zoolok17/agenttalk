@@ -57,7 +57,7 @@ Code PRs run the full test suite once from source on Python 3.14 on Linux, Windo
 Seven test jobs produce ten results. Linux and macOS each use one job. Windows uses five,
 one per group. After the source tests, even if they fail, the Linux, macOS and Windows A jobs
 each build and install the package in a clean environment. They check its dependencies,
-import location, version and both web files. Outside the checkout, the installed program
+import location, version and every tracked package data file by name and content. Outside the checkout, the installed program
 creates a temporary store and reads back a lesson shipped with it. Linux also runs all six
 static checks. Each result has its own evidence and logs.
 
@@ -503,6 +503,8 @@ chooses the limit.
 
 Only the three PR jobs that also check the package get extra time. Windows A has 195 minutes,
 macOS has 120 and Linux has 180 because it also runs the static checks.
+We allowed 30 extra minutes for setup and package checks (about 21 seconds in an initial Windows
+trial) or the full 90 minutes of the old Linux wheel job to cover its six static checks.
 The other CI job ceilings in `.github/workflows/tests.yml` follow from these limits:
 - **Each Windows part: 165 minutes**: 150 minutes for its one test group, plus a 15-minute
   allowance for setup, collection and saving evidence. In run 44956093100 the largest
