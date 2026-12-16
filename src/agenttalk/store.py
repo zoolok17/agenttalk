@@ -3922,15 +3922,14 @@ class Store:
             )
 
     def _refuse_cancelled_broadcast(self, sender: str, kind: str, meta: dict) -> None:
-        """#1043: refuse a new task or review-request copy of a broadcast once its requester rescinded the request
+        """#1043: refuse a new copy of a broadcast request of any kind (#1104) once its requester rescinded the request
         after that broadcast's first valid copy. Called under the publication lock, so a rescind and a copy are
         ordered there. A new broadcast id, a plain task or another requester is a new ask and is not refused here;
         ``_refuse_rescinded_task`` decides about a direct task."""
         from agenttalk import threads as _threads
-        from agenttalk import work_tags
 
         bid, rid = meta.get("broadcast_id"), meta.get("request_id")
-        if kind not in work_tags.OPENERS or not bid or not rid:
+        if kind not in OPENER_KINDS or not bid or not rid:
             return
 
         for retry in (True, False):

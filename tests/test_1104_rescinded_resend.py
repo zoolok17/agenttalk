@@ -7,6 +7,7 @@ A direct task is refused exactly when its answer would be; only copies sent by `
 
 import contextlib
 import itertools
+import json
 from pathlib import Path
 
 import pytest
@@ -187,6 +188,7 @@ def _during_the_next_write(monkeypatch, action):
     return results
 
 
+CANCELLED = "agenttalk broadcast: this batch was cancelled; new work needs a new request.\n"
 COPY = {"broadcast_id": RID, "audience": "all", "audience_kind": "all", "audience_resolved": "beta", "batch_total": "1"}
 OPENERS = [
     (kind, copy) for kind in sorted(store_mod.OPENER_KINDS) for copy in (False, True) if (kind, copy) != ("task", False)
@@ -227,6 +229,33 @@ def test_a_broadcast_prepared_before_the_rescind_says_it_was_cancelled(team, run
     _during_the_next_write(monkeypatch, lambda: _send(team, "rescind"))
     rc, out, err = run(*[kind if word == "task" else word for word in FAN])
     assert rc == 3 and not out and "this batch was cancelled; new work needs a new request" in err
+    assert not team.messages_for("beta")
+
+
+@pytest.mark.parametrize("kind", ["task", "review-request", "question"])
+def test_a_broadcast_cancelled_after_its_first_copy_reaches_nobody_else(team, run, monkeypatch, kind):
+    """The rescind lands while beta's copy is being prepared. The broadcast says who got a copy and does not advise
+    `--resume`; a resume anyway is refused, so beta never gets the cancelled request."""
+    real_write, fired = store_mod._write_text_exclusive, []
+
+    def write(path, payload):
+        result = real_write(path, payload)
+        if not fired and json.loads(payload).get("to") == "beta":
+            fired.append(_send(team, "rescind"))
+        return result
+
+    monkeypatch.setattr(store_mod, "_write_text_exclusive", write)
+    rc, out, err = run(*[kind if word == "task" else word for word in FAN])
+    assert fired and (rc, out, err) == (3, "delivered=[alpha]\nmissed=[beta]\n", CANCELLED)
+    assert run("broadcast", "--from", "lead", "--resume", RID) == (3, "", CANCELLED)
+    assert [m.recipient for m in team.valid_messages() if m.kind == kind] == ["alpha"]
+
+
+def test_a_cancelled_proposal_batch_is_not_resumed(team, run):
+    """`agenttalk broadcast` cannot start a proposal batch, but `--resume` accepts one that was written by hand."""
+    _send(team, "proposal", **{**COPY, "audience_resolved": "alpha,beta", "batch_total": "2"})
+    _send(team, "rescind")
+    assert run("broadcast", "--from", "lead", "--resume", RID) == (3, "", CANCELLED)
     assert not team.messages_for("beta")
 
 

@@ -11806,7 +11806,7 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
             if not sent:  # #1043: the batch id is the cancelled request id; a re-run meets the same refusal
                 sys.stderr.write(_BROADCAST_CANCELLED)
                 return 3
-            failure = e  # after a copy landed: the partial fan-out below (exit 5)
+            failure = e  # after a copy landed: say who got one, then the same exit 3 (below)
             break
         except Exception as e:  # noqa: BLE001 — any failure must be accounted
             failure = e
@@ -11832,6 +11832,9 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
         else:
             print(f"delivered=[{', '.join(delivered)}]")
             print(f"missed=[{', '.join(missed)}]")
+        if isinstance(failure, store_mod.CancelledBroadcastRefused):  # #1104: a resume would be refused too
+            sys.stderr.write(_BROADCAST_CANCELLED)
+            return 3
         if delivered:
             sys.stderr.write(
                 f"agenttalk broadcast: PARTIAL fan-out — copy for "
@@ -20910,7 +20913,7 @@ def build_parser() -> argparse.ArgumentParser:
                            "frozen copies of the one incomplete batch under this id (kind/subject/"
                            "body/meta come from the original copies). "
                            "Broadcaster-only; takes no body/kind overrides. "
-                           "A task or review-request batch whose request was "
+                           "A batch whose request was "
                            "rescinded is refused (exit 3): new work needs a new request.")
     pbc.add_argument("--force", action="store_true", help="Override old or unknown task-kind support refusal.")
     pbc.add_argument("--kind", default="message",

@@ -69,7 +69,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   counts for every member who already had the task under that id, and for any request (task, review request, question,
   proposal or broadcast copy) that was prepared before the cancellation but not yet published. A cancellation that
   arrives before a send has taken its first message number does not stop that send, unless another rule here refuses
-  it. Another id, or a rescind by someone else, does not block a task. Work-tagged tasks keep their own refusals.
+  it. A cancelled broadcast of a question or proposal is no longer resumed either, as for tasks and review requests
+  (#1043). When a cancellation lands while `agenttalk broadcast` is still sending, the command now exits 3, says that
+  the batch was cancelled and lists who already got a copy; before, it exited 5 and advised `--resume`.
+  Another id, or a rescind by someone else, does not block a task. Work-tagged tasks keep their own refusals.
   Broadcasts keep their own rules: after a cancelled task to
   one member, a broadcast under the same id is still sent, and that member's answer to it is refused.
 

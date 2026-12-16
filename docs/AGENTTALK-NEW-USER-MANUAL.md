@@ -594,13 +594,13 @@ that id still have recipients who can receive a copy, resume exits `2` and sends
 nothing. Its message names each sender, kind, and missing recipients; send the
 missing copies under a new request id.
 
-After a rescind, `--resume` refuses a task or review-request batch. It exits `3`,
+After a rescind, `--resume` refuses a batch of any request kind. It exits `3`,
 prints `agenttalk broadcast: this batch was cancelled; new work needs a new request.`
 and sends nothing more, so send new work under a new request id. A hand re-send or a
 dead-letter requeue of such a copy is refused the same way. A batch that is already
 complete still has nothing to resume (exit `0`). If the rescind lands while a fresh
-broadcast is still sending, that broadcast stops with exit `5`, and `--resume` then
-exits `3`. To broadcast cancelled work again, use a new request id: a broadcast uses its
+broadcast is still sending, that broadcast stops with exit `3` and the same message, and
+lists who already got a copy. To broadcast cancelled work again, use a new request id: a broadcast uses its
 request id as its batch id, so a cancelled id stays cancelled for broadcasts of the same
 kind from the same requester. A task broadcast under that id, once rescinded, cannot be
 broadcast again as a task by the same sender under it (it exits `3` before sending
