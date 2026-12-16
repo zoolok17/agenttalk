@@ -35,7 +35,7 @@ def _check(check_id: str, manifest: dict, minor: str, *, status: str = "pass", o
             "observed_path": str((Path.cwd() / "src" / "agenttalk" / "__init__.py").resolve()),
             "version": "0.78.1",
         }
-    elif check_id.startswith(("wheel-install-", "wheel-dependency-check-", "wheel-contract-")):
+    elif check_id.startswith(("wheel-install-", "wheel-dependency-check-", "wheel-contract-", "wheel-roundtrip-")):
         prefix, suffix = check_id.rsplit("-", 1)
         python = f"{suffix[2]}.{suffix[3:]}"
         kind = prefix
@@ -115,6 +115,8 @@ def _check(check_id: str, manifest: dict, minor: str, *, status: str = "pass", o
         )
     elif check_id.startswith("wheel-dependency-check-"):
         argv = dev_gate.isolated_tool_argv(tool_path, "pip", "check")
+    elif check_id.startswith("wheel-roundtrip-"):
+        argv = [tool_path, "-I", "-c", dev_gate._WHEEL_ROUNDTRIP]
     elif check_id.startswith("wheel-contract-"):
         argv = dev_gate.isolated_tool_argv(
             tool_path,
@@ -247,6 +249,8 @@ def _as_part(artifact: dict, manifest: dict, part: str) -> dict:
         manifest, "release", execution_scope="ci-leg", ci_leg=artifact["ci_leg"], part=part
     )
     checks = [check for check in artifact["checks"] if check["id"] in required]
+    if part == "package":
+        checks.append(_check("wheel-roundtrip-py314", manifest, "3.14"))
     for check in checks:
         if "group_runs" in check:
             check["group_runs"] = [run for run in check["group_runs"] if run["group"] == group]
@@ -512,6 +516,7 @@ def test_manifest_declares_real_ci_matrix_separately_from_local_interpreters() -
         lambda data: data["profiles"]["release"]["ci"].update({"python_minors": ["3.10"]}),
         lambda data: data["profiles"]["release"]["ci"].update({"canonical_static_leg": "linux/3.12"}),
         lambda data: data["profiles"]["release"]["ci"].update({"pull_request_python_minors": ["3.12"]}),
+        lambda data: data["profiles"]["release"]["ci"].update({"pull_request_suite": "wheel"}),
         lambda data: data["checks"].pop("semgrep"),
         lambda data: data.update({"ci_native_exceptions": []}),
         lambda data: data["checks"]["pytest"].update({"paths": ["tests/test_dev_gate.py"]}),

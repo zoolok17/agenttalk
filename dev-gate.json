@@ -41,6 +41,7 @@
           "3.14"
         ],
         "pull_request_python_minors": ["3.14"],
+        "pull_request_suite": "source",
         "canonical_static_leg": "linux/3.14",
         "per_leg_checks": [
           "git-binding",

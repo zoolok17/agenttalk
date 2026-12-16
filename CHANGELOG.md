@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Code pull requests use seven test jobs instead of fourteen.** Linux, Windows and macOS each run
+  the full suite once from source. Each system also installs the package and reads back a sample
+  lesson. Master, scheduled and manual runs still run the full suite both ways. No action needed.
+
 - **Pull requests test one Python version instead of four (#1103).** Code changes run on Python 3.14 on Linux,
   Windows and macOS, from source and from the installed wheel. Master and scheduled runs test
   Python 3.10 through 3.14. A failure specific to 3.10–3.13 now shows up on master after merge.
