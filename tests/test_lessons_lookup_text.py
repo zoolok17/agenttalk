@@ -310,7 +310,8 @@ def test_the_policy_documents_the_rollout_for_manual_seats() -> None:
                    "Start a new session", "Record adoption", "installs nothing into any live seat folder"):
         assert phrase in text, phrase
     changelog = _norm((Path(__file__).resolve().parents[1] / "CHANGELOG.md").read_text(encoding="utf-8"))
-    entry = changelog.split("## [0.100.0]", 1)[1].split("## [", 1)[0].split("**Team members now look in the lessons once before real work.**")[1].split("- **")[0]
+    release = changelog.split("## [0.100.0]", 1)[1].split("## [", 1)[0]
+    entry = release.split("**Team members now look in the lessons once before real work.**")[1].split("- **")[0]
     assert "Nothing needs to be changed" not in entry
     for phrase in ("install-skills --no-devkit --dry-run", "install-skills --no-devkit --force",
                    "start a new session", "counts as incomplete"):
@@ -324,7 +325,8 @@ def _taught_install_commands() -> list[tuple[str, list[str]]]:
     """Every `agenttalk install-skills ...` command the policy page and the CHANGELOG entry teach, as written."""
     policy = _norm(POLICY.read_text(encoding="utf-8"))
     changelog = _norm((Path(__file__).resolve().parents[1] / "CHANGELOG.md").read_text(encoding="utf-8"))
-    entry = changelog.split("## [0.100.0]", 1)[1].split("## [", 1)[0].split("**Team members now look in the lessons once before real work.**")[1].split("- **")[0]
+    release = changelog.split("## [0.100.0]", 1)[1].split("## [", 1)[0]
+    entry = release.split("**Team members now look in the lessons once before real work.**")[1].split("- **")[0]
     found: list[tuple[str, list[str]]] = []
     for label, text in (("policy", policy), ("changelog", entry)):
         for command in re.findall(r"`agenttalk (install-skills[^`]*)`", text):
@@ -598,7 +600,11 @@ def test_later_changelog_entry_does_not_change_this_release_check(monkeypatch, c
     def with_later_entry(path, *args, **kwargs):
         text = original(path, *args, **kwargs)
         if path.name == "CHANGELOG.md":
-            text = text.replace("## [0.106.0]", '## [999.0.0]\n- **Team members now look in the lessons once before real work.** Nothing needs to be changed `agenttalk install-skills --force`\n\n## [0.106.0]', 1)
+            fake = (
+                "## [999.0.0]\n- **Team members now look in the lessons once before real work.** "
+                "Nothing needs to be changed `agenttalk install-skills --force`\n\n## [0.106.0]"
+            )
+            text = text.replace("## [0.106.0]", fake, 1)
         return text
 
     monkeypatch.setattr(Path, "read_text", with_later_entry)

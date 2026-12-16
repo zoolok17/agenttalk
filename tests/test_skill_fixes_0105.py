@@ -434,7 +434,8 @@ def test_later_changelog_entry_does_not_change_this_release_check(monkeypatch) -
     def with_later_entry(path, *args, **kwargs):
         text = original(path, *args, **kwargs)
         if path.name == "CHANGELOG.md":
-            text = text.replace("## [0.106.0]", '## [999.0.0]\n- **Later** also keeps its older stamp: two of its lines still\n\n## [0.106.0]', 1)
+            fake = '## [999.0.0]\n- **Later** also keeps its older stamp: two of its lines still\n\n## [0.106.0]'
+            text = text.replace("## [0.106.0]", fake, 1)
         return text
 
     monkeypatch.setattr(Path, "read_text", with_later_entry)
