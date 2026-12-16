@@ -250,6 +250,7 @@ _LEG_ENV_ROLES = {
     "PYTHONPATH": "gate",  # the gate sets its own per test mode
     "PYTHONDONTWRITEBYTECODE": "gate",  # the gate always sets it
     "AGENTTALK_DEV_GATE_POSIX_PARALLEL": "gate",  # read by dev_gate.py
+    "AGENTTALK_DEV_GATE_PR_ONLY": "gate",  # marks each PR result so it cannot count toward a release
     # for the tests, forwarded: dev_gate.FORWARDED_TEST_VARIABLES
     "AGENTTALK_TEST_GATEWAY_PORTS": "forwarded",
     "AGENTTALK_TEST_BUILD_TOOLS": "forwarded",
