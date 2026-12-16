@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from agenttalk.store import Store
+from agenttalk.tagged_reask import TaggedReaskRefused
 from agenttalk.wrapper import loop, obligations
 from test_1069_tagged_reask import _team
 
@@ -237,7 +238,7 @@ def test_changed_answer_is_seen_before_the_task_reask_guard(tmp_path, monkeypatc
 
     monkeypatch.setattr(Store, "valid_messages", restore_after_read)
     before = {p.name for p in store.messages_dir.glob("*.json")}
-    with pytest.raises(ValueError, match="fresh request id"):
+    with pytest.raises(TaggedReaskRefused):
         store.send(
             sender="lead",
             recipient="alpha",

@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import pytest
+from agenttalk.tagged_reask import TaggedReaskRefused
 
 from test_1069_tagged_reask import _team
 from test_171x1069 import _answer, _opener, _reask
@@ -34,7 +35,7 @@ def test_temporarily_unreadable_answer_still_refuses_reask(tmp_path, monkeypatch
     answer = _answer(store, opener)
     before = {p.name for p in store.messages_dir.glob("*.json")}
     injected = _fail_early_read(store, monkeypatch, store.messages_dir / f"{answer.id}.json")
-    with pytest.raises(ValueError, match="fresh request id"):
+    with pytest.raises(TaggedReaskRefused):
         _reask(store)
     assert len(injected) == 1
     assert {p.name for p in store.messages_dir.glob("*.json")} == before

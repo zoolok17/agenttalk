@@ -4085,6 +4085,14 @@ class Store:
                 "request_id %r contains a comma; waiting_on lists are comma-separated" % meta["request_id"])
         if kind in OPENER_KINDS and "epoch_at_send" not in meta:
             meta["epoch_at_send"] = self.current_epoch()
+        if not _validate_only:
+            prelock_names = (
+                {path.stem for path in self.messages_dir.iterdir() if path.suffix == ".json"}
+                if self.messages_dir.exists() else set()
+            )
+            prelock_fingerprints = self._message_file_fingerprints()
+            prelock = self.valid_messages()
+            prelock_names.intersection_update(getattr(prelock, "read_names", prelock_names))
         msg = Message(
             id=_new_id(),
             ts=_now_iso(),
@@ -4113,16 +4121,6 @@ class Store:
                 msg.to_dict(), key, key_id=project_id,
             )
             msg = Message.from_dict(signed_dict)
-        # A message file that is no longer valid UTF-8 makes this full read raise, as the normal readers do, so the
-        # send stops before publishing anything. It runs before the publication lock (#171): under the lock every
-        # waiting sender paid for every other sender's full read.
-        prelock_names = (
-            {path.stem for path in self.messages_dir.iterdir() if path.suffix == ".json"}
-            if self.messages_dir.exists() else set()
-        )
-        prelock_fingerprints = self._message_file_fingerprints()
-        prelock = self.valid_messages()
-        prelock_names.intersection_update(getattr(prelock, "read_names", prelock_names))
         path = self.messages_dir / f"{msg.id}.json"
         payload = json.dumps(msg.to_dict(), indent=2, ensure_ascii=False)
         pending = self.messages_dir / f".{msg.id}.{uuid.uuid4().hex}.pending"
@@ -4139,8 +4137,40 @@ class Store:
                 current_revision = _file_revision(os.stat(self.config_path))
                 # Requeue recovery needs the current session even after an in-place
                 # config rewrite whose file identity, size and timestamp were retained.
+                current_cfg = self.load_config()
+                if current_cfg.get("session_id") != prepared_session:
+                    if _requeue_source is not None:
+                        self._check_requeue(
+                            _requeue_source, str(current_cfg.get("session_id") or ""), again_after=previous_requeue
+                        )
+                    raise PreparedMessageRefused(
+                        "The prepared message is missing or has changed while waiting to be published; "
+                        "nothing was published. The store was reset; send it again."
+                    )
                 if _requeue_source is not None or config_revision is None or current_revision != config_revision:
-                    cfg = self.load_config()
+                    cfg = current_cfg
+                order = self._read_message_publication_order()
+                ids = [p.stem for p in self.messages_dir.iterdir() if p.suffix == ".json" and _ID_RE.fullmatch(p.stem)]
+                if order is not None:
+                    ids.extend(order["messages"])
+                if msg.id in ids or os.path.lexists(path):
+                    raise ValueError("message id already has a durable publication order or file already exists")
+                latest = max(ids, default="")
+                if latest > msg.id:
+                    new_id = _id_after(latest)
+                    msg = replace(msg, id=new_id, ts=_now_iso())
+                    if sign:
+                        msg = Message.from_dict(_signing.sign_message(msg.to_dict(), key, key_id=project_id))
+                    payload = json.dumps(msg.to_dict(), indent=2, ensure_ascii=False)
+                    new_pending = self.messages_dir / f".{msg.id}.{uuid.uuid4().hex}.pending"
+                    new_identity = _write_text_exclusive(new_pending, payload)
+                    try:
+                        _unlink_if_same_file(pending, pending_identity)
+                    except BaseException:
+                        _unlink_if_same_file(new_pending, new_identity)
+                        raise
+                    pending, pending_identity = new_pending, new_identity
+                    path = self.messages_dir / f"{msg.id}.json"
                 self._validate_send_principals(
                     cfg,
                     sender=sender,
@@ -4262,6 +4292,8 @@ class Store:
                 if refreshed is None:
                     try:
                         refreshed = self._hook_snapshot(prelock, prelock_fingerprints, None)
+                    except UnicodeDecodeError:
+                        raise
                     except (OSError, ValueError, RuntimeError):
                         # Preserve best-effort hook behavior if a later reader must retry the scan.
                         refreshed = None
@@ -4297,16 +4329,17 @@ class Store:
                 try:
                     from agenttalk.wrapper.obligations import note_bus_message
 
+                    saved_msg = Message.from_dict(json.loads(payload))
                     hook_snapshot = (
-                        self._hook_snapshot(prelock, prelock_fingerprints, msg,
+                        self._hook_snapshot(prelock, prelock_fingerprints, saved_msg,
                                             raw_scan=refreshed[2] if refreshed is not None else None)
                         if (self.state_dir / "owed-action" / "ledger.json").exists() else None
                     )
                     if hook_snapshot is None:
-                        note_bus_message(self, msg)
+                        note_bus_message(self, saved_msg)
                     else:
                         valid, invalid, _ = hook_snapshot
-                        note_bus_message(self, msg, snapshot=(self.publication_ordered_messages(valid), invalid))
+                        note_bus_message(self, saved_msg, snapshot=(self.publication_ordered_messages(valid), invalid))
                 except (OSError, ValueError, RuntimeError):
                     # The immutable message is authoritative. A later replay repairs
                     # a missed projection in canonical publication order.
@@ -5792,6 +5825,14 @@ class Store:
                 failures.extend(fresh_failures)
             raw_scan = (rows, failures)
         rows, failures = list(raw_scan[0]), list(raw_scan[1])
+        if message is not None:
+            unreadable = [path for path, _, reason in failures if reason.startswith("cannot read file:")]
+            if unreadable:
+                fresh_rows, fresh_failures = self._scan_messages_with_paths(paths=unreadable)
+                if any(reason.startswith("cannot read file:") for _, _, reason in fresh_failures):
+                    raise OSError("cannot refresh message history for wrapper")
+                rows.extend(fresh_rows)
+                failures = [item for item in failures if item[0] not in unreadable] + fresh_failures
         if message is not None:
             rows.append((message, self.messages_dir / f"{message.id}.json"))
         rows.sort(key=lambda item: item[1])
@@ -9601,6 +9642,23 @@ def _same_pid_claim_allowed(pid: object, recorded_pid_start: object,
         _start_tokens_differ(observed, recorded_pid_start)
         and _start_tokens_same(observed, caller_pid_start)
     )
+
+
+def _id_after(previous: str) -> str:
+    """Give an id strictly after a published id, even if its clock is ahead."""
+    current = _new_id()
+    if current > previous:
+        return current
+    alphabet = sorted(_ID_ALPHABET)
+    suffix = list(previous[-4:])
+    for index in range(3, -1, -1):
+        position = alphabet.index(suffix[index])
+        if position + 1 < len(alphabet):
+            suffix[index] = alphabet[position + 1]
+            return previous[:-4] + "".join(suffix)
+        suffix[index] = alphabet[0]
+    then = datetime.strptime(previous[:22], "%Y%m%d-%H%M%S-%f") + timedelta(microseconds=1)
+    return then.strftime("%Y%m%d-%H%M%S-%f") + "-" + "".join(suffix)
 
 
 def _new_id() -> str:
