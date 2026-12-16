@@ -37,9 +37,11 @@
           "3.10",
           "3.11",
           "3.12",
-          "3.13"
+          "3.13",
+          "3.14"
         ],
-        "canonical_static_leg": "linux/3.12",
+        "pull_request_python_minors": ["3.14"],
+        "canonical_static_leg": "linux/3.14",
         "per_leg_checks": [
           "git-binding",
           "pytest",

@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Pull requests test one Python version instead of four (#1103).** Code changes run on Python 3.14 on Linux,
+  Windows and macOS, from source and from the installed wheel. Master and scheduled runs test
+  Python 3.10 through 3.14. A failure specific to 3.10–3.13 now shows up on master after merge.
+
 - **Lesson lookup guidance now distinguishes hints from findings (#1023).** The wrapper's turn text and both listen skills say a hint is not a finding, so one retry remains available, and ask for a trial self-report line; `knowledge.unverified_lessons=hidden` opts out of hints, mixed search JSON may add `unverified_count`, and lead-routine status JSON may add `unverified_lessons_over_day`.
 
 - **Windows gate jobs have more room to finish (#1070).** Each package mode now runs in five
@@ -22,11 +26,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Windows test jobs can compress the same package differently (#1103).** The CI summary now compares
+  the files inside each wheel, including their names, order and permissions. Different compression
+  alone passes. Each job still records the exact wheel file it tested.
+
 - **A damaged knowledge-area list no longer stops the lead's status command (#1093).** Before, if the team's domain list file had been edited by hand into an unusable state (for example an owner name with a space, a list where one word belongs, or extremely deep nesting), `agenttalk lead-routine status` stopped with an error and showed nothing, because the unverified-lesson count added in #1023 could not be worked out. Now it shows the lead's routine record as before, plus one short line saying the lesson count is unavailable and why. Other commands that read the domain list behave as before.
 
 - **A damaged lane record is kept intact during delivery recovery (#996).** Before, a late change to its ID could be silently undone or move delivery evidence. Now the operation refuses the damaged record before changing it or moving the evidence, so a person can repair the record and retry.
-
-- **Ordinary sends hold the publication lock for less time (#171).** Plain messages, tasks, review requests, rescinds, questions and publication-order repair read old message files before taking the lock, including in teams that use a wrapper. A file changed or briefly unreadable during the early read may need another read under the lock. Task answers, review results, broadcast copies, replacement tasks and requeues can still read old messages while holding it (#1105), so a waiting sender can still time out behind those operations. A send into a store containing a message that is not valid text (UTF-8) still stops without publishing; damage after the early check may be found only by later readers.
 
 - **Completed work-tagged tasks need a fresh request id when asked again (#1069).** Before, asking the same member
   again with the same id left the board and threads in conflict. Now the send is refused; send a new task with a fresh
@@ -65,6 +71,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one member, a broadcast under the same id is still sent, and that member's answer to it is refused.
 
 - **A partial broadcast resumes the right batch (#1053).** Before, a partly sent review request after a cancelled task could be reported complete, leaving its missing copies unsent. Now the one live incomplete batch resumes; if more than one has missing active recipients, resume refuses and sends nothing. With a cancelled incomplete task or review request and no live batch under the id, resume now refuses with exit 3 instead of re-sending an earlier question copy. A complete live batch still reports exit 0 even if a cancelled partial question shares its id.
+
+- **Ordinary sends hold the publication lock for less time (#171, #1114).** A send reads old message files before taking the lock, then normally checks every stored message again with the current settings and asks for each file's size and time under the lock. In measurements with about 2,000 messages the time under the lock fell from 672 to 184 ms; with 10,000 it fell from 3.261 to 0.857 seconds. A single sender without competition took longer, from 681 to 876 ms with about 2,000 messages. Messages overtaken while waiting are given a later number so a reader does not miss them. This protects ordinary message numbers among updated senders, and a future-dated message file pushes later numbers into the future. A file changed or briefly unreadable during the early read may need another read under the lock. If an outside program rewrites a message in place with the same size and puts its old times back between the start of a send and its lock, that send may not see the change; the next send reads it. The wrapper's existing record of an already indexed message is not revised by that later read. Task answers, review results, broadcast copies, replacement tasks and requeues can still read old messages while holding it (#1105), so a waiting sender can still time out behind those operations. A send into a store containing a message that is not valid text (UTF-8) still stops without publishing; damage after the early check may be found only by later readers.
 
 - **A wrapper whose standard error pipe was closed exits with its own exit code again (#1050).** Before, when the
   wrapper's standard error was a pipe whose reader had gone, one ordinary diagnostic line was enough to make the

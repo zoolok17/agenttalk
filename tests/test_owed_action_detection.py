@@ -4642,6 +4642,8 @@ def test_missed_eager_projection_repairs_in_publication_order(
         "20990101-000000-000001-BBBB",
     ])
     monkeypatch.setattr("agenttalk.store._new_id", lambda: next(message_ids))
+    # Simulate an older writer that can publish an out-of-order ID.
+    monkeypatch.setattr("agenttalk.store._id_after", lambda _: "20990101-000000-000001-BBBB")
     first = store.send(
         sender="beta",
         recipient="alpha",
@@ -8340,6 +8342,8 @@ def test_landed_response_uses_publication_order_not_lexical_message_id(
         "20990101-000000-000001-BBBB",
     ])
     monkeypatch.setattr("agenttalk.store._new_id", lambda: next(message_ids))
+    # Simulate an older writer that can publish an out-of-order ID.
+    monkeypatch.setattr("agenttalk.store._id_after", lambda _: "20990101-000000-000001-BBBB")
     inbound = store.send(
         sender="alpha",
         recipient="beta",
@@ -8489,6 +8493,8 @@ def test_intact_order_proves_response_before_later_rescind(
         "20990101-000000-000003-AAAA",
     ])
     monkeypatch.setattr("agenttalk.store._new_id", lambda: next(message_ids))
+    # Simulate an older writer that can publish an out-of-order ID.
+    monkeypatch.setattr("agenttalk.store._id_after", lambda _: "20990101-000000-000003-AAAA")
     inbound = store.send(
         sender="alpha",
         recipient="beta",
