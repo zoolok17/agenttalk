@@ -376,9 +376,11 @@ The aggregate expects every part of every Windows leg. A missing, duplicate,
 extra or wrong-commit part blocks it, and so does a whole Windows leg in place
 of its parts, so a missing part never passes. For each leg and mode, the five
 parts must have collected the same full suite, their groups must not overlap,
-and together they must equal it. The five wheel parts must have tested the same
-wheel (the same SHA-256). Each part has its own row in the aggregate's `legs`,
-with a `part` field and the times of its one group.
+and together they must equal it. The five wheel parts must report the same SHA-256
+for the wheel contents (`content_sha256`). Each part also records the SHA-256 of
+the exact wheel file it tested. Those file hashes may differ because of compression.
+Each part has its own row in the aggregate's `legs`, with a `part` field and the
+times of its one group.
 
 ### Linux and macOS parts
 
@@ -417,6 +419,15 @@ resolved tool paths and versions, exit codes, durations, log hashes and tails, i
 proofs, pip-configuration and child-`PATH` isolation assertions, import provenance, package
 artifact hashes, isolation assertions, blockers, and recomputed summary counts. The writer validates the full
 schema before and after a normalized durable JSON write.
+
+Every `artifacts.wheel` record requires both `sha256` for the exact archive and
+`content_sha256` for comparing Windows parts. The latter hashes entries in archive
+order. Each entry contributes a compact ASCII JSON array of its original name,
+creator system, external attributes (including file mode) and uncompressed length,
+then its uncompressed bytes. Duplicate names block the build. A missing or malformed
+digest blocks validation. Run the gate again to replace evidence made before this change.
+On a mismatch the summary lists the content hashes by part. File and installation
+checks still use `sha256`.
 
 Aggregate artifacts use `artifact_type: agenttalk-dev-gate-aggregate`. Each leg entry binds the raw input
 artifact SHA-256. A passing aggregate proves that all declared legs share the same candidate SHA, tree,
@@ -499,7 +510,7 @@ The CI job ceilings in `.github/workflows/tests.yml` follow from these limits:
 The margins recorded in `windows_timeout_reason` in `dev-gate.json` come from hosted
 runs, and the group limits were retained; changing them needs new evidence. The parts
 share no work between Python versions; each wheel part builds its own wheel, and the
-aggregate checks that all five wheel parts of a leg built the same one.
+aggregate checks that all five wheel parts of a leg built identical contents.
 
 # Windows source/wheel trial (stage 1)
 
