@@ -172,6 +172,72 @@ def test_a_first_task_prepared_after_the_rescind_is_sent_when_another_message_ov
     _ok(run(*_done(member="beta")))
 
 
+def _during_the_next_write(monkeypatch, action):
+    """Run ``action`` once, after the next send has its first id and its prepared file. Returns what it gave back."""
+    real_write, results = store_mod._write_text_exclusive, []
+
+    def write(path, payload):
+        result = real_write(path, payload)
+        if not results:
+            results.append(None)
+            results[0] = action()
+        return result
+
+    monkeypatch.setattr(store_mod, "_write_text_exclusive", write)
+    return results
+
+
+COPY = {"broadcast_id": RID, "audience": "all", "audience_kind": "all", "audience_resolved": "beta", "batch_total": "1"}
+OPENERS = [
+    (kind, copy) for kind in sorted(store_mod.OPENER_KINDS) for copy in (False, True) if (kind, copy) != ("task", False)
+]
+
+
+def _open(store, kind, copy):
+    return store.send(sender="lead", recipient="beta", kind=kind, body="work", _broadcast_copy=copy,
+                      meta={"request_id": RID, **(COPY if copy else {})})  # fmt: skip
+
+
+@pytest.mark.parametrize("kind, copy", OPENERS, ids=lambda v: v if isinstance(v, str) else "copy" if v else "direct")
+def test_every_request_prepared_before_the_rescind_is_refused(team, monkeypatch, kind, copy):
+    """Direct tasks have their own test above; these are all the other ways to open a request."""
+    _send(team)
+    fired = _during_the_next_write(monkeypatch, lambda: _send(team, "rescind"))
+    with pytest.raises(store_mod.RescindedResponseRefused, match="was rescinded by lead.* a new request id"):
+        _open(team, kind, copy)
+    assert fired and not team.messages_for("beta")
+    assert [p for p in team.messages_dir.iterdir() if p.suffix != ".json"] == []
+
+
+@pytest.mark.parametrize("pinned", [False, True], ids=["plain", "pinned"])
+@pytest.mark.parametrize("kind, copy", OPENERS, ids=lambda v: v if isinstance(v, str) else "copy" if v else "direct")
+def test_every_request_prepared_after_the_rescind_is_still_sent(team, monkeypatch, kind, copy, pinned):
+    """Also when another message overtakes it, and after a rescind that names its message."""
+    first = _send(team)
+    _send(team, "rescind", **({"target_msg_id": first.id} if pinned else {}))
+    other = _during_the_next_write(monkeypatch, lambda: _send(team, "note", rid="tk-other"))
+    sent = _open(team, kind, copy)
+    assert sent.id > other[0].id and [m.id for m in team.messages_for("beta")] == [sent.id]
+
+
+@pytest.mark.parametrize("kind", ["task", "review-request", "question"])
+def test_a_broadcast_prepared_before_the_rescind_says_it_was_cancelled(team, run, monkeypatch, kind):
+    """Not "re-run the broadcast": a second run would bring the cancelled work back."""
+    _send(team)
+    _during_the_next_write(monkeypatch, lambda: _send(team, "rescind"))
+    rc, out, err = run(*[kind if word == "task" else word for word in FAN])
+    assert rc == 3 and not out and "this batch was cancelled; new work needs a new request" in err
+    assert not team.messages_for("beta")
+
+
+@pytest.mark.parametrize("change", ["someone else's rescind", "another id"])
+def test_a_rescind_that_does_not_cover_the_prepared_review_does_not_stop_it(team, monkeypatch, change):
+    args = {"sender": "alpha"} if change == "someone else's rescind" else {"rid": "tk-other"}
+    _during_the_next_write(monkeypatch, lambda: _send(team, "rescind", recipient="beta", **args))
+    sent = _open(team, "review-request", False)
+    assert sent.id in [m.id for m in team.messages_for("beta")]
+
+
 @pytest.mark.parametrize("seam", ["after the early read", "at the lock"])
 def test_a_rescind_that_lands_while_the_second_send_waits_is_seen(team, monkeypatch, seam):
     _send(team)
@@ -226,6 +292,25 @@ def test_a_failed_publication_order_write_still_fails_as_itself(team, monkeypatc
     with pytest.raises(OSError, match="no space left"):
         _send(team)
     assert _ids(team) == before
+
+
+def test_a_failed_publication_order_write_also_comes_first_for_a_broadcast_copy(team, monkeypatch):
+    _send(team)
+    write = store_mod._atomic_write_text
+
+    def failing(path, *args, **kwargs):
+        if path == team._message_publication_order_path:
+            raise OSError("no space left (injected)")
+        return write(path, *args, **kwargs)
+
+    def rescind_then_break():
+        _send(team, "rescind")
+        monkeypatch.setattr(store_mod, "_atomic_write_text", failing)
+
+    _during_the_next_write(monkeypatch, rescind_then_break)
+    with pytest.raises(OSError, match="no space left"):
+        _open(team, "review-request", True)
+    assert not team.messages_for("beta")
 
 
 # ------------------------------------------------------------------------------------------- what stays allowed

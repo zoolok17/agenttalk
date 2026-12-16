@@ -1086,7 +1086,7 @@ class CancelledBroadcastRefused(RescindedResponseRefused):
 
 
 class RescindedTaskRefused(RescindedResponseRefused):
-    """A direct task cannot be sent again under a request id that its requester rescinded (#1104)."""
+    """A direct task under a rescinded request id, or any request prepared before the rescind (#1104)."""
 
 
 class RequeueRefused(ValueError):
@@ -3953,21 +3953,24 @@ class Store:
             )
 
     @staticmethod
-    def _refuse_rescinded_task(history: list[Message], task: Message) -> None:
+    def _refuse_rescinded_task(history: list[Message], task: Message, broadcast_copy: bool = False) -> None:
         """#1104: refuse a direct ``task`` when the reply check would refuse its answer. The check runs on the history
         with ``task`` already in it, so a rescind that also covers a member's first task counts too. ``task`` carries
-        the id it was first prepared with: a later id (#1114) must not bring cancelled work back to life."""
+        the id it was first prepared with: a later id (#1114) must not bring cancelled work back to life.
+        Any other request is refused only when it was prepared before the rescind; a later one keeps its own rules."""
         from agenttalk import threads as _threads
 
         rid = task.meta.get("request_id")
-        cancelled = _threads.cancelled_request([*history, task], "task", task.sender, task.recipient, rid)
+        if task.kind != "task" or broadcast_copy:
+            history = [m for m in history if m.id > task.id]
+        cancelled = _threads.cancelled_request([*history, task], task.kind, task.sender, task.recipient, rid)
         if cancelled is None:
             return
         rescind = cancelled[1]
-        raise RescindedTaskRefused(
+        raise (CancelledBroadcastRefused if broadcast_copy else RescindedTaskRefused)(
             f"request {pc.meta_text(rid)} was rescinded by {pc.meta_text(rescind.sender)} at "
-            f"{pc.meta_text(rescind.ts)}, so {pc.meta_text(task.recipient)} could not answer this task; nothing was "
-            "published. Send the task with a new request id"
+            f"{pc.meta_text(rescind.ts)}, so {pc.meta_text(task.recipient)} could not answer this {task.kind}; "
+            f"nothing was published. Send the {task.kind} with a new request id"
         )
 
     def send(
@@ -4241,7 +4244,7 @@ class Store:
                     allow_reserved_sender=_allow_reserved_sender,
                 )
                 refreshed = None
-                if kind in work_tags.OPENERS:
+                if kind in OPENER_KINDS:
                     refreshed = self._hook_snapshot(prelock, prelock_fingerprints, None)
                     opener_history = (
                         refreshed[0] if refreshed is not None and (kind != "task" or self._known_roster(cfg))
@@ -4322,10 +4325,9 @@ class Store:
                             tagged_reask.refuse(self, cfg, sender, audience, meta, history=opener_history)
                         # #1102: a broadcast's first copy answers for its whole audience
                         work_tags.refuse_ambiguous(opener_history, [replace(msg, recipient=r) for r in audience])
-                        if kind == "task" and not _broadcast_copy:
-                            self._refuse_rescinded_task(opener_history, replace(msg, id=prepared_id))
+                        self._refuse_rescinded_task(opener_history, replace(msg, id=prepared_id), _broadcast_copy)
                     except (
-                        tagged_reask.TaggedReaskRefused, work_tags.AmbiguousOpenersRefused, RescindedTaskRefused,
+                        tagged_reask.TaggedReaskRefused, work_tags.AmbiguousOpenersRefused, RescindedResponseRefused,
                     ) as refusal:
                         # Keep existing order-integrity refusals ahead of the new guards without reserving a sequence.
                         order = self._read_message_publication_order()
@@ -4337,6 +4339,8 @@ class Store:
                             # Before #1102 and #1104 a failed order write stopped this send: let it fail as itself.
                             self._reserve_message_publication_sequence(None, opener_history)
                         raise
+                elif kind in OPENER_KINDS:
+                    self._refuse_rescinded_task(opener_history, replace(msg, id=prepared_id), _broadcast_copy)
                 if refreshed is None:
                     try:
                         refreshed = self._hook_snapshot(prelock, prelock_fingerprints, None)

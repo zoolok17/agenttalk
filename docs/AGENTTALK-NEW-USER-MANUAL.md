@@ -610,7 +610,9 @@ is refused (exit `3`, nothing sent) when the member could not answer it, for exa
 because they already had a task or a broadcast copy under that id. One case is not
 refused: after a cancelled task to one member, a broadcast under the same id is still
 sent to that member, and their answer to it is refused. Use a fresh request id for the
-broadcast too.
+broadcast too. Any request that was already prepared when the rescind arrived is refused
+too (exit `3`), but a rescind that arrives before a send has taken its first message
+number does not stop that send, unless another rule here refuses it.
 
 ### Proposals and consults
 
