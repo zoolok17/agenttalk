@@ -197,6 +197,43 @@ def test_with_the_wait_switched_off_nothing_changes(tmp_path):
     assert "park_state" not in rec and rec["ambiguous_failures"] >= 1
 
 
+def unknown_lines(capsys):
+    marker = "Codex error not in the usage-limit list: "
+    return [line.split(marker)[1] for line in capsys.readouterr().err.splitlines() if marker in line]
+
+
+def test_an_unknown_wording_is_logged_once_and_handled_as_before(tmp_path, capsys):
+    new = "Your Plus allowance is used up. It resets at {} for jo@example.org."
+    store = make_store(tmp_path, "one", "two")
+    sent = [m.id for m in store.messages_for(SEAT)]
+    spawner = Spawner(*[limit_turn(new.format(f"{n}:05 PM")) for n in range(1, 9)], limit_turn("No credits available"))
+    serve(store, spawner, Clock(T0), polls=80)
+    assert [d["message_id"] for d in store.list_dead_letters(SEAT)] == sent       # no wait, as before
+    assert unknown_lines(capsys) == ["Your [...] allowance is used up. It resets at [...] for [...]",
+                                     "No credits available"]                     # once each, however many tries
+
+
+@pytest.mark.parametrize("private", [
+    "jo@example.org", "Acme", "acme", "Enterprise", "org-8f2Kq", "4711223344", "sk-made-up-secret", "hunter",
+    "https://chatgpt.com/org/8f2Kq/usage", "C:\\Users\\jo\\notes", "\x1b[31m", "limit=sk-made-up", "you,acme,your"])
+def test_nothing_private_reaches_the_log(tmp_path, capsys, private):
+    store = make_store(tmp_path, "one")
+    text = f'{private} has reached the limit\nfor account "{private}" ({private}), {private}. ' + "Try again. " * 40
+    serve(store, Spawner(limit_turn(text)), Clock(T0), polls=1)
+    (line,) = unknown_lines(capsys)
+    assert line.startswith("[...] has reached the limit for account [...] Try again. Try again.")
+    assert private not in line and len(line) == 200
+
+
+def test_the_log_stays_quiet_otherwise(tmp_path, capsys):
+    claude = {"type": "result", "subtype": "error_during_execution", "is_error": True, "result": "Allowance used up"}
+    for n, (event, options) in enumerate([(limit_turn(REAL), {}), (limit_turn("Allowance used up"), {"park": False}),
+                                          ([claude], {"cli_name": "claude"})]):
+        store = make_store(tmp_path / str(n), "one")
+        serve(store, Spawner(event), Clock(T0), polls=3, **options)
+    assert unknown_lines(capsys) == []
+
+
 # ---------------------------------------------------------------- 2: resolving never makes a new one
 
 

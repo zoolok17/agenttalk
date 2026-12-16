@@ -1761,8 +1761,15 @@ Capital letters count; the apostrophe may be straight or curly.
   the message is retried quickly and can end up in the dead letters. That includes a limit notice with a
   promotion text that Codex's server puts in, a limit for one model only ("... for <model>. Switch to
   another model now, ..."), a workspace that is out of credits or over its spend cap, and any wording that
-  Codex changes later. The list follows Codex's public source of December 2026. The seat shows its next
-  try, not the time Codex names, and the notice does not say that the seat is a Codex seat.
+  Codex changes later. The list follows Codex's public source of December 2026; Codex gives no error code
+  or type next to the text. The seat shows its next try, not the time Codex names, and the notice does not
+  say that the seat is a Codex seat.
+- **A Codex error that is not in the list is written to the seat's error log**, so that a new wording is
+  noticed early: one line that starts with "Codex error not in the usage-limit list:", once per wording
+  while the wrapper runs, at most 200 characters of the text. Only words from a short fixed list of ordinary
+  words ("limit", "credits", "try again" and so on) are written. Everything else becomes `[...]`: e-mail
+  addresses, names of people, plans, workspaces and models, links, numbers, times, keys and quoted text. Nothing
+  is written when the wait is switched off.
 - **A cool-down is not published in the marker.** The version-1 marker file above is written for a
   proven usage limit only; a cool-down is carried by `status --json` and the other readers.
 - **A hand-edited or damaged attempt record is only partly detected.** The wrapper checks that a value

@@ -1384,8 +1384,8 @@ def classify_bus_execution(
 
 
 # Codex's WHOLE final error when a seat is out of allowance: a text that quotes it or adds to it is another error.
-# One branch per account type, as openai/codex 47deeeb15bb134bf1394be4a2964a23a5581622f builds them
-# (codex-rs/protocol/src/error.rs, UsageLimitReachedError); "codex/" is an older address of the same page.
+# One branch per account type, as openai/codex 47deeeb15bb134bf1394be4a2964a23a5581622f builds them in
+# codex-rs/protocol/src/error.rs ("codex/" is an older address). Its `exec --json` error has no code or type to use.
 _CODEX_RETRY = r"ry again (?:later|at (?:[A-Z][a-z]{2} \d{1,2}(?:st|nd|rd|th), \d{4} )?\d{1,2}:\d{2} [AP]M)\."
 _CODEX_USAGE_LIMIT = re.compile(
     r"You['\u2019]ve hit your usage limit\.(?: T" + _CODEX_RETRY + r"| (?:"
@@ -1395,6 +1395,25 @@ _CODEX_USAGE_LIMIT = re.compile(
     r"|Upgrade to Plus to continue using Codex \(https://chatgpt\.com/explore/plus\),"
     r"|Visit https://chatgpt\.com/(?:codex/)?settings/usage to purchase more credits"
     r") or t" + _CODEX_RETRY + ")?", re.ASCII)
+_CODEX_LOG_WORDS = frozenset("""a access account add admin after again all allowance an and any are ask at available
+    back be can codex continue credit credits daily exceeded exhausted for get has have hit hour hours in is it later
+    limit limits minutes model month monthly more no not now of on or out owner plan purchase quota rate reached
+    request reset resets send soon spend switch the this to today try until up upgrade usage use used visit wait week
+    weekly will with workspace you you've your""".split())
+
+
+def _codex_out_of_allowance(agent: str, said: str, logged: set[str]) -> bool:
+    """True for a listed sentence. Any other text is logged once: 200 characters, listed words, nothing private."""
+    if _CODEX_USAGE_LIMIT.fullmatch(said):
+        return True
+    shown = " ".join(word if word.strip(".,:;!?()").lower() in _CODEX_LOG_WORDS else "[...]"
+                     for word in said.replace("\u2019", "'").split())
+    shown = re.sub(r"(?:\[\.{3}\] )+(?=\[)", "", shown)[:200] or "(no text)"
+    if shown not in logged:
+        logged.add(shown)
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            sys.stderr.write(f"agenttalk wrap: {agent}: Codex error not in the usage-limit list: {shown}\n")
+    return False
 
 
 def _looks_like_infra(text: str | None) -> bool:
@@ -2907,6 +2926,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
     # AGENTTALK_STOP_RETRIES_AT_LIMIT, read once here: with it off no usage-limit fact is
     # ever attached, and the drive is exactly what it was before the park existed.
     park_on = _usage_park.enabled() if usage_limit_park is None else bool(usage_limit_park)
+    logged_codex_errors: set[str] = set()
     cfg = DegradedConfig(telemetry_only=_TELEMETRY_ONLY.get(cli, False))
     detector = DegradedDetector(cli, cfg)
     if health_writer is None:
@@ -3208,8 +3228,8 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                             # carry an INFRA message (529/rate-limit/5xx/auth), which must NOT
                             # be classed poison (lead verify P1).
                             sig["terminal_text"] = ev.text or sig["terminal_text"]
-                            sig["codex_limit"] = (park_on and cli == "codex" and
-                                                  _CODEX_USAGE_LIMIT.fullmatch(str(ev.text).strip()) is not None)
+                            sig["codex_limit"] = (park_on and cli == "codex" and _codex_out_of_allowance(
+                                agent, str(ev.text).strip(), logged_codex_errors))
                     elif ev.type == EventType.TOOL_FINISHED:
                         verb = _bus_command_verb(ev.tool)
                         if verb in _REQUIRED_BUS_WRITE_VERBS:
