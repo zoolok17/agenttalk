@@ -34,6 +34,7 @@ from typing import Any
 
 from agenttalk._jsonl import append_record, iter_lines
 from agenttalk import ephemeral as eph
+from agenttalk import printed_commands as pc
 from agenttalk.store import validate_agent_name
 
 SCHEMA_VERSION = 1
@@ -390,6 +391,39 @@ def dead_letter_resolved_for_state(store, *, agent: str, message_id: str,
         and dl.get("action") == ACTION_RESOLVE_DEAD_LETTER
         and dl.get("source_snapshot", {}).get("source_hash") == source_hash_value
     )
+
+
+def resolve_note(agent: str, message_id: str, resolution: dict, request_id: str) -> dict:
+    """The note that closes a dead-letter question, built only from the saved decision (sender and check share it).
+    After a change of this wording, a note still queued from an older version is handled like any other message."""
+    actor, reason = resolution["actor"], resolution["reason"].strip()
+    meta = {"request_id": request_id, "operator_answer": "true", "operator_origin": actor,
+            "dead_letter_resolved": "true", "dead_letter_agent": agent, "dead_letter_msg_id": message_id}
+    if resolution.get("evidence"):
+        meta["dead_letter_evidence"] = resolution["evidence"]
+    return {"subject": f"dead-letter resolved ({message_id})", "meta": meta,
+            "body": f"Dead-letter {agent}/{pc.meta_text(message_id)} was resolved by {actor}: {reason}"}
+
+
+def is_recorded_resolve_note(store, agent: str, record: dict) -> bool:
+    """True only when ``record`` says exactly what a saved resolution says, on the thread where this seat asked.
+    Its marks alone prove nothing: any sender can set them. A later requeue keeps the saved resolution."""
+    meta = record.get("meta") or {}
+    if record.get("kind") != "message" or meta.get("dead_letter_resolved") != "true":
+        return False
+    try:
+        mid, rid = meta["dead_letter_msg_id"], meta["request_id"]
+        if not any(m.kind == "question" and m.sender == agent and m.recipient == record["from"]
+                   and m.meta.get("request_id") == rid and m.meta.get("dl_msg_id") == mid
+                   for m in store.valid_messages()):
+            return False
+        said = {key: record.get(key) for key in ("subject", "body", "meta")}
+        return any(e["action"] == ACTION_RESOLVE_DEAD_LETTER
+                   and e["item_id"] == item_id(SOURCE_DEAD_LETTER, agent, mid)
+                   and resolve_note(agent, mid, e, rid) == said
+                   for e in read_dispositions(store)[0])
+    except Exception:  # noqa: BLE001 - missing or unreadable proof must never hide a message
+        return False
 
 
 def should_emit_dead_letter_notice(store, *, agent: str, message_id: str,

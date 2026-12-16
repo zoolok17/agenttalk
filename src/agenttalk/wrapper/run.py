@@ -1383,6 +1383,12 @@ def classify_bus_execution(
     )
 
 
+# Codex's WHOLE final error when a seat is out of allowance: a text that quotes it or adds to it is another error.
+_CODEX_USAGE_LIMIT = re.compile(
+    r"you['\u2019]ve hit your usage limit\.(?: visit https://chatgpt\.com/\S* to purchase more credits "
+    r"or try again at [\w ,:]{1,40}\.?)?", re.IGNORECASE)
+
+
 def _looks_like_infra(text: str | None) -> bool:
     """Low-confidence legacy text marker; never authoritative for known infra."""
     t = (text or "").lower()
@@ -2396,6 +2402,8 @@ def _classify_drive_failure(
             return CLASS_INFRA, structured
         if _looks_like_content_poison(text):
             return CLASS_POISON, f"terminal content-poison: {text[:160]}"
+        if sig.get("codex_limit"):
+            return CLASS_INFRA, "Codex says its usage limit is reached"
         # #145 note (deliberately NOT extended here): a mid-session rate-limit
         # message that parsed as valid JSON but carries no recognized structured
         # status stays CLASS_AMBIGUOUS, unchanged - a real adapter DID run for this
@@ -2457,12 +2465,14 @@ def _soft_limit_fact(sig: dict, failure_class: str) -> dict | None:
     classifier already attributes the failure to the provider and no local cause is present.
     No message text is read, and a usage limit proven by the merged rule is decided before this
     is asked (:func:`_limit_fields`). ``detail`` is a closed word health already records for the
-    cause, or None when the closed vocabulary has no fitting one."""
+    cause, or None when the closed vocabulary has no fitting one.
+    The one exception is Codex's own limit sentence: enough for the timed wait, never for a reset time."""
     from .loop import CLASS_INFRA
 
     if failure_class != CLASS_INFRA or _usage_park.local_cause_present(sig):
         return None
-    word = _usage_park.soft_fact_from_stream(sig.get("soft_stream"))
+    word = (_usage_park.FACT_THROTTLED if sig.get("codex_limit")
+            else _usage_park.soft_fact_from_stream(sig.get("soft_stream")))
     if word is None:
         return None
     return {"word": word, "detail": provider_wait_detail(sig, word)}
@@ -3154,7 +3164,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                     # effect unless something reads it.
                     _usage_park.note_stream_event(sig["usage_stream"], raw)
                     # The cool-down kinds' own fold, beside the merged one (never replacing it):
-                    # a Claude stream only, so a Codex seat never gets either fact.
+                    # a Claude stream only (a Codex seat's own words are read at its final error, below).
                     soft_status = (_result_api_status(raw)
                                    if isinstance(raw, dict) and raw.get("type") == "result" else None)
                     _usage_park.note_soft_event(sig["soft_stream"], raw, status=soft_status)
@@ -3190,6 +3200,8 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                             # carry an INFRA message (529/rate-limit/5xx/auth), which must NOT
                             # be classed poison (lead verify P1).
                             sig["terminal_text"] = ev.text or sig["terminal_text"]
+                            sig["codex_limit"] = (park_on and cli == "codex" and
+                                                  _CODEX_USAGE_LIMIT.fullmatch(str(ev.text).strip()) is not None)
                     elif ev.type == EventType.TOOL_FINISHED:
                         verb = _bus_command_verb(ev.tool)
                         if verb in _REQUIRED_BUS_WRITE_VERBS:
@@ -3333,7 +3345,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
             if soft is None:
                 return {}
             # No window and no stated reset: a cool-down is a schedule, not a reset time.
-            return {"limit_fact": soft["word"], "limit_provider": _usage_park.PROVIDER_CLAUDE,
+            return {"limit_fact": soft["word"], "limit_provider": cli,
                     "limit_detail": soft["detail"]}
         # This proof is read from Claude's own stream, so it names Claude (never an agent name).
         return {"limit_fact": _usage_park.FACT_USAGE_LIMIT, "limit_window": fact["window"],
