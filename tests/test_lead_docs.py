@@ -64,6 +64,14 @@ def _lead_documents_section(skill: str) -> str:
     return section.replace("python -I -m agenttalk", "agenttalk").replace("python -m agenttalk", "agenttalk")
 
 
+def test_gate_requires_exactly_the_pages_added_by_the_build_hook() -> None:
+    from agenttalk import dev_gate
+
+    assert dev_gate._WHEEL_PAGES == set(hatch_build.LEAD_DOCS), (
+        "Keep dev_gate._WHEEL_PAGES in sync with LEAD_DOCS in hatch_build.py"
+    )
+
+
 def test_the_wheel_carries_the_lead_pages_and_leaves_agenttalks_own_pages_out() -> None:
     """The roles page and the agent manual carry agenttalk's own merge and release steps, and the
     secure-coding standard's own part is agenttalk's; the wheel links to them at the tag instead."""

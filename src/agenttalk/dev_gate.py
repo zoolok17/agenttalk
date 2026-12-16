@@ -3487,12 +3487,12 @@ def _wheel_contract(
     tree = _git(binding.root, ["ls-tree", "-rz", "--name-only", f"{binding.candidate_sha}:src/agenttalk"], binary=True)
     if not isinstance(tree, bytes):
         raise GateBlock("git_failed", "expected binary Git file list")
-    tracked = {os.fsdecode(name) for name in tree.split(b"\0") if name and not name.endswith(b".py")}
+    tracked = {os.fsdecode(name) for name in tree.split(b"\0") if name}
     files = {p.relative_to(installed_package) for p in installed_package.rglob("*") if p.is_file()}
     # Pip compiles installed Python modules. Allow only their own interpreter cache files.
     tag = "cpython-" + interpreter.requested.replace(".", "")
     caches = {p.parent / "__pycache__" / f"{p.stem}.{tag}.pyc" for p in files if p.suffix == ".py"}
-    actual = {p.as_posix() for p in files - caches if p.suffix != ".py"}
+    actual = {p.as_posix() for p in files - caches}
     expected = tracked | _WHEEL_PAGES
     for name in sorted(expected | actual):
         if name not in actual:

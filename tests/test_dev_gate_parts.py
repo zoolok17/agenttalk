@@ -628,7 +628,8 @@ def _run_package(tmp_path, monkeypatch, *, exclude=None, replace=None):
     monkeypatch.setattr(gate, "_platform_label", lambda: "macos")
     result = gate.execute_gate(root=root, ci_leg="macos/3.14", part="package", temp_base=tmp_path / "run",
                                python_overrides={"3.14": Path(sys.executable)})
-    assert (root / "src/agenttalk/knowledge_pack.py").is_file()
+    if exclude:
+        assert (root / "src/agenttalk" / exclude).exists()
     assert result.artifact["execution_scope"] == "ci-pr-leg"
     assert result.artifact["authority"]["ci_aggregate_authoritative"] is False
     checks = {c["id"]: c for c in result.artifact["checks"]}
@@ -656,17 +657,29 @@ def test_installed_package_data_matches_git(tmp_path, monkeypatch, exclude, repl
 
 @pytest.mark.subprocess
 @pytest.mark.skipif(sys.version_info[:2] != (3, 14), reason="the PR package runs on Python 3.14")
+def test_installed_package_requires_late_import(tmp_path, monkeypatch):
+    module = "ovh_gateway_service.py"
+    result, checks = _run_package(tmp_path, monkeypatch, exclude=module)
+    assert checks["wheel-roundtrip-py314"]["status"] == "pass"
+    contract = checks["wheel-contract-py314"]
+    assert result.exit_code == 1 and contract["status"] == "fail", contract["diagnostic"]
+    assert contract["diagnostic"] == f"missing installed resource: {module}"
+
+
+@pytest.mark.subprocess
+@pytest.mark.skipif(sys.version_info[:2] != (3, 14), reason="the PR package runs on Python 3.14")
 @pytest.mark.parametrize("omit", [False, True], ids=["intact", "missing-module"])
 def test_installed_round_trip_needs_the_pack_loader(tmp_path, monkeypatch, omit):
     result, checks = _run_package(tmp_path, monkeypatch, exclude="knowledge_pack.py" if omit else None)
     contract = checks["wheel-contract-py314"]
-    assert contract["status"] == "pass", contract["diagnostic"]
     trip = checks["wheel-roundtrip-py314"]
     assert not any(name.startswith("pytest-") for name in checks)
     if omit:
+        assert contract["status"] == "fail" and "knowledge_pack.py" in contract["diagnostic"]
         assert result.exit_code == 1 and trip["status"] != "pass"
         assert "knowledge_pack" in trip["diagnostic"]
     else:
+        assert contract["status"] == "pass", contract["diagnostic"]
         assert result.exit_code == 0 and trip["status"] == "pass", trip["diagnostic"]
 
 
