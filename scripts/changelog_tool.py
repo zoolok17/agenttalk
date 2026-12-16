@@ -70,7 +70,8 @@ def history_problem(old: bytes, new: bytes) -> str | None:
     repeated = sorted({h for h in found if found.count(h) > 1})
     if repeated:
         return f"released version {repeated[0].decode(errors='replace')} occurs more than once (whatever its date)"
-    if not new.endswith(split(old)[1]):
+    tail = split(old)[1]
+    if not new.endswith(tail) or (tail and len(new) > len(tail) and new[-len(tail) - 1 : -len(tail)] != b"\n"):
         return "the released part of CHANGELOG.md is not the same, byte for byte, as at the merge base"
     return None
 

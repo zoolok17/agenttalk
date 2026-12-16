@@ -418,6 +418,22 @@ def test_released_history_is_checked_even_with_the_label(tmp_path, capsys, log, 
     assert word in capsys.readouterr().err
 
 
+@EOLS
+def test_a_released_heading_cannot_be_hidden_inside_another_line(tmp_path, capsys, eol):
+    old = LOG.replace("\n", eol)
+    changed = old.replace("## [1.0.0]", "### [1.0.0]", 1)
+    assert tool.spacing_problem(changed.encode()) is None
+    repo, merge_base, head = pr(tmp_path, {"CHANGELOG.md": changed}, base({"CHANGELOG.md": old}))
+    assert check(repo, merge_base, head) == 1
+    assert "released part" in capsys.readouterr().err
+
+
+def test_released_tail_at_file_start_and_empty_old_tail_are_allowed():
+    tail = b"## [1.0.0] - 2026-01-01\n\nold\n"
+    assert tool.history_problem(tail, tail) is None
+    assert tool.history_problem(b"no release yet\n", b"new content\n") is None
+
+
 ODD = ["##  [1.0.0]", "##\t[1.0.0]", "   ## [1.0.0]", "##[1.0.0]", "    ## [1.0.0]"]
 EXAMPLES = ["```markdown\n   ## [2.0.0]\n```", "~~~\n   ## [2.0.0]\n~~~", "<!--\n   ## [2.0.0]\n-->"]
 
