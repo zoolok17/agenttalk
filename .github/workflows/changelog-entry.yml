@@ -3,14 +3,18 @@ name: changelog-entry
 # Says whether a pull request brings its own changelog entry file (#285; the rules are in
 # changelog.d/README.md). A workflow of its own, so that adding a label does not start the long tests.
 #
-# The script and the commit it compares with come from the current target branch, never from the pull
-# request. So a pull request cannot pass by changing the check, and one that was opened before the
-# script existed is judged like any other. The pull request's files are read through Git, never run.
+# The script comes from the current target branch, so a pull request that was opened before the script
+# existed is judged like any other, and one that changes the script is judged by the old one. The
+# comparison starts at the target commit GitHub recorded at the last push: it stays right when the
+# target branch moves, or takes the pull request in, while this run waits. The pull request's files are
+# read through Git, never run.
+#
+# Advice, not protection: a pull request can change this workflow file itself.
 
 on:
   pull_request:
     branches: [master]
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]  # edited: the target branch may change
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
@@ -35,10 +39,11 @@ jobs:
           python-version: '3.14'
       - name: Check the changelog entry
         env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           NO_ENTRY: ${{ contains(github.event.pull_request.labels.*.name, 'no changelog') }}
         run: |
           git fetch --quiet --no-tags origin "$HEAD_SHA"
           label=()
           if [ "$NO_ENTRY" = "true" ]; then label=(--label "no changelog"); fi
-          python -I scripts/changelog_tool.py check --base "$(git rev-parse HEAD)" --head "$HEAD_SHA" "${label[@]}"
+          python -I scripts/changelog_tool.py check --base "$BASE_SHA" --head "$HEAD_SHA" "${label[@]}"

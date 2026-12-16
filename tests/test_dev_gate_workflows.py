@@ -751,6 +751,7 @@ def test_scope_shell_uses_the_base_copy_or_runs_full_checks(tmp_path, base_has_c
 @pytest.mark.parametrize(("change", "label", "passes"), [
     ("entry", False, True), ("nothing", False, False), ("nothing", True, True),
     ("own script that always passes", False, False), ("entry, opened before the script", False, True),
+    ("entry, merged while the run waits", False, True),
 ])
 def test_changelog_entry_shell_judges_with_the_target_branchs_script(tmp_path, change, label, passes):
     def git(*args, repo):
@@ -772,6 +773,7 @@ def test_changelog_entry_shell_judges_with_the_target_branchs_script(tmp_path, c
     before = git("rev-parse", "HEAD", repo=origin)
     save("scripts/changelog_tool.py", Path("scripts/changelog_tool.py").read_text(encoding="utf-8"), origin)
     git("checkout", "-q", "--detach", before if "before" in change else "master", repo=origin)
+    base = git("rev-parse", "HEAD", repo=origin)
     save("code.py", "change\n", origin)
     if change.startswith("entry"):
         save("changelog.d/1-x.fixed.md", "- **New.** text\n", origin)
@@ -779,19 +781,26 @@ def test_changelog_entry_shell_judges_with_the_target_branchs_script(tmp_path, c
         save("scripts/changelog_tool.py", "", origin)
     head = git("rev-parse", "HEAD", repo=origin)
     git("checkout", "-q", "master", repo=origin)
+    if "merged" in change:
+        git("merge", "-q", "--ff-only", head, repo=origin)
     git("clone", "-q", str(origin), str(work), repo=tmp_path)
 
     workflow = Path(".github/workflows/changelog-entry.yml").read_text(encoding="utf-8")
     script = textwrap.dedent(workflow.split("        run: |\n")[1])
-    env = {**os.environ, "HEAD_SHA": head, "NO_ENTRY": str(label).lower()}
+    env = {**os.environ, "BASE_SHA": base, "HEAD_SHA": head, "NO_ENTRY": str(label).lower()}
     result = subprocess.run([_bash(), "--noprofile", "--norc", "-e", "-c", script],
                             cwd=work, env=env, capture_output=True, timeout=60)
     assert result.returncode == (0 if passes else 1), result.stderr
     assert b"changelog check: " + (b"ok" if passes else b"failed") in result.stdout
 
 
-def test_changelog_entry_workflow_runs_nothing_from_the_pull_request():
+def test_changelog_entry_workflow_hears_every_change_and_runs_nothing_from_the_pull_request():
     workflow = Path(".github/workflows/changelog-entry.yml").read_text(encoding="utf-8")
+    assert "types: [opened, synchronize, reopened, edited, labeled, unlabeled]" in workflow
+    event = "${{ github.event.pull_request."
+    assert workflow.split("        env:\n")[1].split("        run: |\n")[0].splitlines() == [
+        f"          BASE_SHA: {event}base.sha }}}}", f"          HEAD_SHA: {event}head.sha }}}}",
+        "          NO_ENTRY: ${{ contains(github.event.pull_request.labels.*.name, 'no changelog') }}"]
     assert "pull_request_target" not in workflow and "secrets." not in workflow
     assert "ref: ${{ github.event.pull_request.base.ref }}" in workflow
     assert "permissions:\n  contents: read\n" in workflow and "persist-credentials: false" in workflow
