@@ -34,6 +34,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A damaged lane record is kept intact during delivery recovery (#996).** Before, a late change to its ID could be silently undone or move delivery evidence. Now the operation refuses the damaged record before changing it or moving the evidence, so a person can repair the record and retry.
 
+- **The gateway recognises its own scheduled task when `USERDOMAIN` is not set (#1077).** Before, to name the
+  Windows account that owns the task, the gateway used `USERDOMAIN` and `USERNAME`, and wrote `.\<user>` when
+  `USERDOMAIN` was missing, for example when a launcher passed only a short list of settings. Windows cannot turn
+  that name into an account, so gateway start and status could treat the product's own task as someone else's. Now,
+  on Windows, when `USERDOMAIN` is missing or empty, the gateway asks Windows which account it runs as, which is
+  right for a local and a domain account alike. If that question cannot be asked or gets no answer (for example the Windows
+  library that answers it cannot be loaded), the gateway uses the bare user name, which Windows looks up itself.
+  Whenever `USERDOMAIN` is missing or empty, the task counts as the product's own only when Windows can give the
+  account id (SID) of both names and they are equal; equal-looking names alone are not enough, and an unknown id
+  means "not ours". `gateway status` now compares the saved owner by account id too, so the same account written
+  differently (for example in other letter case, or saved without `USERDOMAIN` and read with it) is accepted. It
+  asks Windows for the account ids when the two names differ, or when `USERDOMAIN` is missing or empty; the checks
+  on all other saved details are unchanged. When `USERDOMAIN` is set, the account name is built as before; on other
+  systems nothing changes.
+  Technical: `_current_account` (`GetUserNameExW`, `NameSamCompatible`), `_principal_matches`, `task_xml_matches`
+  and `gateway_status` in `src/agenttalk/ovh_gateway_service.py`; a loader `OSError` or a missing entry point
+  (`AttributeError`) takes the bare-name fallback.
+
+- **A seat whose output agenttalk cannot read now says so, and the brief's manual route no longer treats a growing
+  log as proof that a seat works (#1004).** Before, a wrapped turn whose assistant printed nothing agenttalk
+  recognised left an empty log and no explanation, and the manual route of the setup brief told the lead to judge
+  a seat stuck or working by whether its log kept growing. Now the wrapper writes one line to the seat's error log
+  the first time a turn ends with no recognised events, naming the assistant and asking to check that its version
+  is supported; a failure to write that line never ends the turn. The manual route says what the wizard already
+  said: `status` shows that a seat is alive, and a fresh question answered under its name shows that it works.
+  Technical: `make_drive` in `src/agenttalk/wrapper/run.py`; tests in `tests/test_wrapper_log_1004.py`.
+
+- **Two Windows tests no longer fail on a slow start or a short list of settings (#1075).** Before, one test gave a
+  starting child process only 5 seconds, which a busy or freshly started Windows machine can miss, and the gateway
+  test built the expected owner of the scheduled task from `USERDOMAIN`, which is not always set. Now the child gets
+  the same start-up allowance as the other tests, and the expected owner comes from Windows itself (`whoami`). A
+  separate test still checks the default account when `USERDOMAIN` is missing. Nothing changes for users; only the
+  tests changed. Technical: `tests/test_checkpoint.py`, `tests/test_ovh_gateway_service.py`.
+
+- **The console heartbeat test skips when Node.js is not installed (#1046).** Before, on a machine without `node`,
+  that one test failed while its neighbouring console tests skipped. Now it skips too, with the reason. Nothing changes
+  for users; only the test changed. Technical: `tests/test_web.py`.
+
+- **A failing test no longer prints the values of your environment settings when it shows the environment (#1097).**
+  Before, a test failure that displayed the live environment printed every setting with its value, which could
+  expose a secret in a test log. Now it shows only the names. This covers the case seen in a real log; a copy of the
+  environment, lists made from it (such as `list(os.environ.items())`), a comparison with another dictionary, values
+  a test prints itself and the document-read guard's own message are not covered. Nothing changes for users; only the test setup changed. Technical: `pytest_configure` and
+  `pytest_unconfigure` in `tests/conftest.py`; test in `tests/test_environment_names.py`.
+
 - **Completed work-tagged tasks need a fresh request id when asked again (#1069).** Before, asking the same member
   again with the same id left the board and threads in conflict. Now the send is refused; send a new task with a fresh
   id for the same work item. This also applies after a declined answer, a verdict without a status, or an answer that
