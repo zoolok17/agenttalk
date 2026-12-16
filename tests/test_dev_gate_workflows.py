@@ -746,3 +746,53 @@ def test_scope_shell_uses_the_base_copy_or_runs_full_checks(tmp_path, base_has_c
     subprocess.run([_bash(), "--noprofile", "--norc", "-e", "-c", script],
                    cwd=tmp_path, env=env, capture_output=True, timeout=30, check=True)
     assert (runner / "output").read_text().strip() == f"docs_only={str(base_has_classifier).lower()}"
+
+
+@pytest.mark.parametrize(("change", "label", "passes"), [
+    ("entry", False, True), ("nothing", False, False), ("nothing", True, True),
+    ("own script that always passes", False, False), ("entry, opened before the script", False, True),
+])
+def test_changelog_entry_shell_judges_with_the_target_branchs_script(tmp_path, change, label, passes):
+    def git(*args, repo):
+        identity = ("-c", "user.name=Synthetic Author", "-c", "user.email=synthetic@example.invalid", "-c", "gc.auto=0")
+        return subprocess.check_output(["git", "-C", str(repo), *identity, *args], timeout=30).decode().strip()
+
+    def save(name, text, repo):
+        (repo / name).parent.mkdir(exist_ok=True)
+        (repo / name).write_text(text, encoding="utf-8", newline="\n")
+        git("add", ".", repo=repo)
+        git("commit", "-qm", name, repo=repo)
+
+    origin, work = tmp_path / "origin", tmp_path / "work"
+    origin.mkdir()
+    git("init", "-q", "-b", "master", repo=origin)
+    git("config", "uploadpack.allowAnySHA1InWant", "true", repo=origin)  # GitHub serves a pull request's commit by ID
+    log = "# Changelog\n\n## [Unreleased]\n\n## [1.0.0] - 2026-01-01\n\n### Fixed\n\n- **Shipped.** text\n"
+    save("CHANGELOG.md", log, origin)
+    before = git("rev-parse", "HEAD", repo=origin)
+    save("scripts/changelog_tool.py", Path("scripts/changelog_tool.py").read_text(encoding="utf-8"), origin)
+    git("checkout", "-q", "--detach", before if "before" in change else "master", repo=origin)
+    save("code.py", "change\n", origin)
+    if change.startswith("entry"):
+        save("changelog.d/1-x.fixed.md", "- **New.** text\n", origin)
+    if change.startswith("own script"):
+        save("scripts/changelog_tool.py", "", origin)
+    head = git("rev-parse", "HEAD", repo=origin)
+    git("checkout", "-q", "master", repo=origin)
+    git("clone", "-q", str(origin), str(work), repo=tmp_path)
+
+    workflow = Path(".github/workflows/changelog-entry.yml").read_text(encoding="utf-8")
+    script = textwrap.dedent(workflow.split("        run: |\n")[1])
+    env = {**os.environ, "HEAD_SHA": head, "NO_ENTRY": str(label).lower()}
+    result = subprocess.run([_bash(), "--noprofile", "--norc", "-e", "-c", script],
+                            cwd=work, env=env, capture_output=True, timeout=60)
+    assert result.returncode == (0 if passes else 1), result.stderr
+    assert b"changelog check: " + (b"ok" if passes else b"failed") in result.stdout
+
+
+def test_changelog_entry_workflow_runs_nothing_from_the_pull_request():
+    workflow = Path(".github/workflows/changelog-entry.yml").read_text(encoding="utf-8")
+    assert "pull_request_target" not in workflow and "secrets." not in workflow
+    assert "ref: ${{ github.event.pull_request.base.ref }}" in workflow
+    assert "permissions:\n  contents: read\n" in workflow and "persist-credentials: false" in workflow
+    assert "${{" not in workflow.split("        run: |\n")[1]

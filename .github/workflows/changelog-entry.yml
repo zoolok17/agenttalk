@@ -1,0 +1,44 @@
+name: changelog-entry
+
+# Says whether a pull request brings its own changelog entry file (#285; the rules are in
+# changelog.d/README.md). A workflow of its own, so that adding a label does not start the long tests.
+#
+# The script and the commit it compares with come from the current target branch, never from the pull
+# request. So a pull request cannot pass by changing the check, and one that was opened before the
+# script existed is judged like any other. The pull request's files are read through Git, never run.
+
+on:
+  pull_request:
+    branches: [master]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  entry:
+    name: changelog entry
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Check the changelog entry
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          NO_ENTRY: ${{ contains(github.event.pull_request.labels.*.name, 'no changelog') }}
+        run: |
+          git fetch --quiet --no-tags origin "$HEAD_SHA"
+          label=()
+          if [ "$NO_ENTRY" = "true" ]; then label=(--label "no changelog"); fi
+          python -I scripts/changelog_tool.py check --base "$(git rev-parse HEAD)" --head "$HEAD_SHA" "${label[@]}"
