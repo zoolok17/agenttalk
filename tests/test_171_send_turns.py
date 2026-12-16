@@ -73,6 +73,33 @@ def test_a_send_under_another_store_lock_keeps_the_single_wait(tmp_path, monkeyp
     assert waits == ["lost"]
 
 
+def test_one_failed_wait_is_described_as_one_try(tmp_path, monkeypatch):
+    store = _store(tmp_path)
+    _unlucky(monkeypatch, store, lost=99)
+    with store.config_lock(), pytest.raises(LockContention, match=r"in 1 try;"):
+        store.send(sender="alpha", recipient="beta", body="hello")
+
+
+def test_quiet_duration_follows_the_number_of_waits(tmp_path, monkeypatch):
+    store = _store(tmp_path)
+    monkeypatch.setattr(store_mod, "_SEND_LOCK_QUIET_WINDOWS", 3)
+    _unlucky(monkeypatch, store, lost=99, others_move=False)
+    with pytest.raises(LockContention, match=r"nothing moved for 30 seconds"):
+        store.send(sender="alpha", recipient="beta", body="hello")
+
+
+def test_reset_help_explains_both_send_waits(capsys):
+    from agenttalk.cli import main
+
+    with pytest.raises(SystemExit) as exc:
+        main(["reset", "--help"])
+    assert exc.value.code == 0
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert "two quiet 10-second waits" in help_text
+    assert "up to 60 seconds" in help_text
+    assert "waits longer than 10 seconds fails" not in help_text
+
+
 def test_contention_inside_the_send_is_not_retried(tmp_path, monkeypatch):
     store = _store(tmp_path)
     waits = _unlucky(monkeypatch, store, lost=0)

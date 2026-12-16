@@ -518,6 +518,7 @@ def _release_file_lock(fd: int) -> None:
 
 _SEND_LOCK_WINDOWS = 6
 _SEND_LOCK_QUIET_WINDOWS = 2  # A brief disk freeze can stop every sender from completing a turn.
+_RETIREMENT_LOCK_TIMEOUT = 10.0
 _TURN_MARK_OFFSET = 1  # The first byte is locked and cannot be read by another Windows handle.
 
 
@@ -2466,7 +2467,7 @@ class Store:
         )
 
     @contextlib.contextmanager
-    def _retirement_lock(self, *, timeout: float = 10.0, poll: float = 0.005):
+    def _retirement_lock(self, *, timeout: float = _RETIREMENT_LOCK_TIMEOUT, poll: float = 0.005):
         """Serialize roster retirement against final message publication.
 
         This is a persistent OS-lock inode, so sends pay no per-message marker
@@ -2515,9 +2516,10 @@ class Store:
                     if quiet == _SEND_LOCK_QUIET_WINDOWS or window == windows:
                         status = "other senders got through" if moved else "no other sender got through"
                         if quiet == _SEND_LOCK_QUIET_WINDOWS:
-                            status += "; nothing moved for 20 seconds"
+                            status += f"; nothing moved for {_SEND_LOCK_QUIET_WINDOWS * _RETIREMENT_LOCK_TIMEOUT:g} seconds"
                         raise LockContention(
-                            f"{exc}; waited {time.monotonic() - began:.1f} seconds in {window} tries; "
+                            f"{exc}; waited {time.monotonic() - began:.1f} seconds in {window} "
+                            f"{'try' if window == 1 else 'tries'}; "
                             f"{status}; nothing was published. Send it again.",
                             what=exc.what, lock_file=exc.lock_file,
                         ) from None
