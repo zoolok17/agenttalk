@@ -57,7 +57,9 @@ def _parse(meta):
                   "policy": policy if any(v is not None for v in policy) else None}
 
 
-def _request(rid, copies, responses, running, descends, parse=True):
+def _request(rid, copies, responses, running, descends, parse=True, *, history=None):
+    from agenttalk import tagged_reask
+
     first, meta = copies[0], copies[0].meta
     openers = sorted(c.id for c in copies)
     req = {"request_id": rid, "kind": first.kind, "requester": first.sender, "openers": openers,
@@ -65,9 +67,9 @@ def _request(rid, copies, responses, running, descends, parse=True):
            "work_item": meta.get("work_item") if isinstance(meta.get("work_item"), str) else None,
            "stage": None, "cycle": None, "round": None, "head": None, "supersedes": None,
            "external": False, "policy": None, "disagreement": None}
-    if (any(work_tags.opener_fields(c) != work_tags.opener_fields(first) for c in copies)
-            or len({c.recipient for c in copies}) != len(copies)):
-        req["issues"].append(("ambiguous fan-out openers", openers))
+    if not work_tags.one_dispatch(copies):
+        evidence = tagged_reask.ambiguous(copies + responses, history=history)
+        req["issues"].append((tagged_reask.WARNING, evidence) if evidence else ("ambiguous fan-out openers", openers))
     if not parse:
         return req
     try:
@@ -87,6 +89,10 @@ def _request(rid, copies, responses, running, descends, parse=True):
               "verdict": None, "issue": None, "accepted": False, "holds": [], "hold_heads": {}, "hold_open": False,
               "running": (copy.recipient, rid) in running, "reply": None,
               "vendor": vendors.get(copy.recipient, "unverified")}
+        if any(reason == tagged_reask.WARNING and copy.id in ids for reason, ids in req["issues"]):
+            ob["state"] = "unknown"
+            req["obligations"].append(ob)
+            continue
         terminal = []
         for reply in responses:
             event = None if reply.kind == "rescind" else _classify_event(
@@ -258,7 +264,7 @@ def _audit_one(m, by_id, parent, openers, responses, flag):
             flag(m, str(exc))
     elif m.kind in work_tags.REPLIES or m.kind == "rescind":
         anchor = by_id.get(anchor_id)
-        request = rid or (anchor.meta.get("request_id") if anchor is not None else None)
+        request = work_tags.answer_request(meta, anchor)
         copies = openers.get(request) if isinstance(request, str) else None
         if copies is None:
             flag(m, MISSING)
@@ -326,7 +332,7 @@ def _reduce(messages, lead, incidents, integrated, running, checks):
     grouped, legacy, detached = {}, [], []
     for rid, copies in openers.items():
         try:
-            req = _request(rid, copies, responses.get(rid, []), running, descends)
+            req = _request(rid, copies, responses.get(rid, []), running, descends, history=messages)
         except Exception as exc:  # noqa: BLE001 - totality: the request's item becomes Unknown
             req = _request(rid, copies, [], frozenset(), lambda later, earlier: False, parse=False)
             req["issues"].append((f"{FAULT} ({type(exc).__name__})", req["openers"]))
