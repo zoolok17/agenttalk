@@ -367,6 +367,16 @@ NEUTRAL = {"x.txt": "1"}
 LABEL = ["--label", "no changelog"]
 
 
+@EOLS
+def test_a_new_entry_with_an_existing_pending_body_fails_check(tmp_path, capsys, eol):
+    original = "changelog.d/5-a.fixed.md"
+    duplicate = "changelog.d/6-b.added.md"
+    repo, merge_base, head = pr(tmp_path, {duplicate: body(5).replace("\n", eol)}, base({original: body(5)}))
+    assert check(repo, merge_base, head) == 1
+    err = capsys.readouterr().err
+    assert original in err and duplicate in err
+
+
 @pytest.mark.parametrize(
     "files, extra, code",
     [
@@ -503,6 +513,28 @@ def test_an_entry_only_head_left_behind_by_an_unrelated_release_has_no_interacti
     repo, merge_base, head = stale(tmp_path, {"CHANGELOG.md": released(body(9))})
     assert check(repo, merge_base, head, "--against", "main") == 0
     assert "no interaction" in capsys.readouterr().out
+
+
+def test_a_reader_renamed_out_of_tests_on_master_denies_the_exemption(tmp_path, capsys):
+    repo, merge_base, head = stale(tmp_path, {"x.txt": "1"})
+    (repo / "archived").mkdir()
+    sh(repo, "mv", "tests/test_x.py", "archived/reader.py")
+    commit(repo, "move reader")
+    assert check(repo, merge_base, head, "--against", "main") == 1
+    assert "tests/test_x.py" in capsys.readouterr().err
+
+
+def test_a_reader_renamed_into_entry_directory_in_the_head_denies_the_exemption(tmp_path, capsys):
+    repo, merge_base, _ = pr(
+        tmp_path, {"changelog.d/7-entry.fixed.md": body(7)}, base({"tests/test_x.py": body(6)})
+    )
+    sh(repo, "mv", "tests/test_x.py", "changelog.d/6-reader.fixed.md")
+    head = commit(repo, "move reader")
+    sh(repo, "switch", "-q", "main")
+    put(repo, "x.txt", "1")
+    commit(repo, "master moves on")
+    assert check(repo, merge_base, head, "--against", "main") == 1
+    assert "head changes more" in capsys.readouterr().err
 
 
 def test_a_head_that_changes_a_released_section_never_gets_the_exemption(tmp_path):
