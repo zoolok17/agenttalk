@@ -20,6 +20,11 @@ LOG = (
 EOLS = pytest.mark.parametrize("eol", ["\n", "\r\n"])
 
 
+def test_entry_files_are_committed_with_lf_line_endings():
+    lines = (ROOT / ".gitattributes").read_text(encoding="utf-8").splitlines()
+    assert "changelog.d/*.md text eol=lf" in lines
+
+
 @pytest.fixture(autouse=True)
 def _hermetic(tmp_path, monkeypatch):
     home = tmp_path / "home"
@@ -430,6 +435,24 @@ def test_a_pull_request_that_is_not_a_release_must_not_edit_unreleased(tmp_path,
     repo, merge_base, head = pr(tmp_path, {"CHANGELOG.md": changed, "changelog.d/5-a.fixed.md": body(5)})
     assert check(repo, merge_base, head) == 1
     assert "[Unreleased] was changed" in capsys.readouterr().err
+
+
+def test_old_style_entry_merged_cleanly_into_new_release_is_refused(tmp_path, capsys):
+    repo = make(tmp_path, base({"changelog.d/9-a.fixed.md": body(9)}))
+    sh(repo, "switch", "-q", "-c", "old-style")
+    new_entry = "- **Late (#3).** late\n"
+    put(repo, "CHANGELOG.md", LOG.replace("- **Old (#1).** old\n", "- **Old (#1).** old\n" + new_entry))
+    commit(repo, "old-style entry")
+    sh(repo, "switch", "-q", "main")
+    assert gather(repo) == 0
+    release_head = commit(repo, "cut release")
+    sh(repo, "switch", "-q", "old-style")
+    sh(repo, "merge", "--no-edit", "main")  # This is a real clean merge, not a fabricated changelog.
+    head = sh(repo, "rev-parse", "HEAD")
+    log = (repo / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert log.index("## [2.0.0]") < log.index(new_entry) < log.index("## [1.0.0]")
+    assert check(repo, release_head, head, *LABEL) == 1
+    assert "released part" in capsys.readouterr().err
 
 
 def test_the_check_reads_labels_and_ids_only_from_the_event_file(tmp_path, monkeypatch):

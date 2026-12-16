@@ -2,3 +2,4 @@
 tests/golden/*.json text eol=lf
 tests/golden/*.golden text eol=lf
 locks/**/*.txt text eol=lf
+changelog.d/*.md text eol=lf
