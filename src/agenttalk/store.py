@@ -3928,15 +3928,17 @@ class Store:
         if kind not in work_tags.OPENERS or not bid or not rid:
             return
 
-        history = self.valid_messages()
-        if any(reason.startswith("cannot read file:") for _, _, reason in getattr(history, "raw_scan", ((), ()))[1]):
+        for retry in (True, False):
             history = self.valid_messages()
-            if any(reason.startswith("cannot read file:")
-                   for _, _, reason in getattr(history, "raw_scan", ((), ()))[1]):
-                raise ValueError("Cannot check whether this broadcast was cancelled; nothing was published.")
-        group = [m for m in history if m.meta.get("request_id") == rid]
-        first = min((m for m in group if m.kind == kind and m.sender == sender and m.meta.get("broadcast_id") == bid),
-                    key=lambda m: m.id, default=None)
+            group = [m for m in history if m.meta.get("request_id") == rid]
+            first = min((m for m in group if m.kind == kind and m.sender == sender
+                         and m.meta.get("broadcast_id") == bid), key=lambda m: m.id, default=None)
+            unread = [p.stem for p, _, reason in history.raw_scan[1] if reason.startswith("cannot read file:")]
+            if not unread:
+                break
+            if not retry and first is not None and max(unread) > first.id:
+                raise ValueError(
+                    f"Cannot check whether this broadcast was cancelled; unreadable {max(unread)}.json; copy not sent.")
         rescind = _threads._find_superseding_rescind(group, sender, first.id) if first is not None else None
         if rescind is not None:
             raise CancelledBroadcastRefused(
