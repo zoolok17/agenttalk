@@ -5,6 +5,7 @@ import copy
 import json
 import shutil
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,7 +16,7 @@ from agenttalk import dev_gate as gate
 from agenttalk.cli import build_parser, cmd_dev_gate
 from test_dev_gate import _binding, _ci_inputs, _gate_repo, _git, _leg_artifact, _manifest
 from test_dev_gate_groups import LISTED_GROUPS
-from test_lead_docs import _require_build_tools
+from test_lead_docs import _require_build_tools, hatch_build
 
 PARTS = [
     "source-a",
@@ -607,10 +608,19 @@ def test_old_base_rejects_new_pr_inputs(tmp_path, monkeypatch, pr_parts):
 
 def _run_package(tmp_path, monkeypatch, *, exclude=None, replace=None):
     _require_build_tools()
+    # Each case builds a repository and installs the wheel. Release both before the next case.
+    with tempfile.TemporaryDirectory(dir=tmp_path) as folder:
+        return _check_package(Path(folder), monkeypatch, exclude, replace)
+
+
+def _check_package(tmp_path, monkeypatch, exclude, replace):
     root = _gate_repo(tmp_path)
-    for name in ("src", "docs"):
-        shutil.copytree(name, root / name, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
-    for name in ("README.md", "dev-gate-requirements.txt", "hatch_build.py"):
+    shutil.copytree("src", root / "src", dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
+    # The source archive requires a few pages that the wheel does not ship.
+    required = _manifest()["checks"]["package-build"]["required_sdist_paths"]
+    pages = set(hatch_build.LEAD_DOCS).union(path for path in required if path.startswith("docs/"))
+    for name in ("README.md", "dev-gate-requirements.txt", "hatch_build.py", *sorted(pages)):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(name, root / name)
     project = Path("pyproject.toml").read_text(encoding="utf-8")
     if exclude:
