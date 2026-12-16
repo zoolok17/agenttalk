@@ -1578,8 +1578,8 @@ warning: it always counts as needing attention, is never "All quiet" or "not for
   existing retries and the config-blocked park do. Stop the wrapper or skip the message.
 - Only the standard wrapper path parks. A seat under a commit-gate policy that owes an answer, and
   the one-shot reviewer launches, behave as before.
-- Claude only. A Codex usage limit or overload keeps today's behaviour for now. For a Claude seat,
-  an overload (HTTP 529) and a suspected limit now cool down instead (see the next section).
+- Claude only. An overload (HTTP 529), a suspected limit, and a Codex seat that is out of allowance
+  cool down instead (see the next section).
 - The notice is not exactly-once: a crash between sending it and recording it can repeat one
   notice (the same thread). An unrouted notice is tried at most four times, 15 minutes apart;
   `agenttalk doctor` lists it.
@@ -1683,6 +1683,11 @@ switch controls it together with the usage-limit park above.
 - **Overloaded.** The first two failures are retried after the loop's usual short back-off, the way any
   ordinary failure is (these are counted normally). A third failure in a row starts the cool-down.
 - **Throttled.** The first failure starts the cool-down; there is no quick retry.
+- **A Codex seat that is out of allowance.** Codex says "You've hit your usage limit.", usually followed
+  by a second sentence that depends on the account and says when to try again (the exact texts are under
+  "What counts" below). The first such failure starts the same cool-down as "throttled". When the
+  allowance is back, the seat does the waiting message by itself, up to 60 minutes later; nobody has to
+  send it again.
 
 **What you will notice**
 
@@ -1728,13 +1733,46 @@ a cool-down is then driven as before, and its attempts and time stay out of its 
 
 **What counts.** Only structured proof from the seat's own output counts, and a later successful result
 cancels it (the order of the stream decides): a `429` error result, a `529` error result, or a
-`rate_limit_event` whose status is not `allowed` or `allowed_warning`. Message text never decides
-anything, and `allowed_warning` is harmless on its own. A usage limit that the stream proves (the park above)
-is decided first and is unchanged.
+`rate_limit_event` whose status is not `allowed` or `allowed_warning`. A Claude seat's message text never
+decides anything, and `allowed_warning` is harmless on its own. For a Codex seat the one thing that counts is
+Codex's own final error, and only when its whole text is one of the sentences below. An error that quotes
+one of them, or adds anything to it, is handled as any failure. A usage limit that the stream proves (the
+park above) is decided first and is unchanged.
+
+The whole text must be "You've hit your usage limit.", either alone or followed by exactly one of these:
+
+| Account | Second sentence |
+|---|---|
+| Plus | `Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again <when>.` |
+| Pro | `Visit https://chatgpt.com/settings/usage to purchase more credits or try again <when>.` (also with the older address `https://chatgpt.com/codex/settings/usage`) |
+| Team, business and some enterprise plans | `To get more access now, send a request to your admin or try again <when>.` |
+| Free and Go | `Upgrade to Plus to continue using Codex (https://chatgpt.com/explore/plus), or try again <when>.` |
+| Other enterprise plans, Edu, or a plan Codex does not know | `Try again <when>.` |
+
+`<when>` is `later`, a time such as `at 10:23 AM`, or a date and time such as `at Dec 12th, 2026 10:23 AM`.
+Only times in exactly this form count (short English month names, days 1 to 31, years 2000 to 2099).
+Capital letters count; the apostrophe may be straight or curly.
 
 **Limits to know**
 
-- Claude only. A Codex seat keeps today's behaviour.
+- **Two kinds of seat do not wait.** One-time launches (`wrap --one-shot`), and seats under a commit-gate
+  policy (the policy that enforces replies) for a message that owes an answer, behave as before, for Claude
+  and for Codex.
+- **For Codex, only the sentences listed above count.** Any other Codex error keeps its earlier behaviour:
+  the message is retried quickly and can end up in the dead letters. That includes a limit notice with a
+  promotion text that Codex's server puts in, a limit for one model only ("... for <model>. Switch to
+  another model now, ..."), a workspace that is out of credits or over its spend cap, and any wording that
+  Codex changes later. The list follows Codex's public source of December 2026; Codex gives no error code
+  or type next to the text. The seat shows its next try, not the time Codex names, and the notice does not
+  say that the seat is a Codex seat.
+- **A Codex error that is not in the list leaves one line in the seat's error log**, so that a new wording
+  is noticed early. The line holds no word of the error. It reads "Codex error not in the usage-limit list
+  (wording 1a2b3c4d, 87 characters)": a short check code and the length of the text. The line is written
+  once per wording while the wrapper runs. The same wording gives the same code, also after a restart; times,
+  numbers, e-mail addresses and links do not change it, but a name in the text does. The code cannot be
+  turned back into the text; somebody who already guesses the whole wording can check the guess. Take the
+  exact sentence from Codex's public source, or from the seat's own Codex session file (its last
+  `task_complete` record). Nothing is written when the wait is switched off.
 - **A cool-down is not published in the marker.** The version-1 marker file above is written for a
   proven usage limit only; a cool-down is carried by `status --json` and the other readers.
 - **A hand-edited or damaged attempt record is only partly detected.** The wrapper checks that a value
@@ -1743,9 +1781,10 @@ is decided first and is unchanged.
   `cooldown_step` shortens or lengthens a wait within the schedule's 15, 30 or 60 minutes; a plausible
   future `wake_epoch` can delay a try within the accepted 62-minute window (the longest wait plus a two-minute margin); a changed "already used" marker can
   cause one extra try or hide an unused retry.
-- A message that keeps meeting a suspected limit is never thrown away: it is tried every hour for as long
-  as it takes, and the messages behind it wait. It is visible in every screen, and `agenttalk doctor`
-  warns after 24 hours (counted from the start of the whole wait, also across a change of kind).
+- The wait has no outer limit yet (that is a later change). A message that keeps meeting a suspected limit
+  is never thrown away: it is tried every hour for as long as it takes, and the messages behind it wait.
+  It is visible in every screen, and `agenttalk doctor` warns after 24 hours (counted from the start of
+  the whole wait, also across a change of kind).
 - The quick retries of an overload are real attempts: a message that already has 19 eligible attempts
   reaches the 20-attempt escalation with the first, and one with 98 eligible attempts and four eligible
   hours reaches the disposal with the second. The promise of no disposal starts when the cool-down starts.
