@@ -351,6 +351,7 @@ def _whole_leg_artifact(manifest: dict, leg: str, *, status: str = "pass") -> di
                 "path": str((Path.cwd() / "dist" / "agenttalk.whl").resolve()),
                 "filename": "agenttalk.whl",
                 "sha256": "7" * 64,
+                "content_sha256": "a" * 64,
                 "size_bytes": 1,
             },
             **(
