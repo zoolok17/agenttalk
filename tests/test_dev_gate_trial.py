@@ -144,9 +144,7 @@ def test_bad_or_incomplete_proofs_block(tmp_path, manifest, context, damage):
 
 def inputs(manifest, context):
     artifacts, jobs = [], []
-    for leg in gate.expected_ci_legs(manifest):
-        if not leg.startswith("windows/"):
-            continue
+    for leg in ("windows/3.10", "windows/3.11", "windows/3.12", "windows/3.13"):
         for mode in trial.MODES:
             artifacts.append({"id": len(artifacts) + 1, "name": trial.artifact_name(context, leg, mode),
                               "expired": False, "workflow_run": {"id": 42}, "digest": "sha256:" + "a" * 64})

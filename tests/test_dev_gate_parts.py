@@ -111,12 +111,12 @@ def test_a_part_exists_only_for_a_declared_windows_leg(leg, part, scope):
 
 def test_expected_inputs_are_every_leg_and_every_windows_part_in_order():
     inputs = gate.expected_ci_inputs(_manifest())
-    assert len(inputs) == 4 * 2 + 4 * 10 + 4 * 2
+    assert len(inputs) == 5 * (2 + 10 + 2)
     assert inputs[:4] == [
         ("linux/3.10", "source"), ("linux/3.10", "wheel"),
         ("linux/3.11", "source"), ("linux/3.11", "wheel"),
     ]
-    assert [gate.ci_input_label(leg, part) for leg, part in inputs][8:18] == [f"windows/3.10/{part}" for part in PARTS]
+    assert [gate.ci_input_label(leg, part) for leg, part in inputs][10:20] == [f"windows/3.10/{part}" for part in PARTS]
 
 
 # --- one part's evidence
@@ -338,7 +338,10 @@ def _write_inputs(tmp_path, manifest, artifacts):
     return inputs
 
 
-@pytest.mark.parametrize("case", ["every-part", "duplicate-part", "missing-part"])
+@pytest.mark.parametrize("case", [
+    "every-part", "duplicate-part", "missing-part", "missing-310", "schedule", "rollout",
+    "pr-complete", "pr-missing", "pr-wrong", "pr-extra",
+])
 def test_execute_aggregate_reads_one_file_per_part(tmp_path, monkeypatch, case):
     manifest = gate.validate_manifest(_manifest())
     candidate = tmp_path / "candidate"
@@ -351,22 +354,40 @@ def test_execute_aggregate_reads_one_file_per_part(tmp_path, monkeypatch, case):
     # Synthetic artifacts have no sibling log files; keep the real schema checks.
     monkeypatch.setattr(gate, "validate_run_artifact", lambda artifact, manifest, **_: validate(artifact, manifest))
     artifacts = _ci_inputs(manifest)
-    if case == "duplicate-part":
+    pr = case.startswith("pr-")
+    event = "pull_request" if pr or case == "rollout" else "schedule" if case == "schedule" else "push"
+    monkeypatch.setenv("GITHUB_EVENT_NAME", event)
+    monkeypatch.setenv("AGENTTALK_DEV_GATE_PR_ONLY", "true" if pr or case == "missing-310" else "false")
+    if pr and case != "pr-extra":
+        version = "3.12" if case == "pr-wrong" else "3.14"
+        artifacts = [a for a in artifacts if a["ci_leg"].endswith("/" + version)]
+    if case == "pr-missing":
+        artifacts = [a for a in artifacts if (a["ci_leg"], a["part"]) != ("windows/3.14", "wheel-e")]
+    elif case == "missing-310":
+        artifacts = [a for a in artifacts if not a["ci_leg"].endswith("/3.10")]
+    elif case == "duplicate-part":
         artifacts.append(copy.deepcopy(_part(artifacts, "windows/3.11", "source-a")))
     elif case == "missing-part":
         artifacts.remove(_part(artifacts, "windows/3.11", "source-a"))
     result = gate.execute_aggregate(
         root=candidate, input_root=_write_inputs(tmp_path, manifest, artifacts), temp_base=tmp_path / "out"
     )
-    if case == "every-part":
+    if case in {"every-part", "pr-complete", "schedule", "rollout"}:
         assert result.exit_code == 0 and result.artifact["verdict"] == "pass"
-        assert len(result.artifact["legs"]) == 56
+        assert len(result.artifact["legs"]) == (14 if pr else 70)
+        assert result.artifact["authority"]["ci_aggregate_authoritative"] is (not pr)
+        if pr:
+            with pytest.raises(gate.GateBlock):
+                gate.validate_aggregate_artifact(result.artifact, manifest)
         return
     assert result.exit_code == 1 and result.artifact["complete"] is False
+    assert len(result.artifact["authority"]["declared_required_ci_matrix"]) == (3 if pr else 15)
     blocker = result.artifact["blockers"][0]
-    codes = {"duplicate-part": "aggregate_duplicate_leg", "missing-part": "aggregate_missing_leg"}
-    assert blocker["code"] == codes[case]
-    assert "windows/3.11/source-a" in blocker["detail"]
+    codes = {"duplicate-part": "aggregate_duplicate_leg", "pr-extra": "aggregate_unexpected_leg"}
+    assert blocker["code"] == codes.get(case, "aggregate_missing_leg")
+    missing = {"missing-310": "linux/3.10", "pr-wrong": "linux/3.14", "pr-missing": "windows/3.14/wheel-e",
+               "pr-extra": "linux/3.10"}
+    assert missing.get(case, "windows/3.11/source-a") in blocker["detail"]
 
 
 # --- running a part

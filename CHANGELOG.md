@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Pull requests test one Python version instead of four (#1103).** Code changes run on Python 3.14 on Linux,
+  Windows and macOS, from source and from the installed wheel. Master and scheduled runs test
+  Python 3.10 through 3.14. A failure specific to 3.10–3.13 now shows up on master after merge.
+
 - **Lesson lookup guidance now distinguishes hints from findings (#1023).** The wrapper's turn text and both listen skills say a hint is not a finding, so one retry remains available, and ask for a trial self-report line; `knowledge.unverified_lessons=hidden` opts out of hints, mixed search JSON may add `unverified_count`, and lead-routine status JSON may add `unverified_lessons_over_day`.
 
 - **Windows gate jobs have more room to finish (#1070).** Each package mode now runs in five

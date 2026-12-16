@@ -55,8 +55,8 @@ What you need:
   with your own key). To have work reviewed across AI
   companies, you need assistants from two companies.
 - **Python 3.10 or newer**, to install agenttalk.
-- **Windows, Linux or macOS.** The project's tests run on all three, with Python 3.10
-  to 3.13. Some optional parts are tied to one system:
+- **Windows, Linux or macOS.** Code pull requests test Python 3.14 on all three.
+  Master tests Python 3.10 through 3.14. Some optional parts are tied to one system:
   - The bundled supervisor, an optional watcher that restarts a seat after a crash or
     an outage, needs Windows and PowerShell 7. You do not need it to run a team
     unattended. A monitor that restarts seats on Linux and macOS is not built yet;
