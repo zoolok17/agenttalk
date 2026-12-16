@@ -35,7 +35,8 @@ from agenttalk import web
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CHECK = REPO_ROOT / "tests" / "console2_browser_check.mjs"
 # The ONE list of switches that keep a test browser from signing in to an account, syncing, installing extensions or
-# opening anything but the page under test. console2_browser_check.mjs reads the same file and always adds it to the launch.
+# opening anything but the page under test. console2_browser_check.mjs reads the same file and always adds it to
+# the launch.
 SWITCHES_FILE = REPO_ROOT / "tests" / "console2_browser_switches.json"
 ISOLATION_SWITCHES: list[str] = json.loads(SWITCHES_FILE.read_text(encoding="utf-8"))["switches"]
 LEAD = "claude-agenttalk-lead"
@@ -172,10 +173,11 @@ def _browser_launch_flags(system: str) -> list[str]:
 
 
 def test_the_isolation_switches_keep_a_test_browser_without_account_extensions_and_other_pages() -> None:
-    """A browser started with a new empty profile must not sign in to anybody's account. On Edge, Windows signed in the
-    owner's account by itself, synced, installed that account's extensions and opened their pages; `--disable-sync` alone did
-    not stop the sign-in, `--disable-features=msImplicitSignin` does (found by launching one switch at a time, see the note
-    in console2_browser_check.mjs). Pure test: the list the check really launches with must keep each of these switches."""
+    """A browser started with a new empty profile must not sign in to anybody's account. On Edge, Windows signed in
+    the owner's account by itself, synced, installed that account's extensions and opened their pages;
+    `--disable-sync` alone did not stop the sign-in, `--disable-features=msImplicitSignin` does (found by launching
+    one switch at a time, see the note in console2_browser_check.mjs). Pure test: the list the check really launches
+    with must keep each of these switches."""
     for needed in ("--disable-features=msImplicitSignin", "--disable-sync", "--disable-extensions",
                    "--disable-component-extensions-with-background-pages", "--disable-background-networking",
                    "--disable-default-apps"):
@@ -188,10 +190,10 @@ def test_the_isolation_switches_keep_a_test_browser_without_account_extensions_a
 
 
 def _remove_profile(profile: Path) -> None:
-    """Delete a test browser's profile folder (and the folder of a retry). The browser process may still hold files for a
-    moment after it was told to quit, so a few tries; whatever remains after that is reported, never ignored silently."""
+    """Delete a test browser's profile folder (and the folder of a retry). The browser process may still hold files
+    for a moment after it was told to quit, so a few tries; whatever remains after that is reported, never ignored."""
     for folder in (profile, profile.with_name(profile.name + "-retry")):
-        for attempt in range(10):
+        for _ in range(10):
             shutil.rmtree(folder, ignore_errors=True)
             if not folder.exists():
                 break
@@ -615,11 +617,11 @@ def test_thread_scroll_and_focus_survive_redraws_in_a_real_browser(page) -> None
 @pytest.mark.skipif(BROWSER is None, reason="no Chromium-family browser on this runner")
 @pytest.mark.skipif(shutil.which("node") is None, reason="no node on this runner")
 def test_a_test_browser_opens_only_our_page_and_signs_in_to_no_account(page) -> None:
-    """After the start, and again after the page has loaded, the only things open are the browser's own window, an empty
-    tab and our page: no account's pages, no extension pages or workers, no web page. (Edge on Windows signed in the owner's
-    account by itself in a new profile and opened such pages; the switches in console2_browser_switches.json stop it.) The
-    check reads the list of open pages over DevTools and needs no internet. The profile folder is the fixture's and is
-    deleted at the end."""
+    """After the start, and again after the page has loaded, the only things open are the browser's own window, an
+    empty tab and our page: no account's pages, no extension pages or workers, no web page. (Edge on Windows signed in
+    the owner's account by itself in a new profile and opened such pages; the switches in
+    console2_browser_switches.json stop it.) The check reads the list of open pages over DevTools and needs no
+    internet. The profile folder is the fixture's and is deleted at the end."""
     url, profile = page
     out = run_browser_check(url, profile, _browser_launch_flags(platform.system()), behaviour=_assert_measurements,
                             before_retry=page.restart_clock)
@@ -638,8 +640,8 @@ def test_a_test_browser_opens_only_our_page_and_signs_in_to_no_account(page) -> 
 @pytest.mark.skipif(BROWSER is None, reason="no Chromium-family browser on this runner")
 @pytest.mark.skipif(shutil.which("node") is None, reason="no node on this runner")
 def test_check_catches_a_page_that_is_not_ours(page) -> None:
-    """Negative control for the check above: with one more page opened on purpose (an address that is never fetched),
-    `unexpectedTargets` must name it. Without this the check could pass because it looks at nothing."""
+    """Negative control for the check above: with one more page opened on purpose (an address that is never
+    fetched), `unexpectedTargets` must name it. Without this the check could pass because it looks at nothing."""
     url, profile = page
     flags = _browser_launch_flags(platform.system())
     result = subprocess.run(
