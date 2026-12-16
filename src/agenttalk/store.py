@@ -4158,6 +4158,7 @@ class Store:
                     )
                 if _requeue_source is not None or config_revision is None or current_revision != config_revision:
                     cfg = current_cfg
+                self._refuse_cancelled_broadcast(sender, kind, meta)  # every opener copy, whatever the flag below
                 order = self._read_message_publication_order()
                 ids = [p.stem for p in self.messages_dir.iterdir() if p.suffix == ".json" and _ID_RE.fullmatch(p.stem)]
                 if order is not None:
@@ -4171,9 +4172,7 @@ class Store:
                     except (ValueError, OverflowError):
                         odd = self.messages_dir / f"{ident}.json"
                         if odd.exists():
-                            logger.warning(
-                                "Odd message ID in %s; move it to a backup outside the messages folder.", odd
-                            )
+                            logger.warning("Odd ID in %s; move it to a backup outside the messages folder.", odd)
                     else:
                         usable_ids.append(ident)
                 latest = max(usable_ids, default="")
@@ -4240,7 +4239,6 @@ class Store:
                                 f"{pc.meta_text(rescind.sender)} at {pc.meta_text(rescind.ts)}; nothing was published"
                             )
                 rid = meta.get("request_id")
-                self._refuse_cancelled_broadcast(sender, kind, meta)  # every opener copy, whatever the flag below
                 if _refuse_live_request and kind in work_tags.OPENERS and rid:
                     copies = [
                         m
