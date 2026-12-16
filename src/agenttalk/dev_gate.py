@@ -3005,7 +3005,8 @@ def _wheel_archive_contract(wheel: Path, required_resources: Sequence[str]) -> t
         with zipfile.ZipFile(wheel) as archive:
             for entry in archive.infolist():
                 if entry.filename in names:
-                    return [f"duplicate wheel entry: {entry.filename}"], None
+                    problems.append(f"duplicate wheel entry: {entry.filename}")
+                    continue
                 names.add(entry.filename)
                 # Frame each payload with its uncompressed length. The creator OS defines the mode bits.
                 header = [entry.orig_filename, entry.create_system, entry.external_attr, entry.file_size]
@@ -3015,12 +3016,13 @@ def _wheel_archive_contract(wheel: Path, required_resources: Sequence[str]) -> t
                         digest.update(chunk)
     except (OSError, EOFError, RuntimeError, zipfile.BadZipFile, zlib.error) as exc:
         return [f"cannot inspect wheel: {exc}"], None
+    content_sha256 = None if problems else digest.hexdigest()
     for required in required_resources:
         package_relative = required.removeprefix("agenttalk/")
         archive_path = f"agenttalk/{package_relative}"
         if archive_path not in names:
             problems.append(f"wheel is missing {archive_path}")
-    return problems, digest.hexdigest()
+    return problems, content_sha256
 
 
 def run_package_build(

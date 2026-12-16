@@ -376,9 +376,11 @@ The aggregate expects every part of every Windows leg. A missing, duplicate,
 extra or wrong-commit part blocks it, and so does a whole Windows leg in place
 of its parts, so a missing part never passes. For each leg and mode, the five
 parts must have collected the same full suite, their groups must not overlap,
-and together they must equal it. The five wheel parts must agree on the contents
-of the wheel. Differences in compression alone are allowed. Each part has its own row in the aggregate's `legs`,
-with a `part` field and the times of its one group.
+and together they must equal it. The five wheel parts must report the same SHA-256
+for the wheel contents (`content_sha256`). Each part also records the SHA-256 of
+the exact wheel file it tested. Those file hashes may differ because of compression.
+Each part has its own row in the aggregate's `legs`, with a `part` field and the
+times of its one group.
 
 ### Linux and macOS parts
 
@@ -423,8 +425,9 @@ Every `artifacts.wheel` record requires both `sha256` for the exact archive and
 order. Each entry contributes a compact ASCII JSON array of its original name,
 creator system, external attributes (including file mode) and uncompressed length,
 then its uncompressed bytes. Duplicate names block the build. A missing or malformed
-digest blocks validation, including for older evidence. On a mismatch the summary
-lists the content hashes by part. File and installation checks still use `sha256`.
+digest blocks validation. Run the gate again to replace evidence made before this change.
+On a mismatch the summary lists the content hashes by part. File and installation
+checks still use `sha256`.
 
 Aggregate artifacts use `artifact_type: agenttalk-dev-gate-aggregate`. Each leg entry binds the raw input
 artifact SHA-256. A passing aggregate proves that all declared legs share the same candidate SHA, tree,

@@ -26,7 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Windows test jobs can compress the same package differently.** The CI summary now compares
+- **Windows test jobs can compress the same package differently (#1103).** The CI summary now compares
   the files inside each wheel, including their names, order and permissions. Different compression
   alone passes. Each job still records the exact wheel file it tested.
 

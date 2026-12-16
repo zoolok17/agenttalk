@@ -270,7 +270,7 @@ def test_aggregate_fails_on_overlapping_or_incomplete_groups(tmp_path, damage):
     assert refused.value.code == "pytest_selection_invalid"
 
 
-def _build_wheel(tmp_path, monkeypatch, level, change=None):
+def _build_wheel(tmp_path, monkeypatch, level, change=None, required=()):
     """Feed a real ZIP through the gate's package evidence writer."""
     out = tmp_path / str(level)
     out.mkdir()
@@ -295,7 +295,7 @@ def _build_wheel(tmp_path, monkeypatch, level, change=None):
             info.external_attr = (0o100755 if change == "mode" else 0o100644) << 16
             archive.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=level)
     manifest = _manifest()
-    manifest["checks"]["wheel-contract"]["required_wheel_resources"] = []
+    manifest["checks"]["wheel-contract"]["required_wheel_resources"] = list(required)
     monkeypatch.setattr(gate, "_probe_python_module", lambda *args: "1")
     monkeypatch.setattr(gate, "_sdist_contract", lambda *args: [])
     outcome = gate.CommandOutcome(("build",), 0, 1, "pass", None, "", out / "build.log")
@@ -341,11 +341,14 @@ def test_aggregate_refuses_changed_wheel_entry(tmp_path, monkeypatch, change):
     assert "wheel-d" in refused.value.detail and "content_sha256" in refused.value.detail
 
 
-def test_build_refuses_duplicate_wheel_entry(tmp_path, monkeypatch):
+@pytest.mark.parametrize("required", [(), ("agenttalk/missing.py",)])
+def test_build_refuses_duplicate_wheel_entry(tmp_path, monkeypatch, required):
     with pytest.warns(UserWarning, match="Duplicate name"):
-        record, _, wheel = _build_wheel(tmp_path, monkeypatch, 1, "duplicate")
+        record, _, wheel = _build_wheel(tmp_path, monkeypatch, 1, "duplicate", required)
     assert record["status"] == "fail" and wheel is None
     assert "duplicate" in record["diagnostic"] and "agenttalk/a.py" in record["diagnostic"]
+    if required:
+        assert "wheel is missing agenttalk/missing.py" in record["diagnostic"]
 
 
 @pytest.mark.parametrize("damage", ["missing", "malformed", "unknown", "sdist"])
