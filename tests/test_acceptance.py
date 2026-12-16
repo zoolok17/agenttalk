@@ -2289,7 +2289,7 @@ def test_acceptance_relabelled_recovery_uses_source_ancestry(case_v3, monkeypatc
 
         monkeypatch.setattr(subprocess, "run", unavailable)
     result = acceptance.resolve(case["store"], close.load_close(case["store"], "recovery"))
-    assert ("acceptance_cold_missing" in {c for c, _ in result["holds"]}) is blocked
+    assert ("acceptance_cold_missing" in {c for c, _ in result["holds"]}) is blocked, result["holds"]
     assert command(case, "publish", "--id", "recovery", "--from", "lead", "--verdict", "go") == (3 if blocked else 0)
 
 
