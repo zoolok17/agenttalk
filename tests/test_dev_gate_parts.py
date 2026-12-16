@@ -4,6 +4,7 @@ part of every Windows leg."""
 import copy
 import json
 import sys
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -111,12 +112,12 @@ def test_a_part_exists_only_for_a_declared_windows_leg(leg, part, scope):
 
 def test_expected_inputs_are_every_leg_and_every_windows_part_in_order():
     inputs = gate.expected_ci_inputs(_manifest())
-    assert len(inputs) == 4 * 2 + 4 * 10 + 4 * 2
+    assert len(inputs) == 5 * (2 + 10 + 2)
     assert inputs[:4] == [
         ("linux/3.10", "source"), ("linux/3.10", "wheel"),
         ("linux/3.11", "source"), ("linux/3.11", "wheel"),
     ]
-    assert [gate.ci_input_label(leg, part) for leg, part in inputs][8:18] == [f"windows/3.10/{part}" for part in PARTS]
+    assert [gate.ci_input_label(leg, part) for leg, part in inputs][10:20] == [f"windows/3.10/{part}" for part in PARTS]
 
 
 # --- one part's evidence
@@ -269,10 +270,110 @@ def test_aggregate_fails_on_overlapping_or_incomplete_groups(tmp_path, damage):
     assert refused.value.code == "pytest_selection_invalid"
 
 
+def _build_wheel(tmp_path, monkeypatch, level, change=None, required=()):
+    """Feed a real ZIP through the gate's package evidence writer."""
+    out = tmp_path / str(level)
+    out.mkdir()
+    (out / "agenttalk.tar.gz").touch()
+    wheel = out / "agenttalk.whl"
+    entries = [("agenttalk/a.py", b"A" * 8192), ("agenttalk/b.py", b"B")]
+    if change == "byte":
+        entries[-1] = ("agenttalk/b.py", b"C")
+    elif change == "name":
+        entries[-1] = ("agenttalk/c.py", b"B")
+    elif change == "order":
+        entries.reverse()
+    elif change == "extra":
+        entries.append(("agenttalk/c.py", b"C"))
+    elif change == "missing":
+        entries.pop()
+    elif change == "duplicate":
+        entries.append(entries[0])
+    with zipfile.ZipFile(wheel, "w") as archive:
+        for name, data in entries:
+            info = zipfile.ZipInfo(name)
+            info.external_attr = (0o100755 if change == "mode" else 0o100644) << 16
+            archive.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=level)
+    manifest = _manifest()
+    manifest["checks"]["wheel-contract"]["required_wheel_resources"] = list(required)
+    monkeypatch.setattr(gate, "_probe_python_module", lambda *args: "1")
+    monkeypatch.setattr(gate, "_sdist_contract", lambda *args: [])
+    outcome = gate.CommandOutcome(("build",), 0, 1, "pass", None, "", out / "build.log")
+    monkeypatch.setattr(gate, "run_command", lambda **kwargs: outcome)
+    return gate.run_package_build(
+        interpreter=gate.InterpreterInfo("3.14", Path(sys.executable), "CPython", "3.14.0"),
+        package_root=tmp_path, out_dir=out, env={}, manifest=manifest, logs_dir=out,
+    )
+
+
+def _wheel_parts(tmp_path, monkeypatch, change=None):
+    manifest = gate.validate_manifest(_manifest())
+    artifacts = _ci_inputs(manifest)
+    wheels = []
+    for level, mutation in [(1, None), (9, change)]:
+        record, package, path = _build_wheel(tmp_path, monkeypatch, level, mutation)
+        assert record["status"] == "pass"
+        assert package["wheel"]["sha256"] == gate._sha256_file(path)
+        wheels.append(package["wheel"])
+    assert wheels[0]["sha256"] != wheels[1]["sha256"]
+    for part in PARTS:
+        if part.startswith("wheel-"):
+            evidence = _part(artifacts, "windows/3.14", part)
+            wheel = wheels[1 if part == "wheel-d" else 0]
+            evidence["artifacts"]["wheel"] = wheel
+            for check in evidence["checks"]:
+                if check["id"].startswith("wheel-install-"):
+                    check["argv"][-1] = wheel["path"]
+    return manifest, artifacts
+
+
+def test_aggregate_accepts_different_wheel_compression(tmp_path, monkeypatch):
+    manifest, artifacts = _wheel_parts(tmp_path, monkeypatch)
+    assert _aggregate(manifest, artifacts, tmp_path)["verdict"] == "pass"
+
+
+@pytest.mark.parametrize("change", ["byte", "name", "mode", "order", "extra", "missing"])
+def test_aggregate_refuses_changed_wheel_entry(tmp_path, monkeypatch, change):
+    manifest, artifacts = _wheel_parts(tmp_path, monkeypatch, change)
+    with pytest.raises(gate.GateBlock) as refused:
+        _aggregate(manifest, artifacts, tmp_path)
+    assert refused.value.code == "aggregate_part_mismatch"
+    assert "wheel-d" in refused.value.detail and "content_sha256" in refused.value.detail
+
+
+@pytest.mark.parametrize("required", [(), ("agenttalk/missing.py",)])
+def test_build_refuses_duplicate_wheel_entry(tmp_path, monkeypatch, required):
+    with pytest.warns(UserWarning, match="Duplicate name"):
+        record, _, wheel = _build_wheel(tmp_path, monkeypatch, 1, "duplicate", required)
+    assert record["status"] == "fail" and wheel is None
+    assert "duplicate" in record["diagnostic"] and "agenttalk/a.py" in record["diagnostic"]
+    if required:
+        assert "wheel is missing agenttalk/missing.py" in record["diagnostic"]
+
+
+@pytest.mark.parametrize("damage", ["missing", "malformed", "unknown", "sdist"])
+def test_strict_wheel_content_evidence(tmp_path, damage):
+    manifest = gate.validate_manifest(_manifest())
+    artifacts = _ci_inputs(manifest)
+    package = _part(artifacts, "windows/3.14", "wheel-d")["artifacts"]
+    if damage == "missing":
+        del package["wheel"]["content_sha256"]
+    elif damage == "malformed":
+        package["wheel"]["content_sha256"] = "x" * 64
+    elif damage == "unknown":
+        package["wheel"]["other_sha256"] = "b" * 64
+    else:
+        package["sdist"]["content_sha256"] = "b" * 64
+    with pytest.raises(gate.GateBlock) as refused:
+        _aggregate(manifest, artifacts, tmp_path)
+    assert refused.value.code == "evidence_schema_invalid"
+    assert "wheel-d" in refused.value.detail
+
+
 def test_aggregate_fails_when_the_wheel_parts_tested_different_wheels(tmp_path):
     manifest = gate.validate_manifest(_manifest())
     artifacts = _ci_inputs(manifest)
-    _part(artifacts, "windows/3.13", "wheel-b")["artifacts"]["wheel"]["sha256"] = "e" * 64
+    _part(artifacts, "windows/3.13", "wheel-b")["artifacts"]["wheel"]["content_sha256"] = "e" * 64
     with pytest.raises(gate.GateBlock) as refused:
         _aggregate(manifest, artifacts, tmp_path)
     assert refused.value.code == "aggregate_part_mismatch"
@@ -338,7 +439,10 @@ def _write_inputs(tmp_path, manifest, artifacts):
     return inputs
 
 
-@pytest.mark.parametrize("case", ["every-part", "duplicate-part", "missing-part"])
+@pytest.mark.parametrize("case", [
+    "every-part", "duplicate-part", "missing-part", "missing-310", "schedule", "rollout",
+    "pr-complete", "pr-missing", "pr-wrong", "pr-extra",
+])
 def test_execute_aggregate_reads_one_file_per_part(tmp_path, monkeypatch, case):
     manifest = gate.validate_manifest(_manifest())
     candidate = tmp_path / "candidate"
@@ -351,22 +455,40 @@ def test_execute_aggregate_reads_one_file_per_part(tmp_path, monkeypatch, case):
     # Synthetic artifacts have no sibling log files; keep the real schema checks.
     monkeypatch.setattr(gate, "validate_run_artifact", lambda artifact, manifest, **_: validate(artifact, manifest))
     artifacts = _ci_inputs(manifest)
-    if case == "duplicate-part":
+    pr = case.startswith("pr-")
+    event = "pull_request" if pr or case == "rollout" else "schedule" if case == "schedule" else "push"
+    monkeypatch.setenv("GITHUB_EVENT_NAME", event)
+    monkeypatch.setenv("AGENTTALK_DEV_GATE_PR_ONLY", "true" if pr or case == "missing-310" else "false")
+    if pr and case != "pr-extra":
+        version = "3.12" if case == "pr-wrong" else "3.14"
+        artifacts = [a for a in artifacts if a["ci_leg"].endswith("/" + version)]
+    if case == "pr-missing":
+        artifacts = [a for a in artifacts if (a["ci_leg"], a["part"]) != ("windows/3.14", "wheel-e")]
+    elif case == "missing-310":
+        artifacts = [a for a in artifacts if not a["ci_leg"].endswith("/3.10")]
+    elif case == "duplicate-part":
         artifacts.append(copy.deepcopy(_part(artifacts, "windows/3.11", "source-a")))
     elif case == "missing-part":
         artifacts.remove(_part(artifacts, "windows/3.11", "source-a"))
     result = gate.execute_aggregate(
         root=candidate, input_root=_write_inputs(tmp_path, manifest, artifacts), temp_base=tmp_path / "out"
     )
-    if case == "every-part":
+    if case in {"every-part", "pr-complete", "schedule", "rollout"}:
         assert result.exit_code == 0 and result.artifact["verdict"] == "pass"
-        assert len(result.artifact["legs"]) == 56
+        assert len(result.artifact["legs"]) == (14 if pr else 70)
+        assert result.artifact["authority"]["ci_aggregate_authoritative"] is (not pr)
+        if pr:
+            with pytest.raises(gate.GateBlock):
+                gate.validate_aggregate_artifact(result.artifact, manifest)
         return
     assert result.exit_code == 1 and result.artifact["complete"] is False
+    assert len(result.artifact["authority"]["declared_required_ci_matrix"]) == (3 if pr else 15)
     blocker = result.artifact["blockers"][0]
-    codes = {"duplicate-part": "aggregate_duplicate_leg", "missing-part": "aggregate_missing_leg"}
-    assert blocker["code"] == codes[case]
-    assert "windows/3.11/source-a" in blocker["detail"]
+    codes = {"duplicate-part": "aggregate_duplicate_leg", "pr-extra": "aggregate_unexpected_leg"}
+    assert blocker["code"] == codes.get(case, "aggregate_missing_leg")
+    missing = {"missing-310": "linux/3.10", "pr-wrong": "linux/3.14", "pr-missing": "windows/3.14/wheel-e",
+               "pr-extra": "linux/3.10"}
+    assert missing.get(case, "windows/3.11/source-a") in blocker["detail"]
 
 
 # --- running a part

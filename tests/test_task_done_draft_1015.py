@@ -337,32 +337,59 @@ def test_powershell_curly_quote_parses_as_one_literal(quote):
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize("damage", ["overflow", "deep-draft", "deep-thread"])
-def test_damaged_state_does_not_crash_scan(tmp_path, damage):
+@pytest.mark.parametrize("damage,decoder", [
+    pytest.param("overflow", "native", id="overflow"),
+    pytest.param("deep-draft", "native", id="deep-draft"),
+    pytest.param("deep-thread", "native", id="deep-thread"),
+    ("deep-draft", "recursion"), ("deep-thread", "recursion"),
+    ("deep-draft", "list"), ("deep-thread", "list"),
+])
+def test_damaged_state_does_not_crash_scan(tmp_path, monkeypatch, damage, decoder):
+    from types import SimpleNamespace
+
     from agenttalk.wrapper import unsent_drafts
 
     store, task, draft = _idle_task_draft(tmp_path)
     path = draft.with_suffix(".unsent.json")
+    depth = 100_000
     if damage == "overflow":
         data = json.loads(path.read_text(encoding="utf-8"))
         digest = next(iter(data["contents"]))
         data["contents"][digest]["first_seen"] = 10**400
         path.write_text(json.dumps(data), encoding="utf-8")
-    elif damage == "deep-draft":
-        path.write_text("[" * 100000 + "]" * 100000, encoding="utf-8")
     else:
-        path = store.state_dir / "builder.threadstate.json"
-        path.write_text("[" * 100000 + "]" * 100000, encoding="utf-8")
+        if damage == "deep-thread":
+            path = store.state_dir / "builder.threadstate.json"
+        path.write_text("[" * depth + "]" * depth, encoding="utf-8")
     original = path.read_bytes()
-    if damage.startswith("deep"):
-        with pytest.raises(RecursionError):
-            json.loads(original)
+    # The native decoder can either return a list or exhaust its stack. Exercise both on every host.
+    reads = 0
+    if decoder != "native":
+        damaged = original.decode("utf-8")
+
+        def load_state(text):
+            nonlocal reads
+            if text != damaged:
+                return json.loads(text)
+            reads += 1
+            if decoder == "recursion":
+                raise RecursionError
+            value = []
+            for _ in range(depth - 1):
+                value = [value]
+            return value
+
+        monkeypatch.setattr(unsent_drafts, "json", SimpleNamespace(loads=load_state, dumps=json.dumps))
     if damage == "deep-thread":
         assert unsent_drafts.eligible_task(store, "builder", draft) is None
         assert not unsent_drafts._terminal_answer(store, "builder", draft)
     else:
         assert unsent_drafts.discover(store, "builder", draft, now=1001.0) is None
-    unsent_drafts.ReminderScan(store, "builder").scan(current_id=None, wall=1001.0, monotonic=1.0)
+    before_scan = reads
+    _, candidates = unsent_drafts.ReminderScan(store, "builder").scan(current_id=None, wall=1001.0, monotonic=1.0)
+    assert not candidates
+    if decoder != "native":
+        assert reads > before_scan > 0
     assert path.read_bytes() == original
     assert draft.exists()
 

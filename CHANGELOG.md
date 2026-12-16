@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Pull requests test one Python version instead of four (#1103).** Code changes run on Python 3.14 on Linux,
+  Windows and macOS, from source and from the installed wheel. Master and scheduled runs test
+  Python 3.10 through 3.14. A failure specific to 3.10–3.13 now shows up on master after merge.
+
 - **Lesson lookup guidance now distinguishes hints from findings (#1023).** The wrapper's turn text and both listen skills say a hint is not a finding, so one retry remains available, and ask for a trial self-report line; `knowledge.unverified_lessons=hidden` opts out of hints, mixed search JSON may add `unverified_count`, and lead-routine status JSON may add `unverified_lessons_over_day`.
 
 - **Windows gate jobs have more room to finish (#1070).** Each package mode now runs in five
@@ -21,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A broadcast member's reply answers the broadcaster's newest message (#1031, #1067).** A broadcast member's `reply --to-request` now answers the newest message received from the broadcaster, even when another member sent a later side note.
 
 ### Fixed
+
+- **Windows test jobs can compress the same package differently (#1103).** The CI summary now compares
+  the files inside each wheel, including their names, order and permissions. Different compression
+  alone passes. Each job still records the exact wheel file it tested.
 
 - **A damaged knowledge-area list no longer stops the lead's status command (#1093).** Before, if the team's domain list file had been edited by hand into an unusable state (for example an owner name with a space, a list where one word belongs, or extremely deep nesting), `agenttalk lead-routine status` stopped with an error and showed nothing, because the unverified-lesson count added in #1023 could not be worked out. Now it shows the lead's routine record as before, plus one short line saying the lesson count is unavailable and why. Other commands that read the domain list behave as before.
 
