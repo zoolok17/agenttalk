@@ -145,6 +145,8 @@ Three worked examples follow. They show the method; they are not words to copy.
 ## TEMPLATES
 
 ### Release notes and changelog entries
+
+If the project has a `changelog.d/` folder, add an entry file there for a change a user will notice.
 ```markdown
 **<What changed, in the user's words>**
 

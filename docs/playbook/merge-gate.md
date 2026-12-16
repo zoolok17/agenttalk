@@ -23,7 +23,7 @@
 - **How to apply.** Check before merging. Read the reviewer on every integration head the first time its summary names that head, and start the fixes then.
 
 ### M5. Merge approved changes together
-- **The rule.** When two or more approved pull requests wait on CI and edit the same changelog section, merge them together through one integration pull request.
+- **The rule.** When two or more approved pull requests wait on CI and have conflicts in code, merge them together through one integration pull request.
 - **Why.** Merging one made all the others conflict, and each fix of a conflict is a new head with another multi-hour run on the slowest platform. Serial merging costs about one extra round per pull request.
 - **How to apply.** Verify each branch, build one integration branch with merge commits of the approved heads only, run the combined targeted tests, open one pull request, and comment on each member. Never include an unreviewed head, and never bypass the repository's ruleset.
 
@@ -58,9 +58,9 @@
 - **How to apply.** Say which lanes ran and which did not. If a job would outlive the turn, stop and say so; the answer is CI.
 
 ### M11. Changelog entries go in the right place
-- **The rule.** Tell seats: "under Unreleased; search the whole Unreleased section for the subsection you need and create it only if it appears nowhere there; never edit a released section."
+- **The rule.** Tell seats to add an entry file in `changelog.d/` for a change a user will notice, and never edit a released section.
 - **Why.** Entries landed in a released section because the named subsection did not exist yet, and duplicate subsections appeared. A merge that "keeps both sides" also duplicates an entry the branch had reworded, and a release pull request can silently move an entry into a release.
-- **How to apply.** Run the released-section guard on every pull-request head at the gate. Check the branch's own changelog diff for removed lines. After a release pull request merges, re-check every open one. Brief sibling pull requests to insert at the start and the end of a list so they do not collide. A reply that cites a guard script gives its full path.
+- **How to apply.** Run `python scripts/changelog_tool.py check --base <base-commit> --head <pull-request-head>` on every pull-request head at the gate, using full commit IDs; pass `--label "no changelog"` when the maintainer applied that label. After a release pull request merges, re-check every open one. A reply that cites a guard script gives its full path.
 
 ### M12. Re-gate the real release commit
 - **The rule.** After a version bump, gate the release commit itself, and change every version-coupled item in the same commit.

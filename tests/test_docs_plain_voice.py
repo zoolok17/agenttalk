@@ -18,6 +18,22 @@ PDF = "docs/AGENTTALK-NEW-USER-MANUAL.pdf"
 PIN = re.compile(r'pip install "git\+https://github\.com/zoolok17/agenttalk\.git@(v\d+\.\d+\.\d+)"')
 
 
+def test_contributor_instructions_use_entry_files() -> None:
+    for name in ("CONTRIBUTING.md", "docs/playbook/merge-gate.md",
+                 "docs/examples/write-for-humans-samples.md", "changelog.d/README.md"):
+        path = REPO / name
+        if name == "changelog.d/README.md" and not path.exists():  # not in the sdist
+            continue
+        text = path.read_text(encoding="utf-8")
+        for paragraph in text.split("\n\n"):
+            flat = " ".join(paragraph.split())
+            assert not re.search(r"(?:\badd\b|\bgo\b|\buse\b|tell seats:).*under `?(?:\[)?Unreleased", flat,
+                                 re.IGNORECASE), name
+        if name in ("docs/playbook/merge-gate.md", "docs/examples/write-for-humans-samples.md"):
+            assert "Unreleased" not in text, name
+    assert "changelog.d/" in (REPO / "CONTRIBUTING.md").read_text(encoding="utf-8")
+
+
 def _opener(path: Path) -> str:
     """The "In plain words" paragraph right after the document's title."""
     text = path.read_text(encoding="utf-8")

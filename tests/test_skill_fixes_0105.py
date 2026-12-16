@@ -420,9 +420,22 @@ def test_the_claude_lead_skill_says_the_bare_command_and_carries_the_0105_stamp(
     assert re.search(r'^reviewed-against: "0\.105"$', text, re.MULTILINE)
     assert "`agenttalk lane workspace --id <id>`" in text  # the corrected, bare command
     assert "python -m agenttalk" not in text  # the Claude skills never name the plain module form
-    changelog = " ".join(read(ROOT / "CHANGELOG.md").split())
+    changelog = " ".join(read(ROOT / "CHANGELOG.md").split("## [0.106.0]", 1)[1].split("\n## [", 1)[0].split())
     assert (
         "The Claude lead skill, whose two plain `python -m agenttalk` lines now say `agenttalk`, "
         "is stamped `reviewed-against 0.105` too."
     ) in changelog
     assert "also keeps its older stamp: two of its lines still" not in changelog
+
+
+def test_later_changelog_entry_does_not_change_this_release_check(monkeypatch) -> None:
+    original = Path.read_text
+
+    def with_later_entry(path, *args, **kwargs):
+        text = original(path, *args, **kwargs)
+        if path.name == "CHANGELOG.md":
+            text = text.replace("## [0.106.0]", '## [999.0.0]\n- **Later** also keeps its older stamp: two of its lines still\n\n## [0.106.0]', 1)
+        return text
+
+    monkeypatch.setattr(Path, "read_text", with_later_entry)
+    test_the_claude_lead_skill_says_the_bare_command_and_carries_the_0105_stamp()

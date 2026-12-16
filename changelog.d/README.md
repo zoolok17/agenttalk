@@ -3,8 +3,7 @@
 **In plain words:** each change adds one small file here instead of editing the shared `Unreleased` lines of `CHANGELOG.md`, so two
 pull requests never touch the same lines. At a release, one command gathers the files into `CHANGELOG.md`.
 
-**Status:** the tool is in `scripts/changelog_tool.py`; until the cutover pull request switches the guides over, new entries still go
-under `Unreleased` in `CHANGELOG.md`.
+**Status:** the tool is in `scripts/changelog_tool.py`.
 
 ## The file
 

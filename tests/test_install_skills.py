@@ -885,7 +885,7 @@ def test_changelog_tells_existing_installs_to_force_refresh() -> None:
     repo = Path(__file__).resolve().parents[1]
     # The entry shipped in 0.96.0; find it wherever it now sits, bounded to its own bullet.
     changelog = (repo / "CHANGELOG.md").read_text(encoding="utf-8")
-    entry = _flat(changelog.split("- **One plain-language voice", 1)[1].split("\n- **", 1)[0].split("\n## [", 1)[0])
+    entry = _flat(changelog.split("## [0.96.0]", 1)[1].split("\n## [", 1)[0].split("- **One plain-language voice", 1)[1].split("\n- **", 1)[0].split("\n## [", 1)[0])
     assert "On an existing install, a plain `agenttalk install-skills` is not enough" in entry
     assert "Preview with `agenttalk install-skills --dry-run --force`" in entry
     assert "back up any local edits you want to keep" in entry
@@ -1088,3 +1088,16 @@ def test_lead_skill_task_reply_examples_close_with_a_status() -> None:
         assert replies, path.name
         for block in replies:
             assert "--meta status=done" in block, (path.name, block)
+
+
+def test_later_changelog_entry_does_not_change_this_release_check(monkeypatch) -> None:
+    original = Path.read_text
+
+    def with_later_entry(path, *args, **kwargs):
+        text = original(path, *args, **kwargs)
+        if path.name == "CHANGELOG.md":
+            text = text.replace("## [0.106.0]", '## [999.0.0]\n- **One plain-language voice** unrelated\n\n## [0.106.0]', 1)
+        return text
+
+    monkeypatch.setattr(Path, "read_text", with_later_entry)
+    test_changelog_tells_existing_installs_to_force_refresh()

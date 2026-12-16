@@ -13,7 +13,7 @@ tests, a full-history secret scan, workflow security checks, CodeQL, and the
 client-reference tripwire. A failed check stays a failure.
 
 The lighter path starts with `README.md`, `CHANGELOG.md`, `SECURITY.md`, and
-Markdown files under `docs/`, then excludes document names mentioned anywhere
+Markdown files under `docs/` and entry files in `changelog.d/`, then excludes document names mentioned anywhere
 in the Python test sources. Tests use documents as inputs, so a Markdown-only
 change can still break a test. README-only and CHANGELOG-only changes therefore
 run the PR tests, as do the supervisor guides and other tested documents.
