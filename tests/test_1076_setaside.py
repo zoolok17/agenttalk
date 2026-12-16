@@ -143,14 +143,19 @@ def test_t10_ordinary_unsent_is_still_offered(tmp_path):
     assert (s.next("tk-n").get("unsent_task_draft") or {}).get("task_id") == s.task.id
 
 
-def test_t11_refused_draft_is_not_interrupted_progress(tmp_path):
+def test_t11_refused_draft_is_kept_without_resume_hint(tmp_path):
     s = Scenario(tmp_path)
     s.refuse()
     record = {"id": s.task.id, "kind": "task", "from": "lead", "meta": {"request_id": "tk-m"},
               "interrupted_redelivery": {"kind": "turn_watchdog"}}
     result = loop._with_reply_draft(s.store, AGENT, record)
-    assert not s.live.with_suffix(".interrupted.md").exists(), "refused draft preserved as interrupted progress"
+    preserved = s.live.with_suffix(".interrupted.md")
+    assert preserved.read_text(encoding="utf-8") == TEXT
     assert "interrupted_redelivery" not in result
+    assert str(preserved) not in str(result) and TEXT not in str(result)
+    with mock.patch.object(s.store, "attempt_record", return_value={"last_interrupted": True}):
+        rejoin = cli._interruption_rejoin_for(s.store, AGENT, 3)(result)
+    assert rejoin and str(preserved) not in rejoin and TEXT not in rejoin
     assert not s.live.exists()
 
 

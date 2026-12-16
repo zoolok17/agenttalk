@@ -24,11 +24,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A refused turn's unfinished answer is not offered to a later turn (#1076).** A leftover draft is offered only
   when a non-overlapping turn with a known safe outcome wrote the same bytes. Unproven drafts remain available to the
-  lead through a stray-draft notice while they remain; a retry clears its old draft before the turn starts.
+  lead through a stray-draft notice while they remain; a retry clears its old live draft before the turn starts.
   Good drafts from before the upgrade, from when the wrapper itself crashed or was stopped, and from overlapping turns
   also go to the lead rather than back to the seat when their origin cannot be proven, unless a retry of the same message clears them first:
-  if the wrapper is killed while an answer is being written, the retry deletes the unfinished draft and nobody is told
-  (before, it was kept as `<id>.interrupted.md`); the retry does the work again. A turn still runs if its marker cannot be written;
+  if the wrapper is killed while an answer is being written, the retry keeps the unfinished text as `<id>.interrupted.md`
+  as before, but does not tell the seat about it. A turn still runs if its marker cannot be written;
   health shows the problem and overlapping turns in the same process prove nothing. If separate wrappers for one seat
   overlap while a marker fails and a turn is refused, a refused draft can still be offered. A damaged proof is kept
   aside, later safe turns can write a fresh proof, and a notice is retried for the lead chosen for that notice.

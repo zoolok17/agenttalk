@@ -334,7 +334,7 @@ def _with_reply_draft(store, agent: str, record: dict) -> dict:
             if digest is None or not draft_proof.offerable(store, agent, path, digest):
                 # Unproven bytes are not interrupted progress for this attempt.
                 record = {k: v for k, v in record.items() if k != "interrupted_redelivery"}
-            elif previously_interrupted:
+            if previously_interrupted:
                 reply_transport.preserve_interrupted_draft(path)
         path.unlink(missing_ok=True)
     except OSError:

@@ -322,7 +322,7 @@ def test_every_drive_is_wrapped_by_snapshot_proof(tmp_path, path):
         assert record.call_count == 1, "only the good retry should record proof"
 
 
-def test_unproven_interrupted_leftover_is_not_preserved(tmp_path):
+def test_unproven_interrupted_leftover_is_kept_without_resume_hint(tmp_path):
     from test_1076_setaside import Scenario
     s = Scenario(tmp_path)
     s.live.parent.mkdir(parents=True, exist_ok=True)
@@ -330,8 +330,13 @@ def test_unproven_interrupted_leftover_is_not_preserved(tmp_path):
     record = {"id": s.task.id, "kind": "task", "from": "lead", "meta": {"request_id": "tk-m"},
               "interrupted_redelivery": {"kind": "turn_watchdog"}}
     result = loop._with_reply_draft(s.store, AGENT, record)
-    assert not s.live.with_suffix(".interrupted.md").exists(), "unproven bytes preserved as interrupted progress"
+    preserved = s.live.with_suffix(".interrupted.md")
+    assert preserved.read_text(encoding="utf-8") == REFUSED
     assert "interrupted_redelivery" not in result, "unproven interruption was named for resume"
+    assert str(preserved) not in str(result) and REFUSED not in str(result)
+    with mock.patch.object(s.store, "attempt_record", return_value={"last_interrupted": True}):
+        rejoin = cli._interruption_rejoin_for(s.store, AGENT, 3)(result)
+    assert rejoin and str(preserved) not in rejoin and REFUSED not in rejoin
     assert not s.live.exists()
 
 
