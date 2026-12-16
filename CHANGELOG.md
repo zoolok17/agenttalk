@@ -37,9 +37,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one line to its error log. It does so only when the note matches the saved decision exactly and the file with the
   saved decisions has no damaged line; any other message is handled as before. During a long provider outage you
   still get the usual notice, also when such a note is first in the queue. A Codex error with a wording that is not in
-  the list is written once to the seat's error log, shortened and without account details. Not included yet:
-  showing when the allowance comes back, naming Codex on the screens, and an outer limit for the wait. One-time
-  launches, and seats whose policy enforces replies, do not wait.
+  the list leaves one line in the seat's error log: a short check code and the length of the text, and no word of
+  it. The exact sentence has to be taken from Codex's public source or from the seat's Codex session file. Not
+  included yet: showing when the allowance comes back, naming Codex on the screens, and an outer limit for the
+  wait. One-time launches, and seats whose policy enforces replies, do not wait.
 
 - **A damaged knowledge-area list no longer stops the lead's status command (#1093).** Before, if the team's domain list file had been edited by hand into an unusable state (for example an owner name with a space, a list where one word belongs, or extremely deep nesting), `agenttalk lead-routine status` stopped with an error and showed nothing, because the unverified-lesson count added in #1023 could not be worked out. Now it shows the lead's routine record as before, plus one short line saying the lesson count is unavailable and why. Other commands that read the domain list behave as before.
 

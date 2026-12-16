@@ -32,6 +32,7 @@ SENTENCES = {
 }
 ENDINGS = {"other-day": lambda said: said, "same-day": lambda said: re.sub(r"at \w+ \w+, \d+ ", "at ", said),
            "no-time": lambda said: re.sub(r"ry again at .*", "ry again later.", said)}
+WHEN = "Dec 12th, 2026 10:23 AM"
 QUOTED = 'Permanent policy denial: request contained the quoted text "You\'ve hit your usage limit".'
 
 
@@ -162,7 +163,7 @@ def test_every_plans_own_sentence_starts_the_wait(tmp_path, plan, ending):
     "You've hit your usage limit. This request was denied for good.",
     SAYS + " Try our new plan today, or try again at 10:23 AM.",              # a promotion text from the server
     "You’ve hit your usage limit for gpt-x. Switch to another model now, or try again at 10:23 AM.",
-    REAL.replace("Dec 12th, 2026 10:23 AM", "your own risk"), REAL.replace("settings/usage", "denied"),
+    REAL.replace(WHEN, "your own risk"), REAL.replace("settings/usage", "denied"),
     SAYS + SENTENCES["plus"] + SENTENCES["team-and-business"]],
     ids=["quoted", "words-before", "words-after", "other-second-sentence", "promotion", "one-model",
          "words-for-a-time", "other-address", "two-in-one"])
@@ -171,6 +172,26 @@ def test_a_text_that_only_contains_the_sentence_never_waits(tmp_path, text):
     first = store.messages_for(SEAT)[0].id
     serve(store, Spawner(limit_turn(text)), Clock(T0), polls=40)
     assert [d["message_id"] for d in store.list_dead_letters(SEAT)] == [first]
+
+
+@pytest.mark.parametrize("time", [
+    "Xyz 99th, 0000 99:99 PM", "99:99 PM", "Xyz 12th, 2026 10:23 AM", "Dec 32nd, 2026 10:23 AM",
+    "Dec 11st, 2026 10:23 AM", "Dec 1th, 2026 10:23 AM", "Dec 0th, 2026 10:23 AM", "Dec 12th, 0000 10:23 AM",
+    "0:23 AM", "13:00 PM", "09:05 AM", "10:60 AM", "10:23 am", "10:23"])
+def test_a_time_codex_never_writes_does_not_wait(tmp_path, time):
+    store = make_store(tmp_path, "one")
+    serve(store, Spawner(limit_turn(REAL.replace(WHEN, time))), Clock(T0), polls=3)
+    assert "park_state" not in store.attempt_record(SEAT, store.messages_for(SEAT)[0].id)
+
+
+def test_every_time_codex_can_write_is_known():
+    """The same shape as Codex's format_retry_timestamp: "%b %-d<suffix>, %Y %-I:%M %p", or the time alone."""
+    suffix = {1: "st", 2: "nd", 3: "rd", 21: "st", 22: "nd", 23: "rd", 31: "st"}
+    days = [f"{month} {day}{suffix.get(day, 'th')}, 2027 " for day in range(1, 32) for month in (
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")]
+    times = [f"{hour}:{minute:02} {half}" for hour in range(1, 13) for minute in range(60) for half in ("AM", "PM")]
+    for when in [day + "9:05 AM" for day in days] + times:
+        assert run._CODEX_USAGE_LIMIT.fullmatch(REAL.replace(WHEN, when)), when
 
 
 @pytest.mark.parametrize("events", [
@@ -198,31 +219,31 @@ def test_with_the_wait_switched_off_nothing_changes(tmp_path):
 
 
 def unknown_lines(capsys):
-    marker = "Codex error not in the usage-limit list: "
+    marker = "Codex error not in the usage-limit list"
     return [line.split(marker)[1] for line in capsys.readouterr().err.splitlines() if marker in line]
 
 
 def test_an_unknown_wording_is_logged_once_and_handled_as_before(tmp_path, capsys):
-    new = "Your Plus allowance is used up. It resets at {} for jo@example.org."
+    new = "Your Plus allowance is used up. It resets at {} for jo{}@example.org."
     store = make_store(tmp_path, "one", "two")
     sent = [m.id for m in store.messages_for(SEAT)]
-    spawner = Spawner(*[limit_turn(new.format(f"{n}:05 PM")) for n in range(1, 9)], limit_turn("No credits available"))
+    times = ["9:05 AM", "12:00 PM", "Jan 1st, 2027 9:05 AM", "Dec 22nd, 2026 10:59 PM"]
+    spawner = Spawner(*[limit_turn(new.format(time, n)) for n, time in enumerate(times * 2)],
+                      limit_turn("No credits available"))
     serve(store, spawner, Clock(T0), polls=80)
     assert [d["message_id"] for d in store.list_dead_letters(SEAT)] == sent       # no wait, as before
-    assert unknown_lines(capsys) == ["Your [...] allowance is used up. It resets at [...] for [...]",
-                                     "No credits available"]                     # once each, however many tries
+    first, second = unknown_lines(capsys)                            # once each, however many tries and times
+    assert first != second and second.endswith(", 20 characters)")
 
 
-@pytest.mark.parametrize("private", [
-    "jo@example.org", "Acme", "acme", "Enterprise", "org-8f2Kq", "4711223344", "sk-made-up-secret", "hunter",
-    "https://chatgpt.com/org/8f2Kq/usage", "C:\\Users\\jo\\notes", "\x1b[31m", "limit=sk-made-up", "you,acme,your"])
-def test_nothing_private_reaches_the_log(tmp_path, capsys, private):
+@pytest.mark.parametrize("text", [
+    "Your workspace is Will", "Your workspace is acme, for jo@example.org", "limit", "", "Acme\n\x1b[31m",
+    "Incorrect key sk-made-up-secret: see https://chatgpt.com/org/8f2Kq", "Acme " * 5000])
+def test_no_word_of_an_unknown_error_reaches_the_log(tmp_path, capsys, text):
     store = make_store(tmp_path, "one")
-    text = f'{private} has reached the limit\nfor account "{private}" ({private}), {private}. ' + "Try again. " * 40
     serve(store, Spawner(limit_turn(text)), Clock(T0), polls=1)
     (line,) = unknown_lines(capsys)
-    assert line.startswith("[...] has reached the limit for account [...] Try again. Try again.")
-    assert private not in line and len(line) == 200
+    assert re.fullmatch(rf" \(wording [0-9a-f]{{8}}, {len(text.strip())} characters\)", line)
 
 
 def test_the_log_stays_quiet_otherwise(tmp_path, capsys):

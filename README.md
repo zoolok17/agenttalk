@@ -1750,6 +1750,7 @@ The whole text must be "You've hit your usage limit.", either alone or followed 
 | Other enterprise plans, Edu, or a plan Codex does not know | `Try again <when>.` |
 
 `<when>` is `later`, a time such as `at 10:23 AM`, or a date and time such as `at Dec 12th, 2026 10:23 AM`.
+Only times in exactly this form count (short English month names, days 1 to 31, years 2000 to 2099).
 Capital letters count; the apostrophe may be straight or curly.
 
 **Limits to know**
@@ -1764,12 +1765,14 @@ Capital letters count; the apostrophe may be straight or curly.
   Codex changes later. The list follows Codex's public source of December 2026; Codex gives no error code
   or type next to the text. The seat shows its next try, not the time Codex names, and the notice does not
   say that the seat is a Codex seat.
-- **A Codex error that is not in the list is written to the seat's error log**, so that a new wording is
-  noticed early: one line that starts with "Codex error not in the usage-limit list:", once per wording
-  while the wrapper runs, at most 200 characters of the text. Only words from a short fixed list of ordinary
-  words ("limit", "credits", "try again" and so on) are written. Everything else becomes `[...]`: e-mail
-  addresses, names of people, plans, workspaces and models, links, numbers, times, keys and quoted text. Nothing
-  is written when the wait is switched off.
+- **A Codex error that is not in the list leaves one line in the seat's error log**, so that a new wording
+  is noticed early. The line holds no word of the error. It reads "Codex error not in the usage-limit list
+  (wording 1a2b3c4d, 87 characters)": a short check code and the length of the text. The line is written
+  once per wording while the wrapper runs. The same wording gives the same code, also after a restart; times,
+  numbers, e-mail addresses and links do not change it, but a name in the text does. The code cannot be
+  turned back into the text; somebody who already guesses the whole wording can check the guess. Take the
+  exact sentence from Codex's public source, or from the seat's own Codex session file (its last
+  `task_complete` record). Nothing is written when the wait is switched off.
 - **A cool-down is not published in the marker.** The version-1 marker file above is written for a
   proven usage limit only; a cool-down is carried by `status --json` and the other readers.
 - **A hand-edited or damaged attempt record is only partly detected.** The wrapper checks that a value

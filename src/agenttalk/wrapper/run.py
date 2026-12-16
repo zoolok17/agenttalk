@@ -15,6 +15,7 @@ from __future__ import annotations
 import codecs
 import contextlib
 import errno
+import hashlib
 import io
 import json
 import os
@@ -1386,7 +1387,9 @@ def classify_bus_execution(
 # Codex's WHOLE final error when a seat is out of allowance: a text that quotes it or adds to it is another error.
 # One branch per account type, as openai/codex 47deeeb15bb134bf1394be4a2964a23a5581622f builds them in
 # codex-rs/protocol/src/error.rs ("codex/" is an older address). Its `exec --json` error has no code or type to use.
-_CODEX_RETRY = r"ry again (?:later|at (?:[A-Z][a-z]{2} \d{1,2}(?:st|nd|rd|th), \d{4} )?\d{1,2}:\d{2} [AP]M)\."
+_CODEX_TIME = (r"(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?:[23]?1st|2?2nd|2?3rd|"
+               r"(?:[4-9]|1\d|2[04-9]|30)th), 20\d{2} )?(?:[1-9]|1[0-2]):[0-5]\d [AP]M")
+_CODEX_RETRY = r"ry again (?:later|at " + _CODEX_TIME + r")\."
 _CODEX_USAGE_LIMIT = re.compile(
     r"You['\u2019]ve hit your usage limit\.(?: T" + _CODEX_RETRY + r"| (?:"
     r"Upgrade to Pro \(https://chatgpt\.com/explore/pro\), "
@@ -1395,24 +1398,20 @@ _CODEX_USAGE_LIMIT = re.compile(
     r"|Upgrade to Plus to continue using Codex \(https://chatgpt\.com/explore/plus\),"
     r"|Visit https://chatgpt\.com/(?:codex/)?settings/usage to purchase more credits"
     r") or t" + _CODEX_RETRY + ")?", re.ASCII)
-_CODEX_LOG_WORDS = frozenset("""a access account add admin after again all allowance an and any are ask at available
-    back be can codex continue credit credits daily exceeded exhausted for get has have hit hour hours in is it later
-    limit limits minutes model month monthly more no not now of on or out owner plan purchase quota rate reached
-    request reset resets send soon spend switch the this to today try until up upgrade usage use used visit wait week
-    weekly will with workspace you you've your""".split())
 
 
 def _codex_out_of_allowance(agent: str, said: str, logged: set[str]) -> bool:
-    """True for a listed sentence. Any other text is logged once: 200 characters, listed words, nothing private."""
+    """True for a listed sentence. Any other wording is logged once, by a hash and its length: no word of it."""
     if _CODEX_USAGE_LIMIT.fullmatch(said):
         return True
-    shown = " ".join(word if word.strip(".,:;!?()").lower() in _CODEX_LOG_WORDS else "[...]"
-                     for word in said.replace("\u2019", "'").split())
-    shown = re.sub(r"(?:\[\.{3}\] )+(?=\[)", "", shown)[:200] or "(no text)"
-    if shown not in logged:
-        logged.add(shown)
+    # Times, numbers, addresses and links stay out of the hash, so that one wording gives one hash.
+    words = [word for word in re.sub(_CODEX_TIME, "", said).split() if not re.search(r"[\d@/\\]", word)]
+    wording = hashlib.sha256(" ".join(words).encode("utf-8", "replace")).hexdigest()[:8]
+    if wording not in logged:
+        logged.add(wording)
         with contextlib.suppress(OSError, ValueError, AttributeError):
-            sys.stderr.write(f"agenttalk wrap: {agent}: Codex error not in the usage-limit list: {shown}\n")
+            sys.stderr.write(f"agenttalk wrap: {agent}: Codex error not in the usage-limit list "
+                             f"(wording {wording}, {len(said)} characters)\n")
     return False
 
 
