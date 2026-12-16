@@ -1,7 +1,7 @@
 import json
 import multiprocessing
 import queue
-import subprocess
+import shutil
 
 from agenttalk import cli
 
@@ -71,15 +71,7 @@ def test_odd_warning_identifies_real_file_and_sends_after_moving_it(tmp_path, mo
     backup = tmp_path / "backup"
     backup.mkdir()
     destination = backup / source.name
-    command = "Move-Item -LiteralPath '{}' -Destination '{}' -ErrorAction Stop".format(
-        str(source).replace("'", "''"), str(destination).replace("'", "''")
-    )
-    subprocess.run(
-        [r"C:\Program Files\PowerShell\7\pwsh.exe", "-NoProfile", "-NonInteractive", "-Command", command],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
+    shutil.move(source, destination)
     assert not source.exists() and destination.exists()
     caplog.clear()
     store.send(sender="lead", recipient="alpha", body="after moving")
