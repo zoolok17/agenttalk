@@ -153,6 +153,7 @@ If the project has a `changelog.d/` folder, add an entry file there for a change
 ```
 
 For other formats, adapt this template to the project's rules:
+
 ```markdown
 **<What changed, in the user's words>**
 

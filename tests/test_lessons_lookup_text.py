@@ -601,10 +601,10 @@ def test_later_changelog_entry_does_not_change_this_release_check(monkeypatch, c
         text = original(path, *args, **kwargs)
         if path.name == "CHANGELOG.md":
             fake = (
-                "## [999.0.0]\n- **Team members now look in the lessons once before real work.** "
+                "\n## [999.0.0]\n- **Team members now look in the lessons once before real work.** "
                 "Nothing needs to be changed `agenttalk install-skills --force`\n\n## [0.106.0]"
             )
-            text = text.replace("## [0.106.0]", fake, 1)
+            text = text.replace("\n## [0.106.0]", fake, 1)
         return text
 
     monkeypatch.setattr(Path, "read_text", with_later_entry)

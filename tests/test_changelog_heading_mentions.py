@@ -13,14 +13,8 @@ import test_skill_fixes_0105
 import test_skill_pinned_runtime
 
 
-@pytest.mark.parametrize("check", [
-    test_skill_pinned_runtime.test_the_changelog_entry_says_only_what_the_change_does,
-    test_skill_fixes_0105.test_the_claude_lead_skill_says_the_bare_command_and_carries_the_0105_stamp,
-    test_install_skills.test_changelog_tells_existing_installs_to_force_refresh,
-    test_lessons_lookup_text.test_the_policy_documents_the_rollout_for_manual_seats,
-    test_lessons_lookup_text.test_the_taught_install_commands_are_the_bus_skill_only_recipe,
-])
-def test_mentioning_release_headings_does_not_change_release_checks(monkeypatch, check):
+@pytest.fixture
+def sample_heading_entry(monkeypatch):
     original = Path.read_text
 
     def with_entry(path, *args, **kwargs):
@@ -32,8 +26,31 @@ def test_mentioning_release_headings_does_not_change_release_checks(monkeypatch,
         return text
 
     monkeypatch.setattr(Path, "read_text", with_entry)
+
+
+@pytest.mark.parametrize("check", [
+    test_skill_pinned_runtime.test_the_changelog_entry_says_only_what_the_change_does,
+    test_skill_fixes_0105.test_the_claude_lead_skill_says_the_bare_command_and_carries_the_0105_stamp,
+    test_install_skills.test_changelog_tells_existing_installs_to_force_refresh,
+    test_lessons_lookup_text.test_the_policy_documents_the_rollout_for_manual_seats,
+    test_lessons_lookup_text.test_the_taught_install_commands_are_the_bus_skill_only_recipe,
+])
+def test_mentioning_release_headings_does_not_change_release_checks(sample_heading_entry, check):
     check()
 
+
+@pytest.mark.parametrize("check", [
+    test_skill_pinned_runtime.test_later_changelog_entry_does_not_change_this_release_check,
+    test_skill_fixes_0105.test_later_changelog_entry_does_not_change_this_release_check,
+    test_install_skills.test_later_changelog_entry_does_not_change_this_release_check,
+])
+def test_later_release_checks_allow_heading_mentions(sample_heading_entry, monkeypatch, check):
+    check(monkeypatch)
+
+
+@pytest.mark.parametrize("check", ["policy", "install"])
+def test_later_lesson_checks_allow_heading_mentions(sample_heading_entry, monkeypatch, check):
+    test_lessons_lookup_text.test_later_changelog_entry_does_not_change_this_release_check(monkeypatch, check)
 
 def test_shipped_skill_changelog_example_passes_the_entry_check():
     root = Path(__file__).resolve().parents[1]
