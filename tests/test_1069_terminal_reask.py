@@ -1,7 +1,7 @@
 import pytest
 
 from agenttalk import tagged_reask
-from test_1069_tagged_reask import RID, _cli, _item, _ok, _openers, _seed_reask, _tags, _task, _team
+from test_1069_tagged_reask import RID, _cli, _item, _ok, _openers, _seed_reask, _state, _tags, _task, _team
 
 
 def answer(capsys, store, field):
@@ -152,7 +152,8 @@ def test_mismatched_reply_is_refused_and_does_not_finish_task(tmp_path, capsys, 
     )
     assert rc == 2 and "contradicts opener" in err
     assert [m.id for m in store.valid_messages()] == before
-    _ok(_task(capsys, store, RID, tags=_tags(stage="read"), body="again"))
+    assert _state(store, "alpha", RID) == "owed-inbound"
+    _ok(answer(capsys, store, "verdict=GO"))
 
 
 def test_legacy_mismatch_counts_for_guard(tmp_path, capsys):

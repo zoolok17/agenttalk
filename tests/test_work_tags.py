@@ -216,9 +216,11 @@ def test_reply_requires_unique_correlated_opener(bus, fault):
         meta["in_reply_to"] = other.id
     if fault == "missing-anchor":
         meta["in_reply_to"] = "unavailable-message"
-    if fault == "ambiguous":
-        task(bus, work_item="other")
-    with pytest.raises(ValueError):
+    if fault == "ambiguous":  # only an old store can hold this: such a send is refused now (#1102)
+        second = task(bus, work_item="other", request_id="tk-second")
+        path = bus.messages_dir / f"{second.id}.json"
+        path.write_text(path.read_text(encoding="utf-8").replace("tk-second", "tk-original"), encoding="utf-8")
+    with pytest.raises(ValueError, match="ambiguous openers" if fault == "ambiguous" else None):
         bus.send(sender="reviewer" if fault == "participant" else "worker", recipient="lead",
                  kind="review-result" if fault == "kind" else "task-response", body="GO", meta=meta)
 

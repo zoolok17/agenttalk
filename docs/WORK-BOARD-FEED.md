@@ -25,8 +25,8 @@ labelled `local checks not tracked`.
 A work-tagged task with a terminal answer must not be asked again of the same member
 with the same request id. A terminal answer has status `done` or `declined`, or a
 nonempty verdict with no status. Send a new task with a fresh request id for the
-same work item. The send-time check only reads live messages: if the terminal answer
-has been compacted away, it can allow a same-id re-ask. A terminal answer whose reply
+same work item. The send-time check only reads live messages: if the task and its
+terminal answer have been compacted away, it can allow a same-id re-ask. A terminal answer whose reply
 chain leads into compacted history is treated as absent at send time. If a live terminal
 answer's reply chain cannot be traced to the task, the send is refused for a
 work-tagged task. When neither task has work tags, it reopens as before. A message file
@@ -35,6 +35,19 @@ settings, messages younger than 30 days and the newest 1,000 messages stay live;
 these settings can be changed, and automatic compaction is off by default. The
 board reads compacted history and marks ambiguous tagged re-asks Unknown with their
 messages as evidence when its coverage is complete.
+
+All live tasks and review requests that share a request id must be copies of one
+dispatch. That means the same sender, the same kind (task or review request) and the
+same message metadata, such as the work tags, the epoch and the recorded model
+companies, with each recipient once. A few metadata fields that belong to one copy,
+such as its signature, are not compared; neither are the subject and the text. Replies
+to work-tagged requests are refused otherwise. A send that would break this is refused
+with exit `2` and publishes nothing, if the new message or a live one under that id
+has a `work_item`. This includes a send after a rescind, because the rescinded
+message stays live. Send the work with a fresh request id; `supersedes` cannot
+replace a request that is already ambiguous. The check reads live messages only, so
+compacted or unreadable ones are not counted. Older ambiguous requests stay Unknown
+on the board, with their messages as evidence, and `agenttalk threads` warns about them.
 
 There are at most 100 tagged cards and 256 KiB of UTF-8 JSON, including groups and
 coverage. Overflow omits whole cards, sets `truncated`, and reports known totals
