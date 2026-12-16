@@ -1384,9 +1384,17 @@ def classify_bus_execution(
 
 
 # Codex's WHOLE final error when a seat is out of allowance: a text that quotes it or adds to it is another error.
+# One branch per account type, as openai/codex 47deeeb15bb134bf1394be4a2964a23a5581622f builds them
+# (codex-rs/protocol/src/error.rs, UsageLimitReachedError); "codex/" is an older address of the same page.
+_CODEX_RETRY = r"ry again (?:later|at (?:[A-Z][a-z]{2} \d{1,2}(?:st|nd|rd|th), \d{4} )?\d{1,2}:\d{2} [AP]M)\."
 _CODEX_USAGE_LIMIT = re.compile(
-    r"you['\u2019]ve hit your usage limit\.(?: visit https://chatgpt\.com/\S* to purchase more credits "
-    r"or try again at [\w ,:]{1,40}\.?)?", re.IGNORECASE)
+    r"You['\u2019]ve hit your usage limit\.(?: T" + _CODEX_RETRY + r"| (?:"
+    r"Upgrade to Pro \(https://chatgpt\.com/explore/pro\), "
+    r"visit https://chatgpt\.com/settings/usage to purchase more credits"
+    r"|To get more access now, send a request to your admin"
+    r"|Upgrade to Plus to continue using Codex \(https://chatgpt\.com/explore/plus\),"
+    r"|Visit https://chatgpt\.com/(?:codex/)?settings/usage to purchase more credits"
+    r") or t" + _CODEX_RETRY + ")?", re.ASCII)
 
 
 def _looks_like_infra(text: str | None) -> bool:

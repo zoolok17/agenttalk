@@ -1,5 +1,7 @@
 """#879, the two safety behaviours: a Codex seat out of allowance waits; resolving never makes a dead letter."""
 
+import re
+
 import pytest
 
 from agenttalk import attention, cli, threads
@@ -14,6 +16,22 @@ LIMIT = ("You’ve hit your usage limit. Visit https://chatgpt.com/codex/setting
 # What a real Codex seat was told on 9 December 2026, word for word.
 REAL = ("You've hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits "
         "or try again at Dec 12th, 2026 10:23 AM.")
+# Every sentence Codex builds when a plan's allowance is used up, as its public source words them
+# (openai/codex 47deeeb15bb1, codex-rs/protocol/src/error.rs); the second part depends on the account.
+SAYS = "You’ve hit your usage limit."
+SENTENCES = {
+    "plus": " Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to "
+            "purchase more credits or try again at Jan 1st, 2027 9:05 AM.",
+    "team-and-business": " To get more access now, send a request to your admin or try again at "
+                         "Dec 22nd, 2026 12:00 PM.",
+    "free-and-go": " Upgrade to Plus to continue using Codex (https://chatgpt.com/explore/plus), or try again at "
+                   "Jan 3rd, 2027 10:23 AM.",
+    "pro": " Visit https://chatgpt.com/settings/usage to purchase more credits or try again at "
+           "Dec 12th, 2026 10:23 AM.",
+    "enterprise-edu-unknown": " Try again at Dec 12th, 2026 10:23 AM.",
+}
+ENDINGS = {"other-day": lambda said: said, "same-day": lambda said: re.sub(r"at \w+ \w+, \d+ ", "at ", said),
+           "no-time": lambda said: re.sub(r"ry again at .*", "ry again later.", said)}
 QUOTED = 'Permanent policy denial: request contained the quoted text "You\'ve hit your usage limit".'
 
 
@@ -128,9 +146,26 @@ def test_the_wait_ends_by_itself_also_after_a_restart(tmp_path):
     assert [m.id for m in store.messages_for(SEAT)] == sent          # nobody had to send anything
 
 
-@pytest.mark.parametrize("text", [QUOTED, "Error: " + REAL, REAL + " This request was denied for good.",
-                                  "You've hit your usage limit. This request was denied for good."],
-                         ids=["quoted", "words-before", "words-after", "other-second-sentence"])
+@pytest.mark.parametrize("ending", ENDINGS)
+@pytest.mark.parametrize("plan", SENTENCES)
+def test_every_plans_own_sentence_starts_the_wait(tmp_path, plan, ending):
+    text = SAYS + ENDINGS[ending](SENTENCES[plan])
+    assert ("later" in text) == (ending == "no-time") and ("202" in text) == (ending == "other-day")
+    store = make_store(tmp_path, "one")
+    serve(store, Spawner(limit_turn(text)), Clock(T0), polls=40)
+    assert store.attempt_record(SEAT, store.messages_for(SEAT)[0].id)["park_state"] == "parked"
+    assert store.dead_lettered_count(SEAT) == 0 and len(notices(store)) == 1
+
+
+@pytest.mark.parametrize("text", [
+    QUOTED, "Error: " + REAL, REAL + " This request was denied for good.",
+    "You've hit your usage limit. This request was denied for good.",
+    SAYS + " Try our new plan today, or try again at 10:23 AM.",              # a promotion text from the server
+    "You’ve hit your usage limit for gpt-x. Switch to another model now, or try again at 10:23 AM.",
+    REAL.replace("Dec 12th, 2026 10:23 AM", "your own risk"), REAL.replace("settings/usage", "denied"),
+    SAYS + SENTENCES["plus"] + SENTENCES["team-and-business"]],
+    ids=["quoted", "words-before", "words-after", "other-second-sentence", "promotion", "one-model",
+         "words-for-a-time", "other-address", "two-in-one"])
 def test_a_text_that_only_contains_the_sentence_never_waits(tmp_path, text):
     store = make_store(tmp_path, "one")
     first = store.messages_for(SEAT)[0].id
@@ -248,7 +283,7 @@ def test_a_message_that_only_carries_the_marks_is_never_skipped(tmp_path, case):
     assert message.id in [m.meta.get("dl_msg_id") for m in notices(store)[asked:]]
 
 
-@pytest.mark.parametrize("damage", ["gone", "torn", "folder"])
+@pytest.mark.parametrize("damage", ["gone", "torn", "folder", "torn-later-line", "unknown-later-line"])
 def test_without_a_readable_record_a_note_is_handled_like_any_message(tmp_path, damage):
     store, clock, first, notes = resolved_store(tmp_path)
     asked, log = len(notices(store)), attention.dispositions_path(store)
@@ -258,6 +293,10 @@ def test_without_a_readable_record_a_note_is_handled_like_any_message(tmp_path, 
         log.write_bytes(saved[: len(saved) // 2])
     elif damage == "folder":
         log.mkdir()
+    elif damage != "gone":                                           # the decision itself is still whole
+        log.write_bytes(saved + (saved[: len(saved) // 2] if damage == "torn-later-line" else b'{"action": "?"}\n'))
+        events, problems = attention.read_dispositions(store)
+        assert len(events) == len(problems) == 1
     serve(store, Spawner(broken_turn()), clock, polls=120)
     assert dead_letters(store) == [first, *(m.id for m in notes)]
     assert len(notices(store)) > asked
@@ -269,6 +308,16 @@ def test_a_seat_that_cannot_start_at_all_still_says_so_on_a_note(tmp_path):
     serve(store, Spawner(PermissionError(13, "Access is denied")), clock, polls=300)
     assert store.attempt_record(SEAT, notes[0].id)["last_failure_class"] == loop.CLASS_CONFIG_BLOCKED
     assert [m.meta.get("config_blocked") for m in notices(store)[asked:]] == ["true"]
+
+
+def test_a_long_outage_is_still_reported_when_a_note_is_first(tmp_path):
+    store, clock, first, notes = resolved_store(tmp_path)
+    asked = len(notices(store))
+    down = {"type": "result", "subtype": "error_during_execution", "is_error": True, "api_error_status": 500}
+    serve(store, Spawner([down]), clock, polls=60, cli_name="claude", generation="g2")
+    assert store.attempt_record(SEAT, notes[0].id)["last_failure_class"] == loop.CLASS_INFRA
+    assert [m.meta.get("dl_msg_id") for m in notices(store)[asked:]] == [notes[0].id]   # one notice, not one per try
+    assert dead_letters(store) == [first] and store.cursor(SEAT) < notes[0].id          # still retried, not skipped
 
 
 def test_a_healthy_seat_still_reads_the_notice(tmp_path):

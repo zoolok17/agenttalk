@@ -1683,10 +1683,11 @@ switch controls it together with the usage-limit park above.
 - **Overloaded.** The first two failures are retried after the loop's usual short back-off, the way any
   ordinary failure is (these are counted normally). A third failure in a row starts the cool-down.
 - **Throttled.** The first failure starts the cool-down; there is no quick retry.
-- **A Codex seat that is out of allowance.** Codex says so in one sentence, "You've hit your usage
-  limit.", often followed by when to try again. The first such failure starts the same cool-down as
-  "throttled". When the allowance is back, the seat does the waiting message by itself, up to 60
-  minutes later; nobody has to send it again.
+- **A Codex seat that is out of allowance.** Codex says "You've hit your usage limit.", usually followed
+  by a second sentence that depends on the account and says when to try again (the exact texts are under
+  "What counts" below). The first such failure starts the same cool-down as "throttled". When the
+  allowance is back, the seat does the waiting message by itself, up to 60 minutes later; nobody has to
+  send it again.
 
 **What you will notice**
 
@@ -1734,18 +1735,34 @@ a cool-down is then driven as before, and its attempts and time stay out of its 
 cancels it (the order of the stream decides): a `429` error result, a `529` error result, or a
 `rate_limit_event` whose status is not `allowed` or `allowed_warning`. A Claude seat's message text never
 decides anything, and `allowed_warning` is harmless on its own. For a Codex seat the one thing that counts is
-Codex's own final error, and only when that sentence is the whole text: an error that quotes it or adds
-something else to it is handled as any failure. A usage limit that the stream proves (the park above)
-is decided first and is unchanged.
+Codex's own final error, and only when its whole text is one of the sentences below. An error that quotes
+one of them, or adds anything to it, is handled as any failure. A usage limit that the stream proves (the
+park above) is decided first and is unchanged.
+
+The whole text must be "You've hit your usage limit.", either alone or followed by exactly one of these:
+
+| Account | Second sentence |
+|---|---|
+| Plus | `Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again <when>.` |
+| Pro | `Visit https://chatgpt.com/settings/usage to purchase more credits or try again <when>.` (also with the older address `https://chatgpt.com/codex/settings/usage`) |
+| Team, business and some enterprise plans | `To get more access now, send a request to your admin or try again <when>.` |
+| Free and Go | `Upgrade to Plus to continue using Codex (https://chatgpt.com/explore/plus), or try again <when>.` |
+| Other enterprise plans, Edu, or a plan Codex does not know | `Try again <when>.` |
+
+`<when>` is `later`, a time such as `at 10:23 AM`, or a date and time such as `at Dec 12th, 2026 10:23 AM`.
+Capital letters count; the apostrophe may be straight or curly.
 
 **Limits to know**
 
 - **Two kinds of seat do not wait.** One-time launches (`wrap --one-shot`), and seats under a commit-gate
   policy (the policy that enforces replies) for a message that owes an answer, behave as before, for Claude
   and for Codex.
-- **For Codex, only its usage-limit sentence counts.** Any other Codex error keeps its earlier behaviour,
-  and so does the limit if Codex changes the sentence. The seat shows its next try, not the time Codex
-  names, and the notice does not say that the seat is a Codex seat.
+- **For Codex, only the sentences listed above count.** Any other Codex error keeps its earlier behaviour:
+  the message is retried quickly and can end up in the dead letters. That includes a limit notice with a
+  promotion text that Codex's server puts in, a limit for one model only ("... for <model>. Switch to
+  another model now, ..."), a workspace that is out of credits or over its spend cap, and any wording that
+  Codex changes later. The list follows Codex's public source of December 2026. The seat shows its next
+  try, not the time Codex names, and the notice does not say that the seat is a Codex seat.
 - **A cool-down is not published in the marker.** The version-1 marker file above is written for a
   proven usage limit only; a cool-down is carried by `status --json` and the other readers.
 - **A hand-edited or damaged attempt record is only partly detected.** The wrapper checks that a value

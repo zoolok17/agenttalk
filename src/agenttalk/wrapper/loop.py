@@ -1362,8 +1362,9 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         liaison/lead resolved) is retried on subsequent polls so it fires once the operator
         configures a target (codex P2); meanwhile doctor surfaces it LOUD. A routed notice
         latches escalation_routed and never re-sends."""
-        if failure_class != CLASS_CONFIG_BLOCKED and attention.is_recorded_resolve_note(store, agent, record):
-            return                                    # it only repeats a saved decision: nothing to ask
+        if (failure_class not in (CLASS_CONFIG_BLOCKED, CLASS_INFRA)      # these keep the seat stuck: say so
+                and attention.is_recorded_resolve_note(store, agent, record)):
+            return                                    # about to be skipped; it only repeats a saved decision
         rec = store.attempt_record(agent, record.get("id")) or {}
         if rec.get("escalation_routed") or (rec.get("escalated") and not retry_unrouted):
             return                                    # already routed -> done (deduped)

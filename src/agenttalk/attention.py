@@ -407,7 +407,8 @@ def resolve_note(agent: str, message_id: str, resolution: dict, request_id: str)
 
 def is_recorded_resolve_note(store, agent: str, record: dict) -> bool:
     """True only when ``record`` says exactly what a saved resolution says, on the thread where this seat asked.
-    Its marks alone prove nothing: any sender can set them. A later requeue keeps the saved resolution."""
+    Its marks alone prove nothing: any sender can set them. A later requeue keeps the saved resolution.
+    Any problem in the decision log means no proof, also when the matching decision itself is still whole."""
     meta = record.get("meta") or {}
     if record.get("kind") != "message" or meta.get("dead_letter_resolved") != "true":
         return False
@@ -418,10 +419,11 @@ def is_recorded_resolve_note(store, agent: str, record: dict) -> bool:
                    for m in store.valid_messages()):
             return False
         said = {key: record.get(key) for key in ("subject", "body", "meta")}
-        return any(e["action"] == ACTION_RESOLVE_DEAD_LETTER
-                   and e["item_id"] == item_id(SOURCE_DEAD_LETTER, agent, mid)
-                   and resolve_note(agent, mid, e, rid) == said
-                   for e in read_dispositions(store)[0])
+        events, problems = read_dispositions(store)
+        return not problems and any(e["action"] == ACTION_RESOLVE_DEAD_LETTER
+                                    and e["item_id"] == item_id(SOURCE_DEAD_LETTER, agent, mid)
+                                    and resolve_note(agent, mid, e, rid) == said
+                                    for e in events)
     except Exception:  # noqa: BLE001 - missing or unreadable proof must never hide a message
         return False
 
