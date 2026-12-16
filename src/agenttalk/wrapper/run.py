@@ -2919,6 +2919,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                 kind="question",
                 subject="wrapper resume continuity loss",
                 body=body,
+                _single_wait=True,
                 meta={
                     "needs_operator": "true",
                     "resume_unavailable": "true",
@@ -3885,6 +3886,7 @@ def make_cadence_drive(store, agent: str, cli: str, session_state, base_argv: li
                             recipient=target,
                             kind="question",
                             subject="wrapper resume continuity loss",
+                            _single_wait=True,
                             body=(
                                 f"[wrapper-resume-unavailable] agent {agent} gave up resuming "
                                 "its cadence session after repeated session-attributable failures. "

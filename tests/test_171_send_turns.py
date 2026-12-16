@@ -80,6 +80,34 @@ def test_one_failed_wait_is_described_as_one_try(tmp_path, monkeypatch):
         store.send(sender="alpha", recipient="beta", body="hello")
 
 
+def test_two_wrapper_notices_with_a_busy_lock_stay_below_restart_limit(tmp_path, monkeypatch):
+    from agenttalk import cli
+    from agenttalk.wrapper import loop
+
+    store = _store(tmp_path)
+    store.set_role("alpha", "lead")
+    draft = tmp_path / "unresolved.md"
+    draft.write_text("draft", encoding="utf-8")
+    real = Store._retirement_lock
+    elapsed = [0.0]
+
+    @contextlib.contextmanager
+    def busy(self, **kwargs):
+        elapsed[0] += 10.0
+        with real(self, **kwargs):
+            pass  # another sender finishes during each busy wait
+        raise LockContention("busy", what="retirement/message publication")
+        yield
+
+    monkeypatch.setattr(Store, "_retirement_lock", busy)
+    assert loop._notify_stray_reply_draft(store, agent="beta", draft=draft) is False
+    info = {"agent": "beta", "msg_id": "m1", "failure_class": "usage_limit",
+            "usage_limit": {"notice_key": "park:1", "window": "five_hour"}}
+    assert cli._dead_letter_notifier(store, "beta")(info, disposed=False) is False
+    assert elapsed[0] == 20.0 and elapsed[0] < 120.0
+    assert draft.read_text(encoding="utf-8") == "draft"
+
+
 def test_quiet_duration_follows_the_number_of_waits(tmp_path, monkeypatch):
     store = _store(tmp_path)
     monkeypatch.setattr(store_mod, "_SEND_LOCK_QUIET_WINDOWS", 3)

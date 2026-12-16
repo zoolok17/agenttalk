@@ -76,6 +76,7 @@ Stop agents before reset: every sender waits for its publication hold, and a wai
 longer than 10 seconds fails at that lock. Before it, a send waiting for retirement
 may wait up to 60 seconds if other turns finish; it otherwise stops after two quiet
 10-second waits. A send already holding a store lock keeps one wait.
+There is no queue, so with eight senders that never pause and very slow turns, a send can still give up.
 Wrapper operation sends and compaction batches can
 also fail when releasing their deleted `state/operation-publication.lock` marker.
 This barrier does not make an interrupted plain reset recoverable, and an older

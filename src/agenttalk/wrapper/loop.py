@@ -399,7 +399,7 @@ def _notify_reply_refusal(store, *, agent: str, record: dict, draft: Path,
         if "broadcast_id" in correlation:
             meta["rr_correlation_broadcast_id"] = correlation["broadcast_id"]
         store.send(sender=agent, recipient=target, kind="question",
-                   subject="reply-refusal notice", body=body, meta=meta)
+                   subject="reply-refusal notice", body=body, meta=meta, _single_wait=True)
     except Exception:  # noqa: BLE001 - a notification must never crash the loop
         return
 
@@ -437,7 +437,7 @@ def _notify_stray_reply_draft(store, *, agent: str, draft: Path,
             meta["srd_sha256"] = digest
             meta["srd_reason"] = reason
         store.send(sender=agent, recipient=target, kind="question",
-                   subject="stray reply draft notice", body=body, meta=meta)
+                   subject="stray reply draft notice", body=body, meta=meta, _single_wait=True)
         return True
     except Exception:  # noqa: BLE001 - a notification must never crash the loop
         return False

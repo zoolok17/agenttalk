@@ -15439,7 +15439,7 @@ def _send_usage_limit_notice(store, agent: str, target: str, info: dict) -> bool
     subject = ("provider-wait park notice" if facts.get("kind") in usage_park.COOLDOWN_KINDS
                else "usage-limit park notice")
     store.send(sender=agent, recipient=target, kind="message",
-               subject=subject, body=_usage_limit_notice_body(info),
+               subject=subject, body=_usage_limit_notice_body(info), _single_wait=True,
                meta={"usage_limit_park": "true",
                      "usage_limit_msg_id": str(info.get("msg_id")), "request_id": request_id})
     return True
@@ -15492,7 +15492,7 @@ def _dead_letter_notifier(store, agent: str):
                     f"bus invocation/config, run: {pc.cmd('agenttalk request-restart --for {n}', n=ag)}"
                 )
                 store.send(sender=agent, recipient=target, kind="question",
-                           subject="wrapper config-blocked", body=body,
+                           subject="wrapper config-blocked", body=body, _single_wait=True,
                            meta={"needs_operator": "true", "dead_letter": "true",
                                  "config_blocked": "true",
                                  "dl_msg_id": str(mid),
@@ -15527,7 +15527,7 @@ def _dead_letter_notifier(store, agent: str):
                          + pc.cmd("agenttalk dead-letter requeue --agent {a} --id {i}", a=ag, i=mid)
                          + ". To resend it deliberately when allowed, add --again --reason TEXT.")
             store.send(sender=agent, recipient=target, kind="question",
-                       subject="dead-letter notice", body=body,
+                       subject="dead-letter notice", body=body, _single_wait=True,
                        meta={"needs_operator": "true", "dead_letter": "true",
                              "dl_msg_id": str(mid),
                              "dl_disposed": "true" if disposed else "false",
@@ -15570,7 +15570,7 @@ def _cadence_health_notifier(store, agent: str):
                     f"agenttalk status --json; consider {pc.cmd('agenttalk request-restart --for {n}', n=agent)} "
                     "if it does not recover.")
             store.send(sender=agent, recipient=target, kind="question",
-                       subject="cadence controller-health notice", body=body,
+                       subject="cadence controller-health notice", body=body, _single_wait=True,
                        meta={"needs_operator": "true", "cadence_health": "true",
                              "cadence_fails": str(fails),
                              "request_id": "esc-" + uuid.uuid4().hex[:12]})
@@ -15621,6 +15621,7 @@ def _launch_config_blocked_notifier(store, agent: str):
                 kind="question",
                 subject="wrapper launch config-blocked",
                 body=body,
+                _single_wait=True,
                 meta={
                     "needs_operator": "true",
                     "config_blocked": "true",

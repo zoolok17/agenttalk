@@ -2493,12 +2493,12 @@ class Store:
                     _mark_turn(fd)
 
     @contextlib.contextmanager
-    def _send_lock(self):
+    def _send_lock(self, *, single_wait: bool = False):
         """Keep waiting for a send until two quiet windows or the overall limit."""
         from agenttalk import lock_order
 
         guard = self.dir / ".retirement.generation"
-        windows = 1 if lock_order.holds_any(self.dir) else _SEND_LOCK_WINDOWS
+        windows = 1 if single_wait or lock_order.holds_any(self.dir) else _SEND_LOCK_WINDOWS
         seen = _read_turn(guard)
         began = time.monotonic()
         moved = False
@@ -4033,6 +4033,7 @@ class Store:
         _requeue_again: str | None = None,
         _validate_only: bool = False,
         _reask_audience: list[str] | None = None,
+        _single_wait: bool = False,
     ) -> Message:
         if not self.initialized():
             raise FileNotFoundError("agenttalk not initialized; run `agenttalk init`.")
@@ -4059,6 +4060,7 @@ class Store:
                     _requeue_again=_requeue_again,
                     _validate_only=_validate_only,
                     _reask_audience=_reask_audience,
+                    _single_wait=_single_wait,
                 )
         config_before = os.stat(self.config_path)
         cfg = self.load_config()
@@ -4205,7 +4207,7 @@ class Store:
         prepared_session = cfg.get("session_id")
         pending_identity = _write_text_exclusive(pending, payload)
         try:
-            lock = contextlib.nullcontext() if _config_locked else self._send_lock()
+            lock = contextlib.nullcontext() if _config_locked else self._send_lock(single_wait=_single_wait)
             with lock, self._message_publication_lock():
                 # Durable payload preparation is deliberately OUTSIDE this lock,
                 # so unrelated sends do not serialize their write+fsync cost.
