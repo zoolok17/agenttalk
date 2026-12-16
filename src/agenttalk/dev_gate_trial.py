@@ -130,7 +130,9 @@ def validate_part(directory, context, manifest, leg, mode):
 
 def select_inputs(artifacts, jobs, context, manifest):
     """Never reuse successful jobs from an earlier attempt: rerun ALL trial modes."""
-    pairs = [(leg, mode) for leg in gate.expected_ci_legs(manifest) if leg.startswith("windows/") for mode in MODES]
+    # The non-voting trial has its own four-version matrix in tests.yml.
+    legs = ("windows/3.10", "windows/3.11", "windows/3.12", "windows/3.13")
+    pairs = [(gate.parse_ci_leg(leg, manifest), mode) for leg in legs for mode in MODES]
     expected = {artifact_name(context, leg, mode) for leg, mode in pairs}
     prefix = f"windows-trial-{context['run_id']}-{context['attempt']}-"
     selected = [a for a in artifacts if a["name"].startswith(prefix)]

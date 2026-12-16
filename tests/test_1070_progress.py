@@ -6,9 +6,9 @@ from test_dev_gate import _manifest, _ci_inputs, _binding, _gate_repo
 def test_linux_parts_required_in_aggregate(tmp_path):
     manifest = gate.validate_manifest(_manifest())
     inputs = gate.expected_ci_inputs(manifest)
-    # One evidence file per part of each leg: 4 Python versions x (2 Linux + 10 Windows + 2 macOS parts).
-    assert len(inputs) == 56
-    for version in ("3.10", "3.11", "3.12", "3.13"):
+    # One evidence file per part of each leg: 5 Python versions x (2 Linux + 10 Windows + 2 macOS parts).
+    assert len(inputs) == 70
+    for version in ("3.10", "3.11", "3.12", "3.13", "3.14"):
         for part in ("source", "wheel"):
             assert (f"linux/{version}", part) in inputs
     artifacts = _ci_inputs(manifest)
