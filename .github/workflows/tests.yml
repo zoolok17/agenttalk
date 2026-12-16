@@ -48,6 +48,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       docs_only: ${{ steps.scope.outputs.docs_only }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      pr_only: ${{ steps.plan.outputs.pr_only }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -56,6 +58,33 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.12'
+      - name: Declare the test matrix
+        id: plan
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          ref=HEAD
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then ref="${BASE_SHA:?}"; fi
+          git show "$ref:dev-gate.json" > "$RUNNER_TEMP/plan.json"
+          python -I - "$RUNNER_TEMP/plan.json" >> "$GITHUB_OUTPUT" <<'PY'
+          import json, os, sys
+          from pathlib import Path
+          plan = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          ci = plan["profiles"]["release"]["ci"]
+          # The rollout base has no PR rule. Exercise all five versions before merging it.
+          pr = os.environ["GITHUB_EVENT_NAME"] == "pull_request"
+          reduced = pr and "pull_request_python_minors" in ci
+          versions = ci["pull_request_python_minors"] if reduced else ci["python_minors"]
+          if pr and not reduced:
+              versions = ["3.10", "3.11", "3.12", "3.13", "3.14"]
+          runners = {"linux": "ubuntu-latest", "windows": "windows-latest", "macos": "macos-latest"}
+          parts = [
+              dict(id=name, runner=runners[name], part=part, timeout_minutes=165 if name == "windows" else 90)
+              for name in ci["oses"] for part in plan["checks"]["pytest"][name + "_parts"]
+          ]
+          print("matrix=" + json.dumps({"os": parts, "python-version": versions}))
+          print("pr_only=" + str(reduced).lower())
+          PY
       - name: Classify all changed paths
         id: scope
         env:
@@ -154,58 +183,20 @@ jobs:
       # so tests/test_lead_docs.py's wheel check must run in source mode, not skip
       # (dev_gate.py forwards only the value "1").
       AGENTTALK_TEST_BUILD_TOOLS: '1'
-    # #378: each Windows leg runs as six jobs, one package mode and one of three
-    # test groups each: source-a, source-b, source-c, wheel-a, wheel-b and
-    # wheel-c, the parts declared in checks.pytest.windows_parts in dev-gate.json.
+    # #1070: each Windows leg runs as ten jobs, one package mode and one of five
+    # test groups each, the parts declared in checks.pytest.windows_parts in dev-gate.json.
     # A leg in one job took up to 6 hours (the hosted maximum); with two groups,
     # group B reached 8636 s (windows_timeout_reason in dev-gate.json). Each group
     # keeps its 9000s run limit, and a part's 165-minute ceiling is that limit
     # plus setup and the evidence upload. The aggregate requires every part.
-    # Linux keeps one run per mode and a 90-minute job ceiling. #1064: each macOS leg runs as two jobs, source and
+    # Linux runs one mode per job, each with a 90-minute ceiling (#1070). #1064: each macOS leg runs as two jobs, source and
     # wheel, the parts declared in checks.pytest.macos_parts, each with the whole suite in its mode. One job for both
     # modes took 90 to 115 minutes against a 120-minute ceiling and 3.12 was stopped at it in 3 of 5 master runs; one
     # mode took 30 to 58 minutes in 9 master runs (11 days of runs, 28 November to 9 December 2026).
     timeout-minutes: ${{ matrix.os.timeout_minutes }}
     strategy:
       fail-fast: false
-      matrix:
-        os:
-          - id: linux
-            runner: ubuntu-latest
-            timeout_minutes: 90
-          - id: windows
-            part: source-a
-            runner: windows-latest
-            timeout_minutes: 165  # #378: the 9000s group limit plus 15 minutes for setup and upload
-          - id: windows
-            part: source-b
-            runner: windows-latest
-            timeout_minutes: 165  # #378: the 9000s group limit plus 15 minutes for setup and upload
-          - id: windows
-            part: source-c
-            runner: windows-latest
-            timeout_minutes: 165  # #378: the 9000s group limit plus 15 minutes for setup and upload
-          - id: windows
-            part: wheel-a
-            runner: windows-latest
-            timeout_minutes: 165  # #378: the 9000s group limit plus 15 minutes for setup and upload
-          - id: windows
-            part: wheel-b
-            runner: windows-latest
-            timeout_minutes: 165  # #378: the 9000s group limit plus 15 minutes for setup and upload
-          - id: windows
-            part: wheel-c
-            runner: windows-latest
-            timeout_minutes: 165  # #378: the 9000s group limit plus 15 minutes for setup and upload
-          - id: macos
-            part: source
-            runner: macos-latest
-            timeout_minutes: 90  # #1064: the longest macOS part took 58 minutes
-          - id: macos
-            part: wheel
-            runner: macos-latest
-            timeout_minutes: 90  # #1064: the longest macOS part took 58 minutes
-        python-version: ['3.10', '3.11', '3.12', '3.13']
+      matrix: ${{ fromJSON(needs.scope.outputs.matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -220,7 +211,7 @@ jobs:
           python -I -m pip install -r dev-gate-requirements.txt
           python -I -m pip install --no-deps --no-build-isolation .
       - name: Install pinned gitleaks on the manifest's canonical static leg
-        if: matrix.os.id == 'linux' && matrix.python-version == '3.12'
+        if: matrix.os.id == 'linux' && matrix.python-version == '3.14'
         shell: bash
         run: |
           archive="$RUNNER_TEMP/gitleaks.tar.gz"
@@ -247,11 +238,15 @@ jobs:
           echo "$bindir" >> "$GITHUB_PATH"
       - name: Run the committed gate
         id: gate
+        shell: bash
+        env:
+          CI_LEG: ${{ matrix.os.id }}/${{ matrix.python-version }}
+          CI_PART: ${{ matrix.os.part }}
         run: >
           python -I -m agenttalk dev-gate
           --profile release
-          --ci-leg "${{ matrix.os.id }}/${{ matrix.python-version }}"
-          ${{ matrix.os.part && format('--part {0}', matrix.os.part) || '' }}
+          --ci-leg "$CI_LEG"
+          --part "$CI_PART"
           --evidence "${{ runner.temp }}/dev-gate-evidence/dev-gate-evidence.json"
       # #761: the evidence upload gets ONE bounded second run after a FAILED first one. A cancellation suppresses only
       # that second attempt and its wait; the first upload and the final check use always() and still run.
@@ -364,6 +359,8 @@ jobs:
           path: ${{ runner.temp }}/dev-gate-legs
           merge-multiple: false
       - name: Aggregate the exact declared matrix
+        env:
+          AGENTTALK_DEV_GATE_PR_ONLY: ${{ needs.scope.outputs.pr_only }}
         if: always() && needs.scope.outputs.docs_only == 'false'
         run: >
           python -I -m agenttalk dev-gate
@@ -409,7 +406,7 @@ jobs:
                       continue
                   phases = leg.get("pytest_collection_times_ms", {})
                   values = [value for mode in phases.values() for value in mode.values()]
-                  expected = 2 if leg.get("part") else 8  # a whole leg: per mode, the full collection and 3 groups
+                  expected = 2 if leg.get("part") else 12  # a whole leg: per mode, the full collection and 5 groups
                   seconds = f"{sum(values) / 1000:.3f}" if len(values) == expected and all(type(v) is int for v in values) else "unavailable"
                   summary.write(f"| {label(leg)} | {seconds} |\n")
           PY

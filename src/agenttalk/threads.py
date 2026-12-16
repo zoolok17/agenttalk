@@ -34,7 +34,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-from agenttalk.gates import TERMINAL_RESPONSE_STATUSES
+from agenttalk.gates import TERMINAL_RESPONSE_STATUSES, task_response_is_terminal
 from agenttalk.store import (
     CONTROL_KINDS,
     Message,
@@ -103,10 +103,8 @@ def _classify_event(opener_kind: str, m: Message, requester: str, responder: str
         if m.kind == "task-response" and m.sender == responder and m.recipient == requester:
             if meta.get("status") == "accepted":
                 return ("ball", responder)   # acked, still on the hook to finish
-            if meta.get("status") in TERMINAL_RESPONSE_STATUSES["task-response"]:
-                return ("terminal", None)    # declined / done
-            if "status" not in meta and isinstance(meta.get("verdict"), str) and meta["verdict"].strip():
-                return ("terminal", None)    # answered, including FIX; not necessarily successful
+            if task_response_is_terminal(meta):
+                return ("terminal", None)    # declined / done or answered, including FIX
         return None
     if opener_kind == "question":
         # A question is open-ended: ANY non-control response from the asked
@@ -180,6 +178,7 @@ class Thread:
     # produced by `_derive_next`: reply | read-reply | await-reply | answer-operator.
     next_owner: str | list[str] | None = None
     next_action: str | None = None
+    warning: str | None = None
 
     def to_dict(self) -> dict:
         d = {
@@ -233,6 +232,8 @@ class Thread:
         # `threads`/`sync --json` is done at the CLI layer (WP03/T015), which
         # also owns the additivity gate tests — keeping the shape change in one
         # place. Read `t.next_owner` / `t.next_action` off the Thread directly.
+        if self.warning:
+            d["warning"] = self.warning
         return d
 
 
@@ -686,8 +687,9 @@ def _replay_step(opener: Message, m: Message, requester: str, responder: str, ba
 def reply_anchor(messages: list[Message], agent: str, request_id: str) -> Message | None:
     """Select the received message that most recently handed this seat the move.
 
-    The input must be the validated history. Broadcasts, superseded requests,
-    and threads without a usable opener retain the previous newest-message rule.
+    The input must be the validated history. Broadcast members answer their newest
+    received message from the broadcaster. Superseded requests and threads without
+    a usable opener retain the previous newest-message rule.
     """
     group = sorted((m for m in messages if (m.meta or {}).get("request_id") == request_id), key=lambda m: m.id)
     matches = [m for m in group if m.recipient == agent and m.kind not in CONTROL_KINDS]
@@ -695,13 +697,15 @@ def reply_anchor(messages: list[Message], agent: str, request_id: str) -> Messag
         return None
     fallback = matches[-1]
     opener = next((m for m in group if m.kind in OPENER_KINDS), None)
-    if opener is None or agent not in (opener.sender, opener.recipient):
-        return fallback
-    if (opener.meta or {}).get("broadcast_id"):
+    if opener is None:
         return fallback
     if _find_superseding_rescind(group, opener.sender, opener.id) is not None:
         return fallback
     if any((m.meta or {}).get("supersedes") == request_id and m.kind in OPENER_KINDS for m in messages):
+        return fallback
+    if (opener.meta or {}).get("broadcast_id"):
+        return next((m for m in reversed(matches) if m.sender == opener.sender), fallback)
+    if agent not in (opener.sender, opener.recipient):
         return fallback
     requester, responder = opener.sender, opener.recipient
     anchor = opener if responder == agent else None
@@ -733,10 +737,15 @@ def terminal_responses(messages: list[Message], requester: str, *,
     replay has ended (``_task_broadcast_replay``, #1037).
     ``messages`` MUST be the roster+signature-validated set (``Store.valid_messages()``).
     """
+    from agenttalk import tagged_reask
+
     groups = grouped if grouped is not None else group_messages_by_request_id(messages)
+    ambiguity_groups = tagged_reask.grouped_history(messages)
     retired = retired or set()
     found: dict[str, tuple[Message, Message]] = {}
     for rid, group in groups.items():
+        if tagged_reask.ambiguous(ambiguity_groups.get(rid, [])):
+            continue
         bcast = [m for m in group if m.kind == "question" and (m.meta or {}).get("broadcast_id")]
         if bcast:
             if bcast[0].sender != requester or _find_superseding_rescind(
@@ -982,7 +991,15 @@ def derive_threads(
     # Read-only next-owner / next-action hint (#19 Phase A): a post-pass over
     # the assembled rows (covers pairwise AND broadcast) — a pure projection of
     # state, so it cannot affect any derivation above.
+    from agenttalk import tagged_reask, work_tags
+
+    ambiguity_groups = tagged_reask.grouped_history(messages)
     for t in threads:
+        group = ambiguity_groups.get(t.request_id, [])
+        if tagged_reask.ambiguous(group):
+            t.warning = tagged_reask.WARNING
+        elif work_tags.ambiguous_work(work_tags.request_openers(group, t.request_id)):
+            t.warning = work_tags.AMBIGUOUS_WARNING
         t.next_action, t.next_owner = _derive_next(t, agent, retired)
 
     # Stable, useful ordering: actionable first (by the ACTIONABLE_STATES

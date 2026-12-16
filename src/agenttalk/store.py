@@ -35,7 +35,7 @@ import unicodedata
 import uuid
 import warnings
 from collections.abc import Callable
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field, asdict, replace
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 from pathlib import Path
@@ -1079,6 +1079,10 @@ class PreparedMessageRefused(ValueError):
 
 class RescindedResponseRefused(ValueError):
     """A typed response cannot be published after its request was rescinded."""
+
+
+class CancelledBroadcastRefused(RescindedResponseRefused):
+    """A new copy of a broadcast whose requester rescinded the request after the broadcast's first copy (#1043)."""
 
 
 class RequeueRefused(ValueError):
@@ -2647,10 +2651,12 @@ class Store:
 
     def _reserve_message_publication_sequence(
         self,
-        message_id: str,
+        message_id: str | None,
         existing_messages: list[Message],
     ) -> int:
         """Durably reserve physical append order before publishing message bytes.
+
+        Without a message id, only save the order of the existing messages.
 
         Runs under the publication lock. Self-heals a version-skew store (an older
         or bypassing writer appended message files without an order entry) instead
@@ -2690,8 +2696,10 @@ class Store:
                 )
         if message_id in messages:
             raise ValueError("message id already has a durable publication order")
-        sequence = int(order["append_sequence"]) + 1
-        messages[message_id] = sequence
+        sequence = int(order["append_sequence"])
+        if message_id is not None:
+            sequence += 1
+            messages[message_id] = sequence
         updated = {
             "schema_version": _MESSAGE_PUBLICATION_ORDER_SCHEMA_VERSION,
             "append_sequence": sequence,
@@ -3881,6 +3889,28 @@ class Store:
                 f"recipient '{recipient}' not in registered bus principals {sorted(principals)}"
             )
 
+    def _refuse_cancelled_broadcast(self, sender: str, kind: str, meta: dict) -> None:
+        """#1043: refuse a new task or review-request copy of a broadcast once its requester rescinded the request
+        after that broadcast's first valid copy. Called under the publication lock, so a rescind and a copy are
+        ordered there. A new broadcast id, a plain task or another requester is a new ask and is not refused."""
+        from agenttalk import threads as _threads
+        from agenttalk import work_tags
+
+        bid, rid = meta.get("broadcast_id"), meta.get("request_id")
+        if kind not in work_tags.OPENERS or not bid or not rid:
+            return
+
+        group = [m for m in self.valid_messages() if m.meta.get("request_id") == rid]
+        first = min((m for m in group if m.kind == kind and m.sender == sender and m.meta.get("broadcast_id") == bid),
+                    key=lambda m: m.id, default=None)
+        rescind = _threads._find_superseding_rescind(group, sender, first.id) if first is not None else None
+        if rescind is not None:
+            raise CancelledBroadcastRefused(
+                f"request {pc.meta_text(rid)} was rescinded by {pc.meta_text(rescind.sender)} at "
+                f"{pc.meta_text(rescind.ts)}, so broadcast {pc.meta_text(bid)} was cancelled; nothing was published. "
+                "New work needs a new request id"
+            )
+
     def send(
         self,
         *,
@@ -3898,6 +3928,7 @@ class Store:
         _requeue_source: tuple[str, str] | None = None,
         _requeue_again: str | None = None,
         _validate_only: bool = False,
+        _reask_audience: list[str] | None = None,
     ) -> Message:
         if not self.initialized():
             raise FileNotFoundError("agenttalk not initialized; run `agenttalk init`.")
@@ -3923,6 +3954,7 @@ class Store:
                     _requeue_source=_requeue_source,
                     _requeue_again=_requeue_again,
                     _validate_only=_validate_only,
+                    _reask_audience=_reask_audience,
                 )
         config_before = os.stat(self.config_path)
         cfg = self.load_config()
@@ -4059,11 +4091,7 @@ class Store:
         prepared_session = cfg.get("session_id")
         pending_identity = _write_text_exclusive(pending, payload)
         try:
-            lock = (
-                contextlib.nullcontext()
-                if _config_locked
-                else self._retirement_lock()
-            )
+            lock = contextlib.nullcontext() if _config_locked else self._retirement_lock()
             with lock, self._message_publication_lock():
                 # Durable payload preparation is deliberately OUTSIDE this lock,
                 # so unrelated sends do not serialize their write+fsync cost.
@@ -4081,12 +4109,19 @@ class Store:
                     recipient=recipient,
                     allow_reserved_sender=_allow_reserved_sender,
                 )
+                if kind in work_tags.OPENERS:
+                    opener_history = self.valid_messages()
                 if kind in ("task-response", "review-result"):
                     from agenttalk import threads as _threads
 
                     history = self.valid_messages()
                     anchor = next((m for m in history if m.id == meta.get("in_reply_to")), None)
-                    response_rid = meta.get("request_id") or (anchor.meta.get("request_id") if anchor else None)
+                    response_rid = work_tags.answer_request(meta, anchor)
+                    if kind == "task-response":
+                        from agenttalk import tagged_reask
+
+                        if tagged_reask.ambiguous(tagged_reask.grouped_history(history).get(response_rid, [])):
+                            raise tagged_reask.TaggedReaskRefused(tagged_reask.WARNING)
                     opener_kind = {"task-response": "task", "review-result": "review-request"}[kind]
                     openers = [
                         m
@@ -4099,6 +4134,13 @@ class Store:
                     ]
                     if openers:
                         opener = min(openers, key=lambda m: m.id)
+                        bid = opener.meta.get("broadcast_id")
+                        if bid:  # #1043: a broadcast is cancelled from its first valid copy, for every member
+                            opener = min(
+                                (m for m in history if m.kind == opener_kind and m.sender == recipient
+                                 and m.meta.get("request_id") == response_rid and m.meta.get("broadcast_id") == bid),
+                                key=lambda m: m.id,
+                            )
                         group = [m for m in history if m.meta.get("request_id") == response_rid]
                         rescind = _threads._find_superseding_rescind(group, opener.sender, opener.id)
                         if rescind is not None:
@@ -4107,6 +4149,7 @@ class Store:
                                 f"{pc.meta_text(rescind.sender)} at {pc.meta_text(rescind.ts)}; nothing was published"
                             )
                 rid = meta.get("request_id")
+                self._refuse_cancelled_broadcast(sender, kind, meta)  # every opener copy, whatever the flag below
                 if _refuse_live_request and kind in work_tags.OPENERS and rid:
                     copies = [
                         m
@@ -4149,6 +4192,30 @@ class Store:
                         "The prepared message is missing or has changed while waiting to be published; "
                         f"nothing was published. {cause}; send it again."
                     )
+                if kind in work_tags.OPENERS:
+                    from agenttalk import tagged_reask
+
+                    if _requeue_source is not None:
+                        self._check_requeue(
+                            _requeue_source, str(cfg.get("session_id") or ""), again_after=previous_requeue
+                        )
+                    audience = {recipient, *(_reask_audience or ())}
+                    try:
+                        if kind == "task":
+                            tagged_reask.refuse(self, cfg, sender, audience, meta, history=opener_history)
+                        # #1102: a broadcast's first copy answers for its whole audience
+                        work_tags.refuse_ambiguous(opener_history, [replace(msg, recipient=r) for r in audience])
+                    except (tagged_reask.TaggedReaskRefused, work_tags.AmbiguousOpenersRefused) as refusal:
+                        # Keep existing order-integrity refusals ahead of the new guards without reserving a sequence.
+                        order = self._read_message_publication_order()
+                        if (order is not None and msg.id in order["messages"]) or any(
+                            existing.id == msg.id for existing in opener_history
+                        ):
+                            raise ValueError("message id already has a durable publication order") from None
+                        if isinstance(refusal, work_tags.AmbiguousOpenersRefused):
+                            # Before #1102 a failed order write stopped this send: let it still fail as itself.
+                            self._reserve_message_publication_sequence(None, opener_history)
+                        raise
                 claimed = None
                 if _requeue_source is not None:
                     claimed = self._claim_requeue(
@@ -4158,7 +4225,7 @@ class Store:
                     )
                 self._reserve_message_publication_sequence(
                     msg.id,
-                    self.valid_messages(),
+                    opener_history if kind in work_tags.OPENERS else self.valid_messages(),
                 )
                 try:
                     os.replace(pending, path)
@@ -5482,11 +5549,9 @@ class Store:
             ) from exc
         return state["requeued_as"]
 
-    def _claim_requeue(self, source: tuple[str, str], new_id: str, session_id: str,
-                       *, again_after: str | None = None, again_reason: str | None = None) -> tuple[str, str, dict]:
-        """Refuse a replay, else record this requeue as claimed before it is published."""
+    def _check_requeue(self, source: tuple[str, str], session_id: str, *, again_after: str | None = None) -> None:
+        """Check the prior requeue without writing a claim."""
         agent, dead_letter_id = source
-        self.requeue_mark_failure = None
         try:
             if again_after is not None and self._requeue_previous(agent, dead_letter_id) != again_after:
                 raise RequeueRefused("the earlier requeue changed while preparing; retry; nothing was published.")
@@ -5498,6 +5563,25 @@ class Store:
             else:
                 if block is not None and again_after is None:
                     raise RequeueRefused(f"{block[0]}; nothing was published.", block[1], again_allowed=True)
+        except OSError as exc:
+            hint = (
+                " If this host refuses file renames (the Codex workspace sandbox on Windows does), the record cannot "
+                "be kept safely here."
+                if isinstance(exc, PermissionError)
+                else ""
+            )
+            raise RequeueStateReadError(
+                f"could not check the earlier copy or update its record ({escape_controls(exc)}); nothing was "
+                f"published and no record was changed.{hint}"
+            ) from exc
+
+    def _claim_requeue(self, source: tuple[str, str], new_id: str, session_id: str,
+                       *, again_after: str | None = None, again_reason: str | None = None) -> tuple[str, str, dict]:
+        """Refuse a replay, else record this requeue as claimed before it is published."""
+        agent, dead_letter_id = source
+        self.requeue_mark_failure = None
+        self._check_requeue(source, session_id, again_after=again_after)
+        try:
             claim = {"requeued_as": new_id, "session_id": session_id, "state": "claimed"}
             if again_after is not None:
                 claim.update(requeued_again=again_reason, requeued_again_after=again_after)

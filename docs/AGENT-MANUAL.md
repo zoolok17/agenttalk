@@ -23,7 +23,7 @@ Membership, roles, the operator-facing liaison, and group makeup change over tim
 - `send` - one message to one agent (`--from --to --kind --subject --meta --message/--file`).
 - `recv` / `drain` - read your queued messages; `drain` = `recv --ack` (advances the cursor to newest).
 - `wait` - block until a new message arrives, then print it (the listen-loop primitive).
-- `reply` - without an anchor, answer the most recent received message; use `--to-request` for the current obligation in a thread, or `--to-id` for one specific message. If a task is re-sent before its first answer, one of the two deliveries has no landed proof. A task response or review result to a rescinded request is refused with exit 3.
+- `reply` - without an anchor, answer the most recent received message; use `--to-request` for the current obligation in a thread, or `--to-id` for one specific message. A broadcast member's `--to-request` answer targets the newest message received from the broadcaster. If a task is re-sent before its first answer, one of the two deliveries has no landed proof. A task response or review result to a rescinded request is refused with exit 3.
 - `ack` - advance your cursor, or close a thread with `--to-request`.
 - `broadcast` - fan out one message to a group/role/`--all`.
 - `threads --for $SELF` - see open request/reply threads (reply-waiting / owed-inbound / open-outbound / closed). Run before declaring done or going idle.
@@ -141,7 +141,7 @@ repair it.
 
 **Your commands.**
 - Setup/roster: `roster set-operator-facing <name>`; `roster add <name> --unique`; `roster set-role` / `set-group` / `forward` / `retire`.
-- Coordination: `send --from --to --kind question --meta assignment=...`; `broadcast --to-group/--to-role/--all --kind question` (`--resume <bid>` on exit 5); `threads --for $SELF`; `sync --for $SELF`; `status`.
+- Coordination: `send --from --to --kind question --meta assignment=...`; `broadcast --to-group/--to-role/--all --kind question` (`--resume <bid>` on exit 5; two live batches under one id with missing active recipients are refused with exit 2, naming each sender, kind, and missing recipients; a rescinded task batch is refused with exit 3: new work needs a new request); `threads --for $SELF`; `sync --for $SELF`; `status`.
 - Round-trips: `wait --for $SELF --to-request <id>`; `reply --to-request` (use `--dry-run` to preview); `rescind`; `check --for --to-request --epoch --gates`; `ack --to-request`.
 - Operator relay (v0.42.0, see Section 6): `relay operator-answer --to-request <rid> -m "..."`; `relay operator-command [--to <agent>] [--kind ...] [--override --reason ...] -m "..."`.
 - Stand-down: `release --relay-human --reason "..."` (relay a human's stand-down) or `release --emergency --reason "..."` (narrow override - **must report to operator**).
@@ -274,7 +274,7 @@ The ritual every change runs through, with the verbs used at each step:
 2. **LEAD-GATE the design** - the lead reviews and gates the design before any code is written (the bar to start building).
 3. **BUILD in an isolated worktree** - a developer builds the slice in a dedicated `git worktree` off the candidate base SHA, then runs the committed `agenttalk dev-gate --profile release` local precheck ([reference](DEV-GATE.md)).
 4. **CROSS-REVIEW** - >=2 distinct reviewers adversarially review the diff on the exact candidate SHA via `send --kind review-request` -> `review-result` (typed evidence); the builder folds findings and reviewers **re-approve on the final SHA** (strict 2/2).
-5. **LEAD FULL-SUITE GATE** - CI invokes that same committed command for the exact 3-OS x Python 3.10-3.13 matrix and publishes one SHA-bound aggregate. Individual legs are incomplete evidence; only the clean aggregate of all 12 legs (each Windows leg runs as six jobs) is authoritative (the bar to merge; fail-closed).
+5. **LEAD FULL-SUITE GATE** - CI invokes that same committed command for three systems on Python 3.14 for code PRs and Python 3.10 through 3.14 for master and scheduled runs. The aggregate requires every part for the event and commit.
 6. **FF-MERGE** - fast-forward merge the approved, lead-gated SHA onto master.
 7. **RELEASE RITUAL** - bump `src/agenttalk/__init__.py` + `pyproject.toml`, add a `CHANGELOG.md` section, update README install pins, `git commit -F <file>` (never `-m` for multi-line - PowerShell native-arg trap), tag, push, `gh release create`, and watch CI green. The deliberate release act may bump the release barrier via `close publish --bump-barrier` after a GO. If the bound barrier send or stamp fails, rerun that exact publish; never mint an ad hoc replacement barrier.
 

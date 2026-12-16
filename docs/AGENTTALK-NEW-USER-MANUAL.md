@@ -361,8 +361,20 @@ surface.
 
 Statuses are exact, case-sensitive enums. `approved` and `rejected` terminate a
 review; `needs-info` returns the ball to the requester. All three proposal
-responses terminate their proposal. Missing status remains readable in legacy
-history but is nonterminal; an invalid present status is rejected or skipped.
+responses terminate their proposal. For a task, `done` and `declined` are terminal;
+a task response with no status and a nonempty verdict is terminal too. A missing
+status on a review or proposal response remains readable in legacy history but is
+nonterminal. An invalid present status is rejected or skipped.
+
+After a terminal answer to a work-tagged task, send a new task with a fresh request
+id for the same work item rather than re-asking that member under the old id. The
+send-time check reads live messages, so compaction can remove the evidence it needs.
+
+An unanswered request keeps its id too. A second work-tagged task or review request
+under a live id is refused with exit `2`, even after a rescind or for another member,
+because replies to it would be refused as ambiguous. Send it with a fresh request id.
+Use one `broadcast` for several members; its `--resume` and a dead-letter requeue keep
+the id. Two messages without work tags may share an id.
 
 ### Thread state machine
 
@@ -577,7 +589,25 @@ agenttalk reply --from codex-reviewer --to-request b-... -m "approve"
 ```
 
 If broadcast exits `5`, some copies were written and some were missed. Use
-`broadcast --resume <broadcast-id>` or rescind the batch.
+`broadcast --resume <broadcast-id>` or rescind the batch. If two live batches under
+that id still have recipients who can receive a copy, resume exits `2` and sends
+nothing. Its message names each sender, kind, and missing recipients; send the
+missing copies under a new request id.
+
+After a rescind, `--resume` refuses a task or review-request batch. It exits `3`,
+prints `agenttalk broadcast: this batch was cancelled; new work needs a new request.`
+and sends nothing more, so send new work under a new request id. A hand re-send or a
+dead-letter requeue of such a copy is refused the same way. A batch that is already
+complete still has nothing to resume (exit `0`). If the rescind lands while a fresh
+broadcast is still sending, that broadcast stops with exit `5`, and `--resume` then
+exits `3`. To broadcast cancelled work again, use a new request id: a broadcast uses its
+request id as its batch id, so a cancelled id stays cancelled for broadcasts of the same
+kind from the same requester. A task broadcast under that id, once rescinded, cannot be
+broadcast again as a task by the same sender under it (it exits `3` before sending
+anything); a broadcast of another kind or from another requester is a different request.
+After a rescind, send a plain task with a fresh request id too: under the old id the
+send can succeed, but the member's answer may be refused because the request was
+rescinded.
 
 ### Proposals and consults
 

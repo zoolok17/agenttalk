@@ -40,14 +40,15 @@ def test_dev_gate_reference_tracks_the_committed_authority_split() -> None:
     reference = Path("docs/DEV-GATE.md").read_text(encoding="utf-8")
 
     assert profile["local"]["python_minors"] == ["3.10", "3.14"]
-    assert profile["ci"]["python_minors"] == ["3.10", "3.11", "3.12", "3.13"]
+    assert profile["ci"]["python_minors"] == ["3.10", "3.11", "3.12", "3.13", "3.14"]
+    assert profile["ci"]["pull_request_python_minors"] == ["3.14"]
     assert profile["ci"]["oses"] == ["linux", "windows", "macos"]
-    assert profile["ci"]["canonical_static_leg"] == "linux/3.12"
+    assert profile["ci"]["canonical_static_leg"] == "linux/3.14"
     assert "Python 3.10 and 3.14" in reference
-    assert "Python 3.10 through 3.13" in reference
+    assert "Python 3.10 through 3.14" in reference
     flat = " ".join(reference.split())
-    assert "one for each part of each Windows and macOS leg, 36 in all" in flat
-    assert "`linux/3.12`" in reference
+    assert "one for each part of each Linux, Windows and macOS leg, 14 on a PR and 70 on master" in flat
+    assert "`linux/3.14`" in reference
 
 
 def test_dev_gate_reference_and_manifest_are_shipped_in_the_sdist() -> None:
@@ -64,13 +65,14 @@ def test_dev_gate_reference_and_manifest_are_shipped_in_the_sdist() -> None:
 def test_378_reference_describes_groups_selection_proof_times_and_retained_limits():
     reference = Path("docs/DEV-GATE.md").read_text(encoding="utf-8")
     spec = json.loads(Path("dev-gate.json").read_text())["checks"]["pytest"]
-    assert all(f"`{path}`" in reference for path in [*spec["windows_group_a"], *spec["windows_group_c"]])
+    assert all(f"`{path}`" in reference for files in spec["windows_groups"].values() for path in files)
     for phrase in (
-        "`source-a`, `source-b`, `source-c`, `wheel-a`, `wheel-b` and `wheel-c`",
+        "`source-a`, `source-b`, `source-c`, `source-d`, `source-e`",
+        "`wheel-a`, `wheel-b`, `wheel-c`, `wheel-d` and `wheel-e`",
         "`checks.pytest.windows_parts`",
         "`checks.pytest.macos_parts`",
-        "Each macOS part: 90 minutes",
-        "`checks.pytest.windows_group_c`",
+        "Each Linux and macOS part: 90 minutes",
+        "`checks.pytest.windows_groups`",
         "a missing part never passes",
         "the same SHA-256",
         "New test files land",

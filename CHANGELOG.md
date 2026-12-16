@@ -10,6 +10,83 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Pull requests test one Python version instead of four (#1103).** Code changes run on Python 3.14 on Linux,
+  Windows and macOS, from source and from the installed wheel. Master and scheduled runs test
+  Python 3.10 through 3.14. A failure specific to 3.10–3.13 now shows up on master after merge.
+
+- **Lesson lookup guidance now distinguishes hints from findings (#1023).** The wrapper's turn text and both listen skills say a hint is not a finding, so one retry remains available, and ask for a trial self-report line; `knowledge.unverified_lessons=hidden` opts out of hints, mixed search JSON may add `unverified_count`, and lead-routine status JSON may add `unverified_lessons_over_day`.
+
+- **Windows gate jobs have more room to finish (#1070).** Each package mode now runs in five
+  groups, while new test files automatically join group B. The gate checks that all groups
+  together cover the suite and that every part reports evidence.
+
+- **A broadcast member's reply answers the broadcaster's newest message (#1031, #1067).** A broadcast member's `reply --to-request` now answers the newest message received from the broadcaster, even when another member sent a later side note.
+
+### Fixed
+
+- **A damaged knowledge-area list no longer stops the lead's status command (#1093).** Before, if the team's domain list file had been edited by hand into an unusable state (for example an owner name with a space, a list where one word belongs, or extremely deep nesting), `agenttalk lead-routine status` stopped with an error and showed nothing, because the unverified-lesson count added in #1023 could not be worked out. Now it shows the lead's routine record as before, plus one short line saying the lesson count is unavailable and why. Other commands that read the domain list behave as before.
+
+- **A damaged lane record is kept intact during delivery recovery (#996).** Before, a late change to its ID could be silently undone or move delivery evidence. Now the operation refuses the damaged record before changing it or moving the evidence, so a person can repair the record and retry.
+
+- **Completed work-tagged tasks need a fresh request id when asked again (#1069).** Before, asking the same member
+  again with the same id left the board and threads in conflict. Now the send is refused; send a new task with a fresh
+  id for the same work item. This also applies after a declined answer, a verdict without a status, or an answer that
+  identifies the request only through its reply anchor. When neither task has work tags, it reopens as before.
+  Older ambiguous
+  histories stay Unknown. Refusals that already existed keep their message
+  and exit code. One change: if a file write would also have failed for such a re-ask, this refusal now comes first and
+  nothing is written, so `agenttalk broadcast` exits 2 instead of 5 in that case.
+
+- **A second work-tagged send that nobody could answer is now refused (#1102).** Before, sending another task or
+  review request under a request id that was still in use was accepted, but the members' replies were then refused as
+  ambiguous, and neither a rescind nor a replacement helped. Now the send itself is refused when the new message or a
+  live one under that id has work tags. The sender sees "request <id> would have ambiguous work openers; nothing was
+  published; send new work with a fresh request id" and exit code 2. What to do: send the work again with a new
+  request id. This covers the same or another member, a task after a review request or the other way round, and a
+  send after a rescind. To reach several members under one id, use one `agenttalk broadcast`; separate sends never
+  match, because each records the model company of its own recipient. To send one lost copy again under the same id, use
+  `--resume` or a dead-letter requeue, not a send by hand. A broadcast checks everyone before the first copy; if a
+  conflicting message lands while it is sending, it still stops with exit code 5 and lists who got a copy.
+  Broadcasts and their `--resume`, dead-letter requeues, and messages without work tags that share an id work as
+  before, with one exception. If an older store holds a partly sent broadcast with work tags but no recorded model
+  companies, a `--resume` that would send copies to members who are still active is now refused with exit code 5;
+  before, it sent the missing copies, but then nobody could answer. Send that work again with a new request id. Requests
+  that were already ambiguous are not changed: they now also show a warning in `agenttalk threads`, and get no further
+  copies.
+
+- **A partial broadcast resumes the right batch (#1053).** Before, a partly sent review request after a cancelled task could be reported complete, leaving its missing copies unsent. Now the one live incomplete batch resumes; if more than one has missing active recipients, resume refuses and sends nothing. With a cancelled incomplete task or review request and no live batch under the id, resume now refuses with exit 3 instead of re-sending an earlier question copy. A complete live batch still reports exit 0 even if a cancelled partial question shares its id.
+
+- **A wrapper whose standard error pipe was closed exits with its own exit code again (#1050).** Before, when the
+  wrapper's standard error was a pipe whose reader had gone, one ordinary diagnostic line was enough to make the
+  wrapper exit with code 120 at the end, instead of its own code: its log copy kept the refused bytes and Python
+  tried to write them again on the way out. Now the copy hands those bytes straight to the operating system, and
+  drops them if the stream refuses, so nothing is left over; the log files and their size limit are unchanged. Text
+  written to standard error before the wrapper's logging starts can still cause the old exit code. A standard error
+  that wraps a real pipe but hides its file number, or that has no lower-level writer to hand the bytes to, keeps the
+  old way of writing: its lines still arrive, but a closed pipe there can still end with code 120.
+
+- **`broadcast --resume` no longer sends a cancelled task again, and a late copy's answer is refused (#1043).** Before,
+  a task or review request sent to several seats that reached only some of them, then rescinded, could still be
+  resumed: the missing seats got fresh copies of cancelled work, and the store accepted their answers. Now the store
+  refuses any new copy of such a batch, whether it comes from `--resume`, a hand re-send or a dead-letter requeue.
+  `--resume` exits 3 with "agenttalk broadcast: this batch was cancelled; new work needs a new request." and, if it
+  had already sent a copy, the delivered and missed lists. An answer to a copy stored before this fix is refused too
+  (exit 3). A complete batch still has nothing to resume, and a plain task under the same request id is still a new
+  ask. A broadcast uses its request id as its batch id, so the same request id stays cancelled for broadcasts of the
+  same kind from the same requester: a rescinded task broadcast cannot be broadcast again as a task by the same sender
+  under its id (exit 3, before any copy is sent), so use a new request id for that work; a broadcast of another kind
+  or from another requester is a different request.
+
+### Added
+
+- **Lesson search can signal unreviewed matches without showing their text (#1023).** A fixed
+  hint gives the count and how to read the lessons deliberately. Leads also see a count of
+  eligible lessons unverified for more than a day in `lead-routine status`.
+- **A project-setup wizard for an existing project (first part, #1058).** Before, your assistant had no fixed way to learn how your code is organised, and a team's seats started with nothing of your project. Now you can ask your assistant to run the project-setup wizard. It tells you first that the AI assistant you use, and the company behind it, reads your code under its own terms, and that agenttalk publishes nothing. It then reads the project without building or running it, writes a short map of how the code is organised today, and has a second reader check the map against the code. You confirm, correct or drop each row; agents then write new code to fit the confirmed rows and do not rearrange old code because of the map. Every map also says who may see or change what, where input is checked and where a change to stored data begins and ends, and any change that adds a way to reach data must say who may use it and show one allowed and one refused case. If you have a team, the assistant then puts the project into each builder's and the reviewer's folder, keeping the team's rules next to the project's own, and a repeat run changes nothing. A seat in a strict mode, or one whose mode cannot be confirmed, is left to the manual route. This part covers existing projects only; a new project with a starter comes later. Technical details: `docs/PROJECT-SETUP-WIZARD.md` (marked PowerShell blocks for the hand-over, the target-rules record and the confirm check, and the templates); one added line in the lead set-up brief's hand-over guide; the project-profile reference and the `craft-code`, `review-code` and `definition-of-done` skills gain the X rows and the `access:` handoff line; the page ships in the wheel and both lead skills name it; no product code changed.
+- **The project-setup wizard now starts a new project too (second part, #1058).** Before, it only helped with a project you already had. Now you can ask your assistant to run the project-setup wizard for an empty folder. It asks six groups of questions, each with a proposed answer: the technology, how the code is grouped, one program or several, who must be able to read the code, which checking tools to use, and how tests are written. It shows you the smaller set of checks it can set up (format, structure rules and tests) and asks about it on its own, because saying "accept all defaults" does not answer it; if you keep the full set you get the map without a starter. Only after you confirm the map does it write a small working Java starter that passes its own checks, and a test proves that a class which breaks a structure rule really makes the build fail for that rule. A choice the starter does not support, such as Python or Gradle, gets the map and your choices, no starter, and a plain sentence saying nothing was substituted. If you have a team, every seat then receives the starter. Your own Maven folder is not used or changed. Technical details: `docs/PROJECT-SETUP-WIZARD.md`, sections 10 and 11 (marked blocks `new-project`, `starter-java`, `starter-check` and the `template-choices` record); needs a JDK 17 or newer, Maven and PowerShell 7; no product code changed.
+
 ## [0.107.0] - 2026-12-11
 
 This release adds a guided first-team set-up, a first project profile that the coding skills point to, and a way to stop and restart a seat through your lead. A task sent to several seats now gives each seat its own thread, and a replacement task reaches every seat. Installed wrapper and supervisor commands now run in isolated Python, so a local `agenttalk` file can no longer take the place of the installed package. Checks of a checkout no longer pass work that Git hides or that an inherited Git setting makes look clean, and `doctor` reports a damaged generated script instead of stopping. An answer now attaches to the request it answers, even after a reminder or another seat's note. The macOS test jobs no longer run close to their time limit.
@@ -55,6 +132,9 @@ After upgrading, preview the skill update with `agenttalk install-skills --dry-r
 - **A first project profile for agenttalk itself, and four skills that point to it (#998).** The profile (`docs/profile/PROJECT-PROFILE.md`) says how the code is organised, where a new piece of code should go and which part may use which, lists the known breaches, and says for whom the code is written; every row is still a proposal until the maintainer confirms it. `craft-code`, `review-code`, `refactor-code` and `definition-of-done` now ask a builder to read a project's profile, if it has one, before adding a new function, class, module or cross-area import, and a reviewer to cite it; changes to documentation or tests only are left out. Nothing checks it automatically yet. Technical: new shared reference `_shared/references/project-profile.md`, pinned with the skill text under PINNING; one new test file.
 
 ### Changed
+
+- **Linux test jobs are shorter and show progress in their logs (#1070).** Each Python version now runs source and
+  wheel tests in separate jobs, and the gate reports each test file as it starts.
 
 - **The macOS test jobs no longer run close to their time limit (#1064, #1065).** Each macOS check used to run the whole
   test suite twice, from the source and from the built package, in one job with a 120-minute limit. On master those

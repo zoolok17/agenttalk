@@ -32,8 +32,8 @@ def test_681_group_report_handles_missing_evidence_and_reports_collection_total(
                             "ci_leg": "windows/3.10",
                             "pytest_group_times_ms": {},
                             "pytest_collection_times_ms": {
-                                "pytest-source-py310": {"full": 100, "A": 20, "B": 30, "C": 10},
-                                "pytest-wheel-py310": {"full": 200, "A": 40, "B": 50, "C": 20},
+                                "pytest-source-py310": {"full": 100, "A": 20, "B": 30, "C": 10, "D": 5, "E": 5},
+                                "pytest-wheel-py310": {"full": 200, "A": 40, "B": 50, "C": 20, "D": 5, "E": 5},
                             },
                         }
                     ]
@@ -77,7 +77,7 @@ def test_681_group_report_handles_missing_evidence_and_reports_collection_total(
     elif state != "complete":
         assert "| windows/3.10 | unavailable |" in report
     else:
-        assert "| windows/3.10 | 0.470 |" in report
+        assert "| windows/3.10 | 0.490 |" in report
 
 
 def test_ci_voting_jobs_invoke_only_the_committed_gate_plan() -> None:
@@ -85,10 +85,9 @@ def test_ci_voting_jobs_invoke_only_the_committed_gate_plan() -> None:
     workflow = workflow.split("  windows-mode-trial:")[0]  # the existing voting jobs, not the extra experiment
     workflow = workflow.split("  dev-gate-leg:", 1)[1]  # full gate, not the docs-only checks
 
-    assert "id: linux" in workflow
-    assert "id: windows" in workflow
-    assert "id: macos" in workflow
-    assert "python-version: ['3.10', '3.11', '3.12', '3.13']" in workflow
+    assert "matrix: ${{ fromJSON(needs.scope.outputs.matrix) }}" in workflow
+    assert "if: matrix.os.id == 'linux' && matrix.python-version == '3.14'" in workflow
+    assert "AGENTTALK_DEV_GATE_PR_ONLY: ${{ needs.scope.outputs.pr_only }}" in workflow
     assert "fetch-depth: 0" in workflow
     assert workflow.count("python -I -m agenttalk dev-gate") == 2
     assert "python -m agenttalk dev-gate" not in workflow
@@ -126,42 +125,66 @@ def test_leg_upload_includes_the_json_and_its_sibling_logs() -> None:
     assert "path: ${{ runner.temp }}/dev-gate-evidence/\n" in leg
 
 
-def test_windows_ci_job_ceiling_matches_the_windows_capacity_stopgap() -> None:
-    """Windows CI capacity stopgap (following the #197 precedent 87c529a): pin
-    the actual numbers so a silent drift back to the stale 180-min ceiling
-    (which PR #230 measured at 177/180 min, 98%) is a test failure, not a
-    rediscovery under load. Linux/macOS keep the tight cap."""
+@pytest.mark.parametrize("event,rollout", [("pull_request", False), ("pull_request", True),
+                                           ("push", False), ("schedule", False), ("workflow_dispatch", False)])
+def test_ci_matrix_uses_base_declaration_and_preserves_every_part_and_timeout(tmp_path, event, rollout):
     workflow = Path(".github/workflows/tests.yml").read_text(encoding="utf-8")
+    step = workflow.split("      - name: Declare the test matrix")[1].split("      - name: Classify")[0]
+    script = textwrap.dedent(step.split("        run: |\n")[1])
     manifest = json.loads(Path("dev-gate.json").read_text(encoding="utf-8"))
-    parts = manifest["checks"]["pytest"]["windows_parts"]
-    # #378: each Windows leg is one job per declared part, each with the group limit plus 15 minutes.
-    legs = workflow.split("  dev-gate-leg:", 1)[1].split("  dev-gate-aggregate:", 1)[0]
-    matrix = legs.split("        os:\n", 1)[1].split("        python-version:", 1)[0]
-    ceiling = "timeout_minutes: 165  # #378: the 9000s group limit plus 15 minutes for setup and upload"
-    for part in parts:
-        assert f"          - id: windows\n            part: {part}\n            runner: windows-latest\n" \
-            f"            {ceiling}\n" in matrix
-    assert matrix.count("- id: windows") == len(parts) == 6
-    assert matrix.count(ceiling) == len(parts)
-    # Linux keeps 90 minutes; each macOS part has 90 too (#1064: the longest part took 58 minutes, the two modes
-    # together 90 to 115 against the old 120). Both are pinned exactly, so neither drifts silently.
-    assert "          - id: linux\n            runner: ubuntu-latest\n            timeout_minutes: 90\n" in matrix
-    macos = "timeout_minutes: 90  # #1064: the longest macOS part took 58 minutes"
-    for part in manifest["checks"]["pytest"]["macos_parts"]:
-        assert f"          - id: macos\n            part: {part}\n            runner: macos-latest\n" \
-            f"            {macos}\n" in matrix
-    assert matrix.count("- id: macos") == len(manifest["checks"]["pytest"]["macos_parts"]) == 2
-    assert workflow.count("timeout_minutes: 90") == 3
-    assert "timeout_minutes: 120" not in workflow
-    for stale in ("timeout_minutes: 360", "timeout_minutes: 270", "timeout_minutes: 180"):
-        assert stale not in workflow
-    assert "${{ matrix.os.part && format('--part {0}', matrix.os.part) || '' }}" in legs
+    if rollout:
+        ci = manifest["profiles"]["release"]["ci"]
+        ci.pop("pull_request_python_minors")
+        ci["python_minors"].remove("3.14")
+    path = tmp_path / "dev-gate.json"
+    path.write_text(json.dumps(manifest))
+    for args in (["init", "-q"], ["add", "."], ["-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                                                 "commit", "-qm", "base"]):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, timeout=30)
+    if event == "pull_request":
+        path.write_text("{}")  # An edited declaration cannot remove a job from its own run.
+    output = tmp_path / "output"
+    env = {**os.environ, "GITHUB_EVENT_NAME": event, "BASE_SHA": "HEAD", "RUNNER_TEMP": tmp_path.as_posix(),
+           "GITHUB_OUTPUT": output.as_posix()}
+    subprocess.run([_bash(), "--noprofile", "--norc", "-e", "-c", script],
+                   cwd=tmp_path, env=env, check=True, timeout=30)
+    values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    pr = event == "pull_request" and not rollout
+    assert values["pr_only"] == str(pr).lower()
+    matrix = json.loads(values["matrix"])
+    assert matrix["python-version"] == (["3.14"] if pr else ["3.10", "3.11", "3.12", "3.13", "3.14"])
+    assert matrix["os"] == [
+        {"id": system, "runner": runner + "-latest", "part": part, "timeout_minutes": minutes}
+        for system, runner, minutes in (("linux", "ubuntu", 90), ("windows", "windows", 165), ("macos", "macos", 90))
+        for part in manifest["checks"]["pytest"][system + "_parts"]
+    ]
+    assert len(matrix["os"]) == 14
     assert "each macOS leg runs as two jobs, source and" in workflow
     windows_pytest_minutes = manifest["checks"]["pytest"]["windows_timeout_seconds"] / 60
     assert windows_pytest_minutes == 150 == 165 - 15
     assert "a part's 165-minute ceiling is that limit" in workflow
     assert "name: Report Windows group times" in workflow
     assert 'leg.get("pytest_group_times_ms", {})' in workflow
+
+
+def test_gate_step_passes_matrix_values_as_quoted_arguments():
+    workflow = Path(".github/workflows/tests.yml").read_text(encoding="utf-8")
+    step = workflow.split("      - name: Run the committed gate\n", 1)[1].split("      #", 1)[0]
+    settings, command = step.split("        run: >\n", 1)
+    assert "shell: bash" in settings
+    assert "CI_LEG: ${{ matrix.os.id }}/${{ matrix.python-version }}" in settings
+    assert "CI_PART: ${{ matrix.os.part }}" in settings
+    assert "matrix." not in command
+    # Fold the YAML command and record the arguments without launching the gate.
+    command = " ".join(line.strip() for line in command.splitlines()).replace("${{ runner.temp }}", "temp")
+    script = 'python() { printf "%s\\n" "$@"; }\n' + command
+    env = {**os.environ, "CI_LEG": "test system/3.14", "CI_PART": "two words"}
+    result = subprocess.run([_bash(), "--noprofile", "--norc", "-e", "-c", script], env=env,
+                            text=True, capture_output=True, check=True, timeout=10)
+    assert result.stdout.splitlines()[-6:] == [
+        "--ci-leg", env["CI_LEG"], "--part", env["CI_PART"],
+        "--evidence", "temp/dev-gate-evidence/dev-gate-evidence.json",
+    ]
 
 
 def test_xdist_parallel_is_scoped_to_posix_legs_by_the_matrix_not_dev_gate_py() -> None:

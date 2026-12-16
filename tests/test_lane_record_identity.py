@@ -13,6 +13,7 @@ from __future__ import annotations
 import copy
 import json
 from pathlib import Path
+import threading
 
 import pytest
 
@@ -626,6 +627,352 @@ def _deliver_l1(root: Path) -> int:
     return _run_raw(["lane", "deliver", "--id", "l1", "--from", "dev"], root)
 
 
+@pytest.mark.parametrize("kind", ["inside-id", "missing", "healthy"])
+def test_996_target_advance_during_rebind_preserves_damaged_row(estate, monkeypatch, capsys, kind):
+    from agenttalk import cli
+
+    root, store, l1, _ = estate
+    _l1_work(l1)
+    lane_head = _git(l1, "rev-parse", "HEAD")
+    lane_branch = _git(l1, "symbolic-ref", "HEAD")
+    target = _branch(root)
+    _git(root, "checkout", "-qb", "advance-target")
+    (root / "src" / "core" / "one").mkdir(parents=True, exist_ok=True)
+    advanced = _commit(root, "src/core/one/y.py", "conflicting target\n")
+    _git(root, "checkout", "-q", target)
+    real = cli._lane_candidate
+    injected = {}
+
+    def damage_during_terminal(*args, **kwargs):
+        if kwargs.get("terminal") and not injected:
+            if kind != "healthy":
+                injected["bytes"] = _damage_now(store, kind)
+            else:
+                injected["bytes"] = lanes.lanes_path(store).read_bytes()
+            _git(root, "update-ref", f"refs/heads/{target}", advanced)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "_lane_candidate", damage_during_terminal)
+    capsys.readouterr()
+    code = _deliver_l1(root)
+    err = capsys.readouterr().err
+    assert injected
+    if kind == "healthy":
+        assert code == 3 and _rows(store)["lanes"]["l1"]["status"] == lanes.STATUS_ACTIVE
+    else:
+        assert code == 2 and _reason(kind) in err
+        assert lanes.lanes_path(store).read_bytes() == injected["bytes"]
+        assert l1.is_dir() and _git(l1, "rev-parse", "HEAD") == lane_head
+        assert _git(l1, "symbolic-ref", "HEAD") == lane_branch
+        row = _rows(store)["lanes"]["l1"]
+        assert isinstance(row["publish_pending"], dict)
+        assert Path(row["publish_pending"]["prepared_artifact"]).exists()
+        monkeypatch.undo()
+        data = _rows(store)
+        data["lanes"]["l1"]["lane_id"] = "l1"
+        _write_rows(store, data)
+        assert _deliver_l1(root) == 3  # target is still advanced: no stale GO
+        assert _rows(store)["lanes"]["l1"]["status"] == lanes.STATUS_ACTIVE
+
+
+@pytest.mark.parametrize("kind", ["inside-id", "missing"])
+def test_996_recovery_refuses_before_quarantining_damaged_row(estate, monkeypatch, capsys, kind):
+    from agenttalk import cli
+    from test_lanes import _leave_rebound_publish_pending
+
+    root, store, l1, _ = estate
+    _l1_work(l1)
+    argv = ["lane", "deliver", "--id", "l1", "--from", "dev"]
+    _, row = _leave_rebound_publish_pending(root, argv, "l1", monkeypatch)
+    final = Path(row["publish_pending"]["committed_artifact"])
+    final.write_text('{"damaged": true}', encoding="utf-8")
+    original = final.read_bytes()
+    real = cli._lane_recovery_final_candidate
+    damaged = {}
+
+    def inspect_then_damage(*args, **kwargs):
+        result = real(*args, **kwargs)
+        damaged["bytes"] = _damage_now(store, kind)
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cli, "_lane_recovery_final_candidate", inspect_then_damage)
+        capsys.readouterr()
+        code = _run_raw(["lane", "recover", "--id", "l1", "--reason", "test recovery"], root)
+        err = capsys.readouterr().err
+    assert code == 2 and _reason(kind) in err
+    assert lanes.lanes_path(store).read_bytes() == damaged["bytes"]
+    assert final.read_bytes() == original
+    quarantine = store.dir / lanes.DELIVERIES_DIRNAME / ".recovery-quarantine"
+    assert not quarantine.exists() or not any(quarantine.iterdir())
+    data = _rows(store)
+    data["lanes"]["l1"]["lane_id"] = "l1"
+    _write_rows(store, data)
+    assert _run_raw(["lane", "recover", "--id", "l1", "--reason", "test recovery"], root) == 0
+    assert not final.exists()
+
+
+@pytest.mark.parametrize("kind", ["inside-id", "missing"])
+@pytest.mark.parametrize("case", ["overlap", "final", "finalization", "checkpoint"])
+def test_996_terminal_abort_leaves_row_and_evidence_unchanged(estate, monkeypatch, capsys, kind, case):
+    from agenttalk import cli
+
+    root, store, l1, _ = estate
+    _l1_work(l1)
+    final = None
+    if case == "final":
+        with monkeypatch.context() as patch:
+
+            def crash(*_args, **_kwargs):
+                raise OSError("simulated checkpoint interruption")
+
+            patch.setattr(cli, "_lane_checkpoint_publication", crash)
+            assert _deliver_l1(root) == 2
+        [final] = (store.dir / lanes.DELIVERIES_DIRNAME).glob("l1-*.json")
+        final_bytes = final.read_bytes()
+    real = cli._lane_candidate
+    damaged = {}
+    calls = []
+
+    def damage_and_hold(*args, **kwargs):
+        if kwargs.get("terminal"):
+            calls.append(True)
+        if (
+            kwargs.get("terminal")
+            and not damaged
+            and (case != "finalization" or len(calls) > 2)
+            and (case != "checkpoint" or list((store.dir / lanes.DELIVERIES_DIRNAME).glob("l1-*.json")))
+        ):
+            if case == "overlap":
+                data = _rows(store)
+                data["lanes"]["l2"]["path_subset"] = ["src/core/one"]
+                _write_rows(store, data)
+            if case == "checkpoint":
+                [path] = (store.dir / lanes.DELIVERIES_DIRNAME).glob("l1-*.json")
+                damaged["final"] = path
+                damaged["final_bytes"] = path.read_bytes()
+            damaged["bytes"] = _damage_now(store, kind)
+            raise lanes.LaneError("simulated terminal failure")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "_lane_candidate", damage_and_hold)
+    capsys.readouterr()
+    code = _deliver_l1(root)
+    err = capsys.readouterr().err
+    assert code == 2 and _reason(kind) in err
+    assert lanes.lanes_path(store).read_bytes() == damaged["bytes"]
+    row = _rows(store)["lanes"]["l1"]
+    assert isinstance(row["publish_pending"], dict) and "terminal_hold" not in row
+    assert Path(row["publish_pending"]["prepared_artifact"]).exists()
+    if final is not None:
+        assert final.read_bytes() == final_bytes
+        quarantine = store.dir / lanes.DELIVERIES_DIRNAME / ".recovery-quarantine"
+        assert not quarantine.exists() or not any(quarantine.iterdir())
+    if "final" in damaged:
+        assert damaged["final"].read_bytes() == damaged["final_bytes"]
+        quarantine = store.dir / lanes.DELIVERIES_DIRNAME / ".recovery-quarantine"
+        assert not quarantine.exists() or not any(quarantine.iterdir())
+    if case != "overlap":
+        monkeypatch.undo()
+        data = _rows(store)
+        data["lanes"]["l1"]["lane_id"] = "l1"
+        _write_rows(store, data)
+        assert _deliver_l1(root) == 0
+        assert _rows(store)["lanes"]["l1"]["publish_pending"] is False
+
+
+@pytest.mark.parametrize("kind", ["inside-id", "missing"])
+def test_996_completion_changed_final_preserves_damaged_row(estate, monkeypatch, capsys, kind):
+    from agenttalk import cli
+
+    root, store, l1, _ = estate
+    _l1_work(l1)
+    real = cli._lane_rebind_pending_delivery
+    damaged = {}
+
+    def changed_final(*args, **kwargs):
+        pending, error, final = real(*args, **kwargs)
+        if kwargs.get("checkpoint") is False and final is not None and error is None:
+            damaged["final"] = final
+            damaged["final_bytes"] = final.read_bytes()
+            damaged["bytes"] = _damage_now(store, kind)
+            return pending, error, None
+        return pending, error, final
+
+    monkeypatch.setattr(cli, "_lane_rebind_pending_delivery", changed_final)
+    capsys.readouterr()
+    code = _deliver_l1(root)
+    err = capsys.readouterr().err
+    assert damaged and code == 2 and _reason(kind) in err
+    assert lanes.lanes_path(store).read_bytes() == damaged["bytes"]
+    assert damaged["final"].read_bytes() == damaged["final_bytes"]
+    assert isinstance(_rows(store)["lanes"]["l1"]["publish_pending"], dict)
+
+
+@pytest.mark.parametrize("kind", ["inside-id", "missing"])
+def test_996_recovery_rechecks_identity_at_checkpoint(estate, monkeypatch, capsys, kind):
+    from agenttalk import cli
+    from test_lanes import _leave_rebound_publish_pending
+
+    root, store, l1, _ = estate
+    _l1_work(l1)
+    _leave_rebound_publish_pending(root, ["lane", "deliver", "--id", "l1", "--from", "dev"], "l1", monkeypatch)
+    real = cli._lane_recovery_active_snapshot
+    damaged = {}
+
+    def snapshot_then_damage(*args, **kwargs):
+        result = real(*args, **kwargs)
+        damaged["bytes"] = _damage_now(store, kind)
+        return result
+
+    monkeypatch.setattr(cli, "_lane_recovery_active_snapshot", snapshot_then_damage)
+    capsys.readouterr()
+    code = _run_raw(["lane", "recover", "--id", "l1", "--reason", "test recovery"], root)
+    err = capsys.readouterr().err
+    assert code == 2 and _reason(kind) in err
+    assert lanes.lanes_path(store).read_bytes() == damaged["bytes"]
+
+
+def _pending_final_for_guard(estate, monkeypatch):
+    from agenttalk import cli
+
+    root, store, l1, _ = estate
+    _l1_work(l1)
+    with monkeypatch.context() as patch:
+
+        def crash(*_args, **_kwargs):
+            raise OSError("simulated checkpoint interruption")
+
+        patch.setattr(cli, "_lane_checkpoint_publication", crash)
+        assert _deliver_l1(root) == 2
+    pending = copy.deepcopy(_rows(store)["lanes"]["l1"]["publish_pending"])
+    return store, pending, Path(pending["committed_artifact"])
+
+
+def test_996_abort_refuses_another_transaction_before_quarantine(estate, monkeypatch):
+    from agenttalk import cli
+
+    store, pending, final = _pending_final_for_guard(estate, monkeypatch)
+    data = _rows(store)
+    data["lanes"]["l1"]["delivery_transaction_id"] = "another-transaction"
+    data["lanes"]["l1"]["publish_pending"]["transaction_id"] = "another-transaction"
+    _write_rows(store, data)
+    before, final_bytes = lanes.lanes_path(store).read_bytes(), final.read_bytes()
+    with pytest.raises(lanes.LaneError, match="lane transaction changed"):
+        cli._lane_abort_terminal_binding(store, "l1", pending, artifact=final)
+    assert lanes.lanes_path(store).read_bytes() == before
+    assert final.read_bytes() == final_bytes
+    quarantine = store.dir / lanes.DELIVERIES_DIRNAME / ".recovery-quarantine"
+    assert not quarantine.exists() or not any(quarantine.iterdir())
+
+
+def test_996_abort_refuses_invalid_snapshot_before_quarantine(estate, monkeypatch):
+    from agenttalk import cli
+
+    store, pending, final = _pending_final_for_guard(estate, monkeypatch)
+    pending["lane_snapshot"]["status"] = lanes.STATUS_DELIVERED
+    before, final_bytes = lanes.lanes_path(store).read_bytes(), final.read_bytes()
+    with pytest.raises(lanes.LaneError, match="cannot restore its active lane snapshot"):
+        cli._lane_abort_terminal_binding(store, "l1", pending, artifact=final)
+    assert lanes.lanes_path(store).read_bytes() == before
+    assert final.read_bytes() == final_bytes
+    quarantine = store.dir / lanes.DELIVERIES_DIRNAME / ".recovery-quarantine"
+    assert not quarantine.exists() or not any(quarantine.iterdir())
+
+
+def test_996_abort_keeps_prepared_copy_when_reservation_conflicts(estate, monkeypatch):
+    from agenttalk import cli
+
+    store, pending, final = _pending_final_for_guard(estate, monkeypatch)
+    prepared = Path(pending["prepared_artifact"])
+    prepared_bytes = prepared.read_bytes()
+    data = _rows(store)
+    data["lanes"]["l2"]["path_subset"] = list(pending["lane_snapshot"]["path_subset"])
+    _write_rows(store, data)
+
+    with store._exclusive_lock(cli._lane_transaction_lock_path(store, "l1"), what="test transaction lock"):
+        assert cli._lane_abort_terminal_binding(store, "l1", pending, artifact=final) == ["l2"]
+    assert prepared.is_file(), "the prepared copy was removed despite the conflicting reservation"
+    assert prepared.read_bytes() == prepared_bytes
+
+
+def test_996_prepared_removal_releases_config_lock(estate, monkeypatch):
+    from agenttalk import cli
+
+    store, pending, final = _pending_final_for_guard(estate, monkeypatch)
+    entered = threading.Event()
+    workers = []
+    real = cli._lane_remove_prepared
+
+    def writer():
+        with store._config_lock():
+            entered.set()
+
+    def remove(*args, **kwargs):
+        worker = threading.Thread(target=writer)
+        workers.append(worker)
+        worker.start()
+        assert entered.wait(3), "config lock is still held during prepared-file removal"
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "_lane_remove_prepared", remove)
+    try:
+        with store._exclusive_lock(cli._lane_transaction_lock_path(store, "l1"), what="test transaction lock"):
+            assert cli._lane_abort_terminal_binding(store, "l1", pending, artifact=final) == []
+    finally:
+        for worker in workers:
+            worker.join(15)
+    assert workers and not workers[0].is_alive() and entered.is_set()
+
+
+def test_996_abort_holds_config_lock_through_quarantine(estate, monkeypatch, capsys):
+    from agenttalk import cli
+
+    root, store, l1, _ = estate
+    _l1_work(l1)
+    with monkeypatch.context() as patch:
+
+        def crash(*_args, **_kwargs):
+            raise OSError("simulated checkpoint interruption")
+
+        patch.setattr(cli, "_lane_checkpoint_publication", crash)
+        assert _deliver_l1(root) == 2
+    row = _rows(store)["lanes"]["l1"]
+    pending = row["publish_pending"]
+    final = Path(pending["committed_artifact"])
+    started, entered = threading.Event(), threading.Event()
+    workers, errors = [], []
+    real = cli._lane_quarantine_rejected_final
+
+    def writer():
+        try:
+            started.set()
+            with store._config_lock():
+                entered.set()
+                data = _rows(store)
+                data["lanes"]["l2"]["notes"] = "cooperating writer"
+                lanes.save_lanes(store, data)
+        except Exception as exc:
+            errors.append(exc)
+
+    def check_lock(*args, **kwargs):
+        worker = threading.Thread(target=writer)
+        workers.append(worker)
+        worker.start()
+        assert started.wait(5)
+        assert not entered.wait(0.5), "cooperating writer entered before quarantine"
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "_lane_quarantine_rejected_final", check_lock)
+    try:
+        assert cli._lane_abort_terminal_binding(store, "l1", pending, artifact=final) == []
+    finally:
+        for worker in workers:
+            worker.join(15)
+    assert workers and not workers[0].is_alive() and entered.is_set() and not errors
+    assert _rows(store)["lanes"]["l2"]["notes"] == "cooperating writer"
+
+
 def _refused_and_unwritten(store: Store, kind: str, code: int, err: str, damaged: dict) -> None:
     assert damaged, "the injected step never ran"
     assert code == 2 and _reason(kind) in err and COPIED_ROW_ADVICE in err, err
@@ -882,6 +1229,19 @@ def _damage_row(store: Store, key: str, kind: str) -> None:
 
 def _row_reason(key: str, kind: str) -> str:
     return f"lane row {key} holds no lane id" if kind == "missing" else f"lane row {key} holds the lane id l2"
+
+
+@pytest.mark.parametrize("kind", ["inside-id", "missing"])
+def test_996_force_refusal_does_not_create_absent_checkout_root(estate, capsys, kind):
+    root, store, _, _ = estate
+    _damage_row(store, "l1", kind)
+    before = lanes.lanes_path(store).read_bytes()
+    new_root = root / "new-worktrees"
+    argv = _assign_argv(root, _base(root), "l1", "src/core/one")
+    argv[argv.index("--worktrees-root") + 1] = str(new_root)
+    assert _run_raw([*argv, "--force"], root) == 2
+    assert not new_root.exists()
+    assert lanes.lanes_path(store).read_bytes() == before
 
 
 @pytest.mark.parametrize("lane", ["advisory", "checkout"])

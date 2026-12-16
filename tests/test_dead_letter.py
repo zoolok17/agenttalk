@@ -1776,7 +1776,10 @@ def test_requeue_caller_vendor_guard(tmp_path, monkeypatch, capsys, kind, signed
 
 
 def _dispatch_copies(s, kind, field=None):
+    """Two copies of one fan-out; ``field`` differs between them. A difference the send check refuses (#1102) is
+    written into the second stored copy, as an old store can hold it."""
     copies = []
+    stored = field in {"work_head", "key_id"}
     for index, who in enumerate(("beta", "gamma")):
         meta = {
             "work_item": "issue-665",
@@ -1789,7 +1792,7 @@ def _dispatch_copies(s, kind, field=None):
         if field == "body":
             body = str(index)
         elif field:
-            meta[field] = ("a" if index == 0 else "b") * (40 if field == "work_head" else 1)
+            meta[field] = ("a" if index == 0 or stored else "b") * (40 if field == "work_head" else 1)
         copies.append(
             s.send(
                 sender="lead",
@@ -1800,6 +1803,11 @@ def _dispatch_copies(s, kind, field=None):
                 _dispatch_vendors={"beta": "openai", "gamma": "unverified"},
             )
         )
+    if stored:
+        path = s.messages_dir / f"{copies[1].id}.json"
+        payload = json.loads(path.read_bytes())
+        payload["meta"][field] = "b" * (40 if field == "work_head" else 1)
+        _rewrite_payload(s, path, payload, signed=s.signing_enforced())
     return copies
 
 

@@ -213,14 +213,14 @@ def test_broadcast_uses_this_seats_copy(bus):
     assert bus.valid_messages()[-1].meta["in_reply_to"] == own.id
 
 
-def test_broadcast_opener_uses_newest_received_fallback(bus):
+def test_broadcast_opener_uses_broadcasters_copy(bus):
     opener = send(bus, "lead", "worker", "question", "rq-fanout", broadcast_id="bc-fanout")
     followup = send(bus, "observer", "worker", "message", "rq-fanout")
 
     anchor = threads.reply_anchor(bus.valid_messages(), "worker", "rq-fanout")
 
-    assert anchor is not None and anchor.id == followup.id
-    assert anchor.id != opener.id
+    assert anchor is not None and anchor.id == opener.id
+    assert anchor.id != followup.id
 
 
 def test_terminal_response_does_not_hand_requester_a_move(bus):
@@ -313,7 +313,11 @@ def test_replaced_request_keeps_newest_received_fallback(bus):
 
 def test_tagged_duplicate_openers_still_refuse_ambiguous_answer(bus):
     send(bus, "lead", "worker", "task", "rq-duplicate", work_item="item", stage="build")
-    send(bus, "lead", "worker", "task", "rq-duplicate", work_item="item", stage="build")
+    # Only an old store can hold the second copy: such a send is refused now (#1102).
+    second = send(bus, "lead", "worker", "task", "rq-second", work_item="item", stage="build")
+    path = bus.messages_dir / f"{second.id}.json"
+    path.write_text(path.read_text(encoding="utf-8").replace("rq-second", "rq-duplicate"), encoding="utf-8")
+    assert len([m for m in bus.valid_messages() if m.meta["request_id"] == "rq-duplicate"]) == 2
     assert (
         reply(
             bus, "worker", "rq-duplicate", "--kind", "task-response", "--meta", "status=done", "--meta", "verdict=done"
