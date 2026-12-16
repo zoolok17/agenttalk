@@ -1,7 +1,11 @@
 // Real-browser check for the console v2 stream, driven over the DevTools protocol.
-// Usage: node console2_browser_check.mjs <browser-exe> <page-url> <profile-dir> [launch-flags-json] [sabotage]
-// sabotage: "scroll" (below), "extra-page" (opens one page that is not ours; the only-our-page check must name it) or
-// "no-isolation" (starts the browser WITHOUT the switches of console2_browser_switches.json, to see what it does by itself).
+// Usage: node console2_browser_check.mjs <browser-exe> <page-url> <new-profile-dir> [launch-flags-json] [sabotage]
+// <new-profile-dir> must NOT exist: this script makes it (private) for this one start and refuses an existing one.
+// The browser always starts with the switches of console2_browser_switches.json; there is no way to leave them out.
+// Exit codes: 86 the browser never answered a start-up step, 87 the open-pages check failed (foreign page, or the list
+// could not be read, or was empty), 88 the browser did not end within its time limit, 1 any other failure.
+// sabotage: "scroll" (below) or "extra-page" (opens one page that is not ours; the run must end with exit 87 and say
+// "foreign page").
 // launch-flags-json is a JSON array of the platform-specific launch flags (see
 // test_console2_browser.py's _browser_launch_flags, the pure function that picks them - the
 // sole caller always supplies it); an empty/omitted array means no headless/GPU/sandbox flags
@@ -61,6 +65,8 @@ export function withNoAnswerLimit(promise, ms, what, { setT = setTimeout, clearT
 }
 // #315: how long to wait for the page's first draw (thread and watched label) after the fixed settle sleep.
 export const FIRST_DRAW_BUDGET_MS = 20000;
+// How long a list of open pages that cannot be read yet (or is still empty) is asked for again.
+export const OPEN_PAGES_BUDGET_MS = 10000;
 
 // A single overall elapsed-time budget, meant to be created ONCE and threaded through every wait
 // composed from it. PR #230 delta review, F2: the previous code gave waitForPageTarget its OWN
@@ -156,10 +162,10 @@ export async function waitForPageTarget(listTargetsOnce, opts) {
   }, { intervalMs: 150, describe: 'a page target appearing in /json/list', ...opts });
 }
 
-export function browserLaunchArgs(profile, extraFlags, isolate = true) {
+export function browserLaunchArgs(profile, extraFlags) {
   // The isolation switches are always added here, so a manual run without launch flags is safe too; one the caller
-  // already gave is not repeated. `isolate = false` exists only for the check's own "no-isolation" negative control.
-  const isolation = isolate ? ISOLATION_SWITCHES.filter((flag) => !extraFlags.includes(flag)) : [];
+  // already gave is not repeated. There is no way to leave them out.
+  const isolation = ISOLATION_SWITCHES.filter((flag) => !extraFlags.includes(flag));
   return [...extraFlags, ...isolation, `--user-data-dir=${profile}`,
     '--remote-debugging-port=0', '--window-size=1240,780', 'about:blank'];
 }
@@ -172,10 +178,69 @@ export function unexpectedTargets(targets, ownOrigin) {
   for (const t of Array.isArray(targets) ? targets : []) {
     const url = typeof t.url === 'string' ? t.url : '';
     const own = ownOrigin && (url === ownOrigin || url.startsWith(ownOrigin + '/'));
-    if (t.type === 'browser_ui' || own || (t.type === 'page' && url === 'about:blank')) continue;
+    // A page with no address yet is a tab that has not loaded anything: it shows no account's content.
+    if (t.type === 'browser_ui' || own || (t.type === 'page' && (url === 'about:blank' || url === ''))) continue;
     bad.push(`${t.type} ${url.split(':', 1)[0] || 'no-url'}`);
   }
   return bad;
+}
+
+// Three different results, never mixed up: the list could not be read at all, the list is empty, or the list
+// names a page that is not ours. Only the last one is a foreign page. An entry that is not an object with a text
+// `type` and a text `url` also means "could not read" (nothing is guessed from a half-readable list).
+export function classifyOpenPages(list, ownOrigin) {
+  if (!Array.isArray(list)) return { result: 'unreadable', foreign: [] };
+  if (list.some((t) => !t || typeof t !== 'object' || typeof t.type !== 'string' || typeof t.url !== 'string')) {
+    return { result: 'unreadable', foreign: [] };
+  }
+  if (list.length === 0) return { result: 'empty', foreign: [] };
+  const foreign = unexpectedTargets(list, ownOrigin);
+  return { result: foreign.length ? 'foreign' : 'ok', foreign };
+}
+
+export const ISOLATION_EXIT = 87;
+export const BROWSER_STAYED_EXIT = 88;
+
+export function openPagesProblem(when, { result, foreign }) {
+  if (result === 'unreadable') return `could not read the list of open pages (${when}); the browser is not known to be isolated`;
+  if (result === 'empty') return `the list of open pages was empty (${when}); the browser is not known to be isolated`;
+  return `foreign page (${when}): ${foreign.join(', ')}`;
+}
+
+// The browser's own text can name an account, so a report never carries it: only how much there was.
+export function redactedOutput(text) {
+  return `(${Buffer.byteLength(String(text || ''), 'utf8')} bytes of browser output withheld; it can name an account)`;
+}
+
+// Every start gets a NEW private folder made here; one that already exists is refused, so a folder that holds
+// someone's earlier data (or an account's) is never reused.
+export function makePrivateProfile(fsMod, profile) {
+  try {
+    fsMod.mkdirSync(profile, { mode: 0o700 });
+  } catch (error) {
+    if (error && error.code === 'EEXIST') {
+      throw new Error('the profile folder already exists: a test browser always starts in a new, private folder');
+    }
+    throw error;
+  }
+}
+
+// Ask the browser to quit, wait (bounded) until it really has, and only then let the caller go on, so nothing still
+// holds or writes the profile folder. A browser that quits by itself first (`askToQuit`, the DevTools way) saves its
+// preferences on the way out, which the caller reads afterwards; only then is it ended from outside. Returns whether it ended.
+export async function stopBrowser(child, hasExited, { askToQuit, sleepFn = sleep, graceMs = 8000, killMs = 3000, stepMs = 100 } = {}) {
+  if (hasExited()) return true;
+  if (askToQuit) {
+    try { await askToQuit(); } catch (e) { /* then it is ended from outside below */ }
+    for (let waited = 0; waited < graceMs && !hasExited(); waited += stepMs) await sleepFn(stepMs);
+    if (hasExited()) return true;
+  }
+  try { child.kill(); } catch (e) { /* already gone */ }
+  for (let waited = 0; waited < graceMs && !hasExited(); waited += stepMs) await sleepFn(stepMs);
+  if (hasExited()) return true;
+  try { child.kill('SIGKILL'); } catch (e) { /* already gone */ }
+  for (let waited = 0; waited < killMs && !hasExited(); waited += stepMs) await sleepFn(stepMs);
+  return Boolean(hasExited());
 }
 
 export function parseDevToolsActivePort(text) {
@@ -276,23 +341,24 @@ const sabotageScrollScript = sabotage === 'scroll'
      window.__sabotageObserver.observe(document.querySelector('${WATCHED_AGE_SELECTOR}'), { childList: true, characterData: true, subtree: true });`
   : '';
 
-// The caller supplies a private profile (the page fixture uses pytest's tmp_path).
-// A previous process may have left its port file behind; remove it before launch.
-// An already-open profile is still unsupported.
-await clearActivePort(fs.promises, profile);
-const child = spawn(exe, browserLaunchArgs(profile, extraFlags, sabotage !== 'no-isolation'), { stdio: ['ignore', 'ignore', 'pipe'] });
+// The caller names a NEW folder (it must not exist); it is made here, private, for this one start. The browser's
+// process number goes into a file next to it, so a caller that has to stop this script can stop the browser too.
+makePrivateProfile(fs, profile);
+const child = spawn(exe, browserLaunchArgs(profile, extraFlags), { stdio: ['ignore', 'ignore', 'pipe'] });
+try { fs.writeFileSync(`${profile}.pid`, String(child.pid)); } catch (e) { /* the caller then cannot stop it by number */ }
 
 let childStderr = '';
 child.stderr.on('data', (chunk) => { childStderr += chunk.toString(); });
 let childExit = null;
 child.on('exit', (code, signal) => { childExit = { code, signal }; });
-const checkChildExited = () => childExit && { ...childExit, stderr: childStderr };
+const checkChildExited = () => childExit && { ...childExit, stderr: redactedOutput(childStderr) };
 
 let seq = 0;
 const pending = new Map();
 const problems = [];
 const openTargets = { atStart: [], afterLoad: [] };
 let ws;
+let browserEnded = false;
 
 function send(method, params = {}) {
   return new Promise((resolve, reject) => {
@@ -396,7 +462,7 @@ try {
     } catch (error) {
       activePort = error.code === 'ENOENT' ? 'file not written' : `could not read file: ${error.message}`;
     }
-    return `DevToolsActivePort: ${activePort}; stderr:\n${childStderr}`;
+    return `DevToolsActivePort: ${activePort}; stderr: ${redactedOutput(childStderr)}`;
   };
   // File discovery, version and page readiness all draw from this one budget.
   session = await withNoAnswerLimit(startDevToolsSession({
@@ -425,12 +491,25 @@ try {
   await withNoAnswerLimit(send('Log.enable'), NO_ANSWER_LIMIT_MS, 'Log.enable');
   await withNoAnswerLimit(send('Page.enable'), NO_ANSWER_LIMIT_MS, 'Page.enable');
   // Only our own page may be open (no account, extension or web page of the browser's own). Looked at twice: right after
-  // the start, and after our page has loaded. Reported as problems and in out.unexpectedTargets; kinds only, never addresses.
+  // the start, and after our page has loaded. A list that cannot be read yet or is still empty is asked again for a
+  // short, bounded time; a foreign page ends the run at once (exit 87). Three different texts, kinds only, never addresses.
   const ownOrigin = new URL(pageUrl).origin;
+  const fetchList = makeFetchJson(fetch);
   const checkOnlyOurPage = async (when) => {
-    const list = await makeFetchJson(fetch)(session.base + '/json/list', PER_REQUEST_CAP_MS);
-    openTargets[when] = (Array.isArray(list) ? list : []).map((t) => `${t.type} ${String(t.url || '').split(':', 1)[0]}`).sort();
-    for (const what of unexpectedTargets(list, ownOrigin)) problems.push(`unexpected browser target (${when}): ${what}`);
+    const deadline = makeDeadline(OPEN_PAGES_BUDGET_MS);
+    let seen = { result: 'unreadable', foreign: [] };
+    for (;;) {
+      let list;
+      try { list = await fetchList(session.base + '/json/list', deadline.remainingMs() || 1); } catch (e) { list = undefined; }
+      seen = classifyOpenPages(list, ownOrigin);
+      if (Array.isArray(list)) {
+        openTargets[when] = list.filter((t) => t && typeof t.type === 'string')
+          .map((t) => `${t.type} ${String(t.url || '').split(':', 1)[0]}`).sort();
+      }
+      if (seen.result === 'ok' || seen.result === 'foreign' || deadline.expired()) break;
+      await sleep(250);
+    }
+    if (seen.result !== 'ok') throw Object.assign(new Error(openPagesProblem(when, seen)), { isolation: true });
   };
   await checkOnlyOurPage('atStart');
   // B8/F6: a headless target starts backgrounded (document.hidden/visibilityState report hidden)
@@ -454,6 +533,7 @@ try {
   }
   await sleep(3500);                                   // first poll, feeds, first draw
   if (sabotage === 'extra-page') {                    // negative control: one more page that is not ours
+    // The browser is asked to open a page of a reserved name that never resolves; the check must then say "foreign page".
     await fetch(session.base + '/json/new?http://extra.invalid/', { method: 'PUT' });
     await sleep(500);
   }
@@ -757,18 +837,27 @@ try {
 
   out.problems = problems;
   out.openTargets = openTargets;
-  out.unexpectedTargets = problems.filter((p) => p.startsWith('unexpected browser target'));
   process.stdout.write(JSON.stringify(out));
 } finally {
   try { ws && ws.close(); } catch (e) { /* closing */ }
-  child.kill();
+  // Wait (bounded) until the browser really ended, so nothing still holds the profile folder when the caller reads and
+  // deletes it. The number file next to the folder is ours to remove once it has.
+  const askToQuit = async () => {
+    if (!session) return;
+    const sock = new WebSocket(`ws://127.0.0.1:${session.info.port}${session.info.browserPath}`);
+    await new Promise((resolve, reject) => { sock.onopen = resolve; sock.onerror = reject; setTimeout(reject, 3000); });
+    sock.send(JSON.stringify({ id: 1, method: 'Browser.close' }));
+  };
+  browserEnded = await stopBrowser(child, () => childExit !== null, { askToQuit });
+  if (browserEnded) { try { fs.rmSync(`${profile}.pid`, { force: true }); } catch (e) { /* left for the caller */ } }
+  else process.stderr.write('the test browser did not end within its time limit\n');
 }
-process.exit(0);
+process.exit(browserEnded ? 0 : BROWSER_STAYED_EXIT);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   main().catch((e) => {
     process.stderr.write(`${(e && e.stack) || e}\n`);
-    process.exit(e && e.noAnswer ? NO_ANSWER_EXIT : 1);
+    process.exit(e && e.noAnswer ? NO_ANSWER_EXIT : e && e.isolation ? ISOLATION_EXIT : 1);
   });
 }

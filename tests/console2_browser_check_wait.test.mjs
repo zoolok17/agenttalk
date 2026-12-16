@@ -9,7 +9,8 @@ import {
   FatalExitError, makeDeadline, waitForDeadline, waitForPageTarget,
   parseDevToolsActivePort, browserLaunchArgs, assertOwnEndpoint, NotThisBrowserError,
   startDevToolsSession, PER_REQUEST_CAP_MS, withNoAnswerLimit, NO_ANSWER_MARK, NO_ANSWER_EXIT,
-  ISOLATION_SWITCHES, unexpectedTargets,
+  ISOLATION_SWITCHES, unexpectedTargets, classifyOpenPages, openPagesProblem, redactedOutput, makePrivateProfile,
+  stopBrowser, ISOLATION_EXIT, BROWSER_STAYED_EXIT,
 } from './console2_browser_check.mjs';
 
 const { test, run } = createRunner('console2 browser check: deadline/page-target waits');
@@ -279,30 +280,89 @@ test('A4: launch asks the browser for exactly one fresh port', () => {
   assert.ok(args.includes('--window-size=1240,780') && args.includes('about:blank'));
 });
 
-test('A5: the isolation switches are always in the launch, once, and can be left out only on request', () => {
+test('A5: the isolation switches are always in the launch, exactly once, and there is no way to leave them out', () => {
   assert.ok(ISOLATION_SWITCHES.includes('--disable-features=msImplicitSignin') && ISOLATION_SWITCHES.includes('--disable-sync'));
   const args = browserLaunchArgs('p', ['--headless=new', '--disable-sync']);
   for (const flag of ISOLATION_SWITCHES) assert.equal(args.filter((a) => a === flag).length, 1, flag);
-  assert.deepEqual(browserLaunchArgs('p', [], false).filter((a) => ISOLATION_SWITCHES.includes(a)), []);
+  // a third argument (the old "isolate = false") changes nothing
+  const stillThere = browserLaunchArgs('p', [], false);
+  for (const flag of ISOLATION_SWITCHES) assert.equal(stillThere.filter((a) => a === flag).length, 1, flag);
 });
 
 test('A6: only our own page may be open; anything else is named by kind, never by address', () => {
   const own = 'http://127.0.0.1:5000';
   const fine = [
-    { type: 'page', url: 'about:blank' }, { type: 'page', url: `${own}/v2#board` }, { type: 'browser_ui', url: 'chrome://x/' },
+    { type: 'page', url: 'about:blank' }, { type: 'page', url: '' }, { type: 'page', url: `${own}/v2#board` }, { type: 'browser_ui', url: 'chrome://x/' },
   ];
   assert.deepEqual(unexpectedTargets(fine, own), []);
   const bad = [
     { type: 'page', url: 'https://account.example/secret-name' }, { type: 'service_worker', url: 'chrome-extension://abc/sw.js' },
     { type: 'background_page', url: 'chrome-extension://abc/bg.html' }, { type: 'page', url: 'edge://welcome' },
     { type: 'iframe', url: 'https://x.example/' }, { type: 'page', url: 'http://127.0.0.1:5001/' },
-    { type: 'page', url: `${own}.evil.example/` }, { type: 'page' },
+    { type: 'page', url: `${own}.evil.example/` }, { type: 'service_worker' },
   ];
   const found = unexpectedTargets([...fine, ...bad], own);
   assert.deepEqual(found, ['page https', 'service_worker chrome-extension', 'background_page chrome-extension',
-    'page edge', 'iframe https', 'page http', 'page http', 'page no-url']);
+    'page edge', 'iframe https', 'page http', 'page http', 'service_worker no-url']);
   assert.ok(!found.join(' ').includes('secret-name') && !found.join(' ').includes('abc'));
   assert.deepEqual(unexpectedTargets(undefined, own), []);
+});
+
+// Invented data only: a foreign page is found; "could not read", "empty" and "foreign" are three different results with
+// three different texts, and only the last one speaks of a foreign page.
+test('A7: the open-pages result tells "could not read", "empty" and "foreign page" apart', () => {
+  const own = 'http://127.0.0.1:5000';
+  const ok = [{ type: 'page', url: `${own}/v2` }, { type: 'browser_ui', url: 'chrome://x/' }];
+  assert.deepEqual(classifyOpenPages(ok, own), { result: 'ok', foreign: [] });
+  assert.deepEqual(classifyOpenPages([...ok, { type: 'page', url: 'https://other.example/a' }], own),
+    { result: 'foreign', foreign: ['page https'] });
+  assert.equal(classifyOpenPages([], own).result, 'empty');
+  for (const unreadable of [undefined, null, 'text', {}, [null], [{ type: 'page' }], [{ url: 'about:blank' }], [{ type: 1, url: 'x' }]]) {
+    assert.equal(classifyOpenPages(unreadable, own).result, 'unreadable', JSON.stringify(unreadable));
+  }
+  const texts = ['unreadable', 'empty', 'foreign'].map((result) => openPagesProblem('atStart', { result, foreign: ['page https'] }));
+  assert.equal(new Set(texts).size, 3);
+  assert.deepEqual(texts.map((t) => /foreign page/.test(t)), [false, false, true]);
+  assert.ok(!texts[2].includes('other.example'));
+  assert.equal(ISOLATION_EXIT, 87);
+  assert.equal(BROWSER_STAYED_EXIT, 88);
+});
+
+test('A8: a report never carries the browser\'s own text, only how much there was', () => {
+  const said = redactedOutput('account-name@example.test signed in');
+  assert.ok(!said.includes('account-name') && /\d+ bytes/.test(said));
+  assert.match(redactedOutput(''), /^\(0 bytes/);
+});
+
+test('A9: a start gets a new private folder; one that exists is refused', () => {
+  const made = [];
+  const fsMod = { mkdirSync: (p, o) => { if (made.includes(p)) throw Object.assign(new Error('x'), { code: 'EEXIST' }); made.push(p); assert.equal(o.mode, 0o700); } };
+  makePrivateProfile(fsMod, 'a');
+  assert.throws(() => makePrivateProfile(fsMod, 'a'), /already exists/);
+  assert.throws(() => makePrivateProfile({ mkdirSync: () => { throw Object.assign(new Error('no'), { code: 'EACCES' }); } }, 'b'), /no/);
+});
+
+test('A10: the browser is waited for with a time limit, asked politely first and forced after', async () => {
+  const slept = [];
+  const sleepFn = async (ms) => { slept.push(ms); };
+  const quick = { exited: false, kills: [], kill(sig) { this.kills.push(sig || 'TERM'); this.exited = true; } };
+  assert.equal(await stopBrowser(quick, () => quick.exited, { sleepFn }), true);
+  assert.deepEqual(quick.kills, ['TERM']);
+  const stubborn = { exited: false, kills: [], kill(sig) { this.kills.push(sig || 'TERM'); if (sig === 'SIGKILL') this.exited = true; } };
+  assert.equal(await stopBrowser(stubborn, () => stubborn.exited, { sleepFn, graceMs: 300, killMs: 300, stepMs: 100 }), true);
+  assert.deepEqual(stubborn.kills, ['TERM', 'SIGKILL']);
+  const never = { kills: [], kill(sig) { this.kills.push(sig || 'TERM'); } };
+  assert.equal(await stopBrowser(never, () => false, { sleepFn, graceMs: 300, killMs: 300, stepMs: 100 }), false);
+  // asked to quit by itself first: no outside kill needed when it goes
+  const polite = { exited: false, kills: [], kill(sig) { this.kills.push(sig || 'TERM'); } };
+  assert.equal(await stopBrowser(polite, () => polite.exited, { sleepFn, askToQuit: async () => { polite.exited = true; } }), true);
+  assert.deepEqual(polite.kills, []);
+  // asked, but it did not go: ended from outside; a failing ask does not matter
+  const deaf = { exited: false, kills: [], kill(sig) { this.kills.push(sig || 'TERM'); this.exited = true; } };
+  assert.equal(await stopBrowser(deaf, () => deaf.exited, { sleepFn, graceMs: 200, stepMs: 100, askToQuit: async () => { throw new Error('no socket'); } }), true);
+  assert.deepEqual(deaf.kills, ['TERM']);
+  const gone = { kill() { throw new Error('already gone'); } };
+  assert.equal(await stopBrowser(gone, () => true, { sleepFn }), true);
 });
 
 test('B1/B2: ownership requires the exact parsed browser endpoint', () => {

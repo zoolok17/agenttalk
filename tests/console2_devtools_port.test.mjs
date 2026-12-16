@@ -137,12 +137,21 @@ test('P2: remove a complete stale port file before the next browser', async () =
     await assert.rejects(() => clearActivePort({ rm: async () => { throw new Error('read only'); } }, profile),
       /could not remove the stale DevToolsActivePort/);
     await fs.writeFile(file, `52568\n${browserPath}`);
-    // A nonexistent executable fails after preparation, without starting a browser.
-    const child = spawnSync(process.execPath, [fileURLToPath(new URL('./console2_browser_check.mjs', import.meta.url)),
-      join(profile, 'no-browser-executable'), 'about:blank', profile, '[]'], { encoding: 'utf8', timeout: 10000 });
+    // The check makes its own new profile folder and refuses one that exists (so a stale file is never inherited):
+    // it fails before any browser is started, and leaves the existing folder alone.
+    const script = fileURLToPath(new URL('./console2_browser_check.mjs', import.meta.url));
+    const refused = spawnSync(process.execPath, [script, join(profile, 'no-browser-executable'), 'about:blank', profile, '[]'],
+      { encoding: 'utf8', timeout: 10000 });
+    assert.notEqual(refused.status, 0);
+    assert.equal(refused.error, undefined);
+    assert.match(refused.stderr, /already exists/);
+    assert.notEqual(await makeReadActivePort(fs, profile)(), undefined, 'an existing folder is refused, not touched');
+    // A new folder with a nonexistent executable fails after preparation, without starting a browser.
+    const fresh = join(profile, 'fresh-profile');
+    const child = spawnSync(process.execPath, [script, join(profile, 'no-browser-executable'), 'about:blank', fresh, '[]'],
+      { encoding: 'utf8', timeout: 10000 });
     assert.notEqual(child.status, 0);
     assert.equal(child.error, undefined);
-    assert.equal(await makeReadActivePort(fs, profile)(), undefined, 'main must clear the file before spawning');
   } finally {
     await fs.rm(profile, { recursive: true, force: true });
   }
