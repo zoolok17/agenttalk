@@ -22,6 +22,7 @@ import socket
 import subprocess
 import threading
 import time
+import contextlib
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -33,6 +34,10 @@ from agenttalk import web
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CHECK = REPO_ROOT / "tests" / "console2_browser_check.mjs"
+# The ONE list of switches that keep a test browser from signing in to an account, syncing, installing extensions or
+# opening anything but the page under test. console2_browser_check.mjs reads the same file and always adds it to the launch.
+SWITCHES_FILE = REPO_ROOT / "tests" / "console2_browser_switches.json"
+ISOLATION_SWITCHES: list[str] = json.loads(SWITCHES_FILE.read_text(encoding="utf-8"))["switches"]
 LEAD = "claude-agenttalk-lead"
 PROJECT = "proj-browser"
 
@@ -164,6 +169,57 @@ def _browser_launch_flags(system: str) -> list[str]:
     if system == "Linux":
         return common + ["--no-sandbox", "--disable-dev-shm-usage"]
     return common
+
+
+def test_the_isolation_switches_keep_a_test_browser_without_account_extensions_and_other_pages() -> None:
+    """A browser started with a new empty profile must not sign in to anybody's account. On Edge, Windows signed in the
+    owner's account by itself, synced, installed that account's extensions and opened their pages; `--disable-sync` alone did
+    not stop the sign-in, `--disable-features=msImplicitSignin` does (found by launching one switch at a time, see the note
+    in console2_browser_check.mjs). Pure test: the list the check really launches with must keep each of these switches."""
+    for needed in ("--disable-features=msImplicitSignin", "--disable-sync", "--disable-extensions",
+                   "--disable-component-extensions-with-background-pages", "--disable-background-networking",
+                   "--disable-default-apps"):
+        assert needed in ISOLATION_SWITCHES, needed
+    assert all(flag.startswith("--") for flag in ISOLATION_SWITCHES)
+    assert len(set(ISOLATION_SWITCHES)) == len(ISOLATION_SWITCHES)
+    # the platform flags must not undo them (one place for the list: they are not repeated there)
+    for system in ("Linux", "Darwin", "Windows"):
+        assert not set(_browser_launch_flags(system)) & set(ISOLATION_SWITCHES)
+
+
+def _remove_profile(profile: Path) -> None:
+    """Delete a test browser's profile folder (and the folder of a retry). The browser process may still hold files for a
+    moment after it was told to quit, so a few tries; whatever remains after that is reported, never ignored silently."""
+    for folder in (profile, profile.with_name(profile.name + "-retry")):
+        for attempt in range(10):
+            shutil.rmtree(folder, ignore_errors=True)
+            if not folder.exists():
+                break
+            time.sleep(0.5)
+        else:
+            raise AssertionError(f"could not delete the test browser profile folder {folder.name}")
+
+
+@contextlib.contextmanager
+def _profile_removed_at_end(profile: Path):
+    """Yield `profile` and delete it at the end - also when the test body or the browser failed."""
+    try:
+        yield profile
+    finally:
+        _remove_profile(profile)
+
+
+def test_the_profile_folder_is_deleted_at_the_end_also_after_a_failure(tmp_path: Path) -> None:
+    profile = tmp_path / "profile"
+    with pytest.raises(RuntimeError):
+        with _profile_removed_at_end(profile):
+            profile.mkdir()
+            (profile / "Preferences").write_text("{}", encoding="utf-8")
+            profile.with_name("profile-retry").mkdir()
+            raise RuntimeError("the test failed")
+    assert not profile.exists() and not (tmp_path / "profile-retry").exists()
+    with _profile_removed_at_end(tmp_path / "never-made"):
+        pass  # a profile that was never made is not an error
 
 
 def test_browser_launch_flags_are_correct_per_platform() -> None:
@@ -367,7 +423,8 @@ def page(tmp_path: Path):
     handler = _handler()
     srv = _serve(handler)
     try:
-        yield _Page(f"http://127.0.0.1:{srv.server_address[1]}/v2", tmp_path / "profile", handler.restart_clock)
+        with _profile_removed_at_end(tmp_path / "profile") as profile:
+            yield _Page(f"http://127.0.0.1:{srv.server_address[1]}/v2", profile, handler.restart_clock)
     finally:
         srv.shutdown()
         srv.server_close()
@@ -387,7 +444,8 @@ _ONE_SHOT_QUERY_ERROR = (
 def one_shot_query_error_page(tmp_path: Path):
     srv = _serve(_handler(inject_js=_ONE_SHOT_QUERY_ERROR))
     try:
-        yield f"http://127.0.0.1:{srv.server_address[1]}/v2", tmp_path / "profile"
+        with _profile_removed_at_end(tmp_path / "profile") as profile:
+            yield f"http://127.0.0.1:{srv.server_address[1]}/v2", profile
     finally:
         srv.shutdown()
         srv.server_close()
@@ -399,7 +457,8 @@ def slow_first_draw_page(tmp_path: Path):
     handler = _handler(api_delay_s=6.0)
     srv = _serve(handler)
     try:
-        yield _Page(f"http://127.0.0.1:{srv.server_address[1]}/v2", tmp_path / "profile", handler.restart_clock)
+        with _profile_removed_at_end(tmp_path / "profile") as profile:
+            yield _Page(f"http://127.0.0.1:{srv.server_address[1]}/v2", profile, handler.restart_clock)
     finally:
         srv.shutdown()
         srv.server_close()
@@ -551,6 +610,45 @@ def test_thread_scroll_and_focus_survive_redraws_in_a_real_browser(page) -> None
     _assert_measurements(out)
     # the page raised no exception and the console CSP blocked nothing
     assert out["problems"] == [], out["problems"]
+
+
+@pytest.mark.skipif(BROWSER is None, reason="no Chromium-family browser on this runner")
+@pytest.mark.skipif(shutil.which("node") is None, reason="no node on this runner")
+def test_a_test_browser_opens_only_our_page_and_signs_in_to_no_account(page) -> None:
+    """After the start, and again after the page has loaded, the only things open are the browser's own window, an empty
+    tab and our page: no account's pages, no extension pages or workers, no web page. (Edge on Windows signed in the owner's
+    account by itself in a new profile and opened such pages; the switches in console2_browser_switches.json stop it.) The
+    check reads the list of open pages over DevTools and needs no internet. The profile folder is the fixture's and is
+    deleted at the end."""
+    url, profile = page
+    out = run_browser_check(url, profile, _browser_launch_flags(platform.system()), behaviour=_assert_measurements,
+                            before_retry=page.restart_clock)
+    assert out["unexpectedTargets"] == [], out["unexpectedTargets"]
+    for when in ("atStart", "afterLoad"):
+        pages = [kind for kind in out["openTargets"][when] if kind.startswith("page ")]
+        assert pages, out["openTargets"]
+        assert all(kind in ("page about", "page http") for kind in pages), out["openTargets"]
+    # no sign-in state in the profile the browser just used
+    prefs = profile / "Default" / "Preferences"
+    if prefs.is_file():
+        data = json.loads(prefs.read_text(encoding="utf-8", errors="replace"))
+        assert not data.get("account_info"), "the test browser has an account"
+
+
+@pytest.mark.skipif(BROWSER is None, reason="no Chromium-family browser on this runner")
+@pytest.mark.skipif(shutil.which("node") is None, reason="no node on this runner")
+def test_check_catches_a_page_that_is_not_ours(page) -> None:
+    """Negative control for the check above: with one more page opened on purpose (an address that is never fetched),
+    `unexpectedTargets` must name it. Without this the check could pass because it looks at nothing."""
+    url, profile = page
+    flags = _browser_launch_flags(platform.system())
+    result = subprocess.run(
+        ["node", str(CHECK), BROWSER, url, str(profile), json.dumps(flags), "extra-page"],
+        capture_output=True, text=True, encoding="utf-8", timeout=BROWSER_CHECK_TIMEOUT_S, cwd=REPO_ROOT,
+    )
+    assert result.returncode == 0, result.stderr
+    out = json.loads(result.stdout)
+    assert any("page http" in what for what in out["unexpectedTargets"]), out["unexpectedTargets"]
 
 
 @pytest.mark.skipif(BROWSER is None, reason="no Chromium-family browser on this runner")

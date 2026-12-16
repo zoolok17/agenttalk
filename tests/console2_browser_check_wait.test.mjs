@@ -9,6 +9,7 @@ import {
   FatalExitError, makeDeadline, waitForDeadline, waitForPageTarget,
   parseDevToolsActivePort, browserLaunchArgs, assertOwnEndpoint, NotThisBrowserError,
   startDevToolsSession, PER_REQUEST_CAP_MS, withNoAnswerLimit, NO_ANSWER_MARK, NO_ANSWER_EXIT,
+  ISOLATION_SWITCHES, unexpectedTargets,
 } from './console2_browser_check.mjs';
 
 const { test, run } = createRunner('console2 browser check: deadline/page-target waits');
@@ -276,6 +277,32 @@ test('A4: launch asks the browser for exactly one fresh port', () => {
   assert.deepEqual(args.filter((arg) => arg.startsWith('--remote-debugging-port=')), ['--remote-debugging-port=0']);
   assert.ok(args.includes('--user-data-dir=own profile'));
   assert.ok(args.includes('--window-size=1240,780') && args.includes('about:blank'));
+});
+
+test('A5: the isolation switches are always in the launch, once, and can be left out only on request', () => {
+  assert.ok(ISOLATION_SWITCHES.includes('--disable-features=msImplicitSignin') && ISOLATION_SWITCHES.includes('--disable-sync'));
+  const args = browserLaunchArgs('p', ['--headless=new', '--disable-sync']);
+  for (const flag of ISOLATION_SWITCHES) assert.equal(args.filter((a) => a === flag).length, 1, flag);
+  assert.deepEqual(browserLaunchArgs('p', [], false).filter((a) => ISOLATION_SWITCHES.includes(a)), []);
+});
+
+test('A6: only our own page may be open; anything else is named by kind, never by address', () => {
+  const own = 'http://127.0.0.1:5000';
+  const fine = [
+    { type: 'page', url: 'about:blank' }, { type: 'page', url: `${own}/v2#board` }, { type: 'browser_ui', url: 'chrome://x/' },
+  ];
+  assert.deepEqual(unexpectedTargets(fine, own), []);
+  const bad = [
+    { type: 'page', url: 'https://account.example/secret-name' }, { type: 'service_worker', url: 'chrome-extension://abc/sw.js' },
+    { type: 'background_page', url: 'chrome-extension://abc/bg.html' }, { type: 'page', url: 'edge://welcome' },
+    { type: 'iframe', url: 'https://x.example/' }, { type: 'page', url: 'http://127.0.0.1:5001/' },
+    { type: 'page', url: `${own}.evil.example/` }, { type: 'page' },
+  ];
+  const found = unexpectedTargets([...fine, ...bad], own);
+  assert.deepEqual(found, ['page https', 'service_worker chrome-extension', 'background_page chrome-extension',
+    'page edge', 'iframe https', 'page http', 'page http', 'page no-url']);
+  assert.ok(!found.join(' ').includes('secret-name') && !found.join(' ').includes('abc'));
+  assert.deepEqual(unexpectedTargets(undefined, own), []);
 });
 
 test('B1/B2: ownership requires the exact parsed browser endpoint', () => {

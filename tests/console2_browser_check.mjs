@@ -1,5 +1,7 @@
 // Real-browser check for the console v2 stream, driven over the DevTools protocol.
 // Usage: node console2_browser_check.mjs <browser-exe> <page-url> <profile-dir> [launch-flags-json] [sabotage]
+// sabotage: "scroll" (below), "extra-page" (opens one page that is not ours; the only-our-page check must name it) or
+// "no-isolation" (starts the browser WITHOUT the switches of console2_browser_switches.json, to see what it does by itself).
 // launch-flags-json is a JSON array of the platform-specific launch flags (see
 // test_console2_browser.py's _browser_launch_flags, the pure function that picks them - the
 // sole caller always supplies it); an empty/omitted array means no headless/GPU/sandbox flags
@@ -17,6 +19,22 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+
+// The switches that keep a test browser from signing in to an account, syncing, installing extensions or opening any
+// page but ours. ONE list, in console2_browser_switches.json, shared with tests/test_console2_browser.py. Found by
+// launching a new empty profile one switch at a time (Edge 16 Dec 2026; Chrome checked too):
+//   --disable-features=msImplicitSignin  Edge signs in to the Windows account by itself and then syncs and installs that
+//        account's extensions; this is the switch that stops it (without it the new profile had an account and web pages
+//        and extension pages opened). --disable-sync alone did NOT stop the sign-in.
+//   --disable-component-extensions-with-background-pages  stops the browser's built-in extensions starting their
+//        background workers (3 in Edge, 4 in Chrome) - nothing else did.
+//   --disable-sync, --disable-extensions, --disable-background-networking, --disable-default-apps  no effect on their own in
+//        the launches that were tried once the two above were set; kept as cheap safeguards (no sync, no user extensions,
+//        no background network, no default apps).
+// An unknown switch or feature name is ignored by the browser, so the list is safe on Chrome and Chromium too.
+export const ISOLATION_SWITCHES = JSON.parse(
+  fs.readFileSync(new URL('./console2_browser_switches.json', import.meta.url), 'utf8'),
+).switches;
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -138,9 +156,26 @@ export async function waitForPageTarget(listTargetsOnce, opts) {
   }, { intervalMs: 150, describe: 'a page target appearing in /json/list', ...opts });
 }
 
-export function browserLaunchArgs(profile, extraFlags) {
-  return [...extraFlags, `--user-data-dir=${profile}`,
+export function browserLaunchArgs(profile, extraFlags, isolate = true) {
+  // The isolation switches are always added here, so a manual run without launch flags is safe too; one the caller
+  // already gave is not repeated. `isolate = false` exists only for the check's own "no-isolation" negative control.
+  const isolation = isolate ? ISOLATION_SWITCHES.filter((flag) => !extraFlags.includes(flag)) : [];
+  return [...extraFlags, ...isolation, `--user-data-dir=${profile}`,
     '--remote-debugging-port=0', '--window-size=1240,780', 'about:blank'];
+}
+
+// What a test browser may have open: its own window (Chrome lists it as type browser_ui), an empty tab, and the page under
+// test (its origin). Anything else - another page, an extension page or worker, an https page, an iframe of someone else -
+// is returned as "type scheme" (never the address: it could hold an account name). Needs no internet.
+export function unexpectedTargets(targets, ownOrigin) {
+  const bad = [];
+  for (const t of Array.isArray(targets) ? targets : []) {
+    const url = typeof t.url === 'string' ? t.url : '';
+    const own = ownOrigin && (url === ownOrigin || url.startsWith(ownOrigin + '/'));
+    if (t.type === 'browser_ui' || own || (t.type === 'page' && url === 'about:blank')) continue;
+    bad.push(`${t.type} ${url.split(':', 1)[0] || 'no-url'}`);
+  }
+  return bad;
 }
 
 export function parseDevToolsActivePort(text) {
@@ -245,7 +280,7 @@ const sabotageScrollScript = sabotage === 'scroll'
 // A previous process may have left its port file behind; remove it before launch.
 // An already-open profile is still unsupported.
 await clearActivePort(fs.promises, profile);
-const child = spawn(exe, browserLaunchArgs(profile, extraFlags), { stdio: ['ignore', 'ignore', 'pipe'] });
+const child = spawn(exe, browserLaunchArgs(profile, extraFlags, sabotage !== 'no-isolation'), { stdio: ['ignore', 'ignore', 'pipe'] });
 
 let childStderr = '';
 child.stderr.on('data', (chunk) => { childStderr += chunk.toString(); });
@@ -256,6 +291,7 @@ const checkChildExited = () => childExit && { ...childExit, stderr: childStderr 
 let seq = 0;
 const pending = new Map();
 const problems = [];
+const openTargets = { atStart: [], afterLoad: [] };
 let ws;
 
 function send(method, params = {}) {
@@ -388,6 +424,15 @@ try {
   process.stderr.write('console2 browser check: the browser answered\n');
   await withNoAnswerLimit(send('Log.enable'), NO_ANSWER_LIMIT_MS, 'Log.enable');
   await withNoAnswerLimit(send('Page.enable'), NO_ANSWER_LIMIT_MS, 'Page.enable');
+  // Only our own page may be open (no account, extension or web page of the browser's own). Looked at twice: right after
+  // the start, and after our page has loaded. Reported as problems and in out.unexpectedTargets; kinds only, never addresses.
+  const ownOrigin = new URL(pageUrl).origin;
+  const checkOnlyOurPage = async (when) => {
+    const list = await makeFetchJson(fetch)(session.base + '/json/list', PER_REQUEST_CAP_MS);
+    openTargets[when] = (Array.isArray(list) ? list : []).map((t) => `${t.type} ${String(t.url || '').split(':', 1)[0]}`).sort();
+    for (const what of unexpectedTargets(list, ownOrigin)) problems.push(`unexpected browser target (${when}): ${what}`);
+  };
+  await checkOnlyOurPage('atStart');
   // B8/F6: a headless target starts backgrounded (document.hidden/visibilityState report hidden)
   // unless explicitly brought to the front - activating it here makes the page-visibility checks
   // below exercise the SAME "visible" branch a real, focused browser tab would.
@@ -408,6 +453,11 @@ try {
     throw new Error('target activation did not make the page visible (document.hidden is still true)');
   }
   await sleep(3500);                                   // first poll, feeds, first draw
+  if (sabotage === 'extra-page') {                    // negative control: one more page that is not ours
+    await fetch(session.base + '/json/new?http://extra.invalid/', { method: 'PUT' });
+    await sleep(500);
+  }
+  await checkOnlyOurPage('afterLoad');
 
   const out = {};
   const measure = () => evaluate(`(() => { const t = document.querySelector('.c2-thread');
@@ -706,6 +756,8 @@ try {
   await pressKey('Escape');
 
   out.problems = problems;
+  out.openTargets = openTargets;
+  out.unexpectedTargets = problems.filter((p) => p.startsWith('unexpected browser target'));
   process.stdout.write(JSON.stringify(out));
 } finally {
   try { ws && ws.close(); } catch (e) { /* closing */ }
