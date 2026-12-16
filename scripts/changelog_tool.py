@@ -119,10 +119,10 @@ def commit(repo: Path, rev: str) -> str:
 
 def exemption_refusal(repo: Path, mb: str, head: str, against: str, mine: dict[str, str]) -> str | None:
     """Why a stale entry-only head cannot be waved through against the current master, or None if nothing interacts."""
-    names = git(repo, "diff", "--name-only", "-z", mb, head).stdout.decode().split("\0")[:-1]
+    names = git(repo, "diff", "--no-renames", "--name-only", "-z", mb, head).stdout.decode().split("\0")[:-1]
     if not names or any(not n.startswith("changelog.d/") for n in names):
         return "the head changes more than its own files in changelog.d/"
-    moved = git(repo, "diff", "--name-only", "-z", mb, against).stdout.decode().split("\0")[:-1]
+    moved = git(repo, "diff", "--no-renames", "--name-only", "-z", mb, against).stdout.decode().split("\0")[:-1]
     if any(m.startswith(READERS) for m in moved):
         first = next(m for m in moved if m.startswith(READERS))
         return f"{first} changed on master since the merge base: tests, helpers and checking rules are not scanned"
@@ -145,6 +145,8 @@ def check(repo: Path, base: str, head: str, labels: set[str], against: str | Non
     mb = git(repo, "merge-base", base, head).stdout.decode().strip()
     old, new = show(repo, mb, "CHANGELOG.md"), show(repo, head, "CHANGELOG.md")
     good, bad = parse_entries(read_tree(repo, head))
+    if pair := twin(good):
+        bad.append(f"{pair[0]} and {pair[1]} have identical bodies (whatever the section in the name): keep one")
     if problem := history_problem(old, new):
         bad.append(problem)
     text = norm(new)
