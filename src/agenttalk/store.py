@@ -2516,7 +2516,8 @@ class Store:
                     if quiet == _SEND_LOCK_QUIET_WINDOWS or window == windows:
                         status = "other senders got through" if moved else "no other sender got through"
                         if quiet == _SEND_LOCK_QUIET_WINDOWS:
-                            status += f"; nothing moved for {_SEND_LOCK_QUIET_WINDOWS * _RETIREMENT_LOCK_TIMEOUT:g} seconds"
+                            quiet_for = _SEND_LOCK_QUIET_WINDOWS * _RETIREMENT_LOCK_TIMEOUT
+                            status += f"; nothing moved for {quiet_for:g} seconds"
                         raise LockContention(
                             f"{exc}; waited {time.monotonic() - began:.1f} seconds in {window} "
                             f"{'try' if window == 1 else 'tries'}; "
