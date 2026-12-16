@@ -97,7 +97,7 @@ def notify_pending(store, agent: str) -> None:
     """Retry notices after releasing the proof lock; the preserved file is the durable outbox."""
     folder = _path(store, agent).parent
     try:
-        if _absent(folder):
+        if _absent(folder) or not _listed(folder, ".bad"):
             return
         pattern = re.compile(rf"\A{re.escape(agent)}\.corrupt-([0-9a-f]{{32}})\.(pending|[0-9a-f]+)\.bad\Z")
         recipient = store.operator_facing() or store.sole_lead()
