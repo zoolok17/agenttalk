@@ -193,6 +193,11 @@ jobs:
       # so tests/test_lead_docs.py's wheel check must run in source mode, not skip
       # (dev_gate.py forwards only the value "1").
       AGENTTALK_TEST_BUILD_TOOLS: '1'
+      # The one permission for the tests that start a real web browser (tests/test_console2_browser.py and
+      # tests/console2_browser_check.mjs): a browser could sign in to the account of whoever uses the computer, so this
+      # is set only where the runner is one of GitHub's hosted machines (runs-on above is always a hosted label, and a
+      # test in tests/test_dev_gate_workflows.py keeps it that way). dev_gate.py forwards only the value "1".
+      AGENTTALK_TEST_REAL_BROWSER: '1'
     # The full matrix below applies before the base opts in and outside PRs.
     # #1070: each Windows leg runs as ten jobs, one package mode and one of five
     # test groups each, the parts declared in checks.pytest.windows_parts in dev-gate.json.
@@ -457,6 +462,8 @@ jobs:
       # Same hosted-CI-only coverage opt-in as the existing legs, never set locally.
       AGENTTALK_TEST_GATEWAY_PORTS: '1'
       AGENTTALK_TEST_BUILD_TOOLS: '1'
+      # Hosted windows-latest only (see the dev-gate leg's note above).
+      AGENTTALK_TEST_REAL_BROWSER: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:

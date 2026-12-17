@@ -53,7 +53,7 @@ for (const own of [false, true]) {
   test(own ? 'D2/D4: own endpoint, real activation and HTTP errors' : 'D1: another browser is refused before page lookup', async () => {
     const paths = [];
     let port, activationStatus = 200;
-    const page = { type: 'page', id: 'own-page', webSocketDebuggerUrl: 'ws://page' };
+    const page = { type: 'page', id: 'own-page', url: 'about:blank', webSocketDebuggerUrl: 'ws://page' };
     const server = http.createServer((req, res) => {
       paths.push([req.method, req.url]);
       if (req.url === '/json/version') {
@@ -141,7 +141,7 @@ test('P2: remove a complete stale port file before the next browser', async () =
     // it fails before any browser is started, and leaves the existing folder alone.
     const script = fileURLToPath(new URL('./console2_browser_check.mjs', import.meta.url));
     const refused = spawnSync(process.execPath, [script, join(profile, 'no-browser-executable'), 'about:blank', profile, '[]'],
-      { encoding: 'utf8', timeout: 10000 });
+      { encoding: 'utf8', timeout: 10000, env: { ...process.env, AGENTTALK_TEST_REAL_BROWSER: '1' } });
     assert.notEqual(refused.status, 0);
     assert.equal(refused.error, undefined);
     assert.match(refused.stderr, /already exists/);
@@ -149,9 +149,19 @@ test('P2: remove a complete stale port file before the next browser', async () =
     // A new folder with a nonexistent executable fails after preparation, without starting a browser.
     const fresh = join(profile, 'fresh-profile');
     const child = spawnSync(process.execPath, [script, join(profile, 'no-browser-executable'), 'about:blank', fresh, '[]'],
-      { encoding: 'utf8', timeout: 10000 });
+      { encoding: 'utf8', timeout: 10000, env: { ...process.env, AGENTTALK_TEST_REAL_BROWSER: '1' } });
     assert.notEqual(child.status, 0);
     assert.equal(child.error, undefined);
+    // without the permission the script refuses with one sentence, before it makes a folder or starts anything
+    const noPermission = join(profile, 'never-made');
+    const env = { ...process.env };
+    delete env.AGENTTALK_TEST_REAL_BROWSER;
+    const asked = spawnSync(process.execPath, [script, process.execPath, 'about:blank', noPermission, '[]'],
+      { encoding: 'utf8', timeout: 10000, env });
+    assert.equal(asked.status, 89);
+    assert.equal(asked.stderr.trim().split('\n').length, 1);
+    assert.match(asked.stderr, /AGENTTALK_TEST_REAL_BROWSER=1/);
+    await assert.rejects(fs.access(noPermission));
   } finally {
     await fs.rm(profile, { recursive: true, force: true });
   }

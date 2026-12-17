@@ -10,7 +10,7 @@ import {
   parseDevToolsActivePort, browserLaunchArgs, assertOwnEndpoint, NotThisBrowserError,
   startDevToolsSession, PER_REQUEST_CAP_MS, withNoAnswerLimit, NO_ANSWER_MARK, NO_ANSWER_EXIT,
   ISOLATION_SWITCHES, unexpectedTargets, classifyOpenPages, openPagesProblem, redactedOutput, makePrivateProfile,
-  stopBrowser, ISOLATION_EXIT, BROWSER_STAYED_EXIT,
+  stopBrowser, ISOLATION_EXIT, BROWSER_STAYED_EXIT, NO_PERMISSION_EXIT, realBrowserRefusal, REAL_BROWSER_VAR, shutdownState,
 } from './console2_browser_check.mjs';
 
 const { test, run } = createRunner('console2 browser check: deadline/page-target waits');
@@ -211,10 +211,10 @@ test('waitForPageTarget: resolves once a type==="page" target actually appears i
     calls += 1;
     if (calls === 1) return [{ type: 'background_page', id: 'bg' }];   // a real, non-page target first
     if (calls === 2) return [];                                        // then briefly empty
-    return [{ type: 'background_page', id: 'bg' }, { type: 'page', id: 'the-page', webSocketDebuggerUrl: 'ws://x' }];
+    return [{ type: 'background_page', id: 'bg' }, { type: 'page', id: 'the-page', url: 'about:blank', webSocketDebuggerUrl: 'ws://x' }];
   };
   const page = await waitForPageTarget(listTargetsOnce, { deadline: makeDeadline(10000, clock), intervalMs: 1, sleep: clock.sleep });
-  assert.deepEqual(page, { type: 'page', id: 'the-page', webSocketDebuggerUrl: 'ws://x' });
+  assert.deepEqual(page, { type: 'page', id: 'the-page', url: 'about:blank', webSocketDebuggerUrl: 'ws://x' });
   assert.equal(calls, 3);
 });
 
@@ -223,9 +223,31 @@ test('waitForPageTarget: a list that never grows a page target still raises, bou
   await assert.rejects(
     () => waitForPageTarget(async () => [{ type: 'background_page', id: 'bg' }],
       { deadline: makeDeadline(90000, clock), intervalMs: 150, sleep: clock.sleep }),
-    /a page target appearing in \/json\/list did not happen within the shared budget/,
+    /the page this check opened \(about:blank\) appearing in \/json\/list did not happen within the shared budget/,
   );
   assert.ok(clock.now() >= 90000);
+});
+
+// Laptop B: with a dialog open the browser lists the dialog (500 x 320) as a page too, and the check took the first page
+// in the list. The page this check opened itself (about:blank) is the one to take, wherever it is in the list.
+test('waitForPageTarget: a dialog listed first is not taken; the page the check opened is', async () => {
+  const clock = fakeClock();
+  const dialog = { type: 'page', id: 'dialog', url: 'chrome://dialog/', title: 'a dialog', webSocketDebuggerUrl: 'ws://dialog' };
+  const own = { type: 'page', id: 'own', url: 'about:blank', webSocketDebuggerUrl: 'ws://own' };
+  for (const list of [[dialog, own], [own, dialog], [{ type: 'background_page', id: 'bg' }, dialog, own]]) {
+    const found = await waitForPageTarget(async () => list, { deadline: makeDeadline(10000, clock), intervalMs: 1, sleep: clock.sleep });
+    assert.equal(found.id, 'own');
+  }
+});
+
+test('waitForPageTarget: only a dialog in the list is waited out, never taken', async () => {
+  const clock = fakeClock();
+  const dialog = { type: 'page', id: 'dialog', url: 'chrome://dialog/', webSocketDebuggerUrl: 'ws://dialog' };
+  await assert.rejects(
+    () => waitForPageTarget(async () => [dialog], { deadline: makeDeadline(5000, clock), intervalMs: 150, sleep: clock.sleep }),
+    /the page this check opened \(about:blank\) appearing in \/json\/list did not happen/,
+  );
+  assert.ok(clock.now() >= 5000);
 });
 
 test('waitForPageTarget: a listTargetsOnce that throws (endpoint transiently unready) is treated as not-yet, not fatal', async () => {
@@ -234,7 +256,7 @@ test('waitForPageTarget: a listTargetsOnce that throws (endpoint transiently unr
   const page = await waitForPageTarget(async () => {
     calls += 1;
     if (calls === 1) throw new Error('ECONNREFUSED (simulated)');
-    return [{ type: 'page', id: 'p' }];
+    return [{ type: 'page', id: 'p', url: 'about:blank' }];
   }, { deadline: makeDeadline(10000, clock), intervalMs: 1, sleep: clock.sleep });
   assert.equal(page.id, 'p');
   assert.equal(calls, 2);
@@ -244,7 +266,7 @@ const browserPath = '/devtools/browser/12345678-1234-5678-abcd-123456789abc';
 const file = `52568\n${browserPath}`;
 const info = { port: 52568, browserPath };
 const ownVersion = { webSocketDebuggerUrl: `ws://127.0.0.1:52568${browserPath}` };
-const page = { type: 'page', id: 'own-page', webSocketDebuggerUrl: 'ws://page' };
+const page = { type: 'page', id: 'own-page', url: 'about:blank', webSocketDebuggerUrl: 'ws://page' };
 
 test('A1: complete browser files accept LF, CRLF and an optional final newline', () => {
   for (const text of [file, file + '\n', file.replace('\n', '\r\n'), file.replace('\n', '\r\n') + '\r\n']) {
@@ -332,6 +354,20 @@ test('A8: a report never carries the browser\'s own text, only how much there wa
   const said = redactedOutput('account-name@example.test signed in');
   assert.ok(!said.includes('account-name') && /\d+ bytes/.test(said));
   assert.match(redactedOutput(''), /^\(0 bytes/);
+});
+
+test('A8b: one permission, the value 1 of one variable, decides before anything is made or started', () => {
+  assert.equal(REAL_BROWSER_VAR, 'AGENTTALK_TEST_REAL_BROWSER');
+  assert.equal(realBrowserRefusal({ [REAL_BROWSER_VAR]: '1' }), undefined);
+  for (const env of [{}, { [REAL_BROWSER_VAR]: '0' }, { [REAL_BROWSER_VAR]: 'true' }, { [REAL_BROWSER_VAR]: '' },
+    // the two variables only a GitHub leg sets, and CI itself, give no permission
+    { AGENTTALK_TEST_GATEWAY_PORTS: '1', AGENTTALK_TEST_BUILD_TOOLS: '1', CI: 'true', GITHUB_ACTIONS: 'true' }, undefined]) {
+    const said = realBrowserRefusal(env);
+    assert.match(said, /AGENTTALK_TEST_REAL_BROWSER=1/);
+    assert.match(said, /sign in/);
+  }
+  assert.equal(NO_PERMISSION_EXIT, 89);
+  assert.equal(shutdownState.stayed, false);
 });
 
 test('A9: a start gets a new private folder; one that exists is refused', () => {

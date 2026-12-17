@@ -148,6 +148,11 @@ export async function waitForDeadline(fn, {
   }
 }
 
+// The page this check drives is the one it opened itself: the browser is started on about:blank. Taking "the first page in
+// the list" can take something else (a dialog the browser opened, 500 x 320, whose thread then has no height), so the
+// page is chosen by that address and nothing else counts until it is there.
+export const OWN_PAGE_URL = 'about:blank';
+
 // Issue #229: `/json/list` can answer OK before the browser has created its initial page target
 // yet (a startup race, distinct from the DevTools HTTP endpoint merely being up at all) - the
 // previous code took the FIRST list response unconditionally and crashed on the missing target
@@ -158,8 +163,8 @@ export async function waitForDeadline(fn, {
 export async function waitForPageTarget(listTargetsOnce, opts) {
   return waitForDeadline(async (remainingMs) => {
     const targets = await listTargetsOnce(remainingMs);
-    return Array.isArray(targets) ? targets.find((t) => t.type === 'page') : undefined;
-  }, { intervalMs: 150, describe: 'a page target appearing in /json/list', ...opts });
+    return Array.isArray(targets) ? targets.find((t) => t.type === 'page' && t.url === OWN_PAGE_URL) : undefined;
+  }, { intervalMs: 150, describe: 'the page this check opened (about:blank) appearing in /json/list', ...opts });
 }
 
 export function browserLaunchArgs(profile, extraFlags) {
@@ -167,7 +172,7 @@ export function browserLaunchArgs(profile, extraFlags) {
   // already gave is not repeated. There is no way to leave them out.
   const isolation = ISOLATION_SWITCHES.filter((flag) => !extraFlags.includes(flag));
   return [...extraFlags, ...isolation, `--user-data-dir=${profile}`,
-    '--remote-debugging-port=0', '--window-size=1240,780', 'about:blank'];
+    '--remote-debugging-port=0', '--window-size=1240,780', OWN_PAGE_URL];
 }
 
 // What a test browser may have open: its own window (Chrome lists it as type browser_ui), an empty tab, and the page under
@@ -200,6 +205,18 @@ export function classifyOpenPages(list, ownOrigin) {
 
 export const ISOLATION_EXIT = 87;
 export const BROWSER_STAYED_EXIT = 88;
+export const NO_PERMISSION_EXIT = 89;
+// Set once a browser this script started could not be confirmed ended. It wins over every other result, so a caller never
+// sees "start-up timeout, try again" while the first browser may still be running.
+export const shutdownState = { stayed: false };
+
+// One permission for a real browser start: this variable, set to exactly 1, on purpose (GitHub's hosted test machines set it
+// in the workflow). Without it nothing is made and nothing is started.
+export const REAL_BROWSER_VAR = 'AGENTTALK_TEST_REAL_BROWSER';
+export function realBrowserRefusal(env) {
+  if (env && env[REAL_BROWSER_VAR] === '1') return undefined;
+  return `not starting a browser: it could sign in to the account of whoever uses this computer; set ${REAL_BROWSER_VAR}=1 to allow it on purpose`;
+}
 
 export function openPagesProblem(when, { result, foreign }) {
   if (result === 'unreadable') return `could not read the list of open pages (${when}); the browser is not known to be isolated`;
@@ -343,9 +360,12 @@ const sabotageScrollScript = sabotage === 'scroll'
 
 // The caller names a NEW folder (it must not exist); it is made here, private, for this one start. The browser's
 // process number goes into a file next to it, so a caller that has to stop this script can stop the browser too.
+const refusal = realBrowserRefusal(process.env);
+if (refusal) { process.stderr.write(refusal + '\n'); process.exit(NO_PERMISSION_EXIT); }
 makePrivateProfile(fs, profile);
+const pidFile = `${profile}.pid`;
+let pidFileWritten = false;
 const child = spawn(exe, browserLaunchArgs(profile, extraFlags), { stdio: ['ignore', 'ignore', 'pipe'] });
-try { fs.writeFileSync(`${profile}.pid`, String(child.pid)); } catch (e) { /* the caller then cannot stop it by number */ }
 
 let childStderr = '';
 child.stderr.on('data', (chunk) => { childStderr += chunk.toString(); });
@@ -455,6 +475,11 @@ async function pressKey(name, opts = {}) {
 }
 
 try {
+  // The browser's process number goes into a file next to the profile folder, so a caller that has to stop this script
+  // can end the browser. It is made exclusively: a file that was already there is not ours and is never touched; if it
+  // cannot be made the run ends (and the finally below ends our browser) rather than go on where nobody could stop it.
+  fs.writeFileSync(pidFile, String(child.pid), { flag: 'wx' });
+  pidFileWritten = true;
   const getDiagnostics = () => {
     let activePort;
     try {
@@ -849,15 +874,22 @@ try {
     sock.send(JSON.stringify({ id: 1, method: 'Browser.close' }));
   };
   browserEnded = await stopBrowser(child, () => childExit !== null, { askToQuit });
-  if (browserEnded) { try { fs.rmSync(`${profile}.pid`, { force: true }); } catch (e) { /* left for the caller */ } }
-  else process.stderr.write('the test browser did not end within its time limit\n');
+  if (browserEnded) {
+    if (pidFileWritten) { try { fs.rmSync(pidFile, { force: true }); } catch (e) { /* left, and visible, for the caller */ } }
+  } else {
+    shutdownState.stayed = true;
+    process.stderr.write('the test browser did not end within its time limit\n');
+  }
 }
 process.exit(browserEnded ? 0 : BROWSER_STAYED_EXIT);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   main().catch((e) => {
-    process.stderr.write(`${(e && e.stack) || e}\n`);
-    process.exit(e && e.noAnswer ? NO_ANSWER_EXIT : e && e.isolation ? ISOLATION_EXIT : 1);
+    // an open-pages result is one plain line; anything else keeps its stack
+    process.stderr.write(`${e && e.isolation ? e.message : (e && e.stack) || e}\n`);
+    // a browser that could not be confirmed ended wins over every other result, a start-up timeout included
+    process.exit(shutdownState.stayed ? BROWSER_STAYED_EXIT
+      : e && e.noAnswer ? NO_ANSWER_EXIT : e && e.isolation ? ISOLATION_EXIT : 1);
   });
 }
