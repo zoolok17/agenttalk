@@ -13,7 +13,7 @@ tests, a full-history secret scan, workflow security checks, CodeQL, and the
 client-reference tripwire. A failed check stays a failure.
 
 The lighter path starts with `README.md`, `CHANGELOG.md`, `SECURITY.md`, and
-Markdown files under `docs/`, then excludes document names mentioned anywhere
+Markdown files under `docs/` and entry files in `changelog.d/`, then excludes document names mentioned anywhere
 in the Python test sources. Tests use documents as inputs, so a Markdown-only
 change can still break a test. README-only and CHANGELOG-only changes therefore
 run the PR tests, as do the supervisor guides and other tested documents.
@@ -53,13 +53,25 @@ does not create release-gate evidence. As checked on 2026-10-08, master branch
 protection requires `client-reference-tripwire`; that job still runs for every
 PR. Neither the trial nor its aggregate is a required check.
 
-Code PRs test Python 3.14 on Linux, Windows and macOS in both source and wheel modes.
-Pushes to master, scheduled runs and manual runs test Python 3.10 through 3.14.
-A failure specific to 3.10 through 3.13 can first appear on master after merge.
+Code PRs run the full test suite once from source on Python 3.14 on Linux, Windows and macOS.
+Seven test jobs produce ten results. Linux and macOS each use one job. Windows uses five,
+one per group. After the source tests, even if they fail, the Linux, macOS and Windows A jobs
+each build and install the package in a clean environment. They check its dependencies,
+import location and version. They compare every tracked file in the package by name and content.
+For the 16 pages the build adds, they check only the names because the build rewrites links.
+An unexpected file also fails the check. Outside the checkout, the installed program creates
+a temporary store and reads back a lesson shipped with it. Linux also runs all six
+static checks. Each result has its own evidence and logs.
+
+Pushes to master, scheduled runs and manual runs run both full suites on Python 3.10 through 3.14.
+A failure specific to an older Python or to another installed command can first appear after merge.
 The scope job reads versions and parts from the PR base's `dev-gate.json`.
+Only a base with `pull_request_suite` set to `source` selects the seven jobs.
+With only `pull_request_python_minors` the PR still runs both suites in 14 jobs.
 A base without `pull_request_python_minors` selects all five versions for rollout.
-The aggregate checks the selected set independently. A `ci-pr-aggregate` can
-pass a PR but cannot certify a release. CodeQL's `security-extended`
+The aggregate checks the selected set independently. Both individual PR results
+(`ci-pr-leg`) and their summary (`ci-pr-aggregate`) count only for the PR.
+Neither can certify a release. CodeQL's `security-extended`
 analysis and the tripwire remain in the separate security workflow. The local
 full dev-gate command and all check deadlines are unchanged.
 
@@ -154,9 +166,10 @@ agenttalk dev-gate [--profile release]
   Without it, a Windows leg runs whole, as a local run or the mode trial does. It also runs one declared part of a
   Linux or macOS leg, `source` or `wheel` (`checks.pytest.linux_parts` or `checks.pytest.macos_parts`; see
   [Linux and macOS parts](#linux-and-macos-parts)): the whole suite in that one package mode.
+  On Python 3.14, `--part package` runs the PR package checks without pytest.
 - `--aggregate` reads leg artifacts recursively, rejects malformed, missing, duplicate, stale, or mixed-bound
   evidence, and compares the common SHA/tree/manifest binding with the current clean checkout. Only the exact
-  set can produce `complete: true`: one for each part of each Linux, Windows and macOS leg, 14 on a PR and 70 on master.
+  set can produce `complete: true`. The new plan requires 10 results on a PR and 70 on master.
 - `--evidence` and `--temp-root` must resolve outside both the candidate worktree and `AGENTTALK_ROOT`. Defaults
   use the system temporary directory. Pytest basetemps are short children of that external run directory.
 - The same rule applies when running `pytest` directly (not via `agenttalk dev-gate`), e.g. for a targeted
@@ -313,8 +326,8 @@ Every local run checks:
   without pip re-resolution, Semgrep, and zizmor;
 - clean and stable Git binding before and after execution.
 
-Each CI leg's parts run the source and wheel, packaging, and binding checks for its one interpreter. The canonical
-`linux/3.14` wheel part additionally runs Ruff, Bandit, gitleaks, pip-audit, Semgrep, and zizmor. Two checks are
+Each CI leg checks one interpreter. The `linux/3.14` package part (wheel part in the full matrix)
+also runs Ruff, Bandit, gitleaks, pip-audit, Semgrep, and zizmor. Two checks are
 declared CI-native exceptions, each for a stated reason rather than left to be discovered: CodeQL, because
 GitHub owns its analysis runtime, and the client-reference tripwire (`.github/workflows/security.yml`),
 because its pre-commit and CI halves must run with different fail-open/fail-closed semantics (task #216) -
@@ -324,7 +337,7 @@ a distinction this plan's single-command, identical-everywhere model cannot expr
 
 Windows runs each pytest mode as five file groups, A, B, C, D and E. In CI each group of
 one mode runs in its own job; a local run or the mode trial runs all five groups in order.
-Every test still runs in both modes on every required Python version. Linux and macOS keep
+The full matrix runs every test in both modes on every required Python version. Linux and macOS keep
 one full run per mode with two workers; local prechecks keep one full run per mode.
 
 The listed groups A, C, D and E are fixed in `checks.pytest.windows_groups` and pinned in the
@@ -360,7 +373,7 @@ Every listed file must contribute IDs. The aggregate repeats the proof; counts a
 
 ### Windows parts
 
-Each Windows leg runs as ten jobs: `source-a`, `source-b`, `source-c`, `source-d`, `source-e`,
+In the full matrix each Windows leg runs as ten jobs: `source-a`, `source-b`, `source-c`, `source-d`, `source-e`,
 `wheel-a`, `wheel-b`, `wheel-c`, `wheel-d` and `wheel-e`. The parts are declared in
 `checks.pytest.windows_parts` and pinned in the gate code. Each part keeps the 165-minute
 ceiling and 9,000-second group limit. #1070 selected 46 files from maximum per-file times over
@@ -384,7 +397,7 @@ times of its one group.
 
 ### Linux and macOS parts
 
-Each Linux and macOS leg runs in CI as two jobs, `source` and `wheel`, the parts declared in
+In the full matrix each Linux and macOS leg runs as two jobs, `source` and `wheel`, the parts declared in
 `checks.pytest.linux_parts` and `checks.pytest.macos_parts` and pinned in the gate's code (#1070, #1064). A part is the whole suite in one
 package mode, with two workers, and no groups: a source part runs the source tests, and a wheel part
 builds the package and runs the wheel checks and the wheel tests. Its artifact carries `ci_leg` and
@@ -441,7 +454,8 @@ contains the single JSON summary line. With xdist, the last progress line is the
 necessarily the file still running or stuck.
 
 To investigate a red lane, download its `dev-gate-leg-<os>-<python>-<part>` artifact and open
-`dev-gate-evidence.json`. For each failing check, follow `checks[].log.artifact_path`
+`dev-gate-evidence.json`. On a PR the source job carrying the extra package checks has
+a second `dev-gate-evidence.json` and its own logs under `package/`. For each failing check, follow `checks[].log.artifact_path`
 to `logs/<check-id>.log` in the same artifact. This file contains the complete combined
 stdout/stderr, including pytest's captured product output and output written before a
 timeout; `diagnostic` is only a 2,000-character summary. The original absolute runner
@@ -489,7 +503,11 @@ is 7,200 seconds on Linux and macOS. On Windows the limit is `windows_timeout_se
 (#378). A CI leg only runs on its declared OS, so the leg's OS
 chooses the limit.
 
-The CI job ceilings in `.github/workflows/tests.yml` follow from these limits:
+Only the three PR jobs that also check the package get extra time. Windows A has 195 minutes,
+macOS has 120 and Linux has 180 because it also runs the static checks.
+We allowed 30 extra minutes for setup and package checks on Windows and macOS.
+Linux keeps the full 90 extra minutes from the old wheel job to cover its six static checks.
+The other CI job ceilings in `.github/workflows/tests.yml` follow from these limits:
 - **Each Windows part: 165 minutes**: 150 minutes for its one test group, plus a 15-minute
   allowance for setup, collection and saving evidence. In run 44956093100 the largest
   measured time outside the group was 3 minutes 40 seconds. The allowance is not a

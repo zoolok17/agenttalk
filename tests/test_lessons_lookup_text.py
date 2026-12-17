@@ -309,8 +309,9 @@ def test_the_policy_documents_the_rollout_for_manual_seats() -> None:
                    "Why `--no-devkit` is in every command above",
                    "Start a new session", "Record adoption", "installs nothing into any live seat folder"):
         assert phrase in text, phrase
-    changelog = _norm((Path(__file__).resolve().parents[1] / "CHANGELOG.md").read_text(encoding="utf-8"))
-    entry = changelog.split("**Team members now look in the lessons once before real work.**")[1].split("- **")[0]
+    changelog = (Path(__file__).resolve().parents[1] / "CHANGELOG.md").read_text(encoding="utf-8")
+    release = _norm(changelog.split("\n## [0.100.0]", 1)[1].split("\n## [", 1)[0])
+    entry = release.split("**Team members now look in the lessons once before real work.**")[1].split("- **")[0]
     assert "Nothing needs to be changed" not in entry
     for phrase in ("install-skills --no-devkit --dry-run", "install-skills --no-devkit --force",
                    "start a new session", "counts as incomplete"):
@@ -323,8 +324,9 @@ OLD_LISTEN = "an older installed listen skill\n"
 def _taught_install_commands() -> list[tuple[str, list[str]]]:
     """Every `agenttalk install-skills ...` command the policy page and the CHANGELOG entry teach, as written."""
     policy = _norm(POLICY.read_text(encoding="utf-8"))
-    changelog = _norm((Path(__file__).resolve().parents[1] / "CHANGELOG.md").read_text(encoding="utf-8"))
-    entry = changelog.split("**Team members now look in the lessons once before real work.**")[1].split("- **")[0]
+    changelog = (Path(__file__).resolve().parents[1] / "CHANGELOG.md").read_text(encoding="utf-8")
+    release = _norm(changelog.split("\n## [0.100.0]", 1)[1].split("\n## [", 1)[0])
+    entry = release.split("**Team members now look in the lessons once before real work.**")[1].split("- **")[0]
     found: list[tuple[str, list[str]]] = []
     for label, text in (("policy", policy), ("changelog", entry)):
         for command in re.findall(r"`agenttalk (install-skills[^`]*)`", text):
@@ -589,3 +591,24 @@ def test_every_surface_explains_that_key_makes_the_read_exact(label: str, path: 
     else:
         assert EXACT_READ in text, label
         assert "if it fails or returns nothing, treat the hit as unread" in text, label
+
+
+@pytest.mark.parametrize("check", ["policy", "commands"])
+def test_later_changelog_entry_does_not_change_this_release_check(monkeypatch, check) -> None:
+    original = Path.read_text
+
+    def with_later_entry(path, *args, **kwargs):
+        text = original(path, *args, **kwargs)
+        if path.name == "CHANGELOG.md":
+            fake = (
+                "\n## [999.0.0]\n- **Team members now look in the lessons once before real work.** "
+                "Nothing needs to be changed `agenttalk install-skills --force`\n\n## [0.106.0]"
+            )
+            text = text.replace("\n## [0.106.0]", fake, 1)
+        return text
+
+    monkeypatch.setattr(Path, "read_text", with_later_entry)
+    if check == "policy":
+        test_the_policy_documents_the_rollout_for_manual_seats()
+    else:
+        assert all("--no-devkit" in argv for _, argv in _taught_install_commands())
