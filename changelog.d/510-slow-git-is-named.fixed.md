@@ -1,0 +1,1 @@
+- **A slow computer is now told that Git was too slow (#510).** When Git takes too long to check a project revision or its history while an acceptance close is opened, attached, checked or published, agenttalk now says which time limit was reached and still refuses the check. Each of these Git calls now gets 60 seconds instead of 10.

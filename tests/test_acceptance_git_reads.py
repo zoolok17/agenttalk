@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 import test_acceptance as fixtures
 
-from agenttalk import acceptance
+from agenttalk import acceptance, acceptance_audit
 from git_launches import ignores_replace_refs, protected_project_read, split_launch
 from test_acceptance import command, git, open_attempt
 
@@ -264,6 +264,30 @@ def test_project_query_failure_remains_unverified(case, monkeypatch, fault):
     with pytest.raises(acceptance.AcceptanceError) as error:
         acceptance.verify_project(case["project"], case["sha"])
     assert error.value.code == "acceptance_project_unverified"
+
+
+@pytest.mark.parametrize("helper", ["project", "audit"])
+@pytest.mark.parametrize("slow", [True, False], ids=["slow", "missing"])
+def test_git_that_is_too_slow_is_named_and_refused(tmp_path, monkeypatch, helper, slow):
+    limits = []
+
+    def fail(args, **kwargs):
+        limits.append(kwargs["timeout"])
+        if slow:
+            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+        raise FileNotFoundError("git")
+
+    monkeypatch.setattr(subprocess, "run", fail)
+    with pytest.raises(acceptance.AcceptanceError) as error:
+        if helper == "project":
+            acceptance._project_git(tmp_path, "rev-parse", "HEAD")
+        else:
+            acceptance_audit._git({"locator": str(tmp_path)}, "merge-base", "a", "b")
+    subject = "project" if helper == "project" else "source identity"
+    code = "acceptance_project_unverified" if helper == "project" else "acceptance_cold_missing"
+    assert error.value.code == code
+    assert str(error.value) == f"{subject} Git " + ("took longer than 60 s" if slow else "unavailable")
+    assert limits == [60]
 
 
 def test_project_git_reads_disable_replace_objects_on_fresh_and_cached_verify(case, monkeypatch):

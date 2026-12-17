@@ -109,7 +109,7 @@ def _git(project, *args, data=None):
     env = git_index_safety.original_objects_env(env)
     def read():
         return subprocess.run(["git", "-C", project["locator"], *args], capture_output=True,  # noqa: S603,S607  # nosec B603 B607
-                              input=data, timeout=10, env=env)
+                              input=data, timeout=A.GIT_TIMEOUT_S, env=env)
 
     try:
         # These fixed, read-only probes have bounded output. Do not retain the
@@ -118,7 +118,10 @@ def _git(project, *args, data=None):
             key = ("audit", project["locator"], args, tuple(sorted(env.items())))
             return acceptance_git.read_once(key, read)
         return read()
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except subprocess.TimeoutExpired as exc:
+        raise A.AcceptanceError("acceptance_cold_missing",
+                                f"source identity Git took longer than {A.GIT_TIMEOUT_S} s") from exc
+    except OSError as exc:
         raise A.AcceptanceError("acceptance_cold_missing", "source identity Git unavailable") from exc
 
 

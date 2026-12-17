@@ -280,6 +280,9 @@ def validate_registry(registry):
     return registry
 
 
+GIT_TIMEOUT_S = 60  # one limit for every acceptance Git call; a slower call is refused, never assumed good
+
+
 def _project_git(repo, *args, env=None):
     if env is None:
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
@@ -291,10 +294,13 @@ def _project_git(repo, *args, env=None):
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=10,
+            timeout=GIT_TIMEOUT_S,
             env=env,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except subprocess.TimeoutExpired as exc:
+        raise AcceptanceError("acceptance_project_unverified",
+                              f"project Git took longer than {GIT_TIMEOUT_S} s") from exc
+    except OSError as exc:
         raise AcceptanceError("acceptance_project_unverified", "project Git unavailable") from exc
     if result.returncode:
         _fail("project Git verification failed", "acceptance_project_unverified")
