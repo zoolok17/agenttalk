@@ -1502,6 +1502,23 @@
     return view;
   }
 
+  // What to do with the chat thread's scroll position, decided from plain facts (no page needed). A thread that is
+  // hidden (behind another phone tab, another page, or a collapsed width) has no height, so scrolling it does nothing:
+  // the wish to show the newest message is kept ("pending") until it is visible.
+  //   visible       the thread has a layout now
+  //   fresh         it is a new element (the first draw, or a rebuilt one)
+  //   newest        its newest message changed since the last draw
+  //   pending       an earlier wish to show the newest message that could not be done yet
+  //   wasAtBottom   the person was at the bottom when they last saw it
+  // A new element always wants the newest message. A new message wants it when the thread is visible (as always), and
+  // while hidden only for someone who was at the bottom: one who had scrolled up stays where they were.
+  // Returns { pending, scrollToNewest }.
+  function threadScrollPlan(t) {
+    var pending = !!t.pending || !!t.fresh || (!!t.newest && (!!t.visible || !!t.wasAtBottom));
+    if (!t.visible) return { pending: pending, scrollToNewest: false };
+    return { pending: false, scrollToNewest: pending };
+  }
+
   // buildShellView(input) -> the team chips and the selected team's view.
   //   input.roots            /api/state roots (null before the first snapshot)
   //   input.attentionByRoot  { project_id: { ok, asOfMs, items } }
@@ -1558,6 +1575,7 @@
     sinceRows: sinceRows,
     buildTeamView: buildTeamView,
     buildShellView: buildShellView,
+    threadScrollPlan: threadScrollPlan,
     // B7: the shared needs-you projection - exported so a future board (B8) calls the exact same
     // functions the stream already uses, never a second copy.
     incidentRef: incidentRef,

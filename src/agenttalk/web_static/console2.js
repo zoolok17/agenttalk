@@ -346,6 +346,7 @@
       nav.selectedId = null;
       renderAll();
     }
+    settleThread(false, false);
   }
 
   // The count of open cards on the Needs you tab (design 05, item 5). Hidden at zero; the button
@@ -740,7 +741,45 @@
     return box;
   }
 
-  var thread = { node: null, lastId: null };   // the chat thread element of the last draw, and its newest message
+  // What was seen of each team's conversation, kept per team because the page element is shared and may be rebuilt:
+  // its newest message, whether showing it is still to do (it could not be while hidden), whether the person was at
+  // the bottom, and the place they were at (and whether that place is still to be put back on a new element).
+  var seenThreads = {};
+  var thread = { node: null, team: null };   // the element of the last draw and the team it showed
+
+  // Only an element with a layout, in a page that is shown, can be scrolled: one behind another tab or page, in a
+  // collapsed width or in a background browser tab has none.
+  function threadVisible(log) {
+    if (log.isConnected === false || pageHidden()) return false;
+    if (typeof log.getClientRects === 'function') return log.getClientRects().length > 0;
+    return typeof log.clientHeight === 'number' ? log.clientHeight > 0 : true;
+  }
+
+  function threadAtBottom(log) { return log.scrollHeight - log.scrollTop - (log.clientHeight || 0) <= 4; }
+
+  function rememberThread(log, s) { s.atBottom = threadAtBottom(log); s.top = log.scrollTop; }
+
+  function onThreadScroll() {
+    var s = seenThreads[thread.team];
+    if (s && thread.node && threadVisible(thread.node)) rememberThread(thread.node, s);
+  }
+
+  // Show the newest message when the thread can be scrolled and that is wanted. Called after a draw and whenever
+  // something may have made the thread visible: a phone tab, a page (board or conversation), the window width.
+  function settleThread(fresh, newest) {
+    var log = thread.node;
+    var s = log && seenThreads[thread.team];
+    if (!s) return;
+    var visible = threadVisible(log);
+    var plan = M.threadScrollPlan({ visible: visible, fresh: fresh, newest: newest, pending: s.pending,
+      wasAtBottom: s.atBottom });
+    s.pending = plan.pending;
+    if (!visible) return;
+    if (plan.scrollToNewest) log.scrollTop = log.scrollHeight;
+    else if (s.restore) log.scrollTop = s.top;
+    s.restore = false;
+    rememberThread(log, s);
+  }
 
   function chatThread(chat) {
     var box = el('section', 'c2-chat');
@@ -978,15 +1017,26 @@
     setNeedsBadge(shell.view && shell.view.chip && shell.view.chip.needsCount ? shell.view.chip.needsCount : 0);
     // The thread is scrolled AFTER it is in the document (a detached element has no scroll
     // layout), and only when it is a new element or has a new newest message: otherwise it
-    // stays wherever the operator left it.
+    // stays wherever the operator left it. While it is hidden (behind another tab or page) the
+    // wish is kept and carried out when it is shown (settleThread).
     var log = built.chat ? firstByClass(main, 'c2-thread') : null;
     if (log) {
-      if (log !== thread.node || thread.lastId !== built.chat.lastId) log.scrollTop = log.scrollHeight;
+      var team = shell.view.key;
+      var s = seenThreads[team];
+      var first = !s;
+      if (first) s = seenThreads[team] = { lastId: null, pending: false, atBottom: true, top: 0, restore: false };
+      var moved = first || log !== thread.node || team !== thread.team;   // a new element, or another team's
+      var newest = s.lastId !== built.chat.lastId;
+      if (moved && !first && !s.atBottom) s.restore = true;
+      s.lastId = built.chat.lastId;
+      if (log !== thread.node && typeof log.addEventListener === 'function') on(log, 'scroll', onThreadScroll);
       thread.node = log;
-      thread.lastId = built.chat.lastId;
+      thread.team = team;
+      // a message that came in while this conversation was not on the screen is not an arrival the reader watched
+      settleThread(first || (moved && s.atBottom), newest && !moved);
     } else {
       thread.node = null;
-      thread.lastId = null;
+      thread.team = null;
     }
     restoreFocus(main, captured);
   }
@@ -1420,6 +1470,7 @@
     var displayMode = route.mode === 'review' ? 'conversation' : route.mode;
     applyRouteVisibility(displayMode);
     syncRouteLinks(displayMode);
+    settleThread(false, false);   // the route may have shown the conversation without anything to redraw
     if (app) app.setAttribute('data-c2-mode', displayMode);
     // Redraw a region only when what it shows has changed. The stream is then updated in place
     // (see syncChildren), so a redraw does not disturb focus, scrolling or selection.
@@ -1960,6 +2011,7 @@
   // another five seconds (boardLoop itself kept rescheduling, just skipping the GET, while hidden).
   function onVisibilityChange() {
     if (pageHidden()) return;
+    settleThread(false, false);
     if (boardEnabled && currentRoute().mode === 'board') boardLoop();
   }
 
@@ -1982,6 +2034,7 @@
   on(window, 'pagehide', saveVisit);
   on(window, 'hashchange', onHashChange);
   on(document, 'visibilitychange', onVisibilityChange);
+  on(window, 'resize', function () { settleThread(false, false); });   // a width that shows the conversation
   loop();
   if (boardEnabled && currentRoute().mode === 'board') boardLoop();
   setTimeout(paint, PAINT_MS);

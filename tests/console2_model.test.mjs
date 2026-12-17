@@ -175,4 +175,32 @@ test('resolveRoot: unknown, ambiguous and odd input never fall back to the first
   assert.deepEqual({ ...M.resolveRoot([], 'proj-a') }, { status: 'unknown', index: -1 });
 });
 
+// #1121: what to do with the chat thread's scroll position, from plain facts (no page needed).
+test('threadScrollPlan: a visible thread scrolls to the newest message on a new element or a new message, not otherwise', () => {
+  const plan = (t) => ({ ...M.threadScrollPlan({ visible: true, fresh: false, newest: false, pending: false, wasAtBottom: true, ...t }) });
+  assert.deepEqual(plan({ fresh: true }), { pending: false, scrollToNewest: true });
+  assert.deepEqual(plan({ newest: true }), { pending: false, scrollToNewest: true });
+  assert.deepEqual(plan({ newest: true, wasAtBottom: false }), { pending: false, scrollToNewest: true });  // as before: a new message while visible
+  assert.deepEqual(plan({}), { pending: false, scrollToNewest: false });            // scrolled up, nothing new: stays
+  assert.deepEqual(plan({ wasAtBottom: false }), { pending: false, scrollToNewest: false });
+});
+
+test('threadScrollPlan: a hidden thread cannot be scrolled; the wish waits and is carried out when it is shown', () => {
+  const hidden = (t) => ({ ...M.threadScrollPlan({ visible: false, fresh: false, newest: false, pending: false, wasAtBottom: true, ...t }) });
+  assert.deepEqual(hidden({ fresh: true }), { pending: true, scrollToNewest: false });   // first draw while hidden
+  assert.deepEqual(hidden({ pending: true }), { pending: true, scrollToNewest: false }); // still hidden: keeps waiting
+  assert.deepEqual(hidden({}), { pending: false, scrollToNewest: false });
+  assert.deepEqual({ ...M.threadScrollPlan({ visible: true, fresh: false, newest: false, pending: true, wasAtBottom: false }) },
+    { pending: false, scrollToNewest: true });                                           // shown: now it scrolls, once
+});
+
+test('threadScrollPlan: a message that arrives while hidden follows someone at the bottom, not someone who scrolled up', () => {
+  const arrive = (wasAtBottom) => ({ ...M.threadScrollPlan({ visible: false, fresh: false, newest: true, pending: false, wasAtBottom }) });
+  assert.deepEqual(arrive(true), { pending: true, scrollToNewest: false });
+  assert.deepEqual(arrive(false), { pending: false, scrollToNewest: false });
+  // and when it is shown later: the first scrolls, the second stays
+  assert.equal(M.threadScrollPlan({ visible: true, pending: arrive(true).pending, wasAtBottom: true }).scrollToNewest, true);
+  assert.equal(M.threadScrollPlan({ visible: true, pending: arrive(false).pending, wasAtBottom: false }).scrollToNewest, false);
+});
+
 run();
