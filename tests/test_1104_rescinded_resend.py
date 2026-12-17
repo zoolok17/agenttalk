@@ -259,15 +259,13 @@ def test_a_cancelled_proposal_batch_is_not_resumed(team, run):
     assert not team.messages_for("beta")
 
 
-@pytest.mark.parametrize("kind", sorted(store_mod.OPENER_KINDS))
-def test_a_cancellation_found_in_the_first_look_is_kept_for_every_kind(team, run, monkeypatch, kind):
-    """The batch is cancelled before the resume. An old folder named like a message can never be read, so the check may
-    look twice; the second look cannot read the settings and comes back empty (the #1112 repair, for every kind)."""
+def _cancelled_batch_with_one_failed_look(team, monkeypatch, kind, failing):
+    """Alpha has a copy, beta has none, and the batch is cancelled. The settings cannot be read in look number
+    ``failing`` of the cancellation check, so that look finds no message at all. Returns the list of looks."""
     team.send(sender="lead", recipient="alpha", kind=kind, body="work", _broadcast_copy=True,
               meta={"request_id": RID, **COPY, "audience_resolved": "alpha,beta", "batch_total": "2"},
               _dispatch_vendors=dict.fromkeys(("alpha", "beta"), "unverified"))  # fmt: skip
     _send(team, "rescind")
-    (team.messages_dir / "20000101-000000-000000-aaaa.json").mkdir()
     real_guard, real_look, real_read = store_mod.Store._refuse_cancelled_broadcast, team.valid_messages, Path.read_text
     looks = []
 
@@ -278,7 +276,7 @@ def test_a_cancellation_found_in_the_first_look_is_kept_for_every_kind(team, run
 
     def look(self):
         looks.append(kind)
-        if len(looks) != 2:
+        if len(looks) != failing:
             return real_look()
         with monkeypatch.context() as patch:
             patch.setattr(Path, "read_text", read)
@@ -290,8 +288,40 @@ def test_a_cancellation_found_in_the_first_look_is_kept_for_every_kind(team, run
             return real_guard(self, *args)
 
     monkeypatch.setattr(store_mod.Store, "_refuse_cancelled_broadcast", guard)
+    return looks
+
+
+@pytest.mark.parametrize("kind", sorted(store_mod.OPENER_KINDS))
+def test_a_cancellation_found_in_the_first_look_is_kept_for_every_kind(team, run, monkeypatch, kind):
+    """An old folder named like a message can never be read, so the check may look twice; the second look finds
+    nothing (the #1112 repair, for every kind)."""
+    looks = _cancelled_batch_with_one_failed_look(team, monkeypatch, kind, failing=2)
+    (team.messages_dir / "20000101-000000-000000-aaaa.json").mkdir()
     assert run("broadcast", "--from", "lead", "--resume", RID) == (3, "", CANCELLED)
     assert not [m for m in team.messages_for("beta") if m.kind == kind] and len(looks) == 1
+
+
+@pytest.mark.parametrize("kind", sorted(store_mod.OPENER_KINDS))
+def test_a_first_look_that_cannot_read_the_settings_sends_nothing(team, run, monkeypatch, kind):
+    """That look finds no message and reports no unreadable file: it must not count as "not cancelled"."""
+    looks = _cancelled_batch_with_one_failed_look(team, monkeypatch, kind, failing=1)
+    rc, _, err = run("broadcast", "--from", "lead", "--resume", RID)
+    assert looks and rc == 5 and "Cannot check whether this broadcast was cancelled" in err
+    assert not [m for m in team.messages_for("beta") if m.kind == kind]
+    # the fault has passed: the same command now says why
+    assert run("broadcast", "--from", "lead", "--resume", RID) == (3, "", CANCELLED)
+
+
+@pytest.mark.parametrize("kind", ["task", "review-request", "question"])
+@pytest.mark.parametrize("stray", [None, "unrelated.JSON"], ids=["empty store", "only a stray .JSON file"])
+def test_the_first_broadcast_of_a_store_without_messages_is_sent(team, run, kind, stray):
+    """The message scanner skips the stray file, so it is no message that could not be read. Windows ignores case in
+    a wildcard search, which would find it."""
+    if stray:
+        (team.messages_dir / stray).write_text("{}", encoding="utf-8")
+    assert not _ids(team)
+    _ok(run(*[kind if word == "task" else word for word in FAN]))
+    assert [m.recipient for m in team.valid_messages() if m.kind == kind] == ["alpha", "beta"]
 
 
 @pytest.mark.parametrize("change", ["someone else's rescind", "another id"])

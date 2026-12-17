@@ -3935,6 +3935,9 @@ class Store:
         seen = None  # the first copy, as the first look found it
         for retry in (True, False):
             history = self.valid_messages()
+            if not any(history.raw_scan) and any(self._scan_messages_with_paths()):  # the settings could not be read
+                raise ValueError("Cannot check whether this broadcast was cancelled; no message could be read; "
+                                 "copy not sent.")
             group = [m for m in history if m.meta.get("request_id") == rid]
             first = min((m for m in group if m.kind == kind and m.sender == sender
                          and m.meta.get("broadcast_id") == bid), key=lambda m: m.id, default=None)
