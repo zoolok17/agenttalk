@@ -3831,7 +3831,7 @@ class Store:
         """
         from agenttalk import threads as _threads  # lazy: avoid import cycle
         ts = self.read_threadstate(name)
-        closed = {rid for rid, e in ts.items()
+        closed = {rid: e.get("closed_through") for rid, e in ts.items()
                   if isinstance(e, dict) and e.get("closed") is True}
         rows = _threads.derive_threads(
             self.valid_messages(), agent=name,
@@ -3852,7 +3852,7 @@ class Store:
         on a genuinely *owed/open* obligation (lazy threads import — cycle)."""
         from agenttalk import threads as _threads
         ts = self.read_threadstate(agent)
-        closed = {rid for rid, e in ts.items()
+        closed = {rid: e.get("closed_through") for rid, e in ts.items()
                   if isinstance(e, dict) and e.get("closed") is True}
         rows = _threads.derive_threads(
             self.valid_messages(), agent=agent,
@@ -9425,6 +9425,11 @@ class Store:
             cur = entry.get("seen_msg_id")
             if not isinstance(cur, str) or seen_msg_id > cur:
                 entry["seen_msg_id"] = seen_msg_id
+        entry["closed_through"] = max(
+            (m.id for m in self.valid_messages() if (agent in (m.sender, m.recipient)
+                                                    and (m.meta or {}).get("request_id") == request_id)),
+            default="",
+        )
         entry["closed"] = True
         entry["closed_at"] = _now_iso()
         entry["closed_reason"] = reason
@@ -9433,7 +9438,7 @@ class Store:
         try:
             from agenttalk.wrapper.obligations import note_manual_close
 
-            note_manual_close(self, agent, request_id)
+            note_manual_close(self, agent, request_id, closed_through=entry["closed_through"])
         except (OSError, ValueError, RuntimeError):
             pass
 

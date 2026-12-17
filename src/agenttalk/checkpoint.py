@@ -319,25 +319,25 @@ def _cursor_snapshot(store: Store, agent: str) -> tuple[str, bool]:
     return value, False
 
 
-def _closed_request_ids(store: Store, agent: str) -> tuple[set[str], bool]:
+def _closed_request_ids(store: Store, agent: str) -> tuple[dict[str, str | None], bool]:
     path = store.state_dir / (validate_agent_name(agent) + ".threadstate.json")
     try:
         path.stat(follow_symlinks=False)
     except FileNotFoundError:
-        return set(), False
+        return {}, False
     except (OSError, ValueError):
-        return set(), True
+        return {}, True
     raw = _read_regular_bytes(path, max_bytes=THREADSTATE_READ_LIMIT)
     if raw is None:
-        return set(), True
+        return {}, True
     try:
         payload = json.loads(raw.decode("utf-8"))
     except (UnicodeError, ValueError, RecursionError):
-        return set(), True
+        return {}, True
     if not isinstance(payload, dict):
-        return set(), True
+        return {}, True
     return {
-        request_id
+        request_id: state.get("closed_through")
         for request_id, state in payload.items()
         if isinstance(request_id, str)
         and isinstance(state, dict)

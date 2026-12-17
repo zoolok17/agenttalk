@@ -37,15 +37,15 @@ class WaitEdge:
     started_at: str | None
 
 
-def _closed_rids(store: Store, agent: str) -> set[str]:
+def _closed_rids(store: Store, agent: str) -> dict[str, str | None]:
     try:
         return {
-            rid
+            rid: row.get("closed_through")
             for rid, row in store.read_threadstate(agent).items()
             if isinstance(row, dict) and row.get("closed") is True
         }
     except Exception:
-        return set()
+        return {}
 
 
 def _parse_iso(value: object) -> datetime | None:

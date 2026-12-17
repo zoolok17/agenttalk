@@ -71,7 +71,7 @@ def test_closed_rids_requires_strict_boolean(store: Store) -> None:
         "r1": {"seen_msg_id": "x", "closed": "true"},  # string — not closed
         "r2": {"closed": True},                          # real closure
     })
-    assert _closed_rids(store, "alpha") == {"r2"}
+    assert set(_closed_rids(store, "alpha")) == {"r2"}
 
 
 def test_read_threadstate_missing_or_corrupt_is_empty(store: Store, store_root: Path) -> None:

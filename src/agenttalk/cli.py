@@ -513,9 +513,15 @@ def _thread_row_for(store: Store, agent: str, rid: str, messages=None):
     when the rid is unknown or not ``agent``'s thread. Read-only: thread
     derivation is a pure function; no cursor/threadstate writes.
     """
-    rows = th.derive_threads(
-        store.valid_messages() if messages is None else messages, agent=agent, cursor="", closed_rids=set(),
-    )
+    messages = store.valid_messages() if messages is None else messages
+    rows = th.derive_threads(messages, agent=agent, cursor="", closed_rids=set())
+    matching = [t for t in rows if t.request_id == rid]
+    if len(matching) > 1:
+        anchor = th.reply_anchor(messages, agent, rid)
+        if anchor is not None:
+            selected = next((t for t in matching if t.opener_sender == anchor.sender), None)
+            if selected is not None:
+                return selected
     for t in rows:
         if t.request_id == rid:
             return t
@@ -1345,10 +1351,10 @@ def _status_supervisor_summaries(store: Store, now_epoch: float,
     return rows, warnings
 
 
-def _closed_rids(store: Store, agent: str) -> set[str]:
+def _closed_rids(store: Store, agent: str) -> dict[str, str | None]:
     """request_ids ``agent`` has explicitly closed via `ack --to-request`."""
     return {
-        rid for rid, e in store.read_threadstate(agent).items()
+        rid: e.get("closed_through") for rid, e in store.read_threadstate(agent).items()
         if isinstance(e, dict) and e.get("closed") is True
     }
 

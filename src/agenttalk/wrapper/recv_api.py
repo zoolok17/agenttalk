@@ -62,7 +62,7 @@ def _terminal_state(store, agent: str, rid: str) -> tuple[bool, bool]:
     from agenttalk import threads as _threads
 
     ts = store.read_threadstate(agent)
-    closed_rids = {r for r, e in ts.items()
+    closed_rids = {r: e.get("closed_through") for r, e in ts.items()
                    if isinstance(e, dict) and e.get("closed") is True}
     rows = _threads.derive_threads(
         store.valid_messages(), agent=agent,

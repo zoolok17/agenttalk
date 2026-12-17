@@ -462,11 +462,12 @@ def _broadcast_responses(group: list[Message], openers: list[Message]) -> tuple[
     sender = openers[0].sender
     audience = {m.recipient for m in openers}
     first_opener_id = min(m.id for m in openers)
+    latest_openers = {member: max(m.id for m in openers if m.recipient == member) for member in audience}
     responded: set[str] = set()
     last_na: dict[str, bool] = {}  # member -> was their LATEST reply NA?
     responses: list[Message] = []
     for m in group:  # id-sorted (chronological): a later reply overwrites earlier
-        if m.id <= first_opener_id:
+        if m.id <= latest_openers.get(m.sender, first_opener_id):
             continue
         # A broadcast question is open-ended: any non-control reply from a
         # member counts as that member responding (e.g. a review-result).
@@ -717,6 +718,12 @@ def reply_anchor(messages: list[Message], agent: str, request_id: str) -> Messag
     if not matches:
         return None
     fallback = matches[-1]
+    broadcasters = {m.sender for m in group if m.kind == "question" and (m.meta or {}).get("broadcast_id")}
+    if len(broadcasters) > 1:
+        received = [m for m in matches if m.kind == "question" and m.sender in broadcasters]
+        if received:
+            sender = received[-1].sender
+            return next(m for m in reversed(matches) if m.sender == sender)
     opener = next((m for m in group if m.kind in OPENER_KINDS), None)
     if opener is None:
         return fallback
@@ -739,6 +746,13 @@ def reply_anchor(messages: list[Message], agent: str, request_id: str) -> Messag
         if moved and m.recipient == agent and ball == agent and (old_terminal or old_ball != agent):
             anchor = m
     return anchor or fallback
+
+
+def _question_events(group: list[Message], sender: str) -> list[Message]:
+    """Keep the broadcaster's messages and replies to it, not another sender's question."""
+    return [m for m in group if m.sender == sender or (
+        m.recipient == sender and m.kind not in OPENER_KINDS and m.kind != "rescind"
+    )]
 
 
 def terminal_responses(messages: list[Message], requester: str, *,
@@ -769,7 +783,10 @@ def terminal_responses(messages: list[Message], requester: str, *,
             continue
         bcast = [m for m in group if m.kind == "question" and (m.meta or {}).get("broadcast_id")]
         if bcast:
-            if bcast[0].sender != requester or _find_superseding_rescind(
+            if len({m.sender for m in bcast}) > 1:
+                group = _question_events(group, requester)
+            bcast = [m for m in bcast if m.sender == requester]
+            if not bcast or _find_superseding_rescind(
                     group, requester, min(m.id for m in bcast)) is not None:
                 continue
             responded, _, replies = _broadcast_responses(group, bcast)
@@ -833,7 +850,7 @@ def derive_threads(
     agent: str,
     cursor: str,
     now: datetime | None = None,
-    closed_rids: set[str] | None = None,
+    closed_rids: set[str] | dict[str, str | None] | None = None,
     retired: set[str] | None = None,
     grouped: dict[str, list[Message]] | None = None,
 ) -> list[Thread]:
@@ -874,12 +891,21 @@ def derive_threads(
             if m.kind == "question" and (m.meta or {}).get("broadcast_id")
         ]
         if bcast_openers:
-            t = _derive_broadcast(
-                rid, group, bcast_openers, agent=agent, cursor=cursor, now=now,
-                forced_closed=(rid in closed_rids), retired=retired,
-            )
-            if t is not None:
-                threads.append(t)
+            senders = dict.fromkeys(m.sender for m in bcast_openers)
+            for sender in senders:
+                copies = [m for m in bcast_openers if m.sender == sender]
+                events = group if len(senders) == 1 else _question_events(group, sender)
+                border = closed_rids.get(rid) if isinstance(closed_rids, dict) else None
+                if not isinstance(border, str):
+                    border = None
+                relevant = [m for m in copies if agent == sender or m.recipient == agent]
+                t = _derive_broadcast(
+                    rid, events, copies, agent=agent, cursor=cursor, now=now,
+                    forced_closed=(rid in closed_rids and (border is None or
+                                   all(m.id <= border for m in relevant))), retired=retired,
+                )
+                if t is not None:
+                    threads.append(t)
             continue
         # A task broadcast (#1037): the sender gets one combined row, counted from each member's own task replay;
         # each member gets its own row below, replayed from its own copy.
@@ -1054,7 +1080,7 @@ def pending_operator_questions(store: Store, messages: list[Message], *,
     retired = set(store.retired_agents())
     pending = []
     for recipient in sorted(recipients):
-        closed = {rid for rid, entry in store.read_threadstate(recipient).items()
+        closed = {rid: entry.get("closed_through") for rid, entry in store.read_threadstate(recipient).items()
                   if isinstance(entry, dict) and entry.get("closed") is True}
         rows = derive_threads(messages, agent=recipient, cursor=store.cursor(recipient),
                               now=now, closed_rids=closed, retired=retired, grouped=grouped)

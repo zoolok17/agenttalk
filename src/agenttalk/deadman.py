@@ -41,9 +41,9 @@ def _parse_ts(ts: str) -> datetime | None:
     return dt.astimezone(timezone.utc)
 
 
-def _closed_rids(store: Store, agent: str) -> set[str]:
+def _closed_rids(store: Store, agent: str) -> dict[str, str | None]:
     return {
-        rid for rid, entry in store.read_threadstate(agent).items()
+        rid: entry.get("closed_through") for rid, entry in store.read_threadstate(agent).items()
         if isinstance(entry, dict) and entry.get("closed") is True
     }
 

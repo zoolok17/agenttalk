@@ -1095,10 +1095,10 @@ def _parse_iso(value: Any) -> datetime | None:
     return dt
 
 
-def _closed_rids_for(store: Store, agent: str) -> set[str]:
+def _closed_rids_for(store: Store, agent: str) -> dict[str, str | None]:
     # Parity with cli._closed_rids (web must not import the CLI layer).
     return {
-        rid for rid, e in store.read_threadstate(agent).items()
+        rid: e.get("closed_through") for rid, e in store.read_threadstate(agent).items()
         if isinstance(e, dict) and e.get("closed") is True
     }
 
