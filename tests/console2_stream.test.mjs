@@ -494,6 +494,38 @@ test('#1121: each team keeps its own place; a team not seen before opens at its 
   assert.equal(log().scrollTop, 250, 'Alpha is where it was left');
 });
 
+function answerWhileAway({ scrolledUp }) {
+  return async () => {
+    const { srv, msgs } = twoTeamChat();
+    const real = srv.fetch;
+    let held = null;
+    srv.fetch = (url, init) => (held && url.includes('/api/lead-chat') && url.includes('proj-a')
+      ? new Promise((resolve) => { held = () => resolve(real(url, init)); }) : real(url, init));
+    const { dom, fire } = await boot(srv);
+    const log = () => classOf(stream(dom), 'c2-thread')[0];
+    if (scrolledUp) scrolledTo(log(), 250);
+    held = true; await settle(fire);              // Alpha's next chat request is on its way, unanswered
+    assert.equal(typeof held, 'function');
+    key(dom, '2'); await settle(fire);            // Beta is on the screen
+    msgs['proj-a'].push({ id: 'm999', from: LEAD, to: 'operator', body: 'Alpha answered while Beta was open', ts: iso(-1) });
+    held();                                       // Alpha's answer lands now
+    for (let i = 0; i < 12; i++) await new Promise((r) => setTimeout(r, 0));
+    key(dom, '1');                                // back at Alpha, whose newest message is new
+    for (let i = 0; i < 3; i++) await new Promise((r) => setTimeout(r, 0));
+    assert.equal(log().children.length, 31);
+    return log();
+  };
+}
+
+test('#1121: team A answers while team B is open: a reader who had scrolled A up finds it where it was', async () => {
+  assert.equal((await answerWhileAway({ scrolledUp: true })()).scrollTop, 250);
+});
+
+test('#1121: team A answers while team B is open: a reader who was at the bottom of A is at the bottom', async () => {
+  const log = await answerWhileAway({ scrolledUp: false })();
+  assert.equal(log.scrollTop, log.scrollHeight);
+});
+
 test('#1121: a short fault (no conversation for a moment) and the same messages back: the reader stays where they were', async () => {
   let gap = false;
   const { srv } = twoTeamChat({ gap: () => gap });

@@ -1032,7 +1032,8 @@
       if (log !== thread.node && typeof log.addEventListener === 'function') on(log, 'scroll', onThreadScroll);
       thread.node = log;
       thread.team = team;
-      settleThread(first || (moved && s.atBottom), newest);
+      // a message that came in while this conversation was not on the screen is not an arrival the reader watched
+      settleThread(first || (moved && s.atBottom), newest && !moved);
     } else {
       thread.node = null;
       thread.team = null;
