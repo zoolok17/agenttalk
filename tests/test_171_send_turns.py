@@ -3,6 +3,7 @@
 import contextlib
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -10,6 +11,18 @@ from agenttalk import store as store_mod
 from agenttalk.store import LockContention, Store
 
 WINDOWS = 6
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_turn_token_with_control_z_is_read_whole(tmp_path, monkeypatch, existing):
+    store = _store(tmp_path)
+    guard = store.dir / ".retirement.generation"
+    if existing:
+        guard.write_bytes(b"\0")
+    token = b"\x1a\n" + b"x" * 14
+    with store._retirement_lock():
+        monkeypatch.setattr(store_mod.uuid, "uuid4", lambda: SimpleNamespace(bytes=token))
+    assert store_mod._read_turn(guard) == token
 
 
 def _store(tmp_path):

@@ -533,7 +533,7 @@ def _mark_turn(fd: int) -> None:
 
 def _read_turn(guard: Path) -> bytes:
     try:
-        fd, _identity = _open_existing_lock_file(guard, os.O_RDONLY)
+        fd, _identity = _open_existing_lock_file(guard, os.O_RDONLY | getattr(os, "O_BINARY", 0))
     except OSError:
         return b""
     try:
@@ -1972,14 +1972,14 @@ class Store:
                 try:
                     fd = os.open(
                         str(guard),
-                        os.O_CREAT | os.O_EXCL | os.O_RDWR,
+                        os.O_CREAT | os.O_EXCL | os.O_RDWR | getattr(os, "O_BINARY", 0),
                         0o600,
                     )
                     created = os.fstat(fd)
                     _validate_lock_file_stat(guard, created)
                 except FileExistsError:
                     try:
-                        fd, _identity = _open_existing_lock_file(guard, os.O_RDWR)
+                        fd, _identity = _open_existing_lock_file(guard, os.O_RDWR | getattr(os, "O_BINARY", 0))
                     except FileNotFoundError:
                         continue
                 except PermissionError:
