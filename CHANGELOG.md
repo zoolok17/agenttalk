@@ -26,14 +26,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **A stray file with an impossible date in its name no longer blocks a group task (#1118).** Before a
-  group task (broadcast) sends its next copy, agenttalk checks that the batch was not cancelled, and it
-  refuses if a message file it cannot read might be a newer cancellation. A file whose name could never
-  be a real message, such as one dated month 13 or 31 February, or with no message number at all, was
-  treated the same way and blocked every later copy. Such files are now skipped, because agenttalk never
-  gives a cancellation such a name. An unreadable file with a real, newer date still stops the copy, and
-  the refusal now names that file rather than the harmless one. Nothing to do.
-
 - **Windows test jobs can compress the same package differently (#1103).** The CI summary now compares
   the files inside each wheel, including their names, order and permissions. Different compression
   alone passes. Each job still records the exact wheel file it tested.
@@ -113,32 +105,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that were already ambiguous are not changed: they now also show a warning in `agenttalk threads`, and get no further
   copies.
 
-- **A cancelled task can no longer be sent again under its old request id (#1104).** Before, a lead could cancel a task
-  (`rescind`) and send it to the same member again with the same id. The send looked successful, but the member's answer
-  was refused because the request stayed cancelled. Now a task to one member is refused whenever the member's answer
-  would be refused: nothing is sent, the exit code is 3, and the message says to use a new request id. What to do: send
-  the task again with a new request id; the text can stay the same. The same now holds for a question, a review request
-  and a proposal to one member: each is refused, with the same message and exit code 3, when that member already got a
-  request from the same sender under that id and the request was cancelled (when `agenttalk check` would say
-  "superseded"). This is one rule for every kind: a task is refused too when the cancelled request under that id was,
-  for example, a review request. Still sent as before: the same text under a new id, a request from another sender, and
-  a first request to a member who never got a copy. For tasks this also holds after a cancelled broadcast that
-  reached the member, for a requeued dead letter, and when the sender adds a `broadcast_id` of their own. A cancellation
-  counts for every member who already had the task under that id, and for any request (task, review request, question,
-  proposal or broadcast copy) that was prepared before the cancellation but not yet published. A cancellation that
-  arrives before a send has taken its first message number does not stop that send, unless another rule here refuses
-  it. A cancelled broadcast of a question or proposal is no longer resumed either, as for tasks and review requests
-  (#1043). A rare case is closed too: when the settings could not be read at the very start of the cancellation check,
-  a copy of a cancelled broadcast could still be sent; now nothing is sent and the message says that the check was not
-  possible. **Exit code change, for scripts:** when a cancellation lands while `agenttalk broadcast` is still sending
-  and some members already have a copy, the command now exits 3 instead of 5. It lists who got a copy and who did not,
-  says that the batch was cancelled, and no longer advises `--resume`. Every other failed or partly sent broadcast
-  still exits 5. Each copy of a question broadcast now reads the stored messages again while it holds the publication
-  lock, as task and review-request copies already do, so sending takes longer as the store grows (#1105).
-  Another id, or a rescind by someone else, does not block a task. Work-tagged tasks keep their own refusals.
-  Broadcasts keep their own rules: after a cancelled task to
-  one member, a broadcast under the same id is still sent, and that member's answer to it is refused.
-
 - **A Codex seat that is out of allowance now waits instead of losing its tasks, and resolving a dead letter no
   longer makes new ones (#879, safety part).** Before, the wrapper did not understand Codex's message "You've hit
   your usage limit.", in any of the wordings Codex uses for its different plans (the README lists them): it
@@ -175,10 +141,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--resume` exits 3 with "agenttalk broadcast: this batch was cancelled; new work needs a new request." and, if it
   had already sent a copy, the delivered and missed lists. An answer to a copy stored before this fix is refused too
   (exit 3). A complete batch still has nothing to resume, and a plain task under the same request id is still a new
-  ask for a seat that got no copy (#1104 refuses it for a seat that did). A broadcast uses its request id as its batch
-  id, so the same request id stays cancelled for broadcasts of the same kind from the same requester: a rescinded task
-  broadcast cannot be broadcast again as a task by the same sender under its id (exit 3, before any copy is sent), so
-  use a new request id for that work; a broadcast of another kind or from another requester is a different request.
+  ask. A broadcast uses its request id as its batch id, so the same request id stays cancelled for broadcasts of the
+  same kind from the same requester: a rescinded task broadcast cannot be broadcast again as a task by the same sender
+  under its id (exit 3, before any copy is sent), so use a new request id for that work; a broadcast of another kind
+  or from another requester is a different request.
 
 ### Added
 
