@@ -10,7 +10,7 @@ import {
   parseDevToolsActivePort, browserLaunchArgs, assertOwnEndpoint, NotThisBrowserError,
   startDevToolsSession, PER_REQUEST_CAP_MS, withNoAnswerLimit, NO_ANSWER_MARK, NO_ANSWER_EXIT,
   ISOLATION_SWITCHES, unexpectedTargets, classifyOpenPages, openPagesProblem, redactedOutput, makePrivateProfile,
-  stopBrowser, blankPageProblem, phoneStartProblem, finishCode, ISOLATION_EXIT, NO_PERMISSION_EXIT, ENDED_LINE, realBrowserRefusal, REAL_BROWSER_VAR,
+  stopBrowser, sendBrowserClose, blankPageProblem, phoneStartProblem, finishCode, ISOLATION_EXIT, NO_PERMISSION_EXIT, ENDED_LINE, realBrowserRefusal, REAL_BROWSER_VAR,
 } from './console2_browser_check.mjs';
 
 const { test, run } = createRunner('console2 browser check: deadline/page-target waits');
@@ -445,6 +445,29 @@ test('A10b: an end is confirmed only after a stop request was really sent, which
     assert.equal(confirmed, sent && exit, name);
   }
 });
+
+for (const [name, exitBeforeOpen, confirmed, actions] of [
+  ['A10c: an exit while the quit connection opens is unconfirmed', true, false, ['close socket']],
+  ['A10d: an exit after the quit request is confirmed', false, true, ['Browser.close']],
+]) {
+  test(name, async () => {
+    let exited = false;
+    const hasExited = () => exited;
+    const seen = [];
+    const sock = {
+      send(message) { seen.push(JSON.parse(message).method); },
+      close() { seen.push('close socket'); },
+    };
+    const stopped = stopBrowser({}, hasExited, {
+      askToQuit: () => sendBrowserClose(sock, hasExited),
+      sleepFn: async () => { exited = true; },
+    });
+    if (exitBeforeOpen) exited = true;
+    sock.onopen();
+    assert.equal(await stopped, confirmed);
+    assert.deepEqual(seen, actions);
+  });
+}
 
 test('A11: exactly one blank page must be open, and it must be the chosen one, before the first page is driven', () => {
   const page = (id, url) => ({ type: 'page', id, url });

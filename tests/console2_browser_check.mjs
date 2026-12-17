@@ -271,6 +271,16 @@ export function makePrivateProfile(fsMod, profile) {
   }
 }
 
+export async function sendBrowserClose(sock, hasExited) {
+  await new Promise((resolve, reject) => { sock.onopen = resolve; sock.onerror = reject; setTimeout(reject, 3000); });
+  if (hasExited()) {
+    sock.close();
+    return false;
+  }
+  sock.send(JSON.stringify({ id: 1, method: 'Browser.close' }));
+  return true;
+}
+
 // Ask the browser to quit, wait (bounded) until it really has, and only then let the caller go on, so nothing still
 // holds or writes the profile folder. A browser that quits by itself first (`askToQuit`, the DevTools way) saves its
 // preferences on the way out, which the caller reads afterwards; only then is it ended from outside. Returns whether it
@@ -930,14 +940,13 @@ try {
   try { ws && ws.close(); } catch (e) { /* closing */ }
   // Wait (bounded) until the browser really ended, so nothing still holds the profile folder when the caller reads and
   // deletes it, and only then say so (the last line of the output).
+  const hasExited = () => childExit !== null;
   const askToQuit = async () => {
     if (!session) return false;
     const sock = new WebSocket(`ws://127.0.0.1:${session.info.port}${session.info.browserPath}`);
-    await new Promise((resolve, reject) => { sock.onopen = resolve; sock.onerror = reject; setTimeout(reject, 3000); });
-    sock.send(JSON.stringify({ id: 1, method: 'Browser.close' }));
-    return true;
+    return sendBrowserClose(sock, hasExited);
   };
-  browserEnded = await stopBrowser(child, () => childExit !== null, { askToQuit });
+  browserEnded = await stopBrowser(child, hasExited, { askToQuit });
   if (browserEnded) process.stdout.write(`\n${ENDED_LINE}\n`);
   else process.stderr.write('the test browser is not confirmed ended (it did not end after being asked, or it had ended before)\n');
   process.exitCode = finishCode(browserEnded);   // an error, also for the phone case, when the end is not confirmed
