@@ -9,6 +9,8 @@ import {
   FatalExitError, makeDeadline, waitForDeadline, waitForPageTarget,
   parseDevToolsActivePort, browserLaunchArgs, assertOwnEndpoint, NotThisBrowserError,
   startDevToolsSession, PER_REQUEST_CAP_MS, withNoAnswerLimit, NO_ANSWER_MARK, NO_ANSWER_EXIT,
+  ISOLATION_SWITCHES, unexpectedTargets, classifyOpenPages, openPagesProblem, redactedOutput, makePrivateProfile,
+  stopBrowser, sendBrowserClose, blankPageProblem, phoneStartProblem, finishCode, ISOLATION_EXIT, NO_PERMISSION_EXIT, ENDED_LINE, realBrowserRefusal, REAL_BROWSER_VAR,
 } from './console2_browser_check.mjs';
 
 const { test, run } = createRunner('console2 browser check: deadline/page-target waits');
@@ -209,10 +211,10 @@ test('waitForPageTarget: resolves once a type==="page" target actually appears i
     calls += 1;
     if (calls === 1) return [{ type: 'background_page', id: 'bg' }];   // a real, non-page target first
     if (calls === 2) return [];                                        // then briefly empty
-    return [{ type: 'background_page', id: 'bg' }, { type: 'page', id: 'the-page', webSocketDebuggerUrl: 'ws://x' }];
+    return [{ type: 'background_page', id: 'bg' }, { type: 'page', id: 'the-page', url: 'about:blank', webSocketDebuggerUrl: 'ws://x' }];
   };
   const page = await waitForPageTarget(listTargetsOnce, { deadline: makeDeadline(10000, clock), intervalMs: 1, sleep: clock.sleep });
-  assert.deepEqual(page, { type: 'page', id: 'the-page', webSocketDebuggerUrl: 'ws://x' });
+  assert.deepEqual(page, { type: 'page', id: 'the-page', url: 'about:blank', webSocketDebuggerUrl: 'ws://x' });
   assert.equal(calls, 3);
 });
 
@@ -221,9 +223,41 @@ test('waitForPageTarget: a list that never grows a page target still raises, bou
   await assert.rejects(
     () => waitForPageTarget(async () => [{ type: 'background_page', id: 'bg' }],
       { deadline: makeDeadline(90000, clock), intervalMs: 150, sleep: clock.sleep }),
-    /a page target appearing in \/json\/list did not happen within the shared budget/,
+    /the page this check opened \(about:blank\) appearing in \/json\/list did not happen within the shared budget/,
   );
   assert.ok(clock.now() >= 90000);
+});
+
+// Laptop B: with a dialog open the browser lists the dialog (500 x 320) as a page too, and the check took the first page
+// in the list. The page this check opened itself (about:blank) is the one to take, wherever it is in the list.
+test('waitForPageTarget: a dialog listed first is not taken; the page the check opened is', async () => {
+  const clock = fakeClock();
+  const dialog = { type: 'page', id: 'dialog', url: 'chrome://dialog/', title: 'a dialog', webSocketDebuggerUrl: 'ws://dialog' };
+  const own = { type: 'page', id: 'own', url: 'about:blank', webSocketDebuggerUrl: 'ws://own' };
+  for (const list of [[dialog, own], [own, dialog], [{ type: 'background_page', id: 'bg' }, dialog, own]]) {
+    const found = await waitForPageTarget(async () => list, { deadline: makeDeadline(10000, clock), intervalMs: 1, sleep: clock.sleep });
+    assert.equal(found.id, 'own');
+  }
+});
+
+test('waitForPageTarget: only a dialog in the list is waited out, never taken', async () => {
+  const clock = fakeClock();
+  const dialog = { type: 'page', id: 'dialog', url: 'chrome://dialog/', webSocketDebuggerUrl: 'ws://dialog' };
+  await assert.rejects(
+    () => waitForPageTarget(async () => [dialog], { deadline: makeDeadline(5000, clock), intervalMs: 150, sleep: clock.sleep }),
+    /the page this check opened \(about:blank\) appearing in \/json\/list did not happen/,
+  );
+  assert.ok(clock.now() >= 5000);
+});
+
+test('waitForPageTarget: two blank pages are a failure before any page is driven; exactly one is taken', async () => {
+  const clock = fakeClock();
+  const blank = (id) => ({ type: 'page', id, url: 'about:blank', webSocketDebuggerUrl: 'ws://' + id });
+  const first = await waitForPageTarget(async () => [blank('a')], { deadline: makeDeadline(10000, clock), intervalMs: 1, sleep: clock.sleep });
+  assert.equal(first.id, 'a');
+  await assert.rejects(
+    () => waitForPageTarget(async () => [blank('a'), blank('b')], { deadline: makeDeadline(10000, clock), intervalMs: 1, sleep: clock.sleep }),
+    /2 blank pages are open.*no page is driven/);
 });
 
 test('waitForPageTarget: a listTargetsOnce that throws (endpoint transiently unready) is treated as not-yet, not fatal', async () => {
@@ -232,7 +266,7 @@ test('waitForPageTarget: a listTargetsOnce that throws (endpoint transiently unr
   const page = await waitForPageTarget(async () => {
     calls += 1;
     if (calls === 1) throw new Error('ECONNREFUSED (simulated)');
-    return [{ type: 'page', id: 'p' }];
+    return [{ type: 'page', id: 'p', url: 'about:blank' }];
   }, { deadline: makeDeadline(10000, clock), intervalMs: 1, sleep: clock.sleep });
   assert.equal(page.id, 'p');
   assert.equal(calls, 2);
@@ -242,7 +276,7 @@ const browserPath = '/devtools/browser/12345678-1234-5678-abcd-123456789abc';
 const file = `52568\n${browserPath}`;
 const info = { port: 52568, browserPath };
 const ownVersion = { webSocketDebuggerUrl: `ws://127.0.0.1:52568${browserPath}` };
-const page = { type: 'page', id: 'own-page', webSocketDebuggerUrl: 'ws://page' };
+const page = { type: 'page', id: 'own-page', url: 'about:blank', webSocketDebuggerUrl: 'ws://page' };
 
 test('A1: complete browser files accept LF, CRLF and an optional final newline', () => {
   for (const text of [file, file + '\n', file.replace('\n', '\r\n'), file.replace('\n', '\r\n') + '\r\n']) {
@@ -276,6 +310,189 @@ test('A4: launch asks the browser for exactly one fresh port', () => {
   assert.deepEqual(args.filter((arg) => arg.startsWith('--remote-debugging-port=')), ['--remote-debugging-port=0']);
   assert.ok(args.includes('--user-data-dir=own profile'));
   assert.ok(args.includes('--window-size=1240,780') && args.includes('about:blank'));
+});
+
+test('A5: the isolation switches are always in the launch, exactly once, and there is no way to leave them out', () => {
+  assert.ok(ISOLATION_SWITCHES.includes('--disable-features=msImplicitSignin') && ISOLATION_SWITCHES.includes('--disable-sync'));
+  const args = browserLaunchArgs('p', ['--headless=new', '--disable-sync']);
+  for (const flag of ISOLATION_SWITCHES) assert.equal(args.filter((a) => a === flag).length, 1, flag);
+  // a third argument (the old "isolate = false") changes nothing
+  const stillThere = browserLaunchArgs('p', [], false);
+  for (const flag of ISOLATION_SWITCHES) assert.equal(stillThere.filter((a) => a === flag).length, 1, flag);
+});
+
+test('A6: only our own page may be open; anything else is named by kind, never by address', () => {
+  const own = 'http://127.0.0.1:5000';
+  const fine = [
+    { type: 'page', url: 'about:blank' }, { type: 'page', url: '' }, { type: 'page', url: `${own}/v2#board` }, { type: 'browser_ui', url: 'chrome://x/' },
+  ];
+  assert.deepEqual(unexpectedTargets(fine, own), []);
+  const bad = [
+    { type: 'page', url: 'https://account.example/secret-name' }, { type: 'service_worker', url: 'chrome-extension://abc/sw.js' },
+    { type: 'background_page', url: 'chrome-extension://abc/bg.html' }, { type: 'page', url: 'edge://welcome' },
+    { type: 'iframe', url: 'https://x.example/' }, { type: 'page', url: 'http://127.0.0.1:5001/' },
+    { type: 'page', url: `${own}.evil.example/` }, { type: 'service_worker' },
+  ];
+  const found = unexpectedTargets([...fine, ...bad], own);
+  assert.deepEqual(found, ['page https', 'service_worker chrome-extension', 'background_page chrome-extension',
+    'page edge', 'iframe https', 'page http', 'page http', 'service_worker no-url']);
+  assert.ok(!found.join(' ').includes('secret-name') && !found.join(' ').includes('abc'));
+  assert.deepEqual(unexpectedTargets(undefined, own), []);
+});
+
+// Invented data only: a foreign page is found; "could not read", "empty" and "foreign" are three different results with
+// three different texts, and only the last one speaks of a foreign page.
+test('A7: the open-pages result tells "could not read", "empty" and "foreign page" apart', () => {
+  const own = 'http://127.0.0.1:5000';
+  const ok = [{ type: 'page', url: `${own}/v2` }, { type: 'browser_ui', url: 'chrome://x/' }];
+  assert.deepEqual(classifyOpenPages(ok, own), { result: 'ok', foreign: [] });
+  assert.deepEqual(classifyOpenPages([...ok, { type: 'page', url: 'https://other.example/a' }], own),
+    { result: 'foreign', foreign: ['page https'] });
+  assert.equal(classifyOpenPages([], own).result, 'empty');
+  for (const unreadable of [undefined, null, 'text', {}, [null], [{ type: 'page' }], [{ url: 'about:blank' }], [{ type: 1, url: 'x' }]]) {
+    assert.equal(classifyOpenPages(unreadable, own).result, 'unreadable', JSON.stringify(unreadable));
+  }
+  const texts = ['unreadable', 'empty', 'foreign'].map((result) => openPagesProblem('atStart', { result, foreign: ['page https'] }));
+  assert.equal(new Set(texts).size, 3);
+  assert.deepEqual(texts.map((t) => /foreign page/.test(t)), [false, false, true]);
+  assert.ok(!texts[2].includes('other.example'));
+  assert.equal(ISOLATION_EXIT, 87);
+});
+
+test('A8: a report never carries the browser\'s own text, only how much there was', () => {
+  const said = redactedOutput('account-name@example.test signed in');
+  assert.ok(!said.includes('account-name') && /\d+ bytes/.test(said));
+  assert.match(redactedOutput(''), /^\(0 bytes/);
+});
+
+test('A8b: one permission, the value 1 of one variable, decides before anything is made or started', () => {
+  assert.equal(REAL_BROWSER_VAR, 'AGENTTALK_TEST_REAL_BROWSER');
+  assert.equal(realBrowserRefusal({ [REAL_BROWSER_VAR]: '1' }), undefined);
+  for (const env of [{}, { [REAL_BROWSER_VAR]: '0' }, { [REAL_BROWSER_VAR]: 'true' }, { [REAL_BROWSER_VAR]: '' },
+    // the two variables only a GitHub leg sets, and CI itself, give no permission
+    { AGENTTALK_TEST_GATEWAY_PORTS: '1', AGENTTALK_TEST_BUILD_TOOLS: '1', CI: 'true', GITHUB_ACTIONS: 'true' }, undefined]) {
+    const said = realBrowserRefusal(env);
+    assert.match(said, /AGENTTALK_TEST_REAL_BROWSER=1/);
+    assert.match(said, /sign in/);
+  }
+  assert.equal(NO_PERMISSION_EXIT, 89);
+  assert.equal(ENDED_LINE, 'browser ended: confirmed');
+});
+
+test('A9: a start gets a new private folder; one that exists is refused', () => {
+  const made = [];
+  const fsMod = { mkdirSync: (p, o) => { if (made.includes(p)) throw Object.assign(new Error('x'), { code: 'EEXIST' }); made.push(p); assert.equal(o.mode, 0o700); } };
+  makePrivateProfile(fsMod, 'a');
+  assert.throws(() => makePrivateProfile(fsMod, 'a'), /already exists/);
+  assert.throws(() => makePrivateProfile({ mkdirSync: () => { throw Object.assign(new Error('no'), { code: 'EACCES' }); } }, 'b'), /no/);
+});
+
+test('A10: the browser is waited for with a time limit, asked politely first and forced after', async () => {
+  const slept = [];
+  const sleepFn = async (ms) => { slept.push(ms); };
+  const quick = { exited: false, kills: [], kill(sig) { this.kills.push(sig || 'TERM'); this.exited = true; return true; } };
+  assert.equal(await stopBrowser(quick, () => quick.exited, { sleepFn }), true);
+  assert.deepEqual(quick.kills, ['TERM']);
+  const stubborn = { exited: false, kills: [], kill(sig) { this.kills.push(sig || 'TERM'); if (sig === 'SIGKILL') this.exited = true; return true; } };
+  assert.equal(await stopBrowser(stubborn, () => stubborn.exited, { sleepFn, graceMs: 300, killMs: 300, stepMs: 100 }), true);
+  assert.deepEqual(stubborn.kills, ['TERM', 'SIGKILL']);
+  const never = { kills: [], kill(sig) { this.kills.push(sig || 'TERM'); return true; } };
+  assert.equal(await stopBrowser(never, () => false, { sleepFn, graceMs: 300, killMs: 300, stepMs: 100 }), false);
+  // asked to quit by itself first: no outside kill needed when it goes
+  const polite = { exited: false, kills: [], kill(sig) { this.kills.push(sig || 'TERM'); } };
+  assert.equal(await stopBrowser(polite, () => polite.exited, { sleepFn, askToQuit: async () => { polite.exited = true; return true; } }), true);
+  assert.deepEqual(polite.kills, []);
+  // asked, but it did not go: ended from outside; a failing ask does not matter
+  const deaf = { exited: false, kills: [], kill(sig) { this.kills.push(sig || 'TERM'); this.exited = true; return true; } };
+  assert.equal(await stopBrowser(deaf, () => deaf.exited, { sleepFn, graceMs: 200, stepMs: 100, askToQuit: async () => { throw new Error('no socket'); } }), true);
+  assert.deepEqual(deaf.kills, ['TERM']);
+  // A start program that handed over to a browser and ended by itself, before it was asked: no confirmation, and nothing
+  // is asked or ended (no search for another process)
+  const gone = { kill() { throw new Error('must not be called'); } };
+  let asked = false;
+  assert.equal(await stopBrowser(gone, () => true, { sleepFn, askToQuit: async () => { asked = true; } }), false);
+  assert.equal(asked, false);
+  // The ask itself fails and the start program ends at that moment, or while it is waited for afterwards: no request and
+  // no stop signal went out, so no confirmation (a retry could start a second browser beside a live first one)
+  const duringAsk = { exited: false, kills: [], kill(sig) { this.kills.push(sig || 'TERM'); } };
+  assert.equal(await stopBrowser(duringAsk, () => duringAsk.exited, { sleepFn, askToQuit: async () => { duringAsk.exited = true; throw new Error('no socket'); } }), false);
+  const duringWait = { exited: false, kills: [], kill(sig) { this.kills.push(sig || 'TERM'); } };
+  let polls = 0;
+  assert.equal(await stopBrowser(duringWait, () => duringWait.exited, { sleepFn: async () => { if (++polls === 2) duringWait.exited = true; }, askToQuit: async () => { throw new Error('no socket'); } }), false);
+  assert.deepEqual([duringAsk.kills, duringWait.kills], [[], []]);
+  // the request was sent, then it ended: confirmed
+  const sent = { exited: false, kills: [], kill() {} };
+  assert.equal(await stopBrowser(sent, () => sent.exited, { sleepFn: async () => { sent.exited = true; }, askToQuit: async () => true }), true);
+});
+
+// An end counts only when some stop request really went out (the quit request, or a signal that returned true) AND the
+// browser then ended; a later failure keeps an earlier success. [name, ask, TERM, KILL, when it ends]
+test('A10b: an end is confirmed only after a stop request was really sent, whichever way it went', async () => {
+  const cases = [
+    ['gone', false, false, false, 'start'], ['opening', 'throw', false, false, 'ask'], ['waiting', 'throw', false, false, 1],
+    ['no session', false, false, false, 1], ['sent', true, false, false, 1], ['normal TERM', false, true, false, 3],
+    ['normal KILL', false, false, true, 5], ['TERM refused', false, false, false, 3], ['TERM throws', 'throw', 'throw', false, 3],
+    ['KILL refused', 'throw', false, false, 5], ['KILL throws', false, false, 'throw', 5], ['sent first', true, false, false, 5],
+    ['TERM sent first', false, true, false, 5], ['never', true, true, true, 99],
+  ];
+  for (const [name, ask, term, kill, when] of cases) {
+    let exit = when === 'start', sent = false, polls = 0;
+    const attempt = (result) => { if (result === 'throw') throw new Error(name); if (result === true) sent = true; return result; };
+    const child = { kill(sig = 'TERM') { return attempt(sig === 'TERM' ? term : kill); } };
+    const confirmed = await stopBrowser(child, () => exit, {
+      askToQuit: async () => { if (when === 'ask') exit = true; return attempt(ask); },
+      sleepFn: async () => { if (++polls === when) exit = true; }, graceMs: 2, killMs: 2, stepMs: 1 });
+    assert.equal(confirmed, sent && exit, name);
+  }
+});
+
+for (const [name, exitBeforeOpen, confirmed, actions] of [
+  ['A10c: an exit while the quit connection opens is unconfirmed', true, false, ['close socket']],
+  ['A10d: an exit after the quit request is confirmed', false, true, ['Browser.close']],
+]) {
+  test(name, async () => {
+    let exited = false;
+    const hasExited = () => exited;
+    const seen = [];
+    const sock = {
+      send(message) { seen.push(JSON.parse(message).method); },
+      close() { seen.push('close socket'); },
+    };
+    const stopped = stopBrowser({}, hasExited, {
+      askToQuit: () => sendBrowserClose(sock, hasExited),
+      sleepFn: async () => { exited = true; },
+    });
+    if (exitBeforeOpen) exited = true;
+    sock.onopen();
+    assert.equal(await stopped, confirmed);
+    assert.deepEqual(seen, actions);
+  });
+}
+
+test('A11: exactly one blank page must be open, and it must be the chosen one, before the first page is driven', () => {
+  const page = (id, url) => ({ type: 'page', id, url });
+  assert.equal(blankPageProblem([page('a', 'about:blank'), { type: 'browser_ui', id: 'ui', url: '' }], 'a'), undefined);
+  assert.match(blankPageProblem([page('a', 'about:blank'), page('b', 'about:blank')], 'a'), /2 blank pages/);
+  assert.match(blankPageProblem([page('a', 'about:blank'), page('b', '')], 'a'), /2 blank pages/);
+  assert.match(blankPageProblem([], 'a'), /0 blank pages/);
+  assert.match(blankPageProblem(undefined, 'a'), /0 blank pages/);
+  assert.match(blankPageProblem([page('b', 'about:blank')], 'a'), /not the page this check chose/);
+});
+
+test('A12: the 390-pixel case starts only from the mistake it is for', () => {
+  const ok = { thread: true, width: 390, tab: 'needs', messages: 30, hidden: true };
+  assert.equal(phoneStartProblem(ok), undefined);
+  assert.match(phoneStartProblem({ ...ok, thread: false }), /not drawn/);
+  assert.match(phoneStartProblem({ ...ok, width: 1240 }), /1240 pixels/);
+  assert.match(phoneStartProblem({ ...ok, tab: 'lead' }), /"lead" tab/);
+  assert.match(phoneStartProblem({ ...ok, messages: 12 }), /12 messages/);
+  assert.match(phoneStartProblem({ ...ok, hidden: false }), /not hidden/);
+  assert.match(phoneStartProblem(undefined), /not drawn/);
+});
+
+test('A13: a run that reaches its end without the browser confirmed ended exits with an error', () => {
+  assert.equal(finishCode(true), 0);
+  assert.notEqual(finishCode(false), 0);
 });
 
 test('B1/B2: ownership requires the exact parsed browser endpoint', () => {
