@@ -609,8 +609,9 @@ After a rescind, send a plain task with a fresh request id too. Under the old id
 is refused (exit `3`, nothing sent) when the member could not answer it, for example
 because they already had a task or a broadcast copy under that id. A plain question,
 review request or proposal is refused in the same way when the member already got a
-request from you under that id and you rescinded it. A new request id, another sender, or
-a member who never got a copy is not refused. One more case is not
+request from you under that id and you rescinded it. The kinds may differ: a task is also
+refused when you rescinded, for example, a review request under that id. A new request
+id, another sender, or a member who never got a copy is not refused. One more case is not
 refused: after a cancelled task to one member, a broadcast under the same id is still
 sent to that member, and their answer to it is refused. Use a fresh request id for the
 broadcast too. Any request that was already prepared when the rescind arrived is refused

@@ -112,8 +112,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the task again with a new request id; the text can stay the same. The same now holds for a question, a review request
   and a proposal to one member: each is refused, with the same message and exit code 3, when that member already got a
   request from the same sender under that id and the request was cancelled (when `agenttalk check` would say
-  "superseded"). Still sent as before: the same text under a new id, a request from another sender, and a first request
-  to a member who never got a copy. For tasks this also holds after a cancelled broadcast that
+  "superseded"). This is one rule for every kind: a task is refused too when the cancelled request under that id was,
+  for example, a review request. Still sent as before: the same text under a new id, a request from another sender, and
+  a first request to a member who never got a copy. For tasks this also holds after a cancelled broadcast that
   reached the member, for a requeued dead letter, and when the sender adds a `broadcast_id` of their own. A cancellation
   counts for every member who already had the task under that id, and for any request (task, review request, question,
   proposal or broadcast copy) that was prepared before the cancellation but not yet published. A cancellation that

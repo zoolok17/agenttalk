@@ -2,7 +2,8 @@
 
 The reply check counts a rescind from the member's first task under the id, so nobody could answer such a second copy.
 The send now asks the same question under the publication lock, and names a new request id as the way out (exit 3).
-A direct task is refused exactly when its answer would be; only copies sent by `agenttalk broadcast` skip the check.
+A direct task is refused when its answer would be, and, like every other kind, when the member already got a request
+of any kind from the same sender under that id and it was cancelled. Only copies of `agenttalk broadcast` skip this.
 """
 
 import contextlib
@@ -414,6 +415,8 @@ OTHER_KINDS = ["question", "review-request", "proposal"]
 def _direct(kind, sender="lead", to="alpha", rid=RID):
     if kind == "proposal":
         return ["propose", "--from", sender, "--to", to, "--meta", f"request_id={rid}", "-m", "work"]
+    if kind == "task":
+        return ["task", "--from", sender, "--to", to, "--meta", f"request_id={rid}", "-m", "work"]
     return ["send", "--from", sender, "--to", to, "--kind", kind, "--meta", f"request_id={rid}", "-m", "work"]
 
 
@@ -472,6 +475,38 @@ def test_both_members_of_two_separate_sends_are_not_asked_again(team, run, kind)
     assert _ids(team) == before
 
 
+@pytest.mark.parametrize("cancelled", OTHER_KINDS)
+def test_a_task_under_the_id_of_a_cancelled_request_of_another_kind_is_refused(team, run, cancelled):
+    """One rule for every kind: a cancelled id stays cancelled for this member, also for a task."""
+    _ok(run(*_direct(cancelled)))
+    _ok(run(*RESCIND))
+    assert _check(run) == 3
+    before = _ids(team)
+    rc, out, err = run(*_task())
+    assert rc == 3 and not out
+    assert f"request {RID} was rescinded by lead at " in err and "nothing was published" in err
+    assert "could not answer this task" in err and "a new request id" in err
+    assert _ids(team) == before
+    _ok(run(*_task("tk-second")))
+    _ok(run(*_done("tk-second")))
+    _send(team, sender="beta")  # the command lets only the lead open a task
+    _ok(run(*_task(to="beta")))
+    tasks = [(m.sender, m.recipient) for m in team.valid_messages() if m.kind == "task"]
+    assert tasks == [("lead", "alpha"), ("beta", "alpha"), ("lead", "beta")]
+
+
+@pytest.mark.parametrize("kind", ["task", *OTHER_KINDS])
+def test_the_cancelled_question_of_one_sender_does_not_cancel_the_copy_of_another(tmp_path, capsys, kind):
+    """Two senders broadcast a question under one id. Alpha got only gamma's copy, but `check` reads both batches as
+    one and calls it cancelled by lead. Lead never asked alpha, so lead's first request to alpha is sent."""
+    team = _team(tmp_path, ("lead", "alpha", "beta", "gamma"))
+    _send(team, "question", recipient="beta", **COPY)
+    _send(team, "question", sender="gamma", **{**COPY, "broadcast_id": "b-gamma", "audience_resolved": "alpha"})
+    _send(team, "rescind", recipient="beta")
+    _ok(_cli(capsys, team.root, *_direct(kind)))
+    assert [(m.sender, m.kind) for m in team.messages_for("alpha")] == [("gamma", "question"), ("lead", kind)]
+
+
 def test_a_question_is_not_sent_again_after_a_late_copy_of_a_cancelled_batch(team, run, monkeypatch):
     """History from an older version: alpha's copy came after the rescind. `check` counts from the first copy."""
     batch = {**COPY, "audience_resolved": "beta,alpha", "batch_total": "2"}
@@ -508,18 +543,11 @@ def _another_id(team):
     _send(team, "rescind", rid="tk-other")
 
 
-def _another_kind(team):
-    _send(team, "review-request")
-    _send(team, "rescind")
-
-
 def _no_rescind(team):
     _send(team)
 
 
-ALLOWED = [
-    _other_requester, _rescind_by_someone_else, _task_for_another_member, _another_id, _another_kind, _no_rescind,
-]  # fmt: skip
+ALLOWED = [_other_requester, _rescind_by_someone_else, _task_for_another_member, _another_id, _no_rescind]
 
 
 @pytest.mark.parametrize("history", ALLOWED, ids=lambda case: case.__name__.strip("_"))
@@ -542,12 +570,16 @@ EVENTS = {
     "beta's rescind": lambda s: _send(s, "rescind", sender="beta"),
 }
 
+LEADS_RESCINDS = ("rescind", "rescind to beta", "pinned rescind")
+
 
 @pytest.mark.parametrize("marker", [{}, INVENTED], ids=["plain", "marked"])
 @pytest.mark.parametrize("member", ["alpha", "beta"])
-def test_a_task_is_refused_exactly_when_its_answer_would_be(tmp_path, monkeypatch, member, marker):
+def test_a_task_is_refused_when_its_answer_would_be_or_a_cancelled_review_had_its_id(
+    tmp_path, monkeypatch, member, marker
+):
     """Every short history, also one only an older version could write: the send check agrees with the reply check,
-    which decides about the published copy."""
+    which decides about the published copy. The one case it adds is alpha's cancelled review request."""
 
     @contextlib.contextmanager
     def old_code():
@@ -576,7 +608,8 @@ def test_a_task_is_refused_exactly_when_its_answer_would_be(tmp_path, monkeypatc
             stranded = False
         except store_mod.RescindedResponseRefused:
             stranded = True
-        assert refused == stranded, names
+        review_cancelled = member == "alpha" and names[0] == "review" and names[-1] in LEADS_RESCINDS
+        assert refused == (stranded or review_cancelled), names
         seen[refused] += 1
     assert seen[True] and seen[False]
 

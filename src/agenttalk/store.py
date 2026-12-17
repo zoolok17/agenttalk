@@ -3961,11 +3961,11 @@ class Store:
 
     @staticmethod
     def _refuse_rescinded_task(history: list[Message], task: Message, broadcast_copy: bool = False) -> None:
-        """#1104: refuse a direct ``task`` when the reply check would refuse its answer. The check runs on the history
+        """#1104: refuse a direct request of any kind when the recipient's `check` calls the sender's earlier request
+        cancelled, and any request that was prepared before the rescind. Later broadcast copies keep their rules.
+        A direct ``task`` is also refused when the reply check would refuse its answer. The check runs on the history
         with ``task`` already in it, so a rescind that also covers a member's first task counts too. ``task`` carries
-        the id it was first prepared with: a later id (#1114) must not bring cancelled work back to life.
-        Any other request is refused when it was prepared before the rescind and, if it is a direct one, when the
-        recipient's `check` calls the sender's earlier request cancelled. Later broadcast copies keep their rules."""
+        the id it was first prepared with: a later id (#1114) must not bring cancelled work back to life."""
         from agenttalk import threads as _threads
 
         rid = task.meta.get("request_id")
@@ -3973,14 +3973,15 @@ class Store:
         later = history if direct_task else [m for m in history if m.id > task.id]
         cancelled = _threads.cancelled_request([*later, task], task.kind, task.sender, task.recipient, rid)
         at = cancelled[1].ts if cancelled else None
-        if at is None and not direct_task and not broadcast_copy:
-            group = [m for m in history if rid and m.meta.get("request_id") == rid]
+        if at is None and not broadcast_copy:
+            # Only the sender's own requests: `check` reads question broadcasts of several senders as one.
+            group = [m for m in history if rid and m.meta.get("request_id") == rid
+                     and (m.kind not in OPENER_KINDS or m.sender == task.sender)]
             # `check` says "unknown" when the id's first request went to another member: ask for this pair as well.
-            pair = [m for m in group if m.kind not in OPENER_KINDS
-                    or (m.sender, m.recipient) == (task.sender, task.recipient)]
+            pair = [m for m in group if m.kind not in OPENER_KINDS or m.recipient == task.recipient]
             rows = [row for view in (group, pair) for row in _threads.derive_threads(
                 view, agent=task.recipient, cursor="", closed_rids=set())]
-            at = next((row.rescind_at for row in rows if row.opener_sender == task.sender and row.rescind_at), None)
+            at = next((row.rescind_at for row in rows if row.rescind_at), None)
         if at is None:
             return
         raise (CancelledBroadcastRefused if broadcast_copy else RescindedTaskRefused)(
