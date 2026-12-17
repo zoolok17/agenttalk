@@ -70,8 +70,11 @@ export function makeDom() {
     // Like a browser: only an element that is in the document has scroll layout, so a scrollTop
     // set on a detached element is lost (this is what made the M3 thread scroll a no-op).
     get isConnected() { return this._root || (this.parent !== null && this.parent.isConnected); }
+    // Like a browser: an element with `hidden` set (or inside one) has no layout, so it cannot be scrolled and has no boxes.
+    get _laidOut() { for (let n = this; n; n = n.parent) { if (n.hidden === true) return false; } return true; }
+    getClientRects() { return this._laidOut ? [{}] : []; }
     get scrollTop() { return this._st; }
-    set scrollTop(v) { if (this.isConnected) this._st = Number(v); }
+    set scrollTop(v) { if (this.isConnected && this._laidOut) this._st = Number(v); }
     get scrollHeight() { return 100 * (this.children.length + 1); }
     _drop(child) {
       // A subtree leaving the document takes focus with it (the page gets it back).

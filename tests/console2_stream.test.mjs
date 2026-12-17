@@ -407,6 +407,69 @@ test('F1: a new message scrolls to the end, an unchanged thread does not', async
   assert.equal(log().scrollTop, log().scrollHeight);
 });
 
+// ---- #1121: the conversation opens at the newest message when it was hidden at first (another page or tab)
+
+function showRoute(sandbox, windowEvents, hash) {
+  sandbox.location.hash = hash;
+  (windowEvents.hashchange || []).forEach((fn) => fn());
+}
+
+test('#1121: a thread first drawn while its page is hidden (board route) opens at the newest message when shown', async () => {
+  const { dom, sandbox, windowEvents } = await boot(server({ roots: calm, ...chatOf(manyMsgs(30)) }), { hash: '#board' });
+  const log = classOf(stream(dom), 'c2-thread')[0];
+  assert.equal(stream(dom).hidden, true, 'the conversation is behind the board');
+  showRoute(sandbox, windowEvents, '#conversation');
+  assert.equal(stream(dom).hidden, false);
+  assert.equal(log.scrollTop, log.scrollHeight, 'the newest message, not the oldest');
+  assert.ok(log.scrollTop > 0);
+});
+
+test('#1121: scrolled up, then another page and back: it stays where it was', async () => {
+  const { dom, sandbox, windowEvents } = await boot(server({ roots: calm, ...chatOf(manyMsgs(30)) }));
+  const log = classOf(stream(dom), 'c2-thread')[0];
+  log.scrollTop = 250;
+  (log.listeners.scroll || []).forEach((fn) => fn());   // the browser's scroll event
+  showRoute(sandbox, windowEvents, '#board');
+  showRoute(sandbox, windowEvents, '#conversation');
+  assert.equal(log.scrollTop, 250);
+});
+
+function hiddenArrival({ scrolledUp }) {
+  return async () => {
+    const msgs = manyMsgs(30);
+    const srv = server({ roots: calm, chat: () => ({ target_root_project_id: 'proj-a', available: true, operator: 'operator', lead: LEAD, messages: msgs.slice() }) });
+    const { dom, clock, fire, sandbox, windowEvents } = await boot(srv);
+    const log = () => classOf(stream(dom), 'c2-thread')[0];
+    const thread = log();
+    if (scrolledUp) { thread.scrollTop = 250; (thread.listeners.scroll || []).forEach((fn) => fn()); }
+    showRoute(sandbox, windowEvents, '#board');   // the conversation is hidden now
+    msgs.push({ id: 'm999', from: LEAD, to: 'operator', body: 'arrived while hidden', ts: iso(-clock.perf / 1000) });
+    await fire((ms) => ms < 5000);
+    assert.strictEqual(log(), thread);
+    assert.equal(log().children.length, 31);
+    showRoute(sandbox, windowEvents, '#conversation');
+    return log();
+  };
+}
+
+test('#1121: a message that arrives while the conversation is hidden: someone at the bottom sees it', async () => {
+  const log = await hiddenArrival({ scrolledUp: false })();
+  assert.equal(log.scrollTop, log.scrollHeight);
+});
+
+test('#1121: a message that arrives while the conversation is hidden: someone who had scrolled up stays there', async () => {
+  const log = await hiddenArrival({ scrolledUp: true })();
+  assert.equal(log.scrollTop, 250);
+});
+
+test('#1121: a window width or a tab that shows the thread later (a resize) carries out the wish too', async () => {
+  const { dom, windowEvents } = await boot(server({ roots: calm, ...chatOf(manyMsgs(30)) }), { hash: '#board' });
+  const log = classOf(stream(dom), 'c2-thread')[0];
+  stream(dom).hidden = false;                        // something other than the route shows it
+  (windowEvents.resize || []).forEach((fn) => fn());
+  assert.equal(log.scrollTop, log.scrollHeight);
+});
+
 // ---- F2: a routine redraw must not take keyboard focus away from a control in the stream
 
 const focusKey = (dom) => dom.document.activeElement.getAttribute('data-c2-focus');
