@@ -170,11 +170,16 @@ def ended_well(outcome) -> bool:
     return allowed_fact and (outcome.ok or watchdog or known_failure)
 
 
+def _marker_owner(path: Path) -> dict:
+    raw = reply_transport._read_bounded_regular(path, reply_transport.MAX_DRAFT_BYTES)
+    return json.loads((raw or b"").decode("utf-8"))  # rejected bytes are invalid JSON, hence uncertain
+
+
 def _other_turns(mine: Path) -> list[Path] | None:
     """Markers of the other turns of this seat that may be running (two loops for one seat); None on any doubt."""
     try:
         others = [p for p in _listed(mine.parent, ".json") if p != mine]
-        owners = [json.loads(p.read_text(encoding="utf-8")) for p in others]
+        owners = [_marker_owner(p) for p in others]
         live = zip(others, owners, strict=True)
         return [p for p, o in live if not _owner_identity_gone(o.get("pid"), o.get("start"))]
     except Exception:  # noqa: BLE001 - doubt means "maybe": prove nothing
@@ -187,7 +192,7 @@ def _sweep(turns: Path) -> None:
     marker's name is never reused, so neither removal can take a live turn's evidence."""
     for marker in _listed(turns, ".json"):
         with contextlib.suppress(Exception):  # doubt keeps the marker
-            owner = json.loads(marker.read_text(encoding="utf-8"))
+            owner = _marker_owner(marker)
             if _owner_identity_gone(owner.get("pid"), owner.get("start")):
                 marker.unlink()
     for flag in _listed(turns, ".overlapped"):
