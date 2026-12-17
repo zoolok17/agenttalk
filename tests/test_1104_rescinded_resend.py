@@ -223,6 +223,66 @@ def test_every_request_prepared_after_the_rescind_is_still_sent(team, monkeypatc
     assert sent.id > other[0].id and [m.id for m in team.messages_for("beta")] == [sent.id]
 
 
+AHEAD = "20990101-000000-000000-aaaa"
+LAST = "99991231-235959-999999-aaaa"  # the last possible moment: no later message can get a number after it
+EVERY = [("task", False), *OPENERS]
+
+
+def _send_with_number(monkeypatch, number, send):
+    """``send`` ran on a computer whose clock was wrong."""
+    with monkeypatch.context() as patch:
+        patch.setattr(store_mod, "_new_id", lambda: number)
+        sent = send()
+    assert sent.id == number
+
+
+@pytest.mark.parametrize("pinned", [False, True], ids=["plain", "pinned"])
+@pytest.mark.parametrize("kind, copy", EVERY, ids=lambda v: v if isinstance(v, str) else "copy" if v else "direct")
+def test_an_old_rescind_whose_number_is_ahead_of_the_clock_stops_no_first_request(
+    team, run, monkeypatch, kind, copy, pinned
+):
+    """One message from the future moves the number of every later one, also of a rescind that was there before."""
+    _send_with_number(monkeypatch, AHEAD, lambda: _send(team, "note", rid="tk-other"))
+    first = _send(team)
+    rescind = _send(team, "rescind", **({"target_msg_id": first.id} if pinned else {}))
+    assert rescind.id > first.id > AHEAD
+    if pinned and (kind, copy) == ("task", False):  # its answer would be refused, as with a correct clock
+        with pytest.raises(store_mod.RescindedTaskRefused):
+            _open(team, kind, copy)
+        return
+    sent = _open(team, kind, copy)
+    assert sent.id > rescind.id and [m.id for m in team.messages_for("beta")] == [sent.id]
+    if kind == "task" and not pinned:
+        _ok(run(*_done(member="beta")))
+
+
+@pytest.mark.parametrize("earlier", [False, True], ids=["the first rescind", "a second rescind"])
+@pytest.mark.parametrize("kind, copy", EVERY, ids=lambda v: v if isinstance(v, str) else "copy" if v else "direct")
+def test_a_rescind_during_the_preparation_still_counts_when_numbers_are_ahead_of_the_clock(
+    team, monkeypatch, kind, copy, earlier
+):
+    _send_with_number(monkeypatch, AHEAD, lambda: _send(team, "note", rid="tk-other"))
+    _send(team)
+    if earlier:
+        _send(team, "rescind")
+    fired = _during_the_next_write(monkeypatch, lambda: _send(team, "rescind"))
+    with pytest.raises(store_mod.RescindedResponseRefused, match="was rescinded by lead"):
+        _open(team, kind, copy)
+    assert fired and not team.messages_for("beta")
+
+
+@pytest.mark.parametrize("rid", [RID, "tk-other"], ids=["this request", "another request"])
+def test_a_rescind_with_the_last_possible_number_hides_no_cancellation(team, monkeypatch, rid):
+    """No answer could ever get a number after it, and a rescind during the preparation is still seen."""
+    _send(team)
+    _send_with_number(monkeypatch, LAST, lambda: _send(team, "rescind", rid=rid))
+    if rid != RID:
+        _during_the_next_write(monkeypatch, lambda: _send(team, "rescind"))
+    with pytest.raises(store_mod.RescindedTaskRefused):
+        _send(team, recipient="beta")
+    assert not team.messages_for("beta")
+
+
 @pytest.mark.parametrize("kind", ["task", "review-request", "question"])
 def test_a_broadcast_prepared_before_the_rescind_says_it_was_cancelled(team, run, monkeypatch, kind):
     """Not "re-run the broadcast": a second run would bring the cancelled work back."""

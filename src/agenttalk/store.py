@@ -4042,7 +4042,8 @@ class Store:
         cancelled, and any request that was prepared before the rescind. Later broadcast copies keep their rules.
         A direct ``task`` is also refused when the reply check would refuse its answer. The check runs on the history
         with ``task`` already in it, so a rescind that also covers a member's first task counts too. ``task`` carries
-        the id it was first prepared with: a later id (#1114) must not bring cancelled work back to life."""
+        the id it was first prepared with, or that of an older rescind if that is later: a later id (#1114) must not
+        bring cancelled work back to life."""
         from agenttalk import threads as _threads
 
         rid = task.meta.get("request_id")
@@ -4256,7 +4257,10 @@ class Store:
         path = self.messages_dir / f"{msg.id}.json"
         payload = json.dumps(msg.to_dict(), indent=2, ensure_ascii=False)
         pending = self.messages_dir / f".{msg.id}.{uuid.uuid4().hex}.pending"
-        prepared_session, prepared_id = cfg.get("session_id"), msg.id
+        prepared_session = cfg.get("session_id")
+        # Numbers can be ahead of the clock (#1114): a rescind that was there before this send is not newer (#1104).
+        prepared_id = max([msg.id, *(m.id for m in prelock if m.kind == "rescind" and m.sender == sender
+                                     and m.meta.get("request_id") == msg.meta.get("request_id"))])
         pending_identity = _write_text_exclusive(pending, payload)
         previous_pending = None
         try:
@@ -4334,6 +4338,7 @@ class Store:
                         _unlink_if_same_file(pending, pending_identity)
                     pending, pending_identity = new_pending, new_identity
                     path = self.messages_dir / f"{msg.id}.json"
+                prepared_id = min(prepared_id, msg.id)  # no number comes after the last possible one
                 self._validate_send_principals(
                     cfg,
                     sender=sender,
