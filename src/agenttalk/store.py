@@ -4004,10 +4004,23 @@ class Store:
         if kind not in work_tags.OPENERS or not bid or not rid:
             return
 
-        group = [m for m in self.valid_messages() if m.meta.get("request_id") == rid]
-        first = min((m for m in group if m.kind == kind and m.sender == sender and m.meta.get("broadcast_id") == bid),
-                    key=lambda m: m.id, default=None)
-        rescind = _threads._find_superseding_rescind(group, sender, first.id) if first is not None else None
+        seen = None  # the first copy, as the first look found it
+        for retry in (True, False):
+            history = self.valid_messages()
+            group = [m for m in history if m.meta.get("request_id") == rid]
+            first = min((m for m in group if m.kind == kind and m.sender == sender
+                         and m.meta.get("broadcast_id") == bid), key=lambda m: m.id, default=None)
+            unread = [p.stem for p, _, reason in history.raw_scan[1] if reason.startswith("cannot read file:")]
+            rescind = _threads._find_superseding_rescind(group, sender, first.id) if first is not None else None
+            if rescind is None and seen is not None and (first is None or first.id > seen.id):
+                raise ValueError("Cannot check whether this broadcast was cancelled; "
+                                 "its first copy could not be read again; copy not sent.")
+            if rescind is not None or not unread:
+                break
+            seen = first
+            if not retry and first is not None and max(unread) > first.id:
+                raise ValueError(
+                    f"Cannot check whether this broadcast was cancelled; unreadable {max(unread)}.json; copy not sent.")
         if rescind is not None:
             raise CancelledBroadcastRefused(
                 f"request {pc.meta_text(rid)} was rescinded by {pc.meta_text(rescind.sender)} at "
@@ -4163,6 +4176,14 @@ class Store:
                 "request_id %r contains a comma; waiting_on lists are comma-separated" % meta["request_id"])
         if kind in OPENER_KINDS and "epoch_at_send" not in meta:
             meta["epoch_at_send"] = self.current_epoch()
+        if not _validate_only:
+            prelock_names = (
+                {path.stem for path in self.messages_dir.iterdir() if path.suffix == ".json"}
+                if self.messages_dir.exists() else set()
+            )
+            prelock_fingerprints = self._message_file_fingerprints()
+            prelock = self.valid_messages()
+            prelock_names.intersection_update(getattr(prelock, "read_names", prelock_names))
         msg = Message(
             id=_new_id(),
             ts=_now_iso(),
@@ -4191,21 +4212,12 @@ class Store:
                 msg.to_dict(), key, key_id=project_id,
             )
             msg = Message.from_dict(signed_dict)
-        # A message file that is no longer valid UTF-8 makes this full read raise, as the normal readers do, so the
-        # send stops before publishing anything. It runs before the publication lock (#171): under the lock every
-        # waiting sender paid for every other sender's full read.
-        prelock_names = (
-            {path.stem for path in self.messages_dir.iterdir() if path.suffix == ".json"}
-            if self.messages_dir.exists() else set()
-        )
-        prelock_fingerprints = self._message_file_fingerprints()
-        prelock = self.valid_messages()
-        prelock_names.intersection_update(getattr(prelock, "read_names", prelock_names))
         path = self.messages_dir / f"{msg.id}.json"
         payload = json.dumps(msg.to_dict(), indent=2, ensure_ascii=False)
         pending = self.messages_dir / f".{msg.id}.{uuid.uuid4().hex}.pending"
         prepared_session = cfg.get("session_id")
         pending_identity = _write_text_exclusive(pending, payload)
+        previous_pending = None
         try:
             lock = contextlib.nullcontext() if _config_locked else self._send_lock(single_wait=_single_wait)
             with lock, self._message_publication_lock():
@@ -4217,8 +4229,69 @@ class Store:
                 current_revision = _file_revision(os.stat(self.config_path))
                 # Requeue recovery needs the current session even after an in-place
                 # config rewrite whose file identity, size and timestamp were retained.
+                current_cfg = self.load_config()
+                if current_cfg.get("session_id") != prepared_session:
+                    try:
+                        prepared_survived = _same_file(os.lstat(pending), pending_identity)
+                    except FileNotFoundError:
+                        prepared_survived = False
+                    if not prepared_survived:
+                        raise PreparedMessageRefused(
+                            "The prepared message is missing or has changed while waiting to be published; "
+                            "nothing was published. The store was reset; send it again."
+                        )
+                    if _requeue_source is not None:
+                        self._check_requeue(
+                            _requeue_source, str(current_cfg.get("session_id") or ""), again_after=previous_requeue
+                        )
+                    raise PreparedMessageRefused(
+                        "The prepared message is missing or has changed while waiting to be published; "
+                        "nothing was published. The store was reset; send it again."
+                    )
                 if _requeue_source is not None or config_revision is None or current_revision != config_revision:
-                    cfg = self.load_config()
+                    cfg = current_cfg
+                self._refuse_cancelled_broadcast(sender, kind, meta)  # every opener copy, whatever the flag below
+                order = self._read_message_publication_order()
+                ids = [p.stem for p in self.messages_dir.iterdir() if p.suffix == ".json" and _ID_RE.fullmatch(p.stem)]
+                if order is not None:
+                    ids.extend(order["messages"])
+                if msg.id in ids or os.path.lexists(path):
+                    raise ValueError("message id already has a durable publication order or file already exists")
+                usable_ids = []
+                for ident in set(ids):
+                    try:
+                        if not ident.isascii():
+                            raise ValueError("non-ASCII ID")
+                        datetime.strptime(ident[:22], "%Y%m%d-%H%M%S-%f") + timedelta(microseconds=1)
+                    except (ValueError, OverflowError):
+                        odd = self.messages_dir / f"{ident}.json"
+                        if odd.exists():
+                            logger.warning("Odd ID in %s; move it to a backup outside the messages folder.", odd)
+                    else:
+                        usable_ids.append(ident)
+                latest = max(usable_ids, default="")
+                if latest > msg.id:
+                    try:
+                        survived = _same_file(os.lstat(pending), pending_identity)
+                    except FileNotFoundError:
+                        survived = False
+                    if not survived:
+                        raise PreparedMessageRefused(
+                            "The prepared message is missing or has changed while waiting to be published; "
+                            "nothing was published. The store may have been reset; send it again."
+                        )
+                    new_id = _id_after(latest)
+                    msg = replace(msg, id=new_id, ts=_now_iso())
+                    if sign:
+                        msg = Message.from_dict(_signing.sign_message(msg.to_dict(), key, key_id=project_id))
+                    payload = json.dumps(msg.to_dict(), indent=2, ensure_ascii=False)
+                    new_pending = self.messages_dir / f".{msg.id}.{uuid.uuid4().hex}.pending"
+                    new_identity = _write_text_exclusive(new_pending, payload)
+                    previous_pending = (pending, pending_identity)
+                    with contextlib.suppress(OSError):
+                        _unlink_if_same_file(pending, pending_identity)
+                    pending, pending_identity = new_pending, new_identity
+                    path = self.messages_dir / f"{msg.id}.json"
                 self._validate_send_principals(
                     cfg,
                     sender=sender,
@@ -4270,7 +4343,6 @@ class Store:
                                 f"{pc.meta_text(rescind.sender)} at {pc.meta_text(rescind.ts)}; nothing was published"
                             )
                 rid = meta.get("request_id")
-                self._refuse_cancelled_broadcast(sender, kind, meta)  # every opener copy, whatever the flag below
                 if _refuse_live_request and kind in work_tags.OPENERS and rid:
                     copies = [
                         m
@@ -4340,6 +4412,8 @@ class Store:
                 if refreshed is None:
                     try:
                         refreshed = self._hook_snapshot(prelock, prelock_fingerprints, None)
+                    except UnicodeDecodeError:
+                        raise
                     except (OSError, ValueError, RuntimeError):
                         # Preserve best-effort hook behavior if a later reader must retry the scan.
                         refreshed = None
@@ -4375,21 +4449,25 @@ class Store:
                 try:
                     from agenttalk.wrapper.obligations import note_bus_message
 
+                    saved_msg = Message.from_dict(json.loads(payload))
                     hook_snapshot = (
-                        self._hook_snapshot(prelock, prelock_fingerprints, msg,
+                        self._hook_snapshot(prelock, prelock_fingerprints, saved_msg,
                                             raw_scan=refreshed[2] if refreshed is not None else None)
                         if (self.state_dir / "owed-action" / "ledger.json").exists() else None
                     )
                     if hook_snapshot is None:
-                        note_bus_message(self, msg)
+                        note_bus_message(self, saved_msg)
                     else:
                         valid, invalid, _ = hook_snapshot
-                        note_bus_message(self, msg, snapshot=(self.publication_ordered_messages(valid), invalid))
+                        note_bus_message(self, saved_msg, snapshot=(self.publication_ordered_messages(valid), invalid))
                 except (OSError, ValueError, RuntimeError):
                     # The immutable message is authoritative. A later replay repairs
                     # a missed projection in canonical publication order.
                     pass
         finally:
+            if previous_pending is not None:
+                with contextlib.suppress(OSError):
+                    _unlink_if_same_file(*previous_pending)
             try:
                 _unlink_if_same_file(pending, pending_identity)
             except OSError:
@@ -5871,6 +5949,14 @@ class Store:
             raw_scan = (rows, failures)
         rows, failures = list(raw_scan[0]), list(raw_scan[1])
         if message is not None:
+            unreadable = [path for path, _, reason in failures if reason.startswith("cannot read file:")]
+            if unreadable:
+                fresh_rows, fresh_failures = self._scan_messages_with_paths(paths=unreadable)
+                if any(reason.startswith("cannot read file:") for _, _, reason in fresh_failures):
+                    raise OSError("cannot refresh message history for wrapper")
+                rows.extend(fresh_rows)
+                failures = [item for item in failures if item[0] not in unreadable] + fresh_failures
+        if message is not None:
             rows.append((message, self.messages_dir / f"{message.id}.json"))
         rows.sort(key=lambda item: item[1])
         failures.sort(key=lambda item: item[0])
@@ -5886,7 +5972,9 @@ class Store:
             valid = [row for row, _ in valid_rows]
         else:
             valid = []
-        invalid = self._invalid_file_entries(scan_result=(rows, failures))
+        # The pre-publication snapshot uses only valid messages and raw rows; the
+        # ledger hook needs the invalid report only after the new message exists.
+        invalid = self._invalid_file_entries(scan_result=(rows, failures)) if message is not None else []
         return valid, [(ident, reason) for _, ident, reason in invalid], raw_scan
 
     def _live_history(self, snapshot: list[Message], snapshot_names: set[str], cfg: dict) -> list[Message]:
@@ -9679,6 +9767,15 @@ def _same_pid_claim_allowed(pid: object, recorded_pid_start: object,
         _start_tokens_differ(observed, recorded_pid_start)
         and _start_tokens_same(observed, caller_pid_start)
     )
+
+
+def _id_after(previous: str) -> str:
+    """Give an id strictly after a published id, even if its clock is ahead."""
+    current = _new_id()
+    if current > previous:
+        return current
+    then = datetime.strptime(previous[:22], "%Y%m%d-%H%M%S-%f") + timedelta(microseconds=1)
+    return then.strftime("%Y%m%d-%H%M%S-%f") + current[-5:]
 
 
 def _new_id() -> str:

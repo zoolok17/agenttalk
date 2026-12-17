@@ -36,7 +36,7 @@ def skippable_document(path: str, referenced: set[str]) -> bool:
             or "\n" in path or "\r" in path or parts[-1] in referenced):
         return False
     return path in {"README.md", "CHANGELOG.md", "SECURITY.md"} or (
-        parts[0] == "docs" and path.endswith(".md")
+        parts[0] in {"docs", "changelog.d"} and path.endswith(".md")
     )
 
 

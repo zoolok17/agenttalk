@@ -17336,23 +17336,11 @@ def _close_dead_letter_notice_threads(
             f"{pc.meta_text(msg_id)}; notices left open.\n"
         )
         return 0
-    actor = resolution["actor"]
-    reason = resolution["reason"].strip()
-    evidence = resolution.get("evidence")
+    from agenttalk import attention as A
     closed = 0
     for notice in _pending_dead_letter_notices(
         store, agent=agent, msg_id=msg_id, report_retired=True,
     ):
-        meta = {
-            "request_id": notice.meta["request_id"],
-            "operator_answer": "true",
-            "operator_origin": actor,
-            "dead_letter_resolved": "true",
-            "dead_letter_agent": agent,
-            "dead_letter_msg_id": msg_id,
-        }
-        if evidence:
-            meta["dead_letter_evidence"] = evidence
         try:
             store.send(
                 # Reply on the original notice thread; attribution comes only
@@ -17360,10 +17348,7 @@ def _close_dead_letter_notice_threads(
                 sender=notice.recipient,
                 recipient=agent,
                 kind="message",
-                subject=f"dead-letter resolved ({msg_id})",
-                body=f"Dead-letter {agent}/{pc.meta_text(msg_id)} "
-                     f"was resolved by {actor}: {reason}",
-                meta=meta,
+                **A.resolve_note(agent, msg_id, resolution, notice.meta["request_id"]),
             )
             closed += 1
         except (OSError, ValueError) as exc:

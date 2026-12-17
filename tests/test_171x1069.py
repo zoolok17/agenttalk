@@ -1,4 +1,5 @@
 from test_1069_tagged_reask import RID, _team
+from agenttalk.tagged_reask import TaggedReaskRefused
 
 
 def test_task_does_not_full_scan_under_publication_lock(tmp_path, monkeypatch):
@@ -88,13 +89,14 @@ def test_answer_in_window_is_refused(tmp_path, monkeypatch):
         order.extend(message.id for message in writer.publication_ordered_messages())
 
     _window(store, monkeypatch, answer)
-    with pytest.raises(ValueError, match="fresh request id"):
+    with pytest.raises(TaggedReaskRefused, match="fresh request id"):
         _reask(store)
     assert len(writer.valid_messages()) == 2
     assert [message.id for message in writer.publication_ordered_messages()] == order
 
 
 def test_lower_id_answer_in_window_is_refused(tmp_path, monkeypatch):
+    import json
     import pytest
     from agenttalk import store as store_mod
     from agenttalk.store import Store
@@ -102,13 +104,34 @@ def test_lower_id_answer_in_window_is_refused(tmp_path, monkeypatch):
     store = _team(tmp_path)
     opener = _opener(store)
     old_id = store_mod._new_id
+    lower_id = old_id()
     monkeypatch.setattr(store_mod, "_new_id", lambda: "99991231-235959-999999-AAAA")
     store.send(sender="lead", recipient="alpha", body="later", meta={"epoch_at_send": None})
     monkeypatch.setattr(store_mod, "_new_id", old_id)
     writer = Store(tmp_path)
     published = []
-    _window(store, monkeypatch, lambda: published.append(_answer(writer, opener)))
-    with pytest.raises(ValueError, match="fresh request id"):
+
+    def old_writer():
+        message = store_mod.Message(
+            id=lower_id,
+            ts=store_mod._now_iso(),
+            sender="alpha",
+            recipient="lead",
+            kind="task-response",
+            body="done",
+            meta={
+                "request_id": RID,
+                "in_reply_to": opener.id,
+                "status": "done",
+                "work_item": "issue-1069",
+                "stage": "build",
+            },
+        )
+        (writer.messages_dir / f"{message.id}.json").write_text(json.dumps(message.to_dict()), encoding="utf-8")
+        published.append(message)
+
+    _window(store, monkeypatch, old_writer)
+    with pytest.raises(TaggedReaskRefused, match="fresh request id"):
         _reask(store)
     assert published[0].id < "99991231-235959-999999-AAAA"
     assert len(writer.valid_messages()) == 3
@@ -206,7 +229,7 @@ def test_requeue_answer_in_window_refused_without_claim(tmp_path, monkeypatch):
         )
 
     _window(store, monkeypatch, answer)
-    with pytest.raises(ValueError, match="fresh request id"):
+    with pytest.raises(TaggedReaskRefused, match="fresh request id"):
         store.send(
             sender="lead",
             recipient="beta",

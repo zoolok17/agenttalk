@@ -40,14 +40,15 @@ def test_dev_gate_reference_tracks_the_committed_authority_split() -> None:
     reference = Path("docs/DEV-GATE.md").read_text(encoding="utf-8")
 
     assert profile["local"]["python_minors"] == ["3.10", "3.14"]
-    assert profile["ci"]["python_minors"] == ["3.10", "3.11", "3.12", "3.13"]
+    assert profile["ci"]["python_minors"] == ["3.10", "3.11", "3.12", "3.13", "3.14"]
+    assert profile["ci"]["pull_request_python_minors"] == ["3.14"]
     assert profile["ci"]["oses"] == ["linux", "windows", "macos"]
-    assert profile["ci"]["canonical_static_leg"] == "linux/3.12"
+    assert profile["ci"]["canonical_static_leg"] == "linux/3.14"
     assert "Python 3.10 and 3.14" in reference
-    assert "Python 3.10 through 3.13" in reference
+    assert "Python 3.10 through 3.14" in reference
     flat = " ".join(reference.split())
-    assert "one for each part of each Linux, Windows and macOS leg, 56 in all" in flat
-    assert "`linux/3.12`" in reference
+    assert "one for each part of each Linux, Windows and macOS leg, 14 on a PR and 70 on master" in flat
+    assert "`linux/3.14`" in reference
 
 
 def test_dev_gate_reference_and_manifest_are_shipped_in_the_sdist() -> None:
