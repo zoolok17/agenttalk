@@ -4037,20 +4037,24 @@ class Store:
             )
 
     @staticmethod
-    def _refuse_rescinded_task(history: list[Message], task: Message, broadcast_copy: bool = False) -> None:
+    def _refuse_rescinded_task(
+        history: list[Message], task: Message, before: set[str], broadcast_copy: bool = False,
+    ) -> None:
         """#1104: refuse a direct request of any kind when the recipient's `check` calls the sender's earlier request
         cancelled, and any request that was prepared before the rescind. Later broadcast copies keep their rules.
         A direct ``task`` is also refused when the reply check would refuse its answer. The check runs on the history
-        with ``task`` already in it, so a rescind that also covers a member's first task counts too. ``task`` carries
-        the id it was first prepared with, or that of an older rescind if that is later: a later id (#1114) must not
-        bring cancelled work back to life."""
+        with ``task`` already in it, so a rescind that also covers a member's first task counts too. ``before`` holds
+        the file names that existed when ``task`` was prepared. A rescind that is not among them came later, whatever
+        its id: the clock can be wrong, and a later id for the task (#1114) must not bring cancelled work back."""
         from agenttalk import threads as _threads
 
         rid = task.meta.get("request_id")
         direct_task = task.kind == "task" and not broadcast_copy
         later = history if direct_task else [m for m in history if m.id > task.id]
         cancelled = _threads.cancelled_request([*later, task], task.kind, task.sender, task.recipient, rid)
-        at = cancelled[1].ts if cancelled else None
+        new = [m for m in history if rid and m.meta.get("request_id") == rid and f"{m.id}.json" not in before]
+        rescind = _threads._find_superseding_rescind(new, task.sender, "") or (cancelled and cancelled[1])
+        at = rescind.ts if rescind else None
         if at is None and not broadcast_copy:
             # Only the sender's own requests: `check` reads question broadcasts of several senders as one.
             group = [m for m in history if rid and m.meta.get("request_id") == rid
@@ -4226,6 +4230,8 @@ class Store:
             prelock_fingerprints = self._message_file_fingerprints()
             prelock = self.valid_messages()
             prelock_names.intersection_update(getattr(prelock, "read_names", prelock_names))
+        # Taken before the id: a rescind that is not here yet came during the preparation (#1104).
+        before = set(os.listdir(self.messages_dir)) if kind in OPENER_KINDS and self.messages_dir.exists() else set()
         msg = Message(
             id=_new_id(),
             ts=_now_iso(),
@@ -4258,9 +4264,6 @@ class Store:
         payload = json.dumps(msg.to_dict(), indent=2, ensure_ascii=False)
         pending = self.messages_dir / f".{msg.id}.{uuid.uuid4().hex}.pending"
         prepared_session = cfg.get("session_id")
-        # Numbers can be ahead of the clock (#1114): a rescind that was there before this send is not newer (#1104).
-        prepared_id = max([msg.id, *(m.id for m in prelock if m.kind == "rescind" and m.sender == sender
-                                     and m.meta.get("request_id") == msg.meta.get("request_id"))])
         pending_identity = _write_text_exclusive(pending, payload)
         previous_pending = None
         try:
@@ -4338,7 +4341,6 @@ class Store:
                         _unlink_if_same_file(pending, pending_identity)
                     pending, pending_identity = new_pending, new_identity
                     path = self.messages_dir / f"{msg.id}.json"
-                prepared_id = min(prepared_id, msg.id)  # no number comes after the last possible one
                 self._validate_send_principals(
                     cfg,
                     sender=sender,
@@ -4427,7 +4429,7 @@ class Store:
                             tagged_reask.refuse(self, cfg, sender, audience, meta, history=opener_history)
                         # #1102: a broadcast's first copy answers for its whole audience
                         work_tags.refuse_ambiguous(opener_history, [replace(msg, recipient=r) for r in audience])
-                        self._refuse_rescinded_task(opener_history, replace(msg, id=prepared_id), _broadcast_copy)
+                        self._refuse_rescinded_task(opener_history, msg, before, _broadcast_copy)
                     except (
                         tagged_reask.TaggedReaskRefused, work_tags.AmbiguousOpenersRefused, RescindedResponseRefused,
                     ) as refusal:
@@ -4442,7 +4444,7 @@ class Store:
                             self._reserve_message_publication_sequence(None, opener_history)
                         raise
                 elif kind in OPENER_KINDS:
-                    self._refuse_rescinded_task(opener_history, replace(msg, id=prepared_id), _broadcast_copy)
+                    self._refuse_rescinded_task(opener_history, msg, before, _broadcast_copy)
                 if refreshed is None:
                     try:
                         refreshed = self._hook_snapshot(prelock, prelock_fingerprints, None)

@@ -271,6 +271,47 @@ def test_a_rescind_during_the_preparation_still_counts_when_numbers_are_ahead_of
     assert fired and not team.messages_for("beta")
 
 
+@pytest.mark.parametrize("earlier", [False, True], ids=["the first rescind", "a second rescind"])
+@pytest.mark.parametrize("kind, copy", EVERY, ids=lambda v: v if isinstance(v, str) else "copy" if v else "direct")
+def test_a_rescind_during_the_preparation_counts_when_the_clock_is_set_back_meanwhile(
+    team, monkeypatch, kind, copy, earlier
+):
+    """The request took its number from the future and nobody published it: the rescind gets a smaller one."""
+    _send(team)
+    if earlier:
+        _send(team, "rescind")
+    real_new_id = store_mod._new_id
+
+    def set_back():
+        monkeypatch.setattr(store_mod, "_new_id", real_new_id)
+        return _send(team, "rescind")
+
+    fired = _during_the_next_write(monkeypatch, set_back)
+    monkeypatch.setattr(store_mod, "_new_id", lambda: AHEAD)
+    with pytest.raises(store_mod.RescindedResponseRefused, match="was rescinded by lead"):
+        _open(team, kind, copy)
+    assert fired[0].id < AHEAD and not team.messages_for("beta")
+    assert [p for p in team.messages_dir.iterdir() if p.suffix != ".json"] == []
+
+
+@pytest.mark.parametrize("kind, copy", EVERY, ids=lambda v: v if isinstance(v, str) else "copy" if v else "direct")
+def test_a_rescind_before_the_request_has_its_number_stops_no_first_request(team, monkeypatch, kind, copy):
+    """Also when it lands during the early look at the messages, after their names were listed."""
+    _send(team)
+    real, fired = team._message_file_fingerprints, []
+
+    def early_look():
+        seen = real()
+        if not fired:
+            fired.append(None)
+            fired[0] = _send(team, "rescind")
+        return seen
+
+    monkeypatch.setattr(team, "_message_file_fingerprints", early_look)
+    sent = _open(team, kind, copy)
+    assert fired[0].id < sent.id and [m.id for m in team.messages_for("beta")] == [sent.id]
+
+
 @pytest.mark.parametrize("rid", [RID, "tk-other"], ids=["this request", "another request"])
 def test_a_rescind_with_the_last_possible_number_hides_no_cancellation(team, monkeypatch, rid):
     """No answer could ever get a number after it, and a rescind during the preparation is still seen."""
