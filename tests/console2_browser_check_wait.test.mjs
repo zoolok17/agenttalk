@@ -10,7 +10,7 @@ import {
   parseDevToolsActivePort, browserLaunchArgs, assertOwnEndpoint, NotThisBrowserError,
   startDevToolsSession, PER_REQUEST_CAP_MS, withNoAnswerLimit, NO_ANSWER_MARK, NO_ANSWER_EXIT,
   ISOLATION_SWITCHES, unexpectedTargets, classifyOpenPages, openPagesProblem, redactedOutput, makePrivateProfile,
-  stopBrowser, blankPageProblem, finishCode, ISOLATION_EXIT, NO_PERMISSION_EXIT, ENDED_LINE, realBrowserRefusal, REAL_BROWSER_VAR,
+  stopBrowser, blankPageProblem, phoneStartProblem, finishCode, ISOLATION_EXIT, NO_PERMISSION_EXIT, ENDED_LINE, realBrowserRefusal, REAL_BROWSER_VAR,
 } from './console2_browser_check.mjs';
 
 const { test, run } = createRunner('console2 browser check: deadline/page-target waits');
@@ -422,6 +422,17 @@ test('A11: exactly one blank page must be open, and it must be the chosen one, b
   assert.match(blankPageProblem([], 'a'), /0 blank pages/);
   assert.match(blankPageProblem(undefined, 'a'), /0 blank pages/);
   assert.match(blankPageProblem([page('b', 'about:blank')], 'a'), /not the page this check chose/);
+});
+
+test('A12: the 390-pixel case starts only from the mistake it is for', () => {
+  const ok = { thread: true, width: 390, tab: 'needs', messages: 30, hidden: true };
+  assert.equal(phoneStartProblem(ok), undefined);
+  assert.match(phoneStartProblem({ ...ok, thread: false }), /not drawn/);
+  assert.match(phoneStartProblem({ ...ok, width: 1240 }), /1240 pixels/);
+  assert.match(phoneStartProblem({ ...ok, tab: 'lead' }), /"lead" tab/);
+  assert.match(phoneStartProblem({ ...ok, messages: 12 }), /12 messages/);
+  assert.match(phoneStartProblem({ ...ok, hidden: false }), /not hidden/);
+  assert.match(phoneStartProblem(undefined), /not drawn/);
 });
 
 test('A13: a run that reaches its end without the browser confirmed ended exits with an error', () => {

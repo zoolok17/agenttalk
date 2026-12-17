@@ -943,6 +943,21 @@ def test_a_test_browser_opens_only_our_page_and_signs_in_to_no_account(page) -> 
     assert _account_state(profile) == 0
 
 
+def test_the_conversation_opens_at_the_newest_message_when_a_phone_taps_lead(page) -> None:
+    """#1121: at 390 px the page opens on "Needs you" and the conversation is hidden. The first tap on "Lead" must
+    show it at the newest message (30 messages in the fixture), not at the oldest. Real window, real tap, real
+    layout."""
+    url, profile = page
+    result = _run_check_once(url, profile, "phone")
+    assert result.returncode == 0, result.stderr
+    phone = json.loads(result.stdout)["phone"]
+    shown = json.dumps(phone)
+    assert phone["thread"] and phone["width"] == 390 and phone["tab"] == "lead", shown
+    assert phone["client"] > 0 and phone["messages"] == 30, shown
+    assert phone["newestInView"] is True and phone["oldestInView"] is False, shown
+    assert phone["top"] + phone["client"] >= phone["height"] - 2, shown  # scrolled to the end
+
+
 def test_check_catches_a_page_that_is_not_ours(page) -> None:
     """Negative control for the check above: with one more page opened on purpose (the browser is asked to open an
     address of a reserved name that never resolves), the run must end with the "isolation" exit code and say

@@ -5,8 +5,9 @@
 // Exit codes: 86 the browser never answered a start-up step, 87 the open-pages check failed (foreign page, or the list
 // could not be read, or was empty), 89 no permission, 1 any other failure. Whatever the exit code, the LAST output line is
 // "browser ended: confirmed" only when the browser this script started has really ended; no such line, no browser known gone.
-// sabotage: "scroll" (below) or "extra-page" (opens one page that is not ours; the run must end with exit 87 and say
-// "foreign page").
+// mode (the last argument): "scroll" (below), "extra-page" (opens one page that is not ours; the run must end with exit 87
+// and say "foreign page") or "phone" (#1121: a 390 px wide window, tap "Lead", measure where the conversation is
+// scrolled; prints only that measurement and ends).
 // launch-flags-json is a JSON array of the platform-specific launch flags (see
 // test_console2_browser.py's _browser_launch_flags, the pure function that picks them - the
 // sole caller always supplies it); an empty/omitted array means no headless/GPU/sandbox flags
@@ -214,6 +215,17 @@ export function blankPageProblem(list, chosenId) {
   const blank = (Array.isArray(list) ? list : []).filter((t) => t && t.type === 'page' && (t.url === OWN_PAGE_URL || t.url === ''));
   if (blank.length !== 1) return `${blank.length} blank pages are open before the first page is driven; exactly one is needed`;
   if (blank[0].id !== chosenId) return 'the one blank page open is not the page this check chose; no page is driven';
+  return undefined;
+}
+
+// 3: the 390-pixel case starts from the mistake it is for: the phone width, the "Needs you" tab, and the conversation
+// drawn with its 30 messages while it is hidden. Text (what is missing), or undefined.
+export function phoneStartProblem(s) {
+  if (!s || !s.thread) return 'the conversation is not drawn yet';
+  if (s.width !== 390) return `the window is ${s.width} pixels wide, not 390`;
+  if (s.tab !== 'needs') return `the page shows the "${s.tab}" tab, not "Needs you"`;
+  if (s.messages !== 30) return `the conversation has ${s.messages} messages, not 30`;
+  if (!s.hidden) return 'the conversation is not hidden before the tap';
   return undefined;
 }
 
@@ -577,6 +589,41 @@ try {
   }
   await checkOnlyOurPage('afterLoad');
 
+  if (sabotage === 'phone') {
+    // #1121: on a phone the page opens on "Needs you", the conversation is hidden; tapping "Lead" must show it at the
+    // newest message. The window is made 390 px wide (the page's own phone rules apply under 1024 px), the real "Lead"
+    // button is tapped with real mouse events, and the thread is measured.
+    await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 800, deviceScaleFactor: 1, mobile: true });
+    // a phone opens the page at its own width: load it again, so the first draw happens while the conversation is hidden
+    await send('Page.navigate', { url: pageUrl });
+    // Before the tap: 390 pixels wide, on "Needs you", the conversation drawn with its 30 messages and hidden. If that is
+    // not so in time, the case fails: it would otherwise pass without the mistake it is for.
+    const readState = () => evaluate(`(() => { const t = document.querySelector('.c2-thread'); const a = document.getElementById('app');
+      return { thread: !!t, width: innerWidth, tab: a && a.getAttribute('data-c2-tab'),
+        messages: t ? t.querySelectorAll('.c2-msg').length : 0, hidden: !!t && t.getClientRects().length === 0 }; })()`);
+    let before = await readState();
+    for (let tries = 0; tries < 80 && phoneStartProblem(before); tries++) { await sleep(250); before = await readState(); }
+    const notReady = phoneStartProblem(before);
+    if (notReady) throw new Error(`the 390-pixel case does not start from the mistake it is for: ${notReady}`);
+    const at = await evaluate(`(() => { const b = [...document.querySelectorAll('#c2-tabs button')]
+      .find((x) => x.textContent.indexOf('Lead') >= 0); if (!b) return null;
+      const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    if (!at) throw new Error('no "Lead" tab button on the page');
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await send('Input.dispatchMouseEvent', { type, x: at.x, y: at.y, button: 'left', clickCount: 1 });
+    }
+    await sleep(600);
+    const phone = await evaluate(`(() => { const t = document.querySelector('.c2-thread');
+      const app = document.getElementById('app'); if (!t) return { thread: false };
+      const box = t.getBoundingClientRect(); const msgs = [...t.querySelectorAll('.c2-msg')];
+      const inView = (m) => { const r = m.getBoundingClientRect(); return r.bottom > box.top + 1 && r.top < box.bottom - 1; };
+      return { thread: true, width: innerWidth, tab: app.getAttribute('data-c2-tab'), client: t.clientHeight,
+        top: t.scrollTop, height: t.scrollHeight, messages: msgs.length,
+        newestInView: msgs.length > 0 && inView(msgs[msgs.length - 1]), oldestInView: msgs.length > 0 && inView(msgs[0]) }; })()`);
+    process.stdout.write(JSON.stringify({ phone, problems, openTargets }));
+    throw Object.assign(new Error('phone measurement done'), { phoneDone: true });
+  }
+
   const out = {};
   const measure = () => evaluate(`(() => { const t = document.querySelector('.c2-thread');
     return t ? { top: t.scrollTop, height: t.scrollHeight, client: t.clientHeight, connected: t.isConnected } : null; })()`);
@@ -889,13 +936,14 @@ try {
   browserEnded = await stopBrowser(child, () => childExit !== null, { askToQuit });
   if (browserEnded) process.stdout.write(`\n${ENDED_LINE}\n`);
   else process.stderr.write('the test browser is not confirmed ended (it did not end after being asked, or it had ended before)\n');
-  process.exitCode = finishCode(browserEnded);   // an error when the end is not confirmed
+  process.exitCode = finishCode(browserEnded);   // an error, also for the phone case, when the end is not confirmed
 }
 process.exit(process.exitCode || 0);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   main().catch((e) => {
+    if (e && e.phoneDone) process.exit(process.exitCode || 0);   // the "phone" mode's normal end
     // an open-pages result is one plain line; anything else keeps its stack
     process.stderr.write(`${e && e.isolation ? e.message : (e && e.stack) || e}\n`);
     process.exit(e && e.noAnswer ? NO_ANSWER_EXIT : e && e.isolation ? ISOLATION_EXIT : 1);
