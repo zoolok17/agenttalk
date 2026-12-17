@@ -766,7 +766,7 @@ def _claim_left_by_a_run(world: World) -> tuple[str, Path, Path]:
 
 
 @needs_pwsh
-@pytest.mark.parametrize("fault", ["other-run", "other-target", "no-run", "empty"])
+@pytest.mark.parametrize("fault", ["other-run", "other-target", "no-run", "empty", "older-marker"])
 def test_an_unverifiable_claim_marker_is_refused_naming_the_marker_and_its_target(make, fault):
     """#1061: both the marker and the file it would cover are named, so the person knows what to inspect."""
     world = make("claude")
@@ -774,13 +774,15 @@ def test_an_unverifiable_claim_marker_is_refused_naming_the_marker_and_its_targe
     if fault == "no-run":
         (world.scratch / "handover-builder-1.run").unlink()
     named = world.scratch / "other.new" if fault == "other-target" else target
-    marker.write_text("" if fault == "empty" else f"{'0' * 32 if fault == 'other-run' else run}\n{named}\n",
+    marker.write_text("" if fault == "empty" else f"claimed {target.name}\n" if fault == "older-marker"
+                      else f"{'0' * 32 if fault == 'other-run' else run}\n{named}\n",
                       encoding="utf-8")
     target.write_bytes(b"someone else's notes")
     before = world.snapshot()
     done = world.run()
     _refused(world, done, before, str(marker))
     assert str(target) in done.stderr, done.stderr
+    assert "only when all seats are stopped and no hand-over is running, move it aside" in done.stderr
 
 
 RESUMING = "Resuming hand-over from run record "

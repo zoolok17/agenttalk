@@ -374,7 +374,9 @@ modes `auto` and `bypassPermissions` go on.
    The same holds for the temporary names of the journal and the completion record: the wizard writes a claim marker
    (new files only) in the scratch folder before it first uses a name, and a file at such a name **without** its marker
    is somebody else's and is refused, whatever it holds. A marker must name this run and its file; any other marker is
-   refused and kept. Every observation of the seat (status, file lists, `HEAD`) must
+   refused and kept. A `handover-SEAT.TAG.claim` marker whose only line is `claimed TARGET` (the target's file name)
+   comes from an older version of this page; only when all seats are stopped and no hand-over is running, move it aside
+   and run the page again. Every observation of the seat (status, file lists, `HEAD`) must
    succeed before its output is used; an unreadable seat is refused before any change.
 6. **Verify, and repeat the same checks whenever the record is read.** `handover-<seat>.done` stores the hashes but is
    never trusted alone: every run observes the seat again (team bytes, the project part, `HEAD`, the file inventory,
@@ -503,7 +505,7 @@ function VerifyClaim([string]$Tag, [string]$Target) {
     $Marker = MarkerPath $Tag
     $Parts = @([IO.File]::ReadAllLines($Marker))
     if (-not $RunId -or $Parts.Count -ne 2 -or -not (Exact $Parts[0] $RunId) -or -not (SamePath $Parts[1] $Target)) {
-        Refuse "Cannot verify claim marker $Marker for $Target; files were left untouched. Ask for help. $Leftover"
+        Refuse "Cannot verify claim marker $Marker for $Target; files were left untouched. Ask for help. $Leftover A handover-SEAT.TAG.claim marker whose only line starts with 'claimed ' comes from an older version of this page; only when all seats are stopped and no hand-over is running, move it aside and run the page again."
     }
 }
 function SamePath([string]$A, [string]$B) {   # the same file, however the folder was spelled; never a guess
