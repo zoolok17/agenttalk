@@ -112,8 +112,8 @@ def test_vanished_requeue_advice_preserves_the_right_route(tmp_path, monkeypatch
     assert store.read_dead_letter_payload("beta", original.id) == payload
 
     command = f"agenttalk dead-letter requeue --agent beta --id {original.id}"
-    assert f"--agent beta --id {original.id}" in output.err
-    assert "after the reset" in output.err.lower()
+    assert f"dead-letter requeue --agent beta --id {original.id}" in output.err
+    assert "Retry the same dead letter" in output.err
     assert "new request id" not in output.err
     assert "--meta request_id=" not in output.err
     assert "agenttalk send" not in output.err
