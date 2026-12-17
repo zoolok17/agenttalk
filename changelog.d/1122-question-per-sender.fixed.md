@@ -1,1 +1,1 @@
-- **Questions from different senders stay separate even when they share a request ID (#1122)**. Replies go to the sender of the latest question received. Closing covers the messages present at that time, so a later question remains open.
+- **Questions from different senders stay separate even when they share a request ID (#1122)**. Replies go to the sender of the latest question received. Closing covers the messages present at that time, so a later question broadcast remains open.

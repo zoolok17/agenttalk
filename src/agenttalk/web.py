@@ -1268,27 +1268,29 @@ def _derive_root_thread_sets(
             verdicts[rid] = v  # msgs_sorted is ascending → last write is newest
 
     retired = set(store.retired_agents())  # 0.18.0: tombstones aren't owed moves
-    views: dict[str, list[tuple[str, Thread]]] = {}
+    views: dict[tuple[str, str | None], list[tuple[str, Thread]]] = {}
     for a in roster:
         derived = derive_threads(
             msgs_sorted, agent=a, cursor=store.cursor(a) or "",
             closed_rids=_closed_rids_for(store, a), retired=retired,
         )
         for t in derived:
-            views.setdefault(t.request_id, []).append((a, t))
+            sender = t.opener_sender if t.is_broadcast and t.opener_kind == "question" else None
+            views.setdefault((t.request_id, sender), []).append((a, t))
 
     rows: list[dict] = []
     terminal_rows: list[dict] = []
     broadcasts: list[dict] = []
-    for rid, pairs in views.items():
+    for (rid, sender), pairs in views.items():
+        opener = openers.get(rid) if not sender else next((m for m in msgs_sorted if m.sender == sender
+            and m.kind == "question" and m.meta.get("request_id") == rid and m.meta.get("broadcast_id")), None)
         open_pairs = [(a, t) for a, t in pairs
                       if t.state not in _TERMINAL_STATES]
         if not open_pairs:
-            _, terminal = _choose_terminal_thread(pairs, openers.get(rid))
+            _, terminal = _choose_terminal_thread(pairs, opener)
             terminal_rows.append(_terminal_thread_row(
-                terminal, openers.get(rid), last_msgs.get(rid)))
+                terminal, opener, last_msgs.get(rid)))
             continue
-        opener = openers.get(rid)
         requester = opener.sender if opener is not None else None
         chosen: tuple[str, Thread] | None = next(
             ((a, t) for a, t in open_pairs if a == requester and t.is_broadcast and t.opener_kind == "task"), None,
@@ -1314,7 +1316,6 @@ def _derive_root_thread_sets(
         # invariant two functions away.
         d.pop("rescind", None)
         _inject_next(d, t)
-        opener = openers.get(rid)
         ometa = (opener.meta or {}) if opener is not None else {}
         if opener is not None and th.wrapper_notice_has_canonical_row(
             store, ometa, opener.sender

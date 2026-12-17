@@ -1,13 +1,16 @@
 """Questions that share a request id belong to their individual broadcasters."""
 
 from dataclasses import replace
+from datetime import datetime, timezone
 import json
+import time
 
 import pytest
 
-from agenttalk import cli, threads
+from agenttalk import checkpoint, cli, coordination_stall, deadman, doctor, lead_loop_cadence, threads, web
 from agenttalk.store import Store
 from agenttalk.wrapper.obligations import note_manual_close
+from agenttalk.wrapper import recv_api
 
 RID = "q-1122"
 
@@ -39,6 +42,78 @@ def answer(bus):
     assert run(bus, "reply", "--from", "carol", "--to-request", RID, "--kind", "message",
                "-m", "answer", "--quiet") == 0
     return bus.valid_messages()[-1]
+
+
+def test_issue_reproduction_direct_question_while_broadcast_is_open(tmp_path):
+    bus = setup_bus(tmp_path)
+    rid = "q-1"
+    for sender, subject, body in [("alice", "from alice", "A?"), ("bob", "from bob", "B?")]:
+        assert run(bus, "broadcast", "--from", sender, "--all", "--kind", "question", "--subject", subject,
+                   "--meta", f"request_id={rid}", "-m", body) == 0
+    assert run(bus, "rescind", "--from", "alice", "--to-request", rid, "-m", "no longer needed") == 0
+    assert run(bus, "check", "--for", "carol", "--to-request", rid) == 0
+    assert run(bus, "send", "--from", "bob", "--to", "carol", "--kind", "question",
+               "--subject", "bob asks again", "--meta", f"request_id={rid}", "-m", "B again?") == 0
+    assert run(bus, "check", "--for", "carol", "--to-request", rid) == 0
+    assert run(bus, "reply", "--from", "carol", "--to-request", rid, "--kind", "message", "-m", "answer") == 0
+    assert bus.valid_messages()[-1].recipient == "bob"
+    bob = next(t for t in threads.derive_threads(bus.valid_messages(), agent="bob", cursor="")
+               if t.request_id == rid and t.opener_sender == "bob")
+    assert bob.state == "reply-waiting" and bob.responded == ["carol"]
+    assert not bob.rescinded_by
+
+
+def test_dashboard_keeps_question_broadcast_senders_separate(tmp_path):
+    bus = setup_bus(tmp_path)
+    broadcast(bus, "alice")
+    broadcast(bus, "bob")
+
+    def visible():
+        return [r for r in web._derive_root_thread_sets(
+            bus, bus.valid_messages(), ["alice", "bob", "carol"], None).active if r["request_id"] == RID]
+
+    assert {r["opener"] for r in visible()} == {"alice", "bob"}
+    cancel(bus)
+    assert [r["opener"] for r in visible()] == ["bob"]
+    assert answer(bus).recipient == "bob"
+    assert [r["opener"] for r in visible()] == ["bob"]
+
+
+@pytest.mark.parametrize("reader", ["checkpoint", "coordination", "deadman", "doctor_lead", "doctor_tasks",
+                                  "cadence", "web", "recv", "cli"])
+def test_readers_keep_later_broadcast_open(tmp_path, monkeypatch, reader):
+    bus = setup_bus(tmp_path)
+    broadcast(bus, "alice")
+    assert run(bus, "ack", "--for", "carol", "--to-request", RID) == 0
+    broadcast(bus, "bob")
+    seen = []
+    derive = threads.derive_threads
+
+    def observe(*args, **kwargs):
+        result = derive(*args, **kwargs)
+        if kwargs.get("agent") == "carol":
+            seen.extend(t for t in result if t.request_id == RID and t.opener_sender == "bob")
+        return result
+
+    monkeypatch.setattr(threads, "derive_threads", observe)
+    monkeypatch.setattr(web, "derive_threads", observe)
+    monkeypatch.setattr(bus, "operator_facing", lambda: "carol")
+    monkeypatch.setattr(bus, "agent_active", lambda *args, **kwargs: False)
+    now = datetime(2100, 1, 1, tzinfo=timezone.utc)
+    actions = {
+        "checkpoint": lambda: checkpoint._collect_bus_state(bus, "carol", deadline=time.monotonic() + 60),
+        "coordination": lambda: coordination_stall._thread_rows(bus, bus.valid_messages(), "carol", now),
+        "deadman": lambda: deadman.check(bus, threshold_seconds=1, now=now),
+        "doctor_lead": lambda: doctor._check_lead_unarmed(bus),
+        "doctor_tasks": lambda: doctor._check_declined_lead_tasks(bus),
+        "cadence": lambda: lead_loop_cadence.build_cadence_snapshot(bus, "carol", now_epoch=now.timestamp()),
+        "web": lambda: web._derive_root_thread_sets(bus, bus.valid_messages(), ["carol"], None),
+        "recv": lambda: recv_api._terminal_state(bus, "carol", RID),
+        "cli": lambda: threads.derive_threads(bus.valid_messages(), agent="carol", cursor="",
+                                              closed_rids=cli._closed_rids(bus, "carol")),
+    }
+    actions[reader]()
+    assert seen and all(row.state == "owed-inbound" for row in seen)
 
 
 def test_check_uses_latest_question_even_if_the_older_sender_cancelled(tmp_path):
