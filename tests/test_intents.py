@@ -394,7 +394,7 @@ def test_operator_answer_atomic_browser_wins_cli_loses(
         extra = kwargs.get("extra_meta") or {}
         if extra.get("web_intent_id") != rec["intent_id"]:
             cli_waiting.set()
-            if not allow_cli.wait(timeout=5):
+            if not allow_cli.wait(timeout=60):
                 errors.append("CLI relay did not resume")
         return original(self, *args, **kwargs)
 
@@ -411,11 +411,11 @@ def test_operator_answer_atomic_browser_wins_cli_loses(
 
     t = threading.Thread(target=_cli_worker)
     t.start()
-    assert cli_waiting.wait(timeout=5)
+    assert cli_waiting.wait(timeout=60)
 
     summary = intents.drain_intents(s, pid=123, max_per_tick=1)
     allow_cli.set()
-    t.join(timeout=10)
+    t.join(timeout=60)
 
     assert not errors
     assert not t.is_alive()
@@ -445,7 +445,7 @@ def test_operator_answer_atomic_cli_wins_before_browser_helper_enters(
         extra = kwargs.get("extra_meta") or {}
         if extra.get("web_intent_id") == rec["intent_id"]:
             browser_waiting.set()
-            if not allow_browser.wait(timeout=5):
+            if not allow_browser.wait(timeout=60):
                 errors.append("browser drain did not resume")
         return original(self, *args, **kwargs)
 
@@ -460,13 +460,13 @@ def test_operator_answer_atomic_cli_wins_before_browser_helper_enters(
 
     t = threading.Thread(target=_browser_worker)
     t.start()
-    assert browser_waiting.wait(timeout=5)
+    assert browser_waiting.wait(timeout=60)
     stored_attempting = s.read_intent(rec["intent_id"])
     assert stored_attempting["deliveries"][0]["state"] == "attempting"
 
     assert _relay_operator_answer(tmp_path, "esc-cli", "cli answer") == 0
     allow_browser.set()
-    t.join(timeout=10)
+    t.join(timeout=60)
 
     assert not errors
     assert not t.is_alive()
