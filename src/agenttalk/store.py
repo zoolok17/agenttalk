@@ -2498,11 +2498,11 @@ class Store:
                     _mark_turn(fd)
 
     @contextlib.contextmanager
-    def _send_lock(self, *, single_wait: bool = False):
+    def _send_lock(self, *, single_wait: bool = False, publication: bool = False):
         """Keep waiting for a send until two quiet windows or the overall limit."""
         from agenttalk import lock_order
 
-        guard = self.dir / ".retirement.generation"
+        guard = self.dir / (".message-publication.generation" if publication else ".retirement.generation")
         windows = 1 if single_wait or lock_order.holds_any(self.dir) else _SEND_LOCK_WINDOWS
         seen = _read_turn(guard)
         began = time.monotonic()
@@ -2511,7 +2511,7 @@ class Store:
         with contextlib.ExitStack() as held:
             for window in range(1, windows + 1):
                 try:
-                    held.enter_context(self._retirement_lock())
+                    held.enter_context(self._message_publication_lock() if publication else self._retirement_lock())
                     break
                 except LockContention as exc:
                     turn = _read_turn(guard)
@@ -2547,8 +2547,16 @@ class Store:
             deadline=time.monotonic() + timeout,
             poll=poll,
             what="message publication",
-        ):
-            yield
+        ) as fd:
+            stuck = False
+            try:
+                yield
+            except LockContention:
+                stuck = True
+                raise
+            finally:
+                if not stuck:
+                    _mark_turn(fd)
 
     @property
     def _message_publication_order_path(self) -> Path:
@@ -4234,20 +4242,15 @@ class Store:
         def published() -> set[str]:
             found = os.listdir(self.messages_dir) if kind in OPENER_KINDS and self.messages_dir.exists() else ()
             return {name for name in found if name.endswith(".json")}
-        # Fix the first number and its baseline together; later retries never move that boundary.
+        # Fix the first number and its baseline together under the publication lock.
         initial, captured = published(), []
         previous = getattr(_id_boundary, "capture", None)
-        _id_boundary.capture = (self, published, captured) if kind in OPENER_KINDS else None
+        _id_boundary.capture = (self, published, captured, _single_wait) if kind in OPENER_KINDS else None
         try:
             first_id = _new_id()
         finally:
             _id_boundary.capture = previous
         before = captured[0] if captured else initial
-        for _ in range(9):
-            if published() == initial:
-                break
-            initial = published()
-            _new_id()
         msg = Message(
             id=first_id,
             ts=_now_iso(),
@@ -6017,7 +6020,9 @@ class Store:
             roster = self._known_roster(cfg)
         except (ValueError, OSError, FileNotFoundError) as exc:
             if strict:
-                raise PreparedMessageRefused("Cannot validate history; nothing was published. Try again.") from exc
+                raise PreparedMessageRefused(
+                    "The team settings could not be read; nothing was published. Try again."
+                ) from exc
             roster = []
         if roster:
             from agenttalk import envelope_snapshot
@@ -9844,8 +9849,8 @@ def _id_after(previous: str) -> str:
 def _new_id() -> str:
     capture = getattr(_id_boundary, "capture", None)
     if capture:
-        store, published, observed = capture
-        with store._message_publication_lock():
+        store, published, observed, single_wait = capture
+        with store._send_lock(single_wait=single_wait, publication=True):
             observed.append(published())
             return _raw_new_id()
     return _raw_new_id()

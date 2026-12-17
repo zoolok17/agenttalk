@@ -334,8 +334,8 @@ def test_a_rescind_just_before_the_number_stops_no_first_request(team, run, monk
         _ok(run(*_done(member="beta")))
 
 
-def test_a_store_that_never_rests_does_not_hold_up_a_request(team, monkeypatch):
-    """Every look finds a new message. After a few tries the request goes on, and a rescind in doubt counts as new."""
+def test_a_busy_store_keeps_the_first_number_without_extra_retries(team, monkeypatch):
+    """A new message arrives while the number is taken; the request does not allocate extra numbers."""
     _send(team)
     real, others = store_mod._new_id, []
 
@@ -348,9 +348,8 @@ def test_a_store_that_never_rests_does_not_hold_up_a_request(team, monkeypatch):
         return real()
 
     monkeypatch.setattr(store_mod, "_new_id", new_id)
-    with pytest.raises(store_mod.RescindedTaskRefused):
-        _send(team, recipient="beta")
-    assert len(others) == 10
+    sent = _send(team, recipient="beta")
+    assert len(others) == 1 and [m.id for m in team.messages_for("beta")] == [sent.id]
 
 
 @pytest.mark.parametrize("rid", [RID, "tk-other"], ids=["this request", "another request"])
@@ -947,3 +946,58 @@ def test_unavailable_history_validation_does_not_allow_resend(team, monkeypatch)
     with pytest.raises((store_mod.RescindedResponseRefused, store_mod.PreparedMessageRefused)):
         _send(team)
     assert fired and real_load()
+
+
+def test_rescind_started_at_first_number_waits_and_cancels(team, monkeypatch):
+    import threading
+
+    _send(team)
+    main_thread = threading.get_ident()
+    attempted, finished = threading.Event(), threading.Event()
+    errors, workers, landed_during_number = [], [], []
+    real_id = store_mod._raw_new_id
+    publication = store_mod.Store._message_publication_lock
+    send_lock = store_mod.Store._send_lock
+
+    @contextlib.contextmanager
+    def watched_publication(self, **kwargs):
+        if threading.get_ident() != main_thread:
+            attempted.set()
+        with publication(self, **kwargs):
+            yield
+
+    def rescind():
+        try:
+            _send(team, "rescind")
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+        finally:
+            finished.set()
+
+    def number():
+        if threading.get_ident() == main_thread and not workers:
+            worker = threading.Thread(target=rescind)
+            workers.append(worker)
+            worker.start()
+            assert attempted.wait(8)
+            landed_during_number.append(finished.wait(0.7))
+        return real_id()
+
+    @contextlib.contextmanager
+    def wait_for_rescind(self, **kwargs):
+        if threading.get_ident() == main_thread and workers and not kwargs.get("publication", False):
+            assert finished.wait(15)
+        with send_lock(self, **kwargs):
+            yield
+
+    monkeypatch.setattr(store_mod.Store, "_message_publication_lock", watched_publication)
+    monkeypatch.setattr(store_mod.Store, "_send_lock", wait_for_rescind)
+    monkeypatch.setattr(store_mod, "_raw_new_id", number)
+    try:
+        with pytest.raises(store_mod.RescindedResponseRefused):
+            _send(team, recipient="beta")
+    finally:
+        for worker in workers:
+            worker.join(15)
+    assert landed_during_number == [False] and finished.is_set() and not errors
+    assert not team.messages_for("beta")
