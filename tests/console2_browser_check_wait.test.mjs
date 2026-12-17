@@ -10,7 +10,7 @@ import {
   parseDevToolsActivePort, browserLaunchArgs, assertOwnEndpoint, NotThisBrowserError,
   startDevToolsSession, PER_REQUEST_CAP_MS, withNoAnswerLimit, NO_ANSWER_MARK, NO_ANSWER_EXIT,
   ISOLATION_SWITCHES, unexpectedTargets, classifyOpenPages, openPagesProblem, redactedOutput, makePrivateProfile,
-  stopBrowser, ISOLATION_EXIT, BROWSER_STAYED_EXIT, NO_PERMISSION_EXIT, realBrowserRefusal, REAL_BROWSER_VAR, shutdownState,
+  stopBrowser, ISOLATION_EXIT, NO_PERMISSION_EXIT, ENDED_LINE, realBrowserRefusal, REAL_BROWSER_VAR,
 } from './console2_browser_check.mjs';
 
 const { test, run } = createRunner('console2 browser check: deadline/page-target waits');
@@ -250,6 +250,16 @@ test('waitForPageTarget: only a dialog in the list is waited out, never taken', 
   assert.ok(clock.now() >= 5000);
 });
 
+test('waitForPageTarget: two blank pages are a failure before any page is driven; exactly one is taken', async () => {
+  const clock = fakeClock();
+  const blank = (id) => ({ type: 'page', id, url: 'about:blank', webSocketDebuggerUrl: 'ws://' + id });
+  const first = await waitForPageTarget(async () => [blank('a')], { deadline: makeDeadline(10000, clock), intervalMs: 1, sleep: clock.sleep });
+  assert.equal(first.id, 'a');
+  await assert.rejects(
+    () => waitForPageTarget(async () => [blank('a'), blank('b')], { deadline: makeDeadline(10000, clock), intervalMs: 1, sleep: clock.sleep }),
+    /2 blank pages are open.*no page is driven/);
+});
+
 test('waitForPageTarget: a listTargetsOnce that throws (endpoint transiently unready) is treated as not-yet, not fatal', async () => {
   const clock = fakeClock();
   let calls = 0;
@@ -347,7 +357,6 @@ test('A7: the open-pages result tells "could not read", "empty" and "foreign pag
   assert.deepEqual(texts.map((t) => /foreign page/.test(t)), [false, false, true]);
   assert.ok(!texts[2].includes('other.example'));
   assert.equal(ISOLATION_EXIT, 87);
-  assert.equal(BROWSER_STAYED_EXIT, 88);
 });
 
 test('A8: a report never carries the browser\'s own text, only how much there was', () => {
@@ -367,7 +376,7 @@ test('A8b: one permission, the value 1 of one variable, decides before anything 
     assert.match(said, /sign in/);
   }
   assert.equal(NO_PERMISSION_EXIT, 89);
-  assert.equal(shutdownState.stayed, false);
+  assert.equal(ENDED_LINE, 'browser ended: confirmed');
 });
 
 test('A9: a start gets a new private folder; one that exists is refused', () => {

@@ -3,7 +3,8 @@
 // <new-profile-dir> must NOT exist: this script makes it (private) for this one start and refuses an existing one.
 // The browser always starts with the switches of console2_browser_switches.json; there is no way to leave them out.
 // Exit codes: 86 the browser never answered a start-up step, 87 the open-pages check failed (foreign page, or the list
-// could not be read, or was empty), 88 the browser did not end within its time limit, 1 any other failure.
+// could not be read, or was empty), 89 no permission, 1 any other failure. Whatever the exit code, the LAST output line is
+// "browser ended: confirmed" only when the browser this script started has really ended; no such line, no browser known gone.
 // sabotage: "scroll" (below) or "extra-page" (opens one page that is not ours; the run must end with exit 87 and say
 // "foreign page").
 // launch-flags-json is a JSON array of the platform-specific launch flags (see
@@ -161,10 +162,15 @@ export const OWN_PAGE_URL = 'about:blank';
 // deadline bug returns) - opts.deadline/opts.checkExited are required, shared with whatever else
 // draws from the same overall budget.
 export async function waitForPageTarget(listTargetsOnce, opts) {
-  return waitForDeadline(async (remainingMs) => {
+  const found = await waitForDeadline(async (remainingMs) => {
     const targets = await listTargetsOnce(remainingMs);
-    return Array.isArray(targets) ? targets.find((t) => t.type === 'page' && t.url === OWN_PAGE_URL) : undefined;
+    if (!Array.isArray(targets)) return undefined;
+    const mine = targets.filter((t) => t.type === 'page' && t.url === OWN_PAGE_URL);
+    return mine.length === 0 ? undefined : mine.length === 1 ? mine[0] : mine;   // two or more: stop, below
   }, { intervalMs: 150, describe: 'the page this check opened (about:blank) appearing in /json/list', ...opts });
+  // Exactly one match, or nothing is driven: with two blank pages there is no telling which one is ours.
+  if (Array.isArray(found)) throw new Error(`${found.length} blank pages are open, so the page this check opened cannot be told apart; no page is driven`);
+  return found;
 }
 
 export function browserLaunchArgs(profile, extraFlags) {
@@ -204,11 +210,10 @@ export function classifyOpenPages(list, ownOrigin) {
 }
 
 export const ISOLATION_EXIT = 87;
-export const BROWSER_STAYED_EXIT = 88;
 export const NO_PERMISSION_EXIT = 89;
-// Set once a browser this script started could not be confirmed ended. It wins over every other result, so a caller never
-// sees "start-up timeout, try again" while the first browser may still be running.
-export const shutdownState = { stayed: false };
+// The LAST line of the output, printed only when the browser this script started has really ended (its own child, by its
+// own handle). A caller that does not see it, for whatever reason, does not know the browser is gone.
+export const ENDED_LINE = 'browser ended: confirmed';
 
 // One permission for a real browser start: this variable, set to exactly 1, on purpose (GitHub's hosted test machines set it
 // in the workflow). Without it nothing is made and nothing is started.
@@ -358,13 +363,10 @@ const sabotageScrollScript = sabotage === 'scroll'
      window.__sabotageObserver.observe(document.querySelector('${WATCHED_AGE_SELECTOR}'), { childList: true, characterData: true, subtree: true });`
   : '';
 
-// The caller names a NEW folder (it must not exist); it is made here, private, for this one start. The browser's
-// process number goes into a file next to it, so a caller that has to stop this script can stop the browser too.
+// The caller names a NEW folder (it must not exist); it is made here, private, for this one start.
 const refusal = realBrowserRefusal(process.env);
 if (refusal) { process.stderr.write(refusal + '\n'); process.exit(NO_PERMISSION_EXIT); }
 makePrivateProfile(fs, profile);
-const pidFile = `${profile}.pid`;
-let pidFileWritten = false;
 const child = spawn(exe, browserLaunchArgs(profile, extraFlags), { stdio: ['ignore', 'ignore', 'pipe'] });
 
 let childStderr = '';
@@ -475,11 +477,6 @@ async function pressKey(name, opts = {}) {
 }
 
 try {
-  // The browser's process number goes into a file next to the profile folder, so a caller that has to stop this script
-  // can end the browser. It is made exclusively: a file that was already there is not ours and is never touched; if it
-  // cannot be made the run ends (and the finally below ends our browser) rather than go on where nobody could stop it.
-  fs.writeFileSync(pidFile, String(child.pid), { flag: 'wx' });
-  pidFileWritten = true;
   const getDiagnostics = () => {
     let activePort;
     try {
@@ -866,7 +863,7 @@ try {
 } finally {
   try { ws && ws.close(); } catch (e) { /* closing */ }
   // Wait (bounded) until the browser really ended, so nothing still holds the profile folder when the caller reads and
-  // deletes it. The number file next to the folder is ours to remove once it has.
+  // deletes it, and only then say so (the last line of the output).
   const askToQuit = async () => {
     if (!session) return;
     const sock = new WebSocket(`ws://127.0.0.1:${session.info.port}${session.info.browserPath}`);
@@ -874,22 +871,16 @@ try {
     sock.send(JSON.stringify({ id: 1, method: 'Browser.close' }));
   };
   browserEnded = await stopBrowser(child, () => childExit !== null, { askToQuit });
-  if (browserEnded) {
-    if (pidFileWritten) { try { fs.rmSync(pidFile, { force: true }); } catch (e) { /* left, and visible, for the caller */ } }
-  } else {
-    shutdownState.stayed = true;
-    process.stderr.write('the test browser did not end within its time limit\n');
-  }
+  if (browserEnded) process.stdout.write(`\n${ENDED_LINE}\n`);
+  else process.stderr.write('the test browser did not end within its time limit\n');
 }
-process.exit(browserEnded ? 0 : BROWSER_STAYED_EXIT);
+process.exit(0);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   main().catch((e) => {
     // an open-pages result is one plain line; anything else keeps its stack
     process.stderr.write(`${e && e.isolation ? e.message : (e && e.stack) || e}\n`);
-    // a browser that could not be confirmed ended wins over every other result, a start-up timeout included
-    process.exit(shutdownState.stayed ? BROWSER_STAYED_EXIT
-      : e && e.noAnswer ? NO_ANSWER_EXIT : e && e.isolation ? ISOLATION_EXIT : 1);
+    process.exit(e && e.noAnswer ? NO_ANSWER_EXIT : e && e.isolation ? ISOLATION_EXIT : 1);
   });
 }

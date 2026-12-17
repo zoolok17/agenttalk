@@ -19,7 +19,6 @@ import json
 import os
 import platform
 import shutil
-import signal
 import socket
 import subprocess
 import sys
@@ -76,8 +75,8 @@ NO_ANSWER_EXIT = 86
 # the check's own exit code when the open-pages check failed (a foreign page, or a list that could not be read
 # or was empty)
 ISOLATION_EXIT = 87
-# the check's own exit code when a browser it started could not be confirmed ended (it wins over every other result)
-BROWSER_STAYED_EXIT = 88
+# the last line of the check's output, printed only when the browser it started has really ended
+ENDED_LINE = "browser ended: confirmed"
 
 
 def _only_buffer_space_problems(problems: list[str]) -> bool:
@@ -208,86 +207,32 @@ def _assert_signed_out(profile: Path) -> None:
     raise AssertionError(message)
 
 
-# The profile folders this process has started a check for: a process-number file next to one of them is ours. One
-# that was already there before a start is not ours: never read, never acted on.
-_STARTED_FOR: set[Path] = set()
-
-
-def _number_file(profile: Path) -> Path:
-    return profile.with_name(profile.name + ".pid")
-
-
 def _refuse_more_starts(message: str) -> None:
     _STOP_STARTING_BROWSERS.append(message + "; no further test browser is started in this session")
 
 
-def _process_is_running(number: int) -> bool:
-    if os.name == "nt":
-        listed = subprocess.run(["tasklist", "/FI", f"PID eq {number}", "/NH"], capture_output=True, text=True,
-                                check=False, timeout=30).stdout
-        return any(part == str(number) for part in listed.split())
-    try:
-        os.kill(number, 0)
-    except OSError:
-        return False
-    return True
-
-
-def _end_process(number: int) -> None:
-    if os.name == "nt":
-        subprocess.run(["taskkill", "/PID", str(number), "/T", "/F"], capture_output=True, check=False, timeout=30)
-    else:
-        with contextlib.suppress(OSError):
-            os.kill(number, signal.SIGKILL)
-
-
-def _stop_browser_left_running(profile: Path) -> bool:
-    """The check writes its browser's process number next to the profile folder and removes it once the browser ended.
-    A number that is still there means the check was stopped (a timeout) before that. Only a process we know we started
-    is ended: the folder must be one this process started a check for, and a number file that was there before that
-    start is not ours. Returns whether nothing is left running; when it cannot be confirmed the file stays, visible."""
-    number_file = _number_file(profile)
-    if profile not in _STARTED_FOR or not number_file.exists():
-        return True
-    try:
-        number = int(number_file.read_text(encoding="ascii").strip())
-        if number <= 0:
-            return False
-        _end_process(number)
-        for _ in range(50):
-            if not _process_is_running(number):
-                break
-            time.sleep(0.2)
-        else:
-            return False
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return False
-    with contextlib.suppress(OSError):
-        number_file.unlink()
-    return True
+# Folders whose browser was not confirmed ended: left in place, named in the failure, never deleted from under it.
+_NOT_CONFIRMED_ENDED: set[Path] = set()
 
 
 def _run_node_check(command, profile: Path, run, verify):
-    """Run the node check once, then look at what its browser saved - but only once the browser has really ended.
-    A browser that could not be confirmed ended (the check's own exit 88, or a timeout after which it could not be
-    stopped) wins over every other result, so no retry and no further start follows it."""
-    if _number_file(profile).exists():
-        raise AssertionError(f"a process-number file is already there for {profile.name}: it is not ours, "
-                             "so nothing is started here and nothing is stopped")
-    _STARTED_FOR.add(profile)
+    """Run the node check once, then look at what its browser saved - but only if it SAID its browser ended.
+    The check's last output line is ENDED_LINE, printed only when its own child, the browser, has really ended. Python
+    knows no process but the check it started itself, and ends nothing by a number. Without that line, whatever the
+    reason (an error, a timeout, an abnormal end): this raises, no further browser starts in this run, the saved state
+    is not read, and the folder stays and is named. The line is taken off the output before it is returned."""
     try:
         result = run(command, capture_output=True, text=True, encoding="utf-8", timeout=BROWSER_CHECK_TIMEOUT_S,
                      cwd=REPO_ROOT)
-    except BaseException:  # a timeout, or anything else that ended the run without the check's own end
-        if not _stop_browser_left_running(profile):
-            _refuse_more_starts("a test browser could not be confirmed ended")
-            raise AssertionError("a test browser could not be confirmed ended; its process-number file stays next to "
-                                 f"{profile.name}") from None
-        verify(profile)
-        raise
-    if result.returncode == BROWSER_STAYED_EXIT:
-        _refuse_more_starts("a test browser did not end within its time limit")
-        raise AssertionError("a test browser did not end within its time limit, so its saved state cannot be read yet")
+        said = result.stdout.rstrip().splitlines()[-1:] == [ENDED_LINE]
+    except BaseException:  # a timeout, or anything else that ended the run without the check's own word
+        said = False
+    if not said:
+        _NOT_CONFIRMED_ENDED.add(profile)
+        _refuse_more_starts("a test browser was not confirmed ended")
+        raise AssertionError(f"a test browser was not confirmed ended (the check did not say '{ENDED_LINE}'); its "
+                             f"folder {profile.name} stays in place, and its saved state is not read")
+    result.stdout = result.stdout.rstrip()[:-len(ENDED_LINE)]
     verify(profile)
     return result
 
@@ -361,16 +306,14 @@ def test_the_isolation_switches_keep_a_test_browser_without_account_extensions_a
 
 
 def _remove_profile(profile: Path) -> None:
-    """Delete the folders a test's browser start made: the profile and the retry's, after stopping a browser the check
-    could not stop itself (only one we know we started). The browser process may still hold files for a moment after it
-    was told to quit, so a few tries each. One thing that fails does not stop the others; everything that stays is
-    reported together at the end, never ignored."""
-    folders = (profile, profile.with_name(profile.name + "-retry"))
+    """Delete the folders a test's browser start made: the profile and the retry's. The browser process may still hold
+    files for a moment after it was told to quit, so a few tries each. A folder whose browser was not confirmed ended is
+    left in place. One thing that fails does not stop the others; everything that stays is reported together."""
     stayed = []
-    for folder in folders:
-        if not _stop_browser_left_running(folder):
-            stayed.append(f"{folder.name} (its browser is not confirmed ended)")
-    for folder in folders:
+    for folder in (profile, profile.with_name(profile.name + "-retry")):
+        if folder in _NOT_CONFIRMED_ENDED:
+            stayed.append(f"{folder.name} (its browser is not confirmed ended; left in place)")
+            continue
         for _ in range(10):
             shutil.rmtree(folder, ignore_errors=True)
             if not folder.exists():
@@ -422,81 +365,40 @@ def test_a_locked_folder_does_not_stop_the_others_from_being_deleted(tmp_path, m
     assert str(stayed.value).endswith(": profile") and not (tmp_path / "profile-retry").exists()
 
 
-def test_a_browser_the_check_could_not_stop_is_stopped_by_its_number_file(tmp_path) -> None:
-    """When the node check is stopped by a timeout it cannot end its browser; the number file next to the profile lets
-    the test do it. A real (harmless) process stands in for the browser."""
-    sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])  # noqa: S603
-    try:
-        _STARTED_FOR.add(tmp_path / "profile")  # we started a check for this folder
-        (tmp_path / "profile.pid").write_text(str(sleeper.pid), encoding="ascii")
-        assert _stop_browser_left_running(tmp_path / "profile") is True
-        assert sleeper.wait(timeout=20) is not None
-        assert not (tmp_path / "profile.pid").exists()
-    finally:
-        if sleeper.poll() is None:
-            sleeper.kill()
-    assert _stop_browser_left_running(tmp_path / "profile") is True  # no number file: nothing happens
-
-
-def test_a_number_file_that_was_there_before_is_not_ours_and_its_process_is_left_alone(tmp_path) -> None:
-    sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])  # noqa: S603
-    try:
-        number_file = tmp_path / "profile.pid"
-        number_file.write_text(str(sleeper.pid), encoding="ascii")
-        started: list = []
-
-        def run(command, **kwargs):
-            started.append(command)
-            return subprocess.CompletedProcess(command, 0, stdout="{}", stderr="")
-
-        with pytest.raises(AssertionError, match="not ours"):  # refused before anything is started
-            _run_node_check(["node"], tmp_path / "profile", run, _no_verify)
-        assert started == []
-        # a folder we never started a check for: its number file is not acted on either, and nothing is deleted
-        assert _stop_browser_left_running(tmp_path / "other") is True
-        _remove_profile(tmp_path / "profile")
-        assert sleeper.poll() is None and number_file.read_text(encoding="ascii") == str(sleeper.pid)
-    finally:
-        sleeper.kill()
-
-
-def test_a_browser_that_cannot_be_confirmed_ended_wins_and_stops_everything(
-        tmp_path, monkeypatch, _browsers_still_allowed) -> None:
-    monkeypatch.setattr(time, "sleep", lambda s: None)
-    monkeypatch.setattr(sys.modules[__name__], "_process_is_running", lambda number: True)  # it does not go
-    monkeypatch.setattr(sys.modules[__name__], "_end_process", lambda number: None)
-    verified: list = []
+def test_a_browser_that_is_not_said_to_have_ended_stops_everything(tmp_path, _browsers_still_allowed) -> None:
+    """The check says "browser ended: confirmed" as its last line, only when its browser really ended. Without that
+    line - a normal exit without it, an error, a timeout - the test fails, nothing more starts, the saved state is not
+    read and the folder stays and is named. Nothing is ended by a number."""
     profile = tmp_path / "profile"
+    for what in ("exit without the line", "timeout", "error"):
+        verified: list = []
 
-    def timed_out(command, **kwargs):  # the check was stopped; its browser's number file stays
-        _number_file(profile).write_text("424242", encoding="ascii")
-        raise subprocess.TimeoutExpired(command, 1)
+        def run(command, what=what, **kwargs):
+            if what == "timeout":
+                raise subprocess.TimeoutExpired(command, 1)
+            if what == "error":
+                raise OSError("could not start")
+            return subprocess.CompletedProcess(command, 0, stdout="{}\n", stderr="")
 
-    with pytest.raises(AssertionError, match="could not be confirmed ended"):
-        _run_node_check(["node"], profile, timed_out, verified.append)
-    assert verified == [], "the saved state counts only after the browser really ended"
-    assert _number_file(profile).exists(), "what could not be cleaned up stays visible"
-    assert "could not be confirmed ended" in _STOP_STARTING_BROWSERS[-1]
-    # cleanup says so too, and the independent folder is still deleted
-    (tmp_path / "profile-retry").mkdir()
-    with pytest.raises(AssertionError) as stayed:
-        _remove_profile(profile)
-    assert "not confirmed ended" in str(stayed.value) and not (tmp_path / "profile-retry").exists()
+        with pytest.raises(AssertionError, match="not confirmed ended"):
+            _run_node_check(["node"], profile, run, verified.append)
+        assert verified == [], f"{what}: the saved state is not read"
+        assert "not confirmed ended" in _STOP_STARTING_BROWSERS[-1]
+        (tmp_path / "profile").mkdir(exist_ok=True)
+        with pytest.raises(AssertionError, match="left in place"):  # cleanup leaves it, and says so
+            _remove_profile(profile)
+        assert profile.exists()
+        _NOT_CONFIRMED_ENDED.discard(profile)
 
 
-def test_the_checks_exit_88_ends_everything_even_before_a_retry_and_before_the_state_is_read(
-        tmp_path, _browsers_still_allowed) -> None:
-    calls: list = []
-    verified: list = []
+def test_the_check_must_say_its_browser_ended_before_the_saved_state_is_read(tmp_path) -> None:
+    said: list = []
 
     def run(command, **kwargs):
-        calls.append(command)
-        return subprocess.CompletedProcess(command, BROWSER_STAYED_EXIT, stdout="", stderr="did not end")
+        return subprocess.CompletedProcess(command, 0, stdout='{"problems": []}\n' + ENDED_LINE + "\n", stderr="")
 
-    with pytest.raises(AssertionError, match="did not end"):
-        run_browser_check("http://x/v2", tmp_path / "profile", [], browser="browser", run=run, verify=verified.append)
-    assert len(calls) == 1 and verified == []  # no second browser, and no reading of the state
-    assert "no further test browser" in _STOP_STARTING_BROWSERS[-1]
+    result = _run_node_check(["node"], tmp_path / "profile", run, said.append)
+    assert said == [tmp_path / "profile"] and json.loads(result.stdout) == {"problems": []}  # the line is taken off
 
 
 def test_one_permission_alone_lets_a_real_browser_start() -> None:
@@ -599,7 +501,7 @@ def _crash_after_first_attempt(profile_names: list, verify):
     def run(command, **kwargs):
         profile_names.append(("run", Path(command[4]).name))
         return subprocess.CompletedProcess(command, NO_ANSWER_EXIT if len(profile_names) == 1 else 0,
-                                           stdout=json.dumps({"problems": []}), stderr="")
+                                           stdout=json.dumps({"problems": []}) + "\n" + ENDED_LINE + "\n", stderr="")
     return run
 
 
@@ -622,17 +524,6 @@ def test_a_sign_in_in_the_failed_first_attempt_stops_the_retry(tmp_path) -> None
     with pytest.raises(AssertionError, match="signed in"):
         run_browser_check("http://x/v2", tmp_path / "profile", [], browser="browser", run=run, verify=signed_in)
     assert order == [("run", "profile")]  # no second browser was started
-
-
-def test_a_check_that_timed_out_is_still_verified(tmp_path) -> None:
-    seen: list = []
-
-    def run(command, **kwargs):
-        raise subprocess.TimeoutExpired(command, 1)
-
-    with pytest.raises(subprocess.TimeoutExpired):
-        run_browser_check("http://x/v2", tmp_path / "profile", [], browser="browser", run=run, verify=seen.append)
-    assert seen == [tmp_path / "profile"]
 
 
 def test_browser_launch_flags_are_correct_per_platform() -> None:
@@ -1080,7 +971,8 @@ def test_browser_chooses_own_port_while_legacy_port_is_held(page) -> None:
                 if error.errno != errno.EADDRINUSE and getattr(error, "winerror", None) != 10048:
                     raise
         else:
-            pytest.skip("all legacy debugging ports are already in use")
+            pytest.fail("the control cannot run: all 500 legacy debugging ports (9300-9799) are already in use, "
+                        "free one or stop what holds them", pytrace=False)
         listener.listen()
         url, profile = page
         out = run_browser_check(
@@ -1149,11 +1041,12 @@ def _standin(*answers):
         calls.append(command)
         answer = answers[len(calls) - 1]
         if isinstance(answer, int):  # a check that exits with an error
-            return subprocess.CompletedProcess(command, answer, stdout="", stderr="the check broke")
+            return subprocess.CompletedProcess(command, answer, stdout=ENDED_LINE + "\n", stderr="the check broke")
         if isinstance(answer, str):  # a check that exits with an error and says this
-            return subprocess.CompletedProcess(command, 1, stdout="", stderr=answer)
+            return subprocess.CompletedProcess(command, 1, stdout=ENDED_LINE + "\n", stderr=answer)
         measured = answer if isinstance(answer, dict) else {"problems": answer}
-        return subprocess.CompletedProcess(command, 0, stdout=json.dumps(measured), stderr="")
+        return subprocess.CompletedProcess(command, 0, stdout=json.dumps(measured) + "\n" + ENDED_LINE + "\n",
+                                           stderr="")
 
     return run, calls
 
@@ -1287,7 +1180,8 @@ def test_the_retry_starts_its_cards_young_again_even_if_the_first_attempt_took_l
                 measured = {"problems": [BUFFER_SPACE_PROBLEM]}
             else:
                 measured = {"problems": []}
-            return subprocess.CompletedProcess(command, 0, stdout=json.dumps(measured), stderr="")
+            return subprocess.CompletedProcess(command, 0, stdout=json.dumps(measured) + "\n" + ENDED_LINE + "\n",
+                                               stderr="")
 
         out = run_browser_check(url, tmp_path / "profile", [], browser="browser", run=run,
                                 before_retry=handler.restart_clock, verify=_no_verify)
@@ -1330,7 +1224,8 @@ def test_late_first_draw_retry_starts_from_a_fresh_page(monkeypatch, tmp_path) -
             first = len(ages) == 1
             now["t"] += 65.0 if first else 0.0  # the first attempt takes long to finish
             measured = {**LATE_GOOD, "problems": [BUFFER_SPACE_PROBLEM] if first else []}
-            return subprocess.CompletedProcess(command, 0, stdout=json.dumps(measured), stderr="")
+            return subprocess.CompletedProcess(command, 0, stdout=json.dumps(measured) + "\n" + ENDED_LINE + "\n",
+                                               stderr="")
 
         _check_late_first_draw(_Page(url, tmp_path / "profile", handler.restart_clock), run=run, verify=_no_verify)
     finally:
