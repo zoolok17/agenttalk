@@ -470,6 +470,93 @@ test('#1121: a window width or a tab that shows the thread later (a resize) carr
   assert.equal(log.scrollTop, log.scrollHeight);
 });
 
+// The place belongs to each team's conversation, not to the page element they share.
+const twoTeamChat = (extra = {}) => {
+  const msgs = { 'proj-a': manyMsgs(30), 'proj-b': manyMsgs(30).map((m) => ({ ...m, id: 'b' + m.id })) };
+  const srv = server({ roots: () => [
+    root({ project_id: 'proj-a', label: 'Alpha', agents: [agent(LEAD, { since: 3000 })], recent: [env(LEAD, 'x', 'message', 5)] }),
+    root({ project_id: 'proj-b', label: 'Beta', agents: [agent(LEAD, { since: 3000 })], recent: [env(LEAD, 'x', 'message', 5)] }),
+  ], chat: (id) => ({ target_root_project_id: id, available: true, operator: 'operator', lead: LEAD,
+    messages: extra.gap && extra.gap() ? [] : msgs[id].slice() }) });
+  return { srv, msgs };
+};
+const scrolledTo = (log, y) => { log.scrollTop = y; (log.listeners.scroll || []).forEach((fn) => fn()); };
+const settle = (fire) => fire((ms) => ms < 5000);
+
+test('#1121: each team keeps its own place; a team not seen before opens at its newest message', async () => {
+  const { srv } = twoTeamChat();
+  const { dom, fire } = await boot(srv);
+  const log = () => classOf(stream(dom), 'c2-thread')[0];
+  scrolledTo(log(), 250);                       // Alpha, read at 250
+  key(dom, '2'); await settle(fire);            // Beta: never seen
+  assert.equal(log().scrollTop, log().scrollHeight, 'Beta opens at its newest message, not at Alpha\'s place');
+  key(dom, '1'); await settle(fire);
+  assert.equal(log().scrollTop, 250, 'Alpha is where it was left');
+});
+
+test('#1121: a short fault (no conversation for a moment) and the same messages back: the reader stays where they were', async () => {
+  let gap = false;
+  const { srv } = twoTeamChat({ gap: () => gap });
+  const { dom, fire } = await boot(srv);
+  const log = () => classOf(stream(dom), 'c2-thread')[0];
+  scrolledTo(log(), 250);
+  gap = true; await settle(fire);
+  assert.equal(classOf(stream(dom), 'c2-thread').length, 0);
+  gap = false; await settle(fire);
+  assert.equal(log().scrollTop, 250);
+});
+
+test('#1121: a browser tab in the background does not move the reader, and a reader at the bottom is at the end on return', async () => {
+  for (const { up, want } of [{ up: true, want: () => 250 }, { up: false, want: (log) => log.scrollHeight }]) {
+    const msgs = manyMsgs(30);
+    const srv = server({ roots: calm, chat: () => ({ target_root_project_id: 'proj-a', available: true, operator: 'operator', lead: LEAD, messages: msgs.slice() }) });
+    const { dom, clock, fire } = await boot(srv);
+    const log = classOf(stream(dom), 'c2-thread')[0];
+    if (up) scrolledTo(log, 250);
+    dom.document.hidden = true;                  // the browser tab is in the background
+    msgs.push({ id: 'm999', from: LEAD, to: 'operator', body: 'while away', ts: iso(-clock.perf / 1000) });
+    await settle(fire);
+    assert.equal(log.children.length, 31);
+    if (up) assert.equal(log.scrollTop, 250, 'nothing moves while the tab is in the background');
+    dom.document.hidden = false; dom.document.dispatch('visibilitychange', {});
+    assert.equal(log.scrollTop, want(log), up ? 'a reader who scrolled up stays' : 'back on the page: the newest message');
+  }
+});
+
+// The phone as the stylesheet makes it: #app's data-c2-tab hides the conversation on Needs you and the whole
+// stream on Team; the scroll lands a fraction of a pixel short of the end, as on a scaled screen.
+const phoneChat = async () => {
+  const msgs = manyMsgs(30);
+  const srv = server({ roots: calm, chat: () => ({ target_root_project_id: 'proj-a', available: true, operator: 'operator', lead: LEAD, messages: msgs.slice() }) });
+  const opened = await boot(srv, { narrow: true });
+  opened.dom.document.pixelFuzz = 0.5;
+  const log = classOf(stream(opened.dom), 'c2-thread')[0];
+  assert.equal(log.getClientRects().length, 0, 'on the Needs you tab the conversation has no layout');
+  return { ...opened, msgs, log };
+};
+const atEnd = (log) => log.scrollHeight - log.scrollTop - log.clientHeight <= 4;
+
+test('#1121 phone: the first tap on Lead shows the newest message at once; scrolled up, a poll leaves it there', async () => {
+  const { dom, fire, log } = await phoneChat();
+  tabBtn(dom, /^Lead/).click();                 // look before any timer runs
+  assert.equal(log.getClientRects().length, 1);
+  assert.ok(atEnd(log) && log.scrollTop > 0, 'the newest message, not the oldest');
+  scrolledTo(log, 250);
+  await settle(fire);                           // a poll; the wish must be spent
+  assert.equal(log.scrollTop, 250);
+});
+
+test('#1121 phone: someone at the end (a scaled screen lands short of it) still sees a message that came while away', async () => {
+  const { dom, clock, fire, msgs, log } = await phoneChat();
+  tabBtn(dom, /^Lead/).click();
+  tabBtn(dom, /^Team/).click();                 // the whole stream is hidden
+  msgs.push({ id: 'm999', from: LEAD, to: 'operator', body: 'while away', ts: iso(-clock.perf / 1000) });
+  await settle(fire);
+  assert.equal(log.children.length, 31);
+  tabBtn(dom, /^Lead/).click();
+  assert.ok(atEnd(log), 'the newest message');
+});
+
 // ---- F2: a routine redraw must not take keyboard focus away from a control in the stream
 
 const focusKey = (dom) => dom.document.activeElement.getAttribute('data-c2-focus');

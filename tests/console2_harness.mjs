@@ -71,10 +71,28 @@ export function makeDom() {
     // set on a detached element is lost (this is what made the M3 thread scroll a no-op).
     get isConnected() { return this._root || (this.parent !== null && this.parent.isConnected); }
     // Like a browser: an element with `hidden` set (or inside one) has no layout, so it cannot be scrolled and has no boxes.
-    get _laidOut() { for (let n = this; n; n = n.parent) { if (n.hidden === true) return false; } return true; }
+    // On a phone (document.phone) the stylesheet's own rules apply, read from #app's data-c2-tab: the Team tab hides
+    // the whole stream, the Needs you tab hides the conversation.
+    get _laidOut() {
+      const appNode = registry.get('app');
+      const tab = document.phone && appNode ? appNode.getAttribute('data-c2-tab') : null;
+      for (let n = this; n; n = n.parent) {
+        if (n.hidden === true) return false;
+        if (tab === 'team' && n.getAttribute('id') === 'c2-stream') return false;
+        if (tab === 'needs' && String(n.className).split(' ').includes('c2-chat')) return false;
+      }
+      return true;
+    }
     getClientRects() { return this._laidOut ? [{}] : []; }
+    // With document.pixelFuzz set, scrolling is clamped to the end like a browser's and lands a fraction of a pixel
+    // short of it (a scaled screen), and the element has a height.
+    get clientHeight() { return document.pixelFuzz ? 400 : 0; }
     get scrollTop() { return this._st; }
-    set scrollTop(v) { if (this.isConnected && this._laidOut) this._st = Number(v); }
+    set scrollTop(v) {
+      if (!this.isConnected || !this._laidOut) return;
+      const max = this.scrollHeight - this.clientHeight;
+      this._st = document.pixelFuzz ? Math.max(0, Math.min(Number(v), max) - (Number(v) >= max ? document.pixelFuzz : 0)) : Number(v);
+    }
     get scrollHeight() { return 100 * (this.children.length + 1); }
     _drop(child) {
       // A subtree leaving the document takes focus with it (the page gets it back).
@@ -245,6 +263,7 @@ export function loadConsole(opts) {
   const timers = [];
   const clock = opts.clock || { perf: 0 };
   const windowEvents = {};
+  dom.document.phone = !!opts.narrow;   // the stylesheet's phone rules apply (see Node._laidOut)
   const sandbox = {
     document: dom.document,
     fetch: opts.fetch,
