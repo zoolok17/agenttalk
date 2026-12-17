@@ -1,0 +1,1 @@
+- **The warning about unprovable drafts stays visible while an agent is paused (#1126).** Health keeps the warning across turns and pauses until a later draft is proven or the wrapper restarts.

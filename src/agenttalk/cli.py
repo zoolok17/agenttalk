@@ -16406,6 +16406,7 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
             manage_waiting=not lead_loop,  # the lead-loop LEASE owns the .waiting mirror
             cadence=cadence_hook,  # WP3 proactive sweep (lead-loop only)
             on_health_idle=health_writer.idle,
+            on_proof_warning=health_writer.proof_warning,
             on_health_parked=health_writer.parked,  # #58: config-blocked park is visible, not a frozen 'idle'
             on_health_contention=health_writer.lock_contention,  # #154
             on_contention_persisting=_on_contention_persisting,  # #154
