@@ -129,7 +129,8 @@ LOCK_CONTENTION_PHASE_FINALIZATION = "finalization"  # retention + cursor commit
 LOCK_CONTENTION_REASON = "store_lock_contention"
 # Backoff between attempts: base x 2^(n-1) with equal jitter, capped at the
 # heartbeat cadence. Each attempt has already waited out the lock's own timeout
-# (10 s by default), and the loop stamps before every backoff sleep, so a
+# (10 s by default), and the loop stamps before every backoff sleep and after
+# every lost part of a longer wait, so a
 # contended wrapper never reads as stale to the supervisor.
 LOCK_CONTENTION_BACKOFF_BASE_SECONDS = 0.5
 LOCK_CONTENTION_BACKOFF_CAP_SECONDS = HEARTBEAT_INTERVAL_SECONDS
@@ -1060,6 +1061,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         attempts = 0
         while True:
             try:
+                store.on_lock_wait = stamp  # one wait can take 60 s (#171): the heartbeat must not grow old meanwhile
                 result = step(*args, **kwargs)
             except LockContention as exc:
                 attempts += 1
@@ -1087,6 +1089,8 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 sleep(_contention_backoff(attempts))
                 _finish_stranded_releases()  # F1: never wait on our own marker
                 continue
+            finally:
+                store.on_lock_wait = None
             if attempts and on_health_idle is not None:
                 try:
                     on_health_idle()         # the episode is over: clear the contention state

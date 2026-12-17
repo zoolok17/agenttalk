@@ -76,7 +76,8 @@ def test_package_acquisition_site_inventory():
     names = {"_exclusive_lock", "_retirement_lock", "_send_lock", "_message_publication_lock", "_config_lock",
              "config_lock", "_acceptance_writer_lock", "_supervisor_lifecycle_lock",
              "_powershell_selection_lock", "coverage_transaction_lock", "coverage_handoff_lock",
-             "_waiting_lock", "_awaiting_lock", "_lead_loop_lease_lock"}
+             "_waiting_lock", "_awaiting_lock", "_lead_loop_lease_lock",
+             "_operation_lock", "_operation_turn"}  # #171: the two ways to take the operation lock (rank 100)
     found = Counter()
     root = Path(module.__file__).parent
     for path in root.rglob("*.py"):
