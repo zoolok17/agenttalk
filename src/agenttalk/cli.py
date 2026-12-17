@@ -16219,6 +16219,7 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
     cadence_hook = None
     if lead_loop and not one_shot_request_id:
         from . import lead_loop_cadence as _cad
+        from .wrapper import draft_proof
         cadence_refusals: list[str] = []  # why the last cadence turn was refused, for the controller's notice (#714)
         cadence_drive = wrapper_run.make_cadence_drive(
             store, agent, cli, state, base_argv, sender=sender,
@@ -16233,6 +16234,7 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
             lease_lost_exceptions=(_LeadLoopLeaseLost,),
             wrapper_generation=wrapper_generation, health_writer=health_writer,
             on_refused=cadence_refusals.append)
+        cadence_drive = draft_proof.proving(store, agent, cadence_drive)
         cadence_health = _cadence_health_notifier(store, agent)
 
         def _cadence() -> "wloop.CadenceResult":

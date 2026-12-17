@@ -120,6 +120,44 @@ def test_m2_good_status_draft_is_offered(tmp_path):
     j.offered(j.next(), GOOD)
 
 
+@pytest.mark.parametrize("successful", [False, True], ids=["refused", "successful"])
+def test_cadence_draft_proof(tmp_path, monkeypatch, successful):
+    from agenttalk import lead_loop_cadence as cad, store as store_mod
+    from agenttalk.wrapper import draft_proof, run
+
+    j = Journey(tmp_path)
+    j.store.set_managed_lead_loop(AGENT)
+    monkeypatch.setattr(store_mod, "_process_liveness", lambda pid: store_mod.PROC_ALIVE)
+    monkeypatch.setattr(cad, "cadence_due", lambda *a, **k: True)
+    monkeypatch.setattr(cad, "build_cadence_snapshot", lambda *a, **k: {})
+    monkeypatch.setattr(cad, "cadence_actionable", lambda *a, **k: [{"type": "test"}])
+    monkeypatch.setattr(cad, "snapshot_for_prompt", lambda snap: snap)
+
+    def cadence_drive(*args):
+        j.write(GOOD if successful else REFUSED)
+        return successful
+
+    monkeypatch.setattr(run, "make_cadence_drive", lambda *a, **k: cadence_drive)
+
+    def capture(store, agent, drive, **kw):
+        hook = kw["cadence"]
+        if successful:
+            assert hook().ok
+        else:
+            # A successful ordinary turn overlaps the refused cadence turn.
+            draft_proof.proving(store, agent, lambda _: hook() and True)({})
+        return 0
+
+    monkeypatch.setattr(loop, "run_loop", capture)
+    cli._wrap_loop_mode(j.store, AGENT, cli="codex", base_argv=["python", "-c", "pass"],
+                        sender=AGENT, min_interval=5.0, render=False, lead_loop=True)
+    monkeypatch.undo()
+    if successful:
+        j.offered(j.next(), GOOD)
+    else:
+        j.lead(j.next(), REFUSED)
+
+
 @pytest.mark.parametrize("failure", ["crash", "raise"])
 def test_m3_crash_or_raise_after_write_goes_to_lead(tmp_path, failure):
     j = Journey(tmp_path)
