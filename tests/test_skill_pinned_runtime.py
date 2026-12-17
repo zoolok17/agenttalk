@@ -166,12 +166,12 @@ def test_installed_copies_carry_the_rule_and_match_the_bundled_files(tmp_path) -
 
 
 def test_the_changelog_entry_says_only_what_the_change_does() -> None:
-    changelog = " ".join((ROOT / "CHANGELOG.md").read_text(encoding="utf-8").split())
-    unreleased = changelog[changelog.index("## [Unreleased]") : changelog.index("## [0.105.0]")]
-    match = re.search(r"pinned runtime", unreleased)
-    assert match and "when there is one" in unreleased[max(0, match.start() - 200) : match.end() + 200]
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    release = " ".join(changelog.split("\n## [0.106.0]", 1)[1].split("\n## [", 1)[0].split())
+    match = re.search(r"pinned runtime", release)
+    assert match and "when there is one" in release[max(0, match.start() - 200) : match.end() + 200]
     for promise in ("same version", "never an older install", "prevents older client", "never an older client"):
-        assert promise not in unreleased.lower(), promise
+        assert promise not in release.lower(), promise
 
 
 # ------------------------------------------------------- equivalent spellings (codex-dev's probes)
@@ -1105,3 +1105,18 @@ def test_pinned_rule_and_its_prohibition_match_in_both_runtime_forms(command, is
     rule = f"When AGENTTALK_PY is set, run `{invocation}`; otherwise use your manual."
     assert sc._states_pinned_rule(rule)
     assert not sc._states_pinned_rule(rule.replace("; otherwise", "; do not use it; otherwise"))
+
+
+def test_later_changelog_entry_does_not_change_this_release_check(monkeypatch) -> None:
+    original = Path.read_text
+
+    def with_later_entry(path, *args, **kwargs):
+        text = original(path, *args, **kwargs)
+        if path.name == "CHANGELOG.md":
+            text = text.replace(
+                "\n## [0.106.0]", '\n## [999.0.0]\n- **pinned runtime** same version\n\n## [0.106.0]', 1
+            )
+        return text
+
+    monkeypatch.setattr(Path, "read_text", with_later_entry)
+    test_the_changelog_entry_says_only_what_the_change_does()

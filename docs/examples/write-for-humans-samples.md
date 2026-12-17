@@ -421,7 +421,7 @@ Serve the same cached `SnapshotService` `/api/state` already reads from for `/ap
 - [x] Full targeted Python suite passes (269 passed)
 - [x] Client-side data-layer suite passes (50/50)
 - [x] Real headless Edge + real-store-copy harness re-run on final code: all three signals (memory/handles/threads) bounded over 10 minutes
-- [x] CHANGELOG `[Unreleased] -> ### Fixed` entry reflects the final design
+- [x] `changelog.d/` entry file reflects the final design
 - [x] Confirmation read: GO (all four P2s closed, enumeration table traced and found complete)
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
@@ -668,6 +668,6 @@ an independent review.
 - **Test plan:**
   - failing-first tests for each design iteration;
   - the real-browser harness re-run on the final code;
-  - the CHANGELOG `[Unreleased]` `### Fixed` entry reflects the final design;
+  - the `changelog.d/` entry file reflects the final design;
   - confirmation read: GO, with all four P2s closed and the enumeration table
     traced complete.
