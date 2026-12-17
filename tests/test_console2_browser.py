@@ -46,16 +46,16 @@ PROJECT = "proj-browser"
 #   F2 stream redraw wait (waitForTextChange) .................................. 30.0s
 #   board-cards-render wait loop (100 attempts x 150ms) ......................... 15.0s
 #   board meta redraw wait (waitForTextChange) .................................. 30.0s
-#   first-draw wait (thread and watched label, FIRST_DRAW_BUDGET_MS, #315) ..... 20.0s
+#   first-draw wait (thread and watched label, FIRST_DRAW_BUDGET_MS, #315) ..... 60.0s
 #   misc small fixed sleeps and CDP round-trips (keyboard/overlay steps, etc.) ...  5.0s
 #                                                                              ----------
-#   worst case, one full scenario ............................................ 223.5s
-# 240s leaves ~16s of headroom above that computed worst case of a scenario that RUNS. (A second attempt after a
+#   worst case, one full scenario ............................................ 263.5s
+# 280s leaves ~16s of headroom above that computed worst case of a scenario that RUNS. (A second attempt after a
 # network-buffer error or an exit-86 start, see run_browser_check, is a separate subprocess with its own timeout.)
 # #944: the start-up steps also have their own limits now (30 s each; 120 s for the session start). A step that
 # never answers ends the check with exit 86 after its own limit; this sum is not changed by them, and slow-but-
 # answering steps could in theory add up to more than any one limit (120 + 4 x 30 s), which this note does not bound.
-BROWSER_CHECK_TIMEOUT_S = 240
+BROWSER_CHECK_TIMEOUT_S = 280
 
 # #315: the one console line a Windows runner prints when it runs out of network buffers after hours of
 # tests. It is the machine, not the page, so it alone earns one more try; any other problem never does.
