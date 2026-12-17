@@ -1,0 +1,1 @@
+- **A send can wait longer before it fails (#171), so a brief disk pause or busy store does not stop it too soon.** There is no queue, so with eight senders that never pause and very slow turns, a send can still give up.
