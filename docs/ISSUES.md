@@ -330,7 +330,7 @@ typically post-sleep or cross-session).
 
 ## P2 · PLANNED — CI test-suite timing flakiness (systematic hardening pass) (2026-07-06)
 
-**What.** The CI matrix (3.10–3.13 × win/mac/ubuntu) intermittently reddens on
+**What.** In July 2026, the CI matrix (3.10–3.13 × win/mac/ubuntu) intermittently failed on
 **timing-sensitive tests** that assume thread scheduling / async-write ordering. On a
 single loaded runner cell an assertion can observe fewer events (or an un-flushed
 buffer) than expected, while every other cell + the local 3.10/3.14 gate pass. Two

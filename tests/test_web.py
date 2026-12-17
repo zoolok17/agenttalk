@@ -4328,6 +4328,9 @@ if (mq._listeners.length !== 1) {
 
 
 def test_console_agent_state_info_uses_fresh_unwrapped_heartbeat(tmp_path: Path) -> None:
+    if shutil.which("node") is None:
+        pytest.skip("node is required for console timestamp test")
+
     console_js = Path(web.__file__).with_name("web_static") / "console.js"
     src = console_js.read_text(encoding="utf-8")
     marker = "  // ------------------------------------------------------------ loops\n"

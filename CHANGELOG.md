@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Pull requests test one Python version instead of four (#1103).** Code changes run on Python 3.14 on Linux,
+  Windows and macOS, from source and from the installed wheel. Master and scheduled runs test
+  Python 3.10 through 3.14. A failure specific to 3.10–3.13 now shows up on master after merge.
+
 - **Lesson lookup guidance now distinguishes hints from findings (#1023).** The wrapper's turn text and both listen skills say a hint is not a finding, so one retry remains available, and ask for a trial self-report line; `knowledge.unverified_lessons=hidden` opts out of hints, mixed search JSON may add `unverified_count`, and lead-routine status JSON may add `unverified_lessons_over_day`.
 
 - **Windows gate jobs have more room to finish (#1070).** Each package mode now runs in five
@@ -37,9 +41,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the wrapper restarts even if the damage is still there (the marker warning behaves the same); a seat that always
   answers by command keeps it until then.
 
+- **Windows test jobs can compress the same package differently (#1103).** The CI summary now compares
+  the files inside each wheel, including their names, order and permissions. Different compression
+  alone passes. Each job still records the exact wheel file it tested.
+
 - **A damaged knowledge-area list no longer stops the lead's status command (#1093).** Before, if the team's domain list file had been edited by hand into an unusable state (for example an owner name with a space, a list where one word belongs, or extremely deep nesting), `agenttalk lead-routine status` stopped with an error and showed nothing, because the unverified-lesson count added in #1023 could not be worked out. Now it shows the lead's routine record as before, plus one short line saying the lesson count is unavailable and why. Other commands that read the domain list behave as before.
 
 - **A damaged lane record is kept intact during delivery recovery (#996).** Before, a late change to its ID could be silently undone or move delivery evidence. Now the operation refuses the damaged record before changing it or moving the evidence, so a person can repair the record and retry.
+
+- **The gateway recognises its own scheduled task when `USERDOMAIN` is not set (#1077).** Before, to name the
+  Windows account that owns the task, the gateway used `USERDOMAIN` and `USERNAME`, and wrote `.\<user>` when
+  `USERDOMAIN` was missing, for example when a launcher passed only a short list of settings. Windows cannot turn
+  that name into an account, so gateway start and status could treat the product's own task as someone else's. Now,
+  on Windows, when `USERDOMAIN` is missing or empty, the gateway asks Windows which account it runs as, which is
+  right for a local and a domain account alike. If that question cannot be asked or gets no answer (for example the Windows
+  library that answers it cannot be loaded), the gateway uses the bare user name, which Windows looks up itself.
+  Whenever `USERDOMAIN` is missing or empty, the task counts as the product's own only when Windows can give the
+  account id (SID) of both names and they are equal; equal-looking names alone are not enough, and an unknown id
+  means "not ours". `gateway status` now compares the saved owner by account id too, so the same account written
+  differently (for example in other letter case, or saved without `USERDOMAIN` and read with it) is accepted. It
+  asks Windows for the account ids when the two names differ, or when `USERDOMAIN` is missing or empty; the checks
+  on all other saved details are unchanged. When `USERDOMAIN` is set, the account name is built as before; on other
+  systems nothing changes.
+  Technical: `_current_account` (`GetUserNameExW`, `NameSamCompatible`), `_principal_matches`, `task_xml_matches`
+  and `gateway_status` in `src/agenttalk/ovh_gateway_service.py`; a loader `OSError` or a missing entry point
+  (`AttributeError`) takes the bare-name fallback.
+
+- **A seat whose output agenttalk cannot read now says so, and the brief's manual route no longer treats a growing
+  log as proof that a seat works (#1004).** Before, a wrapped turn whose assistant printed nothing agenttalk
+  recognised left an empty log and no explanation, and the manual route of the setup brief told the lead to judge
+  a seat stuck or working by whether its log kept growing. Now the wrapper writes one line to the seat's error log
+  the first time a turn ends with no recognised events, naming the assistant and asking to check that its version
+  is supported; a failure to write that line never ends the turn. The manual route says what the wizard already
+  said: `status` shows that a seat is alive, and a fresh question answered under its name shows that it works.
+  Technical: `make_drive` in `src/agenttalk/wrapper/run.py`; tests in `tests/test_wrapper_log_1004.py`.
+
+- **Two Windows tests no longer fail on a slow start or a short list of settings (#1075).** Before, one test gave a
+  starting child process only 5 seconds, which a busy or freshly started Windows machine can miss, and the gateway
+  test built the expected owner of the scheduled task from `USERDOMAIN`, which is not always set. Now the child gets
+  the same start-up allowance as the other tests, and the expected owner comes from Windows itself (`whoami`). A
+  separate test still checks the default account when `USERDOMAIN` is missing. Nothing changes for users; only the
+  tests changed. Technical: `tests/test_checkpoint.py`, `tests/test_ovh_gateway_service.py`.
+
+- **The console heartbeat test skips when Node.js is not installed (#1046).** Before, on a machine without `node`,
+  that one test failed while its neighbouring console tests skipped. Now it skips too, with the reason. Nothing changes
+  for users; only the test changed. Technical: `tests/test_web.py`.
+
+- **A failing test no longer prints the values of your environment settings when it shows the environment (#1097).**
+  Before, a test failure that displayed the live environment printed every setting with its value, which could
+  expose a secret in a test log. Now it shows only the names. This covers the case seen in a real log; a copy of the
+  environment, lists made from it (such as `list(os.environ.items())`), a comparison with another dictionary, values
+  a test prints itself and the document-read guard's own message are not covered. Nothing changes for users; only the test setup changed. Technical: `pytest_configure` and
+  `pytest_unconfigure` in `tests/conftest.py`; test in `tests/test_environment_names.py`.
 
 - **Completed work-tagged tasks need a fresh request id when asked again (#1069).** Before, asking the same member
   again with the same id left the board and threads in conflict. Now the send is refused; send a new task with a fresh
@@ -67,7 +120,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that were already ambiguous are not changed: they now also show a warning in `agenttalk threads`, and get no further
   copies.
 
+- **A Codex seat that is out of allowance now waits instead of losing its tasks, and resolving a dead letter no
+  longer makes new ones (#879, safety part).** Before, the wrapper did not understand Codex's message "You've hit
+  your usage limit.", in any of the wordings Codex uses for its different plans (the README lists them): it
+  retried quickly, gave up, and moved one task after the other to the dead letters. Now the task stays first in the
+  queue, you get one notice for the whole wait, and the seat tries again after 15 minutes, then 30, then every 60,
+  until it works. A restart does not make it try sooner, and
+  `AGENTTALK_STOP_RETRIES_AT_LIMIT=0` switches the wait off. Also before, when a seat could not read the note that
+  says "this dead letter is resolved", that note became a dead letter itself. Now the seat moves past it and writes
+  one line to its error log. It does so only when the note matches the saved decision exactly and the file with the
+  saved decisions has no damaged line; any other message is handled as before. During a long provider outage you
+  still get the usual notice, also when such a note is first in the queue. A Codex error with a wording that is not in
+  the list leaves one line in the seat's error log: a short check code and the length of the text, and no word of
+  it. The exact sentence has to be taken from Codex's public source or from the seat's Codex session file. Not
+  included yet: showing when the allowance comes back, naming Codex on the screens, and an outer limit for the
+  wait. One-time launches, and seats whose policy enforces replies, do not wait.
+
 - **A partial broadcast resumes the right batch (#1053).** Before, a partly sent review request after a cancelled task could be reported complete, leaving its missing copies unsent. Now the one live incomplete batch resumes; if more than one has missing active recipients, resume refuses and sends nothing. With a cancelled incomplete task or review request and no live batch under the id, resume now refuses with exit 3 instead of re-sending an earlier question copy. A complete live batch still reports exit 0 even if a cancelled partial question shares its id.
+
+- **Ordinary sends hold the publication lock for less time (#171, #1114).** A send reads old message files before taking the lock, then normally checks every stored message again with the current settings and asks for each file's size and time under the lock. In measurements with about 2,000 messages the time under the lock fell from 672 to 184 ms; with 10,000 it fell from 3.261 to 0.857 seconds. A single sender without competition took longer, from 681 to 876 ms with about 2,000 messages. Messages overtaken while waiting are given a later number so a reader does not miss them. This protects ordinary message numbers among updated senders, and a future-dated message file pushes later numbers into the future. A file changed or briefly unreadable during the early read may need another read under the lock. If an outside program rewrites a message in place with the same size and puts its old times back between the start of a send and its lock, that send may not see the change; the next send reads it. The wrapper's existing record of an already indexed message is not revised by that later read. Task answers, review results, broadcast copies, replacement tasks and requeues can still read old messages while holding it (#1105), so a waiting sender can still time out behind those operations. A send into a store containing a message that is not valid text (UTF-8) still stops without publishing; damage after the early check may be found only by later readers.
 
 - **A wrapper whose standard error pipe was closed exits with its own exit code again (#1050).** Before, when the
   wrapper's standard error was a pipe whose reader had gone, one ordinary diagnostic line was enough to make the

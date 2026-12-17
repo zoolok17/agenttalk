@@ -351,6 +351,7 @@ def _whole_leg_artifact(manifest: dict, leg: str, *, status: str = "pass") -> di
                 "path": str((Path.cwd() / "dist" / "agenttalk.whl").resolve()),
                 "filename": "agenttalk.whl",
                 "sha256": "7" * 64,
+                "content_sha256": "a" * 64,
                 "size_bytes": 1,
             },
             **(
@@ -499,9 +500,9 @@ def test_manifest_declares_real_ci_matrix_separately_from_local_interpreters() -
     assert dev_gate.expected_ci_legs(manifest, "release") == [
         f"{os_name}/{python}"
         for os_name in ("linux", "windows", "macos")
-        for python in ("3.10", "3.11", "3.12", "3.13")
+        for python in ("3.10", "3.11", "3.12", "3.13", "3.14")
     ]
-    assert manifest["profiles"]["release"]["ci"]["canonical_static_leg"] == "linux/3.12"
+    assert manifest["profiles"]["release"]["ci"]["canonical_static_leg"] == "linux/3.14"
 
 
 @pytest.mark.parametrize(
@@ -509,7 +510,8 @@ def test_manifest_declares_real_ci_matrix_separately_from_local_interpreters() -
     [
         lambda data: data.update({"unknown": True}),
         lambda data: data["profiles"]["release"]["ci"].update({"python_minors": ["3.10"]}),
-        lambda data: data["profiles"]["release"]["ci"].update({"canonical_static_leg": "linux/3.14"}),
+        lambda data: data["profiles"]["release"]["ci"].update({"canonical_static_leg": "linux/3.12"}),
+        lambda data: data["profiles"]["release"]["ci"].update({"pull_request_python_minors": ["3.12"]}),
         lambda data: data["checks"].pop("semgrep"),
         lambda data: data.update({"ci_native_exceptions": []}),
         lambda data: data["checks"]["pytest"].update({"paths": ["tests/test_dev_gate.py"]}),
@@ -761,14 +763,14 @@ def test_required_check_ids_expand_source_and_wheel_and_static_only_on_canonical
     manifest = dev_gate.validate_manifest(_manifest())
 
     canonical = dev_gate.required_check_ids(
-        manifest, "release", execution_scope="ci-leg", ci_leg="linux/3.12"
+        manifest, "release", execution_scope="ci-leg", ci_leg="linux/3.14"
     )
     ordinary = dev_gate.required_check_ids(
         manifest, "release", execution_scope="ci-leg", ci_leg="windows/3.10"
     )
 
-    assert "pytest-source-py312" in canonical
-    assert "pytest-wheel-py312" in canonical
+    assert "pytest-source-py314" in canonical
+    assert "pytest-wheel-py314" in canonical
     assert "semgrep" in canonical and "zizmor" in canonical and "pip-audit" in canonical
     assert "semgrep" not in ordinary and "zizmor" not in ordinary and "pip-audit" not in ordinary
 
@@ -817,7 +819,7 @@ def test_passing_leg_requires_every_supporting_proof(mutate) -> None:
 
 def test_canonical_leg_requires_live_security_input_evidence() -> None:
     manifest = dev_gate.validate_manifest(_manifest())
-    artifact = _leg_artifact(manifest, "linux/3.12")
+    artifact = _leg_artifact(manifest, "linux/3.14")
     artifact["external_inputs"] = []
 
     with pytest.raises(dev_gate.GateBlock, match="external"):
@@ -875,7 +877,7 @@ def test_import_provenance_rejects_parent_traversal() -> None:
 
 def test_canonical_external_input_types_cannot_crash_validation() -> None:
     manifest = dev_gate.validate_manifest(_manifest())
-    artifact = _leg_artifact(manifest, "linux/3.12")
+    artifact = _leg_artifact(manifest, "linux/3.14")
     artifact["external_inputs"][0]["check_id"] = []
 
     with pytest.raises(dev_gate.GateBlock):
@@ -890,7 +892,7 @@ def test_aggregate_requires_exact_unique_matrix_and_common_binding(tmp_path: Pat
     aggregate = dev_gate.aggregate_leg_artifacts(manifest, "release", artifacts, binding)
     assert aggregate["complete"] is True
     assert aggregate["verdict"] == "pass"
-    assert len(aggregate["legs"]) == 56  # 2 Linux, 10 Windows and 2 macOS parts per Python version
+    assert len(aggregate["legs"]) == 70  # 2 Linux, 10 Windows and 2 macOS parts per Python version
 
     with pytest.raises(dev_gate.GateBlock, match="missing"):
         dev_gate.aggregate_leg_artifacts(manifest, "release", artifacts[:-1], binding)
@@ -998,7 +1000,7 @@ def test_parse_cli_leg_rejects_unknown_os_or_unpinned_python() -> None:
     with pytest.raises(dev_gate.GateBlock):
         dev_gate.parse_ci_leg("freebsd/3.10", manifest, "release")
     with pytest.raises(dev_gate.GateBlock):
-        dev_gate.parse_ci_leg("linux/3.14", manifest, "release")
+        dev_gate.parse_ci_leg("linux/3.15", manifest, "release")
 
 
 def test_base_environment_scrubs_import_and_environment_contamination(

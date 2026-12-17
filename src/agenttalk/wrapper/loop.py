@@ -17,6 +17,7 @@ from __future__ import annotations
 import math
 import os
 import secrets
+import sys
 import time
 import uuid
 from collections.abc import Callable
@@ -24,6 +25,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
+from agenttalk import attention
 from agenttalk import printed_commands as pc
 from agenttalk import reply_transport
 from agenttalk.store import LockContention
@@ -1311,6 +1313,16 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         (built by the caller) already names its path."""
         nonlocal last_hb, fail_sleep
         rec = store.attempt_record(agent, record.get("id")) or {}
+        resolve_note = attention.is_recorded_resolve_note(store, agent, record)
+
+        def _put_aside() -> None:
+            if resolve_note:                  # its decision is saved: move past it, never a new dead letter
+                recv_api.commit(store, agent, record)
+                store.clear_attempt(agent, record.get("id"))
+            else:
+                store.dead_letter(agent, record, reason=reason, failure_class=failure_class,
+                                  at=now_iso(), child_output_tail=child_output_tail)
+
         _guard_advance()                      # dead-letter ADVANCES the cursor - verify
         #                                       lease ownership first (lead-loop), else a
         #                                       lost-lease controller could dispose unguarded
@@ -1318,14 +1330,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             authority = commit_gate.validate_no_admission_authority(
                 record,
                 legacy_gate_resolution,
-                side_effect=lambda: store.dead_letter(
-                    agent,
-                    record,
-                    reason=reason,
-                    failure_class=failure_class,
-                    at=now_iso(),
-                    child_output_tail=child_output_tail,
-                ),
+                side_effect=_put_aside,
             )
             if not authority.allows_legacy_commit:
                 stamp()
@@ -1336,20 +1341,20 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 fail_sleep = min(max_idle_interval, fail_sleep * 2.0)
                 return
         else:
-            store.dead_letter(
-                agent,
-                record,
-                reason=reason,
-                failure_class=failure_class,
-                at=now_iso(),
-                child_output_tail=child_output_tail,
-            )
+            _put_aside()
         if not recv_api.consume_boundary_complete(store, agent, record):
             stamp()
             sleep(fail_sleep)
             fail_sleep = min(max_idle_interval, fail_sleep * 2.0)
             return
-        _disposed(record, site="dead_letter", dead_lettered=True, attempts=_safe_int(rec.get("attempts_started")))
+        if resolve_note:
+            try:
+                sys.stderr.write(f"agenttalk wrap: {agent} could not read the note that dead letter "
+                                 f"{pc.meta_text(record['meta']['dead_letter_msg_id'])} is resolved; skipped it\n")
+            except (OSError, ValueError, AttributeError):
+                pass
+        _disposed(record, site="dead_letter", dead_lettered=not resolve_note,
+                  attempts=_safe_int(rec.get("attempts_started")))
         # cold-review FIX 6: the head is durably disposed - GC any <id>.interrupted.md
         # preserved-progress sibling now, so it cannot outlive the head it was
         # recovered for (nothing else ever removes it once a head is dead-lettered).
@@ -1362,7 +1367,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                     preserved.unlink(missing_ok=True)
                 except OSError:
                     pass
-        if on_runtime_dead_letter is not None:
+        if on_runtime_dead_letter is not None and not resolve_note:
             on_runtime_dead_letter(record)
         _runtime_idle()
         stamp()                               # DL is progress (bypasses drive's stamp)
@@ -1370,7 +1375,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             on_health_idle()
         last_hb = clock()
         fail_sleep = idle_interval
-        if on_dead_letter is not None:
+        if on_dead_letter is not None and not resolve_note:
             # The disposal already SUCCEEDED (bytes in the sink, cursor advanced) and progress
             # is stamped above; a raising notice callback must not crash the loop and leave it
             # stuck - doctor surfaces the sink regardless (no-silent-disposal). Swallow + return.
@@ -1389,6 +1394,9 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         liaison/lead resolved) is retried on subsequent polls so it fires once the operator
         configures a target (codex P2); meanwhile doctor surfaces it LOUD. A routed notice
         latches escalation_routed and never re-sends."""
+        if (failure_class not in (CLASS_CONFIG_BLOCKED, CLASS_INFRA)      # these keep the seat stuck: say so
+                and attention.is_recorded_resolve_note(store, agent, record)):
+            return                                    # about to be skipped; it only repeats a saved decision
         rec = store.attempt_record(agent, record.get("id")) or {}
         if rec.get("escalation_routed") or (rec.get("escalated") and not retry_unrouted):
             return                                    # already routed -> done (deduped)
