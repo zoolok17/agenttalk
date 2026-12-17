@@ -1775,6 +1775,11 @@ def _acceptance_writer_lock(store, *, timeout: float):
             held.remove(key)
 
 
+def holds_writer_lock() -> bool:
+    """True while this thread holds a store's shared writer lock."""
+    return bool(getattr(_writer_locks, "held", None))
+
+
 @contextlib.contextmanager
 def _close_update_lock(store, close_id: str, *, timeout: float):
     if _writer_key(store) in getattr(_writer_locks, "config", set()):
