@@ -135,8 +135,7 @@ def evaluate(condition: str, outcomes: dict[str, str], cancelled: bool) -> bool:
 
 def test_the_leg_has_the_gate_the_first_upload_the_wait_the_second_upload_and_the_final_check_in_order() -> None:
     ids = [field(block, "id") for block in steps()]
-    assert [i for i in ids if i] == ["gate", "upload_1", "upload_wait", "upload_2", "upload_check"]
-    assert len({field(block, "id") for block in steps() if field(block, "id")}) == 5
+    assert [i for i in ids if i] == ["gate", "package", "upload_1", "upload_wait", "upload_2", "upload_check"]
 
 
 def test_the_gate_runs_once_and_is_never_forgiven() -> None:
@@ -144,7 +143,10 @@ def test_the_gate_runs_once_and_is_never_forgiven() -> None:
     assert field(gate, "continue-on-error") is None and field(gate, "if") is None
     assert "python -I -m agenttalk dev-gate" in gate and "--profile release" in gate
     assert "--evidence" in gate and "dev-gate-evidence.json" in gate
-    assert sum(block.count("agenttalk dev-gate") for block in steps()) == 1  # no rerun, anywhere in the leg
+    package = step_by_id("package")
+    assert "--part package" in package and "dev-gate-evidence/package/dev-gate-evidence.json" in package
+    assert [block for block in steps() if "agenttalk dev-gate" in block] == [gate, package]
+    assert sum(block.count("agenttalk dev-gate") for block in steps()) == 2  # neither part is retried
     job = leg_job()
     assert not re.search(r"(?m)^    continue-on-error:", job)  # not forgiven at job level either
     forgiving = [step_name(block) for block in steps() if field(block, "continue-on-error")]
@@ -187,7 +189,8 @@ def test_the_final_check_runs_whatever_happened_and_cannot_be_forgiven() -> None
     env = inputs_of_env(check)
     # the OUTCOME of each attempt (what the action did), never its conclusion (which a forgiven failure turns green)
     assert env == {
-        "GATE": "${{ steps.gate.outcome }}",
+        "GATE": ("${{ matrix.os.package && steps.gate.outcome == 'success' "
+                 "&& steps.package.outcome || steps.gate.outcome }}"),
         "UPLOAD_1": "${{ steps.upload_1.outcome }}",
         "UPLOAD_2": "${{ steps.upload_2.outcome }}",
     }

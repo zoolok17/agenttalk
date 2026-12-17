@@ -47,7 +47,9 @@ def test_dev_gate_reference_tracks_the_committed_authority_split() -> None:
     assert "Python 3.10 and 3.14" in reference
     assert "Python 3.10 through 3.14" in reference
     flat = " ".join(reference.split())
-    assert "one for each part of each Linux, Windows and macOS leg, 14 on a PR and 70 on master" in flat
+    assert profile["ci"]["pull_request_suite"] == "source"
+    assert "10 results on a PR and 70 on master" in flat
+    assert "both suites in 14 jobs" in flat
     assert "`linux/3.14`" in reference
 
 
