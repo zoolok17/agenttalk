@@ -390,20 +390,20 @@ test('A9: a start gets a new private folder; one that exists is refused', () => 
 test('A10: the browser is waited for with a time limit, asked politely first and forced after', async () => {
   const slept = [];
   const sleepFn = async (ms) => { slept.push(ms); };
-  const quick = { exited: false, kills: [], kill(sig) { this.kills.push(sig || 'TERM'); this.exited = true; } };
+  const quick = { exited: false, kills: [], kill(sig) { this.kills.push(sig || 'TERM'); this.exited = true; return true; } };
   assert.equal(await stopBrowser(quick, () => quick.exited, { sleepFn }), true);
   assert.deepEqual(quick.kills, ['TERM']);
-  const stubborn = { exited: false, kills: [], kill(sig) { this.kills.push(sig || 'TERM'); if (sig === 'SIGKILL') this.exited = true; } };
+  const stubborn = { exited: false, kills: [], kill(sig) { this.kills.push(sig || 'TERM'); if (sig === 'SIGKILL') this.exited = true; return true; } };
   assert.equal(await stopBrowser(stubborn, () => stubborn.exited, { sleepFn, graceMs: 300, killMs: 300, stepMs: 100 }), true);
   assert.deepEqual(stubborn.kills, ['TERM', 'SIGKILL']);
-  const never = { kills: [], kill(sig) { this.kills.push(sig || 'TERM'); } };
+  const never = { kills: [], kill(sig) { this.kills.push(sig || 'TERM'); return true; } };
   assert.equal(await stopBrowser(never, () => false, { sleepFn, graceMs: 300, killMs: 300, stepMs: 100 }), false);
   // asked to quit by itself first: no outside kill needed when it goes
   const polite = { exited: false, kills: [], kill(sig) { this.kills.push(sig || 'TERM'); } };
   assert.equal(await stopBrowser(polite, () => polite.exited, { sleepFn, askToQuit: async () => { polite.exited = true; return true; } }), true);
   assert.deepEqual(polite.kills, []);
   // asked, but it did not go: ended from outside; a failing ask does not matter
-  const deaf = { exited: false, kills: [], kill(sig) { this.kills.push(sig || 'TERM'); this.exited = true; } };
+  const deaf = { exited: false, kills: [], kill(sig) { this.kills.push(sig || 'TERM'); this.exited = true; return true; } };
   assert.equal(await stopBrowser(deaf, () => deaf.exited, { sleepFn, graceMs: 200, stepMs: 100, askToQuit: async () => { throw new Error('no socket'); } }), true);
   assert.deepEqual(deaf.kills, ['TERM']);
   // A start program that handed over to a browser and ended by itself, before it was asked: no confirmation, and nothing
@@ -423,6 +423,27 @@ test('A10: the browser is waited for with a time limit, asked politely first and
   // the request was sent, then it ended: confirmed
   const sent = { exited: false, kills: [], kill() {} };
   assert.equal(await stopBrowser(sent, () => sent.exited, { sleepFn: async () => { sent.exited = true; }, askToQuit: async () => true }), true);
+});
+
+// An end counts only when some stop request really went out (the quit request, or a signal that returned true) AND the
+// browser then ended; a later failure keeps an earlier success. [name, ask, TERM, KILL, when it ends]
+test('A10b: an end is confirmed only after a stop request was really sent, whichever way it went', async () => {
+  const cases = [
+    ['gone', false, false, false, 'start'], ['opening', 'throw', false, false, 'ask'], ['waiting', 'throw', false, false, 1],
+    ['no session', false, false, false, 1], ['sent', true, false, false, 1], ['normal TERM', false, true, false, 3],
+    ['normal KILL', false, false, true, 5], ['TERM refused', false, false, false, 3], ['TERM throws', 'throw', 'throw', false, 3],
+    ['KILL refused', 'throw', false, false, 5], ['KILL throws', false, false, 'throw', 5], ['sent first', true, false, false, 5],
+    ['TERM sent first', false, true, false, 5], ['never', true, true, true, 99],
+  ];
+  for (const [name, ask, term, kill, when] of cases) {
+    let exit = when === 'start', sent = false, polls = 0;
+    const attempt = (result) => { if (result === 'throw') throw new Error(name); if (result === true) sent = true; return result; };
+    const child = { kill(sig = 'TERM') { return attempt(sig === 'TERM' ? term : kill); } };
+    const confirmed = await stopBrowser(child, () => exit, {
+      askToQuit: async () => { if (when === 'ask') exit = true; return attempt(ask); },
+      sleepFn: async () => { if (++polls === when) exit = true; }, graceMs: 2, killMs: 2, stepMs: 1 });
+    assert.equal(confirmed, sent && exit, name);
+  }
 });
 
 test('A11: exactly one blank page must be open, and it must be the chosen one, before the first page is driven', () => {

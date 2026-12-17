@@ -279,18 +279,18 @@ export function makePrivateProfile(fsMod, profile) {
 // signal went out. `askToQuit` returns true only when the request really was sent.
 export async function stopBrowser(child, hasExited, { askToQuit, sleepFn = sleep, graceMs = 8000, killMs = 3000, stepMs = 100 } = {}) {
   if (hasExited()) return false;
-  let asked = false;
+  let sent = false;   // some stop request really went out: the quit request, or a signal that returned true
   if (askToQuit) {
-    try { asked = (await askToQuit()) === true; } catch (e) { /* then it is ended from outside below */ }
+    try { sent = (await askToQuit()) === true || sent; } catch (e) { /* then it is ended from outside below */ }
     for (let waited = 0; waited < graceMs && !hasExited(); waited += stepMs) await sleepFn(stepMs);
-    if (hasExited()) return asked;
+    if (hasExited()) return sent;
   }
-  try { child.kill(); } catch (e) { /* already gone */ }
+  try { sent = child.kill() === true || sent; } catch (e) { /* already gone */ }
   for (let waited = 0; waited < graceMs && !hasExited(); waited += stepMs) await sleepFn(stepMs);
-  if (hasExited()) return true;
-  try { child.kill('SIGKILL'); } catch (e) { /* already gone */ }
+  if (hasExited()) return sent;
+  try { sent = child.kill('SIGKILL') === true || sent; } catch (e) { /* already gone */ }
   for (let waited = 0; waited < killMs && !hasExited(); waited += stepMs) await sleepFn(stepMs);
-  return Boolean(hasExited());
+  return Boolean(hasExited()) && sent;
 }
 
 export function parseDevToolsActivePort(text) {
