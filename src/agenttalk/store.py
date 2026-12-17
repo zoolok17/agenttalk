@@ -4047,6 +4047,7 @@ class Store:
         _validate_only: bool = False,
         _reask_audience: list[str] | None = None,
         _single_wait: bool = False,
+        _on_history: Callable[[list[Message]], None] | None = None,  # gets the history read before the lock, for advice
     ) -> Message:
         if not self.initialized():
             raise FileNotFoundError("agenttalk not initialized; run `agenttalk init`.")
@@ -4074,6 +4075,7 @@ class Store:
                     _validate_only=_validate_only,
                     _reask_audience=_reask_audience,
                     _single_wait=_single_wait,
+                    _on_history=_on_history,
                 )
         config_before = os.stat(self.config_path)
         cfg = self.load_config()
@@ -4182,7 +4184,14 @@ class Store:
                 if self.messages_dir.exists() else set()
             )
             prelock_fingerprints = self._message_file_fingerprints()
-            prelock = self.valid_messages()
+            try:
+                prelock = self.valid_messages()
+                if _on_history is not None:
+                    _on_history(prelock)
+            except Exception:
+                if _on_history is None:
+                    raise
+                prelock = self.valid_messages()  # a failed read costs the caller its advice, not yet the send
             prelock_names.intersection_update(getattr(prelock, "read_names", prelock_names))
         msg = Message(
             id=_new_id(),

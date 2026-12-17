@@ -267,7 +267,7 @@ def test_an_operator_answer_to_the_later_member_row_is_refused_as_not_an_escalat
 
 
 UNCHANGED = {  # readers that look only at proposals, escalations or question broadcasts: nothing new for a task
-    "pre-send decision notice": lambda s: cli._owed_decision_notice(s, "beta", "lead", None),
+    "pre-send decision notice": lambda s: cli._owed_decision_notice(s, "beta", "lead", None, s.valid_messages()),
     "pending operator questions": lambda s: threads.pending_operator_questions(s, s.valid_messages()),
     "dead-letter notices": lambda s: cli._pending_dead_letter_notices(s, agent="lead", msg_id="none"),
 }
