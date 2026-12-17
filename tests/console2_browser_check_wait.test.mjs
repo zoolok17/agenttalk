@@ -400,7 +400,7 @@ test('A10: the browser is waited for with a time limit, asked politely first and
   assert.equal(await stopBrowser(never, () => false, { sleepFn, graceMs: 300, killMs: 300, stepMs: 100 }), false);
   // asked to quit by itself first: no outside kill needed when it goes
   const polite = { exited: false, kills: [], kill(sig) { this.kills.push(sig || 'TERM'); } };
-  assert.equal(await stopBrowser(polite, () => polite.exited, { sleepFn, askToQuit: async () => { polite.exited = true; } }), true);
+  assert.equal(await stopBrowser(polite, () => polite.exited, { sleepFn, askToQuit: async () => { polite.exited = true; return true; } }), true);
   assert.deepEqual(polite.kills, []);
   // asked, but it did not go: ended from outside; a failing ask does not matter
   const deaf = { exited: false, kills: [], kill(sig) { this.kills.push(sig || 'TERM'); this.exited = true; } };
@@ -412,6 +412,17 @@ test('A10: the browser is waited for with a time limit, asked politely first and
   let asked = false;
   assert.equal(await stopBrowser(gone, () => true, { sleepFn, askToQuit: async () => { asked = true; } }), false);
   assert.equal(asked, false);
+  // The ask itself fails and the start program ends at that moment, or while it is waited for afterwards: no request and
+  // no stop signal went out, so no confirmation (a retry could start a second browser beside a live first one)
+  const duringAsk = { exited: false, kills: [], kill(sig) { this.kills.push(sig || 'TERM'); } };
+  assert.equal(await stopBrowser(duringAsk, () => duringAsk.exited, { sleepFn, askToQuit: async () => { duringAsk.exited = true; throw new Error('no socket'); } }), false);
+  const duringWait = { exited: false, kills: [], kill(sig) { this.kills.push(sig || 'TERM'); } };
+  let polls = 0;
+  assert.equal(await stopBrowser(duringWait, () => duringWait.exited, { sleepFn: async () => { if (++polls === 2) duringWait.exited = true; }, askToQuit: async () => { throw new Error('no socket'); } }), false);
+  assert.deepEqual([duringAsk.kills, duringWait.kills], [[], []]);
+  // the request was sent, then it ended: confirmed
+  const sent = { exited: false, kills: [], kill() {} };
+  assert.equal(await stopBrowser(sent, () => sent.exited, { sleepFn: async () => { sent.exited = true; }, askToQuit: async () => true }), true);
 });
 
 test('A11: exactly one blank page must be open, and it must be the chosen one, before the first page is driven', () => {

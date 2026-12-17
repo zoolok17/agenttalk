@@ -275,13 +275,15 @@ export function makePrivateProfile(fsMod, profile) {
 // holds or writes the profile folder. A browser that quits by itself first (`askToQuit`, the DevTools way) saves its
 // preferences on the way out, which the caller reads afterwards; only then is it ended from outside. Returns whether it
 // ended AFTER it was asked to: a process that had already ended before that may be a start program that handed over to a
-// browser that still runs, so that is no confirmation.
+// browser that still runs, so that is no confirmation; nor is an end during a failed ask, when no request and no stop
+// signal went out. `askToQuit` returns true only when the request really was sent.
 export async function stopBrowser(child, hasExited, { askToQuit, sleepFn = sleep, graceMs = 8000, killMs = 3000, stepMs = 100 } = {}) {
   if (hasExited()) return false;
+  let asked = false;
   if (askToQuit) {
-    try { await askToQuit(); } catch (e) { /* then it is ended from outside below */ }
+    try { asked = (await askToQuit()) === true; } catch (e) { /* then it is ended from outside below */ }
     for (let waited = 0; waited < graceMs && !hasExited(); waited += stepMs) await sleepFn(stepMs);
-    if (hasExited()) return true;
+    if (hasExited()) return asked;
   }
   try { child.kill(); } catch (e) { /* already gone */ }
   for (let waited = 0; waited < graceMs && !hasExited(); waited += stepMs) await sleepFn(stepMs);
@@ -928,10 +930,11 @@ try {
   // Wait (bounded) until the browser really ended, so nothing still holds the profile folder when the caller reads and
   // deletes it, and only then say so (the last line of the output).
   const askToQuit = async () => {
-    if (!session) return;
+    if (!session) return false;
     const sock = new WebSocket(`ws://127.0.0.1:${session.info.port}${session.info.browserPath}`);
     await new Promise((resolve, reject) => { sock.onopen = resolve; sock.onerror = reject; setTimeout(reject, 3000); });
     sock.send(JSON.stringify({ id: 1, method: 'Browser.close' }));
+    return true;
   };
   browserEnded = await stopBrowser(child, () => childExit !== null, { askToQuit });
   if (browserEnded) process.stdout.write(`\n${ENDED_LINE}\n`);
