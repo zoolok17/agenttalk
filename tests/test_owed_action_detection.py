@@ -3187,7 +3187,7 @@ def test_canonical_terminal_blocks_stale_post_budget_reservation_when_hook_fails
     stale = gate.resolve(record)
     gate.mark_dispatch_result(first, action_attempted=False)
 
-    def fail_eager_index(_store, _message) -> None:
+    def fail_eager_index(_store, _message, **_kwargs) -> None:
         raise OSError("injected projection hook failure")
 
     monkeypatch.setattr(
@@ -4629,12 +4629,12 @@ def test_missed_eager_projection_repairs_in_publication_order(
     original = obligations.note_bus_message
     missed = False
 
-    def miss_first_projection(current_store, message):
+    def miss_first_projection(current_store, message, **kwargs):
         nonlocal missed
         if message.body == "first canonical response" and not missed:
             missed = True
             raise OSError("injected eager projection miss")
-        return original(current_store, message)
+        return original(current_store, message, **kwargs)
 
     monkeypatch.setattr(obligations, "note_bus_message", miss_first_projection)
     message_ids = iter([
@@ -4642,6 +4642,8 @@ def test_missed_eager_projection_repairs_in_publication_order(
         "20990101-000000-000001-BBBB",
     ])
     monkeypatch.setattr("agenttalk.store._new_id", lambda: next(message_ids))
+    # Simulate an older writer that can publish an out-of-order ID.
+    monkeypatch.setattr("agenttalk.store._id_after", lambda _: "20990101-000000-000001-BBBB")
     first = store.send(
         sender="beta",
         recipient="alpha",
@@ -8004,12 +8006,12 @@ def test_pre_drive_retention_repairs_missed_eager_landed_projection(
     answer_id: str | None = None
     missed_projection = False
 
-    def miss_landed_projection(current_store, message):
+    def miss_landed_projection(current_store, message, **kwargs):
         nonlocal missed_projection
         if message.kind == "review-result" and message.sender == "beta":
             missed_projection = True
             raise OSError("injected eager landed-response projection miss")
-        return original_note(current_store, message)
+        return original_note(current_store, message, **kwargs)
 
     def publish_after_admission(record: dict) -> obligations.Resolution:
         nonlocal answer_id
@@ -8340,6 +8342,8 @@ def test_landed_response_uses_publication_order_not_lexical_message_id(
         "20990101-000000-000001-BBBB",
     ])
     monkeypatch.setattr("agenttalk.store._new_id", lambda: next(message_ids))
+    # Simulate an older writer that can publish an out-of-order ID.
+    monkeypatch.setattr("agenttalk.store._id_after", lambda _: "20990101-000000-000001-BBBB")
     inbound = store.send(
         sender="alpha",
         recipient="beta",
@@ -8489,6 +8493,8 @@ def test_intact_order_proves_response_before_later_rescind(
         "20990101-000000-000003-AAAA",
     ])
     monkeypatch.setattr("agenttalk.store._new_id", lambda: next(message_ids))
+    # Simulate an older writer that can publish an out-of-order ID.
+    monkeypatch.setattr("agenttalk.store._id_after", lambda _: "20990101-000000-000003-AAAA")
     inbound = store.send(
         sender="alpha",
         recipient="beta",
@@ -10770,7 +10776,7 @@ def test_explicit_reask_masks_failed_delivery_before_new_admission(
 
     monkeypatch.setattr(
         "agenttalk.wrapper.obligations.note_bus_message",
-        lambda _store, _message: None,
+        lambda _store, _message, **_kwargs: None,
     )
     new_inbound = store.send(
         sender="alpha",
@@ -10822,7 +10828,7 @@ def test_non_owed_or_malformed_reask_cannot_mask_failed_delivery(
     )
     monkeypatch.setattr(
         "agenttalk.wrapper.obligations.note_bus_message",
-        lambda _store, _message: None,
+        lambda _store, _message, **_kwargs: None,
     )
 
     store.send(
@@ -10938,7 +10944,7 @@ def test_canonical_terminal_with_missed_eager_hook_wins_failed_disposition(
     permit.draft_path.write_text("canonical answer", encoding="utf-8")
     monkeypatch.setattr(
         "agenttalk.wrapper.obligations.note_bus_message",
-        lambda _store, _message: None,
+        lambda _store, _message, **_kwargs: None,
     )
     assert cli.main([
         "--root",
