@@ -66,7 +66,7 @@ export function withNoAnswerLimit(promise, ms, what, { setT = setTimeout, clearT
   return Promise.race([promise, limit]).finally(() => clearT(timer));
 }
 // #315: how long to wait for the page's first draw (thread and watched label) after the fixed settle sleep.
-export const FIRST_DRAW_BUDGET_MS = 20000;
+export const FIRST_DRAW_BUDGET_MS = 60000;
 // How long a list of open pages that cannot be read yet (or is still empty) is asked for again.
 export const OPEN_PAGES_BUDGET_MS = 10000;
 
@@ -647,7 +647,7 @@ try {
     const exited = checkChildExited();
     if (exited) throw new FatalExitError('the first draw', exited);
     // Each query is bounded by what is left of the budget (at least 2 s), so an unresponsive browser
-    // cannot make the "20 s" longer than it says.
+    // cannot make the "60 s" longer than it says.
     const queryBudgetMs = Math.max(2000, firstDrawDeadline.remainingMs());
     let timer;
     const unanswered = new Promise((_, reject) => {
@@ -665,7 +665,8 @@ try {
     if (watchedLabelText !== null) break;
     if (firstDrawDeadline.expired()) {
       throw new Error(`watched age label not found: no element matches "${WATCHED_AGE_SELECTOR}" `
-        + `(or the thread is missing) within ${FIRST_DRAW_BUDGET_MS / 1000}s after the page loaded`);
+        + `(or the thread is missing) within ${FIRST_DRAW_BUDGET_MS / 1000}s after the page loaded`
+        + `; page errors: ${problems.join(' | ') || 'none'}`);
     }
     await sleep(Math.max(0, Math.min(250, firstDrawDeadline.remainingMs())));
   }

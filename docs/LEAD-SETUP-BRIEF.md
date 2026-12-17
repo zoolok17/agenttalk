@@ -2278,6 +2278,8 @@ hand out work with `agenttalk task`:
 refused). `read`, `delta` and `sweep` are reviews. An order with no work-item flags is
 also accepted, for work that is not code.
 
+If the project has a `changelog.d/` folder, add an entry file there for a change a user will notice.
+
 Write each order so a reader with no other context can do it:
 
 - **The goal in one sentence**, and why it matters.

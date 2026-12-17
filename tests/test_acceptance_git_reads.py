@@ -1,14 +1,19 @@
 """Git process budget and live-state safety at the real CLI boundary."""
 
+from contextlib import nullcontext
+import os
 import subprocess
+import threading
+import time
 from types import SimpleNamespace
 
 import pytest
 import test_acceptance as fixtures
 
-from agenttalk import acceptance
+from agenttalk import acceptance, acceptance_audit, close
+from agenttalk.store import Store
 from git_launches import ignores_replace_refs, protected_project_read, split_launch
-from test_acceptance import command, git, open_attempt
+from test_acceptance import command, git, open_attempt, publish_hold
 
 case = fixtures.case
 
@@ -266,6 +271,62 @@ def test_project_query_failure_remains_unverified(case, monkeypatch, fault):
     assert error.value.code == "acceptance_project_unverified"
 
 
+@pytest.mark.parametrize("held, limit", [(False, 60), (True, 10)], ids=["unlocked", "locked"])
+@pytest.mark.parametrize("helper", ["project", "audit"])
+@pytest.mark.parametrize("slow", [True, False], ids=["slow", "missing"])
+def test_git_that_is_too_slow_is_named_and_refused(tmp_path, monkeypatch, helper, slow, held, limit):
+    store = Store(tmp_path / "bus")
+    store.init(["lead"])
+    limits = []
+
+    def fail(args, **kwargs):
+        limits.append(kwargs["timeout"])
+        if slow:
+            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+        raise FileNotFoundError("git")
+
+    monkeypatch.setattr(subprocess, "run", fail)
+    lock = close._acceptance_writer_lock(store, timeout=1) if held else nullcontext()
+    with lock, pytest.raises(acceptance.AcceptanceError) as error:
+        if helper == "project":
+            acceptance._project_git(tmp_path, "rev-parse", "HEAD")
+        else:
+            acceptance_audit._git({"locator": str(tmp_path)}, "merge-base", "a", "b")
+    subject = "project" if helper == "project" else "source identity"
+    code = "acceptance_project_unverified" if helper == "project" else "acceptance_cold_missing"
+    assert error.value.code == code
+    assert str(error.value) == f"{subject} Git " + (f"took longer than {limit} s" if slow else "unavailable")
+    assert limits == [limit]
+
+
+def test_only_a_lock_record_of_this_process_shortens_the_git_limit(monkeypatch):
+    """A forked child inherits its parent's thread-local record, but not the lock itself."""
+    monkeypatch.setattr(close, "_writer_locks", threading.local())
+    assert not close.holds_writer_lock() and acceptance.git_timeout_s() == 60
+    close._writer_locks.held = {(os.getpid() + 1, "another/store")}
+    assert not close.holds_writer_lock() and acceptance.git_timeout_s() == 60
+    close._writer_locks.held.add((os.getpid(), "this/store"))
+    assert close.holds_writer_lock() and acceptance.git_timeout_s() == 10
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+def test_a_forked_child_does_not_inherit_the_short_git_limit(tmp_path):
+    store = Store(tmp_path / "bus")
+    store.init(["lead"])
+    read, write = os.pipe()
+    with close._acceptance_writer_lock(store, timeout=1):
+        assert acceptance.git_timeout_s() == 10
+        pid = os.fork()
+        if pid == 0:  # the child holds a copy of the record, not the lock
+            code = 0 if acceptance.git_timeout_s() == 60 else 1
+            os.write(write, str(code).encode())
+            os._exit(0)
+        os.waitpid(pid, 0)
+    os.close(write)
+    assert os.read(read, 1) == b"0"
+    os.close(read)
+
+
 def test_project_git_reads_disable_replace_objects_on_fresh_and_cached_verify(case, monkeypatch):
     from agenttalk.acceptance_git import command_scope
 
@@ -328,3 +389,34 @@ def test_shallow_clone_still_verifies_and_explains_mismatch(case, tmp_path):
         acceptance._project_mismatch(shallow, "project changed")
     assert error.value.code == "acceptance_project_unverified"
     assert str(error.value).count("shallow clone") == 1
+
+
+def test_slow_git_in_publish_does_not_fail_an_unrelated_operator_answer(case, monkeypatch):
+    # Scaled down: Git needs 12 s, the answer waits 8 s for the lock, and the locked limit is 1 s.
+    store = case["store"]
+    assert open_attempt(case) == 0
+    store.send(sender="runner-a", recipient="lead", kind="question", subject="help", body="?",
+               meta={"request_id": "esc-help", "needs_operator": "true"})
+    monkeypatch.setattr(acceptance, "LOCKED_GIT_TIMEOUT_S", 1, raising=False)
+    original = subprocess.run
+    stalled = threading.Event()
+
+    def slow(args, *a, **kw):
+        if args[0] == "git" and getattr(close._writer_locks, "held", None) and not stalled.is_set():
+            stalled.set()
+            time.sleep(min(12, kw["timeout"]))
+            if kw["timeout"] < 12:
+                raise subprocess.TimeoutExpired(args, kw["timeout"])
+        return original(args, *a, **kw)
+
+    monkeypatch.setattr(subprocess, "run", slow)
+    publisher = threading.Thread(target=publish_hold, args=(case,))
+    publisher.start()
+    try:
+        assert stalled.wait(60), "publish asked Git nothing under the writer lock"
+        answer = store.send_operator_answer_atomic(actor="lead", request_id="esc-help", body="yes",
+                                                   lock_timeout=8)
+    finally:
+        publisher.join(60)
+    assert not publisher.is_alive()
+    assert answer.ok, (answer.denial_code, answer.detail)
