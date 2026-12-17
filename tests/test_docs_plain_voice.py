@@ -18,6 +18,22 @@ PDF = "docs/AGENTTALK-NEW-USER-MANUAL.pdf"
 PIN = re.compile(r'pip install "git\+https://github\.com/zoolok17/agenttalk\.git@(v\d+\.\d+\.\d+)"')
 
 
+def test_contributor_instructions_use_entry_files() -> None:
+    for name in ("CONTRIBUTING.md", "docs/playbook/merge-gate.md",
+                 "docs/examples/write-for-humans-samples.md", "changelog.d/README.md"):
+        path = REPO / name
+        if name == "changelog.d/README.md" and not path.exists():  # not in the sdist
+            continue
+        text = path.read_text(encoding="utf-8")
+        for paragraph in text.split("\n\n"):
+            flat = " ".join(paragraph.split())
+            assert not re.search(r"(?:\badd\b|\bgo\b|\buse\b|tell seats:).*under `?(?:\[)?Unreleased", flat,
+                                 re.IGNORECASE), name
+        if name in ("docs/playbook/merge-gate.md", "docs/examples/write-for-humans-samples.md"):
+            assert "Unreleased" not in text, name
+    assert "changelog.d/" in (REPO / "CONTRIBUTING.md").read_text(encoding="utf-8")
+
+
 def _opener(path: Path) -> str:
     """The "In plain words" paragraph right after the document's title."""
     text = path.read_text(encoding="utf-8")
@@ -184,7 +200,8 @@ def test_readme_lists_the_built_in_network_integrations() -> None:
             "lists that tool") in network
     assert ("That build is not gated by `network_allowed`: it can download the project's build "
             "backend from the Python package index even when `network_allowed` allows nothing") in network
-    changelog = " ".join((REPO / "CHANGELOG.md").read_text(encoding="utf-8").split("\n## [0.95.0]", 1)[0].split())
+    changelog = (REPO / "CHANGELOG.md").read_text(encoding="utf-8")
+    changelog = " ".join(changelog.split("\n## [0.96.0]", 1)[1].split("\n## [", 1)[0].split())
     assert "release-profile build is not gated by `network_allowed`" in changelog
     assert "**DEFAULT: none.**" in network
     assert ovh_gateway_service.DEFAULT_API_BASE in network

@@ -50,6 +50,7 @@ jobs:
       docs_only: ${{ steps.scope.outputs.docs_only }}
       matrix: ${{ steps.plan.outputs.matrix }}
       pr_only: ${{ steps.plan.outputs.pr_only }}
+      suite_once: ${{ steps.plan.outputs.suite_once }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -71,9 +72,9 @@ jobs:
           from pathlib import Path
           plan = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
           ci = plan["profiles"]["release"]["ci"]
-          # The rollout base has no PR rule. Exercise all five versions before merging it.
           pr = os.environ["GITHUB_EVENT_NAME"] == "pull_request"
           reduced = pr and "pull_request_python_minors" in ci
+          once = reduced and ci.get("pull_request_suite") == "source"
           versions = ci["pull_request_python_minors"] if reduced else ci["python_minors"]
           if pr and not reduced:
               versions = ["3.10", "3.11", "3.12", "3.13", "3.14"]
@@ -82,8 +83,16 @@ jobs:
               dict(id=name, runner=runners[name], part=part, timeout_minutes=165 if name == "windows" else 90)
               for name in ci["oses"] for part in plan["checks"]["pytest"][name + "_parts"]
           ]
+          if once:
+              parts = [row for row in parts if row["part"].startswith("source")]
+              for row in parts:
+                  if row["part"] in ("source", "source-a"):
+                      row["package"] = True
+                      # Linux also takes the six static checks from the wheel job.
+                      row["timeout_minutes"] += 90 if row["id"] == "linux" else 30
           print("matrix=" + json.dumps({"os": parts, "python-version": versions}))
           print("pr_only=" + str(reduced).lower())
+          print("suite_once=" + str(once).lower())
           PY
       - name: Classify all changed paths
         id: scope
@@ -156,6 +165,7 @@ jobs:
     if: needs.scope.outputs.docs_only == 'false'
     runs-on: ${{ matrix.os.runner }}
     env:
+      AGENTTALK_DEV_GATE_PR_ONLY: ${{ needs.scope.outputs.pr_only }}
       PYTHONPATH: ${{ github.workspace }}/src
       PYTHONDONTWRITEBYTECODE: '1'
       # C-1a (reviewer-3, PR-B delta review round 2): tests/conftest.py's
@@ -183,13 +193,15 @@ jobs:
       # so tests/test_lead_docs.py's wheel check must run in source mode, not skip
       # (dev_gate.py forwards only the value "1").
       AGENTTALK_TEST_BUILD_TOOLS: '1'
+    # The full matrix below applies before the base opts in and outside PRs.
     # #1070: each Windows leg runs as ten jobs, one package mode and one of five
     # test groups each, the parts declared in checks.pytest.windows_parts in dev-gate.json.
     # A leg in one job took up to 6 hours (the hosted maximum); with two groups,
     # group B reached 8636 s (windows_timeout_reason in dev-gate.json). Each group
     # keeps its 9000s run limit, and a part's 165-minute ceiling is that limit
     # plus setup and the evidence upload. The aggregate requires every part.
-    # Linux runs one mode per job, each with a 90-minute ceiling (#1070). #1064: each macOS leg runs as two jobs, source and
+    # Linux has 90 minutes per mode in the full matrix (#1070) and 180 for the combined PR job.
+    # In the full matrix (#1064), each macOS leg runs as two jobs, source and
     # wheel, the parts declared in checks.pytest.macos_parts, each with the whole suite in its mode. One job for both
     # modes took 90 to 115 minutes against a 120-minute ceiling and 3.12 was stopped at it in 3 of 5 master runs; one
     # mode took 30 to 58 minutes in 9 master runs (11 days of runs, 28 November to 9 December 2026).
@@ -248,6 +260,19 @@ jobs:
           --ci-leg "$CI_LEG"
           --part "$CI_PART"
           --evidence "${{ runner.temp }}/dev-gate-evidence/dev-gate-evidence.json"
+      # Keep a separate bundle even when the source suite fails.
+      - name: Check the installed package
+        id: package
+        if: ${{ !cancelled() && matrix.os.package && (steps.gate.outcome == 'success' || steps.gate.outcome == 'failure') }}
+        shell: bash
+        env:
+          CI_LEG: ${{ matrix.os.id }}/${{ matrix.python-version }}
+        run: >
+          python -I -m agenttalk dev-gate
+          --profile release
+          --ci-leg "$CI_LEG"
+          --part package
+          --evidence "${{ runner.temp }}/dev-gate-evidence/package/dev-gate-evidence.json"
       # #761: the evidence upload gets ONE bounded second run after a FAILED first one. A cancellation suppresses only
       # that second attempt and its wait; the first upload and the final check use always() and still run.
       # A permanent error is tried twice and stays red. The gate above is never rerun or forgiven, and the final
@@ -288,7 +313,7 @@ jobs:
         shell: bash
         timeout-minutes: 1
         env:
-          GATE: ${{ steps.gate.outcome }}
+          GATE: ${{ matrix.os.package && steps.gate.outcome == 'success' && steps.package.outcome || steps.gate.outcome }}
           UPLOAD_1: ${{ steps.upload_1.outcome }}
           UPLOAD_2: ${{ steps.upload_2.outcome }}
         run: |
@@ -361,6 +386,7 @@ jobs:
       - name: Aggregate the exact declared matrix
         env:
           AGENTTALK_DEV_GATE_PR_ONLY: ${{ needs.scope.outputs.pr_only }}
+          AGENTTALK_DEV_GATE_SUITE_ONCE: ${{ needs.scope.outputs.suite_once }}
         if: always() && needs.scope.outputs.docs_only == 'false'
         run: >
           python -I -m agenttalk dev-gate
@@ -402,7 +428,7 @@ jobs:
                           summary.write(f"| {label(leg)} | {mode} | {group} | {milliseconds / 1000:.3f} |\n")
               summary.write("\n| Windows leg | Collection seconds |\n| --- | ---: |\n")
               for leg in evidence.get("legs", []):
-                  if not leg["ci_leg"].startswith("windows/"):
+                  if not leg["ci_leg"].startswith("windows/") or leg.get("part") == "package":
                       continue
                   phases = leg.get("pytest_collection_times_ms", {})
                   values = [value for mode in phases.values() for value in mode.values()]
