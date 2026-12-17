@@ -10,7 +10,7 @@ import {
   parseDevToolsActivePort, browserLaunchArgs, assertOwnEndpoint, NotThisBrowserError,
   startDevToolsSession, PER_REQUEST_CAP_MS, withNoAnswerLimit, NO_ANSWER_MARK, NO_ANSWER_EXIT,
   ISOLATION_SWITCHES, unexpectedTargets, classifyOpenPages, openPagesProblem, redactedOutput, makePrivateProfile,
-  stopBrowser, ISOLATION_EXIT, NO_PERMISSION_EXIT, ENDED_LINE, realBrowserRefusal, REAL_BROWSER_VAR,
+  stopBrowser, blankPageProblem, finishCode, ISOLATION_EXIT, NO_PERMISSION_EXIT, ENDED_LINE, realBrowserRefusal, REAL_BROWSER_VAR,
 } from './console2_browser_check.mjs';
 
 const { test, run } = createRunner('console2 browser check: deadline/page-target waits');
@@ -406,8 +406,27 @@ test('A10: the browser is waited for with a time limit, asked politely first and
   const deaf = { exited: false, kills: [], kill(sig) { this.kills.push(sig || 'TERM'); this.exited = true; } };
   assert.equal(await stopBrowser(deaf, () => deaf.exited, { sleepFn, graceMs: 200, stepMs: 100, askToQuit: async () => { throw new Error('no socket'); } }), true);
   assert.deepEqual(deaf.kills, ['TERM']);
-  const gone = { kill() { throw new Error('already gone'); } };
-  assert.equal(await stopBrowser(gone, () => true, { sleepFn }), true);
+  // A start program that handed over to a browser and ended by itself, before it was asked: no confirmation, and nothing
+  // is asked or ended (no search for another process)
+  const gone = { kill() { throw new Error('must not be called'); } };
+  let asked = false;
+  assert.equal(await stopBrowser(gone, () => true, { sleepFn, askToQuit: async () => { asked = true; } }), false);
+  assert.equal(asked, false);
+});
+
+test('A11: exactly one blank page must be open, and it must be the chosen one, before the first page is driven', () => {
+  const page = (id, url) => ({ type: 'page', id, url });
+  assert.equal(blankPageProblem([page('a', 'about:blank'), { type: 'browser_ui', id: 'ui', url: '' }], 'a'), undefined);
+  assert.match(blankPageProblem([page('a', 'about:blank'), page('b', 'about:blank')], 'a'), /2 blank pages/);
+  assert.match(blankPageProblem([page('a', 'about:blank'), page('b', '')], 'a'), /2 blank pages/);
+  assert.match(blankPageProblem([], 'a'), /0 blank pages/);
+  assert.match(blankPageProblem(undefined, 'a'), /0 blank pages/);
+  assert.match(blankPageProblem([page('b', 'about:blank')], 'a'), /not the page this check chose/);
+});
+
+test('A13: a run that reaches its end without the browser confirmed ended exits with an error', () => {
+  assert.equal(finishCode(true), 0);
+  assert.notEqual(finishCode(false), 0);
 });
 
 test('B1/B2: ownership requires the exact parsed browser endpoint', () => {

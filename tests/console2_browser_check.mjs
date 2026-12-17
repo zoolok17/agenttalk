@@ -209,6 +209,18 @@ export function classifyOpenPages(list, ownOrigin) {
   return { result: foreign.length ? 'foreign' : 'ok', foreign };
 }
 
+// Directly before the first page is driven: exactly one blank page is open and it is the chosen one. Text, or undefined.
+export function blankPageProblem(list, chosenId) {
+  const blank = (Array.isArray(list) ? list : []).filter((t) => t && t.type === 'page' && (t.url === OWN_PAGE_URL || t.url === ''));
+  if (blank.length !== 1) return `${blank.length} blank pages are open before the first page is driven; exactly one is needed`;
+  if (blank[0].id !== chosenId) return 'the one blank page open is not the page this check chose; no page is driven';
+  return undefined;
+}
+
+// 4: the exit code of a run that got as far as its end: an unconfirmed end of the browser is an error too.
+export const NOT_ENDED_EXIT = 88;
+export function finishCode(browserEnded) { return browserEnded ? 0 : NOT_ENDED_EXIT; }
+
 export const ISOLATION_EXIT = 87;
 export const NO_PERMISSION_EXIT = 89;
 // The LAST line of the output, printed only when the browser this script started has really ended (its own child, by its
@@ -249,9 +261,11 @@ export function makePrivateProfile(fsMod, profile) {
 
 // Ask the browser to quit, wait (bounded) until it really has, and only then let the caller go on, so nothing still
 // holds or writes the profile folder. A browser that quits by itself first (`askToQuit`, the DevTools way) saves its
-// preferences on the way out, which the caller reads afterwards; only then is it ended from outside. Returns whether it ended.
+// preferences on the way out, which the caller reads afterwards; only then is it ended from outside. Returns whether it
+// ended AFTER it was asked to: a process that had already ended before that may be a start program that handed over to a
+// browser that still runs, so that is no confirmation.
 export async function stopBrowser(child, hasExited, { askToQuit, sleepFn = sleep, graceMs = 8000, killMs = 3000, stepMs = 100 } = {}) {
-  if (hasExited()) return true;
+  if (hasExited()) return false;
   if (askToQuit) {
     try { await askToQuit(); } catch (e) { /* then it is ended from outside below */ }
     for (let waited = 0; waited < graceMs && !hasExited(); waited += stepMs) await sleepFn(stepMs);
@@ -517,11 +531,11 @@ try {
   // short, bounded time; a foreign page ends the run at once (exit 87). Three different texts, kinds only, never addresses.
   const ownOrigin = new URL(pageUrl).origin;
   const fetchList = makeFetchJson(fetch);
-  const checkOnlyOurPage = async (when) => {
+  const checkOnlyOurPage = async (when, chosenId) => {
     const deadline = makeDeadline(OPEN_PAGES_BUDGET_MS);
     let seen = { result: 'unreadable', foreign: [] };
+    let list;
     for (;;) {
-      let list;
       try { list = await fetchList(session.base + '/json/list', deadline.remainingMs() || 1); } catch (e) { list = undefined; }
       seen = classifyOpenPages(list, ownOrigin);
       if (Array.isArray(list)) {
@@ -532,8 +546,10 @@ try {
       await sleep(250);
     }
     if (seen.result !== 'ok') throw Object.assign(new Error(openPagesProblem(when, seen)), { isolation: true });
+    const blank = chosenId === undefined ? undefined : blankPageProblem(list, chosenId);
+    if (blank) throw Object.assign(new Error(blank), { isolation: true });
   };
-  await checkOnlyOurPage('atStart');
+  await checkOnlyOurPage('atStart', page.id);
   // B8/F6: a headless target starts backgrounded (document.hidden/visibilityState report hidden)
   // unless explicitly brought to the front - activating it here makes the page-visibility checks
   // below exercise the SAME "visible" branch a real, focused browser tab would.
@@ -872,9 +888,10 @@ try {
   };
   browserEnded = await stopBrowser(child, () => childExit !== null, { askToQuit });
   if (browserEnded) process.stdout.write(`\n${ENDED_LINE}\n`);
-  else process.stderr.write('the test browser did not end within its time limit\n');
+  else process.stderr.write('the test browser is not confirmed ended (it did not end after being asked, or it had ended before)\n');
+  process.exitCode = finishCode(browserEnded);   // an error when the end is not confirmed
 }
-process.exit(0);
+process.exit(process.exitCode || 0);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
