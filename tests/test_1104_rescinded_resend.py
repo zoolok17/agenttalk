@@ -312,6 +312,47 @@ def test_a_rescind_before_the_request_has_its_number_stops_no_first_request(team
     assert fired[0].id < sent.id and [m.id for m in team.messages_for("beta")] == [sent.id]
 
 
+@pytest.mark.parametrize("ahead", [False, True], ids=["normal numbers", "numbers ahead of the clock"])
+@pytest.mark.parametrize("kind, copy", EVERY, ids=lambda v: v if isinstance(v, str) else "copy" if v else "direct")
+def test_a_rescind_just_before_the_number_stops_no_first_request(team, run, monkeypatch, kind, copy, ahead):
+    """The last moment that still counts as before: nothing else happens between the rescind and the number."""
+    if ahead:
+        _send_with_number(monkeypatch, AHEAD, lambda: _send(team, "note", rid="tk-other"))
+    _send(team)
+    real, fired = store_mod._new_id, []
+
+    def new_id():
+        if not fired:
+            fired.append(None)
+            fired[0] = _send(team, "rescind")
+        return real()
+
+    monkeypatch.setattr(store_mod, "_new_id", new_id)
+    sent = _open(team, kind, copy)
+    assert fired[0].id < sent.id and [m.id for m in team.messages_for("beta")] == [sent.id]
+    if kind == "task":
+        _ok(run(*_done(member="beta")))
+
+
+def test_a_store_that_never_rests_does_not_hold_up_a_request(team, monkeypatch):
+    """Every look finds a new message. After a few tries the request goes on, and a rescind in doubt counts as new."""
+    _send(team)
+    real, others = store_mod._new_id, []
+
+    def new_id():
+        if len(others) < 50:
+            others.append(None)
+            monkeypatch.setattr(store_mod, "_new_id", real)
+            _send(team, "note" if len(others) < 10 else "rescind", rid="tk-other" if len(others) < 10 else RID)
+            monkeypatch.setattr(store_mod, "_new_id", new_id)
+        return real()
+
+    monkeypatch.setattr(store_mod, "_new_id", new_id)
+    with pytest.raises(store_mod.RescindedTaskRefused):
+        _send(team, recipient="beta")
+    assert len(others) == 10
+
+
 @pytest.mark.parametrize("rid", [RID, "tk-other"], ids=["this request", "another request"])
 def test_a_rescind_with_the_last_possible_number_hides_no_cancellation(team, monkeypatch, rid):
     """No answer could ever get a number after it, and a rescind during the preparation is still seen."""

@@ -4230,10 +4230,15 @@ class Store:
             prelock_fingerprints = self._message_file_fingerprints()
             prelock = self.valid_messages()
             prelock_names.intersection_update(getattr(prelock, "read_names", prelock_names))
-        # Taken before the id: a rescind that is not here yet came during the preparation (#1104).
-        before = set(os.listdir(self.messages_dir)) if kind in OPENER_KINDS and self.messages_dir.exists() else set()
+        def published() -> set[str]:
+            found = os.listdir(self.messages_dir) if kind in OPENER_KINDS and self.messages_dir.exists() else ()
+            return {name for name in found if name.endswith(".json")}
+        for _ in range(10):  # a rescind not in ``before`` came after the first id (#1104): nothing may land in between
+            before, first_id = published(), _new_id()
+            if published() == before:
+                break
         msg = Message(
-            id=_new_id(),
+            id=first_id,
             ts=_now_iso(),
             sender=sender,
             recipient=recipient,
