@@ -19367,7 +19367,7 @@ def build_parser() -> argparse.ArgumentParser:
     pdev.add_argument(
         "--part",
         help="With a Linux, Windows or macOS --ci-leg: run only this declared part of the leg "
-        "(checks.pytest.windows_parts, linux_parts or macos_parts).",
+        "(checks.pytest.windows_parts, linux_parts or macos_parts), or package for the Python 3.14 PR checks.",
     )
     pdev.add_argument(
         "--evidence",

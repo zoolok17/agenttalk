@@ -82,14 +82,17 @@ def test_681_group_report_handles_missing_evidence_and_reports_collection_total(
 
 def test_ci_voting_jobs_invoke_only_the_committed_gate_plan() -> None:
     workflow = Path(".github/workflows/tests.yml").read_text(encoding="utf-8")
+    assert "suite_once: ${{ steps.plan.outputs.suite_once }}" in workflow.split("  docs-checks:")[0]
     workflow = workflow.split("  windows-mode-trial:")[0]  # the existing voting jobs, not the extra experiment
     workflow = workflow.split("  dev-gate-leg:", 1)[1]  # full gate, not the docs-only checks
 
     assert "matrix: ${{ fromJSON(needs.scope.outputs.matrix) }}" in workflow
     assert "if: matrix.os.id == 'linux' && matrix.python-version == '3.14'" in workflow
-    assert "AGENTTALK_DEV_GATE_PR_ONLY: ${{ needs.scope.outputs.pr_only }}" in workflow
+    for job in workflow.split("  dev-gate-aggregate:"):
+        assert "AGENTTALK_DEV_GATE_PR_ONLY: ${{ needs.scope.outputs.pr_only }}" in job
     assert "fetch-depth: 0" in workflow
-    assert workflow.count("python -I -m agenttalk dev-gate") == 2
+    assert "AGENTTALK_DEV_GATE_SUITE_ONCE: ${{ needs.scope.outputs.suite_once }}" in workflow
+    assert workflow.count("python -I -m agenttalk dev-gate") == 3
     assert "python -m agenttalk dev-gate" not in workflow
     assert workflow.count("python -I -m pip install -r dev-gate-requirements.txt") == 2
     assert workflow.count("python -I -m pip install --no-deps --no-build-isolation .") == 2
@@ -125,15 +128,18 @@ def test_leg_upload_includes_the_json_and_its_sibling_logs() -> None:
     assert "path: ${{ runner.temp }}/dev-gate-evidence/\n" in leg
 
 
-@pytest.mark.parametrize("event,rollout", [("pull_request", False), ("pull_request", True),
-                                           ("push", False), ("schedule", False), ("workflow_dispatch", False)])
-def test_ci_matrix_uses_base_declaration_and_preserves_every_part_and_timeout(tmp_path, event, rollout):
+@pytest.mark.parametrize("event,base", [("pull_request", "current"), ("pull_request", "before-1103"),
+                                        ("pull_request", "before-suite-once"), ("push", "current"),
+                                        ("schedule", "current"), ("workflow_dispatch", "current")])
+def test_ci_matrix_uses_base_declaration_and_preserves_every_part_and_timeout(tmp_path, event, base):
     workflow = Path(".github/workflows/tests.yml").read_text(encoding="utf-8")
     step = workflow.split("      - name: Declare the test matrix")[1].split("      - name: Classify")[0]
     script = textwrap.dedent(step.split("        run: |\n")[1])
     manifest = json.loads(Path("dev-gate.json").read_text(encoding="utf-8"))
-    if rollout:
-        ci = manifest["profiles"]["release"]["ci"]
+    ci = manifest["profiles"]["release"]["ci"]
+    if base != "current":
+        ci.pop("pull_request_suite")
+    if base == "before-1103":
         ci.pop("pull_request_python_minors")
         ci["python_minors"].remove("3.14")
     path = tmp_path / "dev-gate.json"
@@ -142,29 +148,60 @@ def test_ci_matrix_uses_base_declaration_and_preserves_every_part_and_timeout(tm
                                                  "commit", "-qm", "base"]):
         subprocess.run(["git", *args], cwd=tmp_path, check=True, timeout=30)
     if event == "pull_request":
-        path.write_text("{}")  # An edited declaration cannot remove a job from its own run.
+        # Commit the opposite rule, so reading HEAD instead of the base also fails this test.
+        ci["pull_request_suite"] = "source" if base != "current" else "both"
+        path.write_text(json.dumps(manifest))
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                        "commit", "-qam", "candidate"], cwd=tmp_path, check=True, timeout=30)
     output = tmp_path / "output"
-    env = {**os.environ, "GITHUB_EVENT_NAME": event, "BASE_SHA": "HEAD", "RUNNER_TEMP": tmp_path.as_posix(),
+    env = {**os.environ, "GITHUB_EVENT_NAME": event, "BASE_SHA": "HEAD^", "RUNNER_TEMP": tmp_path.as_posix(),
            "GITHUB_OUTPUT": output.as_posix()}
     subprocess.run([_bash(), "--noprofile", "--norc", "-e", "-c", script],
                    cwd=tmp_path, env=env, check=True, timeout=30)
     values = dict(line.split("=", 1) for line in output.read_text().splitlines())
-    pr = event == "pull_request" and not rollout
+    pr = event == "pull_request" and base != "before-1103"
+    once = pr and base == "current"
     assert values["pr_only"] == str(pr).lower()
+    assert values["suite_once"] == str(once).lower()
     matrix = json.loads(values["matrix"])
     assert matrix["python-version"] == (["3.14"] if pr else ["3.10", "3.11", "3.12", "3.13", "3.14"])
-    assert matrix["os"] == [
+    expected = [
         {"id": system, "runner": runner + "-latest", "part": part, "timeout_minutes": minutes}
         for system, runner, minutes in (("linux", "ubuntu", 90), ("windows", "windows", 165), ("macos", "macos", 90))
         for part in manifest["checks"]["pytest"][system + "_parts"]
+        if not once or part.startswith("source")
     ]
-    assert len(matrix["os"]) == 14
+    if once:
+        for index, minutes in ((0, 180), (1, 195), (6, 120)):
+            expected[index].update(package=True, timeout_minutes=minutes)
+    assert matrix["os"] == expected
+    assert len(matrix["os"]) * len(matrix["python-version"]) == (7 if once else 14 if pr else 70)
     assert "each macOS leg runs as two jobs, source and" in workflow
     windows_pytest_minutes = manifest["checks"]["pytest"]["windows_timeout_seconds"] / 60
     assert windows_pytest_minutes == 150 == 165 - 15
     assert "a part's 165-minute ceiling is that limit" in workflow
     assert "name: Report Windows group times" in workflow
     assert 'leg.get("pytest_group_times_ms", {})' in workflow
+
+
+@pytest.mark.parametrize("source,package,expected", [
+    ("success", "success", "success"), ("failure", "success", "failure"),
+    ("success", "failure", "failure"), ("failure", "failure", "failure"),
+])
+def test_package_runs_after_either_source_result_and_both_count(source, package, expected):
+    workflow = Path(".github/workflows/tests.yml").read_text(encoding="utf-8")
+    step = workflow.split("        id: package\n")[1].split("      #")[0]
+    condition = step.split("if: ${{ ")[1].split(" }}")[0]
+    assert "!cancelled()" in condition
+    values = {"matrix.os.package": True, "steps.gate.outcome": source, "steps.package.outcome": package}
+    active = condition.replace("cancelled()", "cancelled")
+    assert _gh_eval(active, values)
+    assert not _gh_eval(active, {**values, "matrix.os.package": False})
+    assert not _gh_eval(active, {**values, "cancelled": True})
+    assert '--ci-leg "$CI_LEG"' in step and 'CI_LEG: ${{ matrix.os.id }}/${{ matrix.python-version }}' in step
+    report = workflow.split("          GATE: ${{ ")[1].split(" }}")[0]
+    assert _gh_eval(report, values) == expected
+    assert _gh_eval(report, {**values, "matrix.os.package": False}) == source
 
 
 def test_gate_step_passes_matrix_values_as_quoted_arguments():
@@ -213,6 +250,7 @@ _LEG_ENV_ROLES = {
     "PYTHONPATH": "gate",  # the gate sets its own per test mode
     "PYTHONDONTWRITEBYTECODE": "gate",  # the gate always sets it
     "AGENTTALK_DEV_GATE_POSIX_PARALLEL": "gate",  # read by dev_gate.py
+    "AGENTTALK_DEV_GATE_PR_ONLY": "gate",  # marks each PR result so it cannot count toward a release
     # for the tests, forwarded: dev_gate.FORWARDED_TEST_VARIABLES
     "AGENTTALK_TEST_GATEWAY_PORTS": "forwarded",
     "AGENTTALK_TEST_BUILD_TOOLS": "forwarded",
