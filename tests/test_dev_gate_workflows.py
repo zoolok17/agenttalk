@@ -254,6 +254,7 @@ _LEG_ENV_ROLES = {
     # for the tests, forwarded: dev_gate.FORWARDED_TEST_VARIABLES
     "AGENTTALK_TEST_GATEWAY_PORTS": "forwarded",
     "AGENTTALK_TEST_BUILD_TOOLS": "forwarded",
+    "AGENTTALK_TEST_REAL_BROWSER": "forwarded",  # the one permission to start a real web browser in a test
     # For the tests but deliberately not forwarded: it authorises tests/conftest.py to
     # switch on Windows developer mode, and with it CI and GITHUB_ACTIONS would have to
     # pass too. GitHub's hosted Windows runners are elevated and create symlinks
@@ -296,6 +297,22 @@ def test_every_dev_gate_leg_opts_in_to_the_gateway_port_tests() -> None:
     leg_job = workflow[workflow.index("  dev-gate-leg:\n"):workflow.index("  dev-gate-aggregate:\n")]
     leg_env = leg_job[leg_job.index("    env:\n"):leg_job.index("    timeout-minutes:")]
     assert "      AGENTTALK_TEST_GATEWAY_PORTS: '1'\n" in leg_env
+
+
+def test_the_real_browser_permission_is_set_only_on_github_hosted_machines() -> None:
+    """A test browser could sign in to the account of whoever uses the computer, so AGENTTALK_TEST_REAL_BROWSER=1 is
+    set in the workflow only in jobs that run on GitHub's own machines: a runner label that is not "self-hosted", and
+    for the matrix job a label made only of the hosted names. The value is always the string 1."""
+    workflow = Path(".github/workflows/tests.yml").read_text(encoding="utf-8").replace("\r\n", "\n")
+    assert "self-hosted" not in workflow
+    assert 'runners = {"linux": "ubuntu-latest", "windows": "windows-latest", "macos": "macos-latest"}' in workflow
+    jobs = re.split(r"\n  (?=[a-z][a-z0-9-]*:\n)", workflow.split("\njobs:\n", 1)[1])
+    setting = "      AGENTTALK_TEST_REAL_BROWSER: '1'\n"
+    setters = [job for job in jobs if setting in job + "\n"]
+    assert len(setters) == 2 and workflow.count("AGENTTALK_TEST_REAL_BROWSER:") == 2
+    for job in setters:
+        runs_on = re.search(r"\n    runs-on: (.+)\n", job).group(1)
+        assert runs_on in ("${{ matrix.os.runner }}", "windows-latest"), runs_on
 
 
 def test_security_workflow_contains_only_declared_codeql_exception() -> None:

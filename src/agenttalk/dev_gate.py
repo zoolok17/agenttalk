@@ -2387,6 +2387,7 @@ def load_bound_manifest(binding: CandidateBinding) -> dict[str, Any]:
 
 GATEWAY_PORT_TESTS_VAR = "AGENTTALK_TEST_GATEWAY_PORTS"
 BUILD_TOOLS_TESTS_VAR = "AGENTTALK_TEST_BUILD_TOOLS"
+REAL_BROWSER_TESTS_VAR = "AGENTTALK_TEST_REAL_BROWSER"
 # Variables tests.yml sets for the tests themselves, not for the gate. The gate's run
 # environment is an allowlist, so each one passes only as its one expected value, and
 # tests/test_dev_gate_workflows.py fails when the workflow sets a variable for the
@@ -2397,6 +2398,8 @@ FORWARDED_TEST_VARIABLES = {
     # #675: build and hatchling are installed here, so a source-mode test that needs them fails
     # instead of skipping when they are missing
     BUILD_TOOLS_TESTS_VAR: "1",
+    # the one permission to start a real web browser in a test; tests.yml sets it on GitHub's hosted machines only
+    REAL_BROWSER_TESTS_VAR: "1",
 }
 
 
