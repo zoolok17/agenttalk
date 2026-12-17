@@ -407,6 +407,85 @@ def test_a_failed_publication_order_write_also_comes_first_for_a_broadcast_copy(
     assert not team.messages_for("beta")
 
 
+# ------------------------------------------------------------------- questions, review requests and proposals too
+OTHER_KINDS = ["question", "review-request", "proposal"]
+
+
+def _direct(kind, sender="lead", to="alpha", rid=RID):
+    if kind == "proposal":
+        return ["propose", "--from", sender, "--to", to, "--meta", f"request_id={rid}", "-m", "work"]
+    return ["send", "--from", sender, "--to", to, "--kind", kind, "--meta", f"request_id={rid}", "-m", "work"]
+
+
+def _check(run, member="alpha", rid=RID):
+    return run("check", "--for", member, "--to-request", rid)[0]
+
+
+@pytest.mark.parametrize("kind", OTHER_KINDS)
+def test_a_cancelled_request_of_any_kind_is_not_sent_again(team, run, kind):
+    _ok(run(*_direct(kind)))
+    _ok(run(*RESCIND))
+    assert _check(run) == 3
+    before = _ids(team)
+    rc, out, err = run(*_direct(kind))
+    assert rc == 3 and not out
+    assert f"request {RID} was rescinded by lead at " in err and "nothing was published" in err
+    assert f"could not answer this {kind}" in err and "a new request id" in err
+    assert _ids(team) == before
+    assert [p for p in team.messages_dir.iterdir() if p.suffix != ".json"] == []
+
+
+@pytest.mark.parametrize("kind", OTHER_KINDS)
+def test_a_cancelled_request_under_a_new_id_is_sent(team, run, kind):
+    _ok(run(*_direct(kind)))
+    _ok(run(*RESCIND))
+    _ok(run(*_direct(kind, rid="tk-second")))
+    assert _check(run, rid="tk-second") == 0
+
+
+@pytest.mark.parametrize("kind", OTHER_KINDS)
+def test_another_requester_may_use_the_id_of_a_cancelled_request(team, run, kind):
+    _ok(run(*_direct(kind)))
+    _ok(run(*RESCIND))
+    _ok(run(*_direct(kind, sender="beta")))
+    assert [m.sender for m in team.messages_for("alpha") if m.kind == kind] == ["lead", "beta"]
+
+
+@pytest.mark.parametrize("kind", OTHER_KINDS)
+def test_a_member_who_never_got_a_copy_is_still_asked(team, run, kind):
+    _ok(run(*_direct(kind)))
+    _ok(run(*RESCIND))
+    _ok(run(*_direct(kind, to="beta")))
+    assert [m.kind for m in team.messages_for("beta")] == [kind]
+
+
+@pytest.mark.parametrize("kind", OTHER_KINDS)
+def test_both_members_of_two_separate_sends_are_not_asked_again(team, run, kind):
+    """`check` knows this id only as the request to beta, who got it first, and tells alpha "unknown"."""
+    for seat in ("beta", "alpha"):
+        _ok(run(*_direct(kind, to=seat)))
+    _ok(run(*RESCIND))
+    assert (_check(run, "beta"), _check(run, "alpha")) == (3, 4)
+    before = _ids(team)
+    for seat in ("beta", "alpha"):
+        assert run(*_direct(kind, to=seat))[0] == 3
+    assert _ids(team) == before
+
+
+def test_a_question_is_not_sent_again_after_a_late_copy_of_a_cancelled_batch(team, run, monkeypatch):
+    """History from an older version: alpha's copy came after the rescind. `check` counts from the first copy."""
+    batch = {**COPY, "audience_resolved": "beta,alpha", "batch_total": "2"}
+    _send(team, "question", recipient="beta", **batch)
+    _send(team, "rescind")
+    with monkeypatch.context() as older:
+        older.setattr(store_mod.Store, "_refuse_cancelled_broadcast", lambda *a, **k: None)
+        older.setattr(store_mod.Store, "_refuse_rescinded_task", lambda *a, **k: None)
+        _send(team, "question", **batch)
+    assert _check(run) == 3
+    before = _ids(team)
+    assert run(*_direct("question"))[0] == 3 and _ids(team) == before
+
+
 # ------------------------------------------------------------------------------------------- what stays allowed
 def _other_requester(team):
     _send(team, sender="beta")

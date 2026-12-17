@@ -3964,19 +3964,28 @@ class Store:
         """#1104: refuse a direct ``task`` when the reply check would refuse its answer. The check runs on the history
         with ``task`` already in it, so a rescind that also covers a member's first task counts too. ``task`` carries
         the id it was first prepared with: a later id (#1114) must not bring cancelled work back to life.
-        Any other request is refused only when it was prepared before the rescind; a later one keeps its own rules."""
+        Any other request is refused when it was prepared before the rescind and, if it is a direct one, when the
+        recipient's `check` calls the sender's earlier request cancelled. Later broadcast copies keep their rules."""
         from agenttalk import threads as _threads
 
         rid = task.meta.get("request_id")
-        if task.kind != "task" or broadcast_copy:
-            history = [m for m in history if m.id > task.id]
-        cancelled = _threads.cancelled_request([*history, task], task.kind, task.sender, task.recipient, rid)
-        if cancelled is None:
+        direct_task = task.kind == "task" and not broadcast_copy
+        later = history if direct_task else [m for m in history if m.id > task.id]
+        cancelled = _threads.cancelled_request([*later, task], task.kind, task.sender, task.recipient, rid)
+        at = cancelled[1].ts if cancelled else None
+        if at is None and not direct_task and not broadcast_copy:
+            group = [m for m in history if rid and m.meta.get("request_id") == rid]
+            # `check` says "unknown" when the id's first request went to another member: ask for this pair as well.
+            pair = [m for m in group if m.kind not in OPENER_KINDS
+                    or (m.sender, m.recipient) == (task.sender, task.recipient)]
+            rows = [row for view in (group, pair) for row in _threads.derive_threads(
+                view, agent=task.recipient, cursor="", closed_rids=set())]
+            at = next((row.rescind_at for row in rows if row.opener_sender == task.sender and row.rescind_at), None)
+        if at is None:
             return
-        rescind = cancelled[1]
         raise (CancelledBroadcastRefused if broadcast_copy else RescindedTaskRefused)(
-            f"request {pc.meta_text(rid)} was rescinded by {pc.meta_text(rescind.sender)} at "
-            f"{pc.meta_text(rescind.ts)}, so {pc.meta_text(task.recipient)} could not answer this {task.kind}; "
+            f"request {pc.meta_text(rid)} was rescinded by {pc.meta_text(task.sender)} at "
+            f"{pc.meta_text(at)}, so {pc.meta_text(task.recipient)} could not answer this {task.kind}; "
             f"nothing was published. Send the {task.kind} with a new request id"
         )
 
