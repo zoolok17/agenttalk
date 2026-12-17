@@ -8551,7 +8551,7 @@ class DetectionCommitGate:
         return result
 
 
-def note_bus_message(store, message: Message) -> None:
+def note_bus_message(store, message: Message, *, snapshot=None) -> None:
     """Best-effort eager indexing; authoritative replay repairs missed hooks."""
     gate = DetectionCommitGate(
         store,
@@ -8561,13 +8561,12 @@ def note_bus_message(store, message: Message) -> None:
     )
     if not gate.path.exists():
         return
-    # Re-read the immutable publication stream so a prior failed eager hook is
-    # repaired before the newest message.  Indexing only ``message`` could invert
-    # canonical winner order when the earlier projection was delayed or missed.
-    gate._index_messages(
-        store.publication_ordered_messages(),
-        invalid_records=store.list_invalid_messages(),
-    )
+    # Replay the publication stream so a prior failed hook is repaired before
+    # the newest message. A supplied snapshot avoids rereading that stream.
+    if snapshot is None:
+        snapshot = (store.publication_ordered_messages(), store.list_invalid_messages())
+    messages, invalid_records = snapshot
+    gate._index_messages(messages, invalid_records=invalid_records)
 
 
 def note_manual_close(store, agent: str, request_id: str) -> None:

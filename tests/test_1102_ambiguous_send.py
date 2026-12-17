@@ -403,6 +403,68 @@ def test_only_one_of_two_prepared_conflicting_sends_is_published(tmp_path, monke
     assert not list(store.messages_dir.glob(".*.pending"))
 
 
+@_DL_KINDS
+def test_opener_of_other_kind_published_after_snapshot_is_refused(tmp_path, monkeypatch, kind):
+    store = _team(tmp_path)
+    other = "review-request" if kind == "task" else "task"
+    winner = []
+    _intercept_pending(monkeypatch, store, lambda path: winner.append(_send(Store(store.root), "beta", other, **TAG)))
+    with pytest.raises(work_tags.AmbiguousOpenersRefused):
+        _send(store, "alpha", kind, **TAG)
+    assert _ids(store) == [winner[0].id]
+
+
+@_DL_KINDS
+@pytest.mark.parametrize("related", [True, False], ids=["same-request", "unrelated-request"])
+def test_rescind_in_snapshot_gap_matches_early_rescind(tmp_path, monkeypatch, kind, related):
+    def outcome(timing):
+        store = _team(tmp_path / timing)
+        old_rid = RID if related else "tk-unrelated"
+        _send(store, kind=kind, rid=old_rid, **TAG)
+        rescinded = []
+        observed = []
+
+        def rescind():
+            rescinded.append(
+                Store(store.root).send(
+                    sender="lead", recipient="alpha", kind="rescind", body="stop", meta={"request_id": old_rid}
+                )
+            )
+
+        with monkeypatch.context() as patch:
+            original = work_tags.refuse_ambiguous
+
+            def capture(history, candidates):
+                observed.extend(m.id for m in history)
+                return original(history, candidates)
+
+            patch.setattr(work_tags, "refuse_ambiguous", capture)
+            if timing == "early":
+                rescind()
+            else:
+                _intercept_pending(patch, store, lambda path: rescind())
+            try:
+                _send(store, kind=kind, **TAG)
+            except work_tags.AmbiguousOpenersRefused as exc:
+                result = (type(exc).__name__, str(exc))
+            else:
+                result = ("published", "")
+        assert len(rescinded) == 1 and rescinded[0].id in observed
+        return result
+
+    early, gap = outcome("early"), outcome("gap")
+    assert early == gap
+    assert early == (("AmbiguousOpenersRefused", REFUSED) if related else ("published", ""))
+
+
+def test_review_uses_empty_valid_history_when_roster_is_empty(tmp_path, monkeypatch):
+    store = _team(tmp_path)
+    _send(store, kind="review-request", **TAG)
+    monkeypatch.setattr(Store, "_known_roster", staticmethod(lambda cfg: []))
+    result = _send(store, kind="review-request", **TAG)
+    assert (store.messages_dir / f"{result.id}.json").is_file()
+
+
 # ------------------------------------------------------------------------------------------- paths that keep working
 @_DL_KINDS
 def test_untagged_copies_may_share_one_request_id(tmp_path, capsys, kind):

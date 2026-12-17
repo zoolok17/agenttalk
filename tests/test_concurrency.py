@@ -947,13 +947,22 @@ def test_concurrent_sends_prepare_durable_payloads_outside_config_lock(
     store.init(["a", "b"])
     barrier = threading.Barrier(2)
     prepared: list[Path] = []
+    first: dict[int, Path] = {}
+    overtaken: list[int] = []
     errors: list[BaseException] = []
     real_write = store_mod._write_text_exclusive
 
     def observed_prepare(path: Path, text: str) -> os.stat_result:
         if path.name.endswith(".pending"):
             prepared.append(path)
-            barrier.wait(timeout=2.0)
+            worker = threading.get_ident()
+            if worker not in first:
+                first[worker] = path
+                barrier.wait(timeout=2.0)
+            else:
+                old_id = first[worker].name.split(".")[1]
+                assert any(p.stem > old_id for p in store.messages_dir.glob("*.json"))
+                overtaken.append(worker)
         return real_write(path, text)
 
     monkeypatch.setattr(store_mod, "_write_text_exclusive", observed_prepare)
@@ -972,7 +981,9 @@ def test_concurrent_sends_prepare_durable_payloads_outside_config_lock(
 
     assert all(not thread.is_alive() for thread in threads)
     assert errors == []
-    assert len(prepared) == 2
+    assert len(first) == 2
+    assert len(prepared) == 2 + len(overtaken)
+    assert len(overtaken) <= 1
     assert sorted(message.body for message in store.messages_for("b")) == ["one", "two"]
 
 
