@@ -1776,8 +1776,13 @@ def _acceptance_writer_lock(store, *, timeout: float):
 
 
 def holds_writer_lock() -> bool:
-    """True while this thread holds a store's shared writer lock."""
-    return bool(getattr(_writer_locks, "held", None))
+    """True while this thread of this process holds a store's shared writer lock.
+
+    A forked child inherits the parent's thread-local record but not the lock, so
+    only a record made under this process ID counts.
+    """
+    me = os.getpid()
+    return any(pid == me for pid, _store in getattr(_writer_locks, "held", ()))
 
 
 @contextlib.contextmanager

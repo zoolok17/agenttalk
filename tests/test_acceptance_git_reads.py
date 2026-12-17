@@ -1,6 +1,7 @@
 """Git process budget and live-state safety at the real CLI boundary."""
 
 from contextlib import nullcontext
+import os
 import subprocess
 import threading
 import time
@@ -296,6 +297,34 @@ def test_git_that_is_too_slow_is_named_and_refused(tmp_path, monkeypatch, helper
     assert error.value.code == code
     assert str(error.value) == f"{subject} Git " + (f"took longer than {limit} s" if slow else "unavailable")
     assert limits == [limit]
+
+
+def test_only_a_lock_record_of_this_process_shortens_the_git_limit(monkeypatch):
+    """A forked child inherits its parent's thread-local record, but not the lock itself."""
+    monkeypatch.setattr(close, "_writer_locks", threading.local())
+    assert not close.holds_writer_lock() and acceptance.git_timeout_s() == 60
+    close._writer_locks.held = {(os.getpid() + 1, "another/store")}
+    assert not close.holds_writer_lock() and acceptance.git_timeout_s() == 60
+    close._writer_locks.held.add((os.getpid(), "this/store"))
+    assert close.holds_writer_lock() and acceptance.git_timeout_s() == 10
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+def test_a_forked_child_does_not_inherit_the_short_git_limit(tmp_path):
+    store = Store(tmp_path / "bus")
+    store.init(["lead"])
+    read, write = os.pipe()
+    with close._acceptance_writer_lock(store, timeout=1):
+        assert acceptance.git_timeout_s() == 10
+        pid = os.fork()
+        if pid == 0:  # the child holds a copy of the record, not the lock
+            code = 0 if acceptance.git_timeout_s() == 60 else 1
+            os.write(write, str(code).encode())
+            os._exit(0)
+        os.waitpid(pid, 0)
+    os.close(write)
+    assert os.read(read, 1) == b"0"
+    os.close(read)
 
 
 def test_project_git_reads_disable_replace_objects_on_fresh_and_cached_verify(case, monkeypatch):
