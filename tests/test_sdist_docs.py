@@ -49,6 +49,15 @@ def test_the_scheduled_task_check_that_a_shipped_test_runs_is_in_the_sdist() -> 
     assert any(script == entry or script.startswith(entry + "/") for entry in include), f"ship {script} in the sdist"
 
 
+def test_the_changelog_tool_that_a_shipped_test_runs_is_in_the_sdist() -> None:
+    tomllib = pytest.importorskip("tomllib")  # Python 3.11+
+    pyproject = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))
+    include = [entry.strip("/") for entry in pyproject["tool"]["hatch"]["build"]["targets"]["sdist"]["include"]]
+    script = "scripts/changelog_tool.py"
+    assert (REPO / script).is_file(), f"a shipped test runs {script}, which is missing"
+    assert any(script == entry or script.startswith(entry + "/") for entry in include), f"ship {script} in the sdist"
+
+
 def _local_links(name: str) -> set[str]:
     """Relative link targets in a Markdown file, as written (no address, no anchor)."""
     text = (REPO / name).read_text(encoding="utf-8")

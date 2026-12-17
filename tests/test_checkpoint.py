@@ -705,7 +705,7 @@ def test_checkpoint_resume_hook_real_subprocess_emits_one_json_envelope(
         check=False,
         capture_output=True,
         env=_subprocess_env(),
-        timeout=5,
+        timeout=_CHILD_START_UP_ALLOWANCE_SECONDS,
     )
 
     assert completed.returncode == 0
