@@ -54,6 +54,7 @@ if os.name == "nt":
 else:
     import fcntl
 
+_id_boundary = threading.local()
 logger = logging.getLogger(__name__)
 
 
@@ -4233,10 +4234,20 @@ class Store:
         def published() -> set[str]:
             found = os.listdir(self.messages_dir) if kind in OPENER_KINDS and self.messages_dir.exists() else ()
             return {name for name in found if name.endswith(".json")}
-        for _ in range(10):  # a rescind not in ``before`` came after the first id (#1104): nothing may land in between
-            before, first_id = published(), _new_id()
-            if published() == before:
+        # Fix the first number and its baseline together; later retries never move that boundary.
+        initial, captured = published(), []
+        previous = getattr(_id_boundary, "capture", None)
+        _id_boundary.capture = (self, published, captured) if kind in OPENER_KINDS else None
+        try:
+            first_id = _new_id()
+        finally:
+            _id_boundary.capture = previous
+        before = captured[0] if captured else initial
+        for _ in range(9):
+            if published() == initial:
                 break
+            initial = published()
+            _new_id()
         msg = Message(
             id=first_id,
             ts=_now_iso(),
@@ -4354,7 +4365,7 @@ class Store:
                 )
                 refreshed = None
                 if kind in OPENER_KINDS:
-                    refreshed = self._hook_snapshot(prelock, prelock_fingerprints, None)
+                    refreshed = self._hook_snapshot(prelock, prelock_fingerprints, None, strict=True)
                     opener_history = (
                         refreshed[0] if refreshed is not None and (kind != "task" or self._known_roster(cfg))
                         else self._live_history(prelock, prelock_names, cfg)
@@ -5964,7 +5975,7 @@ class Store:
                         result[path] = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
         return result
 
-    def _hook_snapshot(self, snapshot, fingerprints, message, *, raw_scan=None):
+    def _hook_snapshot(self, snapshot, fingerprints, message, *, raw_scan=None, strict=False):
         """Recheck cached raw rows and read only new or changed files under the lock."""
         if raw_scan is None:
             raw = getattr(snapshot, "raw_scan", None)
@@ -6004,7 +6015,9 @@ class Store:
         try:
             cfg = self.load_config()
             roster = self._known_roster(cfg)
-        except (ValueError, OSError, FileNotFoundError):
+        except (ValueError, OSError, FileNotFoundError) as exc:
+            if strict:
+                raise PreparedMessageRefused("Cannot validate history; nothing was published. Try again.") from exc
             roster = []
         if roster:
             from agenttalk import envelope_snapshot
@@ -9821,7 +9834,7 @@ def _id_datetime(ident: str) -> datetime | None:
 
 def _id_after(previous: str) -> str:
     """Give an id strictly after a published id, even if its clock is ahead."""
-    current = _new_id()
+    current = _raw_new_id()
     if current > previous:
         return current
     then = datetime.strptime(previous[:22], "%Y%m%d-%H%M%S-%f") + timedelta(microseconds=1)
@@ -9829,6 +9842,16 @@ def _id_after(previous: str) -> str:
 
 
 def _new_id() -> str:
+    capture = getattr(_id_boundary, "capture", None)
+    if capture:
+        store, published, observed = capture
+        with store._message_publication_lock():
+            observed.append(published())
+            return _raw_new_id()
+    return _raw_new_id()
+
+
+def _raw_new_id() -> str:
     """Return a fresh message id, monotonic within this process.
 
     Format: ``YYYYMMDD-HHMMSS-uuuuuu-XXXX``. The timestamp is forced

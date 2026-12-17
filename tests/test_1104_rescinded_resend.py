@@ -908,3 +908,42 @@ def test_a_wrapped_members_late_draft_is_still_refused_and_kept(team, run):
     [refusal] = reply_refusals.list_reply_refusals(team, "alpha")
     assert "rescinded" in refusal["reason"]
     assert not [m for m in team.messages_for("lead") if m.kind == "task-response"]
+
+
+def test_rescind_after_first_number_is_not_absorbed_by_retry(team, monkeypatch):
+    _send(team)
+    real_new_id = store_mod._new_id
+    fired = []
+
+    def new_id():
+        ident = real_new_id()
+        if not fired:
+            fired.append(True)
+            _send(team, "rescind")
+        return ident
+
+    monkeypatch.setattr(store_mod, "_new_id", new_id)
+    with pytest.raises(store_mod.RescindedResponseRefused):
+        _send(team, recipient="beta")
+    assert fired and not team.messages_for("beta")
+
+
+def test_unavailable_history_validation_does_not_allow_resend(team, monkeypatch):
+    _send(team)
+    _send(team, "rescind")
+    real_snapshot, real_load = team._hook_snapshot, team.load_config
+    fired = []
+
+    def snapshot(*args, **kwargs):
+        def unavailable():
+            fired.append(True)
+            raise OSError("injected config read failure")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(team, "load_config", unavailable)
+            return real_snapshot(*args, **kwargs)
+
+    monkeypatch.setattr(team, "_hook_snapshot", snapshot)
+    with pytest.raises((store_mod.RescindedResponseRefused, store_mod.PreparedMessageRefused)):
+        _send(team)
+    assert fired and real_load()
