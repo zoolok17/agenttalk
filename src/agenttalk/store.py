@@ -519,6 +519,8 @@ def _release_file_lock(fd: int) -> None:
 _SEND_LOCK_WINDOWS = 6
 _SEND_LOCK_QUIET_WINDOWS = 2  # A brief disk freeze can stop every sender from completing a turn.
 _RETIREMENT_LOCK_TIMEOUT = 10.0
+# Set by a caller that stops this process at a fixed time (seconds since 1970): no wait for a lock goes past it.
+LOCK_WAIT_UNTIL_ENV = "AGENTTALK_LOCK_WAIT_UNTIL"
 _TURN_MARK_OFFSET = 1  # The first byte is locked and cannot be read by another Windows handle.
 
 
@@ -529,6 +531,32 @@ def _mark_turn(fd: int) -> None:
         os.write(fd, uuid.uuid4().bytes)
     except OSError:
         pass
+
+
+@contextlib.contextmanager
+def _completed_turn(mark: Callable[[], None]):
+    """Call ``mark`` when the block ends, unless it ended because it could not get the next lock."""
+    try:
+        yield
+    except LockContention:
+        raise
+    except BaseException:
+        mark()
+        raise
+    mark()
+
+
+def _caller_time_left() -> float:
+    """Seconds until the caller of this process stops it; infinite when it set no usable limit."""
+    try:
+        return float(os.environ.get(LOCK_WAIT_UNTIL_ENV, "")) - time.time()
+    except ValueError:
+        return math.inf
+
+
+def _lock_deadline(timeout: float) -> float:
+    # min(timeout, nan) is timeout: a limit that is not a number is none.
+    return time.monotonic() + max(0.0, min(timeout, _caller_time_left()))
 
 
 def _read_turn(guard: Path) -> bytes:
@@ -1557,6 +1585,8 @@ class _MessageReadSnapshot(list[Message]):
 
 
 class Store:
+    on_lock_wait: Callable[[], None] | None = None  # called after each lost part of a longer wait: a sign of life
+
     def __init__(self, root: Path):
         self.root = Path(root).resolve()
         check_store_fence(self.root)
@@ -2074,7 +2104,7 @@ class Store:
             lock.parent,
             what=f"{what} parent directory",
         )
-        deadline = time.monotonic() + timeout
+        deadline = _lock_deadline(timeout)
         identity: os.stat_result | None = None
         owned_generation = ""
         ownerless_generation: tuple[int, int] | None = None
@@ -2296,7 +2326,7 @@ class Store:
         poll: float,
     ) -> tuple[str | None, str]:
         """Advance the durable current-client config acquisition token."""
-        deadline = time.monotonic() + timeout
+        deadline = _lock_deadline(timeout)
         with self._lock_generation_guard(
             lock,
             deadline=deadline,
@@ -2478,26 +2508,47 @@ class Store:
 
         with lock_order.hold(self.dir, self.dir / "retirement"), self._lock_generation_guard(
             self.dir / "retirement",
-            deadline=time.monotonic() + timeout,
+            deadline=_lock_deadline(timeout),
             poll=poll,
             what="retirement/message publication",
-        ) as fd:
-            stuck = False
-            try:
-                yield
-            except LockContention:
-                stuck = True
-                raise
-            finally:
-                if not stuck:
-                    _mark_turn(fd)
+        ) as fd, _completed_turn(lambda: _mark_turn(fd)):
+            yield
+
+    def _send_lock(self, *, single_wait: bool = False):
+        return self._patient_lock(
+            self._retirement_lock, self.dir / ".retirement.generation", single_wait=single_wait)
+
+    @property
+    def _operation_lock_path(self) -> Path:
+        return self.state_dir / "operation-publication.lock"
 
     @contextlib.contextmanager
-    def _send_lock(self, *, single_wait: bool = False):
-        """Keep waiting for a send until two quiet windows or the overall limit."""
+    def _operation_turn(self, what: str = "wrapper operation publication"):
+        """Hold the operation lock after one wait, and show those who still wait that this turn was completed."""
+        lock = self._operation_lock_path
+        guard = lock.with_name(f".{lock.name}.generation")
+
+        def mark() -> None:
+            with contextlib.suppress(OSError):
+                fd, _identity = _open_existing_lock_file(guard, os.O_RDWR | getattr(os, "O_BINARY", 0))
+                try:
+                    _mark_turn(fd)
+                finally:
+                    os.close(fd)
+
+        with self._exclusive_lock(lock, timeout=_RETIREMENT_LOCK_TIMEOUT, what=what), _completed_turn(mark):
+            yield
+
+    def _operation_lock(self, *, single_wait: bool = False):
+        lock = self._operation_lock_path
+        return self._patient_lock(
+            self._operation_turn, lock.with_name(f".{lock.name}.generation"), single_wait=single_wait)
+
+    @contextlib.contextmanager
+    def _patient_lock(self, take: Callable, guard: Path, *, single_wait: bool = False):
+        """Keep waiting for ``take`` until two quiet windows, the overall limit or the caller's own limit."""
         from agenttalk import lock_order
 
-        guard = self.dir / ".retirement.generation"
         windows = 1 if single_wait or lock_order.holds_any(self.dir) else _SEND_LOCK_WINDOWS
         seen = _read_turn(guard)
         began = time.monotonic()
@@ -2506,16 +2557,19 @@ class Store:
         with contextlib.ExitStack() as held:
             for window in range(1, windows + 1):
                 try:
-                    held.enter_context(self._retirement_lock())
+                    held.enter_context(take())
                     break
                 except LockContention as exc:
                     turn = _read_turn(guard)
                     progress = bool(turn and turn != seen)
                     moved = moved or progress
                     quiet = 0 if progress else quiet + 1
-                    if quiet == _SEND_LOCK_QUIET_WINDOWS or window == windows:
+                    stopped = _caller_time_left() <= 0
+                    if quiet == _SEND_LOCK_QUIET_WINDOWS or window == windows or stopped:
                         status = "other senders got through" if moved else "no other sender got through"
-                        if quiet == _SEND_LOCK_QUIET_WINDOWS:
+                        if stopped:
+                            status += "; stopped at the time limit of its caller"
+                        elif quiet == _SEND_LOCK_QUIET_WINDOWS:
                             quiet_for = _SEND_LOCK_QUIET_WINDOWS * _RETIREMENT_LOCK_TIMEOUT
                             status += f"; nothing moved for {quiet_for:g} seconds"
                         raise LockContention(
@@ -2525,6 +2579,13 @@ class Store:
                             what=exc.what, lock_file=exc.lock_file,
                         ) from None
                     seen = turn or seen
+                    try:
+                        if self.on_lock_wait is not None:
+                            self.on_lock_wait()
+                    except LockContention:
+                        pass  # shown after the next part
+                    except Exception:
+                        raise exc from None  # such as a lost lease: stop waiting, so that the caller finds out
             yield
 
     @contextlib.contextmanager
@@ -2539,7 +2600,7 @@ class Store:
 
         with lock_order.hold(self.dir, self.dir / "message-publication"), self._lock_generation_guard(
             self.dir / "message-publication",
-            deadline=time.monotonic() + timeout,
+            deadline=_lock_deadline(timeout),
             poll=poll,
             what="message publication",
         ):
@@ -4661,12 +4722,7 @@ class Store:
             if self._operation_digest_for_intent(operation_intent, body) != operation_digest:
                 raise ValueError("operation intent does not match the operation digest")
             intent_digest = self._operation_intent_digest(operation_intent)
-        lock = self.state_dir / "operation-publication.lock"
-        with self._exclusive_lock(
-            lock,
-            timeout=10.0,
-            what="wrapper operation publication",
-        ):
+        with self._operation_lock():
             _path, intent = self._record_operation_intent_locked(
                 sender=sender,
                 operation_nonce=operation_nonce,
@@ -4689,6 +4745,7 @@ class Store:
         operation_digest: str,
         operation: str | None = None,
         precheck: Callable[[], None] | None = None,
+        _single_wait: bool = False,
     ) -> tuple[Message, bool]:
         """Atomically dedupe one canonical wrapper operation publication.
 
@@ -4718,12 +4775,7 @@ class Store:
         if self._operation_digest_for_intent(operation_intent, body) != operation_digest:
             raise ValueError("operation intent does not match the operation digest")
         intent_digest = self._operation_intent_digest(operation_intent)
-        lock = self.state_dir / "operation-publication.lock"
-        with self._exclusive_lock(
-            lock,
-            timeout=10.0,
-            what="wrapper operation publication",
-        ):
+        with self._operation_lock(single_wait=_single_wait):
             # an exact rerun resolves to the existing publication BEFORE the prechecks: they validate state that only
             # a NEW send depends on (for a relay, the result may have been compacted away since)
             match = None
@@ -7829,8 +7881,7 @@ class Store:
         records: list[dict] = []
         floor = ""
         while True:
-            with self._exclusive_lock(self.state_dir / "operation-publication.lock", timeout=10.0,
-                                      what="compaction batch"), self._message_publication_lock():
+            with self._operation_turn("compaction batch"), self._message_publication_lock():
                 floor = floor_fn()
                 part = self.archive_messages_below(floor, limit=batch_size)
             records.extend(part)
