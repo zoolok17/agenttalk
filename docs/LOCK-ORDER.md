@@ -69,8 +69,9 @@ through the new session and cursor writes. CLI reset first takes lane-reset (70)
 A requeue keeps its recovery decision, record writes and publication inside
 retirement (150), then publication (160); it always re-reads config there.
 Reset never takes acceptance underneath publication. The persistent publication
-mutex lives outside the folders reset clears. The census is now 218 sites,
-including 71 in `store.py` and 1 in `doctor.py` (the host check, rank 50); all other per-file counts are unchanged.
+mutex lives outside the folders reset clears. The census is now 224 sites,
+including 71 in `store.py` and 1 in `doctor.py` (the host check, rank 50). The count for every
+file is in `test_package_acquisition_site_inventory` (`tests/test_lock_order.py`); the total is their sum.
 
 Stop agents before reset: every sender waits for its publication hold, and a wait
 longer than 10 seconds fails at that lock. Before it, a send waiting for retirement
@@ -87,9 +88,10 @@ This barrier does not make an interrupted plain reset recoverable, and an older
 reset writer that bypasses it is outside the protection.
 
 The acquisition-site census covers `store`, `close`, `cli`, `assurance`,
-`attention`, `checkpoint`, `doctor`, `gates`, `knowledge`, `lanes`, `lesson_context`,
-`onboarding`, `recovery`, `supervisor`, `supervisor_lifecycle`, `work_board_facts`,
-`wrapper/obligations` and `wrapper/turn_watchdog`. Other primitives found by the
+`attention`, `checkpoint`, `doctor`, `gates`, `knowledge`, `knowledge_pack`, `lanes`,
+`lead_routine`, `lesson_context`, `onboarding`, `recovery`, `supervisor`,
+`supervisor_lifecycle`, `work_board_facts`, `worktree_release`, `wrapper/obligations`,
+`wrapper/turn_watchdog` and `wrapper/unsent_drafts`. Other primitives found by the
 package scan are the gateway lifecycle, comprehension scan and process-local
 guards listed above. Exclusive creation of an evidence/temp file is not a
 mutex and is not assigned a transaction rank.
