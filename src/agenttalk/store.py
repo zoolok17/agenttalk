@@ -54,6 +54,7 @@ if os.name == "nt":
 else:
     import fcntl
 
+_id_boundary = threading.local()
 logger = logging.getLogger(__name__)
 
 
@@ -1112,6 +1113,10 @@ class RescindedResponseRefused(ValueError):
 
 class CancelledBroadcastRefused(RescindedResponseRefused):
     """A new copy of a broadcast whose requester rescinded the request after the broadcast's first copy (#1043)."""
+
+
+class RescindedTaskRefused(RescindedResponseRefused):
+    """A direct task under a rescinded request id, or any request prepared before the rescind (#1104)."""
 
 
 class RequeueRefused(ValueError):
@@ -2493,11 +2498,11 @@ class Store:
                     _mark_turn(fd)
 
     @contextlib.contextmanager
-    def _send_lock(self, *, single_wait: bool = False):
+    def _send_lock(self, *, single_wait: bool = False, publication: bool = False):
         """Keep waiting for a send until two quiet windows or the overall limit."""
         from agenttalk import lock_order
 
-        guard = self.dir / ".retirement.generation"
+        guard = self.dir / (".message-publication.generation" if publication else ".retirement.generation")
         windows = 1 if single_wait or lock_order.holds_any(self.dir) else _SEND_LOCK_WINDOWS
         seen = _read_turn(guard)
         began = time.monotonic()
@@ -2506,7 +2511,7 @@ class Store:
         with contextlib.ExitStack() as held:
             for window in range(1, windows + 1):
                 try:
-                    held.enter_context(self._retirement_lock())
+                    held.enter_context(self._message_publication_lock() if publication else self._retirement_lock())
                     break
                 except LockContention as exc:
                     turn = _read_turn(guard)
@@ -2542,8 +2547,16 @@ class Store:
             deadline=time.monotonic() + timeout,
             poll=poll,
             what="message publication",
-        ):
-            yield
+        ) as fd:
+            stuck = False
+            try:
+                yield
+            except LockContention:
+                stuck = True
+                raise
+            finally:
+                if not stuck:
+                    _mark_turn(fd)
 
     @property
     def _message_publication_order_path(self) -> Path:
@@ -3994,23 +4007,29 @@ class Store:
             )
 
     def _refuse_cancelled_broadcast(self, sender: str, kind: str, meta: dict) -> None:
-        """#1043: refuse a new task or review-request copy of a broadcast once its requester rescinded the request
+        """#1043: refuse a new copy of a broadcast request of any kind (#1104) once its requester rescinded the request
         after that broadcast's first valid copy. Called under the publication lock, so a rescind and a copy are
-        ordered there. A new broadcast id, a plain task or another requester is a new ask and is not refused."""
+        ordered there. A new broadcast id, a plain task or another requester is a new ask and is not refused here;
+        ``_refuse_rescinded_task`` decides about a direct task."""
         from agenttalk import threads as _threads
-        from agenttalk import work_tags
 
         bid, rid = meta.get("broadcast_id"), meta.get("request_id")
-        if kind not in work_tags.OPENERS or not bid or not rid:
+        if kind not in OPENER_KINDS or not bid or not rid:
             return
 
         seen = None  # the first copy, as the first look found it
         for retry in (True, False):
             history = self.valid_messages()
+            if not any(history.raw_scan) and any(self._scan_messages_with_paths()):  # the settings could not be read
+                raise ValueError("Cannot check whether this broadcast was cancelled; no message could be read; "
+                                 "copy not sent.")
+            if self.signing_enforced():
+                history[:] = self._hook_snapshot(history, {}, None, raw_scan=history.raw_scan, strict=True)[0]
             group = [m for m in history if m.meta.get("request_id") == rid]
             first = min((m for m in group if m.kind == kind and m.sender == sender
                          and m.meta.get("broadcast_id") == bid), key=lambda m: m.id, default=None)
-            unread = [p.stem for p, _, reason in history.raw_scan[1] if reason.startswith("cannot read file:")]
+            unread = [p.stem for p, _, reason in history.raw_scan[1]
+                      if reason.startswith("cannot read file:") and _id_datetime(p.stem) is not None]
             rescind = _threads._find_superseding_rescind(group, sender, first.id) if first is not None else None
             if rescind is None and seen is not None and (first is None or first.id > seen.id):
                 raise ValueError("Cannot check whether this broadcast was cancelled; "
@@ -4027,6 +4046,42 @@ class Store:
                 f"{pc.meta_text(rescind.ts)}, so broadcast {pc.meta_text(bid)} was cancelled; nothing was published. "
                 "New work needs a new request id"
             )
+
+    @staticmethod
+    def _refuse_rescinded_task(
+        history: list[Message], task: Message, before: set[str], broadcast_copy: bool = False,
+    ) -> None:
+        """#1104: refuse a direct request of any kind when the recipient's `check` calls the sender's earlier request
+        cancelled, and any request that was prepared before the rescind. Later broadcast copies keep their rules.
+        A direct ``task`` is also refused when the reply check would refuse its answer. The check runs on the history
+        with ``task`` already in it, so a rescind that also covers a member's first task counts too. ``before`` holds
+        the file names that existed when ``task`` was prepared. A rescind that is not among them came later, whatever
+        its id: the clock can be wrong, and a later id for the task (#1114) must not bring cancelled work back."""
+        from agenttalk import threads as _threads
+
+        rid = task.meta.get("request_id")
+        direct_task = task.kind == "task" and not broadcast_copy
+        later = history if direct_task else [m for m in history if m.id > task.id]
+        cancelled = _threads.cancelled_request([*later, task], task.kind, task.sender, task.recipient, rid)
+        new = [m for m in history if rid and m.meta.get("request_id") == rid and f"{m.id}.json" not in before]
+        rescind = _threads._find_superseding_rescind(new, task.sender, "") or (cancelled and cancelled[1])
+        at = rescind.ts if rescind else None
+        if at is None and not broadcast_copy:
+            # Only the sender's own requests: `check` reads question broadcasts of several senders as one.
+            group = [m for m in history if rid and m.meta.get("request_id") == rid
+                     and (m.kind not in OPENER_KINDS or m.sender == task.sender)]
+            # `check` says "unknown" when the id's first request went to another member: ask for this pair as well.
+            pair = [m for m in group if m.kind not in OPENER_KINDS or m.recipient == task.recipient]
+            rows = [row for view in (group, pair) for row in _threads.derive_threads(
+                view, agent=task.recipient, cursor="", closed_rids=set())]
+            at = next((row.rescind_at for row in rows if row.rescind_at), None)
+        if at is None:
+            return
+        raise (CancelledBroadcastRefused if broadcast_copy else RescindedTaskRefused)(
+            f"request {pc.meta_text(rid)} was rescinded by {pc.meta_text(task.sender)} at "
+            f"{pc.meta_text(at)}, so {pc.meta_text(task.recipient)} could not answer this {task.kind}; "
+            f"nothing was published. Send the {task.kind} with a new request id"
+        )
 
     def send(
         self,
@@ -4046,6 +4101,7 @@ class Store:
         _requeue_again: str | None = None,
         _validate_only: bool = False,
         _reask_audience: list[str] | None = None,
+        _broadcast_copy: bool = False,  # set by `agenttalk broadcast` only: a caller can write any broadcast_id
         _single_wait: bool = False,
     ) -> Message:
         if not self.initialized():
@@ -4073,6 +4129,7 @@ class Store:
                     _requeue_again=_requeue_again,
                     _validate_only=_validate_only,
                     _reask_audience=_reask_audience,
+                    _broadcast_copy=_broadcast_copy,
                     _single_wait=_single_wait,
                 )
         config_before = os.stat(self.config_path)
@@ -4184,8 +4241,42 @@ class Store:
             prelock_fingerprints = self._message_file_fingerprints()
             prelock = self.valid_messages()
             prelock_names.intersection_update(getattr(prelock, "read_names", prelock_names))
+        def published() -> set[str]:
+            found = os.listdir(self.messages_dir) if kind in OPENER_KINDS and self.messages_dir.exists() else ()
+            return {name for name in found if name.endswith(".json")}
+        # Fix the first number and its baseline together under the publication lock.
+        initial, captured = published(), []
+        requeue_guard = None
+        if _requeue_source is not None and not _validate_only:
+            # A reset can remove preparation while the first-number lock is busy.
+            guard_path = self.messages_dir / f".{uuid.uuid4().hex}.requeue-stage"
+            requeue_guard = (guard_path, _write_text_exclusive(guard_path, ""))
+        previous = getattr(_id_boundary, "capture", None)
+        _id_boundary.capture = (
+            (self, published, captured, _single_wait) if kind in OPENER_KINDS and not _validate_only else None
+        )
+        try:
+            first_id = _new_id()
+        finally:
+            _id_boundary.capture = previous
+            if requeue_guard is not None:
+                try:
+                    guard_survived = _same_file(os.lstat(requeue_guard[0]), requeue_guard[1])
+                except FileNotFoundError:
+                    guard_survived = False
+                with contextlib.suppress(OSError):
+                    _unlink_if_same_file(*requeue_guard)
+        before = captured[0] if captured else initial
+        if requeue_guard is not None and self.load_config().get("session_id") != cfg.get("session_id"):
+            if guard_survived:
+                self._check_requeue(_requeue_source, str(self.load_config().get("session_id") or ""),
+                                    again_after=previous_requeue)
+            raise PreparedMessageRefused(
+                "The prepared message is missing or has changed while waiting to be published; "
+                "nothing was published. The store was reset; send it again."
+            )
         msg = Message(
-            id=_new_id(),
+            id=first_id,
             ts=_now_iso(),
             sender=sender,
             recipient=recipient,
@@ -4216,7 +4307,19 @@ class Store:
         payload = json.dumps(msg.to_dict(), indent=2, ensure_ascii=False)
         pending = self.messages_dir / f".{msg.id}.{uuid.uuid4().hex}.pending"
         prepared_session = cfg.get("session_id")
-        pending_identity = _write_text_exclusive(pending, payload)
+        try:
+            pending_identity = _write_text_exclusive(pending, payload)
+        except FileNotFoundError:
+            try:
+                session_changed = self.load_config().get("session_id") != prepared_session
+            except FileNotFoundError:
+                session_changed = False
+            if session_changed or not self.messages_dir.exists():
+                raise PreparedMessageRefused(
+                    "The prepared message is missing or has changed while waiting to be published; "
+                    "nothing was published. The store was reset; send it again."
+                ) from None
+            raise
         previous_pending = None
         try:
             lock = contextlib.nullcontext() if _config_locked else self._send_lock(single_wait=_single_wait)
@@ -4260,9 +4363,10 @@ class Store:
                 usable_ids = []
                 for ident in set(ids):
                     try:
-                        if not ident.isascii():
-                            raise ValueError("non-ASCII ID")
-                        datetime.strptime(ident[:22], "%Y%m%d-%H%M%S-%f") + timedelta(microseconds=1)
+                        date = _id_datetime(ident)
+                        if date is None:
+                            raise ValueError("invalid ID date")
+                        date + timedelta(microseconds=1)
                     except (ValueError, OverflowError):
                         odd = self.messages_dir / f"{ident}.json"
                         if odd.exists():
@@ -4299,8 +4403,8 @@ class Store:
                     allow_reserved_sender=_allow_reserved_sender,
                 )
                 refreshed = None
-                if kind in work_tags.OPENERS:
-                    refreshed = self._hook_snapshot(prelock, prelock_fingerprints, None)
+                if kind in OPENER_KINDS:
+                    refreshed = self._hook_snapshot(prelock, prelock_fingerprints, None, strict=True)
                     opener_history = (
                         refreshed[0] if refreshed is not None and (kind != "task" or self._known_roster(cfg))
                         else self._live_history(prelock, prelock_names, cfg)
@@ -4317,31 +4421,13 @@ class Store:
                         if tagged_reask.ambiguous(tagged_reask.grouped_history(history).get(response_rid, [])):
                             raise tagged_reask.TaggedReaskRefused(tagged_reask.WARNING)
                     opener_kind = {"task-response": "task", "review-result": "review-request"}[kind]
-                    openers = [
-                        m
-                        for m in history
-                        if m.kind == opener_kind
-                        and m.sender == recipient
-                        and m.recipient == sender
-                        and response_rid
-                        and m.meta.get("request_id") == response_rid
-                    ]
-                    if openers:
-                        opener = min(openers, key=lambda m: m.id)
-                        bid = opener.meta.get("broadcast_id")
-                        if bid:  # #1043: a broadcast is cancelled from its first valid copy, for every member
-                            opener = min(
-                                (m for m in history if m.kind == opener_kind and m.sender == recipient
-                                 and m.meta.get("request_id") == response_rid and m.meta.get("broadcast_id") == bid),
-                                key=lambda m: m.id,
-                            )
-                        group = [m for m in history if m.meta.get("request_id") == response_rid]
-                        rescind = _threads._find_superseding_rescind(group, opener.sender, opener.id)
-                        if rescind is not None:
-                            raise RescindedResponseRefused(
-                                f"request {pc.meta_text(response_rid)} was rescinded by "
-                                f"{pc.meta_text(rescind.sender)} at {pc.meta_text(rescind.ts)}; nothing was published"
-                            )
+                    cancelled = _threads.cancelled_request(history, opener_kind, recipient, sender, response_rid)
+                    if cancelled is not None:
+                        _, rescind = cancelled
+                        raise RescindedResponseRefused(
+                            f"request {pc.meta_text(response_rid)} was rescinded by "
+                            f"{pc.meta_text(rescind.sender)} at {pc.meta_text(rescind.ts)}; nothing was published"
+                        )
                 rid = meta.get("request_id")
                 if _refuse_live_request and kind in work_tags.OPENERS and rid:
                     copies = [
@@ -4398,17 +4484,22 @@ class Store:
                             tagged_reask.refuse(self, cfg, sender, audience, meta, history=opener_history)
                         # #1102: a broadcast's first copy answers for its whole audience
                         work_tags.refuse_ambiguous(opener_history, [replace(msg, recipient=r) for r in audience])
-                    except (tagged_reask.TaggedReaskRefused, work_tags.AmbiguousOpenersRefused) as refusal:
+                        self._refuse_rescinded_task(opener_history, msg, before, _broadcast_copy)
+                    except (
+                        tagged_reask.TaggedReaskRefused, work_tags.AmbiguousOpenersRefused, RescindedResponseRefused,
+                    ) as refusal:
                         # Keep existing order-integrity refusals ahead of the new guards without reserving a sequence.
                         order = self._read_message_publication_order()
                         if (order is not None and msg.id in order["messages"]) or any(
                             existing.id == msg.id for existing in opener_history
                         ):
                             raise ValueError("message id already has a durable publication order") from None
-                        if isinstance(refusal, work_tags.AmbiguousOpenersRefused):
-                            # Before #1102 a failed order write stopped this send: let it still fail as itself.
+                        if not isinstance(refusal, tagged_reask.TaggedReaskRefused):
+                            # Before #1102 and #1104 a failed order write stopped this send: let it fail as itself.
                             self._reserve_message_publication_sequence(None, opener_history)
                         raise
+                elif kind in OPENER_KINDS:
+                    self._refuse_rescinded_task(opener_history, msg, before, _broadcast_copy)
                 if refreshed is None:
                     try:
                         refreshed = self._hook_snapshot(prelock, prelock_fingerprints, None)
@@ -5923,7 +6014,7 @@ class Store:
                         result[path] = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
         return result
 
-    def _hook_snapshot(self, snapshot, fingerprints, message, *, raw_scan=None):
+    def _hook_snapshot(self, snapshot, fingerprints, message, *, raw_scan=None, strict=False):
         """Recheck cached raw rows and read only new or changed files under the lock."""
         if raw_scan is None:
             raw = getattr(snapshot, "raw_scan", None)
@@ -5963,12 +6054,23 @@ class Store:
         try:
             cfg = self.load_config()
             roster = self._known_roster(cfg)
-        except (ValueError, OSError, FileNotFoundError):
+        except (ValueError, OSError, FileNotFoundError) as exc:
+            if strict:
+                raise PreparedMessageRefused(
+                    "The team settings could not be read; nothing was published. Try again."
+                ) from exc
             roster = []
         if roster:
             from agenttalk import envelope_snapshot
 
-            valid_rows, _ = envelope_snapshot.validate_scanned_rows(self, cfg, rows, len(failures))
+            try:
+                trust = envelope_snapshot._trust(self, cfg, strict=True) if strict else None
+            except (OSError, ValueError) as exc:
+                raise PreparedMessageRefused(
+                    "Cannot check cancellation history because signing trust is unavailable; "
+                    "nothing was published. Try again."
+                ) from exc
+            valid_rows, _ = envelope_snapshot.validate_scanned_rows(self, cfg, rows, len(failures), trust=trust)
             valid = [row for row, _ in valid_rows]
         else:
             valid = []
@@ -9769,9 +9871,18 @@ def _same_pid_claim_allowed(pid: object, recorded_pid_start: object,
     )
 
 
+def _id_datetime(ident: str) -> datetime | None:
+    try:
+        if not ident.isascii():
+            return None
+        return datetime.strptime(ident[:22], "%Y%m%d-%H%M%S-%f")
+    except ValueError:
+        return None
+
+
 def _id_after(previous: str) -> str:
     """Give an id strictly after a published id, even if its clock is ahead."""
-    current = _new_id()
+    current = _raw_new_id()
     if current > previous:
         return current
     then = datetime.strptime(previous[:22], "%Y%m%d-%H%M%S-%f") + timedelta(microseconds=1)
@@ -9779,6 +9890,16 @@ def _id_after(previous: str) -> str:
 
 
 def _new_id() -> str:
+    capture = getattr(_id_boundary, "capture", None)
+    if capture:
+        store, published, observed, single_wait = capture
+        with store._send_lock(single_wait=single_wait, publication=True):
+            observed.append(published())
+            return _raw_new_id()
+    return _raw_new_id()
+
+
+def _raw_new_id() -> str:
     """Return a fresh message id, monotonic within this process.
 
     Format: ``YYYYMMDD-HHMMSS-uuuuuu-XXXX``. The timestamp is forced
