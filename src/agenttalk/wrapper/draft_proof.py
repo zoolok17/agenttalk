@@ -125,7 +125,8 @@ def notify_pending(store, agent: str) -> None:
                                                         meta=meta)
             digest = store._operation_digest_for_intent(identity, body)
             store.send_operation(sender=agent, recipient=recipient, kind="question", subject="damaged draft proof",
-                                 body=body, meta=meta, operation_nonce=nonce, operation_digest=digest)
+                                 body=body, meta=meta, operation_nonce=nonce, operation_digest=digest,
+                                 _single_wait=True)  # a notice (#171): a long wait here would age the heartbeat
     except Exception:  # noqa: BLE001 - a failed notice must not stop the wrapper
         return  # Leave the preserved file for a later retry.
 

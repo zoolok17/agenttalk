@@ -22,7 +22,7 @@ from test_wrapper_lock_contention import CountedDriver, Health, _bus, _inactive_
 from agenttalk import store as store_mod
 from agenttalk.reply_transport import operation_digest_for
 from agenttalk.store import LockContention, Store
-from agenttalk.wrapper import obligations
+from agenttalk.wrapper import draft_proof, obligations
 
 LIMIT = "AGENTTALK_LOCK_WAIT_UNTIL"
 OPERATION = "operation-publication.lock"
@@ -148,6 +148,23 @@ def test_a_compliance_notice_keeps_the_single_wait(tmp_path, monkeypatch):
     waits = _unlucky(monkeypatch, lost=99, others_move=False)
     gate.delivery_failed(record, admitted.key, reason="third compliance exhaustion", expected_revision=revision)
     assert waits == ["lost"]
+
+
+def test_a_damaged_proof_notice_keeps_the_single_wait(store, monkeypatch):
+    """The loop sends it outside its own lock retries, where nothing keeps the heartbeat fresh during a long wait."""
+    store.set_role("beta", "lead")
+    folder = store.state_dir / "draft-proofs"
+    folder.mkdir()
+    (folder / f"alpha.corrupt-{'a' * 32}.pending.bad").write_text("damaged", encoding="utf-8")
+
+    def notices():
+        return [m.subject for m in store.messages_for("beta") if m.subject]
+
+    waits = _unlucky(monkeypatch, lost=1)
+    draft_proof.notify_pending(store, "alpha")
+    assert waits == ["lost"] and notices() == []
+    draft_proof.notify_pending(store, "alpha")  # the next look of the loop sends it
+    assert waits == ["lost", "got"] and notices() == ["damaged draft proof"]
 
 
 def test_four_holders_in_a_row_longer_than_ten_seconds(store):
