@@ -56,6 +56,7 @@ class WrapperHealthWriter:
         # Closed words the wrapper wants on every record it writes anyway (for example
         # that the optional turn journal never started). Set once, never read from input.
         self.standing_warnings: tuple[str, ...] = ()
+        self._proof_warning = False
         self._reason: str | None = None
         # #305 fix round 1, connector 4177637201: the validated, in-turn proof that THIS
         # turn hit a named usage-limit window (set by `event()` from the SAME rate_limit_event
@@ -140,6 +141,7 @@ class WrapperHealthWriter:
             reason_detail=reason_detail,
             source="wrapper",
             warnings=[*(warnings or []), *self.standing_warnings,
+                      *(("draft_proof_marker_unavailable",) if self._proof_warning else ()),
                       *((health_model.SIZE_UNSAVED_WARNING,) if self._size_unsaved else ())],
             agenttalk_version=__version__,
             size_reading_ref=self._size_ref if self._size_unsaved else None,
@@ -176,6 +178,10 @@ class WrapperHealthWriter:
                 and isinstance(at, str) and health_model.reading_ref(tokens, at) == self._size_ref)
         if not same:
             self.size_unsaved(False)
+
+    def proof_warning(self, flag: bool) -> None:
+        """Keep proof failures visible until a later draft is proven or this writer restarts."""
+        self._proof_warning = flag
 
     def idle(self, *, reason_code: str = "idle_waiting",
              warnings: list[str] | None = None) -> None:
