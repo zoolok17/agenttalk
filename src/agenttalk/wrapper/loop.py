@@ -823,6 +823,7 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
              pre_commit: Callable[[], None] | None = None,
              manage_waiting: bool = True,
              cadence: Callable[[], CadenceResult] | None = None,
+             guard_cadence: Callable | None = None,
              on_health_idle: Callable[..., None] | None = None,
              on_health_parked: Callable[[dict, str], None] | None = None,
              on_health_contention: Callable[[str], None] | None = None,
@@ -948,6 +949,8 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
         if health_callback is not None:
             on_health_idle = health_with_proof_warning
         drive = draft_proof.proving(store, agent, drive, report_marker_failure, report_proof_success)
+        if guard_cadence is not None:
+            guard_cadence(report_marker_failure, report_proof_success)
         if only_request_id is not None:
             return _run_one_shot(
                 store, agent, drive, rid=only_request_id,

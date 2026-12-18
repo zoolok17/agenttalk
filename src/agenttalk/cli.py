@@ -16217,6 +16217,7 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
     # recording an attempt / dead-lettering (condition 1). A failed sweep is controller-
     # HEALTH: back off + (past the threshold, once) escalate to the operator.
     cadence_hook = None
+    guard_cadence = None
     if lead_loop and not one_shot_request_id:
         from . import lead_loop_cadence as _cad
         from .wrapper import draft_proof
@@ -16234,7 +16235,9 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
             lease_lost_exceptions=(_LeadLoopLeaseLost,),
             wrapper_generation=wrapper_generation, health_writer=health_writer,
             on_refused=cadence_refusals.append)
-        cadence_drive = draft_proof.proving(store, agent, cadence_drive)
+        def guard_cadence(on_marker_failure, on_proof_success):
+            nonlocal cadence_drive
+            cadence_drive = draft_proof.proving(store, agent, cadence_drive, on_marker_failure, on_proof_success)
         cadence_health = _cadence_health_notifier(store, agent)
 
         def _cadence() -> "wloop.CadenceResult":
@@ -16407,7 +16410,7 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
             heartbeat=heartbeat,
             pre_commit=pre_commit,  # lead-loop ownership gate at every cursor advance
             manage_waiting=not lead_loop,  # the lead-loop LEASE owns the .waiting mirror
-            cadence=cadence_hook,  # WP3 proactive sweep (lead-loop only)
+            cadence=cadence_hook, guard_cadence=guard_cadence,  # WP3 proactive sweep (lead-loop only)
             on_health_idle=health_writer.idle,
             on_health_parked=health_writer.parked,  # #58: config-blocked park is visible, not a frozen 'idle'
             on_health_contention=health_writer.lock_contention,  # #154

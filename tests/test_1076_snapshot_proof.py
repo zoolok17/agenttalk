@@ -140,6 +140,7 @@ def test_cadence_draft_proof(tmp_path, monkeypatch, successful):
     monkeypatch.setattr(run, "make_cadence_drive", lambda *a, **k: cadence_drive)
 
     def capture(store, agent, drive, **kw):
+        kw["guard_cadence"](None, None)
         hook = kw["cadence"]
         if successful:
             assert hook().ok
@@ -156,6 +157,47 @@ def test_cadence_draft_proof(tmp_path, monkeypatch, successful):
         j.offered(j.next(), GOOD)
     else:
         j.lead(j.next(), REFUSED)
+
+
+@pytest.mark.parametrize("ordinary_fails", [False, True], ids=["cadence-fails", "cadence-recovers"])
+def test_cadence_proof_warning_shared_with_ordinary_turn(tmp_path, monkeypatch, ordinary_fails):
+    from agenttalk import lead_loop_cadence as cad, store as store_mod
+    from agenttalk.wrapper import draft_proof, run
+
+    j = Journey(tmp_path)
+    j.store.set_managed_lead_loop(AGENT)
+    monkeypatch.setattr(store_mod, "_process_liveness", lambda pid: store_mod.PROC_ALIVE)
+    monkeypatch.setattr(cad, "cadence_due", lambda *a, **k: True)
+    monkeypatch.setattr(cad, "build_cadence_snapshot", lambda *a, **k: {})
+    monkeypatch.setattr(cad, "cadence_actionable", lambda *a, **k: [{"type": "test"}])
+    monkeypatch.setattr(cad, "snapshot_for_prompt", lambda snap: snap)
+    monkeypatch.setattr(run, "make_cadence_drive", lambda *a, **k: lambda *a: j.write(GOOD) or True)
+    warnings = []
+    real_loop = loop.run_loop
+
+    def run_with_health(*args, **kwargs):
+        kwargs["on_health_idle"] = lambda **kw: warnings.append(kw.get("warnings", []))
+        return real_loop(args[0], args[1], lambda _: True, **kwargs)
+
+    def exercise(store, agent, drive, **kwargs):
+        hook = kwargs["cadence"]
+        with monkeypatch.context() as m:
+            m.setattr(draft_proof, "_atomic_write_text", _marker_write_fails(draft_proof))
+            if ordinary_fails:
+                drive({})
+            else:
+                assert hook().ok
+        assert "draft_proof_marker_unavailable" in warnings[-1]
+        if ordinary_fails:
+            assert hook().ok
+        kwargs["on_health_idle"]()
+        assert ("draft_proof_marker_unavailable" in warnings[-1]) is not ordinary_fails
+        return 0
+
+    monkeypatch.setattr(loop, "_run_continuous", exercise)
+    monkeypatch.setattr(loop, "run_loop", run_with_health)
+    cli._wrap_loop_mode(j.store, AGENT, cli="codex", base_argv=["python", "-c", "pass"],
+                        sender=AGENT, min_interval=5.0, render=False, lead_loop=True)
 
 
 @pytest.mark.parametrize("failure", ["crash", "raise"])
