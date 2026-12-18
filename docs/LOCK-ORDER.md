@@ -88,9 +88,10 @@ This barrier does not make an interrupted plain reset recoverable, and an older
 reset writer that bypasses it is outside the protection.
 
 The acquisition-site census covers `store`, `close`, `cli`, `assurance`,
-`attention`, `checkpoint`, `doctor`, `gates`, `knowledge`, `lanes`, `lesson_context`,
-`onboarding`, `recovery`, `supervisor`, `supervisor_lifecycle`, `work_board_facts`,
-`wrapper/obligations`, `wrapper/turn_watchdog` and `wrapper/draft_proof`. Other primitives found by the
+`attention`, `checkpoint`, `doctor`, `gates`, `knowledge`, `knowledge_pack`, `lanes`,
+`lead_routine`, `lesson_context`, `onboarding`, `recovery`, `supervisor`,
+`supervisor_lifecycle`, `work_board_facts`, `worktree_release`, `wrapper/obligations`,
+`wrapper/turn_watchdog`, `wrapper/unsent_drafts` and `wrapper/draft_proof`. Other primitives found by the
 package scan are the gateway lifecycle, comprehension scan and process-local
 guards listed above. Exclusive creation of an evidence/temp file is not a
 mutex and is not assigned a transaction rank.
