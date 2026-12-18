@@ -69,9 +69,11 @@ through the new session and cursor writes. CLI reset first takes lane-reset (70)
 A requeue keeps its recovery decision, record writes and publication inside
 retirement (150), then publication (160); it always re-reads config there.
 Reset never takes acceptance underneath publication. The persistent publication
-mutex lives outside the folders reset clears. The census is now 224 sites,
-including 71 in `store.py` and 1 in `doctor.py` (the host check, rank 50). The count for every
-file is in `test_package_acquisition_site_inventory` (`tests/test_lock_order.py`); the total is their sum.
+mutex lives outside the folders reset clears. The census is now 225 sites,
+including 71 in `store.py`, 1 in `doctor.py` (the host check, rank 50), and 1 in
+`wrapper/draft_proof.py` (the seat's rank 210 leaf lock for reading and writing draft proof).
+The draft proof caller holds no ordered lock. The count for every file is in
+`test_package_acquisition_site_inventory` (`tests/test_lock_order.py`); the total is their sum.
 
 Stop agents before reset: every sender waits for its publication hold, and a wait
 longer than 10 seconds fails at that lock. Before it, a send waiting for retirement
@@ -91,7 +93,7 @@ The acquisition-site census covers `store`, `close`, `cli`, `assurance`,
 `attention`, `checkpoint`, `doctor`, `gates`, `knowledge`, `knowledge_pack`, `lanes`,
 `lead_routine`, `lesson_context`, `onboarding`, `recovery`, `supervisor`,
 `supervisor_lifecycle`, `work_board_facts`, `worktree_release`, `wrapper/obligations`,
-`wrapper/turn_watchdog` and `wrapper/unsent_drafts`. Other primitives found by the
+`wrapper/turn_watchdog`, `wrapper/unsent_drafts` and `wrapper/draft_proof`. Other primitives found by the
 package scan are the gateway lifecycle, comprehension scan and process-local
 guards listed above. Exclusive creation of an evidence/temp file is not a
 mutex and is not assigned a transaction rank.

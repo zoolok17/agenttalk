@@ -30,7 +30,7 @@ from agenttalk import printed_commands as pc
 from agenttalk import reply_transport
 from agenttalk.store import LockContention
 
-from . import recv_api, usage_park
+from . import draft_proof, recv_api, usage_park
 
 # Failure taxonomy (dead-letter, design q-bfdb1bbc3638). A FAILED drive is
 # classified so the loop can tell a POISON message (auto dead-letter at K_poison) from
@@ -332,8 +332,13 @@ def _with_reply_draft(store, agent: str, record: dict) -> dict:
         prev = store.attempt_record(agent, inbound_id) or {}
         previously_interrupted = bool(prev.get("last_interrupted")) or isinstance(
             record.get("interrupted_redelivery"), dict)
-        if previously_interrupted and path.is_file():
-            reply_transport.preserve_interrupted_draft(path)
+        if path.is_file():
+            digest = reply_transport._draft_hash(path)
+            if digest is None or not draft_proof.offerable(store, agent, path, digest):
+                # Unproven bytes are not interrupted progress for this attempt.
+                record = {k: v for k, v in record.items() if k != "interrupted_redelivery"}
+            if previously_interrupted:
+                reply_transport.preserve_interrupted_draft(path)
         path.unlink(missing_ok=True)
     except OSError:
         return record
@@ -819,6 +824,7 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
              pre_commit: Callable[[], None] | None = None,
              manage_waiting: bool = True,
              cadence: Callable[[], CadenceResult] | None = None,
+             guard_cadence: Callable | None = None,
              on_health_idle: Callable[..., None] | None = None,
              on_health_parked: Callable[[dict, str], None] | None = None,
              on_health_contention: Callable[[str], None] | None = None,
@@ -917,6 +923,35 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
             on_health_idle()
         if on_runtime_idle is not None:
             on_runtime_idle()
+        draft_proof.notify_pending(store, agent)
+        health_callback = on_health_idle
+        marker_failed = False
+
+        def report_marker_failure():
+            nonlocal marker_failed
+            marker_failed = True
+            if health_callback is not None:
+                health_callback(warnings=["draft_proof_marker_unavailable"])
+
+        def report_proof_success():
+            nonlocal marker_failed
+            marker_failed = False
+
+        def health_with_proof_warning(**kwargs):
+            if marker_failed:
+                combined = {**kwargs, "warnings": [*kwargs.get("warnings", []), "draft_proof_marker_unavailable"]}
+                try:
+                    health_callback(**combined)
+                    return
+                except TypeError:
+                    pass  # Existing zero-argument callbacks cannot accept health warnings.
+            health_callback(**kwargs)
+
+        if health_callback is not None:
+            on_health_idle = health_with_proof_warning
+        drive = draft_proof.proving(store, agent, drive, report_marker_failure, report_proof_success)
+        if guard_cadence is not None:
+            guard_cadence(report_marker_failure, report_proof_success)
         if only_request_id is not None:
             return _run_one_shot(
                 store, agent, drive, rid=only_request_id,
@@ -1613,6 +1648,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
     reminder_started = False
 
     def _scan_reminders(record: dict | None, monotonic: float | None):
+        draft_proof.notify_pending(store, agent)
         current = record.get("id") if isinstance(record, dict) else None
         current = current if isinstance(current, str) else None
         if monotonic is None:

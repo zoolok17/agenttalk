@@ -10,6 +10,7 @@ import pytest
 from agenttalk import reply_transport, supervisor
 from agenttalk.store import Store
 from agenttalk.wrapper import loop, prompt, unsent_drafts
+from test_task_done_draft_1015 import prove
 
 
 @pytest.fixture
@@ -22,7 +23,7 @@ def task_draft(tmp_path):
     store.advance_cursor("builder", task.id)
     draft = reply_transport.reply_draft_path(store, "builder", task.id)
     draft.parent.mkdir(parents=True, exist_ok=True)
-    draft.write_text("draft", encoding="utf-8")
+    prove(store, "builder", draft, "draft")
     return store, task, draft
 
 
@@ -159,9 +160,9 @@ def test_second_broadcast_copy_for_same_seat_is_not_selected(tmp_path):
     first, other = sorted([first, other], key=lambda message: message.id)
     draft = reply_transport.reply_draft_path(store, "builder", first.id)
     draft.parent.mkdir(parents=True, exist_ok=True)
-    draft.write_text("first", encoding="utf-8")
+    prove(store, "builder", draft, "first")
     second = reply_transport.reply_draft_path(store, "builder", other.id)
-    second.write_text("second", encoding="utf-8")
+    prove(store, "builder", second, "second")
     warnings, candidates = unsent_drafts.ReminderScan(store, "builder").scan(current_id=None, wall=1000, monotonic=0)
     assert (draft, unsent_drafts.discover(store, "builder", draft, now=1000)["sha256"]) in candidates
     assert all(path != second for path, _ in candidates)
