@@ -15439,7 +15439,7 @@ def _send_usage_limit_notice(store, agent: str, target: str, info: dict) -> bool
     subject = ("provider-wait park notice" if facts.get("kind") in usage_park.COOLDOWN_KINDS
                else "usage-limit park notice")
     store.send(sender=agent, recipient=target, kind="message",
-               subject=subject, body=_usage_limit_notice_body(info),
+               subject=subject, body=_usage_limit_notice_body(info), _single_wait=True,
                meta={"usage_limit_park": "true",
                      "usage_limit_msg_id": str(info.get("msg_id")), "request_id": request_id})
     return True
@@ -15492,7 +15492,7 @@ def _dead_letter_notifier(store, agent: str):
                     f"bus invocation/config, run: {pc.cmd('agenttalk request-restart --for {n}', n=ag)}"
                 )
                 store.send(sender=agent, recipient=target, kind="question",
-                           subject="wrapper config-blocked", body=body,
+                           subject="wrapper config-blocked", body=body, _single_wait=True,
                            meta={"needs_operator": "true", "dead_letter": "true",
                                  "config_blocked": "true",
                                  "dl_msg_id": str(mid),
@@ -15527,7 +15527,7 @@ def _dead_letter_notifier(store, agent: str):
                          + pc.cmd("agenttalk dead-letter requeue --agent {a} --id {i}", a=ag, i=mid)
                          + ". To resend it deliberately when allowed, add --again --reason TEXT.")
             store.send(sender=agent, recipient=target, kind="question",
-                       subject="dead-letter notice", body=body,
+                       subject="dead-letter notice", body=body, _single_wait=True,
                        meta={"needs_operator": "true", "dead_letter": "true",
                              "dl_msg_id": str(mid),
                              "dl_disposed": "true" if disposed else "false",
@@ -15570,7 +15570,7 @@ def _cadence_health_notifier(store, agent: str):
                     f"agenttalk status --json; consider {pc.cmd('agenttalk request-restart --for {n}', n=agent)} "
                     "if it does not recover.")
             store.send(sender=agent, recipient=target, kind="question",
-                       subject="cadence controller-health notice", body=body,
+                       subject="cadence controller-health notice", body=body, _single_wait=True,
                        meta={"needs_operator": "true", "cadence_health": "true",
                              "cadence_fails": str(fails),
                              "request_id": "esc-" + uuid.uuid4().hex[:12]})
@@ -15621,6 +15621,7 @@ def _launch_config_blocked_notifier(store, agent: str):
                 kind="question",
                 subject="wrapper launch config-blocked",
                 body=body,
+                _single_wait=True,
                 meta={
                     "needs_operator": "true",
                     "config_blocked": "true",
@@ -16216,8 +16217,10 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
     # recording an attempt / dead-lettering (condition 1). A failed sweep is controller-
     # HEALTH: back off + (past the threshold, once) escalate to the operator.
     cadence_hook = None
+    guard_cadence = None
     if lead_loop and not one_shot_request_id:
         from . import lead_loop_cadence as _cad
+        from .wrapper import draft_proof
         cadence_refusals: list[str] = []  # why the last cadence turn was refused, for the controller's notice (#714)
         cadence_drive = wrapper_run.make_cadence_drive(
             store, agent, cli, state, base_argv, sender=sender,
@@ -16232,6 +16235,9 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
             lease_lost_exceptions=(_LeadLoopLeaseLost,),
             wrapper_generation=wrapper_generation, health_writer=health_writer,
             on_refused=cadence_refusals.append)
+        def guard_cadence(on_marker_failure, on_proof_success):
+            nonlocal cadence_drive
+            cadence_drive = draft_proof.proving(store, agent, cadence_drive, on_marker_failure, on_proof_success)
         cadence_health = _cadence_health_notifier(store, agent)
 
         def _cadence() -> "wloop.CadenceResult":
@@ -16404,7 +16410,7 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
             heartbeat=heartbeat,
             pre_commit=pre_commit,  # lead-loop ownership gate at every cursor advance
             manage_waiting=not lead_loop,  # the lead-loop LEASE owns the .waiting mirror
-            cadence=cadence_hook,  # WP3 proactive sweep (lead-loop only)
+            cadence=cadence_hook, guard_cadence=guard_cadence,  # WP3 proactive sweep (lead-loop only)
             on_health_idle=health_writer.idle,
             on_proof_warning=health_writer.proof_warning,
             on_health_parked=health_writer.parked,  # #58: config-blocked park is visible, not a frozen 'idle'
@@ -21807,8 +21813,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     prst = sub.add_parser(
         "reset",
-        description="Stop the agents first: while reset runs, every send waits, "
-                    "and one that waits longer than 10 seconds fails.",
+        description="Stop the agents first: while reset holds publication, "
+                    "a send waiting there fails after 10 seconds. "
+                    "Before that, a send may wait for retirement for up to 60 seconds while other turns finish, "
+                    "or stop after two quiet 10-second waits; a send already holding a store lock keeps one wait.",
         help="Clear active bus state (messages + cursors + heartbeats); "
              "preserves historical transcripts in .agenttalk/sessions/. "
              "Preserves config (roster). Use --archive to move EVERYTHING "

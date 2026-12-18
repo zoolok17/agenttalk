@@ -207,7 +207,7 @@ def proving(store, agent: str, drive, on_marker_failure=None, on_proof_success=N
     also prove nothing."""
     from .loop import _as_outcome
 
-    def proven_drive(record_):
+    def proven_drive(*args, **kwargs):
         mine = _path(store, agent).with_suffix(".turns") / f"{secrets.token_hex(8)}.json"
         overlapped = mine.with_suffix(".overlapped")
         key = (os.path.normcase(str(store.root.resolve())), agent)
@@ -234,13 +234,13 @@ def proving(store, agent: str, drive, on_marker_failure=None, on_proof_success=N
                 if on_marker_failure is not None:
                     with contextlib.suppress(Exception):
                         on_marker_failure()
-                return drive(record_)
+                return drive(*args, **kwargs)
             try:
                 others = _other_turns(mine)
                 before = snapshot(store, agent) if others == [] else None
             except Exception:  # noqa: BLE001 - registered, so it may drive; it proves nothing
                 before = None
-            ret = drive(record_)
+            ret = drive(*args, **kwargs)
             if before is not None and ended_well(_as_outcome(ret)):
                 after = snapshot(store, agent)
                 # Looked for after the final snapshot: a turn not seen here wrote its marker, and so began its

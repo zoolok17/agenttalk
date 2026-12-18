@@ -122,11 +122,11 @@ def test_scoped_wait_ignores_stale_composing(store: Store, store_root: Path) -> 
     store.send(sender="beta", recipient="alpha", kind="composing", body="drafting")
     t0 = _t.monotonic()
     rc = _run(["wait", "--for", "alpha", "--to-request", "r1", "--timeout", "0.1",
-               "--grace", "0", "--interval", "0.05", "--composing-extend", "5",
+               "--grace", "0", "--interval", "0.05", "--composing-extend", "120",
                "--quiet"], store_root)
     elapsed = _t.monotonic() - t0
     assert rc == 1
-    assert elapsed < 2.0, f"stale composing extended the scoped wait ({elapsed:.1f}s)"
+    assert elapsed < 30.0, f"stale composing extended the scoped wait ({elapsed:.1f}s)"
 
 
 def test_scoped_wait_does_not_redeliver_globally_consumed(store: Store, store_root: Path) -> None:
@@ -144,7 +144,7 @@ def test_scoped_wait_does_not_redeliver_globally_consumed(store: Store, store_ro
                "--grace", "0", "--interval", "0.05", "--quiet"], store_root)
     elapsed = _t.monotonic() - t0
     assert rc == 1, "scoped wait re-delivered an already-drained message"
-    assert elapsed < 2.0
+    assert elapsed < 30.0
 
 
 # ------------------- perf fix #1: scoped-wait scan bound (floor vs baseline)

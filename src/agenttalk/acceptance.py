@@ -280,10 +280,20 @@ def validate_registry(registry):
     return registry
 
 
+# Limits for the project-revision and history checks; a slower call is refused, never assumed good.
+GIT_TIMEOUT_S = 60
+LOCKED_GIT_TIMEOUT_S = 10  # under the shared writer lock, where other writers give up after 10 s
+
+
+def git_timeout_s():
+    return LOCKED_GIT_TIMEOUT_S if close.holds_writer_lock() else GIT_TIMEOUT_S
+
+
 def _project_git(repo, *args, env=None):
     if env is None:
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
     env = git_index_safety.original_objects_env(env)
+    limit = git_timeout_s()
     try:
         result = subprocess.run(  # noqa: S603,S607  # nosec B603 B607
             ["git", "--no-replace-objects", "-C", str(repo), "-c", "core.useReplaceRefs=false", *args],
@@ -291,10 +301,13 @@ def _project_git(repo, *args, env=None):
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=10,
+            timeout=limit,
             env=env,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except subprocess.TimeoutExpired as exc:
+        raise AcceptanceError("acceptance_project_unverified",
+                              f"project Git took longer than {limit} s") from exc
+    except OSError as exc:
         raise AcceptanceError("acceptance_project_unverified", "project Git unavailable") from exc
     if result.returncode:
         _fail("project Git verification failed", "acceptance_project_unverified")

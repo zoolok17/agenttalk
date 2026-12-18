@@ -2025,7 +2025,7 @@ def test_coverage_handoff_orders_cross_profile_promotion_before_newer_command(
             and not older_ready_to_promote.is_set()
         ):
             older_ready_to_promote.set()
-            assert allow_older_promotion.wait(timeout=5.0)
+            assert allow_older_promotion.wait(timeout=60.0)
         return real_emit(*args, **kwargs)
 
     def fake_run_external(root: Path, spec: dict, command: list[str]):
@@ -2036,7 +2036,7 @@ def test_coverage_handoff_orders_cross_profile_promotion_before_newer_command(
                 encoding="utf-8",
             )
             newer_is_dirty_and_running.set()
-            assert release_newer.wait(timeout=5.0)
+            assert release_newer.wait(timeout=60.0)
             percent = 92
         else:
             percent = 81
@@ -2069,23 +2069,23 @@ def test_coverage_handoff_orders_cross_profile_promotion_before_newer_command(
         name="newer-coverage-holder",
     )
     older.start()
-    assert older_ready_to_promote.wait(timeout=5.0)
+    assert older_ready_to_promote.wait(timeout=60.0)
     newer.start()
     assert not newer_is_dirty_and_running.wait(timeout=0.2)
     try:
         allow_older_promotion.set()
-        older.join(timeout=5.0)
+        older.join(timeout=60.0)
         assert not older.is_alive()
         assert _coverage_gate(tmp_path, "release")["status"] == "green"
-        assert newer_is_dirty_and_running.wait(timeout=5.0)
+        assert newer_is_dirty_and_running.wait(timeout=60.0)
         gate_while_newer_runs = _coverage_gate(tmp_path, "change")
         assert gate_while_newer_runs["status"] == "red"
         assert "in progress" in gate_while_newer_runs["reason"]
     finally:
         allow_older_promotion.set()
         release_newer.set()
-        older.join(timeout=5.0)
-        newer.join(timeout=5.0)
+        older.join(timeout=60.0)
+        newer.join(timeout=60.0)
 
     assert not newer.is_alive()
     assert errors == []

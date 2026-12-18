@@ -406,7 +406,7 @@ def _notify_reply_refusal(store, *, agent: str, record: dict, draft: Path,
         if "broadcast_id" in correlation:
             meta["rr_correlation_broadcast_id"] = correlation["broadcast_id"]
         store.send(sender=agent, recipient=target, kind="question",
-                   subject="reply-refusal notice", body=body, meta=meta)
+                   subject="reply-refusal notice", body=body, meta=meta, _single_wait=True)
     except Exception:  # noqa: BLE001 - a notification must never crash the loop
         return
 
@@ -444,7 +444,7 @@ def _notify_stray_reply_draft(store, *, agent: str, draft: Path,
             meta["srd_sha256"] = digest
             meta["srd_reason"] = reason
         store.send(sender=agent, recipient=target, kind="question",
-                   subject="stray reply draft notice", body=body, meta=meta)
+                   subject="stray reply draft notice", body=body, meta=meta, _single_wait=True)
         return True
     except Exception:  # noqa: BLE001 - a notification must never crash the loop
         return False
@@ -823,6 +823,7 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
              pre_commit: Callable[[], None] | None = None,
              manage_waiting: bool = True,
              cadence: Callable[[], CadenceResult] | None = None,
+             guard_cadence: Callable | None = None,
              on_health_idle: Callable[..., None] | None = None,
              on_proof_warning: Callable[[bool], None] | None = None,
              on_health_parked: Callable[[dict, str], None] | None = None,
@@ -953,6 +954,8 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
         if health_callback is not None and on_proof_warning is None:
             on_health_idle = health_with_proof_warning
         drive = draft_proof.proving(store, agent, drive, report_marker_failure, report_proof_success)
+        if guard_cadence is not None:
+            guard_cadence(report_marker_failure, report_proof_success)
         if only_request_id is not None:
             return _run_one_shot(
                 store, agent, drive, rid=only_request_id,

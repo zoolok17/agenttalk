@@ -51,6 +51,12 @@ def rank(root: Path, path: Path) -> int:
     return 210
 
 
+def holds_any(root: Path) -> bool:
+    """Whether this thread already holds a lock in this store."""
+    held = getattr(_local, "held", None) or {}
+    return bool(held.get((os.getpid(), os.path.normcase(str(root.resolve())))))
+
+
 @contextmanager
 def hold(root: Path, path: Path):
     key = os.getpid(), os.path.normcase(str(root.resolve()))

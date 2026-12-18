@@ -1,5 +1,6 @@
 """Real-browser check of the console v2 stream and B8 work board (the one browser-driving test is
-skipped when no Chromium-family browser or node is present; the launch-flags unit test below it
+skipped unless AGENTTALK_TEST_REAL_BROWSER=1 gives the permission - GitHub's hosted machines set it, a person does
+it on purpose - and then a missing browser or node is a failure, not a skip; the launch-flags unit test below it
 always runs).
 
 The DOM stub in the node tests models detachment and focus, but only a real browser proves that
@@ -20,8 +21,10 @@ import platform
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
+import contextlib
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -33,6 +36,11 @@ from agenttalk import web
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CHECK = REPO_ROOT / "tests" / "console2_browser_check.mjs"
+# The ONE list of switches that keep a test browser from signing in to an account, syncing, installing extensions or
+# opening anything but the page under test. console2_browser_check.mjs reads the same file and always adds it to
+# the launch.
+SWITCHES_FILE = REPO_ROOT / "tests" / "console2_browser_switches.json"
+ISOLATION_SWITCHES: list[str] = json.loads(SWITCHES_FILE.read_text(encoding="utf-8"))["switches"]
 LEAD = "claude-agenttalk-lead"
 PROJECT = "proj-browser"
 
@@ -46,16 +54,16 @@ PROJECT = "proj-browser"
 #   F2 stream redraw wait (waitForTextChange) .................................. 30.0s
 #   board-cards-render wait loop (100 attempts x 150ms) ......................... 15.0s
 #   board meta redraw wait (waitForTextChange) .................................. 30.0s
-#   first-draw wait (thread and watched label, FIRST_DRAW_BUDGET_MS, #315) ..... 20.0s
+#   first-draw wait (thread and watched label, FIRST_DRAW_BUDGET_MS, #315) ..... 60.0s
 #   misc small fixed sleeps and CDP round-trips (keyboard/overlay steps, etc.) ...  5.0s
 #                                                                              ----------
-#   worst case, one full scenario ............................................ 223.5s
-# 240s leaves ~16s of headroom above that computed worst case of a scenario that RUNS. (A second attempt after a
+#   worst case, one full scenario ............................................ 263.5s
+# 280s leaves ~16s of headroom above that computed worst case of a scenario that RUNS. (A second attempt after a
 # network-buffer error or an exit-86 start, see run_browser_check, is a separate subprocess with its own timeout.)
 # #944: the start-up steps also have their own limits now (30 s each; 120 s for the session start). A step that
 # never answers ends the check with exit 86 after its own limit; this sum is not changed by them, and slow-but-
 # answering steps could in theory add up to more than any one limit (120 + 4 x 30 s), which this note does not bound.
-BROWSER_CHECK_TIMEOUT_S = 240
+BROWSER_CHECK_TIMEOUT_S = 280
 
 # #315: the one console line a Windows runner prints when it runs out of network buffers after hours of
 # tests. It is the machine, not the page, so it alone earns one more try; any other problem never does.
@@ -64,6 +72,11 @@ BUFFER_SPACE_PROBLEM = "log: Failed to load resource: net::ERR_NO_BUFFER_SPACE"
 # #944: the node check's own exit code when the browser never answered a start-up step. It alone earns one retry:
 # page text and child output can never produce an exit code (#955 read).
 NO_ANSWER_EXIT = 86
+# the check's own exit code when the open-pages check failed (a foreign page, or a list that could not be read
+# or was empty)
+ISOLATION_EXIT = 87
+# the last line of the check's output, printed only when the browser it started has really ended
+ENDED_LINE = "browser ended: confirmed"
 
 
 def _only_buffer_space_problems(problems: list[str]) -> bool:
@@ -71,7 +84,8 @@ def _only_buffer_space_problems(problems: list[str]) -> bool:
 
 
 def run_browser_check(url: str, profile: Path, flags: list[str], *, browser: str | None = None,
-                      run=subprocess.run, extra_args: tuple[str, ...] = (), behaviour=None, before_retry=None) -> dict:
+                      run=subprocess.run, extra_args: tuple[str, ...] = (), behaviour=None, before_retry=None,
+                      verify=None) -> dict:
     """Run console2_browser_check.mjs and return what it measured.
 
     If the check finished and its ONLY console problems are the network-buffer line above, it runs once
@@ -85,17 +99,23 @@ def run_browser_check(url: str, profile: Path, flags: list[str], *, browser: str
     retry is granted, `behaviour` (the test's own assertions on every other measurement) runs on the
     FIRST result: if it fails, that failure is the result and a clean second run cannot erase it.
 
+    After EVERY browser this starts (a failed first attempt and the retry too) `verify(profile)` looks at what the
+    browser saved about accounts, after it ended and before anything else starts or is deleted; it raises when a
+    sign-in is seen or the state cannot be read (default: `_assert_signed_out`). Only a test that replaces `run` with a
+    stand-in passes another one.
+
     The second attempt must start from the same state as the first. `before_retry` (the page fixture's
     `restart_clock`) runs just before it, so the fixture's cards, which age at 60x real time from the
     first request, do not carry the time the first attempt took into the second.
     """
     browser = browser or BROWSER
+    verify = _assert_signed_out if verify is None else verify
     out: dict = {}
     for attempt in (1, 2):
         attempt_profile = profile if attempt == 1 else profile.with_name(profile.name + "-retry")
-        result = run(
+        result = _run_node_check(
             ["node", str(CHECK), browser, url, str(attempt_profile), json.dumps(flags), *extra_args],
-            capture_output=True, text=True, encoding="utf-8", timeout=BROWSER_CHECK_TIMEOUT_S, cwd=REPO_ROOT,
+            attempt_profile, run, verify,
         )
         if attempt == 1 and result.returncode == NO_ANSWER_EXIT:
             print("console2 browser check: the browser never answered a start-up step; "
@@ -117,6 +137,108 @@ def run_browser_check(url: str, profile: Path, flags: list[str], *, browser: str
             continue
         break
     return out
+
+
+# A browser the tests start runs only where nobody's account can be reached. A list of launch switches cannot promise
+# that a future browser stays signed out (on Windows a new empty profile signed in the owner's account by itself), so
+# ONE permission decides, for this file and for console2_browser_check.mjs alike: this variable, set to exactly 1. The
+# workflow (tests.yml) sets it on GitHub's own hosted machines only, dev_gate.py passes it on only as the value 1, and a
+# person sets it on purpose. Nothing else (CI, GITHUB_ACTIONS, the other two test variables) counts.
+REAL_BROWSER_VAR = "AGENTTALK_TEST_REAL_BROWSER"
+
+
+def _real_browser_skip_reason(env=None) -> str | None:
+    """None when a real browser may be started, otherwise the sentence the skipped test shows."""
+    env = os.environ if env is None else env
+    if env.get(REAL_BROWSER_VAR) == "1":
+        return None
+    return (
+        "this test starts a real web browser; away from GitHub's own machines that browser could sign in to the "
+        "account of whoever uses this computer, so it is off here. To run it on purpose, set "
+        f"{REAL_BROWSER_VAR}=1: it lets the tests start the browser once per test with a new empty profile (deleted "
+        "afterwards, the browser's own settings, Windows and your accounts are not changed) and it stops at "
+        "the first sign-in it sees."
+    )
+
+
+_STOP_STARTING_BROWSERS: list[str] = []
+
+
+def _require_real_browser() -> None:
+    """Called first by every fixture that leads to a real browser. Where the permission is not given: skip. Where it is
+    given it is a promise that these tests run, so a missing browser or node, or an earlier problem, is a failure."""
+    reason = _real_browser_skip_reason()
+    if reason is not None:
+        pytest.skip(reason)
+    if BROWSER is None:
+        pytest.fail(f"{REAL_BROWSER_VAR}=1 promises the real-browser tests run, but no Chromium-family browser was "
+                    "found (AGENTTALK_TEST_BROWSER can name one)", pytrace=False)
+    if shutil.which("node") is None:
+        pytest.fail(f"{REAL_BROWSER_VAR}=1 promises the real-browser tests run, but node was not found", pytrace=False)
+    if _STOP_STARTING_BROWSERS:
+        pytest.fail(_STOP_STARTING_BROWSERS[0], pytrace=False)
+
+
+def _account_state(profile: Path) -> int | None:
+    """What the browser saved about accounts in `profile`: how many, or None for "could not read".
+    Only a number or None leaves this function; the saved record itself never does (it can hold an account's data, and
+    a failing assertion that held it would print it)."""
+    try:
+        prefs = json.loads((profile / "Default" / "Preferences").read_text(encoding="utf-8"))
+        if not isinstance(prefs, dict):
+            return None
+        accounts = prefs.get("account_info")
+    except Exception:  # noqa: BLE001 - any failure means "could not read"; nothing of the file is kept
+        return None
+    if accounts is None:
+        return 0
+    return len(accounts) if isinstance(accounts, (list, dict)) else 1
+
+
+def _assert_signed_out(profile: Path) -> None:
+    """After a test browser ended: it must have saved no account. "Could not read" is not "fine". Either way no further
+    browser is started in this session. The messages carry no data from the profile (a number at most)."""
+    state = _account_state(profile)
+    if state == 0:
+        return
+    message = ("a test browser's saved state could not be read, so it is not known to be signed out"
+               if state is None else f"a test browser saved {state} signed-in account(s) in its new profile")
+    _refuse_more_starts(message)
+    raise AssertionError(message)
+
+
+def _refuse_more_starts(message: str) -> None:
+    _STOP_STARTING_BROWSERS.append(message + "; no further test browser is started in this session")
+
+
+# Folders whose browser was not confirmed ended: left in place, named in the failure, never deleted from under it.
+_NOT_CONFIRMED_ENDED: set[Path] = set()
+
+
+def _run_node_check(command, profile: Path, run, verify):
+    """Run the node check once, then look at what its browser saved - but only if it SAID its browser ended.
+    The check's last output line is ENDED_LINE, printed only when its own child, the browser, has really ended. Python
+    knows no process but the check it started itself, and ends nothing by a number. Without that line, whatever the
+    reason (an error, a timeout, an abnormal end): this raises, no further browser starts in this run, the saved state
+    is not read, and the folder stays and is named. The line is taken off the output before it is returned."""
+    try:
+        result = run(command, capture_output=True, text=True, encoding="utf-8", timeout=BROWSER_CHECK_TIMEOUT_S,
+                     cwd=REPO_ROOT)
+        said = result.stdout.rstrip().splitlines()[-1:] == [ENDED_LINE]
+    except BaseException:  # a timeout, or anything else that ended the run without the check's own word
+        said = False
+    if not said:
+        _NOT_CONFIRMED_ENDED.add(profile)
+        _refuse_more_starts("a test browser was not confirmed ended")
+        raise AssertionError(f"a test browser was not confirmed ended (the check did not say '{ENDED_LINE}'); its "
+                             f"folder {profile.name} stays in place, and its saved state is not read")
+    result.stdout = result.stdout.rstrip()[:-len(ENDED_LINE)]
+    verify(profile)
+    return result
+
+
+def _no_verify(profile: Path) -> None:
+    """For a test that replaces the node check with a stand-in: no browser was started, nothing to look at."""
 
 
 def _find_browser() -> str | None:
@@ -164,6 +286,244 @@ def _browser_launch_flags(system: str) -> list[str]:
     if system == "Linux":
         return common + ["--no-sandbox", "--disable-dev-shm-usage"]
     return common
+
+
+def test_the_isolation_switches_keep_a_test_browser_without_account_extensions_and_other_pages() -> None:
+    """A browser started with a new empty profile must not sign in to anybody's account. On Edge, Windows signed in
+    the owner's account by itself, synced, installed that account's extensions and opened their pages;
+    `--disable-sync` alone did not stop the sign-in, `--disable-features=msImplicitSignin` does (found by launching
+    one switch at a time, see the note in console2_browser_check.mjs). Pure test: the list the check really launches
+    with must keep each of these switches."""
+    for needed in ("--disable-features=msImplicitSignin", "--disable-sync", "--disable-extensions",
+                   "--disable-component-extensions-with-background-pages", "--disable-background-networking",
+                   "--disable-default-apps"):
+        assert needed in ISOLATION_SWITCHES, needed
+    assert all(flag.startswith("--") for flag in ISOLATION_SWITCHES)
+    assert len(set(ISOLATION_SWITCHES)) == len(ISOLATION_SWITCHES)
+    # the platform flags must not undo them (one place for the list: they are not repeated there)
+    for system in ("Linux", "Darwin", "Windows"):
+        assert not set(_browser_launch_flags(system)) & set(ISOLATION_SWITCHES)
+
+
+def _remove_profile(profile: Path) -> None:
+    """Delete the folders a test's browser start made: the profile and the retry's. The browser process may still hold
+    files for a moment after it was told to quit, so a few tries each. A folder whose browser was not confirmed ended is
+    left in place. One thing that fails does not stop the others; everything that stays is reported together."""
+    stayed = []
+    for folder in (profile, profile.with_name(profile.name + "-retry")):
+        if folder in _NOT_CONFIRMED_ENDED:
+            stayed.append(f"{folder.name} (its browser is not confirmed ended; left in place)")
+            continue
+        for _ in range(10):
+            shutil.rmtree(folder, ignore_errors=True)
+            if not folder.exists():
+                break
+            time.sleep(0.5)
+        else:
+            stayed.append(folder.name)
+    if stayed:
+        raise AssertionError("could not clean up the test browser: " + ", ".join(stayed))
+
+
+@contextlib.contextmanager
+def _profile_removed_at_end(profile: Path):
+    """Yield `profile` and delete it at the end - also when the test body or the browser failed. The folders must not
+    exist at the start (the check makes each one itself), so what exists at the end was made by this test."""
+    for folder in (profile, profile.with_name(profile.name + "-retry")):
+        assert not folder.exists(), f"{folder.name} exists before the test browser started"
+    try:
+        yield profile
+    finally:
+        _remove_profile(profile)
+
+
+def test_the_profile_folder_is_deleted_at_the_end_also_after_a_failure(tmp_path: Path) -> None:
+    profile = tmp_path / "profile"
+    with pytest.raises(RuntimeError):
+        with _profile_removed_at_end(profile):
+            profile.mkdir()
+            (profile / "Preferences").write_text("{}", encoding="utf-8")
+            profile.with_name("profile-retry").mkdir()
+            raise RuntimeError("the test failed")
+    assert not profile.exists() and not (tmp_path / "profile-retry").exists()
+    with _profile_removed_at_end(tmp_path / "never-made"):
+        pass  # a profile that was never made is not an error
+
+
+def test_a_locked_folder_does_not_stop_the_others_from_being_deleted(tmp_path, monkeypatch) -> None:
+    profile = tmp_path / "profile"
+    for name in ("profile", "profile-retry"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "x").write_text("x", encoding="utf-8")
+    real_rmtree = shutil.rmtree
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+    monkeypatch.setattr(shutil, "rmtree",
+                        # "profile" is the locked one
+                        lambda p, **kw: None if Path(p).name == "profile" else real_rmtree(p, **kw))
+    with pytest.raises(AssertionError) as stayed:
+        _remove_profile(profile)
+    assert str(stayed.value).endswith(": profile") and not (tmp_path / "profile-retry").exists()
+
+
+def test_a_browser_that_is_not_said_to_have_ended_stops_everything(tmp_path, _browsers_still_allowed) -> None:
+    """The check says "browser ended: confirmed" as its last line, only when its browser really ended. Without that
+    line - a normal exit without it, an error, a timeout - the test fails, nothing more starts, the saved state is not
+    read and the folder stays and is named. Nothing is ended by a number."""
+    profile = tmp_path / "profile"
+    for what in ("exit without the line", "timeout", "error"):
+        verified: list = []
+
+        def run(command, what=what, **kwargs):
+            if what == "timeout":
+                raise subprocess.TimeoutExpired(command, 1)
+            if what == "error":
+                raise OSError("could not start")
+            return subprocess.CompletedProcess(command, 0, stdout="{}\n", stderr="")
+
+        with pytest.raises(AssertionError, match="not confirmed ended"):
+            _run_node_check(["node"], profile, run, verified.append)
+        assert verified == [], f"{what}: the saved state is not read"
+        assert "not confirmed ended" in _STOP_STARTING_BROWSERS[-1]
+        (tmp_path / "profile").mkdir(exist_ok=True)
+        with pytest.raises(AssertionError, match="left in place"):  # cleanup leaves it, and says so
+            _remove_profile(profile)
+        assert profile.exists()
+        _NOT_CONFIRMED_ENDED.discard(profile)
+
+
+def test_the_check_must_say_its_browser_ended_before_the_saved_state_is_read(tmp_path) -> None:
+    said: list = []
+
+    def run(command, **kwargs):
+        return subprocess.CompletedProcess(command, 0, stdout='{"problems": []}\n' + ENDED_LINE + "\n", stderr="")
+
+    result = _run_node_check(["node"], tmp_path / "profile", run, said.append)
+    assert said == [tmp_path / "profile"] and json.loads(result.stdout) == {"problems": []}  # the line is taken off
+
+
+def test_one_permission_alone_lets_a_real_browser_start() -> None:
+    off = _real_browser_skip_reason({})
+    assert off is not None and REAL_BROWSER_VAR in off and "sign in" in off and "account" in off
+    assert _real_browser_skip_reason({REAL_BROWSER_VAR: "1"}) is None
+    for not_one in ("true", "0", "", "2", " 1"):  # only the value 1 counts
+        assert _real_browser_skip_reason({REAL_BROWSER_VAR: not_one}) is not None
+    # nothing else gives the permission: not the two variables a GitHub leg sets, not CI, not both together
+    others = {"AGENTTALK_TEST_GATEWAY_PORTS": "1", "AGENTTALK_TEST_BUILD_TOOLS": "1", "CI": "true",
+              "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted"}
+    assert _real_browser_skip_reason(others) is not None
+    assert _real_browser_skip_reason({**others, REAL_BROWSER_VAR: "0"}) is not None
+
+
+def test_where_the_permission_is_given_a_missing_browser_or_node_fails_instead_of_skipping(monkeypatch) -> None:
+    monkeypatch.setenv(REAL_BROWSER_VAR, "1")
+    here = sys.modules[__name__]
+    monkeypatch.setattr(here, "BROWSER", None)
+    with pytest.raises(pytest.fail.Exception, match="no Chromium-family browser was found"):
+        _require_real_browser()
+    monkeypatch.setattr(here, "BROWSER", "a-browser")
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    with pytest.raises(pytest.fail.Exception, match="node was not found"):
+        _require_real_browser()
+    monkeypatch.delenv(REAL_BROWSER_VAR)
+    with pytest.raises(pytest.skip.Exception):  # without the permission it is a skip, as before
+        _require_real_browser()
+
+
+def test_the_gate_passes_the_permission_on_as_the_value_1_only() -> None:
+    from agenttalk import dev_gate
+    assert dev_gate.REAL_BROWSER_TESTS_VAR == REAL_BROWSER_VAR
+    assert dev_gate.FORWARDED_TEST_VARIABLES[REAL_BROWSER_VAR] == "1"
+
+
+def _write_preferences(profile: Path, text: str) -> None:
+    (profile / "Default").mkdir(parents=True)
+    (profile / "Default" / "Preferences").write_text(text, encoding="utf-8")
+
+
+def test_the_saved_account_state_is_a_number_or_could_not_read(tmp_path) -> None:
+    assert _account_state(tmp_path / "none") is None  # no file
+    _write_preferences(tmp_path / "a", "{not json")
+    assert _account_state(tmp_path / "a") is None
+    _write_preferences(tmp_path / "b", "[]")
+    assert _account_state(tmp_path / "b") is None  # valid JSON but not a record
+    _write_preferences(tmp_path / "c", '{"other": 1}')
+    assert _account_state(tmp_path / "c") == 0
+    _write_preferences(tmp_path / "d", '{"account_info": [{"x": 1}, {"x": 2}]}')
+    assert _account_state(tmp_path / "d") == 2
+
+
+@pytest.fixture
+def _browsers_still_allowed():
+    before = list(_STOP_STARTING_BROWSERS)
+    yield
+    _STOP_STARTING_BROWSERS[:] = before
+
+
+def test_a_sign_in_or_an_unreadable_state_stops_further_starts(tmp_path, monkeypatch, _browsers_still_allowed) -> None:
+    monkeypatch.setenv(REAL_BROWSER_VAR, "1")
+    monkeypatch.setattr(sys.modules[__name__], "BROWSER", "a-browser")
+    monkeypatch.setattr(shutil, "which", lambda name: "node")
+    _require_real_browser()  # allowed so far
+    with pytest.raises(AssertionError, match="could not be read"):
+        _assert_signed_out(tmp_path / "never-started")  # "could not read" is not "fine"
+    with pytest.raises(pytest.fail.Exception, match="no further test browser"):
+        _require_real_browser()
+
+
+MARKER_IN_ACCOUNT = "PLANTED-MARKER-IN-ACCOUNT-INFO"
+MARKER_ELSEWHERE = "PLANTED-MARKER-ELSEWHERE-IN-THE-RECORD"
+
+
+def test_a_failed_check_does_not_print_what_the_profile_holds(tmp_path) -> None:
+    """The saved record has an invented account with a marker in it, and another marker in an unrelated key. A real
+    failing test (run by a second pytest, its whole output captured) that calls the check must not print either."""
+    profile = tmp_path / "profile"
+    _write_preferences(profile, json.dumps({"account_info": [{"email": MARKER_IN_ACCOUNT}],
+                                            "other": MARKER_ELSEWHERE}))
+    inner = tmp_path / "test_inner_failure.py"
+    inner.write_text(
+        "import sys\n"
+        f"sys.path.insert(0, {str(Path(__file__).parent)!r})\n"
+        "import test_console2_browser as t\n"
+        "def test_the_check_fails():\n"
+        f"    t._assert_signed_out(__import__('pathlib').Path({str(profile)!r}))\n",
+        encoding="utf-8")
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(REPO_ROOT / "src"), os.environ.get("PYTHONPATH", "")])}
+    done = subprocess.run(  # noqa: S603
+        [sys.executable, "-m", "pytest", str(inner), "-p", "no:cacheprovider", "-q", "--tb=long", "-l", "-rA"],
+        capture_output=True, text=True, encoding="utf-8", timeout=240, cwd=tmp_path, env=env)
+    shown = done.stdout + done.stderr
+    assert done.returncode == 1 and "signed-in account" in shown, "the inner test must really fail on the check"
+    assert MARKER_IN_ACCOUNT not in shown and MARKER_ELSEWHERE not in shown
+
+
+def _crash_after_first_attempt(profile_names: list, verify):
+    def run(command, **kwargs):
+        profile_names.append(("run", Path(command[4]).name))
+        return subprocess.CompletedProcess(command, NO_ANSWER_EXIT if len(profile_names) == 1 else 0,
+                                           stdout=json.dumps({"problems": []}) + "\n" + ENDED_LINE + "\n", stderr="")
+    return run
+
+
+def test_every_browser_is_checked_after_it_ended_and_before_the_next_one_starts(tmp_path) -> None:
+    order: list = []
+    run = _crash_after_first_attempt(order, None)
+    run_browser_check("http://x/v2", tmp_path / "profile", [], browser="browser", run=run,
+                      verify=lambda p: order.append(("verify", p.name)))
+    # the failed first attempt (exit 86) is looked at before the retry starts, and the retry after it
+    assert order == [("run", "profile"), ("verify", "profile"), ("run", "profile-retry"), ("verify", "profile-retry")]
+
+
+def test_a_sign_in_in_the_failed_first_attempt_stops_the_retry(tmp_path) -> None:
+    order: list = []
+    run = _crash_after_first_attempt(order, None)
+
+    def signed_in(profile):
+        raise AssertionError("signed in")
+
+    with pytest.raises(AssertionError, match="signed in"):
+        run_browser_check("http://x/v2", tmp_path / "profile", [], browser="browser", run=run, verify=signed_in)
+    assert order == [("run", "profile")]  # no second browser was started
 
 
 def test_browser_launch_flags_are_correct_per_platform() -> None:
@@ -364,10 +724,12 @@ class _Page(tuple):
 
 @pytest.fixture
 def page(tmp_path: Path):
+    _require_real_browser()
     handler = _handler()
     srv = _serve(handler)
     try:
-        yield _Page(f"http://127.0.0.1:{srv.server_address[1]}/v2", tmp_path / "profile", handler.restart_clock)
+        with _profile_removed_at_end(tmp_path / "profile") as profile:
+            yield _Page(f"http://127.0.0.1:{srv.server_address[1]}/v2", profile, handler.restart_clock)
     finally:
         srv.shutdown()
         srv.server_close()
@@ -385,9 +747,11 @@ _ONE_SHOT_QUERY_ERROR = (
 
 @pytest.fixture
 def one_shot_query_error_page(tmp_path: Path):
+    _require_real_browser()
     srv = _serve(_handler(inject_js=_ONE_SHOT_QUERY_ERROR))
     try:
-        yield f"http://127.0.0.1:{srv.server_address[1]}/v2", tmp_path / "profile"
+        with _profile_removed_at_end(tmp_path / "profile") as profile:
+            yield f"http://127.0.0.1:{srv.server_address[1]}/v2", profile
     finally:
         srv.shutdown()
         srv.server_close()
@@ -396,10 +760,12 @@ def one_shot_query_error_page(tmp_path: Path):
 @pytest.fixture
 def slow_first_draw_page(tmp_path: Path):
     """The same page, but its data arrives 6 seconds late, longer than the check's fixed settle sleep."""
+    _require_real_browser()
     handler = _handler(api_delay_s=6.0)
     srv = _serve(handler)
     try:
-        yield _Page(f"http://127.0.0.1:{srv.server_address[1]}/v2", tmp_path / "profile", handler.restart_clock)
+        with _profile_removed_at_end(tmp_path / "profile") as profile:
+            yield _Page(f"http://127.0.0.1:{srv.server_address[1]}/v2", profile, handler.restart_clock)
     finally:
         srv.shutdown()
         srv.server_close()
@@ -542,8 +908,14 @@ def _assert_measurements(out: dict) -> None:
     assert out["n2HelpButtonStillOpensOnEnter"] is True, out
 
 
-@pytest.mark.skipif(BROWSER is None, reason="no Chromium-family browser on this runner")
-@pytest.mark.skipif(shutil.which("node") is None, reason="no node on this runner")
+def _run_check_once(url: str, profile: Path, *extra_args: str):
+    """One start of the node check without the retry (for the tests that look at one run), with the same look at the
+    browser's saved account state afterwards."""
+    flags = _browser_launch_flags(platform.system())
+    return _run_node_check(["node", str(CHECK), BROWSER, url, str(profile), json.dumps(flags), *extra_args],
+                           profile, subprocess.run, _assert_signed_out)
+
+
 def test_thread_scroll_and_focus_survive_redraws_in_a_real_browser(page) -> None:
     url, profile = page
     out = run_browser_check(url, profile, _browser_launch_flags(platform.system()), behaviour=_assert_measurements,
@@ -553,8 +925,52 @@ def test_thread_scroll_and_focus_survive_redraws_in_a_real_browser(page) -> None
     assert out["problems"] == [], out["problems"]
 
 
-@pytest.mark.skipif(BROWSER is None, reason="no Chromium-family browser on this runner")
-@pytest.mark.skipif(shutil.which("node") is None, reason="no node on this runner")
+def test_a_test_browser_opens_only_our_page_and_signs_in_to_no_account(page) -> None:
+    """After the start, and again after the page has loaded, the only things open are the browser's own window, an
+    empty tab and our page: no account's pages, no extension pages or workers, no web page. (Edge on Windows signed in
+    the owner's account by itself in a new profile and opened such pages; the switches in
+    console2_browser_switches.json stop it.) The check reads the list of open pages over DevTools and needs no
+    internet. The profile folder is the fixture's and is deleted at the end."""
+    url, profile = page
+    # ONE rule for what may be open: the check's own (console2_browser_check.mjs, classifyOpenPages). It ends the run at
+    # once on a foreign page (exit 87), and run_browser_check checks the saved account state of every browser it
+    # started, so reaching the next line already means both held. This test does not judge the pages a second time;
+    # it only requires that both looks saw a list with a page in it.
+    out = run_browser_check(url, profile, _browser_launch_flags(platform.system()), behaviour=_assert_measurements,
+                            before_retry=page.restart_clock)
+    for when in ("atStart", "afterLoad"):
+        assert any(kind.startswith("page ") for kind in out["openTargets"][when]), out["openTargets"]
+    assert _account_state(profile) == 0
+
+
+def test_the_conversation_opens_at_the_newest_message_when_a_phone_taps_lead(page) -> None:
+    """#1121: at 390 px the page opens on "Needs you" and the conversation is hidden. The first tap on "Lead" must
+    show it at the newest message (30 messages in the fixture), not at the oldest. Real window, real tap, real
+    layout."""
+    url, profile = page
+    result = _run_check_once(url, profile, "phone")
+    assert result.returncode == 0, result.stderr
+    phone = json.loads(result.stdout)["phone"]
+    shown = json.dumps(phone)
+    assert phone["thread"] and phone["width"] == 390 and phone["tab"] == "lead", shown
+    assert phone["client"] > 0 and phone["messages"] == 30, shown
+    assert phone["newestInView"] is True and phone["oldestInView"] is False, shown
+    assert phone["top"] + phone["client"] >= phone["height"] - 2, shown  # scrolled to the end
+
+
+def test_check_catches_a_page_that_is_not_ours(page) -> None:
+    """Negative control for the check above: with one more page opened on purpose (the browser is asked to open an
+    address of a reserved name that never resolves), the run must end with the "isolation" exit code and say
+    "foreign page" naming exactly that one page by kind. Without this the check could pass because it looks at
+    nothing."""
+    url, profile = page
+    result = _run_check_once(url, profile, "extra-page")
+    assert result.returncode == ISOLATION_EXIT, result.stderr
+    # exactly one foreign page: the check's one plain line names that page and no other (an exact line, not a substring)
+    foreign = [line for line in result.stderr.splitlines() if "foreign page" in line or "could not read" in line]
+    assert foreign == ["foreign page (afterLoad): page http"], result.stderr
+
+
 def test_browser_chooses_own_port_while_legacy_port_is_held(page) -> None:
     """A held old-range port is irrelevant when the browser chooses its own port.
 
@@ -570,7 +986,8 @@ def test_browser_chooses_own_port_while_legacy_port_is_held(page) -> None:
                 if error.errno != errno.EADDRINUSE and getattr(error, "winerror", None) != 10048:
                     raise
         else:
-            pytest.skip("all legacy debugging ports are already in use")
+            pytest.fail("the control cannot run: all 500 legacy debugging ports (9300-9799) are already in use, "
+                        "free one or stop what holds them", pytrace=False)
         listener.listen()
         url, profile = page
         out = run_browser_check(
@@ -581,8 +998,6 @@ def test_browser_chooses_own_port_while_legacy_port_is_held(page) -> None:
         assert out["problems"] == [], out["problems"]
 
 
-@pytest.mark.skipif(BROWSER is None, reason="no Chromium-family browser on this runner")
-@pytest.mark.skipif(shutil.which("node") is None, reason="no node on this runner")
 def test_check_catches_a_redraw_that_breaks_scroll_after_setup(page) -> None:
     """Negative control for dev-4 finding F1: console2_browser_check.mjs's own "scroll" sabotage
     mode installs a MutationObserver that snaps the thread back to its bottom on every age
@@ -595,11 +1010,7 @@ def test_check_catches_a_redraw_that_breaks_scroll_after_setup(page) -> None:
     sabotage is reliably caught: this must fail (afterRedraw.top != 250), never pass.
     """
     url, profile = page
-    flags = _browser_launch_flags(platform.system())
-    result = subprocess.run(
-        ["node", str(CHECK), BROWSER, url, str(profile), json.dumps(flags), "scroll"],
-        capture_output=True, text=True, encoding="utf-8", timeout=BROWSER_CHECK_TIMEOUT_S, cwd=REPO_ROOT,
-    )
+    result = _run_check_once(url, profile, "scroll")
     assert result.returncode == 0, result.stderr
     out = json.loads(result.stdout)
     assert out["ageMoved"] is True, "the redraws really happened"
@@ -610,8 +1021,6 @@ def test_check_catches_a_redraw_that_breaks_scroll_after_setup(page) -> None:
     )
 
 
-@pytest.mark.skipif(BROWSER is None, reason="no Chromium-family browser on this runner")
-@pytest.mark.skipif(shutil.which("node") is None, reason="no node on this runner")
 def test_check_waits_for_a_late_first_draw_instead_of_failing_on_a_missing_label(slow_first_draw_page) -> None:
     """#315, second symptom ("watched age label not found" on a loaded Windows runner): the check used to
     sleep a fixed 3.5 s after loading the page and then look for the watched label ONCE. On a runner whose
@@ -627,12 +1036,12 @@ def _assert_late_first_draw(out: dict) -> None:
     assert out["watchedLabelInitialText"], out
 
 
-def _check_late_first_draw(page: _Page, run=subprocess.run) -> dict:
+def _check_late_first_draw(page: _Page, run=subprocess.run, verify=None) -> dict:
     """The late-first-draw check, through the file's one retry for a buffer-space-only result (#226);
     the retry restarts the page's clock, so it waits for the slow data again."""
     flags = _browser_launch_flags(platform.system())
     return run_browser_check(*page, flags, run=run, behaviour=_assert_late_first_draw,
-                             before_retry=page.restart_clock)
+                             before_retry=page.restart_clock, verify=verify)
 
 
 
@@ -647,11 +1056,12 @@ def _standin(*answers):
         calls.append(command)
         answer = answers[len(calls) - 1]
         if isinstance(answer, int):  # a check that exits with an error
-            return subprocess.CompletedProcess(command, answer, stdout="", stderr="the check broke")
+            return subprocess.CompletedProcess(command, answer, stdout=ENDED_LINE + "\n", stderr="the check broke")
         if isinstance(answer, str):  # a check that exits with an error and says this
-            return subprocess.CompletedProcess(command, 1, stdout="", stderr=answer)
+            return subprocess.CompletedProcess(command, 1, stdout=ENDED_LINE + "\n", stderr=answer)
         measured = answer if isinstance(answer, dict) else {"problems": answer}
-        return subprocess.CompletedProcess(command, 0, stdout=json.dumps(measured), stderr="")
+        return subprocess.CompletedProcess(command, 0, stdout=json.dumps(measured) + "\n" + ENDED_LINE + "\n",
+                                           stderr="")
 
     return run, calls
 
@@ -659,7 +1069,7 @@ def _standin(*answers):
 def _check_with(*answers, tmp_path: Path, behaviour=None):
     run, calls = _standin(*answers)
     out = run_browser_check("http://x/v2", tmp_path / "profile", ["--f"], browser="browser", run=run,
-                            behaviour=behaviour)
+                            behaviour=behaviour, verify=_no_verify)
     return out, calls
 
 
@@ -702,21 +1112,21 @@ def test_page_text_that_contains_the_marker_does_not_earn_the_retry(tmp_path) ->
     # the reader's control (#955): a real page error that merely quotes the marker, with the check exiting 1
     run, calls = _standin("the browser answered\nError: page exception: BROWSER_NO_ANSWER")
     with pytest.raises(AssertionError, match="page exception"):
-        run_browser_check("http://x/v2", tmp_path / "profile", [], browser="browser", run=run)
+        run_browser_check("http://x/v2", tmp_path / "profile", [], browser="browser", run=run, verify=_no_verify)
     assert len(calls) == 1
 
 
 def test_a_browser_that_never_answers_twice_fails_without_a_third_try(tmp_path) -> None:
     run, calls = _standin(NO_ANSWER_EXIT, NO_ANSWER_EXIT)
     with pytest.raises(AssertionError):
-        run_browser_check("http://x/v2", tmp_path / "profile", [], browser="browser", run=run)
+        run_browser_check("http://x/v2", tmp_path / "profile", [], browser="browser", run=run, verify=_no_verify)
     assert len(calls) == 2
 
 
 def test_a_check_that_exits_with_an_error_is_never_retried(tmp_path) -> None:
     run, calls = _standin(1)
     with pytest.raises(AssertionError, match="the check broke"):
-        run_browser_check("http://x/v2", tmp_path / "profile", [], browser="browser", run=run)
+        run_browser_check("http://x/v2", tmp_path / "profile", [], browser="browser", run=run, verify=_no_verify)
     assert len(calls) == 1
 
 
@@ -747,19 +1157,13 @@ def test_a_buffer_error_with_otherwise_good_measurements_is_still_retried(tmp_pa
     assert out["problems"] == [] and len(calls) == 2
 
 
-@pytest.mark.skipif(BROWSER is None, reason="no Chromium-family browser on this runner")
-@pytest.mark.skipif(shutil.which("node") is None, reason="no node on this runner")
 def test_check_does_not_hide_a_page_exception_raised_while_it_waits_for_the_first_draw(
         one_shot_query_error_page) -> None:
     """The first-draw wait retries a label that is not there yet, and nothing else. A query that raises in
     the page (here one injected TypeError, once) must fail the check with its cause, not be retried until a
     later good query hides it."""
     url, profile = one_shot_query_error_page
-    flags = _browser_launch_flags(platform.system())
-    result = subprocess.run(
-        ["node", str(CHECK), BROWSER, url, str(profile), json.dumps(flags)],
-        capture_output=True, text=True, encoding="utf-8", timeout=BROWSER_CHECK_TIMEOUT_S, cwd=REPO_ROOT,
-    )
+    result = _run_check_once(url, profile)
     assert result.returncode != 0, "the injected page exception was swallowed"
     assert "injected query failure" in result.stderr, result.stderr
     assert "watched age label not found" not in result.stderr, result.stderr  # not replaced by the absent-label message
@@ -791,10 +1195,11 @@ def test_the_retry_starts_its_cards_young_again_even_if_the_first_attempt_took_l
                 measured = {"problems": [BUFFER_SPACE_PROBLEM]}
             else:
                 measured = {"problems": []}
-            return subprocess.CompletedProcess(command, 0, stdout=json.dumps(measured), stderr="")
+            return subprocess.CompletedProcess(command, 0, stdout=json.dumps(measured) + "\n" + ENDED_LINE + "\n",
+                                               stderr="")
 
         out = run_browser_check(url, tmp_path / "profile", [], browser="browser", run=run,
-                                before_retry=handler.restart_clock)
+                                before_retry=handler.restart_clock, verify=_no_verify)
     finally:
         srv.shutdown()
         srv.server_close()
@@ -809,13 +1214,13 @@ LATE_GOOD = {"initial": {"connected": True}, "watchedLabelInitialText": "5s", "p
 
 def test_late_first_draw_check_retries_a_buffer_space_only_result_once(tmp_path) -> None:
     run, calls = _standin({**LATE_GOOD, "problems": [BUFFER_SPACE_PROBLEM]}, LATE_GOOD)
-    out = _check_late_first_draw(_Page("http://x/v2", tmp_path / "profile", lambda: None), run=run)
+    out = _check_late_first_draw(_Page("http://x/v2", tmp_path / "profile", lambda: None), run=run, verify=_no_verify)
     assert out["problems"] == [] and len(calls) == 2
 
 
 def test_late_first_draw_check_still_fails_on_a_real_problem_without_a_retry(tmp_path) -> None:
     run, calls = _standin({**LATE_GOOD, "problems": ['exception: "Uncaught TypeError"']}, LATE_GOOD)
-    out = _check_late_first_draw(_Page("http://x/v2", tmp_path / "profile", lambda: None), run=run)
+    out = _check_late_first_draw(_Page("http://x/v2", tmp_path / "profile", lambda: None), run=run, verify=_no_verify)
     assert len(calls) == 1 and out["problems"] == ['exception: "Uncaught TypeError"']
 
 
@@ -834,9 +1239,10 @@ def test_late_first_draw_retry_starts_from_a_fresh_page(monkeypatch, tmp_path) -
             first = len(ages) == 1
             now["t"] += 65.0 if first else 0.0  # the first attempt takes long to finish
             measured = {**LATE_GOOD, "problems": [BUFFER_SPACE_PROBLEM] if first else []}
-            return subprocess.CompletedProcess(command, 0, stdout=json.dumps(measured), stderr="")
+            return subprocess.CompletedProcess(command, 0, stdout=json.dumps(measured) + "\n" + ENDED_LINE + "\n",
+                                               stderr="")
 
-        _check_late_first_draw(_Page(url, tmp_path / "profile", handler.restart_clock), run=run)
+        _check_late_first_draw(_Page(url, tmp_path / "profile", handler.restart_clock), run=run, verify=_no_verify)
     finally:
         srv.shutdown()
         srv.server_close()
