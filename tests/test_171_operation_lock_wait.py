@@ -4,6 +4,7 @@ import contextlib
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 from test_owed_action_detection import (
@@ -165,6 +166,35 @@ def test_a_damaged_proof_notice_keeps_the_single_wait(store, monkeypatch):
     assert waits == ["lost"] and notices() == []
     draft_proof.notify_pending(store, "alpha")  # the next look of the loop sends it
     assert waits == ["lost", "got"] and notices() == ["damaged draft proof"]
+
+
+def test_a_batch_of_damaged_proof_notices_stops_after_one_slow_wait(store, monkeypatch):
+    """Nothing renews the heartbeat between two notices, so slow waits must not add up inside one look."""
+    store.set_role("beta", "lead")
+    folder = store.state_dir / "draft-proofs"
+    folder.mkdir()
+    for number in range(4):
+        (folder / f"alpha.corrupt-{number:032x}.pending.bad").write_text("damaged", encoding="utf-8")
+    clock, wait, real = [0.0], [9.0], Store._operation_turn
+
+    @contextlib.contextmanager
+    def turn(self, *args, **kwargs):
+        clock[0] += wait[0]  # the lock is won, but only after this long
+        with real(self, *args, **kwargs):
+            yield
+
+    monkeypatch.setattr(Store, "_operation_turn", turn)
+    monkeypatch.setattr(draft_proof, "time", SimpleNamespace(monotonic=lambda: clock[0]), raising=False)
+
+    def notices():
+        return [m.meta["request_id"] for m in store.messages_for("beta") if m.subject == "damaged draft proof"]
+
+    for look in (1, 2):
+        draft_proof.notify_pending(store, "alpha")
+        assert (len(notices()), clock[0]) == (look, look * 9.0)  # one slow wait for each look, and the next goes on
+    wait[0] = 0.0
+    draft_proof.notify_pending(store, "alpha")  # quick waits: all the rest go out together
+    assert sorted(notices()) == [f"proof-{number:032x}" for number in range(4)]
 
 
 def test_four_holders_in_a_row_longer_than_ten_seconds(store):

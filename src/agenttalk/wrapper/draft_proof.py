@@ -10,6 +10,7 @@ import os
 import re
 import secrets
 import threading
+import time
 from pathlib import Path
 
 from agenttalk import reply_transport
@@ -18,6 +19,7 @@ from agenttalk.store import _ID_RE, _atomic_write_text, _owner_identity_gone, _p
 from . import usage_park
 
 UNREADABLE = "unreadable"
+_NOTICE_BATCH_SECONDS = 2.0  # quick notices go out together; after a slow one the rest wait for the next look
 _SHA256_RE = re.compile(r"\A[0-9a-f]{64}\Z")
 _turn_lock = threading.RLock()
 _turns = {}
@@ -110,6 +112,7 @@ def notify_pending(store, agent: str) -> None:
                 if _absent(target):
                     moved.rename(target)
             pending = _listed(folder, ".bad")
+        started = time.monotonic()
         for moved in pending:
             match = pattern.fullmatch(moved.name)
             if not match or match.group(2) == "pending":
@@ -127,6 +130,8 @@ def notify_pending(store, agent: str) -> None:
             store.send_operation(sender=agent, recipient=recipient, kind="question", subject="damaged draft proof",
                                  body=body, meta=meta, operation_nonce=nonce, operation_digest=digest,
                                  _single_wait=True)  # a notice (#171): a long wait here would age the heartbeat
+            if time.monotonic() - started > _NOTICE_BATCH_SECONDS:
+                return  # nothing renews the heartbeat between notices, so slow waits must not add up (#171)
     except Exception:  # noqa: BLE001 - a failed notice must not stop the wrapper
         return  # Leave the preserved file for a later retry.
 
