@@ -209,7 +209,11 @@ def _sweep(turns: Path) -> None:
 
 @contextlib.contextmanager
 def registration(store, agent: str):
-    """Register a turn as overlap evidence and clean up even after partial failure."""
+    """Register overlap evidence and clean up, even after partial failure.
+
+    Yield (marker path, token, registered). Marker or overlap-flag failures are reported
+    by the third value, rather than raised.
+    """
     mine = _path(store, agent).with_suffix(".turns") / f"{secrets.token_hex(8)}.json"
     overlapped = mine.with_suffix(".overlapped")
     key = (os.path.normcase(str(store.root.resolve())), agent)
@@ -248,7 +252,10 @@ def registration(store, agent: str):
 
 
 def proving(store, agent: str, drive, on_marker_failure=None, on_proof_success=None):
-    """Prove drafts changed by successful turns only when no other turn overlaps."""
+    """Prove drafts changed by successful turns only when no other turn overlaps.
+
+    A turn that cannot register still runs but proves nothing; overlapping turns also prove nothing.
+    """
     from .loop import _as_outcome
 
     def proven_drive(*args, **kwargs):

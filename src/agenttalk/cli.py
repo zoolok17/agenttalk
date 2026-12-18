@@ -22384,7 +22384,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     pwrap = sub.add_parser(
         "wrap",
-        description=("A plain wrap refuses to start if it cannot register draft overlap; check folder access or disk "
+        description=("Run an agent CLI under the progress-adapter wrapper. "
+                     "A plain wrap refuses to start if it cannot register draft overlap; check folder access or disk "
                      "space and retry. Unverified drafts from overlapping looping turns go to the lead."),
         help="Run an agent CLI under the progress-adapter wrapper: launch it in "
              "structured-stream mode, stamp heartbeat on real progress events "
