@@ -3854,3 +3854,54 @@ def write(path, text):
 store_module._write_text_exclusive = write
 raise SystemExit(cli.main(["--root", root, "dead-letter", "requeue", "--agent", "beta", "--id", original]))
 """
+
+
+@pytest.mark.parametrize("via_cli", [False, True])
+def test_reset_after_first_number_refuses_store_and_requeue(tmp_path, monkeypatch, capsys, via_cli):
+    from agenttalk import store as module
+    from agenttalk.store import PreparedMessageRefused
+
+    s = _requeue_store(tmp_path, monkeypatch, False)
+    original = _send(s, "dead", kind="task", meta={"request_id": "tk-after"})
+    dead = _dead_payload(s, original)
+    saved = dead.read_bytes()
+    write = module._write_text_exclusive
+    resets = []
+
+    def reset_during_pending(path, text):
+        if path.suffix == ".pending":
+            resets.append(True)
+            s.reset()
+            raise FileNotFoundError("injected missing messages during reset")
+        return write(path, text)
+
+    monkeypatch.setattr(module, "_write_text_exclusive", reset_during_pending)
+    if via_cli:
+        capsys.readouterr()
+        assert _requeue(s, original) == 2
+        err = capsys.readouterr().err
+        assert "The store was reset" in err
+        assert f"dead-letter requeue --agent beta --id {original.id}" in err
+    else:
+        with pytest.raises(PreparedMessageRefused, match="The store was reset"):
+            s.send(sender="lead", recipient="beta", body="retry", kind="task",
+                   meta={"request_id": "tk-after"}, _requeue_source=("beta", original.id))
+    assert resets == [True]
+    assert dead.read_bytes() == saved and not s.valid_messages()
+
+
+def test_unrelated_missing_pending_file_stays_file_error(tmp_path, monkeypatch):
+    from agenttalk import store as module
+
+    s = _requeue_store(tmp_path, monkeypatch, False)
+    write = module._write_text_exclusive
+
+    def missing(path, text):
+        if path.suffix == ".pending":
+            raise FileNotFoundError("unrelated missing file")
+        return write(path, text)
+
+    monkeypatch.setattr(module, "_write_text_exclusive", missing)
+    with pytest.raises(FileNotFoundError, match="unrelated missing file"):
+        s.send(sender="lead", recipient="beta", body="test", kind="task",
+               meta={"request_id": "tk-missing"})

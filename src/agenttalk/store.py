@@ -4305,7 +4305,19 @@ class Store:
         payload = json.dumps(msg.to_dict(), indent=2, ensure_ascii=False)
         pending = self.messages_dir / f".{msg.id}.{uuid.uuid4().hex}.pending"
         prepared_session = cfg.get("session_id")
-        pending_identity = _write_text_exclusive(pending, payload)
+        try:
+            pending_identity = _write_text_exclusive(pending, payload)
+        except FileNotFoundError:
+            try:
+                session_changed = self.load_config().get("session_id") != prepared_session
+            except FileNotFoundError:
+                session_changed = False
+            if session_changed or not self.messages_dir.exists():
+                raise PreparedMessageRefused(
+                    "The prepared message is missing or has changed while waiting to be published; "
+                    "nothing was published. The store was reset; send it again."
+                ) from None
+            raise
         previous_pending = None
         try:
             lock = contextlib.nullcontext() if _config_locked else self._send_lock(single_wait=_single_wait)
