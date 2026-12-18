@@ -1107,6 +1107,37 @@ class PreparedMessageRefused(ValueError):
     """The prepared payload no longer belongs to this send."""
 
 
+_fresh_request_ids: set[str] = set()
+
+
+def fresh_request_id(prefix: str) -> str:
+    """A new request id, marked "made just now". Every place that makes an id for a new request and sends
+    it in the same process calls this.
+
+    The store refuses a request when message files that cannot be read could hide an earlier, cancelled request under
+    the same id (#1104). An id made just now has no earlier request, so this process remembers it until it first
+    publishes under it, and unreadable files do not stop that first request. An id made in any other way counts as
+    one that may have been used: that is safe, but two unreadable files then refuse even a first request, and a
+    wrapper notice would be lost silently. So do not build a request id by hand (``"esc-" + uuid4().hex``). Never
+    call this for an id that a person, a file or another process supplied, or that another process may send under.
+    ``tests/test_request_id_places.py`` lists all the places and fails for a new one until it is added there."""
+    ident = prefix + uuid.uuid4().hex[:12]
+    _fresh_request_ids.add(ident)
+    return ident
+
+
+def _unread_refusal(what: str, unread: list[str], outcome: str, *, answer: bool = False) -> str:
+    """Why a send is refused while the messages ``unread`` cannot be read, and how to recover."""
+    named = ", ".join(f"{ident}.json" for ident in sorted(unread)[-5:])
+    more = f" and {len(unread) - 5} older" if len(unread) > 5 else ""
+    return (
+        f"Cannot check {what} because these files in {DIRNAME}/messages could not be read: {named}{more}; {outcome}. "
+        "Make them readable again (close the program that holds them, or correct their permissions), then try again: "
+        "once they can be read, the same command works, unless the request was cancelled."
+        + ("" if answer else " New work can go out now without a request id of your own: agenttalk makes a new one.")
+    )
+
+
 class RescindedResponseRefused(ValueError):
     """A typed response cannot be published after its request was rescinded."""
 
@@ -4037,12 +4068,13 @@ class Store:
             if rescind is not None or not unread:
                 break
             seen = first
-            if not retry and first is None and _threads._find_superseding_rescind(group, sender, min(unread)):
-                raise ValueError("Cannot check whether this broadcast was cancelled; "
-                                 f"unreadable {min(unread)}.json could be its first copy; copy not sent.")
-            if not retry and first is not None and max(unread) > first.id:
-                raise ValueError(
-                    f"Cannot check whether this broadcast was cancelled; unreadable {max(unread)}.json; copy not sent.")
+            if first is not None:
+                hidden = max(unread) > first.id  # it could be the rescind
+            else:  # one could be the first copy, and another one its rescind
+                hidden = rid not in _fresh_request_ids and (
+                    len(unread) > 1 or _threads._find_superseding_rescind(group, sender, min(unread)) is not None)
+            if not retry and hidden:
+                raise ValueError(_unread_refusal("whether this broadcast was cancelled", unread, "copy not sent"))
         if rescind is not None:
             raise CancelledBroadcastRefused(
                 f"request {pc.meta_text(rid)} was rescinded by {pc.meta_text(rescind.sender)} at "
@@ -4087,29 +4119,30 @@ class Store:
         )
 
     @staticmethod
-    def _refuse_unread(history: _MessageReadSnapshot, kind: str, requester: str, member: str, rid, refuse) -> None:
+    def _refuse_unread(
+        history: _MessageReadSnapshot, kind: str, requester: str, member: str, rid, refuse, *, answer: bool = False,
+    ) -> None:
         """#1104: a message file that could not be read is no proof that nothing was cancelled. ``refuse`` is the check
         that ``history`` just passed. It runs again with every unreadable message taken for the requester's rescind,
-        pinned to the first request, the widest one there is, and once more with each taken for the ``kind`` request
-        that a readable rescind cancelled; when either would refuse, this send is refused as well. Never both guesses at
-        once: two files that can never be read would then stop every new request."""
+        pinned to the first request, the widest one there is, and for the ``kind`` request that a rescind cancelled;
+        when that would refuse, this send is refused as well. An answer to a request that can be read gets the two
+        guesses one after the other: both at once would let two files that can never be read stop every answer."""
         unread = [path.stem for path, _, reason in history.raw_scan[1]
                   if reason.startswith("cannot read file:") and _id_datetime(path.stem) is not None]
         if not rid or not unread:
             return
         first = min((m.id for m in history if m.kind in OPENER_KINDS and m.sender == requester
                      and m.meta.get("request_id") == rid), default=None)
-        for guess, meta in (("rescind", {"request_id": rid, "target_msg_id": first}), (kind, {"request_id": rid})):
-            possible = [Message(id=ident, ts=_now_iso(), sender=requester, recipient=member, kind=guess, meta=meta)
-                        for ident in unread]
+        rescinds, requests = (
+            [Message(id=ident, ts=_now_iso(), sender=requester, recipient=member, kind=guess, meta=meta)
+             for ident in unread]
+            for guess, meta in (("rescind", {"request_id": rid, "target_msg_id": first}), (kind, {"request_id": rid})))
+        for possible in ((rescinds, requests) if answer and first is not None else (rescinds + requests,)):
             try:
                 refuse(sorted([*history, *possible], key=lambda m: m.id))
             except RescindedResponseRefused:
-                blamed = max(unread) if guess == "rescind" else min(unread)
-                raise PreparedMessageRefused(
-                    f"Cannot check cancellation history because {blamed}.json could not be read; "
-                    "nothing was published. Try again."
-                ) from None
+                raise PreparedMessageRefused(_unread_refusal(
+                    "cancellation history", unread, "nothing was published", answer=answer)) from None
 
     def send(
         self,
@@ -4460,7 +4493,8 @@ class Store:
                             )
 
                     refuse_cancelled(history)
-                    self._refuse_unread(history, opener_kind, recipient, sender, response_rid, refuse_cancelled)
+                    self._refuse_unread(
+                        history, opener_kind, recipient, sender, response_rid, refuse_cancelled, answer=True)
                 rid = meta.get("request_id")
                 if _refuse_live_request and kind in work_tags.OPENERS and rid:
                     copies = [
@@ -4533,7 +4567,7 @@ class Store:
                         raise
                 elif kind in OPENER_KINDS:
                     self._refuse_rescinded_task(opener_history, msg, before, _broadcast_copy)
-                if kind in OPENER_KINDS:
+                if kind in OPENER_KINDS and rid not in _fresh_request_ids:
                     self._refuse_unread(
                         opener_history, kind, sender, recipient, rid,
                         lambda messages: self._refuse_rescinded_task(messages, msg, before, _broadcast_copy),
@@ -4557,6 +4591,7 @@ class Store:
                         **({"again_after": previous_requeue, "again_reason": _requeue_again}
                            if _requeue_again is not None else {}),
                     )
+                _fresh_request_ids.discard(rid)
                 self._reserve_message_publication_sequence(
                     msg.id,
                     refreshed[0] if refreshed is not None else (opener_history if kind in work_tags.OPENERS else None),

@@ -327,7 +327,7 @@ def _maybe_autogen_request_id(kind: str, meta: dict) -> str | None:
     prefix = _AUTOGEN_REQUEST_ID_PREFIX.get(kind)
     if prefix is None or "request_id" in meta:
         return None
-    meta["request_id"] = prefix + uuid.uuid4().hex[:12]
+    meta["request_id"] = store_mod.fresh_request_id(prefix)
     return meta["request_id"]
 
 
@@ -10312,7 +10312,7 @@ def cmd_escalate(args: argparse.Namespace) -> int:
             return 2
         meta["attention"] = att_block
     if "request_id" not in meta:
-        meta["request_id"] = "esc-" + uuid.uuid4().hex[:12]
+        meta["request_id"] = store_mod.fresh_request_id("esc-")
     operation_nonce = getattr(args, "operation_nonce", None)
     existing, operation_error = _operation_idempotency(
         store,
@@ -11000,7 +11000,7 @@ def _relay_operator_command(store, sender: str, roster: list, args) -> int:
     # A question opens its OWN tracked thread (the lead-loop's response correlates back);
     # a message is fire-and-forget with no id.
     if kind == "question":
-        meta["request_id"] = "opc-" + uuid.uuid4().hex[:12]
+        meta["request_id"] = store_mod.fresh_request_id("opc-")
     msg = store.send(sender=sender, recipient=target, kind=kind,
                      subject=args.subject or "operator command", body=body, meta=meta)
     if not args.quiet:
@@ -11729,7 +11729,7 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
             "must be the same value (a broadcast uses one correlation id).\n"
         )
         return 2
-    bid = supplied_bid or supplied_rid or ("b-" + uuid.uuid4().hex[:12])
+    bid = supplied_bid or supplied_rid or store_mod.fresh_request_id("b-")
     response_policy = getattr(args, "response_policy", None)
     response_quorum = getattr(args, "response_quorum", None)
     if args.kind == "question":
@@ -15502,7 +15502,7 @@ def _dead_letter_notifier(store, agent: str):
                                  "config_blocked": "true",
                                  "dl_msg_id": str(mid),
                                  "dl_disposed": "false",
-                                 "request_id": "esc-" + uuid.uuid4().hex[:12]})
+                                 "request_id": store_mod.fresh_request_id("esc-")})
                 return True
             state = A.dead_letter_notice_state(info, disposed=disposed)
             generation = str(
@@ -15516,7 +15516,7 @@ def _dead_letter_notifier(store, agent: str):
                 generation=generation, state=state)
             if not should_emit:
                 return True
-            request_id = "esc-" + uuid.uuid4().hex[:12]
+            request_id = store_mod.fresh_request_id("esc-")
             verb = "DEAD-LETTERED" if disposed else "repeatedly FAILING (not yet dead-lettered)"
             # #202 D3 (review finding 9): carry the REAL reason/remedy, not only the
             # class - e.g. the interruption-budget escalation's concrete remedy.
@@ -15578,7 +15578,7 @@ def _cadence_health_notifier(store, agent: str):
                        subject="cadence controller-health notice", body=body, _single_wait=True,
                        meta={"needs_operator": "true", "cadence_health": "true",
                              "cadence_fails": str(fails),
-                             "request_id": "esc-" + uuid.uuid4().hex[:12]})
+                             "request_id": store_mod.fresh_request_id("esc-")})
             return True
         except Exception:  # noqa: BLE001 - a notification must never crash the loop
             return False
@@ -15631,7 +15631,7 @@ def _launch_config_blocked_notifier(store, agent: str):
                     "needs_operator": "true",
                     "config_blocked": "true",
                     "launch_config_blocked": "true",
-                    "request_id": "esc-" + uuid.uuid4().hex[:12],
+                    "request_id": store_mod.fresh_request_id("esc-"),
                 },
             )
             return True

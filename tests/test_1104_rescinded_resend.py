@@ -964,7 +964,7 @@ def _unreadable(monkeypatch, names):
         yield failed
 
 
-CANNOT_CHECK = "Cannot check cancellation history.*nothing was published. Try again"
+CANNOT_CHECK = "Cannot check cancellation history.*nothing was published.*try again: once they can be read"
 
 
 @pytest.mark.parametrize("landed", ["during the preparation", "before the send"])
@@ -1038,14 +1038,27 @@ def test_a_copy_is_refused_while_the_first_copy_of_the_cancelled_batch_cannot_be
         _open(team, kind, True)
 
 
-@pytest.mark.parametrize("unread", ["request", "rescind"])
+@pytest.mark.parametrize("kind, copy", EVERY, ids=lambda v: v if isinstance(v, str) else "copy" if v else "direct")
+def test_a_repeat_is_refused_while_neither_the_request_nor_its_rescind_can_be_read(team, monkeypatch, kind, copy):
+    first = _open(team, kind, copy)
+    hidden = [first.id, _send(team, "rescind").id]
+    with _unreadable(monkeypatch, hidden) as failed:
+        with pytest.raises(ValueError, match="Cannot check") as refusal:
+            _open(team, kind, copy)
+    assert all(f"{ident}.json" in str(refusal.value) for ident in hidden)
+    assert failed and _ids(team) == hidden
+    with pytest.raises(store_mod.RescindedResponseRefused):
+        _open(team, kind, copy)
+
+
+@pytest.mark.parametrize("unread", ["request", "rescind", "both"])
 @pytest.mark.parametrize("opener, answer", [("task", "task-response"), ("review-request", "review-result")])
 def test_an_answer_is_refused_while_the_request_or_its_rescind_cannot_be_read(
     team, monkeypatch, opener, answer, unread
 ):
     first = _send(team, opener)
     rescind = _send(team, "rescind")
-    hidden = [first.id if unread == "request" else rescind.id]
+    hidden = {"request": [first.id], "rescind": [rescind.id], "both": [first.id, rescind.id]}[unread]
 
     def reply():
         return _send(team, answer, sender="alpha", recipient="lead", in_reply_to=first.id)
@@ -1065,10 +1078,65 @@ def test_a_file_that_can_never_be_read_stops_only_what_it_could_have_cancelled(t
     first = _send(team)
     assert _open(team, kind, copy).id in _ids(team)  # the id is in use, and the old file cannot cancel it
     newer = _send(team, "note", rid="tk-other").id
-    with _unreadable(monkeypatch, [newer]) as failed:
-        sent = _send(team, rid="tk-fresh")  # a new request id stays open
-        _send(team, "task-response", sender="alpha", recipient="lead", rid="tk-fresh", in_reply_to=sent.id)
+    with _unreadable(monkeypatch, [newer]) as failed:  # now two files that can never be read
+        sent = _send(team, kind, rid=store_mod.fresh_request_id("new-"))  # an id made just now stays open
+        answer = {"task": "task-response", "review-request": "review-result"}.get(kind, "message")
+        _send(team, answer, sender="alpha", recipient="lead", rid=sent.meta["request_id"], in_reply_to=sent.id)
     assert failed and first.id < newer < sent.id
+
+
+def test_an_id_made_just_now_is_new_for_one_publication_only(team, monkeypatch):
+    rid = store_mod.fresh_request_id("new-")
+    hidden = [_send(team, rid=rid).id, _send(team, "rescind", rid=rid).id]
+    with _unreadable(monkeypatch, hidden):
+        with pytest.raises(store_mod.PreparedMessageRefused, match=CANNOT_CHECK):
+            _send(team, rid=rid)
+
+
+@pytest.mark.parametrize("broadcast", [False, True], ids=["task", "broadcast"])
+def test_a_first_request_under_a_chosen_id_waits_until_one_of_two_unreadable_files_is_repaired(
+    team, run, monkeypatch, broadcast
+):
+    """The accepted cost: the store cannot tell that an id somebody chose was never used. The refusal names the files
+    and says how to recover, and the same command works when one file is repaired: one cannot be both messages."""
+    hidden = [_send(team, "note", rid="tk-other").id, _send(team, "note", rid="tk-other").id]
+    before = _ids(team)
+    command = _task("tk-my-own")
+    if broadcast:
+        command = ["broadcast", "--from", "lead", "--all", "--kind", "task", "-m", "Read report",
+                   "--meta", "request_id=tk-my-own"]  # fmt: skip
+    with _unreadable(monkeypatch, hidden):
+        rc, _, err = run(*command)
+        assert rc == (5 if broadcast else 2)
+        assert f"could not be read: {hidden[0]}.json, {hidden[1]}.json; " in err
+        assert "Make them readable again" in err and "once they can be read, the same command works" in err
+        assert "without a request id of your own" in err
+        hidden.pop()  # repaired
+        _ok(run(*command))
+    assert {m.meta.get("request_id") for m in team.valid_messages() if m.id not in before} == {"tk-my-own"}
+
+
+def test_a_refusal_names_at_most_five_files(team, monkeypatch):
+    hidden = [_send(team, "note", rid="tk-other").id for _ in range(7)]
+    with _unreadable(monkeypatch, hidden):
+        with pytest.raises(store_mod.PreparedMessageRefused, match="and 2 older; nothing was published") as refusal:
+            _send(team)
+    assert [ident in str(refusal.value) for ident in hidden] == [False] * 2 + [True] * 5
+
+
+@pytest.mark.parametrize("command", ["task", "send", "propose", "escalate", "broadcast"])
+def test_two_files_that_can_never_be_read_do_not_stop_a_new_request(team, run, monkeypatch, command):
+    hidden = [_send(team, "note", rid="tk-other").id, _send(team, "note", rid="tk-other").id]
+    argv = {
+        "task": ["task", "--to", "alpha", "--subject", "Check report"],
+        "send": ["send", "--to", "alpha", "--kind", "question"],
+        "propose": ["propose", "--to", "alpha"],
+        "escalate": ["escalate", "--to", "alpha"],
+        "broadcast": ["broadcast", "--all", "--kind", "question"],
+    }[command]
+    with _unreadable(monkeypatch, hidden) as failed:
+        _ok(run(*argv, "--from", "lead", "-m", "work"))
+    assert failed
 
 
 def test_rescind_started_at_first_number_waits_and_cancels(team, monkeypatch):
