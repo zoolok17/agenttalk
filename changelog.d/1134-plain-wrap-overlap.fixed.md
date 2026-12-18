@@ -1,0 +1,1 @@
+- **Plain wraps protect overlapping drafts from being offered without verification (#1134).** A plain wrap now refuses to start if it cannot record overlap; check folder access and disk space, then retry. Unverified drafts from an overlapping looping turn go to the lead.

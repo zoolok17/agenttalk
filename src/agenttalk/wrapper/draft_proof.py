@@ -207,41 +207,58 @@ def _sweep(turns: Path) -> None:
             flag.unlink(missing_ok=True)
 
 
+@contextlib.contextmanager
+def registration(store, agent: str):
+    """Register a turn as overlap evidence and clean up even after partial failure."""
+    mine = _path(store, agent).with_suffix(".turns") / f"{secrets.token_hex(8)}.json"
+    overlapped = mine.with_suffix(".overlapped")
+    key = (os.path.normcase(str(store.root.resolve())), agent)
+    token = {"safe": True, "unmarked": False}
+    with _turn_lock:
+        active = _turns.setdefault(key, [])
+        if any(t["unmarked"] for t in active):
+            token["safe"] = False
+        active.append(token)
+    try:
+        registered = False
+        try:
+            mine.parent.mkdir(parents=True, exist_ok=True)
+            with contextlib.suppress(OSError):
+                _sweep(mine.parent)
+            _atomic_write_text(mine, json.dumps({"pid": os.getpid(), "start": _process_start_token(os.getpid())}))
+            for other in _listed(mine.parent, ".json"):
+                if other != mine:
+                    other.with_suffix(".overlapped").touch()
+            registered = True
+        except Exception:  # noqa: BLE001 - all local overlaps are unsafe when registration fails
+            with _turn_lock:
+                token["unmarked"] = True
+                for turn in _turns[key]:
+                    turn["safe"] = False
+        yield mine, token, registered
+    finally:
+        with _turn_lock:
+            active = _turns[key]
+            active[:] = [turn for turn in active if turn is not token]
+            if not _turns[key]:
+                del _turns[key]
+        for path in (mine, overlapped):
+            with contextlib.suppress(OSError):
+                path.unlink()
+
+
 def proving(store, agent: str, drive, on_marker_failure=None, on_proof_success=None):
-    """Wrap ``drive`` so each turn proves the drafts whose bytes it changed: only if it ended well and no other turn
-    of this seat ran at the same time (a turn that starts marks every running one as overlapped). A turn that cannot
-    register (its marker, or a flag on another turn, fails) drives without proving; overlapping turns in this process
-    also prove nothing."""
+    """Prove drafts changed by successful turns only when no other turn overlaps."""
     from .loop import _as_outcome
 
     def proven_drive(*args, **kwargs):
-        mine = _path(store, agent).with_suffix(".turns") / f"{secrets.token_hex(8)}.json"
-        overlapped = mine.with_suffix(".overlapped")
-        key = (os.path.normcase(str(store.root.resolve())), agent)
-        token = {"safe": True, "unmarked": False}
-        with _turn_lock:
-            active = _turns.setdefault(key, [])
-            if any(t["unmarked"] for t in active):
-                token["safe"] = False
-            active.append(token)
-        try:
-            try:
-                mine.parent.mkdir(parents=True, exist_ok=True)
-                with contextlib.suppress(OSError):
-                    _sweep(mine.parent)
-                _atomic_write_text(mine, json.dumps({"pid": os.getpid(), "start": _process_start_token(os.getpid())}))
-                for other in _listed(mine.parent, ".json"):  # every other marker, unread: doubt about one flags it
-                    if other != mine:
-                        other.with_suffix(".overlapped").touch()
-            except Exception:  # noqa: BLE001 - a missing marker makes every overlapping local turn unsafe
-                with _turn_lock:
-                    token["unmarked"] = True
-                    for turn in _turns[key]:
-                        turn["safe"] = False
+        with registration(store, agent) as (mine, token, registered):
+            if not registered:
                 if on_marker_failure is not None:
                     with contextlib.suppress(Exception):
                         on_marker_failure()
                 return drive(*args, **kwargs)
+            overlapped = mine.with_suffix(".overlapped")
             try:
                 others = _other_turns(mine)
                 before = snapshot(store, agent) if others == [] else None
@@ -269,15 +286,5 @@ def proving(store, agent: str, drive, on_marker_failure=None, on_proof_success=N
                                 elif result and on_proof_success is not None:
                                     on_proof_success()
             return ret
-        finally:
-            with _turn_lock:
-                active = _turns[key]
-                active[:] = [turn for turn in active if turn is not token]
-                if not _turns[key]:
-                    del _turns[key]
-            for path in (mine, overlapped):
-                with contextlib.suppress(OSError):
-                    path.unlink()
 
     return proven_drive
-
