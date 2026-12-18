@@ -4083,6 +4083,27 @@ class Store:
             f"nothing was published. Send the {task.kind} with a new request id"
         )
 
+    @staticmethod
+    def _refuse_unread_rescind(history: _MessageReadSnapshot, requester: str, member: str, rid, refuse) -> None:
+        """#1104: a message file that could not be read is no proof that nothing was cancelled. ``refuse`` is the check
+        that ``history`` just passed. It runs again with every unreadable message taken for the requester's rescind,
+        pinned to the first request, the widest one there is; when that would refuse, this send is refused as well."""
+        unread = [path.stem for path, _, reason in history.raw_scan[1]
+                  if reason.startswith("cannot read file:") and _id_datetime(path.stem) is not None]
+        if not rid or not unread:
+            return
+        first = min((m.id for m in history if m.kind in OPENER_KINDS and m.sender == requester
+                     and m.meta.get("request_id") == rid), default=None)
+        possible = [Message(id=ident, ts=_now_iso(), sender=requester, recipient=member, kind="rescind",
+                            meta={"request_id": rid, "target_msg_id": first}) for ident in unread]
+        try:
+            refuse(sorted([*history, *possible], key=lambda m: m.id))
+        except RescindedResponseRefused:
+            raise PreparedMessageRefused(
+                f"Cannot check cancellation history because {max(unread)}.json could not be read; "
+                "nothing was published. Try again."
+            ) from None
+
     def send(
         self,
         *,
@@ -4421,13 +4442,18 @@ class Store:
                         if tagged_reask.ambiguous(tagged_reask.grouped_history(history).get(response_rid, [])):
                             raise tagged_reask.TaggedReaskRefused(tagged_reask.WARNING)
                     opener_kind = {"task-response": "task", "review-result": "review-request"}[kind]
-                    cancelled = _threads.cancelled_request(history, opener_kind, recipient, sender, response_rid)
-                    if cancelled is not None:
-                        _, rescind = cancelled
-                        raise RescindedResponseRefused(
-                            f"request {pc.meta_text(response_rid)} was rescinded by "
-                            f"{pc.meta_text(rescind.sender)} at {pc.meta_text(rescind.ts)}; nothing was published"
-                        )
+
+                    def refuse_cancelled(messages: list[Message]) -> None:
+                        cancelled = _threads.cancelled_request(messages, opener_kind, recipient, sender, response_rid)
+                        if cancelled is not None:
+                            _, rescind = cancelled
+                            raise RescindedResponseRefused(
+                                f"request {pc.meta_text(response_rid)} was rescinded by "
+                                f"{pc.meta_text(rescind.sender)} at {pc.meta_text(rescind.ts)}; nothing was published"
+                            )
+
+                    refuse_cancelled(history)
+                    self._refuse_unread_rescind(history, recipient, sender, response_rid, refuse_cancelled)
                 rid = meta.get("request_id")
                 if _refuse_live_request and kind in work_tags.OPENERS and rid:
                     copies = [
@@ -4500,6 +4526,11 @@ class Store:
                         raise
                 elif kind in OPENER_KINDS:
                     self._refuse_rescinded_task(opener_history, msg, before, _broadcast_copy)
+                if kind in OPENER_KINDS:
+                    self._refuse_unread_rescind(
+                        opener_history, sender, recipient, rid,
+                        lambda messages: self._refuse_rescinded_task(messages, msg, before, _broadcast_copy),
+                    )
                 if refreshed is None:
                     try:
                         refreshed = self._hook_snapshot(prelock, prelock_fingerprints, None)
@@ -6077,9 +6108,11 @@ class Store:
         # The pre-publication snapshot uses only valid messages and raw rows; the
         # ledger hook needs the invalid report only after the new message exists.
         invalid = self._invalid_file_entries(scan_result=(rows, failures)) if message is not None else []
+        names = {path.stem for _, path in rows} | {path.stem for path, _, _ in failures}
+        valid = _MessageReadSnapshot(valid, names, failures, rows)  # the caller can see what could not be read
         return valid, [(ident, reason) for _, ident, reason in invalid], raw_scan
 
-    def _live_history(self, snapshot: list[Message], snapshot_names: set[str], cfg: dict) -> list[Message]:
+    def _live_history(self, snapshot: list[Message], snapshot_names: set[str], cfg: dict) -> _MessageReadSnapshot:
         """Refresh a pre-lock snapshot while the publication lock is held."""
         from agenttalk import envelope_snapshot
 
@@ -6093,7 +6126,8 @@ class Store:
             paths=[path for name, path in names.items() if name not in known]
         )
         fresh, _ = envelope_snapshot.validate_scanned_rows(self, cfg, rows, len(invalid))
-        return sorted(kept + [message for message, _ in fresh], key=lambda message: message.id)
+        messages = sorted(kept + [message for message, _ in fresh], key=lambda message: message.id)
+        return _MessageReadSnapshot(messages, set(names), invalid, rows)
 
     def valid_messages(self) -> list[Message]:
         """Return every roster- AND signature-valid message, ALL recipients.

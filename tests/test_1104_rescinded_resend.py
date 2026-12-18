@@ -948,6 +948,99 @@ def test_unavailable_history_validation_does_not_allow_resend(team, monkeypatch)
     assert fired and real_load()
 
 
+@contextlib.contextmanager
+def _unreadable(monkeypatch, names):
+    """Reading a message file whose id is in ``names`` fails. Yields the failed reads."""
+    real_read, failed = Path.read_text, []
+
+    def read(path, *args, **kwargs):
+        if path.stem in names:
+            failed.append(path.stem)
+            raise PermissionError("injected failed read")
+        return real_read(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_text", read)
+        yield failed
+
+
+CANNOT_CHECK = "Cannot check cancellation history.*nothing was published. Try again"
+
+
+@pytest.mark.parametrize("landed", ["during the preparation", "before the send"])
+def test_a_rescind_that_cannot_be_read_does_not_let_the_task_be_sent_again(team, monkeypatch, landed):
+    _send(team)
+    hidden = []
+
+    def rescind():
+        hidden.append(_send(team, "rescind").id)
+
+    if landed == "before the send":
+        rescind()
+    else:
+        _during_the_next_write(monkeypatch, rescind)
+    with _unreadable(monkeypatch, hidden) as failed:
+        with pytest.raises(store_mod.PreparedMessageRefused, match=CANNOT_CHECK) as refusal:
+            _send(team)
+    assert failed and hidden[0] in str(refusal.value)
+    if landed == "during the preparation":
+        assert len(failed) == 1  # one failed read is enough
+    assert [m.kind for m in team.valid_messages()] == ["task", "rescind"]
+    with pytest.raises(store_mod.RescindedTaskRefused):  # the file can be read again: the same send says why
+        _send(team)
+    assert _send(team, rid="tk-new").meta["request_id"] == "tk-new"
+
+
+@pytest.mark.parametrize("kind, copy", EVERY, ids=lambda v: v if isinstance(v, str) else "copy" if v else "direct")
+def test_a_rescind_during_the_preparation_that_cannot_be_read_stops_every_request(team, monkeypatch, kind, copy):
+    _send(team)
+    hidden = []
+    _during_the_next_write(monkeypatch, lambda: hidden.append(_send(team, "rescind").id))
+    with _unreadable(monkeypatch, hidden) as failed:
+        with pytest.raises(store_mod.PreparedMessageRefused, match=CANNOT_CHECK):
+            _open(team, kind, copy)
+    assert failed and not team.messages_for("beta")
+    assert _open(team, kind, copy).id in _ids(team)  # beta's first request, now prepared after the rescind
+
+
+def test_a_pinned_rescind_that_cannot_be_read_stops_the_first_task_of_another_member(team, monkeypatch):
+    first = _send(team)
+    hidden = [_send(team, "rescind", target_msg_id=first.id).id]
+    with _unreadable(monkeypatch, hidden) as failed:
+        with pytest.raises(store_mod.PreparedMessageRefused, match=CANNOT_CHECK):
+            _send(team, recipient="beta")
+    assert failed and not team.messages_for("beta")
+
+
+@pytest.mark.parametrize("opener, answer", [("task", "task-response"), ("review-request", "review-result")])
+def test_an_answer_is_refused_while_a_later_rescind_cannot_be_read(team, monkeypatch, opener, answer):
+    first = _send(team, opener)
+    hidden = [_send(team, "rescind").id]
+
+    def reply():
+        return _send(team, answer, sender="alpha", recipient="lead", in_reply_to=first.id)
+
+    with _unreadable(monkeypatch, hidden) as failed:
+        with pytest.raises(store_mod.PreparedMessageRefused, match=CANNOT_CHECK):
+            reply()
+    assert failed and not team.messages_for("lead")
+    with pytest.raises(store_mod.RescindedResponseRefused):
+        reply()
+
+
+@pytest.mark.parametrize("kind, copy", EVERY, ids=lambda v: v if isinstance(v, str) else "copy" if v else "direct")
+def test_a_file_that_can_never_be_read_stops_only_what_it_could_have_cancelled(team, monkeypatch, kind, copy):
+    (team.messages_dir / "20000101-000000-000000-aaaa.json").mkdir()  # older than every request
+    (team.messages_dir / "not-a-message-id.json").mkdir()
+    first = _send(team)
+    assert _open(team, kind, copy).id in _ids(team)  # the id is in use, and the old file cannot cancel it
+    newer = _send(team, "note", rid="tk-other").id
+    with _unreadable(monkeypatch, [newer]) as failed:
+        sent = _send(team, rid="tk-fresh")  # a new request id stays open
+        _send(team, "task-response", sender="alpha", recipient="lead", rid="tk-fresh", in_reply_to=sent.id)
+    assert failed and first.id < newer < sent.id
+
+
 def test_rescind_started_at_first_number_waits_and_cancels(team, monkeypatch):
     import threading
 
