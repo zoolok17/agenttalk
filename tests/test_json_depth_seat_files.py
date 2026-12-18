@@ -14,6 +14,7 @@ import pytest
 from agenttalk import checkpoint, cli, coordination_stall, lead_loop_cadence, lead_routine, reply_refusals
 from agenttalk import supervisor, web, wrapper_runtime
 from agenttalk.store import Store, unusable_restart_request_marker
+from agenttalk.wrapper import draft_proof
 from agenttalk.wrapper import session as wrapper_session
 
 MALFORMED = "{not json"
@@ -79,6 +80,7 @@ FILES = {
     "work-heartbeat": lambda s: s.work_heartbeat_status_path("alpha"),
     "config-blocked-hold": lambda s: s.config_blocked_hold_path("alpha"),
     "usage-limit-park": lambda s: s.usage_limit_park_path("alpha"),
+    "draft-proof": lambda s: draft_proof._path(s, "alpha"),
     "dead-letter-attempts": lambda s: s._attempts_path("alpha"),
     "awaiting": lambda s: s._awaiting_path("alpha", "gen1", "tok1"),
     "awaiting-superseded": lambda s: s._waiting_superseded_path("alpha", "tok1"),
@@ -136,6 +138,7 @@ READERS = {
     "read_work_heartbeat_status": ("work-heartbeat", lambda s: s.read_work_heartbeat_status("alpha")),
     "read_config_blocked_hold": ("config-blocked-hold", lambda s: s.read_config_blocked_hold("alpha")),
     "read_usage_limit_park": ("usage-limit-park", lambda s: s.read_usage_limit_park("alpha", now_epoch=1000.0)),
+    "read_draft_proof": ("draft-proof", lambda s: draft_proof.read(s, "alpha")),
     "dead_letter_attempts": ("dead-letter-attempts", lambda s: s.dead_letter_attempts("alpha")),
     "list_awaiting": ("awaiting", lambda s: s.list_awaiting("alpha")),
     "waiting_superseded": ("awaiting-superseded", lambda s: s.waiting_superseded("alpha", "tok1")),
@@ -214,6 +217,29 @@ def test_a_nested_restart_or_fresh_request_reads_as_the_unusable_marker_never_as
         assert read("alpha") is None  # nothing there yet
         _write(store, kind, too_deep)
         assert read("alpha") == unusable_restart_request_marker()
+
+
+def test_damaged_draft_proof_keeps_draft_for_lead_and_next_turn_runs(tmp_path, too_deep):
+    from test_1076_setaside import AGENT, TEXT, Scenario, not_offered
+
+    for label, text in (("missing", None), ("malformed", MALFORMED), ("deep", too_deep)):
+        scenario = Scenario(tmp_path / label)
+        scenario.skip()
+        scenario.live.parent.mkdir(parents=True, exist_ok=True)
+        scenario.live.write_text(TEXT, encoding="utf-8")
+        proof = draft_proof._path(scenario.store, AGENT)
+        if text is not None:
+            proof.parent.mkdir(parents=True, exist_ok=True)
+            proof.write_text(text, encoding="utf-8")
+        assert draft_proof.read(scenario.store, AGENT) == ({} if text is None else None)
+        not_offered(scenario.next("tk-next"), scenario.task)
+        scenario.scan()
+        assert scenario.live.read_text(encoding="utf-8") == TEXT
+        notices = scenario.notices()
+        assert len(notices) == 1 and str(scenario.live) in notices[0].meta.values()
+        assert TEXT not in notices[0].body
+        if text is not None:
+            assert proof.read_text(encoding="utf-8") == text
 
 
 @pytest.mark.parametrize("command", ["save", "resume", "show"])
@@ -388,6 +414,7 @@ COVERED = {
     "_COORDINATION_BARRIER_DIR/*.json": "restart-barrier",
     "config-blocked-hold/*.json": "config-blocked-hold",
     "dead-letter-attempts/*.json": "dead-letter-attempts",
+    "draft-proofs/*.json": "draft-proof",
     "usage-limit-park/*.json": "usage-limit-park",
     "operation-intents/*.json": "operation-intent",
     "waiting-superseded/*.json": "awaiting-superseded",
@@ -407,6 +434,7 @@ NOT_COVERED = {
     ".heartbeat": "a timestamp, not JSON",
     ".wrapper-owner": "written to claim ownership, never parsed as JSON",
     ".waiting.lock": "a lock file; its small owner record is read with a 4,096-byte limit",
+    ".draft-proofs.lock": "a lock file; its small owner record is read with a 4,096-byte limit",
     ".lead-loop-lease.lock": "a lock file; its small owner record is read with a 4,096-byte limit",
     ".lead-routine.lock": "a lock file; its small owner record is read with a 4,096-byte limit",
     ".unsent-drafts.lock": "a lock file; its small owner record is read with a 4,096-byte limit",
