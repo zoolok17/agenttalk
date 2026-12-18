@@ -4037,6 +4037,9 @@ class Store:
             if rescind is not None or not unread:
                 break
             seen = first
+            if not retry and first is None and _threads._find_superseding_rescind(group, sender, min(unread)):
+                raise ValueError("Cannot check whether this broadcast was cancelled; "
+                                 f"unreadable {min(unread)}.json could be its first copy; copy not sent.")
             if not retry and first is not None and max(unread) > first.id:
                 raise ValueError(
                     f"Cannot check whether this broadcast was cancelled; unreadable {max(unread)}.json; copy not sent.")
@@ -4084,25 +4087,29 @@ class Store:
         )
 
     @staticmethod
-    def _refuse_unread_rescind(history: _MessageReadSnapshot, requester: str, member: str, rid, refuse) -> None:
+    def _refuse_unread(history: _MessageReadSnapshot, kind: str, requester: str, member: str, rid, refuse) -> None:
         """#1104: a message file that could not be read is no proof that nothing was cancelled. ``refuse`` is the check
         that ``history`` just passed. It runs again with every unreadable message taken for the requester's rescind,
-        pinned to the first request, the widest one there is; when that would refuse, this send is refused as well."""
+        pinned to the first request, the widest one there is, and once more with each taken for the ``kind`` request
+        that a readable rescind cancelled; when either would refuse, this send is refused as well. Never both guesses at
+        once: two files that can never be read would then stop every new request."""
         unread = [path.stem for path, _, reason in history.raw_scan[1]
                   if reason.startswith("cannot read file:") and _id_datetime(path.stem) is not None]
         if not rid or not unread:
             return
         first = min((m.id for m in history if m.kind in OPENER_KINDS and m.sender == requester
                      and m.meta.get("request_id") == rid), default=None)
-        possible = [Message(id=ident, ts=_now_iso(), sender=requester, recipient=member, kind="rescind",
-                            meta={"request_id": rid, "target_msg_id": first}) for ident in unread]
-        try:
-            refuse(sorted([*history, *possible], key=lambda m: m.id))
-        except RescindedResponseRefused:
-            raise PreparedMessageRefused(
-                f"Cannot check cancellation history because {max(unread)}.json could not be read; "
-                "nothing was published. Try again."
-            ) from None
+        for guess, meta in (("rescind", {"request_id": rid, "target_msg_id": first}), (kind, {"request_id": rid})):
+            possible = [Message(id=ident, ts=_now_iso(), sender=requester, recipient=member, kind=guess, meta=meta)
+                        for ident in unread]
+            try:
+                refuse(sorted([*history, *possible], key=lambda m: m.id))
+            except RescindedResponseRefused:
+                blamed = max(unread) if guess == "rescind" else min(unread)
+                raise PreparedMessageRefused(
+                    f"Cannot check cancellation history because {blamed}.json could not be read; "
+                    "nothing was published. Try again."
+                ) from None
 
     def send(
         self,
@@ -4453,7 +4460,7 @@ class Store:
                             )
 
                     refuse_cancelled(history)
-                    self._refuse_unread_rescind(history, recipient, sender, response_rid, refuse_cancelled)
+                    self._refuse_unread(history, opener_kind, recipient, sender, response_rid, refuse_cancelled)
                 rid = meta.get("request_id")
                 if _refuse_live_request and kind in work_tags.OPENERS and rid:
                     copies = [
@@ -4527,8 +4534,8 @@ class Store:
                 elif kind in OPENER_KINDS:
                     self._refuse_rescinded_task(opener_history, msg, before, _broadcast_copy)
                 if kind in OPENER_KINDS:
-                    self._refuse_unread_rescind(
-                        opener_history, sender, recipient, rid,
+                    self._refuse_unread(
+                        opener_history, kind, sender, recipient, rid,
                         lambda messages: self._refuse_rescinded_task(messages, msg, before, _broadcast_copy),
                     )
                 if refreshed is None:

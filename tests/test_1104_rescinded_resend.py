@@ -1012,10 +1012,40 @@ def test_a_pinned_rescind_that_cannot_be_read_stops_the_first_task_of_another_me
     assert failed and not team.messages_for("beta")
 
 
+@pytest.mark.parametrize("kind", sorted(store_mod.OPENER_KINDS))
+def test_a_repeat_is_refused_while_the_cancelled_request_cannot_be_read(team, monkeypatch, kind):
+    """The mirror case: the rescind can be read, but not the request that it cancels."""
+    first = _send(team, kind)
+    _send(team, "rescind")
+    with _unreadable(monkeypatch, [first.id]) as failed:
+        with pytest.raises(store_mod.PreparedMessageRefused, match=CANNOT_CHECK):
+            _send(team, kind)
+    assert failed and [m.kind for m in team.valid_messages()] == [kind, "rescind"]
+    with pytest.raises(store_mod.RescindedResponseRefused):
+        _send(team, kind)
+
+
+@pytest.mark.parametrize("kind", sorted(store_mod.OPENER_KINDS))
+def test_a_copy_is_refused_while_the_first_copy_of_the_cancelled_batch_cannot_be_read(team, monkeypatch, kind):
+    first = team.send(sender="lead", recipient="alpha", kind=kind, body="work", _broadcast_copy=True,
+                      meta={"request_id": RID, **COPY, "audience_resolved": "alpha"})  # fmt: skip
+    _send(team, "rescind")
+    with _unreadable(monkeypatch, [first.id]) as failed:
+        with pytest.raises(ValueError, match="Cannot check whether this broadcast was cancelled"):
+            _open(team, kind, True)
+    assert failed and not team.messages_for("beta")
+    with pytest.raises(store_mod.CancelledBroadcastRefused):
+        _open(team, kind, True)
+
+
+@pytest.mark.parametrize("unread", ["request", "rescind"])
 @pytest.mark.parametrize("opener, answer", [("task", "task-response"), ("review-request", "review-result")])
-def test_an_answer_is_refused_while_a_later_rescind_cannot_be_read(team, monkeypatch, opener, answer):
+def test_an_answer_is_refused_while_the_request_or_its_rescind_cannot_be_read(
+    team, monkeypatch, opener, answer, unread
+):
     first = _send(team, opener)
-    hidden = [_send(team, "rescind").id]
+    rescind = _send(team, "rescind")
+    hidden = [first.id if unread == "request" else rescind.id]
 
     def reply():
         return _send(team, answer, sender="alpha", recipient="lead", in_reply_to=first.id)
