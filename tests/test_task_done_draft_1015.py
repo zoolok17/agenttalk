@@ -14,6 +14,17 @@ from agenttalk.store import Store
 from agenttalk.wrapper import loop, prompt
 
 
+def prove(store, seat, path, data):
+    """#1076: write a draft the way a turn that ended well does, so its bytes are proven (test setup only)."""
+    from agenttalk.wrapper import draft_proof
+
+    before = draft_proof.snapshot(store, seat)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(data, encoding="utf-8")
+    after = draft_proof.snapshot(store, seat)
+    draft_proof.record(store, seat, {name: digest for name, digest in after.items() if before.get(name) != digest})
+
+
 def test_three_turns_offer_unsent_task_draft_without_losing_current_message(tmp_path):
     from agenttalk.wrapper.obligations import DETECTION_GRADE, DetectionCommitGate, PolicySnapshot
 
@@ -170,7 +181,7 @@ def test_task_draft_selection_obeys_completion_rule(tmp_path, status, verdict, o
     )
     draft = reply_transport.reply_draft_path(store, "builder", task.id)
     draft.parent.mkdir(parents=True, exist_ok=True)
-    draft.write_text("report", encoding="utf-8")
+    prove(store, "builder", draft, "report")
     assert (unsent_drafts.eligible_task(store, "builder", draft) is not None) is owed
 
 
@@ -182,7 +193,7 @@ def test_task_draft_selection_fails_closed_without_closure_state(tmp_path):
     task = store.send(sender="lead", recipient="builder", kind="task", body="work", meta={"request_id": "task-1"})
     draft = reply_transport.reply_draft_path(store, "builder", task.id)
     draft.parent.mkdir(parents=True, exist_ok=True)
-    draft.write_text("report", encoding="utf-8")
+    prove(store, "builder", draft, "report")
     assert unsent_drafts.eligible_task(store, "builder", draft) is not None
     (store.state_dir / "builder.threadstate.json").write_text("{}", encoding="utf-8")
     assert unsent_drafts.eligible_task(store, "builder", draft) is not None
@@ -286,7 +297,7 @@ def test_task_draft_selection_rejects_stale_or_other_seat_tasks(tmp_path, transi
     seat = "other" if transition == "wrong-seat" else "builder"
     draft = reply_transport.reply_draft_path(store, seat, task.id)
     draft.parent.mkdir(parents=True, exist_ok=True)
-    draft.write_text("report", encoding="utf-8")
+    prove(store, seat, draft, "report")
     assert unsent_drafts.eligible_task(store, seat, draft) is None
     if transition in {"rescind", "manual-close", "replaced"}:
         unsent_drafts.ReminderScan(store, seat).scan(current_id=None, wall=1000.0, monotonic=0.0)
@@ -693,7 +704,7 @@ def test_healthy_reconciliation_restores_missing_notice_marker(tmp_path, task_no
     message = store.send(sender="lead", recipient="builder", kind=kind, body="work", meta=meta)
     draft = reply_transport.reply_draft_path(store, "builder", message.id)
     draft.parent.mkdir(parents=True, exist_ok=True)
-    draft.write_text("draft", encoding="utf-8")
+    prove(store, "builder", draft, "draft")
     digest = None
     if task_notice:
         store.mark_thread_seen("builder", "task-1", message.id)
@@ -777,7 +788,7 @@ def test_old_notice_marker_does_not_hide_rewritten_task_draft(tmp_path):
     store, task, draft = _idle_task_draft(tmp_path)
     digest = unsent_drafts.discover(store, "builder", draft, now=1000.0)["sha256"]
     assert unsent_drafts.notify(store, "builder", draft, digest, "unresolved")
-    draft.write_text("rewritten", encoding="utf-8")
+    prove(store, "builder", draft, "rewritten")
     other = store.send(sender="lead", recipient="builder", kind="message", body="unrelated")
     (store.messages_dir / (other.id + ".json")).write_text("{not json", encoding="utf-8")
 
@@ -927,7 +938,7 @@ def test_notice_landed_before_state_write_is_not_sent_twice(tmp_path, monkeypatc
     store.mark_thread_seen("builder", "task-1", task.id)
     draft = reply_transport.reply_draft_path(store, "builder", task.id)
     draft.parent.mkdir(parents=True, exist_ok=True)
-    draft.write_text("draft", encoding="utf-8")
+    prove(store, "builder", draft, "draft")
     state = unsent_drafts.discover(store, "builder", draft, now=1000.0)
     real_write = unsent_drafts._atomic_write_text
 
@@ -967,7 +978,7 @@ def test_offered_attempt_does_not_count_when_failed_or_rewritten(tmp_path):
     store.mark_thread_seen("builder", "task-1", task.id)
     draft = reply_transport.reply_draft_path(store, "builder", task.id)
     draft.parent.mkdir(parents=True, exist_ok=True)
-    draft.write_text("first", encoding="utf-8")
+    prove(store, "builder", draft, "first")
     state = unsent_drafts.discover(store, "builder", draft, now=1000.0)
     digest = state["sha256"]
     assert unsent_drafts.offer(store, "builder", draft, digest, "aaaaaaaaaaaa")
@@ -977,10 +988,10 @@ def test_offered_attempt_does_not_count_when_failed_or_rewritten(tmp_path):
         == "discovered"
     )
     assert unsent_drafts.offer(store, "builder", draft, digest, "bbbbbbbbbbbb")
-    draft.write_text("second", encoding="utf-8")
+    prove(store, "builder", draft, "second")
     assert unsent_drafts.discover(store, "builder", draft, now=1100.0)["state"] == "discovered"
     assert unsent_drafts.finish(store, "builder", draft, digest, "bbbbbbbbbbbb", delivered=True, clean=True) is None
-    draft.write_text("first", encoding="utf-8")
+    prove(store, "builder", draft, "first")
     assert unsent_drafts.discover(store, "builder", draft, now=1200.0)["state"] == "discovered"
 
 
@@ -993,7 +1004,7 @@ def test_interrupted_owner_releases_offer_without_counting_as_ignored(tmp_path, 
     store.mark_thread_seen("builder", "task-1", task.id)
     draft = reply_transport.reply_draft_path(store, "builder", task.id)
     draft.parent.mkdir(parents=True, exist_ok=True)
-    draft.write_text("first", encoding="utf-8")
+    prove(store, "builder", draft, "first")
     digest = unsent_drafts.discover(store, "builder", draft, now=1000.0)["sha256"]
     assert unsent_drafts.offer(store, "builder", draft, digest, "aaaaaaaaaaaa")
     monkeypatch.setattr(unsent_drafts, "_owner_identity_gone", lambda *args: False)
@@ -1013,7 +1024,7 @@ def test_rewrite_during_old_terminal_check_is_not_marked_superseded(tmp_path, mo
     store.mark_thread_seen("builder", "task-1", task.id)
     draft = reply_transport.reply_draft_path(store, "builder", task.id)
     draft.parent.mkdir(parents=True, exist_ok=True)
-    draft.write_text("first", encoding="utf-8")
+    prove(store, "builder", draft, "first")
     digest = unsent_drafts.discover(store, "builder", draft, now=1000.0)["sha256"]
     assert unsent_drafts.offer(store, "builder", draft, digest, "aaaaaaaaaaaa")
 
@@ -1051,7 +1062,7 @@ def test_restart_after_shown_write_without_clean_proof_keeps_the_chance(tmp_path
     store.mark_thread_seen("builder", "task-1", task.id)
     draft = reply_transport.reply_draft_path(store, "builder", task.id)
     draft.parent.mkdir(parents=True, exist_ok=True)
-    draft.write_text("draft", encoding="utf-8")
+    prove(store, "builder", draft, "draft")
     digest = unsent_drafts.discover(store, "builder", draft, now=1000.0)["sha256"]
     assert unsent_drafts.offer(store, "builder", draft, digest, "aaaaaaaaaaaa")
     actual = unsent_drafts._atomic_write_text
@@ -1079,7 +1090,7 @@ def test_real_drive_rechecks_rescind_before_rendering(tmp_path):
     store.mark_thread_seen("builder", "task-1", task.id)
     draft = reply_transport.reply_draft_path(store, "builder", task.id)
     draft.parent.mkdir(parents=True, exist_ok=True)
-    draft.write_text("draft", encoding="utf-8")
+    prove(store, "builder", draft, "draft")
     digest = unsent_drafts.discover(store, "builder", draft, now=1000.0)["sha256"]
     assert unsent_drafts.offer(store, "builder", draft, digest, "aaaaaaaaaaaa")
     store.send(sender="lead", recipient="builder", kind="rescind", body="stop", meta={"request_id": "task-1"})
@@ -1188,7 +1199,7 @@ def test_real_drive_only_confirms_reminder_after_child_starts(tmp_path, spawned)
     store.mark_thread_seen("builder", "task-1", task.id)
     draft = reply_transport.reply_draft_path(store, "builder", task.id)
     draft.parent.mkdir(parents=True, exist_ok=True)
-    draft.write_text("draft", encoding="utf-8")
+    prove(store, "builder", draft, "draft")
     digest = unsent_drafts.discover(store, "builder", draft, now=1000.0)["sha256"]
     assert unsent_drafts.offer(store, "builder", draft, digest, "aaaaaaaaaaaa")
     prompts = []
@@ -1245,7 +1256,7 @@ def test_same_process_restart_does_not_keep_a_dead_wrapper_offer(tmp_path):
     store.mark_thread_seen("builder", "task-1", task.id)
     draft = reply_transport.reply_draft_path(store, "builder", task.id)
     draft.parent.mkdir(parents=True, exist_ok=True)
-    draft.write_text("draft", encoding="utf-8")
+    prove(store, "builder", draft, "draft")
     digest = unsent_drafts.discover(store, "builder", draft, now=1000.0)["sha256"]
     unsent_drafts.register_owner("1" * 32)
     try:
@@ -1289,7 +1300,7 @@ def _idle_task_draft(tmp_path):
     store.advance_cursor("builder", task.id)
     draft = reply_transport.reply_draft_path(store, "builder", task.id)
     draft.parent.mkdir(parents=True, exist_ok=True)
-    draft.write_text("draft", encoding="utf-8")
+    prove(store, "builder", draft, "draft")
     unsent_drafts.discover(store, "builder", draft, now=1000.0)
     return store, task, draft
 

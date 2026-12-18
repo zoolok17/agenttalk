@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -10,6 +11,7 @@ import threading
 from pathlib import Path
 
 from agenttalk import reply_transport, threads, work_tags
+from agenttalk.wrapper import draft_proof
 from agenttalk.store import _ID_RE, _atomic_write_text, _now_iso, _owner_identity_gone, _process_start_token
 
 
@@ -485,6 +487,8 @@ def eligible_task(store, agent: str, draft: Path):
         raw = reply_transport._read_bounded_regular(draft, reply_transport.MAX_DRAFT_BYTES)
         if raw is None or not raw.decode("utf-8").strip():
             return None
+        if not draft_proof.offerable(store, agent, draft, hashlib.sha256(raw).hexdigest()):
+            return None  # #1076: only bytes a turn that ended well wrote are offered; all else goes to the lead
         messages, problems = store.validated_messages_with_problems()
         if problems:
             return None

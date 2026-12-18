@@ -15938,9 +15938,12 @@ def _interruption_rejoin_for(store, agent: str, k_interrupted: int):
         else:
             lines.append(f"Consecutive interruptions on this message: {count}.")
         if isinstance(head_id, str) and head_id:
-            preserved = _rt.reply_draft_path(store, agent, head_id).with_suffix(
-                ".interrupted.md")
-            if preserved.is_file():
+            from agenttalk.wrapper import draft_proof
+
+            live = _rt.reply_draft_path(store, agent, head_id)
+            preserved = live.with_suffix(".interrupted.md")
+            digest = _rt._draft_hash(preserved)  # #1076: name it only when a good turn proved these bytes
+            if digest is not None and draft_proof.offerable(store, agent, live, digest):
                 lines.append(f"Your interrupted draft was preserved at: {preserved}")
         lines.append("Verify state before repeating side-effectful work; prefer "
                      "resuming over redoing.")
@@ -16219,8 +16222,10 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
     # recording an attempt / dead-lettering (condition 1). A failed sweep is controller-
     # HEALTH: back off + (past the threshold, once) escalate to the operator.
     cadence_hook = None
+    guard_cadence = None
     if lead_loop and not one_shot_request_id:
         from . import lead_loop_cadence as _cad
+        from .wrapper import draft_proof
         cadence_refusals: list[str] = []  # why the last cadence turn was refused, for the controller's notice (#714)
         cadence_drive = wrapper_run.make_cadence_drive(
             store, agent, cli, state, base_argv, sender=sender,
@@ -16235,6 +16240,9 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
             lease_lost_exceptions=(_LeadLoopLeaseLost,),
             wrapper_generation=wrapper_generation, health_writer=health_writer,
             on_refused=cadence_refusals.append)
+        def guard_cadence(on_marker_failure, on_proof_success):
+            nonlocal cadence_drive
+            cadence_drive = draft_proof.proving(store, agent, cadence_drive, on_marker_failure, on_proof_success)
         cadence_health = _cadence_health_notifier(store, agent)
 
         def _cadence() -> "wloop.CadenceResult":
@@ -16407,7 +16415,7 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
             heartbeat=heartbeat,
             pre_commit=pre_commit,  # lead-loop ownership gate at every cursor advance
             manage_waiting=not lead_loop,  # the lead-loop LEASE owns the .waiting mirror
-            cadence=cadence_hook,  # WP3 proactive sweep (lead-loop only)
+            cadence=cadence_hook, guard_cadence=guard_cadence,  # WP3 proactive sweep (lead-loop only)
             on_health_idle=health_writer.idle,
             on_health_parked=health_writer.parked,  # #58: config-blocked park is visible, not a frozen 'idle'
             on_health_contention=health_writer.lock_contention,  # #154
