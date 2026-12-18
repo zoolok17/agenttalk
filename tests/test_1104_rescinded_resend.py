@@ -1096,16 +1096,19 @@ def _later_copy(team, monkeypatch, opener, later, to):
 
 
 @pytest.mark.parametrize(
-    "later, to", [("question", "beta"), ("task", "beta"), ("question", "alpha"), ("same", "alpha")]
-)
+    "later, to, named",
+    [("question", "beta", True), ("question", "alpha", True), ("same", "alpha", True),
+     ("question", "beta", False), ("question", "alpha", False), ("same", "beta", False)],
+)  # fmt: skip
 @pytest.mark.parametrize("opener, answer", [("task", "task-response"), ("review-request", "review-result")])
 def test_a_later_readable_request_does_not_open_a_cancelled_one_for_its_answer(
-    team, monkeypatch, opener, answer, later, to
+    team, monkeypatch, opener, answer, later, to, named
 ):
+    """``named``: the answer says which message it replies to; otherwise it only carries the request id."""
     hidden, _ = _later_copy(team, monkeypatch, opener, opener if later == "same" else later, to)
 
     def reply():
-        return _send(team, answer, sender="alpha", recipient="lead", in_reply_to=hidden[0])
+        return _send(team, answer, sender="alpha", recipient="lead", **({"in_reply_to": hidden[0]} if named else {}))
 
     with _unreadable(monkeypatch, hidden) as failed:
         with pytest.raises(store_mod.PreparedMessageRefused, match=CANNOT_CHECK):
