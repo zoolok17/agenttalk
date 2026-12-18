@@ -1001,3 +1001,21 @@ def test_rescind_started_at_first_number_waits_and_cancels(team, monkeypatch):
             worker.join(15)
     assert landed_during_number == [False] and finished.is_set() and not errors
     assert not team.messages_for("beta")
+
+
+def test_reset_before_first_number_refuses_the_prepared_send(team, monkeypatch):
+    real = store_mod.Store._send_lock
+    reset = []
+
+    @contextlib.contextmanager
+    def first_number(self, **kwargs):
+        if kwargs.get("publication") and not reset:
+            reset.append(True)
+            self.reset()
+        with real(self, **kwargs):
+            yield
+
+    monkeypatch.setattr(store_mod.Store, "_send_lock", first_number)
+    with pytest.raises(store_mod.PreparedMessageRefused, match="The store was reset"):
+        _send(team)
+    assert reset and not team.valid_messages()

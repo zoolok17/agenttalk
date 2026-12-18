@@ -4244,13 +4244,35 @@ class Store:
             return {name for name in found if name.endswith(".json")}
         # Fix the first number and its baseline together under the publication lock.
         initial, captured = published(), []
+        requeue_guard = None
+        if _requeue_source is not None and not _validate_only:
+            # A reset can remove preparation while the first-number lock is busy.
+            guard_path = self.messages_dir / f".{uuid.uuid4().hex}.requeue-stage"
+            requeue_guard = (guard_path, _write_text_exclusive(guard_path, ""))
         previous = getattr(_id_boundary, "capture", None)
-        _id_boundary.capture = (self, published, captured, _single_wait) if kind in OPENER_KINDS else None
+        _id_boundary.capture = (
+            (self, published, captured, _single_wait) if kind in OPENER_KINDS and not _validate_only else None
+        )
         try:
             first_id = _new_id()
         finally:
             _id_boundary.capture = previous
+            if requeue_guard is not None:
+                try:
+                    guard_survived = _same_file(os.lstat(requeue_guard[0]), requeue_guard[1])
+                except FileNotFoundError:
+                    guard_survived = False
+                with contextlib.suppress(OSError):
+                    _unlink_if_same_file(*requeue_guard)
         before = captured[0] if captured else initial
+        if requeue_guard is not None and self.load_config().get("session_id") != cfg.get("session_id"):
+            if guard_survived:
+                self._check_requeue(_requeue_source, str(self.load_config().get("session_id") or ""),
+                                    again_after=previous_requeue)
+            raise PreparedMessageRefused(
+                "The prepared message is missing or has changed while waiting to be published; "
+                "nothing was published. The store was reset; send it again."
+            )
         msg = Message(
             id=first_id,
             ts=_now_iso(),

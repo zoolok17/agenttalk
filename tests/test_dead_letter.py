@@ -62,13 +62,17 @@ def _728_worker(root, action, pause, reached, resume, done, result, original_id,
             s.reset(archive=action == "reset-archive")
         else:
             real_lock = Store._message_publication_lock
+            first_number = action in {"send", "retry"}
 
             @contextlib.contextmanager
             def publication(self, *a, **kw):
+                nonlocal first_number
+                is_first = first_number
+                first_number = False
                 if pause != "retry-holds":
-                    reached.set()  # the payload is already staged; now attempt the lock
+                    reached.set()  # now attempt the lock the reset currently holds
                 with real_lock(self, *a, **kw):
-                    if pause == "retry-holds":
+                    if pause == "retry-holds" and not is_first:
                         wait()
                     yield
 
@@ -163,6 +167,31 @@ def test_728_reset_and_claimed_retry_take_turns(tmp_path, monkeypatch, archive, 
         assert "earlier session" in retry_result[1] or "archived" in retry_result[1]
     assert record.read_bytes() == before and s.load_config()["session_id"] != session_id
     assert not _706_published(s)
+
+
+def test_reset_before_retry_first_number_refuses_as_reset(tmp_path, monkeypatch):
+    from agenttalk.store import PreparedMessageRefused
+
+    s = _requeue_store(tmp_path, monkeypatch, False)
+    original = _send(s, "dead", kind="task", meta={"request_id": "tk-c"})
+    _dead_payload(s, original)
+    _706_record(s, original.id, _706_GONE, "claimed")
+    real = Store._send_lock
+    resets = []
+
+    @contextlib.contextmanager
+    def first_number(self, **kwargs):
+        if kwargs.get("publication") and not resets:
+            resets.append(True)
+            self.reset()
+        with real(self, **kwargs):
+            yield
+
+    monkeypatch.setattr(Store, "_send_lock", first_number)
+    with pytest.raises(PreparedMessageRefused, match="The store was reset"):
+        s.send(sender="lead", recipient="beta", body="retry", kind="task", meta={"request_id": "tk-c"},
+               _requeue_source=("beta", original.id))
+    assert resets and not s.valid_messages()
 
 
 def test_728_reset_waits_for_retry_publication(tmp_path, monkeypatch):
