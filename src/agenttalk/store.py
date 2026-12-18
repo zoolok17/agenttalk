@@ -4023,6 +4023,8 @@ class Store:
             if not any(history.raw_scan) and any(self._scan_messages_with_paths()):  # the settings could not be read
                 raise ValueError("Cannot check whether this broadcast was cancelled; no message could be read; "
                                  "copy not sent.")
+            if self.signing_enforced():
+                history[:] = self._hook_snapshot(history, {}, None, raw_scan=history.raw_scan, strict=True)[0]
             group = [m for m in history if m.meta.get("request_id") == rid]
             first = min((m for m in group if m.kind == kind and m.sender == sender
                          and m.meta.get("broadcast_id") == bid), key=lambda m: m.id, default=None)
@@ -6061,7 +6063,14 @@ class Store:
         if roster:
             from agenttalk import envelope_snapshot
 
-            valid_rows, _ = envelope_snapshot.validate_scanned_rows(self, cfg, rows, len(failures))
+            try:
+                trust = envelope_snapshot._trust(self, cfg, strict=True) if strict else None
+            except (OSError, ValueError) as exc:
+                raise PreparedMessageRefused(
+                    "Cannot check cancellation history because signing trust is unavailable; "
+                    "nothing was published. Try again."
+                ) from exc
+            valid_rows, _ = envelope_snapshot.validate_scanned_rows(self, cfg, rows, len(failures), trust=trust)
             valid = [row for row, _ in valid_rows]
         else:
             valid = []

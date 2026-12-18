@@ -1019,3 +1019,82 @@ def test_reset_before_first_number_refuses_the_prepared_send(team, monkeypatch):
     with pytest.raises(store_mod.PreparedMessageRefused, match="The store was reset"):
         _send(team)
     assert reset and not team.valid_messages()
+
+
+@pytest.mark.parametrize("broadcast", [False, True], ids=["direct", "broadcast-copy"])
+def test_unavailable_signing_trust_refuses_locked_history_refresh(team, tmp_path, monkeypatch, broadcast):
+    from agenttalk import signing
+
+    monkeypatch.setenv("AGENTTALK_HMAC_KEY_FILE", str(tmp_path / "key"))
+    signing.init_key(team.project_id())
+    _send(team, recipient="beta")
+    _send(team, "rescind", recipient="beta")
+    before = _ids(team)
+    real_snapshot = team._hook_snapshot
+    fired = []
+
+    def snapshot(*args, **kwargs):
+        if kwargs.get("strict"):
+            with monkeypatch.context() as patch:
+
+                def unavailable(project):
+                    fired.append(project)
+                    raise OSError("injected signing-key read failure")
+
+                patch.setattr(signing, "load_key", unavailable)
+                return real_snapshot(*args, **kwargs)
+        return real_snapshot(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(team, "_hook_snapshot", snapshot)
+        with pytest.raises(store_mod.PreparedMessageRefused, match="[Cc]annot check cancellation history"):
+            _open(team, "task", broadcast)
+    assert fired and _ids(team) == before
+    with pytest.raises(store_mod.RescindedResponseRefused):
+        _send(team, recipient="beta")
+    sent = _send(team, recipient="beta", rid="tk-after-recovery")
+    assert sent.meta["request_id"] == "tk-after-recovery"
+
+
+def test_broadcast_guard_does_not_forget_cancellation_when_signing_key_cannot_be_read(team, tmp_path, monkeypatch):
+    from agenttalk import signing
+
+    monkeypatch.setenv("AGENTTALK_HMAC_KEY_FILE", str(tmp_path / "key"))
+    signing.init_key(team.project_id())
+    _open(team, "task", True)
+    _send(team, "rescind", recipient="beta")
+    before = _ids(team)
+    guard = team._refuse_cancelled_broadcast
+    fired = []
+
+    def broken_guard(*args):
+        with monkeypatch.context() as patch:
+
+            def unavailable(project):
+                fired.append(project)
+                raise OSError("injected signing-key read failure")
+
+            patch.setattr(signing, "load_key", unavailable)
+            return guard(*args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(team, "_refuse_cancelled_broadcast", broken_guard)
+        with pytest.raises((store_mod.PreparedMessageRefused, ValueError), match="[Cc]annot check"):
+            team.send(
+                sender="lead",
+                recipient="alpha",
+                kind="task",
+                body="work",
+                _broadcast_copy=True,
+                meta={"request_id": RID, **COPY},
+            )
+    assert fired and _ids(team) == before
+    with pytest.raises(store_mod.CancelledBroadcastRefused):
+        team.send(
+            sender="lead",
+            recipient="alpha",
+            kind="task",
+            body="work",
+            _broadcast_copy=True,
+            meta={"request_id": RID, **COPY},
+        )
