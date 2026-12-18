@@ -4121,17 +4121,23 @@ class Store:
     @staticmethod
     def _refuse_unread(
         history: _MessageReadSnapshot, kind: str, requester: str, member: str, rid, refuse, *, answer: bool = False,
+        reply_to: str | None = None, batch: str | None = None,
     ) -> None:
         """#1104: a message file that could not be read is no proof that nothing was cancelled. ``refuse`` is the check
         that ``history`` just passed. It runs again with every unreadable message taken for the requester's rescind,
         pinned to the first request, the widest one there is, and for the ``kind`` request that a rescind cancelled;
-        when that would refuse, this send is refused as well."""
+        when that would refuse, this send is refused as well. The first request can itself be unreadable: one that
+        can be read proves nothing about two older files. Only an answer to a request that can be read, and a later copy
+        of broadcast ``batch``, go by the readable ones: else two files that can never be read would stop them all."""
         unread = [path.stem for path, _, reason in history.raw_scan[1]
                   if reason.startswith("cannot read file:") and _id_datetime(path.stem) is not None]
         if not rid or not unread:
             return
-        first = min((m.id for m in history if m.kind in OPENER_KINDS and m.sender == requester
-                     and m.meta.get("request_id") == rid), default=None)
+        requests = [m for m in history if m.kind in OPENER_KINDS and m.sender == requester
+                    and m.meta.get("request_id") == rid]
+        known = any(m.kind == kind and m.recipient == member and reply_to not in unread if answer
+                    else batch and m.meta.get("broadcast_id") == batch for m in requests)
+        first = min([m.id for m in requests] + ([] if known else unread))
         possible = [
             Message(id=ident, ts=_now_iso(), sender=requester, recipient=member, kind=guess, meta=meta)
             for guess, meta in (("rescind", {"request_id": rid, "target_msg_id": first}), (kind, {"request_id": rid}))
@@ -4492,7 +4498,8 @@ class Store:
 
                     refuse_cancelled(history)
                     self._refuse_unread(
-                        history, opener_kind, recipient, sender, response_rid, refuse_cancelled, answer=True)
+                        history, opener_kind, recipient, sender, response_rid, refuse_cancelled, answer=True,
+                        reply_to=meta.get("in_reply_to"))
                 rid = meta.get("request_id")
                 if _refuse_live_request and kind in work_tags.OPENERS and rid:
                     copies = [
@@ -4569,6 +4576,7 @@ class Store:
                     self._refuse_unread(
                         opener_history, kind, sender, recipient, rid,
                         lambda messages: self._refuse_rescinded_task(messages, msg, before, _broadcast_copy),
+                        batch=meta.get("broadcast_id"),
                     )
                 if refreshed is None:
                     try:

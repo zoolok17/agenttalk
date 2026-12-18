@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from agenttalk import intents
 from agenttalk import store as store_mod
 from agenttalk.wrapper import loop
 from test_1069_tagged_reask import ITEM, _cli, _ok, _tags, _team
@@ -1083,6 +1084,49 @@ def test_a_readable_request_to_another_member_does_not_open_a_cancelled_one(team
     assert not team.messages_for("lead")
 
 
+def _later_copy(team, monkeypatch, opener, later, to):
+    """A request, its rescind, and a later request under the same id, as a version before #1131 published it while the
+    two older files could not be read. Returns the ids of those two, and of the later request."""
+    hidden = [_send(team, opener).id, _send(team, "rescind").id]
+    with _unreadable(monkeypatch, hidden), monkeypatch.context() as old_version:
+        old_version.setattr(store_mod.Store, "_refuse_unread", staticmethod(lambda *a, **k: None))
+        copy = _send(team, later, recipient=to).id
+    assert hidden[0] < hidden[1] < copy
+    return hidden, copy
+
+
+@pytest.mark.parametrize(
+    "later, to", [("question", "beta"), ("task", "beta"), ("question", "alpha"), ("same", "alpha")]
+)
+@pytest.mark.parametrize("opener, answer", [("task", "task-response"), ("review-request", "review-result")])
+def test_a_later_readable_request_does_not_open_a_cancelled_one_for_its_answer(
+    team, monkeypatch, opener, answer, later, to
+):
+    hidden, _ = _later_copy(team, monkeypatch, opener, opener if later == "same" else later, to)
+
+    def reply():
+        return _send(team, answer, sender="alpha", recipient="lead", in_reply_to=hidden[0])
+
+    with _unreadable(monkeypatch, hidden) as failed:
+        with pytest.raises(store_mod.PreparedMessageRefused, match=CANNOT_CHECK):
+            reply()
+    assert failed and not team.messages_for("lead")
+    with pytest.raises(store_mod.RescindedResponseRefused):
+        reply()
+
+
+@pytest.mark.parametrize("to", ["alpha", "beta"])
+@pytest.mark.parametrize("kind", ["task", "question", "review-request", "proposal"])
+def test_a_later_readable_request_does_not_open_a_cancelled_one_for_a_repeat(team, monkeypatch, kind, to):
+    hidden, _ = _later_copy(team, monkeypatch, kind, kind, to)
+    with _unreadable(monkeypatch, hidden) as failed:
+        with pytest.raises(store_mod.PreparedMessageRefused, match=CANNOT_CHECK):
+            _send(team, kind)
+    assert failed
+    with pytest.raises(store_mod.RescindedResponseRefused):
+        _send(team, kind)
+
+
 @pytest.mark.parametrize("kind, copy", EVERY, ids=lambda v: v if isinstance(v, str) else "copy" if v else "direct")
 def test_a_file_that_can_never_be_read_stops_only_what_it_could_have_cancelled(team, monkeypatch, kind, copy):
     (team.messages_dir / "20000101-000000-000000-aaaa.json").mkdir()  # older than every request
@@ -1134,6 +1178,16 @@ def test_a_refusal_names_at_most_five_files(team, monkeypatch):
         with pytest.raises(store_mod.PreparedMessageRefused, match="and 2 older; nothing was published") as refusal:
             _send(team)
     assert [ident in str(refusal.value) for ident in hidden] == [False] * 2 + [True] * 5
+
+
+def test_two_files_that_can_never_be_read_do_not_stop_a_question_to_a_group_from_the_web_console(team, monkeypatch):
+    """The console sends one plain copy per member under one id: the second copy is no repeat."""
+    hidden = [_send(team, "note", rid="tk-other").id, _send(team, "note", rid="tk-other").id]
+    team.set_role("lead", "lead")
+    team.write_intent("broadcast", {"audience": {"kind": "all"}, "body": "work", "message_kind": "question"})
+    with _unreadable(monkeypatch, hidden) as failed:
+        assert intents.drain_intents(team, pid=123, max_per_tick=1)["applied"] == 1
+    assert failed and [m.kind for who in ("alpha", "beta") for m in team.messages_for(who)][-2:] == ["question"] * 2
 
 
 @pytest.mark.parametrize("command", ["task", "send", "propose", "escalate", "broadcast"])
