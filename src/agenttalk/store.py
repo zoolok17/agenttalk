@@ -4125,24 +4125,22 @@ class Store:
         """#1104: a message file that could not be read is no proof that nothing was cancelled. ``refuse`` is the check
         that ``history`` just passed. It runs again with every unreadable message taken for the requester's rescind,
         pinned to the first request, the widest one there is, and for the ``kind`` request that a rescind cancelled;
-        when that would refuse, this send is refused as well. An answer to a request that can be read gets the two
-        guesses one after the other: both at once would let two files that can never be read stop every answer."""
+        when that would refuse, this send is refused as well."""
         unread = [path.stem for path, _, reason in history.raw_scan[1]
                   if reason.startswith("cannot read file:") and _id_datetime(path.stem) is not None]
         if not rid or not unread:
             return
         first = min((m.id for m in history if m.kind in OPENER_KINDS and m.sender == requester
                      and m.meta.get("request_id") == rid), default=None)
-        rescinds, requests = (
-            [Message(id=ident, ts=_now_iso(), sender=requester, recipient=member, kind=guess, meta=meta)
-             for ident in unread]
-            for guess, meta in (("rescind", {"request_id": rid, "target_msg_id": first}), (kind, {"request_id": rid})))
-        for possible in ((rescinds, requests) if answer and first is not None else (rescinds + requests,)):
-            try:
-                refuse(sorted([*history, *possible], key=lambda m: m.id))
-            except RescindedResponseRefused:
-                raise PreparedMessageRefused(_unread_refusal(
-                    "cancellation history", unread, "nothing was published", answer=answer)) from None
+        possible = [
+            Message(id=ident, ts=_now_iso(), sender=requester, recipient=member, kind=guess, meta=meta)
+            for guess, meta in (("rescind", {"request_id": rid, "target_msg_id": first}), (kind, {"request_id": rid}))
+            for ident in unread]
+        try:
+            refuse(sorted([*history, *possible], key=lambda m: m.id))
+        except RescindedResponseRefused:
+            raise PreparedMessageRefused(_unread_refusal(
+                "cancellation history", unread, "nothing was published", answer=answer)) from None
 
     def send(
         self,

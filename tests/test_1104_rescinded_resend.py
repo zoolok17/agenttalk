@@ -1071,6 +1071,18 @@ def test_an_answer_is_refused_while_the_request_or_its_rescind_cannot_be_read(
         reply()
 
 
+@pytest.mark.parametrize("other", ["task", "question"])
+def test_a_readable_request_to_another_member_does_not_open_a_cancelled_one(team, monkeypatch, other):
+    """Beta's request under the id can be read; alpha's own request and the rescind cannot."""
+    _send(team, other, recipient="beta")
+    own = _send(team)
+    hidden = [own.id, _send(team, "rescind").id]
+    with _unreadable(monkeypatch, hidden):
+        with pytest.raises(store_mod.PreparedMessageRefused, match=CANNOT_CHECK):
+            _send(team, "task-response", sender="alpha", recipient="lead", in_reply_to=own.id)
+    assert not team.messages_for("lead")
+
+
 @pytest.mark.parametrize("kind, copy", EVERY, ids=lambda v: v if isinstance(v, str) else "copy" if v else "direct")
 def test_a_file_that_can_never_be_read_stops_only_what_it_could_have_cancelled(team, monkeypatch, kind, copy):
     (team.messages_dir / "20000101-000000-000000-aaaa.json").mkdir()  # older than every request
