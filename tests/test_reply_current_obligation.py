@@ -199,9 +199,11 @@ def test_no_opener_counterproposal_keeps_existing_fallback(bus):
     assert bus.valid_messages()[-1].meta["in_reply_to"] == counter.id
 
 
-def test_rescinded_thread_keeps_existing_newest_selection(bus):
+def test_rescinded_thread_keeps_existing_newest_selection(bus, monkeypatch):
     send(bus, "lead", "worker", "task", "rq-cancel")
     send(bus, "lead", "worker", "rescind", "rq-cancel")
+    # Since #1104 the send refuses this second task, but a store from before it can still hold one.
+    monkeypatch.setattr(Store, "_refuse_rescinded_task", lambda *args: None)
     newest = send(bus, "lead", "worker", "task", "rq-cancel")
     assert intents.resolve_reply_anchor(bus, "worker", "rq-cancel").id == newest.id
 

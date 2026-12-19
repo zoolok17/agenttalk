@@ -28,7 +28,7 @@ from pathlib import Path
 from agenttalk import attention
 from agenttalk import printed_commands as pc
 from agenttalk import reply_transport
-from agenttalk.store import LockContention
+from agenttalk.store import LockContention, fresh_request_id
 
 from . import draft_proof, recv_api, usage_park
 
@@ -399,7 +399,7 @@ def _notify_reply_refusal(store, *, agent: str, record: dict, draft: Path,
             "rr_original_message_id": inbound_id,
             "rr_draft_path": str(refused_draft_path),
             "rr_record_path": str(recorded_path),
-            "request_id": "esc-" + uuid.uuid4().hex[:12],
+            "request_id": fresh_request_id("esc-"),
         }
         if "request_id" in correlation:
             meta["rr_correlation_request_id"] = correlation["request_id"]
@@ -438,7 +438,7 @@ def _notify_stray_reply_draft(store, *, agent: str, draft: Path,
             "stray_reply_draft": "true",
             "srd_message_id": inbound_id,
             "srd_draft_path": str(draft),
-            "request_id": "esc-" + uuid.uuid4().hex[:12],
+            "request_id": fresh_request_id("esc-"),
         }
         if digest is not None:
             meta["srd_sha256"] = digest

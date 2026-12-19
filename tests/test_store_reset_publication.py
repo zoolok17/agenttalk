@@ -316,7 +316,8 @@ def test_requeue_cli_refusal_includes_route(tmp_path, monkeypatch, capsys, kind)
     assert _requeue(store, original) == 2
     output = capsys.readouterr()
     assert "agenttalk dead-letter requeue: " + refusal() in output.err
-    assert "retry the same dead letter" in output.err
+    assert "Retry the same dead letter" in output.err
+    assert f"dead-letter requeue --agent beta --id {original.id}" in output.err
     assert publication_snapshot(store) == before
     assert not store._requeue_state_path("beta", original.id).exists()
 
@@ -342,7 +343,9 @@ def test_opener_requeue_refusal_can_retry_once(tmp_path, monkeypatch, capsys, ki
     with monkeypatch.context() as patch:
         patch.setattr(storage, "_write_text_exclusive", lose_preparation)
         assert _requeue(store, original) == 2
-    assert "retry the same dead letter" in capsys.readouterr().err
+    error = capsys.readouterr().err
+    assert "Retry the same dead letter" in error
+    assert f"dead-letter requeue --agent beta --id {original.id}" in error
     assert dead.read_bytes() == evidence
     assert publication_snapshot(store) == before
     assert not store._requeue_state_path("beta", original.id).exists()
