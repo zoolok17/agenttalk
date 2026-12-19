@@ -67,7 +67,7 @@ def resume(store, bid, *flags):
 
 # ------------------------------------------------------------------------------------------- broadcast --resume
 @pytest.mark.parametrize("flags", [[], ["--quiet"], ["--json"]], ids=["plain", "quiet", "json"])
-@pytest.mark.parametrize("kind", ["task", "review-request"])
+@pytest.mark.parametrize("kind", ["task", "review-request", "question"])  # question: #1104
 def test_a_cancelled_batch_is_not_resumed(store, monkeypatch, capsys, kind, flags):
     bid = fan_out(store, monkeypatch, kind)
     rescind(store)
@@ -83,7 +83,6 @@ NOT_CANCELLED = {  # kind, and the rescind's sender and meta: none of these canc
     "another request's rescind": ("task", "lead", {"request_id": "rq-other"}),
     "a rescind by another seat": ("task", "alpha", {"request_id": RID}),
     "a rescind pinned to a later message": ("task", "lead", {"request_id": RID, "target_msg_id": "99991231-zzzz"}),
-    "a question broadcast": ("question", "lead", {"request_id": RID}),
 }
 
 
@@ -151,10 +150,11 @@ def test_a_fresh_broadcast_of_a_cancelled_request_id_is_refused_before_any_copy(
     assert copies(store) == before
 
 
-def test_a_rescind_during_a_fresh_broadcast_after_a_copy_landed_is_still_partial(store, monkeypatch, capsys):
+def test_a_rescind_during_a_fresh_broadcast_after_a_copy_landed_is_cancelled(store, monkeypatch, capsys):
+    """Exit 3 since #1104, not the partial exit 5: that one advises a resume, which would be refused."""
     rescind_when_prepared(store, monkeypatch, "beta")  # alpha's copy landed; the rescind comes before beta's
-    assert run(store, *BROADCAST, "--kind", "task", "-m", "work") == 5
-    assert "PARTIAL fan-out" in capsys.readouterr().err
+    assert run(store, *BROADCAST, "--kind", "task", "-m", "work") == 3
+    assert capsys.readouterr().err == CANCELLED
     assert [m.recipient for m in copies(store)] == ["alpha"]
 
 

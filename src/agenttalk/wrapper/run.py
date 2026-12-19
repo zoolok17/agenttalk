@@ -42,7 +42,7 @@ from agenttalk import health as health_model
 from agenttalk import lane_occupancy, launch_admission
 from agenttalk.interpreter_path import launch_path
 from agenttalk.redaction import normalize_child_output_tail
-from agenttalk.store import LEAD_LOOP_LEASE_ENV
+from agenttalk.store import LEAD_LOOP_LEASE_ENV, fresh_request_id
 
 from . import claude_adapter, codex_adapter
 from . import usage_park as _usage_park
@@ -2941,7 +2941,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
             target = store.operator_facing() or store.sole_lead()
             if not target or target == agent:
                 return
-            rid = "esc-" + uuid.uuid4().hex[:12]
+            rid = fresh_request_id("esc-")
             msg_id = (record or {}).get("id")
             session_key = session_state.resume_failure_key or session_state.resume_attempt_key
             body = (
@@ -3933,7 +3933,7 @@ def make_cadence_drive(store, agent: str, cli: str, session_state, base_argv: li
                 with contextlib.suppress(Exception):
                     target = store.operator_facing() or store.sole_lead()
                     if target and target != agent and _session.should_notify_continuity_loss(session_state):
-                        rid = "esc-" + uuid.uuid4().hex[:12]
+                        rid = fresh_request_id("esc-")
                         store.send(
                             sender=agent,
                             recipient=target,

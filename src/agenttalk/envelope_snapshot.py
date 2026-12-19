@@ -14,7 +14,7 @@ def _digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
-def _trust(store, cfg):
+def _trust(store, cfg, *, strict=False):
     required = store.signing_enforced()
     project = store.project_id() if required else None
     key = None
@@ -22,6 +22,8 @@ def _trust(store, cfg):
         try:
             key = signing.load_key(project)
         except (OSError, ValueError):
+            if strict:
+                raise
             pass  # Exact state parity: an unreadable enforced key rejects every envelope.
     return (_digest(cfg), required, project, key)
 

@@ -27,9 +27,10 @@ one job — it never attempts the attended action itself.
 
 from __future__ import annotations
 
-import uuid
 from dataclasses import dataclass
 from typing import Any
+
+from agenttalk.store import fresh_request_id
 
 from .errors import ComprehensionError
 from .lock import ScanLockUnrecoverable
@@ -105,7 +106,7 @@ def escalate_attended_action_required(
     if action not in _ACTIONS:
         raise ComprehensionError(f"unknown attended comprehension action {action!r}")
     recipient = _resolve_liaison(store, sender=sender)
-    request_id = "esc-" + uuid.uuid4().hex[:12]
+    request_id = fresh_request_id("esc-")
     body = (
         f"Comprehension scan needs an attended `{action}` decision: {reason}\n\n"
         "This requires an interactive terminal and explicit confirmation — a "
