@@ -201,3 +201,116 @@ def test_failed_proof_write_warns_while_next_turn_is_parked(tmp_path, monkeypatc
     data = json.loads(journey.store.health_path(AGENT).read_text(encoding="utf-8"))
     assert len(turns) == 2 and data["reason_code"] == "config_blocked"
     assert WARNING in data["warnings"]
+
+
+def _saved(journey):
+    return json.loads(journey.store.health_path(AGENT).read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("proof", ["write_raises", "cannot_be_moved"])
+@pytest.mark.parametrize("failure", ["watchdog", "throttled"])
+def test_proof_failure_keeps_the_health_of_the_failed_turn(tmp_path, monkeypatch, failure, proof):
+    """The warning joins the failed turn's record; its state, reason, detail and ids stay for the retry wait."""
+    journey = Journey(tmp_path)
+    journey.send("message", "tk-failed")
+    health = _health(journey)
+    write = draft_proof._atomic_write_text
+    failed = []
+
+    def fail_proof(path, *args, **kwargs):
+        if path == journey.proof:
+            raise OSError("proof write failed")
+        return write(path, *args, **kwargs)
+
+    if proof == "write_raises":
+        monkeypatch.setattr(draft_proof, "_atomic_write_text", fail_proof)
+    else:
+        journey.proof.parent.mkdir(parents=True, exist_ok=True)
+        journey.proof.mkdir()
+
+    def drive(record):
+        health.turn_start(record)
+        journey.write("half an answer")
+        if failure == "watchdog":
+            health.failure({"watchdog": True}, loop.CLASS_AMBIGUOUS)
+            outcome = loop.DriveOutcome(
+                ok=False,
+                failure_class=loop.CLASS_AMBIGUOUS,
+                summary="test",
+                interrupted=True,
+                interruption_kind="turn_watchdog",
+            )
+        else:
+            error = {"kind": "result", "api_error_status": 429, "subtype": "rate_limit_error"}
+            health.failure({"structured_errors": [error]}, loop.CLASS_INFRA)
+            outcome = loop.DriveOutcome(ok=False, failure_class=loop.CLASS_INFRA, summary="test")
+        failed.append(_saved(journey))
+        return outcome
+
+    loop.run_loop(
+        journey.store,
+        AGENT,
+        drive,
+        clock=journey.clock.now,
+        now_iso=journey.clock.iso,
+        sleep=journey.clock.sleep,
+        max_polls=1,
+        usage_limit_park=False,
+        on_health_idle=health.idle,
+        on_health_parked=health.parked,
+        **_callback(health),
+    )
+    before, after = failed[0], _saved(journey)
+    assert (before["state"], before["reason_code"], before.get("reason_detail")) == (
+        ("stuck_suspected", "turn_watchdog_fired", None)
+        if failure == "watchdog"
+        else ("rate_limited_or_outage", "throttled", "status_429.rate_limit_error")
+    )
+    assert before["request_id"] == "tk-failed" and before["msg_id"]
+    assert sorted(after.pop("warnings")) == sorted([*before.pop("warnings"), WARNING])
+    del before["updated_at"], after["updated_at"]
+    assert after == before
+
+
+def test_one_shot_saves_the_recovery_before_it_ends(tmp_path, monkeypatch):
+    """A one-shot run writes no health after its good turn, so the recovery itself must save the record."""
+    journey = Journey(tmp_path)
+    journey.send("message", "tk-one")
+    health = _health(journey)
+    write = draft_proof._atomic_write_text
+    turns = []
+
+    def fail_first_marker(path, *args, **kwargs):
+        if path.parent.name.endswith(".turns") and not turns:
+            raise OSError("marker unavailable")
+        return write(path, *args, **kwargs)
+
+    def drive(record):
+        health.turn_start(record)
+        turns.append(_saved(journey)["warnings"])
+        if len(turns) == 1:
+            health.failure({}, loop.CLASS_INFRA)
+            return loop.DriveOutcome(ok=False, failure_class=loop.CLASS_INFRA, summary="test")
+        journey.write("the answer to another task")
+        health.idle(reason_code="turn_completed", warnings=["another_warning"])
+        return True
+
+    monkeypatch.setattr(draft_proof, "_atomic_write_text", fail_first_marker)
+    done = loop.run_loop(
+        journey.store,
+        AGENT,
+        drive,
+        clock=journey.clock.now,
+        now_iso=journey.clock.iso,
+        sleep=journey.clock.sleep,
+        max_polls=5,
+        max_turns=1,
+        only_request_id="tk-one",
+        usage_limit_park=False,
+        on_health_idle=health.idle,
+        **_callback(health),
+    )
+    assert done == 1 and len(turns) == 2 and all(WARNING in seen for seen in turns)
+    after = _saved(journey)
+    assert after["reason_code"] == "turn_completed"
+    assert sorted(after["warnings"]) == sorted([OTHER, "another_warning"])

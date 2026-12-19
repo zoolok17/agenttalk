@@ -931,9 +931,9 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
             nonlocal marker_failed
             marker_failed = True
             if on_proof_warning is not None:
-                on_proof_warning(True)
-            if health_callback is not None:
-                health_callback(warnings=[] if on_proof_warning is not None else ["draft_proof_marker_unavailable"])
+                on_proof_warning(True)  # saves it on the current record; an idle record would hide a failed turn
+            elif health_callback is not None:
+                health_callback(warnings=["draft_proof_marker_unavailable"])
 
         def report_proof_success():
             nonlocal marker_failed
