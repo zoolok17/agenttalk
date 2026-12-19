@@ -1,0 +1,11 @@
+{
+  "_about": "The ONE list of switches every test browser is started with so that it has no account, no extensions and opens nothing but the page under test. Read by tests/console2_browser_check.mjs (always added to the launch) and checked by tests/test_console2_browser.py. Verified one launch at a time on Edge and Chrome (see the note in console2_browser_check.mjs).",
+  "switches": [
+    "--disable-features=msImplicitSignin",
+    "--disable-sync",
+    "--disable-extensions",
+    "--disable-component-extensions-with-background-pages",
+    "--disable-background-networking",
+    "--disable-default-apps"
+  ]
+}

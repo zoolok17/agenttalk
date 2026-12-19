@@ -533,6 +533,7 @@ the agents you plan.
 7. Collect results, request cross-review for implemented pieces, and
    summarize the outcome to the user with unresolved blockers called
    out explicitly.
+   If the project has a `changelog.d/` folder, add an entry file there for a change a user will notice.
    For anything a person will read (this summary, release notes, changelog
    entries, pull request descriptions, issue and review comments), use the
    write-for-humans skill if it is installed. If it is not, follow its three

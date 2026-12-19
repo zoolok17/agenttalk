@@ -69,11 +69,17 @@ through the new session and cursor writes. CLI reset first takes lane-reset (70)
 A requeue keeps its recovery decision, record writes and publication inside
 retirement (150), then publication (160); it always re-reads config there.
 Reset never takes acceptance underneath publication. The persistent publication
-mutex lives outside the folders reset clears. The census is now 217 sites,
-including 70 in `store.py` and 1 in `doctor.py` (the host check, rank 50); all other per-file counts are unchanged.
+mutex lives outside the folders reset clears. The census is now 219 sites,
+including 71 in `store.py`, 1 in `doctor.py` (the host check, rank 50), and 1 in
+`wrapper/draft_proof.py` (the seat's rank 210 leaf lock for reading and writing draft proof).
+The draft proof caller holds no ordered lock; all other per-file counts are unchanged.
 
 Stop agents before reset: every sender waits for its publication hold, and a wait
-longer than 10 seconds fails. Wrapper operation sends and compaction batches can
+longer than 10 seconds fails at that lock. Before it, a send waiting for retirement
+may wait up to 60 seconds if other turns finish; it otherwise stops after two quiet
+10-second waits. A send already holding a store lock keeps one wait.
+There is no queue, so with eight senders that never pause and very slow turns, a send can still give up.
+Wrapper operation sends and compaction batches can
 also fail when releasing their deleted `state/operation-publication.lock` marker.
 This barrier does not make an interrupted plain reset recoverable, and an older
 reset writer that bypasses it is outside the protection.
@@ -81,7 +87,7 @@ reset writer that bypasses it is outside the protection.
 The acquisition-site census covers `store`, `close`, `cli`, `assurance`,
 `attention`, `checkpoint`, `doctor`, `gates`, `knowledge`, `lanes`, `lesson_context`,
 `onboarding`, `recovery`, `supervisor`, `supervisor_lifecycle`, `work_board_facts`,
-`wrapper/obligations` and `wrapper/turn_watchdog`. Other primitives found by the
+`wrapper/obligations`, `wrapper/turn_watchdog` and `wrapper/draft_proof`. Other primitives found by the
 package scan are the gateway lifecycle, comprehension scan and process-local
 guards listed above. Exclusive creation of an evidence/temp file is not a
 mutex and is not assigned a transaction rank.

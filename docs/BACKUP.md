@@ -87,16 +87,18 @@ will be able to pick a specific one or default to the latest.
   complete.** The clone is staged under a temp name and only renamed into
   its final timestamped directory after the manifest is written and
   self-verified.
-- **A `send()` during a backup waits for the lock, briefly, and gives up
-  after 10 seconds.** The backup holds the lock while it clones the store
+- **A `send()` during a backup waits for the lock and can give up.** The backup holds the lock while it clones the store
   (making hard links; the launch requests and lane delivery records, any file
   whose link fails, and a disk without hard links are copied byte by byte
   instead, which takes longer the more data there is) and while it reads and
   checks the publication order. Only creating hard links that succeed takes
   time that depends on the number of files and not on their size. The lock is
   not held for the hashing or the manifest write. A send that has to wait gets
-  the lock when the backup lets go, and fails with a timeout only if that
-  takes more than 10 seconds. Keeping the hashing outside the lock is a
+  the lock when the backup lets go. A send normally gives up after two quiet
+  10-second waits, or may wait up to 60 seconds while other turns finish; a send
+  already holding a store lock keeps one wait. Its separate publication-lock
+  wait still has a 10-second limit.
+  Keeping the hashing outside the lock is a
   deliberate design choice made
   in response to issue #154 (still open): a fence around the WHOLE
   operation, including a full validation/hash pass, would reproduce that

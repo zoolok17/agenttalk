@@ -516,6 +516,35 @@ def _release_file_lock(fd: int) -> None:
         fcntl.flock(fd, fcntl.LOCK_UN)
 
 
+_SEND_LOCK_WINDOWS = 6
+_SEND_LOCK_QUIET_WINDOWS = 2  # A brief disk freeze can stop every sender from completing a turn.
+_RETIREMENT_LOCK_TIMEOUT = 10.0
+_TURN_MARK_OFFSET = 1  # The first byte is locked and cannot be read by another Windows handle.
+
+
+def _mark_turn(fd: int) -> None:
+    """Record a completed turn; a failed write leaves waiters on the old limit."""
+    try:
+        os.lseek(fd, _TURN_MARK_OFFSET, os.SEEK_SET)
+        os.write(fd, uuid.uuid4().bytes)
+    except OSError:
+        pass
+
+
+def _read_turn(guard: Path) -> bytes:
+    try:
+        fd, _identity = _open_existing_lock_file(guard, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+    except OSError:
+        return b""
+    try:
+        os.lseek(fd, _TURN_MARK_OFFSET, os.SEEK_SET)
+        return os.read(fd, 16)
+    except OSError:
+        return b""
+    finally:
+        os.close(fd)
+
+
 def _write_all(fd: int, raw: bytes) -> None:
     remaining = memoryview(raw)
     while remaining:
@@ -1943,14 +1972,14 @@ class Store:
                 try:
                     fd = os.open(
                         str(guard),
-                        os.O_CREAT | os.O_EXCL | os.O_RDWR,
+                        os.O_CREAT | os.O_EXCL | os.O_RDWR | getattr(os, "O_BINARY", 0),
                         0o600,
                     )
                     created = os.fstat(fd)
                     _validate_lock_file_stat(guard, created)
                 except FileExistsError:
                     try:
-                        fd, _identity = _open_existing_lock_file(guard, os.O_RDWR)
+                        fd, _identity = _open_existing_lock_file(guard, os.O_RDWR | getattr(os, "O_BINARY", 0))
                     except FileNotFoundError:
                         continue
                 except PermissionError:
@@ -1969,6 +1998,7 @@ class Store:
                 raise OSError(
                     f"unsafe lock path {guard}: generation changed before locking"
                 )
+            began = time.monotonic()
             while not _try_acquire_file_lock(fd):
                 if time.monotonic() >= deadline:
                     raise LockContention(
@@ -1977,7 +2007,10 @@ class Store:
                         what=what,
                         lock_file=guard.name,
                     ) from None
-                time.sleep(poll)
+                delay = poll
+                if what == "retirement/message publication":
+                    delay = max(0.001, 0.04 * (1 - (time.monotonic() - began) / 5))
+                time.sleep(delay)
             acquired = True
             current_guard = os.lstat(guard)
             _validate_lock_file_stat(guard, current_guard)
@@ -2434,7 +2467,7 @@ class Store:
         )
 
     @contextlib.contextmanager
-    def _retirement_lock(self, *, timeout: float = 10.0, poll: float = 0.005):
+    def _retirement_lock(self, *, timeout: float = _RETIREMENT_LOCK_TIMEOUT, poll: float = 0.005):
         """Serialize roster retirement against final message publication.
 
         This is a persistent OS-lock inode, so sends pay no per-message marker
@@ -2448,7 +2481,50 @@ class Store:
             deadline=time.monotonic() + timeout,
             poll=poll,
             what="retirement/message publication",
-        ):
+        ) as fd:
+            stuck = False
+            try:
+                yield
+            except LockContention:
+                stuck = True
+                raise
+            finally:
+                if not stuck:
+                    _mark_turn(fd)
+
+    @contextlib.contextmanager
+    def _send_lock(self, *, single_wait: bool = False):
+        """Keep waiting for a send until two quiet windows or the overall limit."""
+        from agenttalk import lock_order
+
+        guard = self.dir / ".retirement.generation"
+        windows = 1 if single_wait or lock_order.holds_any(self.dir) else _SEND_LOCK_WINDOWS
+        seen = _read_turn(guard)
+        began = time.monotonic()
+        moved = False
+        quiet = 0
+        with contextlib.ExitStack() as held:
+            for window in range(1, windows + 1):
+                try:
+                    held.enter_context(self._retirement_lock())
+                    break
+                except LockContention as exc:
+                    turn = _read_turn(guard)
+                    progress = bool(turn and turn != seen)
+                    moved = moved or progress
+                    quiet = 0 if progress else quiet + 1
+                    if quiet == _SEND_LOCK_QUIET_WINDOWS or window == windows:
+                        status = "other senders got through" if moved else "no other sender got through"
+                        if quiet == _SEND_LOCK_QUIET_WINDOWS:
+                            quiet_for = _SEND_LOCK_QUIET_WINDOWS * _RETIREMENT_LOCK_TIMEOUT
+                            status += f"; nothing moved for {quiet_for:g} seconds"
+                        raise LockContention(
+                            f"{exc}; waited {time.monotonic() - began:.1f} seconds in {window} "
+                            f"{'try' if window == 1 else 'tries'}; "
+                            f"{status}; nothing was published. Send it again.",
+                            what=exc.what, lock_file=exc.lock_file,
+                        ) from None
+                    seen = turn or seen
             yield
 
     @contextlib.contextmanager
@@ -3970,6 +4046,7 @@ class Store:
         _requeue_again: str | None = None,
         _validate_only: bool = False,
         _reask_audience: list[str] | None = None,
+        _single_wait: bool = False,
     ) -> Message:
         if not self.initialized():
             raise FileNotFoundError("agenttalk not initialized; run `agenttalk init`.")
@@ -3996,6 +4073,7 @@ class Store:
                     _requeue_again=_requeue_again,
                     _validate_only=_validate_only,
                     _reask_audience=_reask_audience,
+                    _single_wait=_single_wait,
                 )
         config_before = os.stat(self.config_path)
         cfg = self.load_config()
@@ -4141,7 +4219,7 @@ class Store:
         pending_identity = _write_text_exclusive(pending, payload)
         previous_pending = None
         try:
-            lock = contextlib.nullcontext() if _config_locked else self._retirement_lock()
+            lock = contextlib.nullcontext() if _config_locked else self._send_lock(single_wait=_single_wait)
             with lock, self._message_publication_lock():
                 # Durable payload preparation is deliberately OUTSIDE this lock,
                 # so unrelated sends do not serialize their write+fsync cost.

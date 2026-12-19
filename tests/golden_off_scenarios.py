@@ -306,6 +306,8 @@ def capture(name: str, root: Path) -> dict:
     files = {}
     for relative, data in captured.items():
         # decoded as Path.read_text would: UTF-8, bad bytes replaced, CRLF read as LF
+        if relative == ".agenttalk/.retirement.generation":
+            data = data[:1]  # the random mark of the last finished turn
         content = io.TextIOWrapper(io.BytesIO(data), encoding="utf-8", errors="replace").read()
         files[relative] = normalise_file(content, store_root, ids, name=relative, sizes=sizes)
     text = {key: normalise(got[key], store_root, ids) if isinstance(got[key], str) else got[key]
