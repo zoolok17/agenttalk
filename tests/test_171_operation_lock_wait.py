@@ -336,6 +336,17 @@ def test_every_wait_ends_before_the_limit_of_the_caller(store, monkeypatch, lock
     assert _bodies(store) == []
 
 
+def test_the_wait_for_a_first_number_ends_before_the_limit_of_the_caller(store, monkeypatch):
+    """#1131: a new request waits for the publication lock to take its number, before it waits for its turn."""
+    with _holder(store, HOLD.format(lock="s._message_publication_lock()")):
+        until = time.time() + 1.5
+        monkeypatch.setenv(LIMIT, repr(until))
+        with pytest.raises(LockContention, match="stopped at the time limit of its caller; nothing was published"):
+            store.send(sender="alpha", recipient="beta", kind="task", body="work", meta={"request_id": "tk-1"})
+        assert until - 0.1 <= time.time() < until + 1.5
+    assert _bodies(store) == []
+
+
 def test_after_the_limit_there_is_no_second_try(store, monkeypatch):
     monkeypatch.setenv(LIMIT, repr(time.time() - 5))
     waits = _unlucky(monkeypatch, lost=99)

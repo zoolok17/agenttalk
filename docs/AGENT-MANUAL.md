@@ -81,7 +81,7 @@ An unmarked or unauthorized `release`/`end` (including a bare peer `end`) is **r
 When you need operator input and an operator-facing liaison exists, **escalate** - do not answer the user from your own window. `escalate --from $SELF -m "..."` mints an `esc-` request_id and routes to the operator-facing liaison (else the sole lead), refusing (exit 2) if none resolves.
 
 ### Rescind, not prose-retract
-To withdraw one of your own tracked requests/proposals, use `rescind --from $SELF --to-request <id>` (thread becomes closed-superseded). Later task responses and review results to a rescinded request are refused; a refused wrapper draft is preserved for inspection. Never "retract" in prose.
+To withdraw one of your own tracked requests/proposals, use `rescind --from $SELF --to-request <id>` (thread becomes closed-superseded). Ask the same member again only under a new request id: a task, question, review request or proposal under the rescinded id is refused (exit 3). Later task responses and review results to a rescinded request are refused; a refused wrapper draft is preserved for inspection. Never "retract" in prose.
 
 ### Check before irreversible actions
 Before an irreversible action gated on a request, run `check --for $SELF --to-request <id> --epoch --gates` (exit 0 = current, 3 = superseded, rescinded, sent before the latest epoch barrier, or a gate at HOLD -> HOLD, 4 = unknown). Without `--epoch` the check ignores epoch barriers, and without `--gates` it does not consult assurance gates, so always include both.
@@ -145,7 +145,7 @@ repair it.
 
 **Your commands.**
 - Setup/roster: `roster set-operator-facing <name>`; `roster add <name> --unique`; `roster set-role` / `set-group` / `forward` / `retire`.
-- Coordination: `send --from --to --kind question --meta assignment=...`; `broadcast --to-group/--to-role/--all --kind question` (`--resume <bid>` on exit 5; two live batches under one id with missing active recipients are refused with exit 2, naming each sender, kind, and missing recipients; a rescinded task batch is refused with exit 3: new work needs a new request); `threads --for $SELF`; `sync --for $SELF`; `status`.
+- Coordination: `send --from --to --kind question --meta assignment=...`; `broadcast --to-group/--to-role/--all --kind question` (`--resume <bid>` on exit 5; two live batches under one id with missing active recipients are refused with exit 2, naming each sender, kind, and missing recipients; a rescinded batch is refused with exit 3: new work needs a new request); `threads --for $SELF`; `sync --for $SELF`; `status`.
 - Round-trips: `wait --for $SELF --to-request <id>`; `reply --to-request` (use `--dry-run` to preview); `rescind`; `check --for --to-request --epoch --gates`; `ack --to-request`.
 - Operator relay (v0.42.0, see Section 6): `relay operator-answer --to-request <rid> -m "..."`; `relay operator-command [--to <agent>] [--kind ...] [--override --reason ...] -m "..."`.
 - Stand-down: `release --relay-human --reason "..."` (relay a human's stand-down) or `release --emergency --reason "..."` (narrow override - **must report to operator**).

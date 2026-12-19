@@ -59,7 +59,8 @@ store-to-outer acquisition edge.
 Gate, knowledge and signoff paths have no additional mutex: they use ranks
 110/120/130 as appropriate. Lane integrity uses rank 140. Bus sends under a
 config transaction can omit retirement because config already excludes roster
-mutation; sends otherwise use retirement then publication. Remove, retire,
+mutation; sends otherwise use retirement then publication. An opener also takes publication
+once beforehand to take its first number and baseline, and releases it before queuing. Remove, retire,
 rename and launch-request writes acquire config **before** retirement. This
 preserves principal validation while allowing close publication to retain
 acceptance and its ID lock through the release-barrier message.
@@ -69,16 +70,18 @@ through the new session and cursor writes. CLI reset first takes lane-reset (70)
 A requeue keeps its recovery decision, record writes and publication inside
 retirement (150), then publication (160); it always re-reads config there.
 Reset never takes acceptance underneath publication. The persistent publication
-mutex lives outside the folders reset clears. The census is now 225 sites,
-including 71 in `store.py`, 1 in `doctor.py` (the host check, rank 50), and 1 in
+mutex lives outside the folders reset clears. The census is now 226 sites,
+including 72 in `store.py`, 1 in `doctor.py` (the host check, rank 50), 6 in
+`wrapper/unsent_drafts.py` (unsent draft state, rank 95), and 1 in
 `wrapper/draft_proof.py` (the seat's rank 210 leaf lock for reading and writing draft proof).
 The draft proof caller holds no ordered lock. The count for every file is in
 `test_package_acquisition_site_inventory` (`tests/test_lock_order.py`); the total is their sum.
 
 Stop agents before reset: every sender waits for its publication hold, and a wait
-longer than 10 seconds fails at that lock. Before it, a send waiting for retirement
-may wait up to 60 seconds if other turns finish; it otherwise stops after two quiet
-10-second waits. A send already holding a store lock keeps one wait.
+longer than 10 seconds can fail at its final publication lock. Before it, an opener waits for
+its first-number publication lock, and a send waits for retirement, for up to 60 seconds
+if other turns finish; each otherwise stops after two quiet 10-second waits. A send
+already holding a store lock keeps one wait.
 A wrapper answer waits for `state/operation-publication.lock` in the same way; a
 compaction batch and a compliance notice keep one wait there. A caller that stops a
 child process at a fixed time sets `AGENTTALK_LOCK_WAIT_UNTIL` (seconds since 1970) for
