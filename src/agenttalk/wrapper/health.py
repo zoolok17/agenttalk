@@ -168,7 +168,7 @@ class WrapperHealthWriter:
         changed = (flag, ref) != (self._size_unsaved, self._size_ref)  # the flag, or the reading it names
         self._size_unsaved, self._size_ref = flag, ref
         if changed and self._state is not None:
-            self._write(self._state, reason_code=self._reason, force=True)
+            self._write(self._state, **self._shown, force=True)
 
     def size_saved(self, tokens: object, at: object) -> None:
         """A save went through, storing this reading (none: tokens None). The rule: the warning ends only
