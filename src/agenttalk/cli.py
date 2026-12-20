@@ -7476,7 +7476,8 @@ def _lane_recovery_final_candidate(store, lane_id: str, lane: dict,
     return candidate
 
 
-def _lane_quarantine_rejected_final(store, final: Path) -> Path:
+def _lane_quarantine_destination(store, final: Path) -> Path:
+    """Choose, without moving anything, the new private place for a rejected final."""
     if (lane_mod.canonical_host_path(final.parent)
             != lane_mod.canonical_host_path(lane_mod.deliveries_dir(store))):
         raise lane_mod.LaneError(
@@ -7486,7 +7487,12 @@ def _lane_quarantine_rejected_final(store, final: Path) -> Path:
     quarantine.mkdir(parents=True, exist_ok=True)
     # A short name of fixed length, so the move fits wherever the record itself fits on
     # Windows without long paths (#587). The record's content names its lane and transaction.
-    destination = quarantine / f"{secrets.token_hex(8)}.rejected"
+    return quarantine / f"{secrets.token_hex(8)}.rejected"
+
+
+def _lane_quarantine_rejected_final(store, final: Path, destination: Path | None = None) -> Path:
+    if destination is None:
+        destination = _lane_quarantine_destination(store, final)
     lane_mod.remove_private_names(final)
     os.replace(final, destination)
     return destination
@@ -7533,7 +7539,12 @@ def _lane_recover_delivery(
                 f"lane changed while preparing recovery; retry{suffix}"
             )
         if final_candidate is not None and final_candidate.exists():
-            quarantined_final = _lane_quarantine_rejected_final(store, final_candidate)
+            # #1111: the place is saved before the file moves, so a failed save or a crash after the move cannot
+            # lose it. The next try reads it from the row, or plans a new place if the file never moved.
+            quarantined_final = _lane_quarantine_destination(store, final_candidate)
+            current["recovery_quarantined_final"] = str(quarantined_final)
+            lane_mod.save_lanes(store, data)
+            _lane_quarantine_rejected_final(store, final_candidate, quarantined_final)
         conflicts = lane_mod.reservation_conflicts(data, restored, exclude=lane_id)
         if conflicts:
             hold = {
@@ -7543,8 +7554,6 @@ def _lane_recover_delivery(
                 "held_at": _iso_now(),
             }
             current["terminal_hold"] = hold
-            if quarantined_final is not None:
-                current["recovery_quarantined_final"] = str(quarantined_final)
             marker = current.get("publish_pending")
             if isinstance(marker, dict):
                 marker = dict(marker)

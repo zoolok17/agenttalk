@@ -5251,6 +5251,98 @@ def test_corrupt_marker_recovery_quarantines_an_existing_final(
         )
 
 
+def _rejected_final_in_recovery(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, overlap: bool = False) -> tuple[Path, Store, Path]:
+    """Lane "l1" with an interrupted delivery whose committed final is damaged; optionally a lane on the same path."""
+    root, base = _repo(tmp_path)
+    head = _advisory_delivery_fixture(root, base, "l1")
+    store, row = _leave_rebound_publish_pending(
+        root, ["lane", "deliver", "--id", "l1", "--from", "dev", "--head", head], "l1", monkeypatch,
+    )
+    final = Path(row["publish_pending"]["committed_artifact"])
+    final.write_text("rejected final\n", encoding="utf-8")
+    if overlap:
+        data = lanes.load_lanes(store)
+        data["lanes"]["l2"] = {**row["publish_pending"]["lane_snapshot"], "lane_id": "l2"}
+        lanes.save_lanes(store, data)
+    return root, store, final
+
+
+_RECOVER_L1 = ["lane", "recover", "--id", "l1", "--reason", "set the rejected final aside"]
+
+
+def _quarantined(store: Store) -> list[Path]:
+    return sorted((store.dir / "lane-deliveries" / ".recovery-quarantine").glob("*"))
+
+
+@pytest.mark.parametrize("outcome", ["restored", "held"])
+@pytest.mark.parametrize("disk_fills", ["before-the-move", "after-the-move"])
+def test_1111_failed_save_in_recovery_never_loses_the_place_of_the_rejected_final(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+        disk_fills: str, outcome: str) -> None:
+    root, store, final = _rejected_final_in_recovery(tmp_path, monkeypatch, overlap=outcome == "held")
+    rejected = final.read_bytes()
+    real_save, refused = lanes.save_lanes, []
+
+    def save(target_store: Store, data: dict) -> None:
+        if disk_fills == "before-the-move" or not final.exists():
+            refused.append(True)
+            raise OSError(errno.ENOSPC, "No space left on device")
+        real_save(target_store, data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(lanes, "save_lanes", save)
+        capsys.readouterr()
+        assert _run_raw(_RECOVER_L1, root) == 2
+    assert refused and "No space left on device" in capsys.readouterr().err
+
+    row = lanes.load_lanes(store)["lanes"]["l1"]
+    assert row["status"] == lanes.STATUS_DELIVERED
+    if disk_fills == "before-the-move":
+        assert final.read_bytes() == rejected
+        assert _quarantined(store) == []
+    else:
+        assert not final.exists()
+        assert _quarantined(store) == [Path(row["recovery_quarantined_final"])]
+
+    assert _run_raw(_RECOVER_L1, root) == (0 if outcome == "restored" else 3)
+    row = lanes.load_lanes(store)["lanes"]["l1"]
+    if outcome == "restored":
+        assert row["status"] == lanes.STATUS_ACTIVE
+        assert "recovery_quarantined_final" not in row
+        recorded = row["delivery_recovery"]["quarantined_final"]
+    else:
+        assert row["terminal_hold"]["conflicting_lane_ids"] == ["l2"]
+        recorded = row["recovery_quarantined_final"]
+    assert _quarantined(store) == [Path(recorded)]
+    assert Path(recorded).read_bytes() == rejected
+
+
+def test_1111_failed_move_leaves_the_rejected_final_and_a_retry_records_its_new_place(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The planned place is saved before the move; when the move itself fails, the next try plans a new one."""
+    root, store, final = _rejected_final_in_recovery(tmp_path, monkeypatch)
+    rejected = final.read_bytes()
+    real_replace = os.replace
+
+    def replace(src, dst, **kwargs):  # noqa: ANN001, ANN003
+        if Path(src) == final:
+            raise PermissionError(errno.EACCES, "the file is in use", str(src))
+        return real_replace(src, dst, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", replace)
+        assert _run_raw(_RECOVER_L1, root) == 2
+    assert final.read_bytes() == rejected
+    assert _quarantined(store) == []
+
+    assert _run_raw(_RECOVER_L1, root) == 0
+    row = lanes.load_lanes(store)["lanes"]["l1"]
+    [quarantined] = _quarantined(store)
+    assert Path(row["delivery_recovery"]["quarantined_final"]) == quarantined
+    assert quarantined.read_bytes() == rejected
+
+
 def _deep_lane_repo(tmp_path: Path, final_length: int, lane_id: str) -> tuple[Path, str]:
     """A repo in a folder deep enough that lane_id's delivery records have final_length characters."""
     record_name_length = len(lane_id) + 51
