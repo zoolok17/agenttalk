@@ -265,8 +265,10 @@ for those.
   a valid message, or a gate says HOLD: hard stop — do not act, and reply on the
   thread that you aborted. Exit 4 = unknown id: treat as stale and
   re-confirm with the counterparty. Only exit 0 (current) clears you to
-  act. A damaged message anywhere stops every check until cleared, even without
-  `--epoch`. Without `--epoch` the check ignores barriers, and without
+  act. A message file anywhere that cannot be read or is not a well-formed message stops
+  `check` with exit 3, even for an unknown request ID and without `--epoch`.
+  A file rejected only for its team, signature or unknown kind does not stop
+  `check` yet (#1156); run `doctor`. Without `--epoch` the check ignores barriers, and without
   `--gates` it does not consult the gates at all.
 
 - **Role audiences + delivery accounting (0.15.0).** Prefer

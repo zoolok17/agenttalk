@@ -574,8 +574,10 @@ iteration:
   hard stop — do not act, and reply on the thread that you aborted.
   Exit 4 = unknown id: treat as stale and re-confirm with the
   counterparty. Only exit 0 (current) clears you to act.
-  A damaged message anywhere stops every check until cleared, even without
-  `--epoch`. Without `--epoch` the check ignores barriers. When assurance gates apply, add
+  A message file anywhere that cannot be read or is not a well-formed message stops
+  `check` with exit 3, even for an unknown request ID and without `--epoch`.
+  A file rejected only for its team, signature or unknown kind does not stop
+  `check` yet (#1156); run `doctor`. Without `--epoch` the check ignores barriers. When assurance gates apply, add
   `--gates` to the same check; exit 3 also means HOLD.
 - **Mark long drafts (0.14.0).** While drafting a long reply on a known
   thread, ping `python -I -m agenttalk composing --from $SELF --to-request <RID>`

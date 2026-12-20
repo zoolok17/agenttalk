@@ -19895,7 +19895,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Pre-action currentness gate: is this request still current? "
              "Prints current|superseded|unknown|unreadable; exit 0/3/4. Run it "
              "immediately before any irreversible action tied to a request "
-             "— exit 3 is a hard stop, including when any message file is damaged or unreadable. "
+             "— exit 3 is a hard stop when a message file cannot be read or is not well-formed, "
+             "even for an unknown request. A file rejected only for its team, signature or unknown kind "
+             "does not stop check yet (#1156); run doctor. "
              "Read-only; a local ack never masks "
              "a rescind.",
     )

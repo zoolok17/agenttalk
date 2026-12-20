@@ -437,7 +437,7 @@ agenttalk check --for codex-dev --to-request <request-id> --epoch --gates
 Exit `0` means current. Exit `3` means stop: the request was withdrawn, it was
 sent before the latest epoch barrier, message history is unreadable or invalid,
 or a gate says HOLD. Exit `4` means unknown.
-Even without `--epoch`, a damaged message file anywhere stops checks until it is repaired or set aside.
+A message file anywhere that cannot be read or is not a well-formed message stops `check` with exit 3, even for an unknown request ID and without `--epoch`. A file rejected only for its team, signature or unknown kind does not stop `check` yet (#1156); run `agenttalk doctor`.
 
 ## 6. First workflow: two agents
 
