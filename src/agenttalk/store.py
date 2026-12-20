@@ -2298,6 +2298,7 @@ class Store:
             what=what,
         ):
             last_error: OSError | None = None
+            deadline = _lock_deadline(1.0)
             for _ in range(100):
                 try:
                     current = os.lstat(lock)
@@ -2320,6 +2321,8 @@ class Store:
                     last_error = exc
                     break
             if last_error is not None:
+                if isinstance(last_error, PermissionError):
+                    logger.warning("Could not release lock %s owned by PID %s; marker left behind", lock, os.getpid())
                 raise OSError(
                     f"could not release the {what} at {lock}: {last_error}"
                 ) from last_error

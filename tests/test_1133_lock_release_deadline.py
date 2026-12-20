@@ -136,6 +136,8 @@ def test_disappearing_guard_open_checks_deadline(setup, monkeypatch):
 @pytest.mark.parametrize("deadline, expected", [(0.025, [0.01, 0.01, 0.005]), (0, [])])
 def test_marker_removal_respects_deadline_and_tries_once(setup, monkeypatch, deadline, expected):
     store, lock, clock = setup
+    monkeypatch.setattr(store_mod.time, "time", lambda: 1000 + clock.now)
+    monkeypatch.setenv(store_mod.LOCK_WAIT_UNTIL_ENV, str(1000 + deadline))
     lock.write_text("owned", encoding="utf-8")
     identity = os.lstat(lock)
     calls = []
@@ -146,7 +148,7 @@ def test_marker_removal_respects_deadline_and_tries_once(setup, monkeypatch, dea
 
     monkeypatch.setattr(store_mod, "_unlink_if_same_file", denied)
     with pytest.raises(OSError, match="could not release"):
-        store._release_owned_marker(lock, identity, deadline=deadline, poll=0.1, what="test")
+        store._release_owned_marker(lock, identity, deadline=2, poll=0.1, what="test")
     assert clock.sleeps == pytest.approx(expected)
     assert len(calls) == len(expected) + 1 and lock.exists()
 
@@ -165,3 +167,36 @@ def test_stranded_warning_names_marker_and_owner(setup, monkeypatch, caplog):
     monkeypatch.setattr(store, "_release_owned_marker", real)
     with store._exclusive_lock(lock):
         pass
+
+
+def test_no_caller_limit_preserves_marker_removal_retry(setup, monkeypatch):
+    store, lock, clock = setup
+    monkeypatch.delenv(store_mod.LOCK_WAIT_UNTIL_ENV, raising=False)
+    real = store_mod._unlink_if_same_file
+    calls = []
+
+    def retry(path, identity):
+        calls.append(1)
+        if len(calls) <= 6:
+            raise PermissionError("simulated sharing violation")
+        return real(path, identity)
+
+    with store._exclusive_lock(lock, timeout=0.05):
+        monkeypatch.setattr(store_mod, "_unlink_if_same_file", retry)
+    assert len(calls) == 7 and clock.now == pytest.approx(0.06)
+    assert not lock.exists()
+
+
+def test_removal_failure_logs_owner_and_still_raises(setup, monkeypatch, caplog):
+    store, lock, clock = setup
+    monkeypatch.setattr(store_mod.time, "time", lambda: 1000 + clock.now)
+    monkeypatch.setenv(store_mod.LOCK_WAIT_UNTIL_ENV, "1000")
+
+    def denied(*args):
+        raise PermissionError("simulated sharing violation")
+
+    with caplog.at_level(logging.WARNING), pytest.raises(OSError, match="could not release"):
+        with store._exclusive_lock(lock, timeout=0.05):
+            monkeypatch.setattr(store_mod, "_unlink_if_same_file", denied)
+    assert lock.exists() and str(lock) in caplog.text and str(os.getpid()) in caplog.text
+    assert store_mod._stranded_key(lock) not in store_mod._STRANDED_MARKERS
