@@ -1,0 +1,1 @@
+When a wrapper's output stream is closed, it now keeps the exit code for its own result instead of sometimes reporting 120. This also handles output that was waiting to be written before wrapper logging began.
