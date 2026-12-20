@@ -7529,6 +7529,8 @@ def _lane_recover_delivery(
     if pending_copy is not None and _lane_transaction_matches(observed, pending_copy):
         try:
             final = lane_mod.existing_committed_delivery_artifact(store, pending_copy)
+        except lane_mod.ArtifactUnavailable:
+            raise
         except lane_mod.LaneError:
             final = None
         if final is not None:
