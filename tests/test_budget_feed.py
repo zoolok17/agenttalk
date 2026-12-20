@@ -472,7 +472,8 @@ def test_hard_deadline_stops_worker_holding_read_lock(ledger, tmp_path, monkeypa
         monkeypatch.setattr(process, "communicate", deadline_expired)
         assert budget.read_budget(now=NOW)["status"] == "busy"
         assert process.poll() is not None
-        # The writer waits up to its own 5 s database limit; give it far more so a slow machine cannot trip this (#1115).
+        # The writer waits up to its own 5 s database limit; give it far more so a slow machine
+        # cannot trip this (#1115).
         # A writer that is really stuck still fails here.
         writer_thread.join(30)
         assert not writer_thread.is_alive(), f"writer still running after 30 s: errors={errors!r} writes={writes!r}"
