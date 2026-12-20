@@ -102,15 +102,14 @@ def test_sends_to_a_new_store_read_no_message_file_inside_the_guard(tmp_path, mo
     assert [m.body for m in store.messages_for("beta")] == ["first", "second"]
 
 
-def test_a_send_into_a_store_with_a_corrupt_ordered_message_publishes_nothing(tmp_path):
+@pytest.mark.parametrize("damage", [b"\xff", b"{"])
+def test_a_send_with_a_corrupt_ordered_message_treats_encoding_like_json(tmp_path, damage):
     store = Store(tmp_path)
     store.init(["alpha", "beta"])
     first = store.send(sender="alpha", recipient="beta", body="first")  # now listed in the publication order
-    (store.messages_dir / f"{first.id}.json").write_bytes(b"\xff")  # no longer valid UTF-8
-    order_before = store._message_publication_order_path.read_bytes()
-
-    with pytest.raises(UnicodeDecodeError):
-        store.send(sender="alpha", recipient="beta", body="second")
-
-    assert sorted(p.name for p in store.messages_dir.iterdir()) == [f"{first.id}.json"]
-    assert store._message_publication_order_path.read_bytes() == order_before
+    damaged = store.messages_dir / f"{first.id}.json"
+    damaged.write_bytes(damage)
+    second = store.send(sender="alpha", recipient="beta", body="second")
+    assert damaged.read_bytes() == damage
+    assert [message.id for message in store.valid_messages()] == [second.id]
+    assert first.id in dict(store.list_invalid_messages())

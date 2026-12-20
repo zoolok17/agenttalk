@@ -223,27 +223,22 @@ def test_thread_route_real_error_returns_500_and_logs(
     assert "RuntimeError: boom" in err
 
 
-def _write_corrupt_message_file(
-    store: Store, msg_id: str = "20990101-000000-000000-CRPT",
-) -> Path:
-    """Write a message-shaped filename containing invalid-UTF-8 bytes - the
-    exact shape ``store._scan_messages_with_paths`` deliberately RE-RAISES
-    ``UnicodeDecodeError`` for on the live (non-archived/non-compacted) scan
-    path: ``except UnicodeError as e: if not compacted: raise``."""
-    path = store.messages_dir / f"{msg_id}.json"
-    path.write_bytes(b"\xff\xfe\x00not valid utf-8")
-    return path
+def _inject_scan_failure(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A whole-scan failure must not be mistaken for an empty history."""
+    def fail(*args, **kwargs):
+        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "injected scan failure")
+
+    monkeypatch.setattr(store, "_scan_messages_with_paths", fail)
 
 
-def test_api_messages_scan_decode_failure_is_not_swallowed_into_empty_list(
-    tmp_path: Path, capfd: pytest.CaptureFixture[str],
+def test_api_messages_scan_failure_is_not_swallowed_into_empty_list(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Regression fix (connector comment 4150475058 on #246's final head,
     web.py:993): ``_all_messages`` wrapped its scan+validate call in a broad
     ``except ValueError: return []`` meant only to preserve the pre-#246
-    empty-roster contract - but ``store._scan_messages_with_paths``
-    deliberately re-raises ``UnicodeDecodeError`` (a ``ValueError``
-    subclass) for an invalid-UTF-8 message file, so the SAME catch also
+    empty-roster contract - but a whole scan can raise a ``ValueError``
+    subclass, so the SAME catch also
     silently turned a corrupt store into a successful, EMPTY
     ``/api/messages`` response instead of surfacing the failure.
 
@@ -254,7 +249,7 @@ def test_api_messages_scan_decode_failure_is_not_swallowed_into_empty_list(
     """
     s = _make_store(tmp_path)
     s.send(sender="alpha", recipient="beta", body="good message")
-    _write_corrupt_message_file(s)
+    _inject_scan_failure(s, monkeypatch)
 
     srv, _t, base = _serve(s)
     try:
@@ -269,8 +264,8 @@ def test_api_messages_scan_decode_failure_is_not_swallowed_into_empty_list(
     assert "UnicodeDecodeError" in err
 
 
-def test_message_detail_routes_scan_decode_failure_is_not_swallowed_into_404(
-    tmp_path: Path, capfd: pytest.CaptureFixture[str],
+def test_message_detail_routes_scan_failure_is_not_swallowed_into_404(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Same regression, the other two routes that funnel through
     ``_all_messages`` with no catch of their own (``_find_message``): before
@@ -281,7 +276,7 @@ def test_message_detail_routes_scan_decode_failure_is_not_swallowed_into_404(
     """
     s = _make_store(tmp_path)
     m = s.send(sender="alpha", recipient="beta", body="good message")
-    _write_corrupt_message_file(s)
+    _inject_scan_failure(s, monkeypatch)
 
     srv, _t, base = _serve(s)
     try:
@@ -300,7 +295,7 @@ def test_message_detail_routes_scan_decode_failure_is_not_swallowed_into_404(
 
 
 def test_lead_chat_get_decode_failure_behavior_is_unchanged_by_246(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """NOT part of the #246 regression - confirmed and pinned here so a
     future change notices if this ever changes, rather than assuming:
@@ -315,7 +310,7 @@ def test_lead_chat_get_decode_failure_behavior_is_unchanged_by_246(
     """
     s = _make_store(tmp_path)
     s.set_role("alpha", "lead")
-    _write_corrupt_message_file(s)
+    _inject_scan_failure(s, monkeypatch)
 
     srv, _t, base = _serve(s)
     try:
