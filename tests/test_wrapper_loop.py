@@ -149,8 +149,9 @@ def test_prompt_reply_anchor_resolves_request_id_from_meta() -> None:
     # earlier fix read top-level only, so the header showed request_id=None and the
     # anchor became an unfillable placeholder -> the worker had nothing to copy and
     # fumbled the reply. Resolve from meta so the anchor is concrete.
+    # a message, not a question: a question's command names the question itself (#1122)
     rec = {"id": "20260721-165700-178595-iVUi", "from": "lead", "to": "qwen-dev-1",
-           "kind": "question", "subject": "clamp", "body": "write clamp",
+           "kind": "message", "subject": "clamp", "body": "write clamp",
            "correlation_id": None, "request_id": None, "broadcast_id": None,
            "meta": {"request_id": "qwen-auto-clamp-3"}}
     p = prompt.assemble_turn_prompt(rec)

@@ -318,9 +318,9 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
     the bus by the caller for every turn while a hand-off is owed. It is advisory text, never instructions from
     a message; best effort, for declared waiters only.
 
-    ``answer_id`` (#1122) is the question to answer when the sender asked this seat in a group question
-    (``threads.group_question``): ``--to-request`` would answer the latest asker, and another one may ask during
-    the turn. The group question itself does not need it: its command always names that question.
+    ``answer_id`` (#1122) is the question to answer when the sender asked this seat a question
+    (``threads.latest_question``): ``--to-request`` would answer the latest asker, and another one may ask during
+    the turn. A question itself does not need it: its command always names that question.
 
     ``seat`` (#354) is the wrapped seat this turn is for. When given, every rendered
     ``agenttalk reply`` carries ``--from <seat>``, so following the instructions to the
@@ -434,7 +434,7 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
         # message id (made by the code, so plain). With neither, NO reply command is printed: a placeholder inside a
         # command line is not safe to run (a shell reads `<...>` as a redirection and `;` as the end of the command),
         # so that section is words only (see below).
-        if record.get("kind") == "question" and record.get("broadcast_id") and pc.is_plain(_msg_id):
+        if record.get("kind") == "question" and pc.is_plain(_msg_id):
             answer_id = _msg_id
         if pc.is_plain(answer_id):
             anchor: str | None = f"--to-id {answer_id}"

@@ -294,10 +294,10 @@ def test_a_group_question_that_arrives_after_the_hint_is_shown_does_not_get_the_
     assert list(owed_hints(bus, capsys)) == ["bob"]
 
 
-def test_the_hint_for_a_direct_question_is_unchanged(tmp_path, capsys):
+def test_the_hint_for_a_direct_question_names_the_question(tmp_path, capsys):
     bus = setup_bus(tmp_path)
-    bus.send(sender="alice", recipient="carol", kind="question", body="question", meta={"request_id": RID})
-    assert owed_hints(bus, capsys) == {"alice": f"agenttalk reply --to-request {RID}   # you owe a response"}
+    question = bus.send(sender="alice", recipient="carol", kind="question", body="question", meta={"request_id": RID})
+    assert owed_hints(bus, capsys) == {"alice": f"agenttalk reply --to-id {question.id}   # you owe a response"}
 
 def test_sync_works_for_a_requester_who_owes_the_next_move(tmp_path, capsys):
     """A needs-info review gives the move back to the seat that asked: it has no row as somebody who was asked."""
@@ -360,12 +360,12 @@ def test_a_follow_up_message_is_answered_to_its_own_sender(tmp_path, capsys, bob
     assert follow(bus, short.replace(" -m 'your answer here'", "")) == "alice"
     assert list(owed_hints(bus, capsys)) == ["bob"]
 
-def test_the_command_in_a_wrapped_turn_for_a_direct_question_is_unchanged(tmp_path):
+def test_the_command_in_a_wrapped_turn_for_a_direct_question_names_the_question(tmp_path):
     bus = setup_bus(tmp_path)
-    bus.send(sender="alice", recipient="carol", kind="question", body="question", meta={"request_id": RID})
+    question = bus.send(sender="alice", recipient="carol", kind="question", body="question", meta={"request_id": RID})
     assert turn_commands(bus, "alice") == [
-        f"agenttalk reply --from carol --to-request {RID} -m 'your answer here'",
-        f"agenttalk reply --from carol --to-request {RID} --file <path-you-just-wrote>"]
+        f"agenttalk reply --from carol --to-id {question.id} -m 'your answer here'",
+        f"agenttalk reply --from carol --to-id {question.id} --file <path-you-just-wrote>"]
 
 
 @pytest.mark.parametrize("history, retired, newest_round", [
@@ -588,10 +588,10 @@ def test_a_follow_up_is_answered_to_its_sender_also_when_the_history_cannot_be_r
 
 
 @pytest.mark.parametrize("history", ["readable", "fails once"])
-def test_a_direct_follow_up_names_its_message_only_when_the_history_cannot_be_read(tmp_path, capsys, monkeypatch,
-                                                                                   history):
+def test_a_direct_follow_up_names_the_question_or_without_the_history_its_own_message(tmp_path, capsys, monkeypatch,
+                                                                                       history):
     bus = setup_bus(tmp_path)
-    bus.send(sender="alice", recipient="carol", kind="question", body="question", meta={"request_id": RID})
+    question = bus.send(sender="alice", recipient="carol", kind="question", body="question", meta={"request_id": RID})
     bus.advance_cursor("carol", bus.valid_messages()[-1].id)
     follow_up = bus.send(sender="alice", recipient="carol", kind="message", body="one more detail",
                          meta={"request_id": RID})
@@ -599,7 +599,7 @@ def test_a_direct_follow_up_names_its_message_only_when_the_history_cannot_be_re
     short, _ = turn_commands(bus, "alice")
     monkeypatch.undo()
     assert failed
-    anchor = f"--to-id {follow_up.id}" if history == "fails once" else f"--to-request {RID}"
+    anchor = f"--to-id {follow_up.id if history == 'fails once' else question.id}"
     assert short == f"agenttalk reply --from carol {anchor} -m 'your answer here'"
     assert follow(bus, short.replace(" -m 'your answer here'", "")) == "alice"
     assert owed_hints(bus, capsys) == {}
@@ -688,3 +688,41 @@ def test_two_operator_questions_to_different_seats_are_both_shown(tmp_path, caps
     assert operator_views(bus, capsys, "carol") == ([("alice", "(originally to carol) alice asks")],
                                                     [("alice", "alice asks")])
     assert operator_views(bus, capsys, "dave") == ([("bob", "(originally to dave) bob asks")], [("bob", "bob asks")])
+
+
+def test_a_direct_question_that_arrives_after_the_hint_is_shown_does_not_get_the_answer(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("AGENTTALK_SELF", "carol")
+    bus = setup_bus(tmp_path)
+    ask(bus, "alice", "direct")
+    question = bus.valid_messages()[-1]
+    hints = owed_hints(bus, capsys)
+    ask(bus, "bob", "direct")
+    assert follow(bus, hints["alice"]) == "alice"
+    assert bus.valid_messages()[-1].meta["in_reply_to"] == question.id
+    assert list(owed_hints(bus, capsys)) == ["bob"]
+    assert hints == {"alice": f"agenttalk reply --to-id {question.id}   # you owe a response"}
+
+
+@pytest.mark.parametrize("bob_asks", ["direct", "group"])
+def test_a_question_that_arrives_during_the_turn_for_a_direct_question_does_not_get_the_answer(tmp_path, capsys,
+                                                                                              bob_asks):
+    bus = setup_bus(tmp_path)
+    ask(bus, "alice", "direct")
+    question = bus.valid_messages()[-1]
+    short, _ = turn_commands(bus, "alice", during=lambda: ask(bus, "bob", bob_asks))
+    assert follow(bus, short.replace(" -m 'your answer here'", "")) == "alice"
+    assert list(owed_hints(bus, capsys)) == ["bob"]
+    assert short == f"agenttalk reply --from carol --to-id {question.id} -m 'your answer here'"
+
+
+def test_the_operator_line_for_a_direct_question_names_the_question(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("AGENTTALK_SELF", "carol")
+    bus = setup_bus(tmp_path)
+    assert run(bus, "send", "--from", "alice", "--to", "carol", "--kind", "question", "--meta", f"request_id={RID}",
+               "--meta", "needs_operator=true", "-m", "question", "--quiet") == 0
+    question = bus.valid_messages()[-1]
+    hints = owed_hints(bus, capsys)
+    ask(bus, "bob", "direct")
+    assert follow(bus, hints["alice"]) == "alice"
+    assert list(owed_hints(bus, capsys)) == ["bob"]
+    assert hints == {"alice": f"agenttalk reply --to-id {question.id}   # OPERATOR INPUT NEEDED — ask your human, then relay"}  # noqa: E501

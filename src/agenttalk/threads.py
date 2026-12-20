@@ -758,18 +758,14 @@ def reply_anchor(messages: list[Message], agent: str, request_id: str) -> Messag
     return anchor or fallback
 
 
-def group_question(messages: list[Message], agent: str, request_id: str, sender: str) -> Message | None:
-    """The latest question of ``sender`` to ``agent``, when ``sender`` asked it in a broadcast or several asked it.
+def latest_question(messages: list[Message], agent: str, request_id: str, sender: str) -> Message | None:
+    """The latest question of ``sender`` to ``agent`` under ``request_id``, directly or to a group; else None.
 
     ``reply --to-request`` answers the latest of several askers (#1122), and another one can ask after a command is
-    printed. So a command for a group question needs ``--to-id``, also while there is one asker. Else None.
+    printed. So a command that answers a question names it with ``--to-id``, also while there is one asker.
     """
-    asked = [m for m in messages if m.kind == "question" and m.recipient == agent
-             and (m.meta or {}).get("request_id") == request_id]
-    broadcasters = {m.sender for m in asked if m.meta.get("broadcast_id")}
-    if sender not in broadcasters and len({m.sender for m in asked}) < 2:
-        return None
-    return next((m for m in reversed(asked) if m.sender == sender), None)
+    return next((m for m in reversed(messages) if m.kind == "question" and m.recipient == agent
+                 and m.sender == sender and (m.meta or {}).get("request_id") == request_id), None)
 
 
 def _question_events(group: list[Message], sender: str) -> list[Message]:
