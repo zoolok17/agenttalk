@@ -1054,6 +1054,7 @@ agenttalk check --for claude-lead --to-request <request-id> --epoch --gates
 
 Exit `3` means stop: the request was withdrawn, it was sent before the latest
 epoch barrier, message history is unreadable or invalid, or a gate says HOLD.
+Even without `--epoch`, a damaged message file anywhere stops checks until it is repaired or set aside.
 
 Close records aggregate gates and review evidence for a frozen revision:
 

@@ -295,7 +295,7 @@ _DEFAULT_RULES = (
     "deploy / delete), run "
     "`& \"$env:AGENTTALK_PY\" -m agenttalk check --for <you> --to-request <id> --epoch --gates` "
     "FIRST: exit 3 = rescinded, stale (sent before the latest epoch barrier), "
-    "unreadable or invalid message history, or HOLD; "
+    "unreadable or invalid message history, or HOLD; a damaged message anywhere stops checks until cleared; "
     "hard-stop and do not act. Only exit 0 clears you.\n"
     "\n"
     "Loop-exit (kind=release / kind=end) is the WRAPPER's job, NOT yours: do not try "

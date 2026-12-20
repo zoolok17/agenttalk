@@ -1,0 +1,1 @@
+- **Checks stop when a message file is damaged (#1155).** A check now names damaged files and explains how to inspect or set them aside. This prevents a damaged withdrawal from making cancelled work appear current while the file remains in the store.

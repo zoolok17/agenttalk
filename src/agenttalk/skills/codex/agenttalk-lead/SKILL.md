@@ -264,7 +264,8 @@ for those.
   a valid message, or a gate says HOLD: hard stop — do not act, and reply on the
   thread that you aborted. Exit 4 = unknown id: treat as stale and
   re-confirm with the counterparty. Only exit 0 (current) clears you to
-  act. Without `--epoch` the check ignores barriers, and without
+  act. A damaged message anywhere stops every check until cleared, even without
+  `--epoch`. Without `--epoch` the check ignores barriers, and without
   `--gates` it does not consult the gates at all.
 
 - **Role audiences + delivery accounting (0.15.0).** Prefer
