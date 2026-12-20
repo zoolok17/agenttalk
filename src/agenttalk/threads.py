@@ -604,8 +604,16 @@ def _derive_broadcast(
             # warning (its age would reset on every reply received). A task
             # broadcast ages from the newest hand-over to each still-pending
             # member, so a re-ask after the batch is not stale at once (#1042).
-            last = (min((task_replay[4][who] for who in pending), key=lambda m: m.id) if task_replay
-                    else min(openers, key=lambda m: m.id))
+            if task_replay:
+                last = min((task_replay[4][who] for who in pending), key=lambda m: m.id)
+            else:
+                # A question asked again ages from its newest round (#1122): the latest copy of everyone who had not
+                # answered yet when the oldest waiting copy was sent. So an answer does not change the round's id.
+                latest = {m.recipient: m for m in openers}
+                waiting = min(latest[who].id for who in pending)
+                before = {m.sender for m in responses if m.id < waiting}
+                last = min((m for who, m in latest.items() if who in pending or who in responded - before),
+                           key=lambda m: m.id)
         else:
             state = "closed"
             last = group[-1]

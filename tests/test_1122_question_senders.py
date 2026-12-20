@@ -1,7 +1,7 @@
 """Questions that share a request id belong to their individual broadcasters."""
 
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import shlex
 import time
@@ -9,7 +9,7 @@ import time
 import pytest
 
 from agenttalk import checkpoint, cli, coordination_stall, deadman, doctor, lead_loop_cadence, threads, web
-from agenttalk.store import Store
+from agenttalk.store import Message, Store
 from agenttalk.wrapper.obligations import note_manual_close
 from agenttalk.wrapper import recv_api
 
@@ -284,3 +284,59 @@ def test_the_hint_for_one_sender_is_unchanged(tmp_path, capsys):
     broadcast(bus, "alice")
     broadcast(bus, "alice")  # asked twice, still one sender and one row
     assert owed_hints(bus, capsys) == {"alice": f"agenttalk reply --to-request {RID}   # you owe a response"}
+
+
+@pytest.mark.parametrize("history, retired, newest_round", [
+    ("?bob ?carol !bob !carol | ?bob ?carol", (), 5),
+    ("?bob ?carol !bob !carol | ?bob ?carol !bob", (), 5),
+    ("?bob ?carol !bob !carol | ?bob", (), 5),
+    ("?bob ?carol !bob !carol | ?bob !carol", (), 5),
+    ("?bob ?carol !bob | ?bob", ("carol",), 4),
+    ("?bob ?carol | !bob", (), 1),
+], ids=["all-asked-again", "one-answered-again", "only-bob-asked-again", "carol-adds-something-later",
+        "carol-retired-without-an-answer", "asked-once"])  # fmt: skip
+def test_a_question_asked_again_has_its_own_age_and_reminder(history, retired, newest_round):
+    """Alice asks (?) and gets answers (!), a day passes (|). The row is as old as the round that still waits, and one
+    round has one reminder, also while its answers come in."""
+    days = [datetime(2025, 1, 1, tzinfo=timezone.utc), datetime(2025, 1, 2, tzinfo=timezone.utc)]
+    messages = []
+    for day, events in zip(days, history.split("|"), strict=False):
+        for event in events.split():
+            ends = ("alice", event[1:]) if event[0] == "?" else (event[1:], "alice")
+            meta = {"request_id": RID, **({"broadcast_id": RID} if event[0] == "?" else {})}
+            kind = "question" if event[0] == "?" else "message"
+            messages.append(Message(f"{len(messages) + 1:03}", day.isoformat(), *ends, kind, meta=meta))
+    first = messages[newest_round - 1]
+    now = days[1] + timedelta(hours=1)
+    row, = threads.derive_threads(messages, agent="alice", cursor="999", now=now, retired=set(retired))
+    assert (row.state, row.last_msg_id) == ("open-outbound", first.id)
+    assert row.age_seconds == (now - datetime.fromisoformat(first.ts)).total_seconds()
+
+    def reminded(already, after=60):
+        return [item["last_msg_id"] for item in lead_loop_cadence.cadence_actionable(
+            {"threads": [row.to_dict()]}, {"last_reminded": {RID: already}}, now_epoch=0, reminder_after_seconds=after)]
+
+    assert reminded(first.id) == []
+    assert newest_round == 1 or reminded("001") == [first.id] and reminded("001", after=7200) == []
+
+
+def test_the_dashboard_work_grows_with_the_messages_and_not_with_their_square(tmp_path):
+    """Counted in reads of a message's sender, not in seconds: twice as many questions may cost twice as much."""
+    class Counted(Message):
+        reads = 0
+
+        def __getattribute__(self, name):
+            Counted.reads += name == "sender"
+            return super().__getattribute__(name)
+
+    bus = setup_bus(tmp_path)
+
+    def reads(count):
+        messages = [Counted(f"{n:06}", "2025-01-01T00:00:00Z", "alice", "bob", "question",
+                            meta={"request_id": f"q-{n}", "broadcast_id": f"q-{n}"}) for n in range(count)]
+        Counted.reads = 0
+        assert len(web._derive_root_thread_sets(bus, messages, ["alice", "bob"], None).active) == count
+        return Counted.reads
+
+    small = reads(300)
+    assert small > 300 and reads(600) < 2.5 * small
