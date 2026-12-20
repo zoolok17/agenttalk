@@ -28,7 +28,7 @@ from pathlib import Path
 from agenttalk import attention
 from agenttalk import printed_commands as pc
 from agenttalk import reply_transport
-from agenttalk.store import LockContention
+from agenttalk.store import LockContention, fresh_request_id
 
 from . import draft_proof, recv_api, usage_park
 
@@ -129,7 +129,8 @@ LOCK_CONTENTION_PHASE_FINALIZATION = "finalization"  # retention + cursor commit
 LOCK_CONTENTION_REASON = "store_lock_contention"
 # Backoff between attempts: base x 2^(n-1) with equal jitter, capped at the
 # heartbeat cadence. Each attempt has already waited out the lock's own timeout
-# (10 s by default), and the loop stamps before every backoff sleep, so a
+# (10 s by default), and the loop stamps before every backoff sleep and after
+# every lost part of a longer wait, so a
 # contended wrapper never reads as stale to the supervisor.
 LOCK_CONTENTION_BACKOFF_BASE_SECONDS = 0.5
 LOCK_CONTENTION_BACKOFF_CAP_SECONDS = HEARTBEAT_INTERVAL_SECONDS
@@ -399,7 +400,7 @@ def _notify_reply_refusal(store, *, agent: str, record: dict, draft: Path,
             "rr_original_message_id": inbound_id,
             "rr_draft_path": str(refused_draft_path),
             "rr_record_path": str(recorded_path),
-            "request_id": "esc-" + uuid.uuid4().hex[:12],
+            "request_id": fresh_request_id("esc-"),
         }
         if "request_id" in correlation:
             meta["rr_correlation_request_id"] = correlation["request_id"]
@@ -438,7 +439,7 @@ def _notify_stray_reply_draft(store, *, agent: str, draft: Path,
             "stray_reply_draft": "true",
             "srd_message_id": inbound_id,
             "srd_draft_path": str(draft),
-            "request_id": "esc-" + uuid.uuid4().hex[:12],
+            "request_id": fresh_request_id("esc-"),
         }
         if digest is not None:
             meta["srd_sha256"] = digest
@@ -825,6 +826,7 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
              cadence: Callable[[], CadenceResult] | None = None,
              guard_cadence: Callable | None = None,
              on_health_idle: Callable[..., None] | None = None,
+             on_proof_warning: Callable[[bool], None] | None = None,
              on_health_parked: Callable[[dict, str], None] | None = None,
              on_health_contention: Callable[[str], None] | None = None,
              on_contention_persisting: Callable[[dict], None] | None = None,
@@ -929,12 +931,16 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
         def report_marker_failure():
             nonlocal marker_failed
             marker_failed = True
-            if health_callback is not None:
+            if on_proof_warning is not None:
+                on_proof_warning(True)  # saves it on the current record; an idle record would hide a failed turn
+            elif health_callback is not None:
                 health_callback(warnings=["draft_proof_marker_unavailable"])
 
         def report_proof_success():
             nonlocal marker_failed
             marker_failed = False
+            if on_proof_warning is not None:
+                on_proof_warning(False)
 
         def health_with_proof_warning(**kwargs):
             if marker_failed:
@@ -946,7 +952,7 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
                     pass  # Existing zero-argument callbacks cannot accept health warnings.
             health_callback(**kwargs)
 
-        if health_callback is not None:
+        if health_callback is not None and on_proof_warning is None:
             on_health_idle = health_with_proof_warning
         drive = draft_proof.proving(store, agent, drive, report_marker_failure, report_proof_success)
         if guard_cadence is not None:
@@ -1095,6 +1101,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         attempts = 0
         while True:
             try:
+                store.on_lock_wait = stamp  # one wait can take 60 s (#171): the heartbeat must not grow old meanwhile
                 result = step(*args, **kwargs)
             except LockContention as exc:
                 attempts += 1
@@ -1122,6 +1129,8 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 sleep(_contention_backoff(attempts))
                 _finish_stranded_releases()  # F1: never wait on our own marker
                 continue
+            finally:
+                store.on_lock_wait = None
             if attempts and on_health_idle is not None:
                 try:
                     on_health_idle()         # the episode is over: clear the contention state

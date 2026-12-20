@@ -327,7 +327,7 @@ def _maybe_autogen_request_id(kind: str, meta: dict) -> str | None:
     prefix = _AUTOGEN_REQUEST_ID_PREFIX.get(kind)
     if prefix is None or "request_id" in meta:
         return None
-    meta["request_id"] = prefix + uuid.uuid4().hex[:12]
+    meta["request_id"] = store_mod.fresh_request_id(prefix)
     return meta["request_id"]
 
 
@@ -10315,7 +10315,7 @@ def cmd_escalate(args: argparse.Namespace) -> int:
             return 2
         meta["attention"] = att_block
     if "request_id" not in meta:
-        meta["request_id"] = "esc-" + uuid.uuid4().hex[:12]
+        meta["request_id"] = store_mod.fresh_request_id("esc-")
     operation_nonce = getattr(args, "operation_nonce", None)
     existing, operation_error = _operation_idempotency(
         store,
@@ -11003,7 +11003,7 @@ def _relay_operator_command(store, sender: str, roster: list, args) -> int:
     # A question opens its OWN tracked thread (the lead-loop's response correlates back);
     # a message is fire-and-forget with no id.
     if kind == "question":
-        meta["request_id"] = "opc-" + uuid.uuid4().hex[:12]
+        meta["request_id"] = store_mod.fresh_request_id("opc-")
     msg = store.send(sender=sender, recipient=target, kind=kind,
                      subject=args.subject or "operator command", body=body, meta=meta)
     if not args.quiet:
@@ -11599,6 +11599,7 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
                     kind=proto.kind, subject=proto.subject,
                     meta={k: v for k, v in proto.meta.items() if k != "assignee_model_vendors"},
                     _dispatch_vendors=vendors,
+                    _broadcast_copy=True,
                 )
             except store_mod.CancelledBroadcastRefused:  # #1043: before the catch-all, so it is never exit 5
                 cancelled = True
@@ -11731,7 +11732,7 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
             "must be the same value (a broadcast uses one correlation id).\n"
         )
         return 2
-    bid = supplied_bid or supplied_rid or ("b-" + uuid.uuid4().hex[:12])
+    bid = supplied_bid or supplied_rid or store_mod.fresh_request_id("b-")
     response_policy = getattr(args, "response_policy", None)
     response_quorum = getattr(args, "response_quorum", None)
     if args.kind == "question":
@@ -11802,12 +11803,13 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
                 kind=args.kind, subject=args.subject or "", meta=meta,
                 _dispatch_vendors=vendors,
                 _reask_audience=recipients if index == 0 and args.kind in work_tags.OPENERS else None,
+                _broadcast_copy=True,
             )
         except store_mod.CancelledBroadcastRefused as e:
             if not sent:  # #1043: the batch id is the cancelled request id; a re-run meets the same refusal
                 sys.stderr.write(_BROADCAST_CANCELLED)
                 return 3
-            failure = e  # after a copy landed: the partial fan-out below (exit 5)
+            failure = e  # after a copy landed: say who got one, then the same exit 3 (below)
             break
         except Exception as e:  # noqa: BLE001 — any failure must be accounted
             failure = e
@@ -11833,6 +11835,9 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
         else:
             print(f"delivered=[{', '.join(delivered)}]")
             print(f"missed=[{', '.join(missed)}]")
+        if isinstance(failure, store_mod.CancelledBroadcastRefused):  # #1104: a resume would be refused too
+            sys.stderr.write(_BROADCAST_CANCELLED)
+            return 3
         if delivered:
             sys.stderr.write(
                 f"agenttalk broadcast: PARTIAL fan-out — copy for "
@@ -15500,7 +15505,7 @@ def _dead_letter_notifier(store, agent: str):
                                  "config_blocked": "true",
                                  "dl_msg_id": str(mid),
                                  "dl_disposed": "false",
-                                 "request_id": "esc-" + uuid.uuid4().hex[:12]})
+                                 "request_id": store_mod.fresh_request_id("esc-")})
                 return True
             state = A.dead_letter_notice_state(info, disposed=disposed)
             generation = str(
@@ -15514,7 +15519,7 @@ def _dead_letter_notifier(store, agent: str):
                 generation=generation, state=state)
             if not should_emit:
                 return True
-            request_id = "esc-" + uuid.uuid4().hex[:12]
+            request_id = store_mod.fresh_request_id("esc-")
             verb = "DEAD-LETTERED" if disposed else "repeatedly FAILING (not yet dead-lettered)"
             # #202 D3 (review finding 9): carry the REAL reason/remedy, not only the
             # class - e.g. the interruption-budget escalation's concrete remedy.
@@ -15576,7 +15581,7 @@ def _cadence_health_notifier(store, agent: str):
                        subject="cadence controller-health notice", body=body, _single_wait=True,
                        meta={"needs_operator": "true", "cadence_health": "true",
                              "cadence_fails": str(fails),
-                             "request_id": "esc-" + uuid.uuid4().hex[:12]})
+                             "request_id": store_mod.fresh_request_id("esc-")})
             return True
         except Exception:  # noqa: BLE001 - a notification must never crash the loop
             return False
@@ -15629,7 +15634,7 @@ def _launch_config_blocked_notifier(store, agent: str):
                     "needs_operator": "true",
                     "config_blocked": "true",
                     "launch_config_blocked": "true",
-                    "request_id": "esc-" + uuid.uuid4().hex[:12],
+                    "request_id": store_mod.fresh_request_id("esc-"),
                 },
             )
             return True
@@ -16415,6 +16420,7 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
             manage_waiting=not lead_loop,  # the lead-loop LEASE owns the .waiting mirror
             cadence=cadence_hook, guard_cadence=guard_cadence,  # WP3 proactive sweep (lead-loop only)
             on_health_idle=health_writer.idle,
+            on_proof_warning=health_writer.proof_warning,
             on_health_parked=health_writer.parked,  # #58: config-blocked park is visible, not a frozen 'idle'
             on_health_contention=health_writer.lock_contention,  # #154
             on_contention_persisting=_on_contention_persisting,  # #154
@@ -17746,7 +17752,7 @@ def cmd_dead_letter(args: argparse.Namespace) -> int:
         except PreparedMessageRefused as e:
             note, command = _requeue_retry_command(store, args, reason, reopen_event)
             route = (
-                "After the reset has finished, retry the same dead letter: run this command once in PowerShell "
+                "Retry the same dead letter: run this command once in PowerShell "
                 "or a POSIX shell to keep the dead letter's original correlation.\n" + note + "  " + command
             )
             sys.stderr.write(
@@ -20905,7 +20911,7 @@ def build_parser() -> argparse.ArgumentParser:
                            "frozen copies of the one incomplete batch under this id (kind/subject/"
                            "body/meta come from the original copies). "
                            "Broadcaster-only; takes no body/kind overrides. "
-                           "A task or review-request batch whose request was "
+                           "A batch whose request was "
                            "rescinded is refused (exit 3): new work needs a new request.")
     pbc.add_argument("--force", action="store_true", help="Override old or unknown task-kind support refusal.")
     pbc.add_argument("--kind", default="message",

@@ -241,3 +241,81 @@ def test_another_process_shows_its_turn_while_the_lock_is_held(tmp_path):
     assert during not in (b"", before)
     store.send(sender="alpha", recipient="beta", body="after the crash")
     assert store_mod._read_turn(guard) != during
+
+
+def test_first_number_waits_for_a_long_publication_turn(tmp_path, monkeypatch):
+    import threading
+
+    store = _store(tmp_path)
+    held, release, attempting, done = (threading.Event() for _ in range(4))
+    errors = []
+    original = Store._message_publication_lock
+
+    @contextlib.contextmanager
+    def observed(self, **kwargs):
+        if threading.current_thread().name == "number-waiter":
+            attempting.set()
+        with original(self, **kwargs):
+            yield
+
+    def hold():
+        with store._send_lock(), original(store):
+            held.set()
+            release.wait(20)
+
+    def send():
+        try:
+            store.send(sender="alpha", recipient="beta", kind="task", body="work", meta={"request_id": "tk-171"})
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+        finally:
+            done.set()
+
+    monkeypatch.setattr(Store, "_message_publication_lock", observed)
+    owner = threading.Thread(target=hold, name="owner")
+    waiter = threading.Thread(target=send, name="number-waiter")
+    owner.start()
+    try:
+        assert held.wait(5)
+        waiter.start()
+        assert attempting.wait(8)
+        assert not done.wait(10.7), "the send gave up before the frozen turn finished"
+    finally:
+        release.set()
+        owner.join(8)
+        if waiter.ident is not None:
+            waiter.join(8)
+    assert not owner.is_alive() and not waiter.is_alive()
+    assert not errors, errors
+    assert [m.body for m in store.messages_for("beta")] == ["work"]
+
+
+@pytest.mark.parametrize("move, single", [(False, False), (True, False), (False, True)])
+def test_first_number_wait_uses_send_queue_policy(tmp_path, monkeypatch, move, single):
+    store = _store(tmp_path)
+    real, waits = Store._message_publication_lock, []
+
+    @contextlib.contextmanager
+    def busy(self, **kwargs):
+        waits.append(True)
+        if len(waits) <= 2:
+            if move:
+                with real(self):
+                    pass
+            raise LockContention(
+                "publication busy", what="message publication", lock_file=".message-publication.generation"
+            )
+        with real(self):
+            yield
+
+    monkeypatch.setattr(Store, "_message_publication_lock", busy)
+    def send():
+        return store.send(sender="alpha", recipient="beta", kind="task", body="work", _single_wait=single,
+                          meta={"request_id": "tk-171"})
+    if move:
+        assert send().body == "work" and len(waits) >= 3
+    else:
+        with pytest.raises(LockContention, match=r"nothing was published\. Send it again\.$"):
+            send()
+        assert len(waits) == (1 if single else 2)
+        assert not store.messages_for("beta")

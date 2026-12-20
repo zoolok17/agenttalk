@@ -34,12 +34,11 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import secrets
 import time
 from typing import Callable
 
 from agenttalk import threads as th
-from agenttalk.store import Store, _new_id
+from agenttalk.store import Store, _new_id, fresh_request_id
 
 EXECUTOR_MARKER = "dashboard_intent_v2"
 
@@ -430,10 +429,10 @@ def _mint_stable_meta(store: Store, semantic: dict) -> dict:
         return {}
     if shape == "send_question":
         return _opener_meta(
-            store, {"request_id": "q-" + secrets.token_hex(6)}, bus_kind)
+            store, {"request_id": fresh_request_id("q-")}, bus_kind)
     if shape == "propose":
         return _opener_meta(
-            store, {"request_id": "pp-" + secrets.token_hex(6)}, bus_kind)
+            store, {"request_id": fresh_request_id("pp-")}, bus_kind)
     if shape == "reply_message":
         return {"request_id": payload.get("to_request") or ""}
     if shape == "reply_proposal_response":
@@ -452,7 +451,7 @@ def _mint_stable_meta(store: Store, semantic: dict) -> dict:
         lead = semantic.get("operator_facing_lead") or ""
         return lead_chat_stable_meta(store, operator=operator, lead=lead)
     if shape in {"broadcast", "broadcast_question"}:
-        bid = "b-" + secrets.token_hex(6)
+        bid = fresh_request_id("b-")
         shared = {
             "broadcast_id": bid,
             "request_id": bid,

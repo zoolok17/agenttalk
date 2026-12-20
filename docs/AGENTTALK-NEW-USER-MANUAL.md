@@ -594,20 +594,29 @@ that id still have recipients who can receive a copy, resume exits `2` and sends
 nothing. Its message names each sender, kind, and missing recipients; send the
 missing copies under a new request id.
 
-After a rescind, `--resume` refuses a task or review-request batch. It exits `3`,
+After a rescind, `--resume` refuses a batch of any request kind. It exits `3`,
 prints `agenttalk broadcast: this batch was cancelled; new work needs a new request.`
 and sends nothing more, so send new work under a new request id. A hand re-send or a
 dead-letter requeue of such a copy is refused the same way. A batch that is already
 complete still has nothing to resume (exit `0`). If the rescind lands while a fresh
-broadcast is still sending, that broadcast stops with exit `5`, and `--resume` then
-exits `3`. To broadcast cancelled work again, use a new request id: a broadcast uses its
+broadcast is still sending, that broadcast stops with exit `3` and the same message, and
+lists who already got a copy. To broadcast cancelled work again, use a new request id: a broadcast uses its
 request id as its batch id, so a cancelled id stays cancelled for broadcasts of the same
 kind from the same requester. A task broadcast under that id, once rescinded, cannot be
 broadcast again as a task by the same sender under it (it exits `3` before sending
 anything); a broadcast of another kind or from another requester is a different request.
-After a rescind, send a plain task with a fresh request id too: under the old id the
-send can succeed, but the member's answer may be refused because the request was
-rescinded.
+After a rescind, send a plain task with a fresh request id too. Under the old id the task
+is refused (exit `3`, nothing sent) when the member could not answer it, for example
+because they already had a task or a broadcast copy under that id. A plain question,
+review request or proposal is refused in the same way when the member already got a
+request from you under that id and you rescinded it. The kinds may differ: a task is also
+refused when you rescinded, for example, a review request under that id. A new request
+id, another sender, or a member who never got a copy is not refused. One more case is not
+refused: after a cancelled task to one member, a broadcast under the same id is still
+sent to that member, and their answer to it is refused. Use a fresh request id for the
+broadcast too. Any request that was already prepared when the rescind arrived is refused
+too (exit `3`), but a rescind that arrives before a send has taken its first message
+number does not stop that send, unless another rule here refuses it.
 
 ### Proposals and consults
 
