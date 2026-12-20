@@ -216,16 +216,18 @@ def _refuse_more_starts(message: str) -> None:
 _NOT_CONFIRMED_ENDED: set[Path] = set()
 
 
-# What makes a word of the error text an address: "//" before a name (also escaped), an e-mail address, an address
-# without "//", this computer's own name or a number address.
-_ADDRESS = re.compile(r"(?:/|\\/|%2f){2}\w|\S@\S|\b(?:about|blob|data|javascript|mailto):\S|\blocalhost\b"
-                      r"|\b\d{1,3}(?:\.\d{1,3}){3}\b", re.IGNORECASE)
-_OWN_LINE = re.compile(r"console2_browser_check\.mjs(?::\d+)+")
+# A word of the error text counts as an address when it holds "//", "@", a colon with something right after it (a
+# scheme, a host with a port, any IPv6 address), this computer's own name or an IPv4 address; also when the sign is
+# escaped. So a form nobody thought of is taken out too, and so is a harmless word such as 10:05.
+_ADDRESS = re.compile(r"/\\?/|@|:\S|(?:%(?:25)*|\\u00|\\x)(?:2f|3a|40)|\blocalhost\b|\b\d{1,3}(?:\.\d{1,3}){3}\b",
+                      re.IGNORECASE)
+_FIELD_NAME = re.compile(r'"\w+":')  # in JSON, such as "code":21: its colon says nothing about an address
+_OWN_LINE = re.compile(r"console2_browser_check\.mjs(?::\d+){1,2}")
 
 
 def _without_address(word: re.Match) -> str:
     """The word, or a note in its place when it holds an address; a line number of the check itself is kept."""
-    if not _ADDRESS.search(word[0]):
+    if not _ADDRESS.search(_FIELD_NAME.sub("", word[0])):
         return word[0]
     own = _OWN_LINE.search(word[0])
     return own[0] if own else "(address removed)"

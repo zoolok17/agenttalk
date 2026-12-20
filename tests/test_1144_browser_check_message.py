@@ -105,3 +105,49 @@ class _RaisingText(Exception):
 )
 def test_malformed_error_text_never_hides_the_unconfirmed_end(tmp_path, monkeypatch, answer, end):
     assert _failure(monkeypatch, tmp_path / "profile", answer).endswith(end)
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "http://[2001:db8::1]:8123/private",
+        "http://[2001:db8::1]/private",
+        "ws://[2001:db8::1]:8123/private",
+        "wss://[2001:db8::1]/private",
+        "[::1]:8123/private",
+        "[2001:db8::1]",
+        "2001:db8::1",
+        "fe80::1%25eth0",
+        "example.test:8123/private",
+        "intranet:8123",
+        "example.test%3A8123%2Fprivate",
+        "chrome:private",
+        # taken out before this rule as well
+        "http://someone@[2001:db8::1]:8123/private",
+        "https://someone:word@example.test/private",
+        "ws://example.test/private",
+        "wss://example.test:8123/private",
+    ],
+)
+def test_every_form_of_address_is_taken_out_alone_and_inside_a_stack(tmp_path, monkeypatch, address):
+    stack = f"Error: gone\n    at draw ({address}:10:5)\n    at {address}:7:1\n    at last"
+    for text, left in (
+        (f"could not open {address} today", "could not open (address removed) today"),
+        (f'said "{address}", twice', "said (address removed) twice"),
+        (
+            "page exception: " + json.dumps({"type": "object", "description": stack}, separators=(",", ":")),
+            'page exception: {"type":"object","description":"Error: gone\\n    at draw (address removed)'
+            '    at (address removed)    at last"}',
+        ),
+    ):
+        message = _failure(monkeypatch, tmp_path / "profile", subprocess.CompletedProcess([], 1, "", text))
+        assert message.endswith(f"its error text: {left}")
+
+
+def test_what_explains_an_early_end_is_not_taken_for_an_address(tmp_path, monkeypatch):
+    text = (
+        'FatalExitError: the DevTools port: the process exited early ({"code":21,"signal":null,"stderr":"(0 bytes of '
+        'browser output withheld; it can name an account)"}); {"className":"TypeError","lineNumber":10}; spawn ENOENT'
+    )
+    message = _failure(monkeypatch, tmp_path / "profile", subprocess.CompletedProcess([], 1, "", text))
+    assert message.endswith(f"its error text: {text}")
