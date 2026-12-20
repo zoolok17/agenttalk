@@ -2817,8 +2817,9 @@ def cmd_check(args: argparse.Namespace) -> int:
     rid = args.to_request
     advice = ("Run agenttalk doctor and agenttalk prune --invalid --dry-run. "
               "Repair the file or restore it to messages/ from quarantine; no new barrier is needed. "
-              "If it cannot be repaired, run agenttalk prune --invalid, then agenttalk barrier bump --from <agent> "
-              "before acting; re-ask old requests under the new barrier.")
+              "If it cannot be repaired, run agenttalk barrier bump --from <agent>, then agenttalk prune --invalid "
+              "before acting; re-ask old requests under the new barrier. "
+              "If another program holds the file open, close it before pruning.")
     try:
         messages = store._epoch_history() if getattr(args, "epoch", False) else store.valid_messages()
     except OSError as error:
@@ -2829,7 +2830,8 @@ def cmd_check(args: argparse.Namespace) -> int:
               f"unreadable history: {pc.line(str(error))}\n{advice}")
         return 3
     failures = getattr(messages, "raw_scan", ((), ()))[1] if getattr(args, "epoch", False) else ()
-    unreadable = [str(path) for path, _, reason in failures if reason.startswith("cannot read file:")]
+    unreadable = [str(path) for path, _, reason in failures
+                  if reason.startswith(("cannot read file:", "invalid JSON:"))]
     if unreadable:
         print(json.dumps({"request_id": rid, "state": "unreadable", "files": unreadable,
                           "advice": advice}) if args.json else

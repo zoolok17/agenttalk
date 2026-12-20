@@ -6478,8 +6478,9 @@ class Store:
         return valid
 
     def _epoch_history(self):
-        # Three reads at most, with up to 100 ms of waiting, limited by the caller.
-        deadline = _lock_deadline(0.1)
+        # Three reads at most, with two waits of up to 50 ms, limited by the caller.
+        # Read time does not consume the waiting budget.
+        deadline = _lock_deadline(math.inf)
         for attempt in range(3):
             try:
                 history = self.valid_messages()

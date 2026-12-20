@@ -154,12 +154,11 @@ def test_prune_and_new_barrier_protect_old_request(bus, monkeypatch, capsys):
         assert check(bus) == 3
         message = capsys.readouterr().out
         assert "agenttalk doctor" in message
-        assert message.index("agenttalk prune --invalid") < message.index("agenttalk barrier bump")
+        assert message.index("agenttalk barrier bump") < message.index("then agenttalk prune --invalid")
         assert "messages/" in message
-        assert main(["--root", str(bus.root), "prune", "--invalid"]) == 0
-        # Without the bump a lost barrier remains invisible to all epoch readers.
-        assert check(bus) == 0
         assert main(["--root", str(bus.root), "barrier", "bump", "--from", "alice"]) == 0
+        assert check(bus) == 3
+        assert main(["--root", str(bus.root), "prune", "--invalid"]) == 0
         assert check(bus) == 3
         bus.send(sender="alice", recipient="bob", kind="question", body="new", meta={"request_id": "q-new"})
         assert main(["--root", str(bus.root), "check", "--for", "bob", "--to-request", "q-new", "--epoch"]) == 0
@@ -218,3 +217,55 @@ def test_retry_does_not_start_after_callers_deadline(bus, monkeypatch):
     with pytest.raises(OSError, match="read failure"):
         bus.current_epoch()
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("damage", ["truncated", "zero-filled"])
+@pytest.mark.parametrize("as_json", [False, True], ids=["text", "json"])
+def test_damaged_barrier_refuses_until_bump_then_prune(bus, damage, as_json, capsys):
+    import json
+
+    question(bus)
+    event = barrier(bus)
+    path = bus.messages_dir / f"{event.id}.json"
+    assert check(bus) == 3
+    original = path.read_bytes()
+    path.write_bytes(original[:len(original) // 2] if damage == "truncated" else b"\0" * len(original))
+    capsys.readouterr()
+    assert check(bus, *(["--json"] if as_json else [])) == 3
+    output = capsys.readouterr().out
+    if as_json:
+        assert str(path) in json.loads(output)["files"]
+    else:
+        assert path.name in output
+    assert main(["--root", str(bus.root), "barrier", "bump", "--from", "alice"]) == 0
+    assert check(bus) == 3
+    assert main(["--root", str(bus.root), "prune", "--invalid"]) == 0
+    capsys.readouterr()
+    assert check(bus, "--json") == 3
+    assert json.loads(capsys.readouterr().out)["epoch"]["state"] == "previous-epoch"
+    bus.send(sender="alice", recipient="bob", kind="question", body="new", meta={"request_id": "q-new"})
+    assert main(["--root", str(bus.root), "check", "--for", "bob", "--to-request", "q-new", "--epoch"]) == 0
+
+
+def test_slow_first_read_does_not_consume_retry_wait(bus, monkeypatch):
+    import agenttalk.store as store_module
+
+    event = barrier(bus)
+    path = bus.messages_dir / f"{event.id}.json"
+    block_file(monkeypatch, path, once=True)
+    clock = [0.0]
+    calls = []
+    real = bus.valid_messages
+
+    def slow_read():
+        calls.append(1)
+        result = real()
+        if len(calls) == 1:
+            clock[0] += 0.2
+        return result
+
+    monkeypatch.setattr(bus, "valid_messages", slow_read)
+    monkeypatch.setattr(store_module.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(store_module.time, "sleep", lambda delay: clock.__setitem__(0, clock[0] + delay))
+    assert bus.current_epoch() == event.id
+    assert len(calls) == 2

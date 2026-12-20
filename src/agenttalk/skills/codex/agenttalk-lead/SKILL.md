@@ -260,7 +260,8 @@ for those.
   delete, fire-type actions), run
   `python -I -m agenttalk check --for $SELF --to-request <RID> --epoch --gates`.
   Exit 3 = the request was RESCINDED, it was sent before the latest epoch
-  barrier, or a gate says HOLD: hard stop — do not act, and reply on the
+  barrier, history cannot be verified because a file is unreadable or invalid
+  JSON, or a gate says HOLD: hard stop — do not act, and reply on the
   thread that you aborted. Exit 4 = unknown id: treat as stale and
   re-confirm with the counterparty. Only exit 0 (current) clears you to
   act. Without `--epoch` the check ignores barriers, and without

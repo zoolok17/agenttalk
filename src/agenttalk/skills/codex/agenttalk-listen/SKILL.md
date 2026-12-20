@@ -569,7 +569,8 @@ iteration:
   irreversible action tied to a tracked request (merge, release, deploy,
   delete, fire-type actions), run
   `python -I -m agenttalk check --for $SELF --to-request <RID> --epoch`. Exit 3 = the
-  request was RESCINDED or was sent before the latest epoch barrier:
+  request was RESCINDED, was sent before the latest epoch barrier, or its
+  history cannot be verified because a file is unreadable or invalid JSON:
   hard stop — do not act, and reply on the thread that you aborted.
   Exit 4 = unknown id: treat as stale and re-confirm with the
   counterparty. Only exit 0 (current) clears you to act. Without
