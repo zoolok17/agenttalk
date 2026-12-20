@@ -11,7 +11,7 @@ import pytest
 from agenttalk import checkpoint, cli, coordination_stall, deadman, doctor, lead_loop_cadence, threads, web
 from agenttalk.store import Message, Store
 from agenttalk.wrapper.obligations import note_manual_close
-from agenttalk.wrapper import recv_api
+from agenttalk.wrapper import recv_api, run as wrapper_run, session
 
 RID = "q-1122"
 
@@ -284,6 +284,54 @@ def test_the_hint_for_one_sender_is_unchanged(tmp_path, capsys):
     broadcast(bus, "alice")
     broadcast(bus, "alice")  # asked twice, still one sender and one row
     assert owed_hints(bus, capsys) == {"alice": f"agenttalk reply --to-request {RID}   # you owe a response"}
+
+
+def test_sync_works_for_a_requester_who_owes_the_next_move(tmp_path, capsys):
+    """A needs-info review gives the move back to the seat that asked: it has no row as somebody who was asked."""
+    bus = setup_bus(tmp_path)
+    bus.send(sender="carol", recipient="bob", kind="review-request", body="review", meta={"request_id": "r-1"})
+    bus.send(sender="bob", recipient="carol", kind="review-result", body="which one?",
+             meta={"request_id": "r-1", "status": "needs-info"})
+    assert run(bus, "ack", "--for", "carol") == 0
+    assert owed_hints(bus, capsys) == {"bob": "agenttalk reply --to-request r-1   # you owe a response"}
+
+
+def turn_commands(bus, sender):
+    """The reply commands in the prompt of a real wrapped turn of Carol, for the first question of ``sender``."""
+    prompts = []
+
+    def spawn(_argv, stdin):
+        prompts.append(stdin)
+        return [json.dumps({"type": "thread.started", "thread_id": "t-1"}), json.dumps({"type": "turn.completed"})]
+
+    drive = wrapper_run.make_drive(bus, "carol", "codex", session.SessionState(cli="codex"), ["codex"], spawn=spawn,
+                                   render=False, reply_shell="bash", reply_invocation="agenttalk")
+    drive(next(r for r in recv_api.records(bus, "carol") if r["from"] == sender))
+    return [line.strip() for line in prompts[0].splitlines() if line.startswith("  agenttalk reply ")]
+
+
+@pytest.mark.parametrize("asked", [("alice", "bob"), ("alice", "bob", "alice")], ids=["once", "alice-asks-again"])
+@pytest.mark.parametrize("order", [("alice", "bob"), ("bob", "alice")], ids=["alice-first", "bob-first"])
+def test_the_command_in_a_wrapped_turn_answers_the_sender_of_that_turn(tmp_path, capsys, asked, order):
+    bus = setup_bus(tmp_path)
+    for sender in asked:
+        broadcast(bus, sender)
+    for sender in order:
+        latest = [m.id for m in bus.valid_messages() if (m.sender, m.recipient) == (sender, "carol")][-1]
+        short, from_file = turn_commands(bus, sender)
+        assert follow(bus, short.replace(" -m 'your answer here'", "")) == sender
+        assert bus.valid_messages()[-1].meta["in_reply_to"] == latest
+        assert from_file == short.replace("-m 'your answer here'", "--file <path-you-just-wrote>")
+    assert owed_hints(bus, capsys) == {}
+
+
+def test_the_command_in_a_wrapped_turn_for_one_sender_is_unchanged(tmp_path):
+    bus = setup_bus(tmp_path)
+    broadcast(bus, "alice")
+    broadcast(bus, "alice")
+    assert turn_commands(bus, "alice") == [
+        f"agenttalk reply --from carol --to-request {RID} -m 'your answer here'",
+        f"agenttalk reply --from carol --to-request {RID} --file <path-you-just-wrote>"]
 
 
 @pytest.mark.parametrize("history, retired, newest_round", [

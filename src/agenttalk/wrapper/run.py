@@ -40,6 +40,7 @@ from functools import partial
 
 from agenttalk import health as health_model
 from agenttalk import lane_occupancy, launch_admission
+from agenttalk import threads as _threads
 from agenttalk.interpreter_path import launch_path
 from agenttalk.redaction import normalize_child_output_tail
 from agenttalk.store import LEAD_LOOP_LEASE_ENV, fresh_request_id
@@ -3460,6 +3461,14 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
             relay_notice = _lead_relay.notice_for(store, agent) or None
         except Exception:  # noqa: BLE001, S110 - advisory only  # nosec B110
             relay_notice = None
+        answer_id = None
+        if active_parent_request_id:
+            try:
+                question = _threads.question_among_several(
+                    store.valid_messages(), agent, active_parent_request_id, record.get("from"))
+                answer_id = question.id if question is not None else None
+            except Exception:  # noqa: BLE001, S110 - never fails a turn; --to-request is printed then  # nosec B110
+                pass
         prompt_record = record
         shown_reminder = False
         reminder = record.get("unsent_task_draft")
@@ -3476,7 +3485,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
         prompt = _prompt.assemble_turn_prompt(
             prompt_record, rules=rules, rejoin=rejoin, lessons=lesson_prompt,
             sender_is_lead=sender_is_lead, reply_shell=reply_shell, reply_invocation=reply_invocation, seat=agent,
-            relay_notice=relay_notice, source=source)
+            relay_notice=relay_notice, source=source, answer_id=answer_id)
         _apply_fresh_request(store, agent, session_state, persist,
                              _fresh_owner_check(store, agent, wrapper_generation), lifecycle_log)  # #475
         spec = _session.build_turn(session_state, prompt)

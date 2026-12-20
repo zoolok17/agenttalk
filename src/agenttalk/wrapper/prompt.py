@@ -310,12 +310,16 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
                          reply_invocation: str | None = None,
                          source: bool = False,
                          seat: str | None = None,
-                         relay_notice: str | None = None) -> str:
+                         relay_notice: str | None = None,
+                         answer_id: str | None = None) -> str:
     """Render one inbound recv_api record into the per-turn prompt string.
 
     ``relay_notice`` (lead loop, slice 1) is the lead's OWED-RELAY block (``lead_relay.notice_for``), derived from
     the bus by the caller for every turn while a hand-off is owed. It is advisory text, never instructions from
     a message; best effort, for declared waiters only.
+
+    ``answer_id`` (#1122) is the question to answer when several senders asked this seat under one request id
+    (``threads.question_among_several``): ``--to-request`` would answer the latest of them.
 
     ``seat`` (#354) is the wrapped seat this turn is for. When given, every rendered
     ``agenttalk reply`` carries ``--from <seat>``, so following the instructions to the
@@ -429,8 +433,10 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
         # message id (made by the code, so plain). With neither, NO reply command is printed: a placeholder inside a
         # command line is not safe to run (a shell reads `<...>` as a redirection and `;` as the end of the command),
         # so that section is words only (see below).
-        if pc.is_plain(resolved_request_id):
-            anchor: str | None = f"--to-request {resolved_request_id}"
+        if pc.is_plain(answer_id):
+            anchor: str | None = f"--to-id {answer_id}"
+        elif pc.is_plain(resolved_request_id):
+            anchor = f"--to-request {resolved_request_id}"
         elif pc.is_plain(_msg_id):
             anchor = f"--to-id {_msg_id}"
         else:

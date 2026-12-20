@@ -756,6 +756,18 @@ def reply_anchor(messages: list[Message], agent: str, request_id: str) -> Messag
     return anchor or fallback
 
 
+def question_among_several(messages: list[Message], agent: str, request_id: str, sender: str) -> Message | None:
+    """The latest question of ``sender`` to ``agent``, when several senders asked it in a broadcast; else None.
+
+    ``reply --to-request`` answers the latest of several askers (#1122), so a printed command needs ``--to-id`` then.
+    """
+    asked = [m for m in messages if m.kind == "question" and m.recipient == agent
+             and (m.meta or {}).get("request_id") == request_id]
+    if len({m.sender for m in asked if m.meta.get("broadcast_id")}) < 2:
+        return None
+    return next((m for m in reversed(asked) if m.sender == sender), None)
+
+
 def _question_events(group: list[Message], sender: str) -> list[Message]:
     """Keep the broadcaster's messages and replies to it, not another sender's question."""
     return [m for m in group if m.sender == sender or (
