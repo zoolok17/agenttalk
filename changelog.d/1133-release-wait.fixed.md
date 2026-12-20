@@ -1,0 +1,1 @@
+- **A finished operation now stops waiting to release its lock when its caller runs out of time (#1133).** If the guard is still busy, it leaves the lock file for later cleanup and logs the file and its owner; finished work is not retried just because release could not wait longer.
