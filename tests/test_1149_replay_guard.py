@@ -302,3 +302,129 @@ def test_changed_file_unreadable_on_refresh_falls_back_to_full_read(tmp_path, mo
     monkeypatch.setattr(Path, "read_text", read)
     gate.resolve_landed_response({})
     assert full_reads == [True]
+
+
+@pytest.mark.parametrize(
+    "site",
+    [
+        "operator_resolve",
+        "transfer",
+        "delivery_failed",
+        "resolve_landed_response",
+        "_recover_authorized_legacy_terminal",
+        "_persist_post_budget_composing",
+        "_persist_unsatisfied_attempts",
+        "reserve_dispatch",
+        "record_retry_barrier",
+        "fail_head_local_corruption_or_block",
+        "validate_no_admission_authority",
+        "authorize_no_admission_drive",
+        "retain_landed_response",
+        "record_no_admission_success",
+    ],
+)
+def test_each_guarded_replay_reuses_the_pre_read(tmp_path, monkeypatch, site):
+    """Every caller performs its guarded replay without opening unchanged message files."""
+    import sys
+    from dataclasses import replace
+
+    from agenttalk.wrapper.obligations import Resolution, ResolverState
+    from test_owed_action_detection import _gate, _policy, _question, _record, _store
+
+    store = _store(tmp_path)
+    _question(store)
+    store.send(sender="alpha", recipient="beta", body="another message")
+    gate = _gate(store, policy_agents=("beta", "gamma"))
+    record = _record(store)
+    resolution = gate.admit_or_finalize(record)
+    assert resolution.key is not None
+    key = resolution.key
+    roster = gate.roster_snapshot()
+    legacy = Resolution(ResolverState.INACTIVE, "test", ledger_revision=0)
+    composing = replace(resolution, reason="post_budget_composing", evidence_id="test")
+
+    class ReachedReplay(Exception):
+        pass
+
+    original_lock = Store._message_publication_lock
+    original_read = Path.read_text
+    original_replay = DetectionCommitGate._validated_messages
+
+    held = replaying = False
+    opened = []
+    reached = []
+
+    @contextlib.contextmanager
+    def lock(self, **kwargs):
+        nonlocal held
+        with original_lock(self, **kwargs):
+            previous = held
+            held = True
+            try:
+                yield
+            finally:
+                held = previous
+
+    def replay(self, *args, **kwargs):
+        nonlocal replaying
+        target = sys._getframe(1).f_code.co_name == site
+        if target:
+            reached.append(held)
+            replaying = True
+        try:
+            result = original_replay(self, *args, **kwargs)
+        finally:
+            replaying = False
+        if target:
+            raise ReachedReplay
+        return result
+
+    def read(path, *args, **kwargs):
+        if held and (replaying or site == "resolve_landed_response") and path.parent == store.messages_dir:
+            opened.append(path)
+        return original_read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Store, "_message_publication_lock", lock)
+    monkeypatch.setattr(Path, "read_text", read)
+    monkeypatch.setattr(DetectionCommitGate, "_validated_messages", replay)
+    if site == "resolve_landed_response":
+        monkeypatch.setattr(gate, "_exact_landed_response", lambda *_: reached.append(True))
+    calls = {
+        "operator_resolve": lambda: gate.operator_resolve(
+            record, key, actor="lead", reason="test", expected_roster_revision=roster["revision"]
+        ),
+        "transfer": lambda: gate.transfer(
+            record,
+            key,
+            destination="gamma",
+            new_inbound_id=record["id"],
+            destination_policy=_policy("gamma", "beta"),
+            actor="lead",
+            expected_roster_revision=roster["revision"],
+            expected_revision=resolution.scoped_revision,
+        ),
+        "delivery_failed": lambda: gate.delivery_failed(
+            record, key, reason="test", expected_revision=resolution.scoped_revision
+        ),
+        "resolve_landed_response": lambda: gate.resolve_landed_response(record),
+        "_recover_authorized_legacy_terminal": lambda: gate._recover_authorized_legacy_terminal(record),
+        "_persist_post_budget_composing": lambda: gate._persist_post_budget_composing(composing),
+        "_persist_unsatisfied_attempts": lambda: gate._persist_unsatisfied_attempts(resolution),
+        "reserve_dispatch": lambda: gate.reserve_dispatch(resolution, purpose="initial"),
+        "record_retry_barrier": lambda: gate.record_retry_barrier(
+            key, category="operation_infra", expected_revision=resolution.scoped_revision
+        ),
+        "fail_head_local_corruption_or_block": lambda: gate.fail_head_local_corruption_or_block(
+            record, key, None, reason="test", expected_revision=resolution.scoped_revision
+        ),
+        "validate_no_admission_authority": lambda: gate.validate_no_admission_authority(record, legacy),
+        "authorize_no_admission_drive": lambda: gate.authorize_no_admission_drive(record, legacy),
+        "retain_landed_response": lambda: gate.retain_landed_response(record, legacy, None),
+        "record_no_admission_success": lambda: gate.record_no_admission_success(record, legacy),
+    }
+    try:
+        calls[site]()
+    except ReachedReplay:
+        pass
+    assert reached == [True], f"{site} did not reach its guarded replay"
+    assert opened == [], f"{site} reopened {opened} under the publication guard"
