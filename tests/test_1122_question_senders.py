@@ -4,6 +4,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
 import linecache
+from pathlib import Path
 import shlex
 import sys
 import time
@@ -569,25 +570,51 @@ def fail_the_history_read_once(monkeypatch):
     return failed
 
 
-@pytest.mark.parametrize("history", ["readable", "fails once"])
+def fail_the_question_file_once(monkeypatch, bus, question):
+    """Make only the file of ``question`` unreadable, once, in that same read: the store then skips the file and returns
+    the rest of the history without an error. The list of the failed reads is returned."""
+    path, read, failed = bus.messages_dir / f"{question.id}.json", Path.read_text, []
+
+    def read_text(self, *args, **kwargs):
+        caller = sys._getframe(1)
+        while caller and "active_parent_request_id" not in linecache.getline(
+                caller.f_code.co_filename, caller.f_lineno):
+            caller = caller.f_back
+        if caller and self == path and not failed:
+            failed.append(caller.f_lineno)
+            raise PermissionError(13, "the file is in use just now")
+        return read(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    return failed
+
+
+def disturb(monkeypatch, bus, history, question):
+    if history == "fails once":
+        return fail_the_history_read_once(monkeypatch)
+    return fail_the_question_file_once(monkeypatch, bus, question) if history == "misses the question" else [True]
+
+
+@pytest.mark.parametrize("history", ["readable", "fails once", "misses the question"])
 def test_a_follow_up_is_answered_to_its_sender_also_when_the_history_cannot_be_read(tmp_path, capsys, monkeypatch,
                                                                                     history):
     bus = setup_bus(tmp_path)
     broadcast(bus, "alice")
+    question = next(m for m in bus.valid_messages() if m.recipient == "carol")
     bus.advance_cursor("carol", bus.valid_messages()[-1].id)
     follow_up = bus.send(sender="alice", recipient="carol", kind="message", body="one more detail",
                          meta={"request_id": RID})
-    failed = fail_the_history_read_once(monkeypatch) if history == "fails once" else [True]
+    failed = disturb(monkeypatch, bus, history, question)
     short, _ = turn_commands(bus, "alice", during=lambda: broadcast(bus, "bob"))
     monkeypatch.undo()
     assert failed
     assert follow(bus, short.replace(" -m 'your answer here'", "")) == "alice"
     assert list(owed_hints(bus, capsys)) == ["bob"]
-    if history == "fails once":
+    if history != "readable":
         assert short == f"agenttalk reply --from carol --to-id {follow_up.id} -m 'your answer here'"
 
 
-@pytest.mark.parametrize("history", ["readable", "fails once"])
+@pytest.mark.parametrize("history", ["readable", "fails once", "misses the question"])
 def test_a_direct_follow_up_names_the_question_or_without_the_history_its_own_message(tmp_path, capsys, monkeypatch,
                                                                                        history):
     bus = setup_bus(tmp_path)
@@ -595,11 +622,11 @@ def test_a_direct_follow_up_names_the_question_or_without_the_history_its_own_me
     bus.advance_cursor("carol", bus.valid_messages()[-1].id)
     follow_up = bus.send(sender="alice", recipient="carol", kind="message", body="one more detail",
                          meta={"request_id": RID})
-    failed = fail_the_history_read_once(monkeypatch) if history == "fails once" else [True]
+    failed = disturb(monkeypatch, bus, history, question)
     short, _ = turn_commands(bus, "alice")
     monkeypatch.undo()
     assert failed
-    anchor = f"--to-id {follow_up.id if history == 'fails once' else question.id}"
+    anchor = f"--to-id {question.id if history == 'readable' else follow_up.id}"
     assert short == f"agenttalk reply --from carol {anchor} -m 'your answer here'"
     assert follow(bus, short.replace(" -m 'your answer here'", "")) == "alice"
     assert owed_hints(bus, capsys) == {}
@@ -726,3 +753,31 @@ def test_the_operator_line_for_a_direct_question_names_the_question(tmp_path, ca
     assert follow(bus, hints["alice"]) == "alice"
     assert list(owed_hints(bus, capsys)) == ["bob"]
     assert hints == {"alice": f"agenttalk reply --to-id {question.id}   # OPERATOR INPUT NEEDED — ask your human, then relay"}  # noqa: E501
+
+
+def test_a_message_without_a_question_is_answered_to_its_sender(tmp_path, capsys):
+    """Alice asked nothing under the request id, and Bob asks under it during the turn."""
+    bus = setup_bus(tmp_path)
+    note = bus.send(sender="alice", recipient="carol", kind="message", body="please answer", meta={"request_id": RID})
+    short, _ = turn_commands(bus, "alice", during=lambda: ask(bus, "bob", "direct"))
+    assert follow(bus, short.replace(" -m 'your answer here'", "")) == "alice"
+    assert list(owed_hints(bus, capsys)) == ["bob"]
+    assert short == f"agenttalk reply --from carol --to-id {note.id} -m 'your answer here'"
+
+
+@pytest.mark.parametrize("follow_up", [False, True], ids=["opener", "follow-up"])
+@pytest.mark.parametrize("kind, response", [
+    ("task", "--kind task-response --meta status=done"),
+    ("review-request", "--kind review-result --meta status=rejected"),
+    ("proposal", "--kind proposal-response --meta status=accepted"),
+])
+def test_the_command_for_other_work_names_its_message_and_closes_the_request(tmp_path, kind, response, follow_up):
+    bus = setup_bus(tmp_path)
+    inbound = bus.send(sender="alice", recipient="carol", kind=kind, body="work", meta={"request_id": RID})
+    if follow_up:
+        bus.advance_cursor("carol", inbound.id)
+        inbound = bus.send(sender="alice", recipient="carol", kind="message", body="detail", meta={"request_id": RID})
+    short = turn_commands(bus, "alice")[0].split(" -m ")[0]
+    assert short.split(" --kind ")[0] == f"agenttalk reply --from carol --to-id {inbound.id}"
+    assert follow(bus, f"{short.split(' --kind ')[0]} {response}") == "alice"
+    assert [t.state for t in rows(bus, "carol") if t.request_id == RID] == ["closed"]
