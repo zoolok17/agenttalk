@@ -7501,10 +7501,9 @@ def _lane_quarantine_rejected_final(store, final: Path, destination: Path | None
 def _lane_file_present(path: Path) -> bool:
     """Only a definite "not there" is False; a place that cannot be checked raises."""
     try:
-        os.lstat(path)
-    except (FileNotFoundError, NotADirectoryError):
+        return _lane_entry_present(path)
+    except NotADirectoryError:
         return False
-    return True
 
 
 def _lane_recover_delivery(
@@ -7548,7 +7547,7 @@ def _lane_recover_delivery(
             raise lane_mod.LaneError(
                 f"lane changed while preparing recovery; retry{suffix}"
             )
-        if final_candidate is not None and final_candidate.exists():
+        if final_candidate is not None and _lane_file_present(final_candidate):
             # #1111: the place is saved before the file moves, so a failed save or a crash after the move cannot
             # lose it. The next try reads it from the row, or plans a new place if the file never moved.
             quarantined_final = _lane_quarantine_destination(store, final_candidate)

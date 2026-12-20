@@ -5399,6 +5399,61 @@ def test_1111_a_place_that_cannot_be_checked_is_not_called_missing(
     assert Path(recorded) == quarantined
 
 
+@pytest.mark.parametrize("move_failed_first", [True, False], ids=["after-a-failed-move", "first-try"])
+def test_1111_an_old_place_that_cannot_be_checked_is_not_called_empty(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+        move_failed_first: bool) -> None:
+    """The rejected file may still be at its old place: the lane stays as it is, with its planned place."""
+    root, store, final = _rejected_final_in_recovery(tmp_path, monkeypatch)
+    rejected = final.read_bytes()
+    if move_failed_first:
+        _fail_the_move(monkeypatch, root, final)
+    before = lanes.load_lanes(store)["lanes"]["l1"]
+    assert ("recovery_quarantined_final" in before) is move_failed_first
+    real_lstat, real_exists, denied = os.lstat, Path.exists, []
+
+    def lstat(path, **kwargs):  # noqa: ANN001, ANN003
+        # Only the command's own look is denied: the test fence looks at every file of the store too.
+        if str(path) == str(final) and sys._getframe(1).f_globals["__name__"] == cli.__name__:
+            denied.append(path)
+            raise PermissionError(errno.EACCES, "access denied", str(path))
+        return real_lstat(path, **kwargs)
+
+    def exists(path: Path, **kwargs) -> bool:  # noqa: ANN003
+        return str(path) != str(final) and real_exists(path, **kwargs)  # Python 3.14: access denied is False
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "lstat", lstat)
+        patch.setattr(Path, "exists", exists)
+        capsys.readouterr()
+        assert _run_raw(_RECOVER_L1, root) == 2
+    err = capsys.readouterr().err
+    assert denied and "access denied" in err and "was not found" not in err
+    assert lanes.load_lanes(store)["lanes"]["l1"] == before
+    assert final.read_bytes() == rejected and _quarantined(store) == []
+
+    assert _run_raw(_RECOVER_L1, root) == 0
+    [quarantined] = _quarantined(store)
+    recorded = lanes.load_lanes(store)["lanes"]["l1"]["delivery_recovery"]["quarantined_final"]
+    assert Path(recorded) == quarantined and quarantined.read_bytes() == rejected
+
+
+def test_1111_a_damaged_old_place_that_no_file_can_have_is_refused_in_words(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    root, store, final = _rejected_final_in_recovery(tmp_path, monkeypatch)
+    data = lanes.load_lanes(store)
+    row = data["lanes"]["l1"]
+    for key in ("publish_pending", "delivery_transaction_id"):
+        del row[key]
+    row["delivery_artifact"] = str(final.with_name("l1\0.json"))
+    lanes.save_lanes(store, data)
+
+    capsys.readouterr()
+    assert _run_raw(_RECOVER_L1, root) == 2
+    assert "agenttalk lane recover: " in capsys.readouterr().err
+    assert lanes.load_lanes(store)["lanes"]["l1"] == row
+
+
 def _deep_lane_repo(tmp_path: Path, final_length: int, lane_id: str) -> tuple[Path, str]:
     """A repo in a folder deep enough that lane_id's delivery records have final_length characters."""
     record_name_length = len(lane_id) + 51
