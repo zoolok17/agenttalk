@@ -2047,6 +2047,9 @@ class Store:
                     try:
                         fd, _identity = _open_existing_lock_file(guard, os.O_RDWR | getattr(os, "O_BINARY", 0))
                     except FileNotFoundError:
+                        if time.monotonic() >= deadline:
+                            raise LockContention(f"could not acquire the generation guard for {what} at {guard}",
+                                                 what=what, lock_file=guard.name) from None
                         continue
                 except PermissionError:
                     if time.monotonic() >= deadline:
@@ -2054,7 +2057,7 @@ class Store:
                             f"could not open the generation guard for {what} "
                             f"at {guard}"
                         ) from None
-                    time.sleep(poll)
+                    time.sleep(min(poll, max(0.0, deadline - time.monotonic())))
             _ensure_lock_byte(fd)
             guard_identity = os.fstat(fd)
             _validate_lock_file_stat(guard, guard_identity)
@@ -2076,7 +2079,7 @@ class Store:
                 delay = poll
                 if what == "retirement/message publication":
                     delay = max(0.001, 0.04 * (1 - (time.monotonic() - began) / 5))
-                time.sleep(delay)
+                time.sleep(min(delay, max(0.0, deadline - time.monotonic())))
             acquired = True
             current_guard = os.lstat(guard)
             _validate_lock_file_stat(guard, current_guard)
@@ -2264,7 +2267,7 @@ class Store:
                     self._release_owned_marker(
                         lock,
                         identity,
-                        deadline=max(deadline, time.monotonic() + timeout),
+                        deadline=_lock_deadline(timeout),
                         poll=poll,
                         what=what,
                     )
@@ -2277,6 +2280,7 @@ class Store:
                     # process removes it on its next acquisition of this lock or
                     # its next complete_stranded_lock_releases() sweep.
                     _remember_stranded_marker(lock, identity, owned_generation)
+                    logger.warning("Could not release lock %s owned by PID %s; marker left behind", lock, os.getpid())
 
     def _release_owned_marker(
         self,
@@ -2294,6 +2298,7 @@ class Store:
             what=what,
         ):
             last_error: OSError | None = None
+            deadline = _lock_deadline(1.0)
             for _ in range(100):
                 try:
                     current = os.lstat(lock)
@@ -2309,11 +2314,15 @@ class Store:
                     break
                 except PermissionError as exc:
                     last_error = exc
-                    time.sleep(0.01)
+                    if time.monotonic() >= deadline:
+                        break
+                    time.sleep(min(0.01, max(0.0, deadline - time.monotonic())))
                 except OSError as exc:
                     last_error = exc
                     break
             if last_error is not None:
+                if isinstance(last_error, PermissionError):
+                    logger.warning("Could not release lock %s owned by PID %s; marker left behind", lock, os.getpid())
                 raise OSError(
                     f"could not release the {what} at {lock}: {last_error}"
                 ) from last_error
