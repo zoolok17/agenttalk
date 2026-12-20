@@ -7498,8 +7498,18 @@ def _lane_quarantine_rejected_final(store, final: Path, destination: Path | None
     return destination
 
 
+def _lane_file_present(path: Path) -> bool:
+    """Only a definite "not there" is False; a place that cannot be checked raises."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True
+
+
 def _lane_recover_delivery(
-        store, lane_id: str, *, reason: str) -> tuple[str, list[str]]:
+        store, lane_id: str, *, reason: str) -> tuple[str, list[str], str | None]:
+    """The outcome, the conflicting lanes and, when the rejected final was not found, where it was sought."""
     with store._config_lock():
         data = lane_mod.load_lanes(store)
         lane = (data.get("lanes") or {}).get(lane_id)
@@ -7523,7 +7533,7 @@ def _lane_recover_delivery(
         except lane_mod.LaneError:
             final = None
         if final is not None:
-            return "committed", []
+            return "committed", [], None
     restored = _lane_recovery_active_snapshot(observed)
     with store._config_lock():
         data = lane_mod.load_lanes(store)
@@ -7545,6 +7555,13 @@ def _lane_recover_delivery(
             current["recovery_quarantined_final"] = str(quarantined_final)
             lane_mod.save_lanes(store, data)
             _lane_quarantine_rejected_final(store, final_candidate, quarantined_final)
+        # A saved place can be a plan whose move failed: it counts only when the file is there.
+        quarantine_record = quarantined_final or observed.get("recovery_quarantined_final")
+        missing = None
+        if quarantine_record is not None and not _lane_file_present(Path(str(quarantine_record))):
+            missing = (f"it is neither at its old place ({pc.line(str(final_candidate or 'unknown'))}) "
+                       f"nor at the planned quarantine place ({pc.line(str(quarantine_record))})")
+            quarantine_record = None
         conflicts = lane_mod.reservation_conflicts(data, restored, exclude=lane_id)
         if conflicts:
             hold = {
@@ -7560,18 +7577,17 @@ def _lane_recover_delivery(
                 marker["terminal_hold"] = hold
                 current["publish_pending"] = marker
             lane_mod.save_lanes(store, data)
-            return "held", conflicts
+            return "held", conflicts, missing
         restored["delivery_recovery"] = {
             "at": _iso_now(),
             "reason": reason,
             "transaction_id": observed.get("delivery_transaction_id"),
         }
-        quarantine_record = quarantined_final or observed.get("recovery_quarantined_final")
         if quarantine_record is not None:
             restored["delivery_recovery"]["quarantined_final"] = str(quarantine_record)
         data["lanes"][lane_id] = restored
         lane_mod.save_lanes(store, data)
-    return "restored", []
+    return "restored", [], missing
 
 
 def _lane_finalize_delivery(store, lane_id: str) -> tuple[Path, bool, str]:
@@ -8391,12 +8407,17 @@ def _cmd_lane(args: argparse.Namespace) -> int:
             with store._exclusive_lock(
                     _lane_transaction_lock_path(store, lane_id),
                     what=f"lane {lane_id} delivery transaction lock"):
-                outcome, conflicts = _lane_recover_delivery(
+                outcome, conflicts, missing = _lane_recover_delivery(
                     store, lane_id, reason=args.reason,
                 )
         except (OSError, TimeoutError, lane_mod.LaneError) as exc:
             sys.stderr.write(f"agenttalk lane recover: {exc}\n")
             return 2
+        if missing is not None:
+            sys.stderr.write(
+                f"agenttalk lane recover: the rejected delivery file of lane {lane_id} was not found: {missing}. "
+                "Somebody may have moved or deleted it.\n"
+            )
         if outcome == "committed":
             if _lane_committed_delivery_unlocatable(store, lane_id):
                 sys.stderr.write(
@@ -8418,7 +8439,8 @@ def _cmd_lane(args: argparse.Namespace) -> int:
             )
             return 3
         print(
-            f"recovered lane {lane_id} to ACTIVE for fresh evaluation; "
+            f"recovered lane {lane_id} to ACTIVE for fresh evaluation"
+            f"{', but its rejected delivery file was not found' if missing is not None else ''}; "
             "orphaned prepared evidence remains nonconsumable"
         )
         return 0
