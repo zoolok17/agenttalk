@@ -63,6 +63,12 @@ async function untilAnsweredOrTimedOut(start, deadline, ms) {
   }
 }
 
+// A slow first answer makes the adapter ask again (each request is capped at PER_REQUEST_CAP_MS). The repeated
+// /json/version reads are retries of one read, so they count once; any other request still has to match exactly.
+function withoutRetriedVersionReads(paths) {
+  return paths.filter((p, i) => !(p[1] === '/json/version' && i > 0 && paths[i - 1][1] === '/json/version'));
+}
+
 for (const own of [false, true]) {
   test(own ? 'D2/D4: own endpoint, real activation and HTTP errors' : 'D1: another browser is refused before page lookup', async () => {
     const paths = [];
@@ -91,13 +97,13 @@ for (const own of [false, true]) {
       }), deadline, BEHAVIOUR_LIMIT_MS);
       if (!own) {
         await assert.rejects(() => start, NotThisBrowserError);
-        assert.deepEqual(paths, [['GET', '/json/version']]);
+        assert.deepEqual(withoutRetriedVersionReads(paths), [['GET', '/json/version']]);
       } else {
         const session = await start;
         assert.equal(session.base, `http://127.0.0.1:${port}`);
         assert.deepEqual(session.page, page);
         await session.activate(page.id);
-        assert.deepEqual(paths, [['GET', '/json/version'], ['GET', '/json/list'], ['GET', '/json/activate/own-page']]);
+        assert.deepEqual(withoutRetriedVersionReads(paths), [['GET', '/json/version'], ['GET', '/json/list'], ['GET', '/json/activate/own-page']]);
         activationStatus = 404;
         await assert.rejects(() => session.activate(page.id), /could not activate the browser target: http 404 activation body/);
       }

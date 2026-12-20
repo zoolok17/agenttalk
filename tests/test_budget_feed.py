@@ -456,7 +456,8 @@ def test_hard_deadline_stops_worker_holding_read_lock(ledger, tmp_path, monkeypa
         while not ready.exists() and time.monotonic() < deadline:
             threading.Event().wait(0.005)
         assert ready.exists()
-        writer_thread = threading.Thread(target=write_during_read)
+        # Daemon: a writer that never finishes must fail this test, not keep Python alive after it.
+        writer_thread = threading.Thread(target=write_during_read, daemon=True)
         writer_thread.start()
         assert writer_started.wait(5)
         # Reuse a real already-started child to make the held-lock case deterministic.
