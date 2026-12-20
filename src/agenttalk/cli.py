@@ -22,6 +22,7 @@ import traceback
 import unicodedata
 import uuid
 import webbrowser
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, DecimalException
 from fractions import Fraction
@@ -13205,15 +13206,23 @@ def cmd_sync(args: argparse.Namespace) -> int:
     # another message (which would invite ping-pong).
     _owe = {"owed-inbound": "you", "reply-waiting": "read", "open-outbound": "peer"}
 
+    askers = Counter(t.request_id for t in rows if t.role == "responder")  # one row for each sender who asked
+
+    def _reply(t) -> str:
+        if askers[t.request_id] == 1:
+            return pc.cmd("agenttalk reply --to-request {r}", r=t.request_id, lookup=_THREAD_LOOKUP)
+        # --to-request answers the latest of several askers (#1122), so name this sender's own question.
+        question = next(m for m in reversed(by_rid[t.request_id])
+                        if m.kind == "question" and m.sender == t.opener_sender and m.recipient == agent)
+        return pc.cmd("agenttalk reply --to-id {m}", m=question.id, lookup=_THREAD_LOOKUP)
+
     def _hint(t) -> str:
         if t.needs_operator and t.operator_state == "pending" and t.state == "owed-inbound":
-            return (pc.cmd("agenttalk reply --to-request {r}", r=t.request_id, lookup=_THREAD_LOOKUP)
-                    + "   # OPERATOR INPUT NEEDED — ask your human, then relay")
+            return _reply(t) + "   # OPERATOR INPUT NEEDED — ask your human, then relay"
         if t.state == "reply-waiting":
             return pc.cmd("agenttalk drain --for {n}", n=agent) + "   # a reply landed — read it first"
         if t.state == "owed-inbound":
-            return (pc.cmd("agenttalk reply --to-request {r}", r=t.request_id, lookup=_THREAD_LOOKUP)
-                    + "   # you owe a response")
+            return _reply(t) + "   # you owe a response"
         if t.state == "open-outbound":
             return (pc.cmd("agenttalk wait --to-request {r}", r=t.request_id, lookup=_THREAD_LOOKUP)
                     + f"    # awaiting {pc.line(t.peer)}")

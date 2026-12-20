@@ -3,6 +3,7 @@
 from dataclasses import replace
 from datetime import datetime, timezone
 import json
+import shlex
 import time
 
 import pytest
@@ -233,3 +234,53 @@ def test_manual_close_hook_does_not_close_inbound_after_boundary(tmp_path):
     ledger = json.loads((bus.state_dir / "owed-action" / "ledger.json").read_text(encoding="utf-8"))
     closed = [e["data"]["inbound_id"] for e in ledger["transitions"] if e["transition"] == "MANUAL_CLOSE"]
     assert closed and later.id not in closed
+
+
+def owed_hints(bus, capsys):
+    """The reply hint of each question that Carol still owes, by asker, the same in both outputs of ``sync``."""
+    capsys.readouterr()
+    assert run(bus, "sync", "--for", "carol", "--json") == 0
+    found = json.loads(capsys.readouterr().out)["threads"]
+    hints = {t["peer"]: t["hint"] for t in found if t["state"] == "owed-inbound"}
+    assert run(bus, "sync", "--for", "carol") == 0
+    shown = capsys.readouterr().out
+    assert all(f"-> {hint}\n" in shown for hint in hints.values())
+    return hints
+
+
+def follow(bus, hint):
+    """Run the printed command as Carol, and return who got the answer."""
+    program, *command = shlex.split(hint, comments=True)
+    assert program == "agenttalk" and run(bus, *command, "-m", "answer", "--quiet") == 0
+    return bus.valid_messages()[-1].recipient
+
+
+@pytest.mark.parametrize("order", [("alice", "bob"), ("bob", "alice")])
+def test_each_owed_row_has_a_hint_that_answers_its_own_sender(tmp_path, capsys, monkeypatch, order):
+    monkeypatch.setenv("AGENTTALK_SELF", "carol")
+    bus = setup_bus(tmp_path)
+    broadcast(bus, "alice")
+    broadcast(bus, "bob")
+    hints = owed_hints(bus, capsys)
+    assert set(hints) == {"alice", "bob"}
+    assert [follow(bus, hints[sender]) for sender in order] == list(order)
+    assert owed_hints(bus, capsys) == {}
+
+
+def test_the_hint_still_names_the_sender_when_the_later_question_is_answered(tmp_path, capsys, monkeypatch):
+    """``reply --to-request`` goes to the latest asker, also when only the older question is still open."""
+    monkeypatch.setenv("AGENTTALK_SELF", "carol")
+    bus = setup_bus(tmp_path)
+    broadcast(bus, "alice")
+    broadcast(bus, "bob")
+    assert answer(bus).recipient == "bob"
+    hints = owed_hints(bus, capsys)
+    assert list(hints) == ["alice"] and follow(bus, hints["alice"]) == "alice"
+    assert owed_hints(bus, capsys) == {}
+
+
+def test_the_hint_for_one_sender_is_unchanged(tmp_path, capsys):
+    bus = setup_bus(tmp_path)
+    broadcast(bus, "alice")
+    broadcast(bus, "alice")  # asked twice, still one sender and one row
+    assert owed_hints(bus, capsys) == {"alice": f"agenttalk reply --to-request {RID}   # you owe a response"}
