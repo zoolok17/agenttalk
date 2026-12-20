@@ -85,7 +85,7 @@ already holding a store lock keeps one wait.
 A wrapper answer waits for `state/operation-publication.lock` in the same way; a
 compaction batch and a compliance notice keep one wait there. A caller that stops a
 child process at a fixed time sets `AGENTTALK_LOCK_WAIT_UNTIL` (seconds since 1970) for
-it, and no wait for a store lock in that process goes past it.
+it. Deliberate waits to take or release a store lock in that process stop at that time; slow filesystem calls can still take longer. If release cannot retake its guard in time, it logs the marker path and owner and leaves the marker for later cleanup.
 There is no queue, so with eight senders that never pause and very slow turns, a send can still give up.
 Wrapper operation sends and compaction batches can
 also fail when releasing their deleted `state/operation-publication.lock` marker.
