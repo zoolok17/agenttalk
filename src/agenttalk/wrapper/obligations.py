@@ -2052,19 +2052,12 @@ class DetectionCommitGate:
 
     def _pre_read_replay(self):
         try:
+            # Keep the earlier fingerprints so refresh can reread files that
+            # changed during the scan without discarding the whole snapshot.
             fingerprints = self.store._message_file_fingerprints()
             snapshot = self.store.valid_messages()
             raw = getattr(snapshot, "raw_scan", None)
             if raw is None:
-                return None
-            rows, failures = raw
-            scanned = {path for _, path in rows} | {path for path, _, _ in failures}
-            if (
-                fingerprints != self.store._message_file_fingerprints()
-                or any(value is None for value in fingerprints.values())
-                or scanned != set(fingerprints)
-                or any(reason.startswith("cannot read file:") for _, _, reason in failures)
-            ):
                 return None
             return snapshot, fingerprints
         except (OSError, ValueError, TimeoutError, RuntimeError):

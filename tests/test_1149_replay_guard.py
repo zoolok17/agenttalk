@@ -43,7 +43,7 @@ def test_landed_replay_reads_old_files_before_publication_lock(tmp_path, monkeyp
 
 
 @pytest.mark.parametrize("damage", ["changed", "unreadable"])
-def test_unstable_pre_read_uses_the_full_guarded_read(tmp_path, monkeypatch, damage):
+def test_unstable_pre_read_refreshes_without_full_guarded_read(tmp_path, monkeypatch, damage):
     store = Store(tmp_path)
     store.init(["alpha", "beta"])
     message = store.send(sender="alpha", recipient="beta", body="hello")
@@ -71,7 +71,118 @@ def test_unstable_pre_read_uses_the_full_guarded_read(tmp_path, monkeypatch, dam
     monkeypatch.setattr(Path, "read_text", read)
     monkeypatch.setattr(Store, "valid_messages", valid)
     gate.resolve_landed_response({})
-    assert len(valid_calls) >= 2
+    assert len(valid_calls) == 1
+
+
+def test_message_arriving_during_pre_read_opens_only_the_new_file(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    existing = [store.send(sender="alpha", recipient="beta", body=str(i)) for i in range(3)]
+    gate = DetectionCommitGate(store, "beta", PolicySnapshot.inactive("beta"), fence="test")
+    original_valid = Store.valid_messages
+    original_lock = Store._message_publication_lock
+    original_read = Path.read_text
+    held = False
+    injecting = False
+    new_path = None
+    opened = []
+    seen = []
+
+    def valid(self):
+        nonlocal injecting, new_path
+        result = original_valid(self)
+        if self is store and new_path is None and not injecting:
+            injecting = True
+            try:
+                message = store.send(sender="alpha", recipient="beta", body="arrived during scan")
+                new_path = store.messages_dir / f"{message.id}.json"
+            finally:
+                injecting = False
+        return result
+
+    @contextlib.contextmanager
+    def lock(self, **kwargs):
+        nonlocal held
+        with original_lock(self, **kwargs):
+            previous = held
+            held = True
+            try:
+                yield
+            finally:
+                held = previous
+
+    def read(path, *args, **kwargs):
+        if held and not injecting and path.parent == store.messages_dir and path.suffix == ".json":
+            opened.append(path)
+        return original_read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Store, "valid_messages", valid)
+    monkeypatch.setattr(Store, "_message_publication_lock", lock)
+    monkeypatch.setattr(Path, "read_text", read)
+    monkeypatch.setattr(gate, "_exact_landed_response", lambda record, messages: seen.extend(messages))
+    gate.resolve_landed_response({})
+    assert new_path is not None
+    assert opened == [new_path]
+    assert {message.id for message in seen} == {message.id for message in existing} | {new_path.stem}
+
+
+@pytest.mark.parametrize("site", ["reserve_dispatch", "record_retry_barrier"])
+def test_guarded_dispatch_replay_does_not_reopen_old_files(tmp_path, monkeypatch, site):
+    from test_owed_action_detection import _gate, _question, _record, _store
+
+    store = _store(tmp_path)
+    _question(store)
+    gate = _gate(store)
+    record = _record(store)
+    resolution = gate.admit_or_finalize(record)
+    assert resolution.key is not None
+    if site == "record_retry_barrier":
+        gate.reserve_dispatch(resolution, purpose="initial")
+        resolution = gate.resolve(record)
+    original_lock = Store._message_publication_lock
+    original_read = Path.read_text
+    original_replay = DetectionCommitGate._validated_messages
+    held = False
+    replaying = False
+    opened = []
+    replay_calls = []
+
+    @contextlib.contextmanager
+    def lock(self, **kwargs):
+        nonlocal held
+        with original_lock(self, **kwargs):
+            previous = held
+            held = True
+            try:
+                yield
+            finally:
+                held = previous
+
+    def replay(self, *args, **kwargs):
+        nonlocal replaying
+        replay_calls.append(held)
+        replaying = True
+        try:
+            return original_replay(self, *args, **kwargs)
+        finally:
+            replaying = False
+
+    def read(path, *args, **kwargs):
+        if held and replaying and path.parent == store.messages_dir and path.suffix == ".json":
+            opened.append(path)
+        return original_read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Store, "_message_publication_lock", lock)
+    monkeypatch.setattr(DetectionCommitGate, "_validated_messages", replay)
+    monkeypatch.setattr(Path, "read_text", read)
+    if site == "reserve_dispatch":
+        gate.reserve_dispatch(resolution, purpose="initial")
+    else:
+        gate.record_retry_barrier(
+            resolution.key, category="operation_infra", expected_revision=resolution.scoped_revision
+        )
+    assert replay_calls == [True]
+    assert opened == []
 
 
 def test_unchanged_fingerprint_replays_the_pre_read_copy(tmp_path, monkeypatch):
