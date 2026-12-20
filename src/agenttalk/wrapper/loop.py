@@ -825,6 +825,7 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
              cadence: Callable[[], CadenceResult] | None = None,
              guard_cadence: Callable | None = None,
              on_health_idle: Callable[..., None] | None = None,
+             on_proof_warning: Callable[[bool], None] | None = None,
              on_health_parked: Callable[[dict, str], None] | None = None,
              on_health_contention: Callable[[str], None] | None = None,
              on_contention_persisting: Callable[[dict], None] | None = None,
@@ -929,12 +930,16 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
         def report_marker_failure():
             nonlocal marker_failed
             marker_failed = True
-            if health_callback is not None:
+            if on_proof_warning is not None:
+                on_proof_warning(True)  # saves it on the current record; an idle record would hide a failed turn
+            elif health_callback is not None:
                 health_callback(warnings=["draft_proof_marker_unavailable"])
 
         def report_proof_success():
             nonlocal marker_failed
             marker_failed = False
+            if on_proof_warning is not None:
+                on_proof_warning(False)
 
         def health_with_proof_warning(**kwargs):
             if marker_failed:
@@ -946,7 +951,7 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
                     pass  # Existing zero-argument callbacks cannot accept health warnings.
             health_callback(**kwargs)
 
-        if health_callback is not None:
+        if health_callback is not None and on_proof_warning is None:
             on_health_idle = health_with_proof_warning
         drive = draft_proof.proving(store, agent, drive, report_marker_failure, report_proof_success)
         if guard_cadence is not None:

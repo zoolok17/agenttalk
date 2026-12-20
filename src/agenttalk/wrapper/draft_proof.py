@@ -252,8 +252,11 @@ def proving(store, agent: str, drive, on_marker_failure=None, on_proof_success=N
                 if changed and alone:
                     with _turn_lock:
                         if token["safe"]:
-                            with contextlib.suppress(Exception):  # no proof: those drafts go to the lead
+                            try:
                                 result = record(store, agent, changed)
+                            except Exception:  # noqa: BLE001 - no proof: those drafts go to the lead
+                                result = None
+                            with contextlib.suppress(Exception):  # advisory callbacks cannot stop the turn
                                 if result is None and on_marker_failure is not None:
                                     on_marker_failure()
                                 elif result and on_proof_success is not None:
