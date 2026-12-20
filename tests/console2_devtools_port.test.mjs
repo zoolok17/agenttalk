@@ -64,9 +64,10 @@ async function untilAnsweredOrTimedOut(start, deadline, ms) {
 }
 
 // A slow first answer makes the adapter ask again (each request is capped at PER_REQUEST_CAP_MS). The repeated
-// /json/version reads are retries of one read, so they count once; any other request still has to match exactly.
+// GET /json/version reads are retries of one read, so they count once; any other request still has to match exactly.
 function withoutRetriedVersionReads(paths) {
-  return paths.filter((p, i) => !(p[1] === '/json/version' && i > 0 && paths[i - 1][1] === '/json/version'));
+  const isVersionRead = ([method, url]) => method === 'GET' && url === '/json/version';
+  return paths.filter((p, i) => !(i > 0 && isVersionRead(p) && isVersionRead(paths[i - 1])));
 }
 
 for (const own of [false, true]) {
