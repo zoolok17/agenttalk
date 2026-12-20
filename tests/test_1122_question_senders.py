@@ -3,7 +3,9 @@
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
+import linecache
 import shlex
+import sys
 import time
 
 import pytest
@@ -549,3 +551,55 @@ def test_a_question_asked_back_is_not_another_asker(tmp_path, capsys):
     assert [sender for sender, _ in seen_by(bus, capsys, "carol")] == ["alice", "bob"]
     assert [peer for peer, _ in seen_by(bus, capsys, "bob", "opener")] == ["carol"]
     assert seen_by(bus, capsys, "bob") == []
+
+
+def fail_the_history_read_once(monkeypatch):
+    """Make the wrapper's read of the history for the question's sender fail once, as a busy disk can; the list of
+    the failed reads is returned."""
+    read, failed = Store.valid_messages, []
+
+    def valid_messages(self):
+        caller = sys._getframe(1)
+        if not failed and "active_parent_request_id" in linecache.getline(caller.f_code.co_filename, caller.f_lineno):
+            failed.append(caller.f_lineno)
+            raise OSError("the history could not be read just now")
+        return read(self)
+
+    monkeypatch.setattr(Store, "valid_messages", valid_messages)
+    return failed
+
+
+@pytest.mark.parametrize("history", ["readable", "fails once"])
+def test_a_follow_up_is_answered_to_its_sender_also_when_the_history_cannot_be_read(tmp_path, capsys, monkeypatch,
+                                                                                    history):
+    bus = setup_bus(tmp_path)
+    broadcast(bus, "alice")
+    bus.advance_cursor("carol", bus.valid_messages()[-1].id)
+    follow_up = bus.send(sender="alice", recipient="carol", kind="message", body="one more detail",
+                         meta={"request_id": RID})
+    failed = fail_the_history_read_once(monkeypatch) if history == "fails once" else [True]
+    short, _ = turn_commands(bus, "alice", during=lambda: broadcast(bus, "bob"))
+    monkeypatch.undo()
+    assert failed
+    assert follow(bus, short.replace(" -m 'your answer here'", "")) == "alice"
+    assert list(owed_hints(bus, capsys)) == ["bob"]
+    if history == "fails once":
+        assert short == f"agenttalk reply --from carol --to-id {follow_up.id} -m 'your answer here'"
+
+
+@pytest.mark.parametrize("history", ["readable", "fails once"])
+def test_a_direct_follow_up_names_its_message_only_when_the_history_cannot_be_read(tmp_path, capsys, monkeypatch,
+                                                                                   history):
+    bus = setup_bus(tmp_path)
+    bus.send(sender="alice", recipient="carol", kind="question", body="question", meta={"request_id": RID})
+    bus.advance_cursor("carol", bus.valid_messages()[-1].id)
+    follow_up = bus.send(sender="alice", recipient="carol", kind="message", body="one more detail",
+                         meta={"request_id": RID})
+    failed = fail_the_history_read_once(monkeypatch) if history == "fails once" else [True]
+    short, _ = turn_commands(bus, "alice")
+    monkeypatch.undo()
+    assert failed
+    anchor = f"--to-id {follow_up.id}" if history == "fails once" else f"--to-request {RID}"
+    assert short == f"agenttalk reply --from carol {anchor} -m 'your answer here'"
+    assert follow(bus, short.replace(" -m 'your answer here'", "")) == "alice"
+    assert owed_hints(bus, capsys) == {}
