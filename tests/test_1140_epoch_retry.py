@@ -291,3 +291,29 @@ def test_invalid_message_shape_refuses_epoch_check(bus, contents, is_barrier, as
         assert str(path) in json.loads(output)["files"]
     else:
         assert path.name in output
+
+
+@pytest.mark.parametrize("failure", ["file", "history"])
+def test_epoch_json_unreadable_keeps_stable_envelope(bus, monkeypatch, capsys, failure):
+    import json
+
+    event = barrier(bus)
+    question(bus)
+    if failure == "file":
+        path = bus.messages_dir / f"{event.id}.json"
+        block_file(monkeypatch, path)
+    else:
+        def broken(self):
+            raise OSError("whole history unavailable")
+
+        monkeypatch.setattr(Store, "_epoch_history", broken)
+    assert check(bus, "--json") == 3
+    result = json.loads(capsys.readouterr().out)
+    assert result["request_id"] == "q-1140"
+    assert result["state"] == "unreadable"
+    assert result["rescind"] is None
+    if failure == "file":
+        assert str(path) in result["files"]
+    else:
+        assert result["error"] == "whole history unavailable"
+    assert "agenttalk doctor" in result["advice"]

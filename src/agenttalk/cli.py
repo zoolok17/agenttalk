@@ -2828,14 +2828,14 @@ def cmd_check(args: argparse.Namespace) -> int:
     except OSError as error:
         if not getattr(args, "epoch", False):
             raise
-        print(json.dumps({"request_id": rid, "state": "unreadable", "error": str(error),
+        print(json.dumps({"request_id": rid, "state": "unreadable", "rescind": None, "error": str(error),
                           "advice": advice}) if args.json else
               f"unreadable history: {pc.line(str(error))}\n{advice}")
         return 3
     failures = getattr(messages, "raw_scan", ((), ()))[1] if getattr(args, "epoch", False) else ()
     unreadable = [str(path) for path, _, _ in failures]
     if unreadable:
-        print(json.dumps({"request_id": rid, "state": "unreadable", "files": unreadable,
+        print(json.dumps({"request_id": rid, "state": "unreadable", "rescind": None, "files": unreadable,
                           "advice": advice}) if args.json else
               "unreadable history: " + ", ".join(pc.line(path) for path in unreadable) + "\n" + advice)
         return 3
