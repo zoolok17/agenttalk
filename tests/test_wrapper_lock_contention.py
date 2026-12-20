@@ -394,13 +394,14 @@ def test_contention_after_child_completion_is_retried_without_redriving(
     s, m = _bus(tmp_path)
     barrier = LockBarrier(monkeypatch)
     driver = CountedDriver(on_complete=lambda: barrier.arm(
-        "operation-publication.lock", hold=BOUND + 2))
+        "operation-publication.lock", hold=2 * (BOUND + 2)))  # an attempt ends after two quiet waits (#171)
     health = Health()
     turns = _run(s, _inactive_gate(s), driver, health)
 
     assert turns == 1
     assert driver.calls == 1                            # never re-enters the paid driver
-    assert barrier.hits["operation-publication.lock"] == BOUND + 2
+    assert barrier.hits["operation-publication.lock"] == 2 * (BOUND + 2)
+    assert len(health.contended_phases()) == BOUND + 2
     assert len(_replies(s)) == 1                        # ONE publication
     assert s.cursor("beta") == m.id
     assert set(health.contended_phases()) == {loop.LOCK_CONTENTION_PHASE_PUBLICATION}
@@ -698,7 +699,7 @@ def test_ownership_loss_while_contended_stays_fatal(tmp_path, monkeypatch) -> No
 
     with pytest.raises(cli._LeadLoopLeaseLost):
         _run(s, _inactive_gate(s), driver, Health(), heartbeat=heartbeat)
-    assert stamped["n"] == 1
+    assert stamped["n"] == 2                            # after the first lost wait, which it ends, and at the backoff
     assert barrier.hits["operation-publication.lock"] == 1
     assert driver.calls == 1
     assert _replies(s) == []

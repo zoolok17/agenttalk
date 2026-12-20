@@ -70,17 +70,22 @@ through the new session and cursor writes. CLI reset first takes lane-reset (70)
 A requeue keeps its recovery decision, record writes and publication inside
 retirement (150), then publication (160); it always re-reads config there.
 Reset never takes acceptance underneath publication. The persistent publication
-mutex lives outside the folders reset clears. The census is now 227 sites,
-including 73 in `store.py`, 1 in `doctor.py` (the host check, rank 50), 6 in
+mutex lives outside the folders reset clears. The census is now 226 sites,
+including 72 in `store.py`, 1 in `doctor.py` (the host check, rank 50), 6 in
 `wrapper/unsent_drafts.py` (unsent draft state, rank 95), and 1 in
 `wrapper/draft_proof.py` (the seat's rank 210 leaf lock for reading and writing draft proof).
-The draft proof caller holds no ordered lock; all other per-file counts are unchanged.
+The draft proof caller holds no ordered lock. The count for every file is in
+`test_package_acquisition_site_inventory` (`tests/test_lock_order.py`); the total is their sum.
 
 Stop agents before reset: every sender waits for its publication hold, and a wait
 longer than 10 seconds can fail at its final publication lock. Before it, an opener waits for
 its first-number publication lock, and a send waits for retirement, for up to 60 seconds
 if other turns finish; each otherwise stops after two quiet 10-second waits. A send
 already holding a store lock keeps one wait.
+A wrapper answer waits for `state/operation-publication.lock` in the same way; a
+compaction batch and a compliance notice keep one wait there. A caller that stops a
+child process at a fixed time sets `AGENTTALK_LOCK_WAIT_UNTIL` (seconds since 1970) for
+it, and no wait for a store lock in that process goes past it.
 There is no queue, so with eight senders that never pause and very slow turns, a send can still give up.
 Wrapper operation sends and compaction batches can
 also fail when releasing their deleted `state/operation-publication.lock` marker.

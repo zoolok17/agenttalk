@@ -76,7 +76,8 @@ def test_package_acquisition_site_inventory():
     names = {"_exclusive_lock", "_retirement_lock", "_send_lock", "_message_publication_lock", "_config_lock",
              "config_lock", "_acceptance_writer_lock", "_supervisor_lifecycle_lock",
              "_powershell_selection_lock", "coverage_transaction_lock", "coverage_handoff_lock",
-             "_waiting_lock", "_awaiting_lock", "_lead_loop_lease_lock"}
+             "_waiting_lock", "_awaiting_lock", "_lead_loop_lease_lock",
+             "_operation_lock", "_operation_turn"}  # #171: the two ways to take the operation lock (rank 100)
     found = Counter()
     root = Path(module.__file__).parent
     for path in root.rglob("*.py"):
@@ -123,7 +124,7 @@ def test_package_acquisition_site_inventory():
     assert found == {
         "assurance.py": 7, "attention.py": 2, "checkpoint.py": 1, "cli.py": 35,
         "close.py": 3, "doctor.py": 1, "gates.py": 1, "knowledge.py": 2, "knowledge_pack.py": 2, "lanes.py": 1,
-        "lead_routine.py": 2, "lesson_context.py": 1, "onboarding.py": 2, "recovery.py": 1, "store.py": 73,
+        "lead_routine.py": 2, "lesson_context.py": 1, "onboarding.py": 2, "recovery.py": 1, "store.py": 72,
 
         "supervisor.py": 4, "supervisor_lifecycle.py": 14, "work_board_facts.py": 2, "worktree_release.py": 1,
         # Unsent draft state is protected by the rank 95 lock at six sites.

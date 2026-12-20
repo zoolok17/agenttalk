@@ -14,6 +14,7 @@ import math
 import os
 # Dispatch argv uses a pinned interpreter and never invokes a shell.
 import subprocess  # nosec B404
+import time
 import uuid
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -27,6 +28,7 @@ from agenttalk._atomic import write_text as _atomic_write_text
 from agenttalk.interpreter_path import launch_path
 from agenttalk.store import (
     CONTROL_KINDS,
+    LOCK_WAIT_UNTIL_ENV,
     OPENER_KINDS,
     PROC_DEAD,
     LockContention,
@@ -63,6 +65,8 @@ MAX_DISPATCH_RESERVED_COST = 100.0
 MAX_CONCURRENT_PAID_DISPATCHES = 1
 MAX_OPERATION_INFRA_ATTEMPTS = 16
 MAX_OPERATION_INFRA_SECONDS = 900.0
+_CAPTURED_RETRY_SECONDS = 30.0  # then the process that retries a captured answer is stopped
+_CAPTURED_RETRY_PUBLISH_SECONDS = 10.0  # kept free of lock waits: publishing took 7 to 12 s in a store of 20,000
 MAX_FINALIZATION_MISSES = 12
 MAX_FINALIZATION_SECONDS = 900.0
 MAX_DEFERRAL_SECONDS = 3600.0
@@ -4688,6 +4692,7 @@ class DetectionCommitGate:
                 meta=meta,
                 operation_nonce=nonce,
                 operation_digest=digest,
+                _single_wait=True,  # a notice, as for the others (#171): it must not age the heartbeat
             )
         except (OSError, TimeoutError, ValueError):
             return False
@@ -5000,18 +5005,22 @@ class DetectionCommitGate:
                 "--file",
                 str(resolved),
             ]
-        completed = subprocess.run(  # noqa: S603  # nosec B603
-            argv,
-            cwd=self.store.root,
-            env=os.environ.copy(),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=30.0,
-            check=False,
-            shell=False,
-        )
+        wait_until = time.time() + _CAPTURED_RETRY_SECONDS - _CAPTURED_RETRY_PUBLISH_SECONDS
+        try:
+            completed = subprocess.run(  # noqa: S603  # nosec B603
+                argv,
+                cwd=self.store.root,
+                env={**os.environ, LOCK_WAIT_UNTIL_ENV: repr(wait_until)},
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=_CAPTURED_RETRY_SECONDS,
+                check=False,
+                shell=False,
+            )
+        except subprocess.TimeoutExpired:
+            return False  # one failed try: the same operation is tried again, and a published one is found
         return completed.returncode == 0
 
     def record_retry_barrier(
