@@ -1,0 +1,1 @@
+- **Wait between automatic cleanup attempts when a message file is damaged (#1160).** Cleanup reports the problem once and waits for the configured interval before trying again. Pruning invalid files or running cleanup by hand allows an immediate retry.

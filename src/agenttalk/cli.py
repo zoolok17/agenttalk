@@ -1590,6 +1590,13 @@ def _run_compaction(store: Store, cfg: dict, *, keep_count: int,
             "components": components, "archived": records, "reason": reason, "files": files}
 
 
+def _clear_compact_wait(store: Store) -> None:
+    try:
+        os.utime(store.state_dir / "compact.json", (0, 0))
+    except OSError:
+        pass
+
+
 def _maybe_auto_compact(store: Store, *, now_epoch: float) -> None:
     """Opportunistic compaction at wait-arm: OFF by default, only above the
     threshold, throttled, and totally fail-safe — it must NEVER raise into the
@@ -1601,12 +1608,14 @@ def _maybe_auto_compact(store: Store, *, now_epoch: float) -> None:
             return
         if store.live_message_count() <= int(cc["trigger_threshold"]):
             return
-        stamp = store.read_compact_stamp()
-        if stamp is not None:
-            last = stamp.get("at_epoch")
-            if (isinstance(last, (int, float))
-                    and now_epoch - last < float(cc["min_interval_seconds"])):
-                return
+        # Keep the last completed run in the contents; mtime throttles attempts.
+        stamp_path = store.state_dir / "compact.json"
+        try:
+            last = stamp_path.stat().st_mtime
+        except FileNotFoundError:
+            last = 0
+        if last and now_epoch - last < float(cc["min_interval_seconds"]):
+            return
         keep_count = _keep_count_setting(cc["keep_count"])
         if keep_count is None:  # an unusable saved count keeps everything
             return
@@ -1615,6 +1624,9 @@ def _maybe_auto_compact(store: Store, *, now_epoch: float) -> None:
                               dry_run=False)
         if res["reason"]:
             sys.stderr.write(f"agenttalk: auto-compacted {len(res['archived'])} message(s); {res['reason']}\n")
+            if not stamp_path.exists():
+                store.write_compact_stamp({})
+            os.utime(stamp_path, (now_epoch, now_epoch))
         elif res["archived"]:
             sys.stderr.write(
                 f"agenttalk: auto-compacted {len(res['archived'])} message(s) "
@@ -1643,6 +1655,7 @@ def cmd_compact(args: argparse.Namespace) -> int:
                 else float(cc["keep_age_days"]))
     res = _run_compaction(store, cfg, keep_count=keep_count,
                           keep_age_days=keep_age, dry_run=args.dry_run)
+    _clear_compact_wait(store)
     n = len(res["archived"])
     if args.json:
         print(json.dumps({
@@ -10189,6 +10202,8 @@ def cmd_prune(args: argparse.Namespace) -> int:
         )
         return 2
     records = store.quarantine_invalid(dry_run=args.dry_run)
+    if not args.dry_run:
+        _clear_compact_wait(store)
     if args.json:
         print(json.dumps({
             "selected": records,

@@ -8134,7 +8134,7 @@ class Store:
             data = json.loads(p.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, ValueError, OSError):
             return None
-        return data if isinstance(data, dict) else None
+        return data if isinstance(data, dict) and data else None
 
     def write_compact_stamp(self, payload: dict) -> None:
         """Best-effort throttle/audit stamp for the last compaction run."""
