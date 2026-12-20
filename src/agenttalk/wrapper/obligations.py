@@ -1185,10 +1185,11 @@ class DetectionCommitGate:
         inbound_id = record.get("id")
         if not isinstance(inbound_id, str):
             return None
+        pre_read = self._pre_read_replay()
         with ExitStack() as locks:
             locks.enter_context(self.store._message_publication_lock())
             try:
-                messages, _ = self._validated_messages()
+                messages, _ = self._validated_messages(pre_read)
             except LedgerUnreadable as exc:
                 return Resolution(ResolverState.BLOCKED, str(exc))
             observed_policy = self._current_policy()
@@ -2049,10 +2050,48 @@ class DetectionCommitGate:
                 self._write(ledger)
             return ledger
 
-    def _validated_messages(self) -> tuple[list[Message], dict]:
+    def _pre_read_replay(self):
         try:
-            messages = self.store.publication_ordered_messages()
-            invalid_records = self.store.list_invalid_messages()
+            fingerprints = self.store._message_file_fingerprints()
+            snapshot = self.store.valid_messages()
+            raw = getattr(snapshot, "raw_scan", None)
+            if raw is None:
+                return None
+            rows, failures = raw
+            scanned = {path for _, path in rows} | {path for path, _, _ in failures}
+            if (
+                fingerprints != self.store._message_file_fingerprints()
+                or any(value is None for value in fingerprints.values())
+                or scanned != set(fingerprints)
+                or any(reason.startswith("cannot read file:") for _, _, reason in failures)
+            ):
+                return None
+            return snapshot, fingerprints
+        except (OSError, ValueError, TimeoutError, RuntimeError):
+            return None
+
+    def _refresh_replay(self, pre_read, *, include_invalid=True):
+        if pre_read is not None:
+            try:
+                refreshed = self.store._hook_snapshot(*pre_read, None)
+                if refreshed is not None:
+                    messages, _, raw = refreshed
+                    if not any(reason.startswith("cannot read file:") for _, _, reason in raw[1]):
+                        invalid = self.store._invalid_file_entries(scan_result=raw) if include_invalid else []
+                        return self.store.publication_ordered_messages(messages), [
+                            (ident, reason) for _, ident, reason in invalid
+                        ]
+            except (OSError, ValueError, TimeoutError, RuntimeError):
+                pass
+        return self.store.publication_ordered_messages(), self.store.list_invalid_messages() if include_invalid else []
+
+    def _validated_messages(self, pre_read=None) -> tuple[list[Message], dict]:
+        try:
+            if pre_read is None:
+                messages = self.store.publication_ordered_messages()
+                invalid_records = self.store.list_invalid_messages()
+            else:
+                messages, invalid_records = self._refresh_replay(pre_read)
         except (OSError, ValueError, TimeoutError, RuntimeError) as exc:
             observed_at = self.now()
             failure = LedgerUnreadable("validated bus replay unavailable")
@@ -2415,9 +2454,13 @@ class DetectionCommitGate:
 
     def resolve_landed_response(self, record: dict) -> LandedResponseResult:
         """Return strict bus proof without consulting policy or creating a claim."""
+        pre_read = self._pre_read_replay()
         try:
             with self.store._message_publication_lock():
-                messages = self.store.publication_ordered_messages()
+                if pre_read is None:
+                    messages = self.store.publication_ordered_messages()
+                else:
+                    messages, _ = self._refresh_replay(pre_read, include_invalid=False)
         except LockContention:
             return LandedResponseResult(unavailable_reason=LANDED_REPLAY_CONTENDED)
         except (OSError, ValueError, TimeoutError, RuntimeError):
@@ -2778,13 +2821,14 @@ class DetectionCommitGate:
         ):
             return resolution
         key = resolution.key
+        pre_read = self._pre_read_replay()
         with ExitStack() as locks:
             # Canonical publication and this projection/classification share an
             # ordering domain. If a bus record already landed but its eager
             # projection hook failed or is waiting, replay it before the CAS.
             locks.enter_context(self.store._message_publication_lock())
             try:
-                messages, _ = self._validated_messages()
+                messages, _ = self._validated_messages(pre_read)
             except LedgerUnreadable as exc:
                 return Resolution(ResolverState.BLOCKED, str(exc), key)
             locks.enter_context(
@@ -2967,10 +3011,11 @@ class DetectionCommitGate:
         if resolution.state != ResolverState.OWED_UNSATISFIED or resolution.key is None:
             return resolution
         key = resolution.key
+        pre_read = self._pre_read_replay()
         with ExitStack() as locks:
             locks.enter_context(self.store._message_publication_lock())
             try:
-                messages, _ = self._validated_messages()
+                messages, _ = self._validated_messages(pre_read)
             except LedgerUnreadable as exc:
                 return Resolution(ResolverState.BLOCKED, str(exc), key)
             locks.enter_context(
@@ -4122,12 +4167,13 @@ class DetectionCommitGate:
         )
         key = resolution.key
         permit: DispatchPermit
+        pre_read = self._pre_read_replay()
         with ExitStack() as locks:
             # Hold final message publication across replay synchronization and
             # reservation CAS. A canonically published terminal can never be
             # hidden merely because its eager projection hook failed or waited.
             locks.enter_context(self.store._message_publication_lock())
-            self._validated_messages()
+            self._validated_messages(pre_read)
             locks.enter_context(
                 self.store._exclusive_lock(
                     self.path.with_suffix(".lock"),
@@ -5037,9 +5083,10 @@ class DetectionCommitGate:
         # Store.send() holds this same publication lock through its eager ledger
         # hook.  Taking it before replay closes the terminal-append versus retry
         # reservation window without inverting the publication -> ledger order.
+        pre_read = self._pre_read_replay()
         with self.store._message_publication_lock():
             try:
-                self._validated_messages()
+                self._validated_messages(pre_read)
             except LedgerUnreadable:
                 return False
             with self.store._exclusive_lock(
@@ -5311,10 +5358,11 @@ class DetectionCommitGate:
         durable operation proof.
         """
         proof: dict | None = None
+        pre_read = self._pre_read_replay()
         with ExitStack() as locks:
             locks.enter_context(self.store._message_publication_lock())
             try:
-                messages, _ = self._validated_messages()
+                messages, _ = self._validated_messages(pre_read)
             except LedgerUnreadable as exc:
                 if _is_contention(exc):
                     # #154: contention is not an unavailable proof: same state,
@@ -5770,9 +5818,10 @@ class DetectionCommitGate:
             raise GateError("no-admission authority requires an exact inbound")
         terminal_replay: Resolution | None = None
         terminal_has_started_work = False
+        pre_read = self._pre_read_replay()
         with self.store._message_publication_lock():
             try:
-                messages, _ = self._validated_messages()
+                messages, _ = self._validated_messages(pre_read)
             except LedgerUnreadable as exc:
                 return Resolution(ResolverState.BLOCKED, str(exc))
             inbound = self._record_message(record, messages)
@@ -5927,9 +5976,10 @@ class DetectionCommitGate:
             raise GateError("no-admission drive requires an exact inbound")
         terminal_replay: Resolution | None = None
         terminal_has_started_work = False
+        pre_read = self._pre_read_replay()
         with self.store._message_publication_lock():
             try:
-                messages, _ = self._validated_messages()
+                messages, _ = self._validated_messages(pre_read)
             except LedgerUnreadable as exc:
                 return Resolution(ResolverState.BLOCKED, str(exc))
             inbound = self._record_message(record, messages)
@@ -6099,8 +6149,9 @@ class DetectionCommitGate:
                 landed_evidence_id=proof.evidence_id,
             )
         try:
+            pre_read = self._pre_read_replay()
             with self.store._message_publication_lock():
-                messages, ledger = self._validated_messages()
+                messages, ledger = self._validated_messages(pre_read)
         except (LockContention, LedgerContended):
             return Resolution(ResolverState.INDETERMINATE, LANDED_RETENTION_CONTENDED)
         except (OSError, ValueError, TimeoutError, RuntimeError):
@@ -6216,10 +6267,11 @@ class DetectionCommitGate:
         inbound_id = record.get("id")
         if not isinstance(inbound_id, str):
             raise GateError("no-admission success requires an exact inbound")
+        pre_read = self._pre_read_replay()
         with ExitStack() as locks:
             locks.enter_context(self.store._message_publication_lock())
             try:
-                messages, _ = self._validated_messages()
+                messages, _ = self._validated_messages(pre_read)
             except LedgerUnreadable as exc:
                 return Resolution(ResolverState.BLOCKED, str(exc))
             current_policy = self._current_policy()
@@ -7446,9 +7498,10 @@ class DetectionCommitGate:
         scoped_revision = expected_revision
         canonical_reason = reason
         failure_sequence: int | None = None
+        pre_read = self._pre_read_replay()
         with ExitStack() as locks:
             locks.enter_context(self.store._message_publication_lock())
-            messages, _ = self._validated_messages()
+            messages, _ = self._validated_messages(pre_read)
             locks.enter_context(
                 self.store._exclusive_lock(
                     self.path.with_suffix(".lock"), timeout=10.0,
@@ -7954,9 +8007,10 @@ class DetectionCommitGate:
                 raise StaleRevision("roster changed before operator resolution")
             if actor not in roster["authorized_liaisons"]:
                 raise PermissionError("actor is not an event-time authorized liaison or lead")
+            pre_read = self._pre_read_replay()
             with ExitStack() as locks:
                 locks.enter_context(self.store._message_publication_lock())
-                messages, _ = self._validated_messages()
+                messages, _ = self._validated_messages(pre_read)
                 canonical = self._record_message(record, messages)
                 if canonical is None or any((
                     canonical.sender != key.requester,
@@ -8106,9 +8160,10 @@ class DetectionCommitGate:
                 and destination_policy.agent not in {None, destination}
             ):
                 raise GateError("transfer destination policy is bound to another agent")
+            pre_read = self._pre_read_replay()
             with ExitStack() as locks:
                 locks.enter_context(self.store._message_publication_lock())
-                messages, projected = self._validated_messages()
+                messages, projected = self._validated_messages(pre_read)
                 canonical_source = self._record_message(record, messages)
                 source_meta = (
                     canonical_source.meta
