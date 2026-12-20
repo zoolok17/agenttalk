@@ -4232,6 +4232,7 @@ class Store:
         _reask_audience: list[str] | None = None,
         _broadcast_copy: bool = False,  # set by `agenttalk broadcast` only: a caller can write any broadcast_id
         _single_wait: bool = False,
+        _on_history: Callable[[list[Message]], None] | None = None,  # gets the history read before the lock, for advice
     ) -> Message:
         if not self.initialized():
             raise FileNotFoundError("agenttalk not initialized; run `agenttalk init`.")
@@ -4260,6 +4261,7 @@ class Store:
                     _reask_audience=_reask_audience,
                     _broadcast_copy=_broadcast_copy,
                     _single_wait=_single_wait,
+                    _on_history=_on_history,
                 )
         config_before = os.stat(self.config_path)
         cfg = self.load_config()
@@ -4368,7 +4370,14 @@ class Store:
                 if self.messages_dir.exists() else set()
             )
             prelock_fingerprints = self._message_file_fingerprints()
-            prelock = self.valid_messages()
+            try:
+                prelock = self.valid_messages()
+                if _on_history is not None:
+                    _on_history(prelock)
+            except Exception:
+                if _on_history is None:
+                    raise
+                prelock = self.valid_messages()  # a failed read costs the caller its advice, not yet the send
             prelock_names.intersection_update(getattr(prelock, "read_names", prelock_names))
         def published() -> set[str]:
             found = os.listdir(self.messages_dir) if kind in OPENER_KINDS and self.messages_dir.exists() else ()

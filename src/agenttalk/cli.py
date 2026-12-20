@@ -2269,7 +2269,7 @@ def _format_age(seconds: float) -> str:
 
 
 def _owed_decision_notice(store, sender: str, recipient: str,
-                          outgoing_request_id: str | None) -> str | None:
+                          outgoing_request_id: str | None, history: list[Message]) -> str | None:
     """Compute (never print - #297 fix round 2, tk-ae24ae339328) a soft,
     best-effort pre-send nudge (0.24.0, feedback 3.2), or ``None`` if nothing is
     owed.
@@ -2281,6 +2281,7 @@ def _owed_decision_notice(store, sender: str, recipient: str,
     itself a reply on that same ``request_id``, and silent for non-decision
     traffic (plain question/review/note). NEVER blocks or fails the send: any
     thread-derivation error is swallowed (the notice is advisory only).
+    ``history`` is what the send itself read before its lock (#171).
 
     The caller prints the returned text only once the send this notice talks
     about has actually succeeded - its own wording claims "this message was
@@ -2291,7 +2292,7 @@ def _owed_decision_notice(store, sender: str, recipient: str,
     """
     try:
         rows = th.derive_threads(
-            store.valid_messages(), agent=sender, cursor=store.cursor(sender),
+            history, agent=sender, cursor=store.cursor(sender),
             closed_rids=_closed_rids(store, sender),
         )
         owed = [
@@ -2497,7 +2498,7 @@ def cmd_send(args: argparse.Namespace) -> int:
     _warn_missing_request_id(args.kind, meta)
     _validate_response_status_with_guidance(args.kind, meta, store=store, recipient=recipient, sender=sender)
     gate_mod.validate_review_result_evidence(args.kind, meta)
-    owed_notice = _owed_decision_notice(store, sender, recipient, meta.get("request_id"))
+    owed_notices: list[str | None] = []
     msg = store.send(
         sender=sender,
         recipient=recipient,
@@ -2505,9 +2506,11 @@ def cmd_send(args: argparse.Namespace) -> int:
         kind=args.kind,
         subject=args.subject or "",
         meta=meta,
+        _on_history=lambda history: owed_notices.append(
+            _owed_decision_notice(store, sender, recipient, meta.get("request_id"), history)),
     )
     _warn_unrecognized_task_verdict(msg)
-    minted_id = _after_durable_write(True, minted_id, owed_notice)
+    minted_id = _after_durable_write(True, minted_id, *owed_notices)
     _print_autogen_request_id(args.kind, minted_id, quiet=args.quiet)
     if not args.quiet:
         print(render(msg, header=f"AGENTTALK :: SENT  {msg.sender} -> {msg.recipient}"))
