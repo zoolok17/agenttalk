@@ -159,8 +159,11 @@ def test_cadence_draft_proof(tmp_path, monkeypatch, successful):
         j.lead(j.next(), REFUSED)
 
 
-@pytest.mark.parametrize("ordinary_fails", [False, True], ids=["cadence-fails", "cadence-recovers"])
-def test_cadence_proof_warning_shared_with_ordinary_turn(tmp_path, monkeypatch, ordinary_fails):
+@pytest.mark.parametrize("clears", ["cadence", "ordinary"], ids=lambda turn: turn + "-clears")
+@pytest.mark.parametrize("fails", ["cadence", "ordinary"], ids=lambda turn: turn + "-fails")
+def test_cadence_proof_warning_shared_with_ordinary_turn(tmp_path, monkeypatch, fails, clears):
+    """#1126: through the real command and its real health writer, the saved health file keeps the warning while
+    the wrapper is paused or idle, whichever kind of turn failed, until either kind of turn proves a draft."""
     from agenttalk import lead_loop_cadence as cad, store as store_mod
     from agenttalk.wrapper import draft_proof, run
 
@@ -171,33 +174,47 @@ def test_cadence_proof_warning_shared_with_ordinary_turn(tmp_path, monkeypatch, 
     monkeypatch.setattr(cad, "build_cadence_snapshot", lambda *a, **k: {})
     monkeypatch.setattr(cad, "cadence_actionable", lambda *a, **k: [{"type": "test"}])
     monkeypatch.setattr(cad, "snapshot_for_prompt", lambda snap: snap)
-    monkeypatch.setattr(run, "make_cadence_drive", lambda *a, **k: lambda *a: j.write(GOOD) or True)
-    warnings = []
-    real_loop = loop.run_loop
+    answers = []
 
-    def run_with_health(*args, **kwargs):
-        kwargs["on_health_idle"] = lambda **kw: warnings.append(kw.get("warnings", []))
-        return real_loop(args[0], args[1], lambda _: True, **kwargs)
+    def write_new_answer(*_args):  # only changed bytes are proven, so every turn writes different ones
+        answers.append(f"answer {len(answers)}")
+        j.write(answers[-1])
+        return True
+
+    monkeypatch.setattr(run, "make_cadence_drive", lambda *a, **k: write_new_answer)
+    real_loop = loop.run_loop
+    monkeypatch.setattr(loop, "run_loop", lambda store, agent, _drive, **kw: real_loop(
+        store, agent, write_new_answer, **kw))
+
+    def saved():
+        health = json.loads(j.store.health_path(AGENT).read_text(encoding="utf-8"))
+        return health["reason_code"], health["warnings"].count("draft_proof_marker_unavailable")
 
     def exercise(store, agent, drive, **kwargs):
-        hook = kwargs["cadence"]
+        turns = {"cadence": lambda: kwargs["cadence"]().ok, "ordinary": lambda: drive({})}
+
+        def saved_while_waiting():
+            # Each step changes the state, so each is written at once; the reason shows the record is that step's own.
+            seen = []
+            for reason in ("usage_limit_parked", "config_blocked"):
+                kwargs["on_health_parked"]({}, reason)
+                seen.append(saved())
+            kwargs["on_health_idle"]()
+            return [*seen, saved()]
+
         with monkeypatch.context() as m:
             m.setattr(draft_proof, "_atomic_write_text", _marker_write_fails(draft_proof))
-            if ordinary_fails:
-                drive({})
-            else:
-                assert hook().ok
-        assert "draft_proof_marker_unavailable" in warnings[-1]
-        if ordinary_fails:
-            assert hook().ok
-        kwargs["on_health_idle"]()
-        assert ("draft_proof_marker_unavailable" in warnings[-1]) is not ordinary_fails
+            assert turns[fails]()
+        assert saved()[1] == 1
+        assert saved_while_waiting() == [("usage_limit_parked", 1), ("config_blocked", 1), ("idle_waiting", 1)]
+        assert turns[clears]()
+        assert saved_while_waiting() == [("usage_limit_parked", 0), ("config_blocked", 0), ("idle_waiting", 0)]
         return 0
 
     monkeypatch.setattr(loop, "_run_continuous", exercise)
-    monkeypatch.setattr(loop, "run_loop", run_with_health)
     cli._wrap_loop_mode(j.store, AGENT, cli="codex", base_argv=["python", "-c", "pass"],
                         sender=AGENT, min_interval=5.0, render=False, lead_loop=True)
+    assert len(answers) == 2
 
 
 @pytest.mark.parametrize("failure", ["crash", "raise"])
