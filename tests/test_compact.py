@@ -242,8 +242,7 @@ def test_protected_thread_group_stays_live(tmp_path: Path) -> None:
 def test_roster_invalid_file_stays_visible_after_compaction(tmp_path: Path) -> None:
     """Regression (codex MAJOR): a parse-valid but OFF-ROSTER file (delivery-
     invalid) must NOT be archived — it stays in list_invalid_messages so
-    status/doctor/prune still see the tamper. Uncertain history now holds
-    the whole prefix, including otherwise valid notes."""
+    status/doctor/prune still see the tamper while valid notes can move."""
     s = _store(tmp_path)
     ghost = _hand_write(s, "20200101-000000-000000-aaaa", **{"from": "ghost"})
     for i in range(3):
@@ -256,7 +255,7 @@ def test_roster_invalid_file_stays_visible_after_compaction(tmp_path: Path) -> N
     assert ghost in _invalid_idents(s)                      # before
     res = cli._run_compaction(s, s.load_config(), keep_count=2,
                               keep_age_days=0.0, dry_run=False, now=_later())
-    assert res["archived"] == []                              # uncertain history holds the whole prefix
+    assert res["archived"]                                  # other valid notes can move
     assert ghost not in {r["id"] for r in res["archived"]}
     assert (s.messages_dir / f"{ghost}.json").exists()       # NOT moved
     assert ghost in _invalid_idents(s)                       # still reportable
@@ -282,7 +281,7 @@ def test_hmac_invalid_file_stays_visible_after_compaction(
     assert unsigned in _invalid_idents(s)
     res = cli._run_compaction(s, s.load_config(), keep_count=2,
                               keep_age_days=0.0, dry_run=False, now=_later())
-    assert res["archived"] == []
+    assert res["archived"]                                  # other valid notes can move
     assert (s.messages_dir / f"{unsigned}.json").exists()
     assert unsigned in _invalid_idents(s)
 

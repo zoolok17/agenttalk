@@ -126,7 +126,7 @@ def test_anchor_only_message_does_not_change_open_thread_floor(bus):
     assert opener.id not in planned
 
 
-@pytest.mark.parametrize("damage", ["malformed", "unreadable", "off-roster"])
+@pytest.mark.parametrize("damage", ["malformed", "unreadable"])
 def test_damaged_history_stops_compaction(bus, monkeypatch, damage):
     first = bus.send(sender="alice", recipient="bob", body="first")
     damaged = bus.send(sender="alice", recipient="bob", body="damaged")
@@ -137,8 +137,6 @@ def test_damaged_history_stops_compaction(bus, monkeypatch, damage):
     path = bus.messages_dir / f"{damaged.id}.json"
     if damage == "malformed":
         path.write_text("{", encoding="utf-8")
-    elif damage == "off-roster":
-        rewrite(bus, damaged, **{"from": "ghost"})
     else:
         real = Path.read_text
 
@@ -153,7 +151,7 @@ def test_damaged_history_stops_compaction(bus, monkeypatch, damage):
     assert (bus.messages_dir / f"{first.id}.json").exists()
 
 
-def test_withdrawal_without_request_id_stops_compaction(bus):
+def test_withdrawal_without_request_id_does_not_stop_compaction(bus):
     first = bus.send(sender="alice", recipient="bob", body="first")
     damaged = bus.send(sender="alice", recipient="bob", body="withdrawal")
     bus.send(sender="alice", recipient="bob", body="middle")
@@ -161,9 +159,8 @@ def test_withdrawal_without_request_id_stops_compaction(bus):
     rewrite(bus, damaged, kind="rescind", meta={})
     for agent in bus.load_config()["agents"]:
         bus.set_cursor(agent, tail.id)
-    assert compact(bus, dry=True)["archived"] == []
-    assert compact(bus, dry=False)["archived"] == []
-    assert (bus.messages_dir / f"{first.id}.json").exists()
+    assert first.id in {r["id"] for r in compact(bus, dry=True)["archived"]}
+    assert first.id in {r["id"] for r in compact(bus, dry=False)["archived"]}
 
 
 def test_missing_roster_during_history_scan_stops_compaction(bus, monkeypatch):

@@ -1456,11 +1456,36 @@ def _compute_keep_floor(store: Store, cfg: dict, *, keep_count: int,
     # Need the validated log for epoch + thread + keeptail; if it can't be
     # read, fail safe.
     try:
-        # The diagnostic snapshot still scans when the roster cannot be read.
-        msgs, problems, _, _, _ = store._validated_message_snapshot(collect_problems=True)
-        if problems:
+        # Keep rejected but readable messages in the conservative withdrawal view.
+        msgs, problems, _, rows, failures = store._validated_message_snapshot(collect_problems=True)
+        parsed = [m for m, _ in rows]
+        bad = []
+        for path, _, reason in failures:
+            if reason.startswith("filename stem "):
+                try:
+                    from agenttalk.store import Message
+                    parsed.append(Message.from_raw(json.loads(path.read_text(encoding="utf-8"))))
+                    continue
+                except (OSError, UnicodeError, ValueError):
+                    pass
+            bad.append(path.name)
+        if bad:
+            components["_failed_files"] = bad
+            return "", "fail-safe", components
+        if any(p["reason"] == "message_roster_unavailable" for p in problems):
             return "", "fail-safe", components
         epoch = store.current_epoch()
+    except UnicodeError:
+        bad = []
+        for path in sorted(store.messages_dir.glob("*.json")):
+            try:
+                _, failures = store._scan_messages_with_paths(paths=[path])
+                bad.extend(p.name for p, _, reason in failures if not reason.startswith("filename stem "))
+            except (OSError, UnicodeError):
+                bad.append(path.name)
+        if bad:
+            components["_failed_files"] = bad
+        return "", "fail-safe", components
     except (ValueError, OSError, FileNotFoundError):
         return "", "fail-safe", components
 
@@ -1471,10 +1496,7 @@ def _compute_keep_floor(store: Store, cfg: dict, *, keep_count: int,
     try:
         from agenttalk.tagged_reask import grouped_history
 
-        groups = grouped_history(msgs)
-        if any(m.kind == "rescind" and (not isinstance(m.meta.get("request_id"), str)
-                                        or not m.meta["request_id"]) for m in msgs):
-            return "", "fail-safe", components
+        groups = grouped_history(parsed)
         retired = set(store.retired_agents())
         withdrawn = {rid for rid, group in groups.items() if any(m.kind == "rescind" for m in group)}
         protected: set[str] = set()
@@ -1488,10 +1510,10 @@ def _compute_keep_floor(store: Store, cfg: dict, *, keep_count: int,
                      and m.meta["request_id"] in protected}
         if withdrawn:
             linked = {m.id for rid in withdrawn for m in groups[rid]}
-            known = {m.id for m in msgs}
+            known = {m.id for m in parsed}
             # Keep the connected anchor chain, including replies without a request id.
             links: dict[str, list[str]] = {}
-            for m in msgs:
+            for m in parsed:
                 anchor = m.meta.get("in_reply_to")
                 if isinstance(anchor, str) and anchor in known:
                     links.setdefault(m.id, []).append(anchor)
@@ -1553,7 +1575,11 @@ def _run_compaction(store: Store, cfg: dict, *, keep_count: int,
 
     _, records = store.archive_messages_batched(floor_fn, dry_run=dry_run)
     keep_floor, capped_by, components = last["floor"], last["capped_by"], last["components"]
-    if not dry_run:
+    files = components.pop("_failed_files", [])
+    reason = (f"{len(files)} unreadable or invalid message file(s): "
+              f"{', '.join(pc.line(name) for name in files[:5])}. Run agenttalk doctor, then "
+              "agenttalk prune --invalid --dry-run, then agenttalk prune --invalid.") if files else ""
+    if not dry_run and not files:
         store.write_compact_stamp({
             "at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
             "at_epoch": time.time(),
@@ -1561,7 +1587,7 @@ def _run_compaction(store: Store, cfg: dict, *, keep_count: int,
             "archived": len(records),
         })
     return {"dry_run": dry_run, "keep_floor": keep_floor, "capped_by": capped_by,
-            "components": components, "archived": records}
+            "components": components, "archived": records, "reason": reason, "files": files}
 
 
 def _maybe_auto_compact(store: Store, *, now_epoch: float) -> None:
@@ -1587,7 +1613,9 @@ def _maybe_auto_compact(store: Store, *, now_epoch: float) -> None:
         res = _run_compaction(store, cfg, keep_count=keep_count,
                               keep_age_days=float(cc["keep_age_days"]),
                               dry_run=False)
-        if res["archived"]:
+        if res["reason"]:
+            sys.stderr.write(f"agenttalk: auto-compacted {len(res['archived'])} message(s); {res['reason']}\n")
+        elif res["archived"]:
             sys.stderr.write(
                 f"agenttalk: auto-compacted {len(res['archived'])} message(s) "
                 f"to archived/compacted/ (capped by {res['capped_by']}).\n")
@@ -1624,9 +1652,14 @@ def cmd_compact(args: argparse.Namespace) -> int:
             "archived_count": n,
             "archived_ids": [r["id"] for r in res["archived"]],
             "components": res["components"],
+            "reason": res["reason"], "files": res["files"],
         }, ensure_ascii=False))
         return 0
-    if not res["keep_floor"]:
+    if res["reason"]:
+        verb = "would archive" if res["dry_run"] else "archived"
+        print(f"compact: {verb} {n} message(s); {res['reason']}")
+        return 0
+    if not res["keep_floor"] and not n:
         print(f"compact: nothing archived — a keep-everything fail-safe held "
               f"(capped by {res['capped_by']}).")
         return 0
