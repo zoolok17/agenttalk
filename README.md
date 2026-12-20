@@ -105,8 +105,8 @@ assistant that talks to you.
    with the epoch and gates options:
    `agenttalk check --for <seat> --to-request <request-id> --epoch --gates`. It says
    stop if the request was withdrawn, if it was sent before the team's latest epoch
-   barrier (set with `agenttalk barrier bump`, which starts a new epoch), or if a
-   gate still says HOLD; a gate is a named check the team records as HOLD (not
+   barrier (set with `agenttalk barrier bump`, which starts a new epoch), if message
+   history is unreadable or invalid, or if a gate still says HOLD; a gate is a named check the team records as HOLD (not
    yet) or GO. Without `--epoch` the check does not look at the barrier, and without
    `--gates` it does not look at the gates. Sending a newer request
    in place of an old one does not stop the old one: to stop it, withdraw it
