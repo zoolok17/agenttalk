@@ -10389,18 +10389,16 @@ def _needs_operator_items(store: Store, for_agent: str, now) -> list[dict]:
     resolved for-agent (the caller guards None)."""
     from agenttalk import attention as A
     msgs = store.valid_messages()
-    opener_meta: dict[str, dict] = {}
-    opener_sender: dict[str, str] = {}
+    opener_meta: dict[tuple[str, str], dict] = {}
     for m in msgs:
         rid = (m.meta or {}).get("request_id")
-        if rid and (m.meta or {}).get("needs_operator") == "true" and rid not in opener_meta:
-            opener_meta[rid] = m.meta or {}
-            opener_sender[rid] = m.sender
+        if rid and (m.meta or {}).get("needs_operator") == "true" and (rid, m.sender) not in opener_meta:
+            opener_meta[rid, m.sender] = m.meta or {}  # per asker, as the rows are (#1122)
     rows = th.pending_operator_questions(store, msgs, for_agent=for_agent, now=now)
     pending = [{"request_id": t.request_id, "subject": t.subject,
                 "original_recipient": t.opener_recipient,
-                "sender": opener_sender.get(t.request_id, ""),
-                "age_seconds": t.age_seconds, "meta": opener_meta.get(t.request_id, {})}
+                "sender": t.opener_sender,
+                "age_seconds": t.age_seconds, "meta": opener_meta.get((t.request_id, t.opener_sender), {})}
                for t in rows]
     return A.needs_operator_items(pending)
 

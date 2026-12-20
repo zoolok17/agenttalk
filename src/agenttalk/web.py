@@ -2991,21 +2991,19 @@ def _web_needs_operator(store: Store, for_agent: str) -> list[dict]:
     cfg = store.load_config()
     msgs, _ = _validated_for_state(store, cfg)
     msgs_sorted = sorted(msgs, key=lambda m: m.id)
-    opener_meta: dict[str, dict] = {}
-    opener_sender: dict[str, str] = {}
-    opener_prompt: dict[str, str] = {}
+    opener_meta: dict[tuple[str, str], dict] = {}
+    opener_prompt: dict[tuple[str, str], str] = {}
     for m in msgs_sorted:
         rid = (m.meta or {}).get("request_id")
-        if rid and (m.meta or {}).get("needs_operator") == "true" and rid not in opener_meta:
-            opener_meta[rid] = m.meta or {}
-            opener_sender[rid] = m.sender
-            opener_prompt[rid] = _attention_prompt_excerpt(m.body or "")
+        if rid and (m.meta or {}).get("needs_operator") == "true" and (rid, m.sender) not in opener_meta:
+            opener_meta[rid, m.sender] = m.meta or {}  # per asker, as the rows are (#1122)
+            opener_prompt[rid, m.sender] = _attention_prompt_excerpt(m.body or "")
     rows = th.pending_operator_questions(store, msgs_sorted, for_agent=for_agent, now=now)
     pending = [{"request_id": t.request_id, "subject": t.subject,
                 "original_recipient": t.opener_recipient,
-                "sender": opener_sender.get(t.request_id, ""),
-                "age_seconds": t.age_seconds, "meta": opener_meta.get(t.request_id, {}),
-                "prompt_excerpt": opener_prompt.get(t.request_id, "")}
+                "sender": t.opener_sender,
+                "age_seconds": t.age_seconds, "meta": opener_meta.get((t.request_id, t.opener_sender), {}),
+                "prompt_excerpt": opener_prompt.get((t.request_id, t.opener_sender), "")}
                for t in rows]
     return pending
 

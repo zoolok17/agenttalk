@@ -781,8 +781,9 @@ def _question_events(group: list[Message], sender: str) -> list[Message]:
 
 def _split_by_asker(group: list[Message]) -> dict[str | None, list[Message]]:
     """One part per asker when several seats asked questions under one request_id and one of them asked directly
-    (#1122): each asker's questions and the messages between it and the seats it asked. A question asked back to an
-    asker does not make another asker. Otherwise ``{None: group}`` (group questions alone are split per sender later).
+    (#1122): each asker's questions, the messages between it and the seats it asked, and its rescinds to any seat (a
+    rescind is request-wide). A question asked back to an asker does not make another asker. Otherwise
+    ``{None: group}`` (group questions alone are split per sender later).
     """
     questions = [m for m in group if m.kind == "question"]
     askers: list[str] = []
@@ -795,7 +796,8 @@ def _split_by_asker(group: list[Message]) -> dict[str | None, list[Message]]:
     if len(asked) < 2 or not direct or first is None or first.kind != "question":
         return {None: group}
     return {
-        s: [m for m in group if (m.sender == s and m.recipient in to) or (m.recipient == s and m.sender in to)]
+        s: [m for m in group if (m.sender == s and (m.recipient in to or m.kind == "rescind"))
+            or (m.recipient == s and m.sender in to)]
         for s, to in asked.items()
     }
 
@@ -1118,9 +1120,9 @@ def pending_operator_questions(store: Store, messages: list[Message], *,
     Group once, then derive once per distinct recipient in the validated roster.
     """
     grouped = group_messages_by_request_id(messages)
-    openers = {rid: m for rid, group in grouped.items()
-               if (m := next((m for m in group if m.kind in OPENER_KINDS), None)) is not None
-               and _needs_operator(m)}
+    # keyed like the rows (#1122): by request_id and asker where derive_threads splits a request per asker, else None
+    openers = {(rid, asker): m for rid, group in grouped.items() for asker, part in _split_by_asker(group).items()
+               if (m := next((m for m in part if m.kind in OPENER_KINDS), None)) is not None and _needs_operator(m)}
     recipients = {m.recipient for m in openers.values()}
     if for_agent and for_agent != (store.operator_facing() or store.sole_lead()):
         recipients &= {for_agent}
@@ -1131,11 +1133,12 @@ def pending_operator_questions(store: Store, messages: list[Message], *,
                   if isinstance(entry, dict) and entry.get("closed") is True}
         rows = derive_threads(messages, agent=recipient, cursor=store.cursor(recipient),
                               now=now, closed_rids=closed, retired=retired, grouped=grouped)
-        pending.extend(t for t in rows
-                       if t.request_id in openers and t.operator_state == "pending"
-                       and t.opener_recipient == recipient and t.opener_sender != recipient
-                       and not wrapper_notice_has_canonical_row(
-                           store, openers[t.request_id].meta or {}, t.opener_sender))
+        for t in rows:
+            opener = openers.get((t.request_id, t.opener_sender)) or openers.get((t.request_id, None))
+            if (opener is not None and t.operator_state == "pending"
+                    and t.opener_recipient == recipient and t.opener_sender != recipient
+                    and not wrapper_notice_has_canonical_row(store, opener.meta or {}, t.opener_sender)):
+                pending.append(t)
     return pending
 
 

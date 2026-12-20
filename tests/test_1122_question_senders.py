@@ -603,3 +603,88 @@ def test_a_direct_follow_up_names_its_message_only_when_the_history_cannot_be_re
     assert short == f"agenttalk reply --from carol {anchor} -m 'your answer here'"
     assert follow(bus, short.replace(" -m 'your answer here'", "")) == "alice"
     assert owed_hints(bus, capsys) == {}
+
+
+def setup_four(tmp_path):
+    bus = Store(tmp_path)
+    bus.init(["alice", "bob", "carol", "dave"])
+    return bus
+
+
+def asked_by(bus, sender):
+    """The state of each seat's row for the question of ``sender``."""
+    messages = bus.valid_messages()
+    return {seat: [t.state for t in threads.derive_threads(messages, agent=seat, cursor="")
+                   if t.request_id == RID and t.opener_sender == sender] for seat in ["alice", "bob", "carol", "dave"]}
+
+
+def first_question(bus, sender):
+    return next(m for m in bus.valid_messages() if m.kind == "question" and m.sender == sender)
+
+
+ALICE_GOES_ON = {
+    # a stored rescind from Alice to a seat she did not ask (the rescind command itself always reaches her own)
+    "cancelled-to-another-seat": lambda bus: bus.send(sender="alice", recipient="dave", kind="rescind", body="",
+                                                      meta={"request_id": RID}),
+    "cancelled-by-command": lambda bus: run(bus, "rescind", "--from", "alice", "--to-request", RID,
+                                            "-m", "", "--quiet"),
+    "answered": lambda bus: run(bus, "reply", "--from", "carol", "--to-id", first_question(bus, "alice").id,
+                                "-m", "answer", "--quiet"),
+    "asked-back-and-answered": lambda bus: (
+        run(bus, "send", "--from", "carol", "--to", "alice", "--kind", "question", "--meta", f"request_id={RID}",
+            "-m", "which one?", "--quiet"),
+        run(bus, "reply", "--from", "alice", "--to-id", bus.valid_messages()[-1].id, "-m", "this one", "--quiet")),
+}
+
+
+@pytest.mark.parametrize("bob_asks", ["carol", "dave"])
+@pytest.mark.parametrize("alice_goes_on", list(ALICE_GOES_ON))
+def test_each_askers_row_is_the_row_it_would_have_alone(tmp_path, alice_goes_on, bob_asks):
+    both, alice, bob = (setup_four(tmp_path / name) for name in ("both", "alice", "bob"))
+    for bus in (both, alice):
+        assert run(bus, "send", "--from", "alice", "--to", "carol", "--kind", "question",
+                   "--meta", f"request_id={RID}", "-m", "question", "--quiet") == 0
+    for bus in (both, bob):
+        assert run(bus, "send", "--from", "bob", "--to", bob_asks, "--kind", "question",
+                   "--meta", f"request_id={RID}", "-m", "question", "--quiet") == 0
+    for bus in (both, alice):
+        ALICE_GOES_ON[alice_goes_on](bus)
+    assert asked_by(both, "alice") == asked_by(alice, "alice")
+    assert asked_by(both, "bob") == asked_by(bob, "bob")
+    if alice_goes_on.startswith("cancelled"):
+        assert asked_by(both, "alice")["carol"] == ["closed-superseded"]
+        assert asked_by(both, "bob")[bob_asks] == ["owed-inbound"]
+
+
+def ask_the_operator(bus, sender, recipient):
+    assert run(bus, "send", "--from", sender, "--to", recipient, "--kind", "question", "--subject", f"{sender} asks",
+               "--meta", f"request_id={RID}", "--meta", "needs_operator=true", "-m", "question", "--quiet") == 0
+
+
+def operator_views(bus, capsys, seat):
+    """Who asked the pending operator questions for ``seat``: in ``attention --json`` and on the dashboard."""
+    capsys.readouterr()
+    assert run(bus, "attention", "--for", seat, "--json", "--source", "needs_operator") == 0
+    items = json.loads(capsys.readouterr().out)["items"]
+    return (sorted((i["requester"], i["title"]) for i in items),
+            sorted((e["sender"], e["subject"]) for e in web._web_needs_operator(bus, seat)))
+
+
+def test_an_operator_question_after_another_askers_question_is_shown(tmp_path, capsys):
+    bus = setup_four(tmp_path)
+    ask(bus, "alice", "direct")
+    ask_the_operator(bus, "bob", "carol")
+    pending = threads.pending_operator_questions(bus, bus.valid_messages())
+    assert [(t.opener_sender, t.opener_recipient) for t in pending] == [("bob", "carol")]
+    assert operator_views(bus, capsys, "carol") == ([("bob", "(originally to carol) bob asks")], [("bob", "bob asks")])
+
+
+def test_two_operator_questions_to_different_seats_are_both_shown(tmp_path, capsys):
+    bus = setup_four(tmp_path)
+    ask_the_operator(bus, "alice", "carol")
+    ask_the_operator(bus, "bob", "dave")
+    pending = threads.pending_operator_questions(bus, bus.valid_messages())
+    assert sorted((t.opener_sender, t.opener_recipient) for t in pending) == [("alice", "carol"), ("bob", "dave")]
+    assert operator_views(bus, capsys, "carol") == ([("alice", "(originally to carol) alice asks")],
+                                                    [("alice", "alice asks")])
+    assert operator_views(bus, capsys, "dave") == ([("bob", "(originally to dave) bob asks")], [("bob", "bob asks")])
