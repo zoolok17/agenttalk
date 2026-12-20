@@ -18,6 +18,7 @@ import errno
 import json
 import os
 import platform
+import re
 import shutil
 import socket
 import subprocess
@@ -215,23 +216,60 @@ def _refuse_more_starts(message: str) -> None:
 _NOT_CONFIRMED_ENDED: set[Path] = set()
 
 
+# A word of the error text counts as an address when it holds "//", "@", a colon with something right after it (a
+# scheme, a host with a port, any IPv6 address), this computer's own name or an IPv4 address; also when the sign is
+# escaped. So a form nobody thought of is taken out too, and so is a harmless word such as 10:05.
+_ADDRESS = re.compile(r"/\\?/|@|:\S|(?:%(?:25)*|\\u00|\\x)(?:2f|3a|40)|\blocalhost\b|\b\d{1,3}(?:\.\d{1,3}){3}\b",
+                      re.IGNORECASE)
+_FIELD_NAME = re.compile(r'"\w+":')  # in JSON, such as "code":21: its colon says nothing about an address
+_OWN_LINE = re.compile(r"console2_browser_check\.mjs(?::\d+){1,2}")
+
+
+def _without_address(word: re.Match) -> str:
+    """The word, or a note in its place when it holds an address; a line number of the check itself is kept."""
+    if not _ADDRESS.search(_FIELD_NAME.sub("", word[0])):
+        return word[0]
+    own = _OWN_LINE.search(word[0])
+    return own[0] if own else "(address removed)"
+
+
+def _what_the_check_said(result, problem, began: float) -> str:
+    """How the check ended, after how long, and the end of its error text (#1144). Never raises. A page exception can
+    name the page's address, so addresses are taken out, before the cut: half an address is not recognised."""
+    try:
+        ended = f"ended with exit code {result.returncode}" if problem is None else (
+            # the kind only: the text of a timeout repeats the whole command
+            "timed out" if isinstance(problem, subprocess.TimeoutExpired) else f"was ended by {type(problem).__name__}")
+        errors = getattr(result if problem is None else problem, "stderr", None) or ""
+        if isinstance(errors, bytes):  # a timeout on Linux and macOS gives bytes, also with text=True
+            errors = errors.decode("utf-8", "replace")
+        errors = re.sub(r"\S+", _without_address, errors).strip()[-2000:] or "(none)"
+        return f"the check {ended} after {time.monotonic() - began:.1f} s; its error text: {errors}"
+    except BaseException as exc:  # the failure itself must still be reported
+        return f"(diagnostic unavailable: {type(exc).__name__})"
+
+
 def _run_node_check(command, profile: Path, run, verify):
     """Run the node check once, then look at what its browser saved - but only if it SAID its browser ended.
     The check's last output line is ENDED_LINE, printed only when its own child, the browser, has really ended. Python
     knows no process but the check it started itself, and ends nothing by a number. Without that line, whatever the
     reason (an error, a timeout, an abnormal end): this raises, no further browser starts in this run, the saved state
     is not read, and the folder stays and is named. The line is taken off the output before it is returned."""
+    began = time.monotonic()
+    result = problem = None
     try:
         result = run(command, capture_output=True, text=True, encoding="utf-8", timeout=BROWSER_CHECK_TIMEOUT_S,
                      cwd=REPO_ROOT)
         said = result.stdout.rstrip().splitlines()[-1:] == [ENDED_LINE]
-    except BaseException:  # a timeout, or anything else that ended the run without the check's own word
-        said = False
+    except BaseException as exc:  # a timeout, or anything else that ended the run without the check's own word
+        said, problem = False, exc
     if not said:
+        # first what protects the folder and stops further starts, then the words about it
         _NOT_CONFIRMED_ENDED.add(profile)
         _refuse_more_starts("a test browser was not confirmed ended")
         raise AssertionError(f"a test browser was not confirmed ended (the check did not say '{ENDED_LINE}'); its "
-                             f"folder {profile.name} stays in place, and its saved state is not read")
+                             f"folder {profile.name} stays in place, and its saved state is not read; "
+                             + _what_the_check_said(result, problem, began))
     result.stdout = result.stdout.rstrip()[:-len(ENDED_LINE)]
     verify(profile)
     return result
