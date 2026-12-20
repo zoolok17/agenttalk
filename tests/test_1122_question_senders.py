@@ -420,3 +420,50 @@ def test_the_dashboard_work_grows_with_the_messages_and_not_with_their_square(tm
 
     small = reads(300)
     assert small > 300 and reads(600) < 2.5 * small
+
+
+def archive_pages(bus, limit, cursor=None):
+    """Every archive page, as the dashboard reads them, until no next cursor is offered."""
+    pages = []
+    while True:
+        page = web.build_threads_index(web.RootDescriptor(bus, "root"), limit=limit, cursor=cursor)
+        assert "error" not in page
+        pages.append([(r["opener"], r["last_msg_id"]) for r in page["items"]])
+        cursor = page["next_cursor"]
+        if cursor is None:
+            return pages
+
+
+def test_archive_pages_keep_two_senders_with_the_same_last_message(tmp_path):
+    """Alice's last answer to Bob is the newest message of both rows, so the rows share their last message (#1146)."""
+    bus = Store(tmp_path)
+    bus.init(["alice", "bob", "carol"])
+    for sender in ("alice", "bob"):
+        for to in {"alice", "bob", "carol"} - {sender}:
+            meta = {"request_id": RID, "broadcast_id": RID}
+            bus.send(sender=sender, recipient=to, kind="question", body="q", meta=meta)
+    for sender, to in [("bob", "alice"), ("carol", "alice"), ("carol", "bob"), ("alice", "bob")]:
+        bus.send(sender=sender, recipient=to, kind="message", body="answer", meta={"request_id": RID})
+    last = bus.valid_messages()[-1].id
+    for seat in ("alice", "bob", "carol"):
+        bus.advance_cursor(seat, last)
+    assert archive_pages(bus, 1) == [[("alice", last), ("bob", last)]]
+
+
+@pytest.mark.parametrize("ids, limit, pages", [
+    ("9 8 8 8 7", 1, ["9", "8 8 8", "7"]),
+    ("9 8 8 7 6", 2, ["9 8 8", "7 6"]),
+    ("9 8 7 6 5", 2, ["9 8", "7 6", "5"]),
+    ("9 9", 1, ["9 9"]),
+], ids=["three-way-tie", "tie-across-a-larger-page-edge", "no-tie", "only-a-tie"])  # fmt: skip
+def test_archive_pages_hold_every_row_once_and_in_order(tmp_path, monkeypatch, ids, limit, pages):
+    rows = [{"opener": f"s{n}", "last_msg_id": f"20990101-000000-00000{i}-AAAA"}
+            for n, i in enumerate(ids.split())]
+    monkeypatch.setattr(web, "_derive_root_thread_sets", lambda *_: web._RootThreadRows([], [], rows))
+    found = archive_pages(setup_bus(tmp_path), limit)
+    assert [" ".join(i[-6] for _, i in page) for page in found] == pages
+    assert [row for page in found for row in page] == [(r["opener"], r["last_msg_id"]) for r in rows]
+    # A cursor handed out inside a tie before #1146 is still accepted: it goes on below that message.
+    old = rows[1]["last_msg_id"]
+    after = [row for page in archive_pages(setup_bus(tmp_path), limit, cursor=old) for row in page]
+    assert after == [(r["opener"], r["last_msg_id"]) for r in rows if r["last_msg_id"] < old]

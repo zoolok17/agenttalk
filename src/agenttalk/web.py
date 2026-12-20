@@ -2031,8 +2031,12 @@ def build_threads_index(desc: RootDescriptor, *, state: str = "closed",
         if cursor:
             rows = [r for r in rows if (r.get("last_msg_id") or "") < cursor]
         page = rows[:limit]
+        # Rows of one request id can share their last message (one row per sender who asked, #1146). The cursor
+        # cannot point between them, so a page ends after the whole tie and can hold a few rows more than limit.
+        while page and len(page) < len(rows) and rows[len(page)].get("last_msg_id") == page[-1].get("last_msg_id"):
+            page = rows[:len(page) + 1]
         payload["items"] = page
-        if len(rows) > limit and page:
+        if len(rows) > len(page) and page:
             payload["next_cursor"] = page[-1].get("last_msg_id")
         return payload
     except Exception as e:  # noqa: BLE001
