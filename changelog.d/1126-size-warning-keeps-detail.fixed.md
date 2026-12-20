@@ -1,0 +1,1 @@
+- **Conversation size warnings now keep the current health details and other warnings (#1126).**

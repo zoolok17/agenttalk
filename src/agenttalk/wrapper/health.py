@@ -56,6 +56,8 @@ class WrapperHealthWriter:
         # Closed words the wrapper wants on every record it writes anyway (for example
         # that the optional turn journal never started). Set once, never read from input.
         self.standing_warnings: tuple[str, ...] = ()
+        self._proof_warning = False
+        self._shown: dict[str, Any] = {}  # what the current record says besides its state and ids
         self._reason: str | None = None
         # #305 fix round 1, connector 4177637201: the validated, in-turn proof that THIS
         # turn hit a named usage-limit window (set by `event()` from the SAME rate_limit_event
@@ -116,6 +118,7 @@ class WrapperHealthWriter:
             and now_mono - self._last_write_mono < self.min_interval
         ):
             return
+        self._shown = {"reason_code": reason_code, "reason_detail": reason_detail, "warnings": warnings}
         now = health_model.now_iso()
         if state_changed or self._since is None:
             self._since = now
@@ -140,6 +143,7 @@ class WrapperHealthWriter:
             reason_detail=reason_detail,
             source="wrapper",
             warnings=[*(warnings or []), *self.standing_warnings,
+                      *(("draft_proof_marker_unavailable",) if self._proof_warning else ()),
                       *((health_model.SIZE_UNSAVED_WARNING,) if self._size_unsaved else ())],
             agenttalk_version=__version__,
             size_reading_ref=self._size_ref if self._size_unsaved else None,
@@ -164,7 +168,7 @@ class WrapperHealthWriter:
         changed = (flag, ref) != (self._size_unsaved, self._size_ref)  # the flag, or the reading it names
         self._size_unsaved, self._size_ref = flag, ref
         if changed and self._state is not None:
-            self._write(self._state, reason_code=self._reason, force=True)
+            self._write(self._state, **self._shown, force=True)
 
     def size_saved(self, tokens: object, at: object) -> None:
         """A save went through, storing this reading (none: tokens None). The rule: the warning ends only
@@ -176,6 +180,14 @@ class WrapperHealthWriter:
                 and isinstance(at, str) and health_model.reading_ref(tokens, at) == self._size_ref)
         if not same:
             self.size_unsaved(False)
+
+    def proof_warning(self, flag: bool) -> None:
+        """Keep proof failures visible until a later draft is proven or this writer restarts. A change is saved
+        at once on the current record, which otherwise stays as it is (a failed turn still reads as failed)."""
+        changed = flag != self._proof_warning
+        self._proof_warning = flag
+        if changed and self._state is not None:
+            self._write(self._state, **self._shown, force=True)
 
     def idle(self, *, reason_code: str = "idle_waiting",
              warnings: list[str] | None = None) -> None:
