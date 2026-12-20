@@ -296,12 +296,14 @@ def test_sync_works_for_a_requester_who_owes_the_next_move(tmp_path, capsys):
     assert owed_hints(bus, capsys) == {"bob": "agenttalk reply --to-request r-1   # you owe a response"}
 
 
-def turn_commands(bus, sender):
-    """The reply commands in the prompt of a real wrapped turn of Carol, for the first question of ``sender``."""
+def turn_commands(bus, sender, during=lambda: None):
+    """The reply commands in the prompt of a real wrapped turn of Carol, for the first question of ``sender``.
+    ``during`` runs when the prompt is written and the turn is at work."""
     prompts = []
 
     def spawn(_argv, stdin):
         prompts.append(stdin)
+        during()
         return [json.dumps({"type": "thread.started", "thread_id": "t-1"}), json.dumps({"type": "turn.completed"})]
 
     drive = wrapper_run.make_drive(bus, "carol", "codex", session.SessionState(cli="codex"), ["codex"], spawn=spawn,
@@ -317,18 +319,35 @@ def test_the_command_in_a_wrapped_turn_answers_the_sender_of_that_turn(tmp_path,
     for sender in asked:
         broadcast(bus, sender)
     for sender in order:
-        latest = [m.id for m in bus.valid_messages() if (m.sender, m.recipient) == (sender, "carol")][-1]
+        question = next(m.id for m in bus.valid_messages() if (m.sender, m.recipient) == (sender, "carol"))
         short, from_file = turn_commands(bus, sender)
         assert follow(bus, short.replace(" -m 'your answer here'", "")) == sender
-        assert bus.valid_messages()[-1].meta["in_reply_to"] == latest
+        assert bus.valid_messages()[-1].meta["in_reply_to"] == question
         assert from_file == short.replace("-m 'your answer here'", "--file <path-you-just-wrote>")
     assert owed_hints(bus, capsys) == {}
 
 
-def test_the_command_in_a_wrapped_turn_for_one_sender_is_unchanged(tmp_path):
+def test_a_group_question_that_arrives_during_the_turn_does_not_get_the_answer(tmp_path, capsys):
     bus = setup_bus(tmp_path)
     broadcast(bus, "alice")
+    short, _ = turn_commands(bus, "alice", during=lambda: broadcast(bus, "bob"))
+    assert follow(bus, short.replace(" -m 'your answer here'", "")) == "alice"
+    assert list(owed_hints(bus, capsys)) == ["bob"]
+
+
+def test_a_follow_up_message_is_answered_to_its_own_sender(tmp_path):
+    bus = setup_bus(tmp_path)
     broadcast(bus, "alice")
+    broadcast(bus, "bob")
+    assert run(bus, "ack", "--for", "carol") == 0
+    bus.send(sender="alice", recipient="carol", kind="message", body="one more detail", meta={"request_id": RID})
+    short, _ = turn_commands(bus, "alice")
+    assert follow(bus, short.replace(" -m 'your answer here'", "")) == "alice"
+
+
+def test_the_command_in_a_wrapped_turn_for_a_direct_question_is_unchanged(tmp_path):
+    bus = setup_bus(tmp_path)
+    bus.send(sender="alice", recipient="carol", kind="question", body="question", meta={"request_id": RID})
     assert turn_commands(bus, "alice") == [
         f"agenttalk reply --from carol --to-request {RID} -m 'your answer here'",
         f"agenttalk reply --from carol --to-request {RID} --file <path-you-just-wrote>"]

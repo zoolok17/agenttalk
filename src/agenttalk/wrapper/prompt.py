@@ -319,7 +319,8 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
     a message; best effort, for declared waiters only.
 
     ``answer_id`` (#1122) is the question to answer when several senders asked this seat under one request id
-    (``threads.question_among_several``): ``--to-request`` would answer the latest of them.
+    (``threads.question_among_several``): ``--to-request`` would answer the latest of them. A group question does
+    not need it: its command always names the question itself, because another sender may ask during the turn.
 
     ``seat`` (#354) is the wrapped seat this turn is for. When given, every rendered
     ``agenttalk reply`` carries ``--from <seat>``, so following the instructions to the
@@ -433,6 +434,8 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
         # message id (made by the code, so plain). With neither, NO reply command is printed: a placeholder inside a
         # command line is not safe to run (a shell reads `<...>` as a redirection and `;` as the end of the command),
         # so that section is words only (see below).
+        if record.get("kind") == "question" and record.get("broadcast_id") and pc.is_plain(_msg_id):
+            answer_id = _msg_id
         if pc.is_plain(answer_id):
             anchor: str | None = f"--to-id {answer_id}"
         elif pc.is_plain(resolved_request_id):
