@@ -269,3 +269,25 @@ def test_slow_first_read_does_not_consume_retry_wait(bus, monkeypatch):
     monkeypatch.setattr(store_module.time, "sleep", lambda delay: clock.__setitem__(0, clock[0] + delay))
     assert bus.current_epoch() == event.id
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize("contents", [b"{}", b"null"], ids=["object", "null"])
+@pytest.mark.parametrize("is_barrier", [False, True], ids=["message", "barrier"])
+@pytest.mark.parametrize("as_json", [False, True], ids=["text", "json"])
+def test_invalid_message_shape_refuses_epoch_check(bus, contents, is_barrier, as_json, capsys):
+    import json
+
+    question(bus)
+    event = barrier(bus) if is_barrier else bus.send(
+        sender="alice", recipient="bob", kind="message", body="ordinary"
+    )
+    path = bus.messages_dir / f"{event.id}.json"
+    path.write_bytes(contents)
+    capsys.readouterr()
+
+    assert check(bus, *(["--json"] if as_json else [])) == 3
+    output = capsys.readouterr().out
+    if as_json:
+        assert str(path) in json.loads(output)["files"]
+    else:
+        assert path.name in output

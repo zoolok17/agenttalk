@@ -2833,8 +2833,7 @@ def cmd_check(args: argparse.Namespace) -> int:
               f"unreadable history: {pc.line(str(error))}\n{advice}")
         return 3
     failures = getattr(messages, "raw_scan", ((), ()))[1] if getattr(args, "epoch", False) else ()
-    unreadable = [str(path) for path, _, reason in failures
-                  if reason.startswith(("cannot read file:", "invalid JSON:"))]
+    unreadable = [str(path) for path, _, _ in failures]
     if unreadable:
         print(json.dumps({"request_id": rid, "state": "unreadable", "files": unreadable,
                           "advice": advice}) if args.json else
@@ -19800,7 +19799,7 @@ def build_parser() -> argparse.ArgumentParser:
                       help="request_id to check.")
     pchk.add_argument("--epoch", action="store_true",
                       help="Also check the global epoch (#19): exit 3 if the "
-                           "request predates the latest barrier or files are unreadable (stale / "
+                           "request predates the latest barrier or message history is unreadable or invalid (stale / "
                            "previous-epoch / pre-epoch). Run before irreversible "
                            "actions after an epoch boundary.")
     pchk.add_argument("--gates", action="store_true",
