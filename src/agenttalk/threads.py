@@ -726,7 +726,9 @@ def reply_anchor(messages: list[Message], agent: str, request_id: str) -> Messag
     if not matches:
         return None
     fallback = matches[-1]
-    broadcasters = {m.sender for m in group if m.kind == "question" and (m.meta or {}).get("broadcast_id")}
+    broadcasters = {
+        m.sender for m in group if m.kind == "question" and ((m.meta or {}).get("broadcast_id") or m.recipient == agent)
+    }
     if len(broadcasters) > 1:
         received = [m for m in matches if m.kind == "question" and m.sender in broadcasters]
         if received:
@@ -757,7 +759,7 @@ def reply_anchor(messages: list[Message], agent: str, request_id: str) -> Messag
 
 
 def group_question(messages: list[Message], agent: str, request_id: str, sender: str) -> Message | None:
-    """The latest question of ``sender`` to ``agent``, when ``sender`` or several others asked it in a broadcast.
+    """The latest question of ``sender`` to ``agent``, when ``sender`` asked it in a broadcast or several asked it.
 
     ``reply --to-request`` answers the latest of several askers (#1122), and another one can ask after a command is
     printed. So a command for a group question needs ``--to-id``, also while there is one asker. Else None.
@@ -765,7 +767,7 @@ def group_question(messages: list[Message], agent: str, request_id: str, sender:
     asked = [m for m in messages if m.kind == "question" and m.recipient == agent
              and (m.meta or {}).get("request_id") == request_id]
     broadcasters = {m.sender for m in asked if m.meta.get("broadcast_id")}
-    if sender not in broadcasters and len(broadcasters) < 2:
+    if sender not in broadcasters and len({m.sender for m in asked}) < 2:
         return None
     return next((m for m in reversed(asked) if m.sender == sender), None)
 
@@ -775,6 +777,27 @@ def _question_events(group: list[Message], sender: str) -> list[Message]:
     return [m for m in group if m.sender == sender or (
         m.recipient == sender and m.kind not in OPENER_KINDS and m.kind != "rescind"
     )]
+
+
+def _split_by_asker(group: list[Message]) -> dict[str | None, list[Message]]:
+    """One part per asker when several seats asked questions under one request_id and one of them asked directly
+    (#1122): each asker's questions and the messages between it and the seats it asked. A question asked back to an
+    asker does not make another asker. Otherwise ``{None: group}`` (group questions alone are split per sender later).
+    """
+    questions = [m for m in group if m.kind == "question"]
+    askers: list[str] = []
+    for m in questions:
+        if m.sender not in askers and m.recipient not in askers:
+            askers.append(m.sender)
+    asked = {s: {m.recipient for m in questions if m.sender == s} for s in askers}
+    first = next((m for m in group if m.kind in OPENER_KINDS), None)
+    direct = any(m.sender in asked and not (m.meta or {}).get("broadcast_id") for m in questions)
+    if len(asked) < 2 or not direct or first is None or first.kind != "question":
+        return {None: group}
+    return {
+        s: [m for m in group if (m.sender == s and m.recipient in to) or (m.recipient == s and m.sender in to)]
+        for s, to in asked.items()
+    }
 
 
 def terminal_responses(messages: list[Message], requester: str, *,
@@ -803,6 +826,7 @@ def terminal_responses(messages: list[Message], requester: str, *,
     for rid, group in groups.items():
         if tagged_reask.ambiguous(ambiguity_groups.get(rid, [])):
             continue
+        group = _split_by_asker(group).get(requester, group)
         bcast = [m for m in group if m.kind == "question" and (m.meta or {}).get("broadcast_id")]
         if bcast:
             if len({m.sender for m in bcast}) > 1:
@@ -901,7 +925,8 @@ def derive_threads(
     groups = grouped if grouped is not None else group_messages_by_request_id(messages)
 
     threads: list[Thread] = []
-    for rid, group in groups.items():
+    units = [(rid, part) for rid, group in groups.items() for part in _split_by_asker(group).values()]
+    for rid, group in units:
         # Broadcast (multi-party) thread: question copies carrying a
         # broadcast_id (a task broadcast follows below, #1037). Gate
         # PRECISELY — `agenttalk broadcast` always sets broadcast_id, so

@@ -1254,7 +1254,7 @@ def _derive_root_thread_sets(
     """
     msgs_sorted = sorted(msgs, key=lambda m: m.id)
     openers: dict[str, Message] = {}
-    question_openers: dict[tuple[str, str], Message] = {}  # (rid, sender) -> its first question broadcast (#1122)
+    question_openers: dict[tuple[str, str], Message] = {}  # (rid, sender) -> its first question (#1122)
     last_msgs: dict[str, Message] = {}
     verdicts: dict[str, str] = {}  # rid -> latest decision (0.58.0, §3b)
     for m in msgs_sorted:
@@ -1263,7 +1263,7 @@ def _derive_root_thread_sets(
             continue
         if rid not in openers:
             openers[rid] = m
-        if m.kind == "question" and m.meta.get("broadcast_id"):
+        if m.kind == "question":
             question_openers.setdefault((rid, m.sender), m)
         last_msgs[rid] = m
         v = _thread_verdict(m)
@@ -1278,7 +1278,7 @@ def _derive_root_thread_sets(
             closed_rids=_closed_rids_for(store, a), retired=retired,
         )
         for t in derived:
-            sender = t.opener_sender if t.is_broadcast and t.opener_kind == "question" else None
+            sender = t.opener_sender if t.opener_kind == "question" else None
             views.setdefault((t.request_id, sender), []).append((a, t))
 
     rows: list[dict] = []

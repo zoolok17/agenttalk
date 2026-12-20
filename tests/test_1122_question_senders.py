@@ -467,3 +467,85 @@ def test_archive_pages_hold_every_row_once_and_in_order(tmp_path, monkeypatch, i
     old = rows[1]["last_msg_id"]
     after = [row for page in archive_pages(setup_bus(tmp_path), limit, cursor=old) for row in page]
     assert after == [(r["opener"], r["last_msg_id"]) for r in rows if r["last_msg_id"] < old]
+
+
+ORDERS = {
+    "bob-direct-then-alice-direct": [("bob", "direct"), ("alice", "direct")],
+    "alice-direct-then-bob-direct": [("alice", "direct"), ("bob", "direct")],
+    "bob-direct-then-alice-group": [("bob", "direct"), ("alice", "group")],
+    "alice-group-then-bob-direct": [("alice", "group"), ("bob", "direct")],
+    "bob-group-then-alice-group": [("bob", "group"), ("alice", "group")],
+}
+
+
+def ask(bus, sender, how):
+    if how == "group":
+        broadcast(bus, sender)
+    else:
+        assert run(bus, "send", "--from", sender, "--to", "carol", "--kind", "question",
+                   "--meta", f"request_id={RID}", "-m", "question", "--quiet") == 0
+
+
+def seen_by(bus, capsys, seat, role="responder"):
+    """The rows of ``threads --for <seat> --json`` under RID where the seat asked (opener) or was asked (responder):
+    the other side, and the row's state."""
+    capsys.readouterr()
+    assert run(bus, "threads", "--for", seat, "--json", "--all") == 0
+    found = json.loads(capsys.readouterr().out)
+    return sorted((t["peer"], t["state"]) for t in found["threads"] if t["request_id"] == RID and t["role"] == role)
+
+
+@pytest.mark.parametrize("order", list(ORDERS.values()), ids=list(ORDERS))
+def test_every_sender_has_a_row_whether_the_question_was_direct_or_to_the_group(tmp_path, capsys, monkeypatch, order):
+    monkeypatch.setenv("AGENTTALK_SELF", "carol")
+    bus = setup_bus(tmp_path)
+    for sender, how in order:
+        ask(bus, sender, how)
+    assert seen_by(bus, capsys, "carol") == [("alice", "owed-inbound"), ("bob", "owed-inbound")]
+    for sender in ("alice", "bob"):
+        assert [state for _, state in seen_by(bus, capsys, sender, "opener")] == ["open-outbound"]
+    rows = web._derive_root_thread_sets(bus, bus.valid_messages(), ["alice", "bob", "carol"], None).active
+    assert sorted(r["opener"] for r in rows if r["request_id"] == RID) == ["alice", "bob"]
+    hints = owed_hints(bus, capsys)
+    assert [follow(bus, hints[sender]) for sender in ("alice", "bob")] == ["alice", "bob"]
+    assert owed_hints(bus, capsys) == {}
+    for sender in ("alice", "bob"):
+        assert [state for _, state in seen_by(bus, capsys, sender, "opener")] == ["reply-waiting"]
+
+
+@pytest.mark.parametrize("order", list(ORDERS.values()), ids=list(ORDERS))
+def test_following_the_hint_beside_one_row_answers_it_once(tmp_path, capsys, monkeypatch, order):
+    """Bob's direct question, then Alice's group question: following Alice's hint used to send Bob every answer."""
+    monkeypatch.setenv("AGENTTALK_SELF", "carol")
+    bus = setup_bus(tmp_path)
+    for sender, how in order:
+        ask(bus, sender, how)
+    answered = []
+    for _ in range(4):
+        hints = owed_hints(bus, capsys)
+        if "alice" not in hints:
+            break
+        answered.append(follow(bus, hints["alice"]))
+    assert answered == ["alice"] and list(owed_hints(bus, capsys)) == ["bob"]
+
+
+@pytest.mark.parametrize("how", ["direct", "group"])
+def test_a_wrapped_turn_answers_each_direct_asker(tmp_path, capsys, how):
+    bus = setup_bus(tmp_path)
+    ask(bus, "bob", "direct")
+    ask(bus, "alice", how)
+    for sender in ("alice", "bob"):
+        short, _ = turn_commands(bus, sender)
+        assert follow(bus, short.replace(" -m 'your answer here'", "")) == sender
+    assert owed_hints(bus, capsys) == {}
+
+
+def test_a_question_asked_back_is_not_another_asker(tmp_path, capsys):
+    bus = setup_bus(tmp_path)
+    ask(bus, "bob", "direct")
+    assert run(bus, "send", "--from", "carol", "--to", "bob", "--kind", "question",
+               "--meta", f"request_id={RID}", "-m", "which one?", "--quiet") == 0
+    ask(bus, "alice", "direct")
+    assert [sender for sender, _ in seen_by(bus, capsys, "carol")] == ["alice", "bob"]
+    assert [peer for peer, _ in seen_by(bus, capsys, "bob", "opener")] == ["carol"]
+    assert seen_by(bus, capsys, "bob") == []
