@@ -349,10 +349,12 @@ def test_each_guarded_replay_reuses_the_pre_read(tmp_path, monkeypatch, site):
     original_lock = Store._message_publication_lock
     original_read = Path.read_text
     original_replay = DetectionCommitGate._validated_messages
+    original_pre_read = DetectionCommitGate._pre_read_replay
 
     held = replaying = False
     opened = []
     reached = []
+    pre_read_held = []
 
     @contextlib.contextmanager
     def lock(self, **kwargs):
@@ -364,6 +366,11 @@ def test_each_guarded_replay_reuses_the_pre_read(tmp_path, monkeypatch, site):
                 yield
             finally:
                 held = previous
+
+    def pre_read(self):
+        if sys._getframe(1).f_code.co_name == site:
+            pre_read_held.append(held)
+        return original_pre_read(self)
 
     def replay(self, *args, **kwargs):
         nonlocal replaying
@@ -387,6 +394,7 @@ def test_each_guarded_replay_reuses_the_pre_read(tmp_path, monkeypatch, site):
     monkeypatch.setattr(Store, "_message_publication_lock", lock)
     monkeypatch.setattr(Path, "read_text", read)
     monkeypatch.setattr(DetectionCommitGate, "_validated_messages", replay)
+    monkeypatch.setattr(DetectionCommitGate, "_pre_read_replay", pre_read)
     if site == "resolve_landed_response":
         monkeypatch.setattr(gate, "_exact_landed_response", lambda *_: reached.append(True))
     calls = {
@@ -428,3 +436,4 @@ def test_each_guarded_replay_reuses_the_pre_read(tmp_path, monkeypatch, site):
         pass
     assert reached == [True], f"{site} did not reach its guarded replay"
     assert opened == [], f"{site} reopened {opened} under the publication guard"
+    assert pre_read_held == [False], f"{site} did not pre-read before the publication guard"
