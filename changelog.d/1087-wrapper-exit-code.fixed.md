@@ -1,1 +1,1 @@
-When a wrapper's output stream is closed, it now keeps the exit code for its own result instead of sometimes reporting 120. This also handles output that was waiting to be written before wrapper logging began.
+- **The wrapper keeps its own exit code when its output closes (#1087).** Previously, output waiting to be written could make the wrapper exit with code 120 instead. Other commands keep their existing behavior.

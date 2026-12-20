@@ -22255,7 +22255,7 @@ def console_main(argv: list[str] | None = None) -> int:
     unbounded second copy to whatever raw stream is current by the time
     nothing is left to catch it. It installs no hook, replaces no stream,
     and leaves no state behind on working streams. It also handles failed
-    standard-stream flushes before shutdown can replace the command's exit code.
+    standard-stream flushes for wrap before shutdown can replace its exit code.
     """
     try:
         return main(argv)
@@ -22267,16 +22267,18 @@ def console_main(argv: list[str] | None = None) -> int:
         print_bounded_uncaught_exception()
         return 1
     finally:
-        for stream in (sys.stdout, sys.stderr):
-            if stream is None:
-                continue
-            try:
-                stream.flush()
-            except (OSError, ValueError):
-                # Closing prevents shutdown retrying buffered bytes and replacing
-                # the exit status with 120.
-                with contextlib.suppress(OSError, ValueError):
-                    stream.close()
+        call_argv = argv if argv is not None else sys.argv[1:]
+        if "wrap" in call_argv and _resolves_to_cmd_wrap(call_argv):
+            for stream in (sys.stdout, sys.stderr):
+                if stream is None:
+                    continue
+                try:
+                    stream.flush()
+                except (OSError, ValueError):
+                    # Closing prevents shutdown retrying buffered bytes and replacing
+                    # the exit status with 120.
+                    with contextlib.suppress(OSError, ValueError):
+                        stream.close()
 
 
 if __name__ == "__main__":
