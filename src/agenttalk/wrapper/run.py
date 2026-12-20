@@ -3464,7 +3464,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
         answer_id = None
         if active_parent_request_id:
             try:
-                question = _threads.question_among_several(
+                question = _threads.group_question(
                     store.valid_messages(), agent, active_parent_request_id, record.get("from"))
                 answer_id = question.id if question is not None else None
             except Exception:  # noqa: BLE001, S110 - never fails a turn; --to-request is printed then  # nosec B110

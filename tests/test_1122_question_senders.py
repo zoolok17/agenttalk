@@ -279,12 +279,23 @@ def test_the_hint_still_names_the_sender_when_the_later_question_is_answered(tmp
     assert owed_hints(bus, capsys) == {}
 
 
-def test_the_hint_for_one_sender_is_unchanged(tmp_path, capsys):
+def test_a_group_question_that_arrives_after_the_hint_is_shown_does_not_get_the_answer(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("AGENTTALK_SELF", "carol")
     bus = setup_bus(tmp_path)
     broadcast(bus, "alice")
     broadcast(bus, "alice")  # asked twice, still one sender and one row
-    assert owed_hints(bus, capsys) == {"alice": f"agenttalk reply --to-request {RID}   # you owe a response"}
+    latest = [m.id for m in bus.valid_messages() if m.recipient == "carol"][-1]
+    hints = owed_hints(bus, capsys)
+    broadcast(bus, "bob")
+    assert follow(bus, hints["alice"]) == "alice"
+    assert bus.valid_messages()[-1].meta["in_reply_to"] == latest
+    assert list(owed_hints(bus, capsys)) == ["bob"]
 
+
+def test_the_hint_for_a_direct_question_is_unchanged(tmp_path, capsys):
+    bus = setup_bus(tmp_path)
+    bus.send(sender="alice", recipient="carol", kind="question", body="question", meta={"request_id": RID})
+    assert owed_hints(bus, capsys) == {"alice": f"agenttalk reply --to-request {RID}   # you owe a response"}
 
 def test_sync_works_for_a_requester_who_owes_the_next_move(tmp_path, capsys):
     """A needs-info review gives the move back to the seat that asked: it has no row as somebody who was asked."""
@@ -335,15 +346,17 @@ def test_a_group_question_that_arrives_during_the_turn_does_not_get_the_answer(t
     assert list(owed_hints(bus, capsys)) == ["bob"]
 
 
-def test_a_follow_up_message_is_answered_to_its_own_sender(tmp_path):
+@pytest.mark.parametrize("bob_asks", ["before the turn", "during the turn"])
+def test_a_follow_up_message_is_answered_to_its_own_sender(tmp_path, capsys, bob_asks):
     bus = setup_bus(tmp_path)
     broadcast(bus, "alice")
-    broadcast(bus, "bob")
-    assert run(bus, "ack", "--for", "carol") == 0
+    if bob_asks == "before the turn":
+        broadcast(bus, "bob")
+    bus.advance_cursor("carol", bus.valid_messages()[-1].id)
     bus.send(sender="alice", recipient="carol", kind="message", body="one more detail", meta={"request_id": RID})
-    short, _ = turn_commands(bus, "alice")
+    short, _ = turn_commands(bus, "alice", during=lambda: bob_asks == "during the turn" and broadcast(bus, "bob"))
     assert follow(bus, short.replace(" -m 'your answer here'", "")) == "alice"
-
+    assert list(owed_hints(bus, capsys)) == ["bob"]
 
 def test_the_command_in_a_wrapped_turn_for_a_direct_question_is_unchanged(tmp_path):
     bus = setup_bus(tmp_path)

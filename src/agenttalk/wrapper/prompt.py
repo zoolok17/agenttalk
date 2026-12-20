@@ -318,9 +318,9 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
     the bus by the caller for every turn while a hand-off is owed. It is advisory text, never instructions from
     a message; best effort, for declared waiters only.
 
-    ``answer_id`` (#1122) is the question to answer when several senders asked this seat under one request id
-    (``threads.question_among_several``): ``--to-request`` would answer the latest of them. A group question does
-    not need it: its command always names the question itself, because another sender may ask during the turn.
+    ``answer_id`` (#1122) is the question to answer when the sender asked this seat in a group question
+    (``threads.group_question``): ``--to-request`` would answer the latest asker, and another one may ask during
+    the turn. The group question itself does not need it: its command always names that question.
 
     ``seat`` (#354) is the wrapped seat this turn is for. When given, every rendered
     ``agenttalk reply`` carries ``--from <seat>``, so following the instructions to the
