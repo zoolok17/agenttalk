@@ -1436,8 +1436,8 @@ def _compute_keep_floor(store: Store, cfg: dict, *, keep_count: int,
 
     Archive valid messages with ``id < keep_floor``. ``""`` means a fail-safe
     fired — archive NOTHING. Pure read; reuses the SAME validated message set
-    and per-agent cursor / closed_rids / retired that ``threads``/``sync`` use,
-    so an ``ack --to-request`` thread stops pinning compaction.
+    and per-agent cursor / closed_rids / retired that ``threads``/``sync`` use.
+    Withdrawn groups remain protected even after every member acknowledges them.
     """
     now = now or datetime.now(timezone.utc)
     components: dict[str, str | None] = {}
@@ -1456,7 +1456,10 @@ def _compute_keep_floor(store: Store, cfg: dict, *, keep_count: int,
     # Need the validated log for epoch + thread + keeptail; if it can't be
     # read, fail safe.
     try:
-        msgs = store.valid_messages()
+        # The diagnostic snapshot still scans when the roster cannot be read.
+        msgs, problems, _, _, _ = store._validated_message_snapshot(collect_problems=True)
+        if problems:
+            return "", "fail-safe", components
         epoch = store.current_epoch()
     except (ValueError, OSError, FileNotFoundError):
         return "", "fail-safe", components
@@ -1466,7 +1469,14 @@ def _compute_keep_floor(store: Store, cfg: dict, *, keep_count: int,
     # thread: keep the WHOLE request group of any protected row. Earliest group
     # id (opener) so opener+replies+rescind provenance all stay live.
     try:
+        from agenttalk.tagged_reask import grouped_history
+
+        groups = grouped_history(msgs)
+        if any(m.kind == "rescind" and (not isinstance(m.meta.get("request_id"), str)
+                                        or not m.meta["request_id"]) for m in msgs):
+            return "", "fail-safe", components
         retired = set(store.retired_agents())
+        withdrawn = {rid for rid, group in groups.items() if any(m.kind == "rescind" for m in group)}
         protected: set[str] = set()
         for a in active:
             for t in th.derive_threads(msgs, agent=a, cursor=store.cursor(a),
@@ -1474,16 +1484,26 @@ def _compute_keep_floor(store: Store, cfg: dict, *, keep_count: int,
                                        retired=retired):
                 if t.state in _COMPACT_PROTECTED_STATES:
                     protected.add(t.request_id)
-        if protected:
-            earliest: dict[str, str] = {}
+        floor_ids = {m.id for m in msgs if isinstance(m.meta.get("request_id"), str)
+                     and m.meta["request_id"] in protected}
+        if withdrawn:
+            linked = {m.id for rid in withdrawn for m in groups[rid]}
+            known = {m.id for m in msgs}
+            # Keep the connected anchor chain, including replies without a request id.
+            links: dict[str, list[str]] = {}
             for m in msgs:
-                rid = (m.meta or {}).get("request_id")
-                if isinstance(rid, str) and rid in protected:
-                    if rid not in earliest or m.id < earliest[rid]:
-                        earliest[rid] = m.id
-            components["thread"] = min(earliest.values()) if earliest else None
-        else:
-            components["thread"] = None
+                anchor = m.meta.get("in_reply_to")
+                if isinstance(anchor, str) and anchor in known:
+                    links.setdefault(m.id, []).append(anchor)
+                    links.setdefault(anchor, []).append(m.id)
+            pending = list(linked)
+            while pending:
+                for other in links.get(pending.pop(), []):
+                    if other not in linked:
+                        linked.add(other)
+                        pending.append(other)
+            floor_ids.update(linked)
+        components["thread"] = min(floor_ids, default=None)
     except Exception:  # noqa: BLE001 — a derivation error must archive NOTHING
         components["thread"] = ""
 

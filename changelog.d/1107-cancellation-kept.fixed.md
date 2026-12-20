@@ -1,0 +1,1 @@
+- **Cleanup keeps withdrawn requests and their messages together (#1107).** Previously, a reused request number could lose its withdrawal while a newer message remained, making the request appear current. Cleanup stops when a message file cannot be read or fails validation, or a withdrawal has no request number.
