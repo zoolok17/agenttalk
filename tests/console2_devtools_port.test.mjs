@@ -49,6 +49,20 @@ async function beforeGuard(promise, ms, message) {
   }
 }
 
+// D1 and D2/D4 test what the code decides (refuse or accept), not how fast the local server answers. A busy runner
+// (#1143) once let the old 2 s limit run out first, so the error was a time limit and not NotThisBrowserError.
+// The limit is only a ceiling for a stuck server; a time-limit failure says so, so it is never read as a wrong refusal.
+const BEHAVIOUR_LIMIT_MS = 30000;
+async function untilAnsweredOrTimedOut(start, deadline, ms) {
+  try {
+    return await start;
+  } catch (error) {
+    if (error instanceof NotThisBrowserError || !deadline.expired()) throw error;
+    throw new Error(`TIME LIMIT, not a wrong refusal: the local test server did not answer within ${ms} ms `
+      + `(the machine is probably busy). Underlying error: ${error.message}`, { cause: error });
+  }
+}
+
 for (const own of [false, true]) {
   test(own ? 'D2/D4: own endpoint, real activation and HTTP errors' : 'D1: another browser is refused before page lookup', async () => {
     const paths = [];
@@ -70,10 +84,11 @@ for (const own of [false, true]) {
     try {
       port = await listen(server);
       await fs.writeFile(join(profile, 'DevToolsActivePort'), `${port}\n${browserPath}`);
-      const start = startDevToolsSession({
+      const deadline = makeDeadline(BEHAVIOUR_LIMIT_MS);
+      const start = untilAnsweredOrTimedOut(startDevToolsSession({
         readActivePort: makeReadActivePort(fs, profile), fetchJson: makeFetchJson(fetch),
-        fetchText: makeFetchText(fetch), deadline: makeDeadline(2000),
-      });
+        fetchText: makeFetchText(fetch), deadline,
+      }), deadline, BEHAVIOUR_LIMIT_MS);
       if (!own) {
         await assert.rejects(() => start, NotThisBrowserError);
         assert.deepEqual(paths, [['GET', '/json/version']]);

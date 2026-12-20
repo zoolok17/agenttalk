@@ -471,10 +471,12 @@ def test_hard_deadline_stops_worker_holding_read_lock(ledger, tmp_path, monkeypa
         monkeypatch.setattr(process, "communicate", deadline_expired)
         assert budget.read_budget(now=NOW)["status"] == "busy"
         assert process.poll() is not None
-        writer_thread.join(5)
-        assert not writer_thread.is_alive()
-        assert errors == []
-        assert len(writes) == 1
+        # The writer waits up to its own 5 s database limit; give it far more so a slow machine cannot trip this (#1115).
+        # A writer that is really stuck still fails here.
+        writer_thread.join(30)
+        assert not writer_thread.is_alive(), f"writer still running after 30 s: errors={errors!r} writes={writes!r}"
+        assert errors == [], f"writer failed: errors={errors!r} writes={writes!r}"
+        assert len(writes) == 1, f"expected one finished write: errors={errors!r} writes={writes!r}"
         with contextlib.closing(sqlite3.connect(ledger.db_path, timeout=0)) as writer:
             writer.execute("BEGIN EXCLUSIVE")
             writer.execute("UPDATE metadata SET value='' WHERE key='service_hold'")
