@@ -2196,11 +2196,19 @@ class Store:
                                 # hold now. Validated above (PID, generation,
                                 # inode), so remove it instead of waiting on
                                 # ourselves forever.
-                                _unlink_if_same_file(lock, existing)
-                                _forget_stranded_marker(lock, stranded)
-                                continue
+                                try:
+                                    _unlink_if_same_file(lock, existing)
+                                except PermissionError as exc:
+                                    if copy := getattr(exc, "_renamed_copy", None):
+                                        logger.warning("Could not delete renamed copy %s of lock %s; "
+                                                       "this lock is released", copy, lock)
+                                        _forget_stranded_marker(lock, stranded)
+                                else:
+                                    _forget_stranded_marker(lock, stranded)
+                                    continue
                             os_lock_available = (
-                                existing.st_size > 0
+                                stranded is None
+                                and existing.st_size > 0
                                 and _existing_os_lock_available(lock)
                             )
                             persistent_v1 = (

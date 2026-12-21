@@ -1,6 +1,7 @@
 """A refused release can recover only the marker this process left behind."""
 
 import json
+import time
 
 import pytest
 
@@ -78,3 +79,107 @@ def test_guard_refusal_never_recovers_a_live_other_process_marker(tmp_path, monk
         assert store.complete_stranded_lock_releases() == 0
         assert lock.read_bytes() == other_marker
     assert not lock.exists()
+
+
+def test_retake_waits_for_a_held_remembered_marker(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    store.init(["alpha"])
+    lock = store.state_dir / "operation-publication.lock"
+    _leave_marker(store, lock, monkeypatch)
+    unlink = store_mod._unlink_if_same_file
+    attempts = []
+
+    def held(path, identity):
+        if path == lock:
+            attempts.append(1)
+            if len(attempts) <= 3:
+                raise PermissionError("marker held open")
+        return unlink(path, identity)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(store_mod, "_unlink_if_same_file", held)
+        with store._exclusive_lock(lock, timeout=0.5, poll=0.01):
+            assert lock.exists()
+    assert len(attempts) >= 4
+    assert not lock.exists()
+
+
+def test_retake_times_out_as_contention_if_remembered_marker_stays_held(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    store.init(["alpha"])
+    lock = store.state_dir / "operation-publication.lock"
+    _leave_marker(store, lock, monkeypatch)
+    unlink = store_mod._unlink_if_same_file
+    attempts = []
+
+    def held(path, identity):
+        if path == lock:
+            attempts.append(1)
+            raise PermissionError("marker held open")
+        return unlink(path, identity)
+
+    start = time.monotonic()
+    with monkeypatch.context() as fault:
+        fault.setattr(store_mod, "_unlink_if_same_file", held)
+        with pytest.raises(LockContention):
+            with store._exclusive_lock(lock, timeout=0.05, poll=0.01):
+                pytest.fail("must not acquire a held marker")
+    assert len(attempts) >= 2
+    assert time.monotonic() - start >= 0.05
+    assert lock.exists()
+    with store._exclusive_lock(lock, timeout=0.2):
+        assert lock.exists()
+    assert not lock.exists()
+
+
+def test_retake_reports_a_held_renamed_copy(tmp_path, monkeypatch, caplog):
+    store = Store(tmp_path)
+    store.init(["alpha"])
+    lock = store.state_dir / "operation-publication.lock"
+    _leave_marker(store, lock, monkeypatch)
+    unlink = store_mod._unlink_if_same_file
+    copied = lock.with_name("held-copy")
+    calls = []
+
+    def held_after_rename(path, identity):
+        if path == lock and not calls:
+            calls.append(1)
+            lock.rename(copied)
+            error = PermissionError("copy held open")
+            error._renamed_copy = copied
+            raise error
+        return unlink(path, identity)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(store_mod, "_unlink_if_same_file", held_after_rename)
+        with store._exclusive_lock(lock, timeout=0.5, poll=0.01):
+            assert lock.exists()
+    assert copied.exists()
+    assert "Could not delete renamed copy" in caplog.text
+    assert store.complete_stranded_lock_releases() == 0
+
+
+def test_retake_rechecks_marker_identity_after_a_refusal(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    store.init(["alpha"])
+    lock = store.state_dir / "operation-publication.lock"
+    _leave_marker(store, lock, monkeypatch)
+    original = lock.read_bytes()
+    unlink = store_mod._unlink_if_same_file
+    attempts = []
+
+    def replace_then_refuse(path, identity):
+        if path == lock and not attempts:
+            attempts.append(1)
+            lock.rename(lock.with_name("previous-marker"))
+            lock.write_bytes(original)
+            raise PermissionError("marker held open")
+        return unlink(path, identity)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(store_mod, "_unlink_if_same_file", replace_then_refuse)
+        with pytest.raises(LockContention):
+            with store._exclusive_lock(lock, timeout=0.05, poll=0.01):
+                pytest.fail("must not acquire a replacement marker")
+    assert attempts == [1]
+    assert lock.read_bytes() == original
