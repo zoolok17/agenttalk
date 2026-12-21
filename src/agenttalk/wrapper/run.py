@@ -3461,18 +3461,18 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
             relay_notice = _lead_relay.notice_for(store, agent) or None
         except Exception:  # noqa: BLE001, S110 - advisory only  # nosec B110
             relay_notice = None
-        answer_id = None
+        answer_id, review_by_request = None, False
         if active_parent_request_id and record.get("kind") not in _threads.OPENER_KINDS - {"question"}:
             # Unless the sender's question is found, answer this message itself: that needs no history (a read can fail,
             # or skip a file without an error) and reaches its sender, while --to-request could reach another sender
-            # who asks under the same request id meanwhile (#1122). Tasks, reviews and proposals keep --to-request, but
-            # only the history tells that a follow-up is about one, so a failed or incomplete read is tried once more.
+            # who asks under the same request id meanwhile (#1122). Tasks, reviews and proposals themselves keep
+            # --to-request. A failed or incomplete read is tried once more.
             answer_id = record.get("id")
             for wait in (0.05, 0):
                 with contextlib.suppress(Exception):  # never fails a turn
                     history = store.valid_messages()
                     if not _threads.unread_message_ids(history):
-                        answer_id = _threads.question_turn_answer(
+                        answer_id, review_by_request = _threads.question_turn_answer(
                             history, agent, active_parent_request_id, record.get("from"), answer_id)
                         break
                 time.sleep(wait)
@@ -3492,7 +3492,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
         prompt = _prompt.assemble_turn_prompt(
             prompt_record, rules=rules, rejoin=rejoin, lessons=lesson_prompt,
             sender_is_lead=sender_is_lead, reply_shell=reply_shell, reply_invocation=reply_invocation, seat=agent,
-            relay_notice=relay_notice, source=source, answer_id=answer_id)
+            relay_notice=relay_notice, source=source, answer_id=answer_id, review_by_request=review_by_request)
         _apply_fresh_request(store, agent, session_state, persist,
                              _fresh_owner_check(store, agent, wrapper_generation), lifecycle_log)  # #475
         spec = _session.build_turn(session_state, prompt)
