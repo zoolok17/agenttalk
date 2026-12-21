@@ -11,7 +11,7 @@ import time
 
 import pytest
 
-from agenttalk import checkpoint, cli, coordination_stall, deadman, doctor, lead_loop_cadence, threads, web
+from agenttalk import checkpoint, cli, coordination_stall, deadman, doctor, intents, lead_loop_cadence, threads, web
 from agenttalk.store import Message, Store
 from agenttalk.wrapper.obligations import note_manual_close
 from agenttalk.wrapper import recv_api, run as wrapper_run, session
@@ -846,3 +846,105 @@ def test_the_already_cancelled_note_is_about_the_askers_own_question(tmp_path, c
     assert rescind(bus, "alice", capsys)[2] == ""
     assert rescind(bus, "bob", capsys)[2] == ""
     assert "was already superseded" in rescind(bus, "bob", capsys)[2]
+
+
+def relay_answer(bus, capsys, *extra, rid=RID, body="answer"):
+    """Run ``relay operator-answer`` as Carol: the exit code, who got the answer, and what was said on stderr."""
+    before = len(bus.valid_messages())
+    capsys.readouterr()
+    code = run(bus, "relay", "operator-answer", "--from", "carol", "--to-request", rid, *extra, "-m", body, "--quiet")
+    return code, [m.recipient for m in bus.valid_messages()[before:]], capsys.readouterr().err
+
+
+def pending_askers(bus):
+    return sorted(t.opener_sender for t in threads.pending_operator_questions(bus, bus.valid_messages()))
+
+
+@pytest.mark.parametrize("operator_first", [False, True])
+@pytest.mark.parametrize("how", ["direct", "group"])
+def test_the_operator_answer_goes_to_the_seat_that_asked_the_operator(tmp_path, capsys, how, operator_first):
+    bus = setup_four(tmp_path)
+    if operator_first:
+        ask_the_operator(bus, "bob", "carol")
+    ask(bus, "alice", how)
+    if not operator_first:
+        ask_the_operator(bus, "bob", "carol")
+    assert relay_answer(bus, capsys) == (0, ["bob"], "")
+    assert pending_askers(bus) == []
+    assert asked_by(bus, "alice")["carol"] == ["owed-inbound"] and asked_by(bus, "bob")["carol"] == ["closed"]
+    code, sent, said = relay_answer(bus, capsys)
+    assert (code, sent) == (2, []) and "is not pending" in said
+
+
+@pytest.mark.parametrize("chosen, other", [("alice", "bob"), ("bob", "alice")])
+def test_with_two_operator_questions_the_operator_chooses_one_by_its_message_id(tmp_path, capsys, chosen, other):
+    bus = setup_four(tmp_path)
+    ids = {}
+    for sender in ["alice", "bob"]:
+        ask_the_operator(bus, sender, "carol")
+        ids[sender] = bus.valid_messages()[-1].id
+    assert relay_answer(bus, capsys) == (2, [], (
+        "agenttalk relay operator-answer: 2 pending operator questions share request id 'q-1122': "
+        f"'alice' ({ids['alice']}), 'bob' ({ids['bob']}); "
+        "answer one with `relay operator-answer --to-request` and `--to-id <message id>`.\n"))
+    assert pending_askers(bus) == ["alice", "bob"]
+    assert relay_answer(bus, capsys, "--to-id", ids[chosen]) == (0, [chosen], "")
+    assert pending_askers(bus) == [other]
+    code, sent, said = relay_answer(bus, capsys, "--to-id", ids[chosen])  # a repeat must not reach the other asker
+    assert (code, sent) == (2, []) and "is not pending" in said
+    assert relay_answer(bus, capsys) == (0, [other], "")
+
+
+def test_a_message_id_that_is_not_an_operator_question_is_refused(tmp_path, capsys):
+    bus = setup_four(tmp_path)
+    ask(bus, "alice", "direct")
+    ordinary = bus.valid_messages()[-1].id
+    ask_the_operator(bus, "bob", "carol")
+    code, sent, said = relay_answer(bus, capsys, "--to-id", ordinary)
+    assert (code, sent) == (2, []) and "is not an operator escalation" in said
+    elsewhere = bus.send(sender="bob", recipient="carol", kind="question", body="x", meta={"request_id": "q-2"}).id
+    for unknown in ["no-such-message", elsewhere]:
+        assert relay_answer(bus, capsys, "--to-id", unknown) == (2, [], (
+            f"agenttalk relay operator-answer: message {unknown!r} is not from an asker of request id 'q-1122'.\n"))
+
+
+def dashboard_answer(bus):
+    """Queue an answer as the dashboard does and let the bus deliver it: the intent's record afterwards."""
+    intent = bus.write_intent("answer_escalation", {"to_request": "esc-1122", "body": "answer"})
+    intents.drain_intents(bus, pid=123, max_per_tick=1)
+    return bus.read_intent(intent["intent_id"])
+
+
+def test_a_dashboard_answer_goes_to_the_seat_that_asked_the_operator(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(sys.modules[__name__], "RID", "esc-1122")  # the dashboard answers only esc- ids
+    bus = setup_four(tmp_path)
+    bus.set_role("carol", "lead")
+    ask(bus, "alice", "direct")
+    ask_the_operator(bus, "bob", "carol")
+    assert dashboard_answer(bus)["state"] == "applied"
+    assert (bus.valid_messages()[-1].sender, bus.valid_messages()[-1].recipient) == ("carol", "bob")
+    assert pending_askers(bus) == []
+
+
+def test_a_dashboard_answer_to_two_operator_questions_is_refused_with_both_askers(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(sys.modules[__name__], "RID", "esc-1122")
+    bus = setup_four(tmp_path)
+    bus.set_role("carol", "lead")
+    for sender in ["alice", "bob"]:
+        ask_the_operator(bus, sender, "carol")
+    record = dashboard_answer(bus)
+    assert (record["state"], record["code"]) == ("denied", "several_pending")
+    assert all(f"{m.sender!r} ({m.id})" in record["error"] for m in bus.valid_messages())
+    assert pending_askers(bus) == ["alice", "bob"]
+
+
+def test_an_answer_for_a_named_asker_is_not_refused_when_another_asks_too(tmp_path):
+    """The dashboard fixes the receiver first and sends later; a second operator question may arrive in between."""
+    bus = setup_four(tmp_path)
+    for sender in ["alice", "bob"]:
+        ask_the_operator(bus, sender, "carol")
+    for sender in ["bob", "alice"]:
+        result = bus.send_operator_answer_atomic(actor="carol", request_id=RID, body="answer",
+                                                 expected_recipient=sender)
+        assert result.ok and result.message.recipient == sender
+    assert pending_askers(bus) == []

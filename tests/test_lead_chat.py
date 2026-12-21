@@ -655,3 +655,12 @@ def test_lead_chat_store_refusal_reports_conflict(tmp_path, monkeypatch):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_a_lead_chat_answer_reaches_the_lead_when_another_seat_asked_the_operator_too(tmp_path: Path) -> None:
+    s = _store(tmp_path)
+    _available(s)
+    _lead_question(s, "esc-choice", sender="dev")
+    _lead_question(s, "esc-choice")
+    message, _, problem = web._send_authenticated_lead_chat_answer(s, request_id="esc-choice", body="ship")
+    assert problem is None and (message.sender, message.recipient) == ("operator", "lead")

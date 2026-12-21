@@ -10890,7 +10890,7 @@ def _relay_operator_answer(store, sender: str, roster: list, args) -> int:
         meta.pop(k, None)                            # SCRUB: handler-authoritative audit meta
     result = store.send_operator_answer_atomic(
         actor=sender, request_id=rid, body=body,
-        subject=args.subject, extra_meta=meta)
+        subject=args.subject, extra_meta=meta, to_id=args.to_id)
     if not result.ok:
         code = result.denial_code or "denied"
         if code == "not_found":
@@ -10903,7 +10903,7 @@ def _relay_operator_answer(store, sender: str, roster: list, args) -> int:
         elif code == "not_owed":
             sys.stderr.write(f"agenttalk relay operator-answer: {result.detail} - only the "
                              "addressed liaison relays its answer.\n")
-        elif code == "self_answer":
+        elif code in ("self_answer", "several_pending", "unknown_message"):
             sys.stderr.write(f"agenttalk relay operator-answer: {result.detail}.\n")
         elif code == "operator_answer_lock_unavailable":
             sys.stderr.write("agenttalk relay operator-answer: could not acquire the operator "
@@ -20348,6 +20348,8 @@ def build_parser() -> argparse.ArgumentParser:
     roa.add_argument("--from", dest="sender", help="Relaying liaison (default: resolved self).")
     roa.add_argument("--to-request", dest="to_request", required=True,
                      help="The pending escalation request_id to answer.")
+    roa.add_argument("--to-id", dest="to_id",
+                     help="Message id of the question to answer, when several agents asked under this request_id.")
     roa.add_argument("--subject")
     roa.add_argument("-m", "--message", dest="message", help="The operator's answer text.")
     roa.add_argument("--file", help="Read the answer body from a file (`-` = stdin).")

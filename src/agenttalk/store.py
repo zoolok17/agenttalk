@@ -4999,6 +4999,7 @@ class Store:
         subject: str | None = None,
         extra_meta: dict | None = None,
         expected_recipient: str | None = None,
+        to_id: str | None = None,
         lock_timeout: float = 10.0,
     ) -> OperatorAnswerSendResult:
         """Atomically re-check and emit a final operator answer.
@@ -5014,7 +5015,7 @@ class Store:
 
                 try:
                     resolved = _threads.resolve_operator_answer_target(
-                        self, actor, request_id)
+                        self, actor, request_id, to_id=to_id, asker=expected_recipient)
                 except Exception as e:
                     return OperatorAnswerSendResult(
                         False,

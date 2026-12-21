@@ -387,22 +387,47 @@ def _operator_opener_for(messages: list[Message], row: Thread) -> Message | None
     return None
 
 
-def resolve_operator_answer_target(store, actor: str,
-                                   request_id: str) -> OperatorAnswerResolution:
+def resolve_operator_answer_target(store, actor: str, request_id: str, *, to_id: str | None = None,
+                                   asker: str | None = None) -> OperatorAnswerResolution:
     """Resolve the only valid target for an operator answer.
 
     This is the shared authority boundary used by CLI relay, dashboard drain,
     and read-only action annotations. It deliberately uses validated messages
     only, and each fail-closed predicate returns a distinct denial code.
+
+    Several seats may ask under one request_id (#1122): the answer goes to the one whose operator question is
+    pending. With several pending, ``to_id`` (a message from the asker) or ``asker`` picks one, else it is refused.
     """
     messages = store.valid_messages()
-    rows = derive_threads(messages, agent=actor, cursor="", closed_rids=set())
-    row = next((t for t in rows if t.request_id == request_id), None)
-    if row is None:
+    rows = [t for t in derive_threads(messages, agent=actor, cursor="", closed_rids=set())
+            if t.request_id == request_id]
+    if not rows:
         return OperatorAnswerResolution(
             False, denial_code="not_found",
             detail=f"no validated thread {request_id!r} involving {actor!r}",
         )
+    if to_id is not None:
+        senders = {m.sender for m in messages if m.id == to_id and (m.meta or {}).get("request_id") == request_id}
+        rows = [t for t in rows if t.opener_sender in senders]
+        if not rows:
+            return OperatorAnswerResolution(False, denial_code="unknown_message", detail=(
+                f"message {to_id!r} is not from an asker of request id {request_id!r}"))
+    results = [(t, _operator_answer_for_row(store, actor, messages, t)) for t in rows]
+    pending = [(t, r) for t, r in results if r.ok]
+    if len(pending) > 1:
+        pending = [(t, r) for t, r in pending if t.opener_sender == asker] or pending
+    if len(pending) > 1:
+        askers = ", ".join(f"{t.opener_sender!r} ({_operator_opener_for(messages, t).id})" for t, _ in pending)
+        return OperatorAnswerResolution(False, denial_code="several_pending", detail=(
+            f"{len(pending)} pending operator questions share request id {request_id!r}: {askers}; answer one with "
+            "`relay operator-answer --to-request` and `--to-id <message id>`"))
+    if pending:
+        return pending[0][1]
+    return next((r for _, r in results if r.denial_code not in ("not_found", "not_operator")), results[0][1])
+
+
+def _operator_answer_for_row(store, actor: str, messages: list[Message], row: Thread) -> OperatorAnswerResolution:
+    request_id = row.request_id
     opener = _operator_opener_for(messages, row)
     if opener is None:
         return OperatorAnswerResolution(
