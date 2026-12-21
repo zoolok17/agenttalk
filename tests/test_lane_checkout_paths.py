@@ -3469,7 +3469,7 @@ def _plain_status(store, capsys):
 @pytest.mark.parametrize("fields", [RECOVERY_ROW, {"status": lanes.STATUS_ACTIVE}], ids=["recovery", "active"])
 def test_a_healthy_row_that_carries_a_stored_checkout_path_error_is_shown_healthy(keyed, capsys, fields):
     """`load_lanes` keeps extra fields, so a hand edit can leave this key in a healthy row. Only the errors found in
-    this run mark a row damaged; the stored key is data, never an annotation, and it hides no real diagnosis."""
+    this run mark a row damaged; the stored key is not shown (#778), and it hides no real diagnosis."""
     clean = keyed(**fields)
     clean_rows = {r["assignee"]: r for r in _status_rows(clean, capsys)}
     clean_plain = _plain_status(clean, capsys)
@@ -3477,7 +3477,8 @@ def test_a_healthy_row_that_carries_a_stored_checkout_path_error_is_shown_health
     carrying = keyed(checkout_path_error=stored, **fields)
     rows = {r["assignee"]: r for r in _status_rows(carrying, capsys)}
     shown = rows["bad-seat"]
-    assert shown["checkout_path_error"] == stored  # the stored field comes back as stored, untouched
+    assert "checkout_path_error" not in shown  # the field means an error of this run, and there is none
+    assert lanes.load_lanes(carrying)["lanes"][BAD]["checkout_path_error"] == stored  # nothing is written back
     assert shown.get("recovery_state") == clean_rows["bad-seat"].get("recovery_state") != "damaged checkout"
     assert shown.get("recovery_detail") == clean_rows["bad-seat"].get("recovery_detail")
     plain = _plain_status(carrying, capsys)
