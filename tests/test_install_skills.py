@@ -1052,7 +1052,10 @@ def test_lead_routine_claims_only_what_the_commands_do() -> None:
     assert "except progress and composing notes" in routine
     assert "When the wait ends with exit 0, read the message; that wake uses one wake from the budget" in routine
     assert "If it is the agreed signal, close the watch line, or agree the next decision point" in routine
-    assert "If it is only an acknowledgement (for example that a task was accepted), re-arm the wait" in routine
+    assert (
+        "If the message that ended the wait is only an acknowledgement (for example that a task was accepted), "
+        "re-arm the wait"
+    ) in routine
     assert "the scoped wait does not mark it read" in routine
     assert "agenttalk recv --for $SELF --limit 10" in routine
     assert "agenttalk ack --for $SELF --id <last handled message id>" in routine

@@ -12563,11 +12563,14 @@ def _do_recv(
         # unbounded (the issue #5 footgun). Nudge toward the consuming
         # verbs. Suppressed when --since is used (intentional history
         # inspection) and when --ack already consumed.
-        sys.stderr.write(
-            f"hint: recv only peeks — cursor[{agent}] did NOT move. "
-            f"After handling messages in order, use "
-            f"`{pc.cmd('agenttalk ack --for {n}', n=agent)} --id <last handled message id>` to advance.\n"
-        )
+        try:
+            sys.stderr.write(
+                f"hint: recv only peeks — cursor[{agent}] did NOT move. "
+                f"After handling messages in order, use "
+                f"`{pc.cmd('agenttalk ack --for {n}', n=agent)} --id <last handled message id>` to advance.\n"
+            )
+        except (AttributeError, OSError, ValueError):
+            pass  # The hint must not break a completed read.
     return 0
 
 

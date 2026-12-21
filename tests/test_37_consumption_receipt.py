@@ -210,3 +210,30 @@ def test_closed_stderr_does_not_break_consuming_read(team):
     assert result.returncode == 0
     assert b"hello" in result.stdout and b"Traceback" not in result.stdout
     assert team.cursor("beta") == message.id
+
+
+def test_closed_stderr_does_not_break_peek(team):
+    # Our Claude reviewer's P3: a plain look (recv without --ack) printed its hint unguarded.
+    team.send(sender="alpha", recipient="beta", body="hello")
+    windows_bash = Path(r"C:\Program Files\Git\bin\bash.exe")
+    bash = (str(windows_bash) if windows_bash.is_file() else None) if sys.platform == "win32" else shutil.which("bash")
+    if bash is None:
+        pytest.skip("bash is required to close stderr before Python starts")
+    before = team.cursor("beta")
+    result = subprocess.run(
+        [
+            bash,
+            "-c",
+            '"$1" -m agenttalk --root "$2" recv --for beta --limit 1 2>&-',
+            "peek-test",
+            sys.executable,
+            str(team.root),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+        timeout=60,
+    )
+    assert result.returncode == 0
+    assert b"hello" in result.stdout and b"Traceback" not in result.stdout
+    assert team.cursor("beta") == before

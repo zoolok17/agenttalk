@@ -788,7 +788,7 @@ Then pick the cheapest way to be told, in this order:
    handover note. When the wait ends with exit 0, read the message; that wake uses
    one wake from the budget on the watch line. If it is the agreed signal, close
    the watch line, or agree the next decision point and start a new watch, and
-   then process your inbox as in step 1 of the check-in: oldest first, page by page. The signal turns up there in its turn. Never acknowledge the signal's id while older messages are unhandled: `ack --id` marks read everything up to that id. The signal remains unread because the scoped wait does not mark it read. If it is only an acknowledgement (for example that a task was
+   then process your inbox as in step 1 of the check-in: oldest first, page by page. The signal turns up there in its turn. Never acknowledge the signal's id while older messages are unhandled: `ack --id` marks read everything up to that id. The signal remains unread because the scoped wait does not mark it read. If the message that ended the wait is only an acknowledgement (for example that a task was
    accepted), re-arm the wait while the expiry has not come and wakes are left.
    The check-in timer stays your backstop, so
    never leave risky work watched by one wait alone. A lead runs one background
