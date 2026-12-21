@@ -7208,6 +7208,10 @@ class DetectionCommitGate:
             status = (scan[0][0][0].meta or {}).get("status")
         return threads.answers_question(row.get("kind"), status)
 
+    @staticmethod
+    def _finished_on_a_response(admission: dict) -> bool:
+        return (admission.get("state"), admission.get("terminal_state")) == ("finalized", ResolverState.SATISFIED.value)
+
     def _broadcast_qualifying_answers_locked(
         self, ledger: dict, aggregate: dict, *, unreadable: bool = False,
     ) -> list[tuple[int, str, str, str]]:
@@ -7293,6 +7297,10 @@ class DetectionCommitGate:
                         break
                     continue
 
+                # An earlier version may have finished this turn on what is no answer too; a later answer has no
+                # reservation, so it counts without one (#1165).
+                finish = (ledger["messages"].get(admission.get("terminal_evidence_id"))
+                          if self._finished_on_a_response(admission) else None)
                 for message_id, message_row in ledger["messages"].items():
                     if not isinstance(message_row, dict):
                         continue
@@ -7304,9 +7312,13 @@ class DetectionCommitGate:
                         and message_row.get("correlation_id") == bid
                         and message_row.get("sender") == member
                         and message_row.get("recipient") == requester
-                        and message_row.get("operation_payload_valid") is True
-                        and isinstance(nonce, str)
-                        and isinstance(reservations.get(nonce), dict)
+                        and (
+                            message_row.get("operation_payload_valid") is True
+                            and isinstance(nonce, str)
+                            and isinstance(reservations.get(nonce), dict)
+                            or isinstance(finish, dict)
+                            and int(message_row.get("sequence", 0)) > int(finish.get("sequence", 0))
+                        )
                         and self._answers_question(message_id, message_row, unreadable)
                     ):
                         continue
@@ -8330,7 +8342,7 @@ class DetectionCommitGate:
                             continue
                         member_rows = by_responder.get(member, [])
                         if not member_rows or any(
-                            row.get("state") == "open" for row in member_rows
+                            row.get("state") == "open" or self._finished_on_a_response(row) for row in member_rows
                         ):
                             possible_members.add(member)
                 # DELIVERY_FAILED is not a qualifying default answer.  The aggregate

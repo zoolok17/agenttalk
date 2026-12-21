@@ -3490,18 +3490,22 @@ class _GroupOfThree:
     def group(self) -> dict:
         return _ledger(self.gates["lead"])["broadcasts"]["b-back"]
 
-    def finish_beta_under_the_old_rule(self, monkeypatch, kind: str, status: str | None = None) -> None:
-        """An earlier version finished beta's turn on what it sent, before the gate had admitted the question."""
+    def finish_beta_under_the_old_rule(
+        self, monkeypatch, kind: str, status: str | None = None, *, admitted: bool = False,
+    ) -> None:
+        """An earlier version finished beta's turn on what it sent, before or after the gate admitted the question."""
         inbound = self.records["beta"]["id"]
         with monkeypatch.context() as earlier:
             earlier.setattr("agenttalk.threads.answers_question", lambda kind, status: kind not in CONTROL_KINDS)
-            sent = self.store.send(
+            sent = self.answer("beta", kind, status) if admitted else self.store.send(
                 sender="beta", recipient="alpha", kind=kind, body="text",
                 meta={"request_id": "b-back", "in_reply_to": inbound, **({"status": status} if status else {})},
             )
             self.finalize("beta")
-        claim = _ledger(self.gates["beta"])["no_admission_claims"][inbound]
-        assert (claim["state"], claim["terminal_evidence_id"]) == ("finalized", sent.id)
+        ledger = _ledger(self.gates["beta"])
+        turn = (ledger["obligations"][ledger["inbound_index"][inbound]] if admitted
+                else ledger["no_admission_claims"][inbound])
+        assert (turn["state"], turn["terminal_evidence_id"]) == ("finalized", sent.id)
         assert self.group()["state"] == "open"
 
 
@@ -3545,27 +3549,29 @@ def test_only_an_answer_counts_for_the_quorum_of_a_gated_group_question(
     assert three.state("lead") == (ResolverState.BROADCAST_POLICY_SATISFIED if answers else waiting)
 
 
+@pytest.mark.parametrize("admitted", [False, True], ids=["not-admitted", "admitted"])
 @pytest.mark.parametrize(("kind", "status", "answers"), ANSWER_CASES)
 def test_a_response_finished_under_the_old_rule_counts_only_if_it_is_an_answer(
-    tmp_path: Path, monkeypatch, kind: str, status: str | None, answers: bool,
+    tmp_path: Path, monkeypatch, kind: str, status: str | None, answers: bool, admitted: bool,
 ) -> None:
     three = _GroupOfThree(tmp_path)
     waiting = three.gates["lead"].admit_or_finalize(three.records["lead"]).state
-    three.finish_beta_under_the_old_rule(monkeypatch, kind, status)
+    three.finish_beta_under_the_old_rule(monkeypatch, kind, status, admitted=admitted)
     three.answer("gamma")
     three.finalize("gamma")
     assert three.state("lead") == (ResolverState.BROADCAST_POLICY_SATISFIED if answers else waiting)
 
 
+@pytest.mark.parametrize("admitted", [False, True], ids=["not-admitted", "admitted"])
 @pytest.mark.parametrize(("kind", "status", "answers"), ANSWER_CASES)
 def test_a_later_answer_counts_after_an_older_version_finished_on_a_question_back(
-    tmp_path: Path, monkeypatch, kind: str, status: str | None, answers: bool,
+    tmp_path: Path, monkeypatch, kind: str, status: str | None, answers: bool, admitted: bool,
 ) -> None:
     """#1165: the finished turn still names the question sent back; what beta sends later decides."""
     three = _GroupOfThree(tmp_path)
     lead, record = three.gates["lead"], three.records["lead"]
     waiting = lead.admit_or_finalize(record).state
-    three.finish_beta_under_the_old_rule(monkeypatch, "question")
+    three.finish_beta_under_the_old_rule(monkeypatch, "question", admitted=admitted)
     three.answer("gamma")
     three.finalize("gamma")
     assert three.state("lead") == waiting
@@ -3610,14 +3616,15 @@ def test_the_asker_sees_a_complete_group_when_the_last_answer_can_be_read_again(
     assert three.gates["lead"].path.read_bytes() == after
 
 
+@pytest.mark.parametrize("admitted", [False, True], ids=["not-admitted", "admitted"])
 @pytest.mark.parametrize("lead_finished", [False, True])
 def test_a_late_answer_does_not_count_a_member_that_has_not_finished(
-    tmp_path: Path, monkeypatch, lead_finished: bool,
+    tmp_path: Path, monkeypatch, lead_finished: bool, admitted: bool,
 ) -> None:
     """#1165: an older version finished beta on a question back. Beta's later answer has no finish of its own, so it
     counts at once, but it must not close the group on gamma's answer while gamma is still working."""
     three = _GroupOfThree(tmp_path, quorum=3 if lead_finished else 2)
-    three.finish_beta_under_the_old_rule(monkeypatch, "question")
+    three.finish_beta_under_the_old_rule(monkeypatch, "question", admitted=admitted)
     sent = [three.answer("gamma")]
     if lead_finished:
         sent.append(three.answer("lead"))
@@ -3731,6 +3738,33 @@ def test_an_answer_that_cannot_be_read_is_not_reported_as_a_failed_group(tmp_pat
     assert gamma.delivery_status("b-back", "alpha") is None
     with _unreadable(three.store, sent.id):
         assert gamma.delivery_status("b-back", "alpha") is None
+
+
+def test_an_unreserved_message_before_the_finish_is_not_the_answer_of_an_admitted_turn(tmp_path: Path) -> None:
+    """#1165: the reserved answer that finished the turn stays the one that counts."""
+    three = _GroupOfThree(tmp_path)
+    three.gates["beta"].admit_or_finalize(three.records["beta"])
+    meta = {"request_id": "b-back", "in_reply_to": three.records["beta"]["id"]}
+    three.store.send(sender="beta", recipient="alpha", kind="message", body="on it", meta=meta)
+    sent = [three.answer("beta")]
+    three.finalize("beta")
+    sent.append(three.answer("gamma"))
+    three.finalize("gamma")
+    assert three.group()["winning_ids"] == [message.id for message in sent]
+
+
+@pytest.mark.parametrize("admitted", [False, True], ids=["not-admitted", "admitted"])
+def test_a_member_finished_on_a_question_back_can_still_complete_the_group(
+    tmp_path: Path, monkeypatch, admitted: bool,
+) -> None:
+    """#1165: gamma failed, but beta and the lead can still answer: the asker is not told that the group failed."""
+    three = _GroupOfThree(tmp_path)
+    three.gates["lead"].admit_or_finalize(three.records["lead"])
+    three.finish_beta_under_the_old_rule(monkeypatch, "question", admitted=admitted)
+    gamma, record = three.gates["gamma"], three.records["gamma"]
+    opened = gamma.admit_or_finalize(record)
+    gamma.delivery_failed(record, opened.key, reason="exhausted", expected_revision=opened.scoped_revision)
+    assert gamma.delivery_status("b-back", "alpha") is None
 
 
 def test_the_ledger_does_not_store_the_status_of_a_response(tmp_path: Path) -> None:
