@@ -2953,8 +2953,6 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
         if max_wall is not None and (clock() - start) >= max_wall:
             return turns                # wall timeout: never spin forever
         polls += 1
-        if on_contention is not None:
-            on_contention(None)
         env = recv_api.poll(store, agent, scoped_request_id=rid)
         record = env.get("record")
         scoped = env.get("scoped") or {}
@@ -2984,7 +2982,7 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
             return turns
         legacy_gate_resolution = None
         if commit_gate is not None:
-            from .obligations import GateError, ResolverState
+            from .obligations import LANDED_REPLAY_CONTENDED, GateError, ResolverState
 
             resolution = commit_gate.admit_or_finalize(record)
             if resolution.allows_legacy_commit:
@@ -3227,6 +3225,11 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
         if commit_gate is not None and legacy_gate_resolution is not None:
             landed = commit_gate.resolve_landed_response(record)
             if landed.unavailable_reason is not None:
+                if landed.unavailable_reason == LANDED_REPLAY_CONTENDED and on_contention is not None:
+                    on_contention(LockContention(
+                        "message publication lock busy", what="message publication",
+                        lock_file=".message-publication.generation",
+                    ))
                 _stamp()
                 if on_health_idle is not None:
                     on_health_idle()

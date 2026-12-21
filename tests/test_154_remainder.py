@@ -291,6 +291,63 @@ def test_one_shot_exhausted_busy_lock_is_named(team, monkeypatch, capsys):
     assert store.cursor("beta") == ""
 
 
+@pytest.mark.skipif(os.name != "nt", reason="uses a real Windows byte-range lock")
+@pytest.mark.parametrize("start_at", ["replay", "authorization"])
+def test_one_shot_names_real_publication_lock_across_polls(team, tmp_path, monkeypatch, capsys, start_at):
+    store, _ = team
+    calls = []
+    _fake_driver(monkeypatch, calls)
+    guard = store.dir / ".message-publication.generation"
+    ready = tmp_path / "ready"
+    holder = []
+    polls = []
+    original_poll = loop.recv_api.poll
+    original_run = loop.run_loop
+
+    def poll(*args, **kwargs):
+        polls.append(1)
+        return original_poll(*args, **kwargs)
+
+    def start_holder():
+        if holder:
+            return
+        process = subprocess.Popen(
+            [sys.executable, "-c", _HOLDER.replace("time.sleep(14.0)", "sys.stdin.read(1)"), str(guard), str(ready)],
+            stdin=subprocess.PIPE,
+        )
+        holder.append(process)
+        deadline = time.monotonic() + 15
+        while not ready.exists():
+            assert process.poll() is None and time.monotonic() < deadline
+            time.sleep(0.01)
+
+    method = "resolve_landed_response" if start_at == "replay" else "authorize_no_admission_drive"
+    original_method = getattr(obligations.DetectionCommitGate, method)
+
+    def blocked(self, *args, **kwargs):
+        start_holder()
+        return original_method(self, *args, **kwargs)
+
+    monkeypatch.setattr(loop.recv_api, "poll", poll)
+    monkeypatch.setattr(obligations.DetectionCommitGate, method, blocked)
+    monkeypatch.setattr(
+        loop, "run_loop", lambda *a, **k: original_run(*a, **{**k, "max_wall": 12, "idle_interval": 0.01})
+    )
+    try:
+        rc = cli._wrap_loop_mode(
+            store, "beta", cli="codex", base_argv=["codex"], sender="beta", min_interval=0.0,
+            render=False, one_shot_request_id="q-154",
+        )
+    finally:
+        if holder:
+            holder[0].communicate(input=b"x", timeout=15)
+    assert rc == 1 and len(polls) >= 2 and not calls
+    last_line = capsys.readouterr().err.strip().splitlines()[-1].lower()
+    assert "message publication" in last_line and "lock" in last_line
+    assert "no message on request" not in last_line
+    assert store.cursor("beta") == ""
+
+
 def test_lost_lease_stops_at_heartbeat(team, monkeypatch):
     store, _ = team
 

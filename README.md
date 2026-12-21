@@ -731,7 +731,7 @@ and give each one only the permissions its work needs.
    (cd '<seat-folder>' && nohup agenttalk --root '<project>' wrap --for codex-rev --cli codex --loop -- codex -a never -s workspace-write -c "sandbox_workspace_write.writable_roots=['<project>/.agenttalk']" >> codex-rev.log 2>&1 &)
    ```
 
-   On Windows, copy the logs before you start the seat again.
+   On Windows, each start empties these logs, so copy them before you start the seat again.
 
    These examples keep each seat's output in log files; rotate them because they grow
    without limit. A Codex seat whose bus lies outside its own folder must be allowed to write the
