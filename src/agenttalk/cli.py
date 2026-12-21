@@ -2920,14 +2920,15 @@ def cmd_check(args: argparse.Namespace) -> int:
               "If it cannot be repaired, run agenttalk barrier bump --from <agent>, then agenttalk prune --invalid "
               "before acting; re-ask old requests under the new barrier. "
               "If another program holds the file open, close it before pruning.")
+    failure_advice = "Check the reported error and, if needed, the config or signing key file; run agenttalk doctor."
     try:
         config = store.load_config()
     except Exception as error:  # noqa: BLE001 - an unknown epoch history must not authorize action
         if not getattr(args, "epoch", False):
             raise
         print(json.dumps({"request_id": rid, "state": "unreadable", "rescind": None, "error": str(error),
-                          "advice": advice}) if args.json else
-              f"unreadable history: {pc.line(str(error))}\n{advice}")
+                          "advice": failure_advice}) if args.json else
+              f"unreadable history: {pc.line(str(error))}\n{failure_advice}")
         return 3
     agent = _resolve_self(args.agent, roster=config.get("agents") or [])
     try:
@@ -2946,9 +2947,7 @@ def cmd_check(args: argparse.Namespace) -> int:
             if any((path in invalid) == (message.id in valid_ids) for message, path in raw_scan[0]):
                 raise ValueError("message validation changed during inspection; try again")
             for message, path in raw_scan[0]:
-                barrier = (message.meta or {}).get("barrier")
-                if (path in invalid and isinstance(barrier, dict) and barrier.get("scope") == "global"
-                        and "version" in barrier and "type" in barrier):
+                if path in invalid and "barrier" in message.meta:
                     invalid_barriers.append(str(path))
             if not store._known_roster(store.load_config()):
                 raise ValueError("message validation roster is unavailable")
@@ -2958,8 +2957,8 @@ def cmd_check(args: argparse.Namespace) -> int:
         if not getattr(args, "epoch", False):
             raise
         print(json.dumps({"request_id": rid, "state": "unreadable", "rescind": None, "error": str(error),
-                          "advice": advice}) if args.json else
-              f"unreadable history: {pc.line(str(error))}\n{advice}")
+                          "advice": failure_advice}) if args.json else
+              f"unreadable history: {pc.line(str(error))}\n{failure_advice}")
         return 3
     failures = getattr(messages, "raw_scan", ((), ()))[1]
     unreadable = [str(path) for path, _, _ in failures] + invalid_barriers

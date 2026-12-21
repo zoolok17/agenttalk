@@ -120,14 +120,75 @@ def test_invalid_barrier_wins_over_unknown_request(team, capsys):
     "shape",
     [
         {"scope": "local", "version": 1, "type": "bump"},
+        {"scope": "Global", "version": 1, "type": "epoch-bump"},
         {"scope": "global", "version": 1},
         {"scope": "global", "type": "bump"},
+        {},
+        None,
+        [],
+        False,
+        "damaged",
     ],
 )
-def test_invalid_non_barrier_shapes_keep_existing_behavior(team, capsys, shape):
+def test_invalid_message_with_any_barrier_mark_stops(team, capsys, shape):
     question(team)
-    other = team.send(sender="alice", recipient="alice", kind="message", body="other", meta={"barrier": shape})
-    damage(team, other, "signature")
+    event = barrier(team)
+    path = team.messages_dir / f"{event.id}.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["meta"]["barrier"] = shape
+    path.write_text(json.dumps(data), encoding="utf-8")
+    code, output = run(team, capsys, "doctor", "--json")
+    hygiene = next(row for row in json.loads(output)["checks"] if row["name"] == "store_hygiene")
+    assert hygiene["data"]["invalid"] == 1 and path.name in hygiene["details"]
+    code, output = run(team, capsys, "prune", "--invalid", "--dry-run", "--json")
+    assert code == 0 and [row["id"] for row in json.loads(output)["selected"]] == [event.id]
+    code, output = check(team, capsys)
+    assert code == 3 and str(path) in json.loads(output)["files"]
+
+
+@pytest.mark.parametrize("field", ["ts", "from", "body"])
+def test_barrier_with_other_broken_fields_stops(team, capsys, field):
+    question(team)
+    event = barrier(team)
+    path = team.messages_dir / f"{event.id}.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data[field] = None
+    path.write_text(json.dumps(data), encoding="utf-8")
+    code, output = run(team, capsys, "doctor", "--json")
+    hygiene = next(row for row in json.loads(output)["checks"] if row["name"] == "store_hygiene")
+    assert hygiene["data"]["invalid"] == 1 and path.name in hygiene["details"]
+    code, output = run(team, capsys, "prune", "--invalid", "--dry-run", "--json")
+    assert code == 0 and [row["id"] for row in json.loads(output)["selected"]] == [event.id]
+    code, output = check(team, capsys)
+    assert code == 3 and str(path) in json.loads(output)["files"]
+
+
+@pytest.mark.parametrize("broken", ["key", "config"])
+def test_trust_failure_advice_points_to_the_affected_file(team, capsys, broken):
+    question(team)
+    path = signing.resolve_key_path(team.project_id()) if broken == "key" else team.config_path
+    path.write_text("{", encoding="utf-8")
+    code, output = check(team, capsys)
+    result = json.loads(output)
+    assert code == 3 and result["state"] == "unreadable"
+    assert ("signing key" if broken == "key" else "config") in result["advice"].lower()
+    assert "messages/" not in result["advice"]
+
+
+def test_a_removed_barrier_mark_cannot_be_identified(team, capsys):
+    question(team)
+    event = barrier(team)
+    path = team.messages_dir / f"{event.id}.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    del data["meta"]["barrier"]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    code, output = check(team, capsys)
+    assert code == 0 and json.loads(output)["epoch"]["current_epoch"] is None
+
+
+def test_valid_message_with_a_malformed_barrier_mark_does_not_stop(team, capsys):
+    question(team)
+    team.send(sender="alice", recipient="bob", kind="message", body="valid", meta={"barrier": None})
     code, output = check(team, capsys)
     assert code == 0 and json.loads(output)["epoch"]["current_epoch"] is None
 
