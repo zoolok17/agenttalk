@@ -2926,6 +2926,8 @@ def cmd_check(args: argparse.Namespace) -> int:
     except Exception as error:  # noqa: BLE001 - an unknown epoch history must not authorize action
         if not getattr(args, "epoch", False):
             raise
+        if isinstance(error, json.JSONDecodeError):
+            error = f"{store.config_path}: {error}"
         print(json.dumps({"request_id": rid, "state": "unreadable", "rescind": None, "error": str(error),
                           "advice": failure_advice}) if args.json else
               f"unreadable history: {pc.line(str(error))}\n{failure_advice}")
