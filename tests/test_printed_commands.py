@@ -220,7 +220,8 @@ def _prompt(record: dict, shell: str = "powershell", seat: str | None = "claude-
 def test_site_prompt_ordinary_reply_line_is_unchanged_in_both_shells(shell: str, prefix: str) -> None:
     text = _prompt({"correlation_id": "tk-1", "meta": {"request_id": "tk-1"}}, shell)
 
-    assert f"{prefix} reply --from claude-dev --to-request tk-1 --kind task-response -m 'your answer here'" in text
+    anchor = "--to-id 20261111-143102-123456-AbCd"  # the task itself (#1122)
+    assert f"{prefix} reply --from claude-dev {anchor} --kind task-response -m 'your answer here'" in text
 
 
 @pytest.mark.parametrize("shell", ["powershell", "bash"])
@@ -292,8 +293,8 @@ def test_site_prompt_every_reply_line_of_the_final_prompt_carries_a_plain_anchor
 
     section = text.split("== HOW TO REPLY TO THIS MESSAGE (exact form) ==", 1)[1].split("== HOW TO HANDLE ==", 1)[0]
     lines = [ln.strip() for ln in section.splitlines() if " -m agenttalk reply " in ln]
-    # a question's command names the question itself (#1122)
-    plain_request = request_id == "tk-1" and kind != "question"
+    # the command for a question or a task names that message itself (#1122)
+    plain_request = request_id == "tk-1" and kind == "message"
     anchor = "--to-request tk-1" if plain_request else "--to-id 20261111-143102-123456-AbCd"
     prefix = '"$AGENTTALK_PY"' if shell == "bash" else '& "$env:AGENTTALK_PY"'
     assert len(lines) == (2 if kind in ("message", "task") else 1), lines
@@ -323,7 +324,7 @@ def test_site_prompt_the_direct_python_reply_line_reaches_the_program_with_exact
     done = _run_line(exe, line, env, tmp_path)
 
     assert done.returncode == 0, done.stderr
-    anchor = ["--to-request", "tk-1"] if request_id == "tk-1" else ["--to-id", "20261111-143102-123456-AbCd"]
+    anchor = ["--to-id", "20261111-143102-123456-AbCd"]
     assert _calls(argv_file) == [
         ["reply", "--from", "claude-dev", *anchor, "--kind", "task-response", "-m", "your answer here"]
     ], (done.stdout, done.stderr)

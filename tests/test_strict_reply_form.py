@@ -37,7 +37,7 @@ def test_strict_mode_renders_the_written_out_path_with_a_space(tmp_path) -> None
     text = prompt.assemble_turn_prompt(TASK, reply_shell="bash", reply_invocation=invocation, seat="beta")
 
     assert "AGENTTALK_PY" not in text and '& "' not in text
-    assert f"  {invocation} reply --from beta --to-request tk-1 --kind task-response" in text
+    assert f"  {invocation} reply --from beta --to-id m-1 --kind task-response" in text
     assert text.endswith("say so in your reply.")
     assert f"Run every agenttalk command with the Bash tool, in the form shown above: `{invocation} " in text
     cadence = prompt.assemble_cadence_prompt({}, [], reply_shell="powershell", reply_invocation=invocation)
@@ -89,7 +89,7 @@ def test_a_path_with_a_parenthesis_gets_the_written_out_form_and_its_exact_rule(
     assert rule.count("*") == 1
 
     text = prompt.assemble_turn_prompt(TASK, reply_shell="bash", reply_invocation=invocation, seat="beta")
-    assert f"  {invocation} reply --from beta --to-request tk-1 --kind task-response" in text
+    assert f"  {invocation} reply --from beta --to-id m-1 --kind task-response" in text
     assert "AGENTTALK_PY" not in text and '& "' not in text         # the old form is not used
 
 

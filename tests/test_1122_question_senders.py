@@ -826,7 +826,7 @@ def work_history(bus, kind, history):
     if history.endswith("a request for details"):
         assert run(bus, "reply", "--from", "carol", "--to-request", RID, "--kind", "review-result", "--meta",
                    "status=needs-info", "--meta", "verdict=HOLD", "-m", "which one?", "--quiet") == 0
-        if history.startswith("second") or "question" in history:
+        if history.startswith(("second", "opener")) or "question" in history:
             assert run(bus, "reply", "--from", "alice", "--to-request", RID, "-m", "this one", "--quiet") == 0
     if "follow-up" in history:
         send_detail(bus)
@@ -860,7 +860,7 @@ def both_outcomes(tmp_path, capsys, kind, history, anchor_of):
     bus.set_role("alice", "lead")
     work_history(bus, kind, history)
     twin = shutil.copytree(bus.root, tmp_path / "to-request")
-    if history != "opener":
+    if not history.startswith("opener"):
         bus.advance_cursor("carol", bus.valid_messages()[-2].id)
     anchor = anchor_of(bus)
     answer_work(bus, kind, anchor)
@@ -872,6 +872,7 @@ def both_outcomes(tmp_path, capsys, kind, history, anchor_of):
     *[(kind, history) for kind in WORK for history in [
         "opener", "follow-up", "sent twice", "follow-up after the answer", "after a question",
         "after a question, follow-up"]],
+    ("review-request", "opener after a request for details"),  # the turn of the review request runs again
     ("review-request", "follow-up after a request for details"),
     ("review-request", "second follow-up after a request for details"),
     ("review-request", "follow-up after a question and a request for details"),
@@ -890,7 +891,7 @@ def test_the_printed_anchor_for_a_typed_answer_leaves_the_work_as_an_answer_to_t
         if history != "sent twice":
             assert [meta[tag] for tag in ["work_item", "stage", "work_cycle", "work_round", "work_head"]] == [
                 "issue-1", WORK[kind][0], "2", "3", "a" * 40]
-    assert anchor.startswith("--to-id " if "follow-up" in history else "--to-request ")
+    assert anchor.startswith("--to-id ")
 
 
 def test_a_review_result_that_names_a_follow_up_can_change_the_work_board(tmp_path, capsys):
@@ -937,10 +938,92 @@ def test_the_command_for_the_answer_to_carols_own_work_keeps_the_request_id(tmp_
 @pytest.mark.parametrize("kind", WORK)
 def test_the_command_for_work_does_not_depend_on_reading_the_history(tmp_path, monkeypatch, kind):
     bus = setup_bus(tmp_path)
-    send_work(bus, kind)
-    failed = fail_the_history_read(monkeypatch)
-    assert f"--from carol --to-request {RID} " in turn_commands(bus, "alice")[0]
-    assert not failed  # the work itself needs no history
+    work = send_work(bus, kind)
+    failed = fail_the_history_read(monkeypatch, times=2)
+    prompt = turn_prompt(bus, "alice")
+    assert f"agenttalk reply --from carol --to-id {work.id} " in prompt and "--to-request q-" not in prompt
+    assert "A review result " not in prompt
+    assert len(failed) == (2 if kind == "review-request" else 0)  # only a review result can name another message
+
+
+@pytest.mark.parametrize("alice_asks_first", [False, True])
+@pytest.mark.parametrize("typed, own_work", [(False, False), (True, False), (True, True)],
+                         ids=["plain", "typed", "typed, bob sends work too"])
+@pytest.mark.parametrize("kind", WORK)
+def test_the_answer_to_work_goes_to_its_sender_whoever_asks_during_its_turn(tmp_path, kind, typed, own_work,
+                                                                              alice_asks_first):
+    bus = setup_bus(tmp_path)
+    if alice_asks_first:
+        ask(bus, "alice", "direct")
+        bus.advance_cursor("carol", bus.valid_messages()[-1].id)
+    work = send_work(bus, kind, tagged=False)
+    prompt = turn_prompt(bus, "alice", during=lambda: [
+        bus.send(sender="bob", recipient="carol", kind=sent, body="mine", meta={"request_id": RID})
+        for sent in ["question", *([kind] if own_work else [])]])
+    if typed:
+        answer_work(bus, kind, answer_anchor(prompt, kind))
+    else:
+        assert run(bus, *shlex.split(f"reply --from carol {answer_anchor(prompt, 'plain')} -m answer --quiet")) == 0
+    reply = bus.valid_messages()[-1]
+    assert (reply.sender, reply.recipient, reply.meta["in_reply_to"]) == ("carol", "alice", work.id)
+
+
+def review_board(bus):
+    """The receiver of the last review result, its verdict on the work board, and the board's column and reason."""
+    messages = bus.valid_messages()
+    [item] = work_board.reduce(messages, lead="alice")["items"]
+    verdicts = [v["verdict"] for v in item["verdicts"]["a" * 40] if v["reply"] == messages[-1].id]
+    return messages[-1].recipient, verdicts, item["column"], item["reason"]
+
+
+def ask_for_details(bus):
+    assert run(bus, "reply", "--from", "carol", "--to-request", RID, "--kind", "review-result", "--meta",
+               "status=needs-info", "--meta", "verdict=HOLD", "-m", "which one?", "--quiet") == 0
+
+
+def give_details(bus):
+    assert run(bus, "reply", "--from", "alice", "--to-request", RID, "-m", "this one", "--quiet") == 0
+
+
+@pytest.mark.parametrize("before, during", [
+    ([], [ask_for_details, give_details]),
+    ([], [ask_for_details, give_details, send_detail]),
+    ([ask_for_details], [give_details]),
+], ids=["asked and answered in the turn", "and one more detail", "asked before, answered in the turn"])
+def test_details_that_arrive_in_the_turn_of_a_review_request_leave_the_board_unknown(tmp_path, before, during):
+    """Known and accepted by the maintainers (#1122): the message to answer is chosen when the turn starts, so the
+    board cannot order the result. It says so; the receiver and the verdict are right."""
+    bus = setup_bus(tmp_path)
+    bus.set_role("alice", "lead")
+    send_work(bus, "review-request")
+    for step in before:
+        step(bus)
+    prompt = turn_prompt(bus, "alice", during=lambda: [step(bus) for step in during])
+    twin = Store(shutil.copytree(bus.root, tmp_path / "to-request"))
+    answer_work(bus, "review-request", answer_anchor(prompt, "review-request"))
+    assert review_board(bus) == ("alice", ["FIX"], "unknown", "ambiguous response order")
+    answer_work(twin, "review-request", f"--to-request {RID}")
+    assert review_board(twin) == ("alice", ["FIX"], "fix_round", "unresolved FIX without replacement review")
+
+
+def test_a_review_result_without_a_readable_history_can_leave_the_board_unknown(tmp_path, monkeypatch):
+    """Known and accepted by the maintainers (#1122): after a request for details and two follow-ups the result names
+    the last one, because the history that says which one the board needs could not be read. The board says that it
+    cannot order the result; the receiver and the verdict are right."""
+    bus = setup_bus(tmp_path)
+    bus.set_role("alice", "lead")
+    work_history(bus, "review-request", "second follow-up after a request for details")
+    twin = Store(shutil.copytree(bus.root, tmp_path / "to-request"))
+    follow_up = bus.valid_messages()[-1]
+    bus.advance_cursor("carol", bus.valid_messages()[-2].id)
+    failed = fail_the_history_read(monkeypatch, times=2)
+    anchor = answer_anchor(turn_prompt(bus, "alice"), "review-request")
+    monkeypatch.undo()
+    assert len(failed) == 2 and anchor == f"--to-id {follow_up.id}"
+    answer_work(bus, "review-request", anchor)
+    assert review_board(bus) == ("alice", ["FIX"], "unknown", "ambiguous response order")
+    answer_work(twin, "review-request", f"--to-request {RID}")
+    assert review_board(twin) == ("alice", ["FIX"], "fix_round", "unresolved FIX without replacement review")
 
 
 @pytest.mark.parametrize("fails", [0, 1, 2])

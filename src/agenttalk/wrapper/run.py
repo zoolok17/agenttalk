@@ -3462,11 +3462,11 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
         except Exception:  # noqa: BLE001, S110 - advisory only  # nosec B110
             relay_notice = None
         answer_id = review_answer_id = None
-        if active_parent_request_id and record.get("kind") not in _threads.OPENER_KINDS - {"question"}:
+        if active_parent_request_id and record.get("kind") not in ("task", "proposal"):
             # Unless the sender's question is found, answer this message itself: that needs no history (a read can fail,
             # or skip a file without an error) and reaches its sender, while --to-request could reach another sender
-            # who asks under the same request id meanwhile (#1122). Tasks, reviews and proposals themselves keep
-            # --to-request. A failed or incomplete read is tried once more.
+            # who asks under the same request id meanwhile (#1122). A task or a proposal itself needs no history:
+            # its command always names it. A failed or incomplete read is tried once more.
             answer_id = record.get("id")
             for wait in (0.05, 0):
                 with contextlib.suppress(Exception):  # never fails a turn

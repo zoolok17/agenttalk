@@ -15,6 +15,7 @@ import unicodedata
 
 from agenttalk import printed_commands as pc
 from agenttalk import reply_transport
+from agenttalk.store import OPENER_KINDS
 
 # #wrapper-reply-channels increment B: every CLI invocation below is written
 # ONCE, in PowerShell form (the majority-population default and the shape
@@ -320,8 +321,8 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
     a message; best effort, for declared waiters only.
 
     ``answer_id`` (#1122) is the message to answer in a turn for a follow-up (``threads.question_turn_answer``):
-    ``--to-request`` would answer the latest asker, and another one may ask during the turn. A question itself does not
-    need it: its command always names that question. None (a task, review or proposal) prints ``--to-request``.
+    ``--to-request`` would answer the latest asker, and another one may ask during the turn. A question, task, review
+    request or proposal itself does not need it: its command always names it. Otherwise None prints ``--to-request``.
     A typed review result is told to use ``review_answer_id`` instead, when given.
 
     ``seat`` (#354) is the wrapped seat this turn is for. When given, every rendered
@@ -436,7 +437,7 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
         # message id (made by the code, so plain). With neither, NO reply command is printed: a placeholder inside a
         # command line is not safe to run (a shell reads `<...>` as a redirection and `;` as the end of the command),
         # so that section is words only (see below).
-        if record.get("kind") == "question" and pc.is_plain(_msg_id):
+        if record.get("kind") in OPENER_KINDS and pc.is_plain(_msg_id):
             answer_id = _msg_id
         if pc.is_plain(answer_id):
             anchor: str | None = f"--to-id {answer_id}"
