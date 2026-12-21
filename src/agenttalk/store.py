@@ -5133,9 +5133,8 @@ class Store:
             try:
                 text = p.read_text(encoding="utf-8")
             except UnicodeError as e:
-                if not compacted:
-                    raise  # preserve active scanner's existing failure shape
-                invalid.append((p, p.stem, f"invalid encoding: {e}"))
+                reason = f"invalid encoding: {e}" if compacted else "invalid JSON: invalid UTF-8 encoding"
+                invalid.append((p, p.stem, reason))
                 continue
             except OSError as e:
                 invalid.append((p, p.stem, f"cannot read file: {e}"))

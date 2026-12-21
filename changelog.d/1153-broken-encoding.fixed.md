@@ -1,0 +1,1 @@
+- **Damaged message text no longer stops routine store commands (#1153).** Doctor names invalid files, and `prune --invalid` can move them aside for recovery.
