@@ -13413,10 +13413,13 @@ def cmd_sync(args: argparse.Namespace) -> int:
     _owe = {"owed-inbound": "you", "reply-waiting": "read", "open-outbound": "peer"}
 
     def _hint(t) -> str:
-        if t.needs_operator and t.operator_state == "pending" and t.state == "owed-inbound":
-            return (pc.cmd("agenttalk relay operator-answer --to-request {r} -m '...'", r=t.request_id,
+        opener = next((m for m in by_rid.get(t.request_id, []) if m.kind == t.opener_kind
+                       and m.sender == t.opener_sender and m.recipient == agent), None)
+        is_notice = opener is not None and str((opener.meta or {}).get("dead_letter", "")).lower() == "true"
+        if t.needs_operator and t.operator_state == "pending" and t.state == "owed-inbound" and not is_notice:
+            return (pc.cmd("agenttalk relay operator-answer --to-request {r} --file <answer-file>", r=t.request_id,
                            lookup=_THREAD_LOOKUP)
-                    + "   # OPERATOR INPUT NEEDED — ask your human, then relay")
+                    + "   # OPERATOR INPUT NEEDED — replace <answer-file> with the answer file path")
         if t.state == "reply-waiting":
             return pc.cmd("agenttalk drain --for {n}", n=agent) + "   # a reply landed — read it first"
         if t.state == "owed-inbound":
