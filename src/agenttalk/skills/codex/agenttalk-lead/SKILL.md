@@ -561,9 +561,10 @@ inventing one.
    example as a supervised lead loop, the wrapper delivers them for you and its
    rules forbid `drain`, `recv` and `threads`; then skip this step and step 3.
    ```bash
-   python -I -m agenttalk drain --for "$SELF"
+   python -I -m agenttalk recv --for "$SELF" --limit 10
    ```
-   (`python -I -m agenttalk recv --for "$SELF"` shows them without marking them read.)
+   Handle messages in order, then run `python -I -m agenttalk ack --for "$SELF" --id <last handled id>`
+   for the contiguous handled prefix. Repeat for more messages.
 2. **See who is alive and who is stuck.** Look into any seat whose heartbeat
    is stale, or that shows as stuck or parked, before giving it more work;
    `python -I -m agenttalk doctor` checks deeper.
@@ -773,7 +774,7 @@ Then pick the cheapest way to be told, in this order:
    task, a proposal) still shows in `python -I -m agenttalk threads --for "$SELF"` as owed to you, with who
    sent it but not its text, so ask the seat to send it again; a plain note is not
    listed there. (Left in, `--no-ack` would return the same message again at
-   once, until you read it with `drain`.) `--no-ack` leaves
+   once, until you handle and acknowledge it.) `--no-ack` leaves
    the message unread for your normal reading, `--heartbeat-interval 0` stops
    the wait from stamping your heartbeat as if you were working,
    `--composing-extend 0` stops a seat's "composing" notes from stretching the
@@ -787,7 +788,8 @@ Then pick the cheapest way to be told, in this order:
    handover note. When the wait ends with exit 0, read the message; that wake uses
    one wake from the budget on the watch line. If it is the agreed signal, close
    the watch line, or agree the next decision point and start a new watch, and
-   read the message once through your normal inbox (`python -I -m agenttalk drain --for "$SELF"`): the scoped wait
+   read the message through your normal inbox (`python -I -m agenttalk recv --for "$SELF" --limit 10`),
+   handle it in order, and acknowledge the last handled id (`python -I -m agenttalk ack --for "$SELF" --id <last handled id>`): the scoped wait
    does not mark it read, so it would otherwise turn up again as new at the next
    check-in. If it is only an acknowledgement (for example that a task was
    accepted), re-arm the wait while the expiry has not come and wakes are left.
