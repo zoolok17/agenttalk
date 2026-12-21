@@ -1436,8 +1436,8 @@ def _compute_keep_floor(store: Store, cfg: dict, *, keep_count: int,
 
     Archive valid messages with ``id < keep_floor``. ``""`` means a fail-safe
     fired — archive NOTHING. Pure read; reuses the SAME validated message set
-    and per-agent cursor / closed_rids / retired that ``threads``/``sync`` use,
-    so an ``ack --to-request`` thread stops pinning compaction.
+    and per-agent cursor / closed_rids / retired that ``threads``/``sync`` use.
+    Withdrawn groups remain protected even after every member acknowledges them.
     """
     now = now or datetime.now(timezone.utc)
     components: dict[str, str | None] = {}
@@ -1456,8 +1456,36 @@ def _compute_keep_floor(store: Store, cfg: dict, *, keep_count: int,
     # Need the validated log for epoch + thread + keeptail; if it can't be
     # read, fail safe.
     try:
-        msgs = store.valid_messages()
+        # Keep rejected but readable messages in the conservative withdrawal view.
+        msgs, problems, _, rows, failures = store._validated_message_snapshot(collect_problems=True)
+        parsed = [m for m, _ in rows]
+        bad = []
+        for path, _, reason in failures:
+            if reason.startswith("filename stem "):
+                try:
+                    from agenttalk.store import Message
+                    parsed.append(Message.from_raw(json.loads(path.read_text(encoding="utf-8"))))
+                    continue
+                except (OSError, UnicodeError, ValueError):
+                    pass
+            bad.append(path.name)
+        if bad:
+            components["_failed_files"] = bad
+            return "", "fail-safe", components
+        if any(p["reason"] == "message_roster_unavailable" for p in problems):
+            return "", "fail-safe", components
         epoch = store.current_epoch()
+    except UnicodeError:
+        bad = []
+        for path in sorted(store.messages_dir.glob("*.json")):
+            try:
+                _, failures = store._scan_messages_with_paths(paths=[path])
+                bad.extend(p.name for p, _, reason in failures if not reason.startswith("filename stem "))
+            except (OSError, UnicodeError):
+                bad.append(path.name)
+        if bad:
+            components["_failed_files"] = bad
+        return "", "fail-safe", components
     except (ValueError, OSError, FileNotFoundError):
         return "", "fail-safe", components
 
@@ -1466,7 +1494,11 @@ def _compute_keep_floor(store: Store, cfg: dict, *, keep_count: int,
     # thread: keep the WHOLE request group of any protected row. Earliest group
     # id (opener) so opener+replies+rescind provenance all stay live.
     try:
+        from agenttalk.tagged_reask import grouped_history
+
+        groups = grouped_history(parsed)
         retired = set(store.retired_agents())
+        withdrawn = {rid for rid, group in groups.items() if any(m.kind == "rescind" for m in group)}
         protected: set[str] = set()
         for a in active:
             for t in th.derive_threads(msgs, agent=a, cursor=store.cursor(a),
@@ -1474,16 +1506,26 @@ def _compute_keep_floor(store: Store, cfg: dict, *, keep_count: int,
                                        retired=retired):
                 if t.state in _COMPACT_PROTECTED_STATES:
                     protected.add(t.request_id)
-        if protected:
-            earliest: dict[str, str] = {}
-            for m in msgs:
-                rid = (m.meta or {}).get("request_id")
-                if isinstance(rid, str) and rid in protected:
-                    if rid not in earliest or m.id < earliest[rid]:
-                        earliest[rid] = m.id
-            components["thread"] = min(earliest.values()) if earliest else None
-        else:
-            components["thread"] = None
+        floor_ids = {m.id for m in msgs if isinstance(m.meta.get("request_id"), str)
+                     and m.meta["request_id"] in protected}
+        if withdrawn:
+            linked = {m.id for rid in withdrawn for m in groups[rid]}
+            known = {m.id for m in parsed}
+            # Keep the connected anchor chain, including replies without a request id.
+            links: dict[str, list[str]] = {}
+            for m in parsed:
+                anchor = m.meta.get("in_reply_to")
+                if isinstance(anchor, str) and anchor in known:
+                    links.setdefault(m.id, []).append(anchor)
+                    links.setdefault(anchor, []).append(m.id)
+            pending = list(linked)
+            while pending:
+                for other in links.get(pending.pop(), []):
+                    if other not in linked:
+                        linked.add(other)
+                        pending.append(other)
+            floor_ids.update(linked)
+        components["thread"] = min(floor_ids, default=None)
     except Exception:  # noqa: BLE001 — a derivation error must archive NOTHING
         components["thread"] = ""
 
@@ -1533,7 +1575,11 @@ def _run_compaction(store: Store, cfg: dict, *, keep_count: int,
 
     _, records = store.archive_messages_batched(floor_fn, dry_run=dry_run)
     keep_floor, capped_by, components = last["floor"], last["capped_by"], last["components"]
-    if not dry_run:
+    files = components.pop("_failed_files", [])
+    reason = (f"{len(files)} unreadable or invalid message file(s): "
+              f"{', '.join(pc.line(name) for name in files[:5])}. Run agenttalk doctor, then "
+              "agenttalk prune --invalid --dry-run, then agenttalk prune --invalid.") if files else ""
+    if not dry_run and not files:
         store.write_compact_stamp({
             "at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
             "at_epoch": time.time(),
@@ -1541,7 +1587,14 @@ def _run_compaction(store: Store, cfg: dict, *, keep_count: int,
             "archived": len(records),
         })
     return {"dry_run": dry_run, "keep_floor": keep_floor, "capped_by": capped_by,
-            "components": components, "archived": records}
+            "components": components, "archived": records, "reason": reason, "files": files}
+
+
+def _clear_compact_wait(store: Store) -> None:
+    try:
+        os.utime(store.state_dir / "compact.json", (0, 0))
+    except OSError:
+        pass
 
 
 def _maybe_auto_compact(store: Store, *, now_epoch: float) -> None:
@@ -1555,24 +1608,42 @@ def _maybe_auto_compact(store: Store, *, now_epoch: float) -> None:
             return
         if store.live_message_count() <= int(cc["trigger_threshold"]):
             return
-        stamp = store.read_compact_stamp()
-        if stamp is not None:
-            last = stamp.get("at_epoch")
-            if (isinstance(last, (int, float))
-                    and now_epoch - last < float(cc["min_interval_seconds"])):
-                return
+        # Keep the last completed run in the contents; mtime throttles attempts.
+        stamp_path = store.state_dir / "compact.json"
+        try:
+            last = stamp_path.stat().st_mtime
+        except FileNotFoundError:
+            last = 0
+        if last and 0 <= time.time() - last < float(cc["min_interval_seconds"]):
+            return
         keep_count = _keep_count_setting(cc["keep_count"])
         if keep_count is None:  # an unusable saved count keeps everything
             return
-        res = _run_compaction(store, cfg, keep_count=keep_count,
-                              keep_age_days=float(cc["keep_age_days"]),
-                              dry_run=False)
-        if res["archived"]:
+        try:
+            res = _run_compaction(store, cfg, keep_count=keep_count,
+                                  keep_age_days=float(cc["keep_age_days"]),
+                                  dry_run=False)
+        except store_mod.CompactMoveError as exc:
+            detail = exc.error.strerror or str(exc.error) or type(exc.error).__name__
+            res = {"archived": exc.records,
+                   "reason": f"could not move {pc.line(exc.source.name)}: {pc.line(detail)}."}
+        if res["reason"]:
+            try:
+                if not stamp_path.exists():
+                    store.write_compact_stamp({})
+                os.utime(stamp_path)
+            except OSError:
+                sys.stderr.write("agenttalk: could not set the automatic cleanup wait; it may retry immediately.\n")
+            sys.stderr.write(f"agenttalk: auto-compacted {len(res['archived'])} message(s); {res['reason']}\n")
+        elif res["archived"]:
             sys.stderr.write(
                 f"agenttalk: auto-compacted {len(res['archived'])} message(s) "
                 f"to archived/compacted/ (capped by {res['capped_by']}).\n")
-    except Exception:  # noqa: BLE001 — compaction must never break a wait
-        return
+    except Exception as exc:  # noqa: BLE001 — compaction must never break a wait
+        try:
+            sys.stderr.write(f"agenttalk: automatic cleanup failed unexpectedly ({type(exc).__name__}).\n")
+        except Exception:  # noqa: BLE001, S110  # nosec B110 - stderr itself can be unavailable
+            pass
 
 
 def cmd_compact(args: argparse.Namespace) -> int:
@@ -1593,8 +1664,14 @@ def cmd_compact(args: argparse.Namespace) -> int:
         return 2
     keep_age = (args.keep_age_days if args.keep_age_days is not None
                 else float(cc["keep_age_days"]))
-    res = _run_compaction(store, cfg, keep_count=keep_count,
-                          keep_age_days=keep_age, dry_run=args.dry_run)
+    try:
+        res = _run_compaction(store, cfg, keep_count=keep_count,
+                              keep_age_days=keep_age, dry_run=args.dry_run)
+    except store_mod.CompactMoveError as exc:
+        raise exc.error from exc
+    # A stopped manual run permits retry; a completed one starts the interval.
+    if not args.dry_run and res["reason"]:
+        _clear_compact_wait(store)
     n = len(res["archived"])
     if args.json:
         print(json.dumps({
@@ -1604,9 +1681,14 @@ def cmd_compact(args: argparse.Namespace) -> int:
             "archived_count": n,
             "archived_ids": [r["id"] for r in res["archived"]],
             "components": res["components"],
+            "reason": res["reason"], "files": res["files"],
         }, ensure_ascii=False))
         return 0
-    if not res["keep_floor"]:
+    if res["reason"]:
+        verb = "would archive" if res["dry_run"] else "archived"
+        print(f"compact: {verb} {n} message(s); {res['reason']}")
+        return 0
+    if not res["keep_floor"] and not n:
         print(f"compact: nothing archived — a keep-everything fail-safe held "
               f"(capped by {res['capped_by']}).")
         return 0
@@ -10177,6 +10259,8 @@ def cmd_prune(args: argparse.Namespace) -> int:
         )
         return 2
     records = store.quarantine_invalid(dry_run=args.dry_run)
+    if not args.dry_run:
+        _clear_compact_wait(store)
     if args.json:
         print(json.dumps({
             "selected": records,

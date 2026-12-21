@@ -1,0 +1,1 @@
+- **Wait before retrying automatic cleanup when a file cannot be moved (#1164).** The warning names the file, explains the problem, and reports how many messages were moved before cleanup stopped. The same wait applies when the archive folder cannot be created.
