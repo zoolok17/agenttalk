@@ -737,7 +737,11 @@ def _unlink_if_same_file(path: Path, expected: os.stat_result) -> bool:
         raise OSError(f"could not move {path} aside, so it was not removed: {exc}") from exc
     moved = os.lstat(quarantine)
     if _same_file(moved, expected):
-        os.unlink(quarantine)
+        try:
+            os.unlink(quarantine)
+        except PermissionError as exc:
+            exc._renamed_copy = quarantine
+            raise
         return True
 
     if stat.S_ISLNK(moved.st_mode) or _is_reparse_point(moved):
@@ -2281,6 +2285,9 @@ class Store:
                     # its next complete_stranded_lock_releases() sweep.
                     _remember_stranded_marker(lock, identity, owned_generation)
                     logger.warning("Could not release lock %s owned by PID %s; marker left behind", lock, os.getpid())
+                except TimeoutError:
+                    logger.warning("Could not release lock %s owned by PID %s; marker left behind", lock, os.getpid())
+                    raise
 
     def _release_owned_marker(
         self,
@@ -2313,6 +2320,9 @@ class Store:
                     last_error = exc
                     break
                 except PermissionError as exc:
+                    if copy := getattr(exc, "_renamed_copy", None):
+                        logger.warning("Could not delete renamed copy %s of lock %s; the lock itself is free",
+                                       copy, lock)
                     last_error = exc
                     if time.monotonic() >= deadline:
                         break
@@ -2321,7 +2331,7 @@ class Store:
                     last_error = exc
                     break
             if last_error is not None:
-                if isinstance(last_error, PermissionError):
+                if isinstance(last_error, PermissionError) and not getattr(last_error, "_renamed_copy", None):
                     logger.warning("Could not release lock %s owned by PID %s; marker left behind", lock, os.getpid())
                 raise OSError(
                     f"could not release the {what} at {lock}: {last_error}"

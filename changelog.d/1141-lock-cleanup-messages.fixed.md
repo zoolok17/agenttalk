@@ -1,0 +1,1 @@
+- **Clarify lock cleanup warnings (#1141).** A guard that cannot be opened now produces a warning naming the lock and owner. When only a renamed copy cannot be deleted, the warning says the lock itself is free.

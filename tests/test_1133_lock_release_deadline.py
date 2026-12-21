@@ -200,3 +200,47 @@ def test_removal_failure_logs_owner_and_still_raises(setup, monkeypatch, caplog)
             monkeypatch.setattr(store_mod, "_unlink_if_same_file", denied)
     assert lock.exists() and str(lock) in caplog.text and str(os.getpid()) in caplog.text
     assert store_mod._stranded_key(lock) not in store_mod._STRANDED_MARKERS
+
+
+def test_guard_open_timeout_logs_marker_and_owner(setup, monkeypatch, caplog):
+    store, lock, _clock = setup
+    guard = lock.with_name(f".{lock.name}.generation")
+    real_open = store_mod.os.open
+    attempts = []
+
+    def denied(path, *args):
+        if str(path) == str(guard):
+            attempts.append(1)
+            raise PermissionError("simulated guard denial")
+        return real_open(path, *args)
+
+    with caplog.at_level(logging.WARNING), pytest.raises(TimeoutError, match="could not open"):
+        with store._exclusive_lock(lock, timeout=0.025):
+            monkeypatch.setattr(store_mod.os, "open", denied)
+    assert attempts and lock.exists()
+    assert str(lock) in caplog.text and str(os.getpid()) in caplog.text
+    assert "marker left behind" in caplog.text
+
+
+@pytest.mark.parametrize("wait", [0, 0.025])
+def test_denied_renamed_copy_delete_does_not_claim_lock_left_behind(setup, monkeypatch, caplog, wait):
+    store, lock, clock = setup
+    monkeypatch.setattr(store_mod.time, "time", lambda: 1000 + clock.now)
+    monkeypatch.setenv(store_mod.LOCK_WAIT_UNTIL_ENV, str(1000 + wait))
+    real_unlink = store_mod.os.unlink
+    refused = []
+
+    def deny_copy(path, *args, **kwargs):
+        if str(path).endswith(".unlink"):
+            refused.append(str(path))
+            raise PermissionError("simulated copy deletion denial")
+        return real_unlink(path, *args, **kwargs)
+
+    with caplog.at_level(logging.WARNING), pytest.raises(OSError, match="could not release"):
+        with store._exclusive_lock(lock, timeout=0.05):
+            monkeypatch.setattr(store_mod.os, "unlink", deny_copy)
+    assert len(refused) == 1 and not lock.exists()
+    assert str(lock) in caplog.text and refused[0] in caplog.text
+    assert "renamed copy" in caplog.text and "lock itself is free" in caplog.text
+    assert "marker left behind" not in caplog.text
+    assert len(caplog.records) == 1
