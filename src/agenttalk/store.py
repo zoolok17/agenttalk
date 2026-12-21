@@ -6495,7 +6495,30 @@ class Store:
         )
         return valid
 
-    def current_epoch(self) -> str | None:
+    def _epoch_history(self):
+        # Three reads at most, with two waits of up to 50 ms, limited by the caller.
+        # Read time does not consume the waiting budget.
+        deadline = _lock_deadline(math.inf)
+        for attempt in range(3):
+            try:
+                history = self.valid_messages()
+            except OSError:
+                if attempt == 2 or time.monotonic() >= deadline:
+                    raise
+                time.sleep(max(0, min(0.05, deadline - time.monotonic())))
+                if time.monotonic() >= deadline:
+                    raise
+            else:
+                failures = getattr(history, "raw_scan", ((), ()))[1]
+                if not any(reason.startswith("cannot read file:") for _, _, reason in failures):
+                    return history
+                if attempt == 2 or time.monotonic() >= deadline:
+                    return history
+                time.sleep(max(0, min(0.05, deadline - time.monotonic())))
+                if time.monotonic() >= deadline:
+                    return history
+
+    def current_epoch(self, *, _history=None) -> str | None:
         """The global epoch id = the message id of the latest validated global
         barrier event, or ``None`` if no barrier has fired (#19 Phase A, RFC
         §"Global Epochs And Send-Time Barriers").
@@ -6514,7 +6537,7 @@ class Store:
         control (see SECURITY.md).
         """
         latest: str | None = None
-        for m in self.valid_messages():
+        for m in self._epoch_history() if _history is None else _history:
             b = (m.meta or {}).get("barrier")
             if (isinstance(b, dict) and b.get("scope") == "global"
                     and "version" in b and "type" in b):
