@@ -7349,12 +7349,15 @@ class DetectionCommitGate:
             return
         qualifying = self._broadcast_qualifying_answers_locked(ledger, aggregate)
         if recount:  # nobody finishes now: leave an answer after the last finished one to its own sender's finish
-            finished = [
-                answer[0] for answer in qualifying
-                if (ledger["obligations"].get(ledger["inbound_index"].get(answer[3]))
-                    or ledger["no_admission_claims"].get(answer[3]) or {}).get("state") == "finalized"
-            ]
-            qualifying = [answer for answer in qualifying if finished and answer[0] <= max(finished)]
+            turns = {
+                answer: ledger["obligations"].get(ledger["inbound_index"].get(answer[3]))
+                or ledger["no_admission_claims"].get(answer[3]) or {} for answer in qualifying
+            }
+            finished = [answer for answer, turn in turns.items() if turn.get("state") == "finalized"]
+            # An answer sent after its own turn had finished counts, but only together with other finished turns.
+            late = any(turns[answer].get("terminal_evidence_id") != answer[1] for answer in finished)
+            last = 0 if late else max((answer[0] for answer in finished), default=0)
+            qualifying = [answer for answer in qualifying if answer in finished or answer[0] <= last]
         threshold = (
             len(members)
             if policy == "each"

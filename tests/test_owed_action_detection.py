@@ -3610,6 +3610,36 @@ def test_the_asker_sees_a_complete_group_when_the_last_answer_can_be_read_again(
     assert three.gates["lead"].path.read_bytes() == after
 
 
+@pytest.mark.parametrize("lead_finished", [False, True])
+def test_a_late_answer_does_not_count_a_member_that_has_not_finished(
+    tmp_path: Path, monkeypatch, lead_finished: bool,
+) -> None:
+    """#1165: an older version finished beta on a question back. Beta's later answer has no finish of its own, so it
+    counts at once, but it must not close the group on gamma's answer while gamma is still working."""
+    three = _GroupOfThree(tmp_path, quorum=3 if lead_finished else 2)
+    three.finish_beta_under_the_old_rule(monkeypatch, "question")
+    sent = [three.answer("gamma")]
+    if lead_finished:
+        sent.append(three.answer("lead"))
+        three.finalize("lead")
+    assert cli.main([
+        "--root", str(tmp_path), "reply", "--from", "beta", "--to-id", three.records["beta"]["id"], "-m", "later",
+        "--quiet",
+    ]) == 0
+    sent.append(three.store.valid_messages()[-1])
+    three.gates["lead"]._index_messages(three.store.valid_messages())
+    before = three.gates["lead"].path.read_bytes()
+    assert obligations.requester_terminal_for(three.store, "b-back", "alpha") is None
+    assert three.gates["lead"].path.read_bytes() == before
+    if not lead_finished:
+        three.gates["lead"].admit_or_finalize(three.records["lead"])
+        assert three.state("lead") == ResolverState.OWED_UNSATISFIED
+    assert three.group()["state"] == "open"
+    three.finalize("gamma")
+    seen = obligations.requester_terminal_for(three.store, "b-back", "alpha")
+    assert seen is not None and seen["winning_ids"] == [message.id for message in sent]
+
+
 def test_asking_a_complete_group_again_starts_a_new_round_after_an_unreadable_answer(tmp_path: Path) -> None:
     """#1165: otherwise the old answers excuse the members from the new question."""
     three = _GroupOfThree(tmp_path, quorum=3)
