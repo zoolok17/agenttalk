@@ -3528,6 +3528,9 @@ def _unreadable(store: Store, message_id: str):
 ANSWER_CASES = [
     ("question", None, False),
     ("proposal", None, False),
+    ("wake", None, False),
+    ("release", None, False),
+    ("end", None, False),
     ("task-response", "accepted", False),
     ("review-result", "needs-info", False),
     ("task-response", "done", True),
