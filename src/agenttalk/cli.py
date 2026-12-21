@@ -1841,6 +1841,16 @@ def _clear_compact_wait(store: Store) -> None:
         pass
 
 
+def _restart_compact_wait(stamp_path: Path) -> bool:
+    """Start the automatic cleanup wait now. A failed attempt can take longer than the interval itself, so its
+    wait counts from when the failure is recorded, not from when the attempt began."""
+    try:
+        os.utime(stamp_path)
+    except OSError:
+        return False
+    return True
+
+
 def _maybe_auto_compact(store: Store, *, now_epoch: float) -> None:
     """Opportunistic compaction at wait-arm: OFF by default, only above the
     threshold, throttled, and totally fail-safe — it must NEVER raise into the
@@ -1867,7 +1877,7 @@ def _maybe_auto_compact(store: Store, *, now_epoch: float) -> None:
         try:
             if not stamp_path.exists():
                 store.write_compact_stamp({})
-            os.utime(stamp_path, (now_epoch, now_epoch))
+            os.utime(stamp_path)
             claimed = True
         except OSError:
             try:
@@ -1879,14 +1889,16 @@ def _maybe_auto_compact(store: Store, *, now_epoch: float) -> None:
                                   keep_age_days=float(cc["keep_age_days"]),
                                   dry_run=False)
         except store_mod.LockContention:
-            if claimed:
-                next_time = datetime.fromtimestamp(now_epoch + float(cc["min_interval_seconds"]), timezone.utc)
+            if claimed and _restart_compact_wait(stamp_path):
+                next_time = datetime.fromtimestamp(time.time() + float(cc["min_interval_seconds"]), timezone.utc)
                 detail = f"next attempt at {next_time:%Y-%m-%d %H:%M:%S} UTC"
             else:
                 detail = "it may retry immediately"
             sys.stderr.write(f"agenttalk: automatic cleanup is busy; {detail}.\n")
             return
         except store_mod.CompactMoveError as exc:
+            if claimed:
+                _restart_compact_wait(stamp_path)
             res = {"archived": exc.records, "reason": str(exc)}
         if res["reason"]:
             why = res['reason'].replace("\n", " ")  # an automatic warning is one line
