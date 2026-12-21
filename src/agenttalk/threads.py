@@ -839,8 +839,9 @@ def question_turn_answer(messages: list[Message], agent: str, request_id: str, s
     ``message_id``, else the first opener; what is opened later does not change what that message is about. A follow-up
     to the sender's own task, review or proposal is answered by its own id: the request id could reach a seat that asks
     after the command is printed. Only a review result, once ``sender`` has asked for a review, does not name it:
-    the work board orders review results by ``in_reply_to``, so it names the message that the request id leads to now
-    (the review request instead of a question), unless that is from another seat.
+    the work board orders review results by ``in_reply_to``, so it names the message that the request id would lead to
+    (the review request instead of a question or of a message before it) without other seats' messages and without the
+    sender's next work after this message: that belongs to another turn.
     """
     openers = [m for m in messages if m.kind in OPENER_KINDS and m.id <= message_id
                and (m.meta or {}).get("request_id") == request_id]
@@ -850,10 +851,14 @@ def question_turn_answer(messages: list[Message], agent: str, request_id: str, s
         return None, None
     answer = message_id if work or not own else own[-1].id
     review = next((m for m in reversed(own) if m.kind == "review-request"), None)
-    anchor = reply_anchor(messages, agent, request_id, kind="review-result")
-    if review is None or anchor is None or anchor.sender != sender:
+    if review is None:
         return answer, None
-    return answer, review.id if anchor.kind == "question" else anchor.id
+    part = [m for m in messages if sender in (m.sender, m.recipient)]
+    end = next((i for i, m in enumerate(part) if m.id > message_id and m.kind in RESPONSE_TO_OPENER.values()
+                and m.sender == sender and m.recipient == agent
+                and (m.meta or {}).get("request_id") == request_id), None)
+    anchor = reply_anchor(part[:end], agent, request_id, kind="review-result")
+    return answer, review.id if anchor is None or anchor.kind == "question" else max(anchor.id, review.id)
 
 
 def _question_events(group: list[Message], sender: str) -> list[Message]:

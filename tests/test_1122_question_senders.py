@@ -1148,19 +1148,69 @@ def test_a_review_result_answers_its_own_review_when_another_seat_sends_one_duri
     assert (reply.kind, reply.recipient, reply.meta["in_reply_to"]) == ("review-result", "alice", work.id)
 
 
-def test_a_review_result_names_the_follow_up_when_the_request_id_would_reach_somebody_else(tmp_path):
-    """Bob's question came first, so the request id alone leads to him."""
+def reply_to(bus, sender, message, *extra):
+    assert run(bus, "reply", "--from", sender, "--to-id", message.id, *extra, "-m", "text", "--quiet") == 0
+    return bus.valid_messages()[-1]
+
+
+def details_for(bus, review):
+    """Carol asks for details about this review request, and Alice gives them."""
+    asked = reply_to(bus, "carol", review, "--kind", "review-result", "--meta", "status=needs-info", "--meta",
+                     "verdict=HOLD")
+    return reply_to(bus, "alice", asked)
+
+
+@pytest.mark.parametrize("details", [False, True], ids=["follow-up", "second follow-up after a request for details"])
+def test_a_review_result_stays_in_its_own_thread_when_the_request_id_would_reach_somebody_else(tmp_path, details):
+    """Bob's question came first, so the request id alone leads to him. The verdict answers what it would answer if he
+    had not asked: the board can order it after the request for details."""
     bus = setup_bus(tmp_path)
+    bus.set_role("alice", "lead")
     ask(bus, "bob", "direct")
-    bus.send(sender="alice", recipient="carol", kind="review-request", body="work", meta={"request_id": RID})
+    named = send_work(bus, "review-request")
+    if details:
+        named = details_for(bus, named)
     bus.advance_cursor("carol", bus.valid_messages()[-1].id)
-    follow_up = send_detail(bus)
-    prompt = turn_prompt(bus, "alice")
-    assert "A review result " not in prompt
-    anchor = answer_anchor(prompt, "review-request")
-    assert anchor == f"--to-id {follow_up.id}"
+    send_detail(bus)
+    anchor = answer_anchor(turn_prompt(bus, "alice"), "review-request")
+    assert anchor == f"--to-id {named.id}"
     answer_work(bus, "review-request", anchor)
-    assert bus.valid_messages()[-1].recipient == "alice"
+    assert review_board(bus) == ("alice", ["FIX"], "fix_round", "unresolved FIX without replacement review")
+
+
+@pytest.mark.parametrize("asks", [["alice", "bob"], ["bob", "alice"], ["bob"], []], ids="-then-".join)
+@pytest.mark.parametrize("later", [*WORK, "review-request with details"])
+@pytest.mark.parametrize("turn", ["request", "follow-up", "details"])
+def test_a_review_result_never_answers_later_work_of_the_same_sender(tmp_path, turn, later, asks):
+    """Alice sends other work without tags under the same id before Carol's turn for the first review request."""
+    bus = setup_bus(tmp_path)
+    named = send_work(bus, "review-request", tagged=False)
+    if turn != "request":
+        named = details_for(bus, named) if turn == "details" else named
+        bus.advance_cursor("carol", bus.valid_messages()[-1].id)
+        send_detail(bus)
+    second = send_work(bus, later.split()[0], tagged=False)
+    if later.endswith("details"):
+        details_for(bus, second)
+    for sender in asks:
+        ask(bus, sender, "direct")
+    assert answer_anchor(turn_prompt(bus, "alice"), "review-request") == f"--to-id {named.id}"
+
+
+@pytest.mark.parametrize("bob_asks", [False, True])
+@pytest.mark.parametrize("details", [False, True])
+def test_a_review_result_never_answers_an_earlier_review_of_the_same_sender(tmp_path, details, bob_asks):
+    """The details of the first review came last before the second one, whose turn this is."""
+    bus = setup_bus(tmp_path)
+    details_for(bus, send_work(bus, "review-request", tagged=False))
+    named = send_work(bus, "review-request", tagged=False)
+    if details:
+        named = details_for(bus, named)
+    if bob_asks:
+        ask(bus, "bob", "direct")
+    bus.advance_cursor("carol", bus.valid_messages()[-1].id)
+    send_detail(bus)
+    assert answer_anchor(turn_prompt(bus, "alice"), "review-request") == f"--to-id {named.id}"
 
 
 def test_a_follow_up_to_work_stays_with_the_work_when_its_sender_asks_later(tmp_path):
