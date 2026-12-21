@@ -73,21 +73,18 @@ def test_five_wait_commands_scan_and_warn_once(damaged_store, monkeypatch, capsy
 
 
 def test_slow_failed_wait_starts_interval_after_scan(damaged_store, monkeypatch, capsys):
+    # A wait that began more than one interval ago stands for an attempt slower than the interval.
     store, path = damaged_store
-    cfg = json.loads(store.config_path.read_text(encoding="utf-8"))
-    cfg["compact"]["min_interval_seconds"] = 1
-    store.config_path.write_text(json.dumps(cfg), encoding="utf-8")
     original = cli._run_compaction
     attempts = []
 
-    def slow_scan(*args, **kwargs):
+    def scan(*args, **kwargs):
         attempts.append(1)
-        time.sleep(1.3)
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(cli, "_run_compaction", slow_scan)
-    for _ in range(2):
-        cli.main(["--root", str(store.root), "wait", "--for", "bob", "--timeout", "0.01", "--grace", "0", "--quiet"])
+    monkeypatch.setattr(cli, "_run_compaction", scan)
+    cli._maybe_auto_compact(store, now_epoch=time.time() - 3601)
+    cli._maybe_auto_compact(store, now_epoch=time.time())
     assert len(attempts) == 1
     assert path.name in capsys.readouterr().err
 
