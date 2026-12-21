@@ -359,6 +359,12 @@ def _check_publication_order(store: Store) -> Check:
                 # The store is in use: look once more, only for the ids that a look missed and the order still has.
                 doubtful, missing = ({i for i in ids if i in now["messages"]} for ids in (missing | again, again))
                 changed = _unlocated_order_ids(store, {"messages": doubtful}) != missing
+                final = store._read_message_publication_order()
+                if final is None:
+                    changed = True
+                else:
+                    changed = changed or not doubtful.issubset(final["messages"])
+                    missing.intersection_update(final["messages"])
     except (OSError, ValueError) as exc:
         incomplete = f"at {store.dir}: {exc}"
     else:

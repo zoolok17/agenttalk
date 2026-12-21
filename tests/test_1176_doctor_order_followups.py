@@ -116,7 +116,7 @@ def test_a_message_that_leaves_the_order_during_the_check_is_not_reported(tmp_pa
     kept = send(store)
     order = store._read_message_publication_order()
     after = {**order, "messages": {kept: order["messages"][kept]}}
-    reads = iter([order, after])
+    reads = iter([order, after, after])
     monkeypatch.setattr(store, "_read_message_publication_order", lambda: next(reads))
     assert doctor._check_publication_order(store).status == "ok"
 
@@ -128,3 +128,24 @@ def test_an_order_that_disappears_during_the_check_leaves_the_inspection_incompl
     monkeypatch.setattr(store, "_read_message_publication_order", lambda: next(reads))
     check = doctor._check_publication_order(store)
     assert check.status == "warn" and "changed during inspection; try again" in check.details
+
+
+def test_reset_during_the_third_look_does_not_report_an_old_order_id(tmp_path, monkeypatch):
+    store = team(tmp_path)
+    old_id = send(store)
+    lose(store, old_id)
+
+    def change(look):
+        if look == 1:
+            send(store)
+        elif look == 3:
+            store.reset(archive=False)
+            send(store)
+
+    looks = at_each_look(monkeypatch, store, change)
+    check = doctor._check_publication_order(store)
+    order = store._read_message_publication_order()
+    assert len(looks) == 3 and old_id not in order["messages"]
+    assert old_id not in (check.data or {}).get("missing_ids", [])
+    assert old_id not in check.details
+    assert check.status == "warn" and "inspection incomplete" in check.details
