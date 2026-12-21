@@ -219,7 +219,7 @@ def test_status_diagnosis_remains_read_only_when_final_is_unreadable(recovery, m
 
     monkeypatch.setattr(Path, "read_text", deny)
     state, detail = cli._lane_recovery_diagnosis(Store(), data["lanes"]["l1"])
-    assert state in {"final_invalid", "transaction_invalid"} and "committed.json" in detail
+    assert state == "final_unknown" and "committed.json" in detail
     assert final.exists() and prepared.exists() and not quarantine.exists() and not saves
 
 

@@ -1,0 +1,1 @@
+- **Lane cleanup and recovery stop when the lane registry cannot be checked (#1159).** They name the registry problem instead of treating its lanes as missing. Status now calls an unreadable delivery file unknown.

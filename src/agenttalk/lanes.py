@@ -1111,7 +1111,8 @@ def _integrity_secret(store, *, create: bool = True) -> bytes:
     if existing is not None:
         return existing
     if not create:
-        raise ArtifactUnavailable(f"lane integrity secret {pc.line(str(path))} is missing")
+        raise ArtifactUnavailable(f"lane integrity secret {pc.line(str(path))} is missing; restore it from a backup. "
+                                  "A new secret will not validate old deliveries")
     path.parent.mkdir(parents=True, exist_ok=True)
     lock = path.with_name(f"{path.name}.lock")
     with store._exclusive_lock(lock, what="lane integrity-secret lock", short_prepare_name=True):
@@ -1186,12 +1187,16 @@ def load_lanes(store) -> dict:
     commands — only lane commands call this."""
     import json
     path = lanes_path(store)
-    if not path.exists():
+    try:
+        path.lstat()
+    except FileNotFoundError:
         return {"schema_version": SCHEMA_VERSION, "lanes": {}}
+    except OSError as e:
+        raise LaneError(f"could not inspect {pc.line(str(path))}: {e}") from e
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (ValueError, OSError) as e:
-        raise LaneError(f"lanes.json is unreadable/corrupt: {e}") from e
+        raise LaneError(f"{pc.line(str(path))} is unreadable/corrupt: {e}") from e
     if not isinstance(data, dict) or not isinstance(data.get("lanes"), dict):
         raise LaneError("lanes.json is malformed (expected {schema_version, lanes})")
     return data
