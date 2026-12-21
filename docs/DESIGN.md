@@ -647,11 +647,7 @@ Append new decisions here (dated). Keep each short: decision, why, alternatives.
   --to-request <rid>` VALIDATES that `<rid>` is a *pending* `needs_operator` opener
   addressed to *this* liaison, then sends a normal thread reply stamped
   `operator_answer=true` + `operator_origin=<liaison>` so it routes back to the asking
-  lead-loop's own mailbox and flips the thread to `operator_state=answered`. With one asker,
-  `--to-request` alone answers the current question under that request number. A saved command can apply
-  an old answer to a newer question. For saved commands and automation, add `--to-id <message id>`
-  to `--to-request`; an older question is refused. When several agents asked under that number,
-  `--to-id` is required. `agenttalk sync --for <liaison>` shows the question's message id. (2) `relay
+  lead-loop's own mailbox and flips the thread to `operator_state=answered`; (2) `relay
   operator-command` sends a `question`/`message` stamped `operator_command=true` +
   `operator_origin`, minting a fresh `request_id` for the question (a caller-supplied
   `--meta request_id` is REFUSED - the command owns its correlation id), INFERRING `--to`
@@ -982,6 +978,14 @@ Append new decisions here (dated). Keep each short: decision, why, alternatives.
   That design treats direct and console ancestry as insufficient, binds the
   live host to the canonical `-File supervisor.ps1` launch plus generated-shim
   shape and artifact generation, and preserves the same-user trust ceiling.
+
+- **D-30 A saved operator answer names the question by its message id (2026-12-21, #1122,
+  #1174).** With one asker, `relay operator-answer --to-request <rid>` alone answers the
+  current question under that request number. *Why:* a saved command can apply an old answer
+  to a newer question. *Decision:* for saved commands and automation, add
+  `--to-id <message id>` to `--to-request`; an older question is refused. When several agents
+  asked under that number, `--to-id` is required. `agenttalk sync --for <liaison>` shows the
+  question's message id. This adds to D-15, which describes the relay as first built.
 
 ## 6. How we work (process)
 
