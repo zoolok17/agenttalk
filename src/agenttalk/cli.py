@@ -16093,12 +16093,12 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
                         if owned:
                             writer = WrapperHealthWriter(store, agent, cli, mode="lead-loop", min_interval=min_interval)
                             writer.crashed_or_exited(reason_code="startup_lock_busy")
-            except Exception:  # noqa: S110 - startup health is best effort
+            except Exception:  # noqa: S110  # nosec B110 - startup health is best effort
                 pass  # Health is best effort and must not prevent lease cleanup.
             if owned:
                 try:
                     store.release_lead_loop_lease(agent, lease_id=startup_lease_id)
-                except Exception:  # noqa: S110 - preserve the original contention
+                except Exception:  # noqa: S110  # nosec B110 - preserve the original contention
                     pass  # A dead owner's lease remains recoverable by the next controller.
             sys.stderr.write(f"agenttalk wrap: {exc}\n")
             return _wrapper_exit(2, "startup_lock_busy")
