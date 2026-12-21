@@ -830,13 +830,15 @@ def question_turn_answer(messages: list[Message], agent: str, request_id: str, s
 
     The thread is what ``sender`` had last opened to ``agent`` under ``request_id`` when it sent the turn's message
     ``message_id``, else the first opener; what is opened later does not change what that message is about. In a task,
-    review or proposal the id would change ``in_reply_to`` for a follow-up message, so those keep ``--to-request``.
+    review or proposal the id would change ``in_reply_to`` for a follow-up message, so those keep ``--to-request``,
+    unless that would answer another seat than the sender of the work and its follow-up.
     """
     openers = [m for m in messages if m.kind in OPENER_KINDS and m.id <= message_id
                and (m.meta or {}).get("request_id") == request_id]
     own = [m for m in openers if m.sender == sender and m.recipient == agent]
     if any(m.kind != "question" for m in own[-1:] or openers[:1]):
-        return None
+        anchor = reply_anchor(messages, agent, request_id)
+        return message_id if own and anchor is not None and anchor.sender != sender else None
     return own[-1].id if own else message_id
 
 

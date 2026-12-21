@@ -931,6 +931,23 @@ def test_a_follow_up_belongs_to_what_was_open_when_it_was_sent(tmp_path, capsys,
     assert "bob" in owed_hints(bus, capsys)
 
 
+@pytest.mark.parametrize("asks", [["bob", "dave"], ["alice", "bob"], ["bob", "alice"], ["bob"]], ids="-then-".join)
+@pytest.mark.parametrize("how", ["direct", "group"])
+@pytest.mark.parametrize("kind", WORK)
+def test_the_answer_to_a_follow_up_to_work_goes_to_its_sender_when_several_seats_ask(tmp_path, kind, how, asks):
+    """The command names the follow-up itself only when the request id would reach another seat."""
+    bus = setup_four(tmp_path)
+    send_work(bus, kind)
+    bus.advance_cursor("carol", bus.valid_messages()[-1].id)
+    follow_up = send_detail(bus)
+    for sender in asks:
+        ask(bus, sender, how)
+    short, _ = turn_commands(bus, "alice")
+    anchor = f"--to-id {follow_up.id}" if len(asks) > 1 and asks[-1] != "alice" else f"--to-request {RID}"
+    assert short == f"agenttalk reply --from carol {anchor} -m 'your answer here'"
+    assert follow(bus, short.replace(" -m 'your answer here'", "")) == "alice"
+
+
 def test_a_follow_up_to_work_stays_with_the_work_when_its_sender_asks_later(tmp_path):
     bus = setup_bus(tmp_path)
     send_work(bus, "task")
