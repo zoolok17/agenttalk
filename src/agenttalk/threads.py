@@ -391,6 +391,13 @@ def _operator_opener_for(messages: list[Message], row: Thread) -> Message | None
     return None
 
 
+def unread_message_ids(messages: list[Message]) -> list[str]:
+    """The messages that a read of the history (``Store.valid_messages``) left out because their file could not be read
+    just then: while there are any, what is missing is unknown (#1122)."""
+    return [path.stem for path, _, reason in getattr(messages, "raw_scan", ((), ()))[1]
+            if reason.startswith("cannot read file:") and _ID_RE.match(path.stem)]
+
+
 def resolve_operator_answer_target(store, actor: str, request_id: str, *, to_id: str | None = None,
                                    asker: str | None = None) -> OperatorAnswerResolution:
     """Resolve the only valid target for an operator answer.
@@ -405,8 +412,7 @@ def resolve_operator_answer_target(store, actor: str, request_id: str, *, to_id:
     """
     for wait in (0.05, 0.05, 0):  # a file that is in use can often be read a moment later
         messages = store.valid_messages()
-        unread = [path.stem for path, _, reason in getattr(messages, "raw_scan", ((), ()))[1]
-                  if reason.startswith("cannot read file:") and _ID_RE.match(path.stem)]
+        unread = unread_message_ids(messages)
         if not unread:
             break
         time.sleep(wait)

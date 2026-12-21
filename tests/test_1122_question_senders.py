@@ -557,6 +557,12 @@ def test_a_question_asked_back_is_not_another_asker(tmp_path, capsys):
     assert seen_by(bus, capsys, "bob") == []
 
 
+def is_the_history_read(frame):
+    """Whether the frame is the wrapper's read of the history for the question's sender."""
+    line = linecache.getline(frame.f_code.co_filename, frame.f_lineno)
+    return Path(frame.f_code.co_filename).name == "run.py" and "store.valid_messages()" in line
+
+
 def fail_the_history_read(monkeypatch, times=1):
     """Make the wrapper's read of the history for the question's sender fail ``times`` times, as a busy disk can; the
     list of the failed reads is returned."""
@@ -564,8 +570,7 @@ def fail_the_history_read(monkeypatch, times=1):
 
     def valid_messages(self):
         caller = sys._getframe(1)
-        line = linecache.getline(caller.f_code.co_filename, caller.f_lineno)
-        if len(failed) < times and "active_parent_request_id" in line:
+        if len(failed) < times and is_the_history_read(caller):
             failed.append(caller.f_lineno)
             raise OSError("the history could not be read just now")
         return read(self)
@@ -574,17 +579,16 @@ def fail_the_history_read(monkeypatch, times=1):
     return failed
 
 
-def fail_the_question_file_once(monkeypatch, bus, question):
-    """Make only the file of ``question`` unreadable, once, in that same read: the store then skips the file and returns
-    the rest of the history without an error. The list of the failed reads is returned."""
+def fail_the_question_file_in_a_turn(monkeypatch, bus, question, times=1):
+    """Make only the file of ``question`` unreadable, ``times`` times, in that same read: the store then skips the file
+    and returns the rest of the history without an error. The list of the failed reads is returned."""
     path, read, failed = bus.messages_dir / f"{question.id}.json", Path.read_text, []
 
     def read_text(self, *args, **kwargs):
         caller = sys._getframe(1)
-        while caller and "active_parent_request_id" not in linecache.getline(
-                caller.f_code.co_filename, caller.f_lineno):
+        while caller and not is_the_history_read(caller):
             caller = caller.f_back
-        if caller and self == path and not failed:
+        if caller and self == path and len(failed) < times:
             failed.append(caller.f_lineno)
             raise PermissionError(13, "the file is in use just now")
         return read(self, *args, **kwargs)
@@ -593,13 +597,18 @@ def fail_the_question_file_once(monkeypatch, bus, question):
     return failed
 
 
+HISTORY = ["readable", "fails once", "fails twice", "misses the question once", "misses the question twice"]
+
+
 def disturb(monkeypatch, bus, history, question):
-    if history.startswith("fails"):
-        return fail_the_history_read(monkeypatch, times=2 if history == "fails twice" else 1)
-    return fail_the_question_file_once(monkeypatch, bus, question) if history == "misses the question" else [True]
+    """Returns a check that the failures really happened."""
+    times = {"once": 1, "twice": 2}.get(history.split()[-1], 0)
+    failed = (fail_the_question_file_in_a_turn(monkeypatch, bus, question, times) if history.startswith("misses")
+              else fail_the_history_read(monkeypatch, times))
+    return lambda: len(failed) == times
 
 
-@pytest.mark.parametrize("history", ["readable", "fails once", "fails twice", "misses the question"])
+@pytest.mark.parametrize("history", HISTORY)
 def test_a_follow_up_is_answered_to_its_sender_also_when_the_history_cannot_be_read(tmp_path, capsys, monkeypatch,
                                                                                     history):
     bus = setup_bus(tmp_path)
@@ -608,17 +617,17 @@ def test_a_follow_up_is_answered_to_its_sender_also_when_the_history_cannot_be_r
     bus.advance_cursor("carol", bus.valid_messages()[-1].id)
     follow_up = bus.send(sender="alice", recipient="carol", kind="message", body="one more detail",
                          meta={"request_id": RID})
-    failed = disturb(monkeypatch, bus, history, question)
+    happened = disturb(monkeypatch, bus, history, question)
     short, _ = turn_commands(bus, "alice", during=lambda: broadcast(bus, "bob"))
     monkeypatch.undo()
-    assert failed
+    assert happened()
     assert follow(bus, short.replace(" -m 'your answer here'", "")) == "alice"
     assert list(owed_hints(bus, capsys)) == ["bob"]
-    anchor = question.id if history in ["readable", "fails once"] else follow_up.id
+    anchor = follow_up.id if history.endswith("twice") else question.id
     assert short == f"agenttalk reply --from carol --to-id {anchor} -m 'your answer here'"
 
 
-@pytest.mark.parametrize("history", ["readable", "fails once", "fails twice", "misses the question"])
+@pytest.mark.parametrize("history", HISTORY)
 def test_a_direct_follow_up_names_the_question_or_without_the_history_its_own_message(tmp_path, capsys, monkeypatch,
                                                                                        history):
     bus = setup_bus(tmp_path)
@@ -626,11 +635,11 @@ def test_a_direct_follow_up_names_the_question_or_without_the_history_its_own_me
     bus.advance_cursor("carol", bus.valid_messages()[-1].id)
     follow_up = bus.send(sender="alice", recipient="carol", kind="message", body="one more detail",
                          meta={"request_id": RID})
-    failed = disturb(monkeypatch, bus, history, question)
+    happened = disturb(monkeypatch, bus, history, question)
     short, _ = turn_commands(bus, "alice")
     monkeypatch.undo()
-    assert failed
-    anchor = f"--to-id {question.id if history in ['readable', 'fails once'] else follow_up.id}"
+    assert happened()
+    anchor = f"--to-id {follow_up.id if history.endswith('twice') else question.id}"
     assert short == f"agenttalk reply --from carol {anchor} -m 'your answer here'"
     assert follow(bus, short.replace(" -m 'your answer here'", "")) == "alice"
     assert owed_hints(bus, capsys) == {}
@@ -907,6 +916,27 @@ def test_a_follow_up_to_work_keeps_the_request_command_when_the_history_can_be_r
     anchor = f"--to-id {follow_up.id}" if fails == 2 else f"--to-request {RID}"
     assert short == f"agenttalk reply --from carol {anchor} -m 'your answer here'"
     assert follow(bus, short.replace(" -m 'your answer here'", "")) == "alice"
+
+
+@pytest.mark.parametrize("history", HISTORY)
+@pytest.mark.parametrize("kind", WORK)
+def test_a_follow_up_to_a_question_is_not_taken_for_work_when_its_file_cannot_be_read(tmp_path, monkeypatch, kind,
+                                                                                      history):
+    """Bob's older work is still in the history that was read; the request id would send Alice's answer to Bob."""
+    bus = setup_bus(tmp_path)
+    bus.send(sender="bob", recipient="carol", kind=kind, body="older work", meta={"request_id": RID})
+    ask(bus, "alice", "direct")
+    question = first_question(bus, "alice")
+    bus.advance_cursor("carol", question.id)
+    follow_up = send_detail(bus)
+    ask(bus, "bob", "direct")
+    happened = disturb(monkeypatch, bus, history, question)
+    short, _ = turn_commands(bus, "alice")
+    monkeypatch.undo()
+    assert happened()
+    assert follow(bus, short.replace(" -m 'your answer here'", "")) == "alice"
+    anchor = follow_up.id if history.endswith("twice") else question.id
+    assert short == f"agenttalk reply --from carol --to-id {anchor} -m 'your answer here'"
 
 
 @pytest.mark.parametrize("bob_asks", ["before the turn", "during the turn"])
