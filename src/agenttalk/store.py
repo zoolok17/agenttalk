@@ -2031,6 +2031,7 @@ class Store:
         still interoperate through the public O_EXCL ownership marker.
         """
         guard = lock.with_name(f".{lock.name}.generation")
+        wait_started = time.monotonic()
         fd: int | None = None
         acquired = False
         try:
@@ -2072,7 +2073,7 @@ class Store:
                 if time.monotonic() >= deadline:
                     raise LockContention(
                         f"could not acquire the generation guard for {what} "
-                        f"at {guard}",
+                        f"at {guard} after waiting {time.monotonic() - wait_started:.1f} s",
                         what=what,
                         lock_file=guard.name,
                     ) from None
