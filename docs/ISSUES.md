@@ -878,7 +878,6 @@ gated. Rationale + decision log: `docs/DESIGN.md` D-12..D-15.
   Both handlers are authoritative for the reserved audit meta — a caller `--meta` can
   never forge an audit marker or graft routing onto a relayed message (D-15). The
   lead-loop → operator direction stays the existing `escalate`; no new kinds.
-  With one asker, `--to-request` alone answers the current question under that request number. A saved command can apply an old answer to a newer question. For saved commands and automation, add `--to-id <message id>` to `--to-request`; an older question is refused.
 - **Cadence-snapshot threshold-skew fix (8b8e79e) — the v0.42.0 release blocker.**
   reviewer-1's consolidated strict-2/2 review of the merged arc caught that
   `build_cadence_snapshot` resolved the supervisor heartbeat window into
@@ -1064,6 +1063,11 @@ Status: **SHIPPED as v0.41.0**. 2/2 reviewer-approved on the frozen SHA + lead-g
 
 ## KNOWN LIMITATIONS (shipped & accepted)
 
+- **A saved `relay operator-answer` command can answer a newer question (#1122, #1174).** With one asker,
+  `--to-request` alone answers the current question under that request number, so running a saved command
+  again can apply an old answer to a newer question. For saved commands and automation, add
+  `--to-id <message id>` to `--to-request`; an older question is refused. When several agents asked under
+  that number, `--to-id` is required. `agenttalk sync --for <liaison>` shows the question's message id.
 - **Poison-message head-of-line blocking** — fixed for the supervised wrapper loop
   in v0.41.0 (dead-letter). Manual `listen` and one-shot turns remain out of v1
   scope (documented boundary).

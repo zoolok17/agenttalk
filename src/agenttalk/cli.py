@@ -20366,7 +20366,8 @@ def build_parser() -> argparse.ArgumentParser:
                           "also use --to-id with the question's message id.")
     roa.add_argument("--to-id", dest="to_id",
                      help="Message id of the question to answer. Required when several agents asked under "
-                          "this request number; an older question is refused.")
+                          "this request number; an older question is refused. "
+                          "agenttalk sync --for <liaison> shows the message id.")
     roa.add_argument("--subject")
     roa.add_argument("-m", "--message", dest="message", help="The operator's answer text.")
     roa.add_argument("--file", help="Read the answer body from a file (`-` = stdin).")

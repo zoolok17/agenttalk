@@ -650,7 +650,8 @@ Append new decisions here (dated). Keep each short: decision, why, alternatives.
   lead-loop's own mailbox and flips the thread to `operator_state=answered`. With one asker,
   `--to-request` alone answers the current question under that request number. A saved command can apply
   an old answer to a newer question. For saved commands and automation, add `--to-id <message id>`
-  to `--to-request`; an older question is refused. (2) `relay
+  to `--to-request`; an older question is refused. When several agents asked under that number,
+  `--to-id` is required. `agenttalk sync --for <liaison>` shows the question's message id. (2) `relay
   operator-command` sends a `question`/`message` stamped `operator_command=true` +
   `operator_origin`, minting a fresh `request_id` for the question (a caller-supplied
   `--meta request_id` is REFUSED - the command owns its correlation id), INFERRING `--to`

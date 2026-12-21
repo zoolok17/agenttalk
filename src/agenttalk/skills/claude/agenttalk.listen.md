@@ -537,7 +537,7 @@ iteration:
   guard. Do NOT hand-roll `reply --meta operator_answer=true`; that path
   bypasses the audit guard. Aggregate rather than forward noise; never
   leave an escalation pending silently.
-  With one asker, `--to-request` alone answers the current question under that request number. A saved command can apply an old answer to a newer question. For saved commands and automation, add `--to-id <message id>` to `--to-request`; an older question is refused.
+  With one asker, `--to-request` alone answers the current question under that request number. A saved command can apply an old answer to a newer question. For saved commands and automation, add `--to-id <message id>` to `--to-request`; an older question is refused. When several agents asked under that number, `--to-id` is required. `sync --for $SELF` shows the question's message id.
 - **Check before irreversible actions (0.14.0).** Immediately before any
   irreversible action tied to a tracked request (merge, release, deploy,
   delete, fire-type actions), run
