@@ -7040,6 +7040,8 @@ def _lane_checkpoint_publication(store, lane_id: str, pending: dict, artifact: P
         lane_mod.require_row_identity(lane_id, lane)  # #834: no marker in a damaged row, so its final stays unusable
         if _lane_publication_marker_complete(lane, rebound, artifact):
             return
+        with contextlib.suppress(OSError):  # a place that cannot be checked stays noted; the delivery completes
+            _lane_saved_quarantine_place(lane)
         lane["publish_pending"] = False
         lane["delivery_artifact"] = str(artifact)
         lane["published_at"] = _iso_now()
@@ -7279,8 +7281,10 @@ def _lane_rebind_pending_delivery(
 
 
 def _lane_rollback_pending_delivery(
-        store, lane_id: str, pending: dict, data: dict) -> tuple[str, list[str]]:
-    """Restore the active lane, or retain a recoverable HOLD, under the config lock."""
+        store, lane_id: str, pending: dict, data: dict, quarantined: str | None) -> tuple[str, list[str]]:
+    """Restore the active lane, or retain a recoverable HOLD, under the config lock. The restored lane is its snapshot,
+    plus a `delivery_recovery` record when a final was `quarantined` (#1151). That record changes the lane's
+    fingerprint, so another delivery that waited across the abort is refused once, as after `lane recover`."""
     lane_snapshot = pending.get("lane_snapshot")
     if not isinstance(lane_snapshot, dict) or lane_snapshot.get("status") != lane_mod.STATUS_ACTIVE:
         raise lane_mod.LaneError("pending delivery cannot restore its active lane snapshot")
@@ -7311,7 +7315,15 @@ def _lane_rollback_pending_delivery(
         latest["terminal_hold"] = hold
         lane_mod.save_lanes(store, data)
         return "held", conflicts
-    data["lanes"][lane_id] = dict(lane_snapshot)
+    restored = dict(lane_snapshot)
+    if quarantined is not None:
+        restored["delivery_recovery"] = {
+            "at": _iso_now(),
+            "reason": "lane deliver was undone at the delivery boundary",
+            "transaction_id": pending.get("transaction_id"),
+            "quarantined_final": quarantined,
+        }
+    data["lanes"][lane_id] = restored
     lane_mod.save_lanes(store, data)
     return "restored", []
 
@@ -7333,11 +7345,18 @@ def _lane_abort_terminal_binding(
         snapshot = pending.get("lane_snapshot")
         if not isinstance(snapshot, dict) or snapshot.get("status") != lane_mod.STATUS_ACTIVE:
             raise lane_mod.LaneError("pending delivery cannot restore its active lane snapshot")
-        if artifact is not None and artifact.exists():
-            _lane_quarantine_rejected_final(store, artifact)
-        rollback, conflicts = _lane_rollback_pending_delivery(store, lane_id, pending, data)
+        if artifact is not None and _lane_file_present(artifact):
+            quarantined = _lane_quarantine_noted_final(store, data, latest, artifact)
+        else:  # an earlier try may have moved it, and then stopped or waited for an overlapping lane
+            quarantined = _lane_saved_quarantine_place(latest)
+        rollback, conflicts = _lane_rollback_pending_delivery(store, lane_id, pending, data, quarantined)
         if rollback == "bound":
             raise lane_mod.LaneError("lane terminal binding changed before the stale transaction could be rolled back")
+    if quarantined is not None:
+        sys.stderr.write(
+            f"agenttalk lane deliver: the rejected delivery file was set aside at {pc.line(quarantined)}; "
+            "`agenttalk lane status --json` shows this place too.\n"
+        )
     if rollback == "restored":
         _lane_remove_prepared(store, pending)
     return conflicts
@@ -7498,6 +7517,27 @@ def _lane_quarantine_rejected_final(store, final: Path, destination: Path | None
     return destination
 
 
+def _lane_quarantine_noted_final(store, data: dict, lane: dict, final: Path) -> str:
+    """Move a rejected final aside and return its new place, which is saved in the row before the file moves (#1111):
+    a failed save or a crash after the move cannot lose it. The next try reads it from the row, or plans a new place
+    if the file never moved."""
+    destination = _lane_quarantine_destination(store, final)
+    lane["recovery_quarantined_final"] = str(destination)
+    lane_mod.save_lanes(store, data)
+    _lane_quarantine_rejected_final(store, final, destination)
+    return str(destination)
+
+
+def _lane_saved_quarantine_place(lane: dict) -> str | None:
+    """The noted place of a final set aside, if a file is there. A planned place whose move never happened is empty: it
+    is dropped from the row. Raises OSError, and changes nothing, when the place cannot be checked."""
+    place = lane.get("recovery_quarantined_final")
+    if place is not None and not _lane_file_present(Path(str(place))):
+        del lane["recovery_quarantined_final"]
+        return None
+    return None if place is None else str(place)
+
+
 def _lane_file_present(path: Path) -> bool:
     """Only a definite "not there" is False; a place that cannot be checked raises."""
     try:
@@ -7550,12 +7590,7 @@ def _lane_recover_delivery(
                 f"lane changed while preparing recovery; retry{suffix}"
             )
         if final_candidate is not None and _lane_file_present(final_candidate):
-            # #1111: the place is saved before the file moves, so a failed save or a crash after the move cannot
-            # lose it. The next try reads it from the row, or plans a new place if the file never moved.
-            quarantined_final = _lane_quarantine_destination(store, final_candidate)
-            current["recovery_quarantined_final"] = str(quarantined_final)
-            lane_mod.save_lanes(store, data)
-            _lane_quarantine_rejected_final(store, final_candidate, quarantined_final)
+            quarantined_final = _lane_quarantine_noted_final(store, data, current, final_candidate)
         # A saved place can be a plan whose move failed: it counts only when the file is there.
         quarantine_record = quarantined_final or observed.get("recovery_quarantined_final")
         missing = None
