@@ -25,6 +25,8 @@ def test_sync_operator_hint_text_and_json(tmp_path, capsys):
     result = json.loads(capsys.readouterr().out)
     assert expected in result['threads'][0]['hint']
     assert expected in result['escalations'][0]['hint']
+    assert 'ask your human' in result['threads'][0]['hint']
+    assert 'replace <answer-file>' in result['threads'][0]['hint']
     hint = result['threads'][0]['hint'].split('   #')[0]
     args = shlex.split(hint.removeprefix('agenttalk '))
     args[2:2] = ['--from', 'lead']
@@ -40,7 +42,8 @@ def test_ungated_operator_prompt_recommends_relay(tmp_path, capsys):
     record['reply_draft'] = {'path': str(tmp_path / 'draft.md')}
     prompt = assemble_turn_prompt(record, rules='', seat='lead')
     assert 'relay operator-answer --from lead --to-request ' + record['request_id'] in prompt
-    assert 'use escalate or the liaison' in prompt
+    assert 'If you are the liaison, contact the operator through your operator channel' in prompt
+    assert 'otherwise use escalate to reach the liaison' in prompt
     assert 'PREFERRED DRAFT CHANNEL' not in prompt
     assert 'agenttalk reply --from lead' not in prompt
 

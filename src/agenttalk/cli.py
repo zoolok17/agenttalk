@@ -13250,7 +13250,8 @@ def cmd_sync(args: argparse.Namespace) -> int:
         if t.needs_operator and t.operator_state == "pending" and t.state == "owed-inbound" and not is_notice:
             return (pc.cmd("agenttalk relay operator-answer --to-request {r} --file <answer-file>", r=t.request_id,
                            lookup=_THREAD_LOOKUP)
-                    + "   # OPERATOR INPUT NEEDED — replace <answer-file> with the answer file path")
+                    + "   # OPERATOR INPUT NEEDED — ask your human, then "
+                      "replace <answer-file> with the answer file path")
         if t.state == "reply-waiting":
             return pc.cmd("agenttalk drain --for {n}", n=agent) + "   # a reply landed — read it first"
         if t.state == "owed-inbound":

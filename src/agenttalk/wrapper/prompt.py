@@ -422,8 +422,9 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
         _meta.get("needs_operator") is True or str(_meta.get("needs_operator", "")).lower() == "true"
     ):
         out += ["== HOW TO ANSWER THIS OPERATOR QUESTION ==",
-                "If you need the operator's input, use escalate or the liaison; "
-                "then relay the operator's answer using the typed operator-answer command."]
+                "If you are the liaison, contact the operator through your operator channel; "
+                "otherwise use escalate to reach the liaison. "
+                "Then relay the operator's answer using the typed operator-answer command."]
         if pc.is_plain(resolved_request_id) and (not seat or pc.is_plain(seat)):
             from_flag = f" --from {seat}" if seat else ""
             out.append(f"  & \"$env:AGENTTALK_PY\" -m agenttalk relay operator-answer{from_flag} "
