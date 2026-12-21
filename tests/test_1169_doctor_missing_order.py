@@ -86,9 +86,13 @@ def test_unreadable_location_is_incomplete_not_missing(tmp_path, monkeypatch, ca
     if as_json:
         check = next(c for c in json.loads(output)["checks"] if c["name"] == "publication order")
         assert check["status"] == "warn" and "inspection incomplete" in check["details"].lower()
+        assert str(archive) in check["details"] and "injected unreadable archive" in check["details"]
+        assert "try again" not in check["details"].lower()
         assert not check["data"].get("missing_ids")
     else:
         assert "inspection incomplete" in output.lower()
+        assert str(archive) in output and "injected unreadable archive" in output
+        assert "try again" not in output.lower()
         assert message.id not in output
 
 
@@ -117,6 +121,8 @@ def test_concurrent_move_is_incomplete_and_order_check_takes_no_lock(tmp_path, m
     monkeypatch.setattr(store, "_exclusive_lock_unordered", unexpected_lock)
     check = doctor._check_publication_order(store)
     assert check.status == "warn" and "inspection incomplete" in check.details.lower()
+    assert str(store.dir) in check.details and "changed during inspection" in check.details
+    assert "try again" in check.details.lower()
     assert inventory(store.dir) == before
 
 
@@ -156,3 +162,35 @@ def test_linked_location_is_incomplete(tmp_path, monkeypatch, entry):
     assert check.status == "warn" and "inspection incomplete" in check.details.lower()
     assert not check.data.get("missing_ids")
     assert inventory(store.dir) == before
+
+
+def test_linked_archive_does_not_warn_when_live_messages_account_for_order(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    store.send(sender="alpha", recipient="beta", body="example")
+    archive = store.dir / "archived"
+    archive.mkdir(exist_ok=True)
+    target = archive.lstat()
+    monkeypatch.setattr(
+        doctor, "_is_reparse_point", lambda info: (info.st_dev, info.st_ino) == (target.st_dev, target.st_ino)
+    )
+    check = doctor._check_publication_order(store)
+    assert check.status == "ok"
+
+
+def test_unreadable_archive_does_not_hide_messages_found_in_later_location(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    message = store.send(sender="alpha", recipient="beta", body="example")
+    store.quarantine_dir.mkdir(parents=True, exist_ok=True)
+    (store.messages_dir / f"{message.id}.json").rename(store.quarantine_dir / f"{message.id}.json")
+    archive = store.dir / "archived"
+    original = doctor._order_location_files
+
+    def unreadable(folder):
+        if folder == archive:
+            raise PermissionError("injected unreadable archive")
+        return original(folder)
+
+    monkeypatch.setattr(doctor, "_order_location_files", unreadable)
+    assert doctor._check_publication_order(store).status == "ok"

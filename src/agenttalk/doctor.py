@@ -255,7 +255,9 @@ def _order_location_files(folder: Path):
         return stat.S_ISLNK(info.st_mode) or _is_reparse_point(info)
 
     try:
-        if linked(folder) or not stat.S_ISDIR(folder.stat().st_mode):
+        if linked(folder):
+            raise OSError(f"linked location: {folder}")
+        if not stat.S_ISDIR(folder.stat().st_mode):
             raise OSError(f"not a directory: {folder}")
     except FileNotFoundError:
         return []
@@ -274,11 +276,19 @@ def _order_location_files(folder: Path):
 def _unlocated_order_ids(store: Store, order: dict) -> set[str]:
     """Find ordered IDs absent from all payload locations, without creating locks."""
     missing = set(order["messages"])
+    problems = []
     locations = ((store.messages_dir, "live"), (store.dir / "archived", "archive"),
                  (store.dead_letter_dir, "dead"), (store.dir / "dead-letter-archive", "dead"),
                  (store.quarantine_dir, "archive"))
     for folder, kind in locations:
-        for root, files in _order_location_files(folder):
+        if not missing:
+            break
+        try:
+            entries = _order_location_files(folder)
+        except (OSError, ValueError) as exc:
+            problems.append(f"{folder}: {type(exc).__name__}: {exc}")
+            continue
+        for root, files in entries:
             if kind == "live" and Path(root) != folder:
                 continue
             for filename in files:
@@ -293,6 +303,8 @@ def _unlocated_order_ids(store: Store, order: dict) -> set[str]:
                     if not sep or (suffix and (kind == "live" or not suffix.startswith("."))):
                         continue
                 missing.discard(ident)
+    if missing and problems:
+        raise OSError("; ".join(problems))
     return missing
 
 
@@ -328,14 +340,15 @@ def _check_publication_order(store: Store) -> Check:
         )
     anchor_missing = not anchor_path.exists()
     try:
-        if order is None:
-            raise OSError("order changed during inspection")
-        missing = _unlocated_order_ids(store, order)
-        if missing and (missing != _unlocated_order_ids(store, order)
-                        or store._read_message_publication_order() != order):
-            raise OSError("files or order changed during inspection")
-    except (OSError, ValueError):
-        return Check(name=name, status="warn", details="order inspection incomplete; try again"
+        missing = _unlocated_order_ids(store, order) if order is not None else set()
+        changed = order is None or bool(missing and (missing != _unlocated_order_ids(store, order)
+                        or store._read_message_publication_order() != order))
+    except (OSError, ValueError) as exc:
+        incomplete = f"at {store.dir}: {exc}"
+    else:
+        incomplete = f"at {store.dir}: files or order changed during inspection; try again" if changed else ""
+    if incomplete:
+        return Check(name=name, status="warn", details=f"order inspection incomplete {incomplete}"
                      + ("; anchor absent" if anchor_missing else ""),
                      fix="Check that the store locations can be read; do not edit the order.", data={})
     if missing:
