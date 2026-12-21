@@ -1,0 +1,1 @@
+- **Automatic cleanup waits before retrying a failed attempt.** A busy store now reports when cleanup will try again, and other failures include their cause and a next step. A file that cannot be moved on the same disk is left in place without an extra archive copy; archives on another disk still work. A failed manual move lets automatic cleanup retry.

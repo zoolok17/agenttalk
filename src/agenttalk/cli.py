@@ -1863,19 +1863,32 @@ def _maybe_auto_compact(store: Store, *, now_epoch: float) -> None:
         keep_count = _keep_count_setting(cc["keep_count"])
         if keep_count is None:  # an unusable saved count keeps everything
             return
+        claimed = False
+        try:
+            if not stamp_path.exists():
+                store.write_compact_stamp({})
+            os.utime(stamp_path, (now_epoch, now_epoch))
+            claimed = True
+        except OSError:
+            try:
+                sys.stderr.write("agenttalk: could not set the automatic cleanup wait; it may retry immediately.\n")
+            except Exception:  # noqa: BLE001, S110  # stderr itself can be unavailable
+                pass
         try:
             res = _run_compaction(store, cfg, keep_count=keep_count,
                                   keep_age_days=float(cc["keep_age_days"]),
                                   dry_run=False)
+        except store_mod.LockContention:
+            if claimed:
+                next_time = datetime.fromtimestamp(now_epoch + float(cc["min_interval_seconds"]), timezone.utc)
+                detail = f"next attempt at {next_time:%Y-%m-%d %H:%M:%S} UTC"
+            else:
+                detail = "it may retry immediately"
+            sys.stderr.write(f"agenttalk: automatic cleanup is busy; {detail}.\n")
+            return
         except store_mod.CompactMoveError as exc:
             res = {"archived": exc.records, "reason": str(exc)}
         if res["reason"]:
-            try:
-                if not stamp_path.exists():
-                    store.write_compact_stamp({})
-                os.utime(stamp_path)
-            except OSError:
-                sys.stderr.write("agenttalk: could not set the automatic cleanup wait; it may retry immediately.\n")
             why = res['reason'].replace("\n", " ")  # an automatic warning is one line
             sys.stderr.write(f"agenttalk: auto-compacted {len(res['archived'])} message(s); {why}\n")
         elif res["archived"]:
@@ -1884,7 +1897,9 @@ def _maybe_auto_compact(store: Store, *, now_epoch: float) -> None:
                 f"to archived/compacted/ (capped by {res['capped_by']}).\n")
     except Exception as exc:  # noqa: BLE001 — compaction must never break a wait
         try:
-            sys.stderr.write(f"agenttalk: automatic cleanup failed unexpectedly ({type(exc).__name__}).\n")
+            detail = pc.line(str(exc) or type(exc).__name__)
+            sys.stderr.write(f"agenttalk: automatic cleanup failed ({type(exc).__name__}: {detail}); "
+                             "check the archive and run agenttalk compact.\n")
         except Exception:  # noqa: BLE001, S110  # nosec B110 - stderr itself can be unavailable
             pass
 
@@ -1911,6 +1926,8 @@ def cmd_compact(args: argparse.Namespace) -> int:
         res = _run_compaction(store, cfg, keep_count=keep_count,
                               keep_age_days=keep_age, dry_run=args.dry_run)
     except store_mod.CompactMoveError as exc:
+        if not args.dry_run:
+            _clear_compact_wait(store)
         sys.stderr.write(f"agenttalk compact: {exc}\n")
         return 2
     # A stopped manual run permits retry; a completed one starts the interval.
