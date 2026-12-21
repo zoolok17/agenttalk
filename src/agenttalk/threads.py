@@ -831,25 +831,29 @@ def latest_question(messages: list[Message], agent: str, request_id: str, sender
 
 
 def question_turn_answer(messages: list[Message], agent: str, request_id: str, sender: str,
-                         message_id: str) -> tuple[str | None, bool]:
-    """The message id that answers a wrapped turn for a follow-up (None keeps ``--to-request``), and whether a typed
-    review result keeps ``--to-request`` all the same (#1122).
+                         message_id: str) -> tuple[str | None, str | None]:
+    """The message id that answers a wrapped turn for a follow-up (None keeps ``--to-request``), and the id that a typed
+    review result answers instead, if another one (#1122).
 
     The thread is what ``sender`` had last opened to ``agent`` under ``request_id`` when it sent the turn's message
     ``message_id``, else the first opener; what is opened later does not change what that message is about. A follow-up
     to the sender's own task, review or proposal is answered by its own id: the request id could reach a seat that asks
-    after the command is printed. Only a review result does not name it, because the work board orders review results by
-    ``in_reply_to``, unless the request id would already reach another seat.
+    after the command is printed. Only a review result, once ``sender`` has asked for a review, does not name it:
+    the work board orders review results by ``in_reply_to``, so it names the message that the request id leads to now
+    (the review request instead of a question), unless that is from another seat.
     """
     openers = [m for m in messages if m.kind in OPENER_KINDS and m.id <= message_id
                and (m.meta or {}).get("request_id") == request_id]
     own = [m for m in openers if m.sender == sender and m.recipient == agent]
-    if any(m.kind != "question" for m in own[-1:] or openers[:1]):
-        if not own:
-            return None, False
-        anchor = reply_anchor(messages, agent, request_id, kind="review-result")
-        return message_id, own[-1].kind == "review-request" and anchor is not None and anchor.sender == sender
-    return (own[-1].id if own else message_id), False
+    work = any(m.kind != "question" for m in own[-1:] or openers[:1])
+    if work and not own:
+        return None, None
+    answer = message_id if work or not own else own[-1].id
+    review = next((m for m in reversed(own) if m.kind == "review-request"), None)
+    anchor = reply_anchor(messages, agent, request_id, kind="review-result")
+    if review is None or anchor is None or anchor.sender != sender:
+        return answer, None
+    return answer, review.id if anchor.kind == "question" else anchor.id
 
 
 def _question_events(group: list[Message], sender: str) -> list[Message]:

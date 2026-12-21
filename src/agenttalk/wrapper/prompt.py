@@ -312,7 +312,7 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
                          seat: str | None = None,
                          relay_notice: str | None = None,
                          answer_id: str | None = None,
-                         review_by_request: bool = False) -> str:
+                         review_answer_id: str | None = None) -> str:
     """Render one inbound recv_api record into the per-turn prompt string.
 
     ``relay_notice`` (lead loop, slice 1) is the lead's OWED-RELAY block (``lead_relay.notice_for``), derived from
@@ -322,7 +322,7 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
     ``answer_id`` (#1122) is the message to answer in a turn for a follow-up (``threads.question_turn_answer``):
     ``--to-request`` would answer the latest asker, and another one may ask during the turn. A question itself does not
     need it: its command always names that question. None (a task, review or proposal) prints ``--to-request``.
-    With ``review_by_request`` a typed review result is told to use ``--to-request`` all the same.
+    A typed review result is told to use ``review_answer_id`` instead, when given.
 
     ``seat`` (#354) is the wrapped seat this turn is for. When given, every rendered
     ``agenttalk reply`` carries ``--from <seat>``, so following the instructions to the
@@ -530,9 +530,9 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
                 "key=value (repeatable). To decline an unrelated broadcast add --na instead of "
                 "a body.",
             ]
-            if review_by_request and pc.is_plain(resolved_request_id):
-                out.append(f"A review result (--kind review-result) answers the request itself: use --to-request "
-                           f"{resolved_request_id} in place of {anchor}.")
+            if pc.is_plain(review_answer_id) and review_answer_id != answer_id:
+                out.append(f"A review result (--kind review-result) answers another message: use --to-id "
+                           f"{review_answer_id} in place of {anchor}.")
         out += [
             "The ONLY valid flags are: --from, --to-request (or --to-id <message-id>), --kind, "
             "-m/--message, --file, --meta, --na. There is NO --to, --request-id, or --body; "

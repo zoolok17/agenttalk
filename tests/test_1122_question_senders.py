@@ -821,10 +821,12 @@ def work_history(bus, kind, history):
         send_work(bus, kind, tagged=False)
     if history == "follow-up after the answer":
         answer_work(bus, kind, f"--to-request {RID}")
-    if history == "follow-up after a request for details" or history == "second follow-up after a request for details":
+    if history == "follow-up after a question and a request for details":
+        ask(bus, "alice", "direct")
+    if history.endswith("a request for details"):
         assert run(bus, "reply", "--from", "carol", "--to-request", RID, "--kind", "review-result", "--meta",
                    "status=needs-info", "--meta", "verdict=HOLD", "-m", "which one?", "--quiet") == 0
-        if history.startswith("second"):
+        if history.startswith("second") or "question" in history:
             assert run(bus, "reply", "--from", "alice", "--to-request", RID, "-m", "this one", "--quiet") == 0
     if "follow-up" in history:
         send_detail(bus)
@@ -872,6 +874,7 @@ def both_outcomes(tmp_path, capsys, kind, history, anchor_of):
         "after a question, follow-up"]],
     ("review-request", "follow-up after a request for details"),
     ("review-request", "second follow-up after a request for details"),
+    ("review-request", "follow-up after a question and a request for details"),
 ])
 def test_the_printed_anchor_for_a_typed_answer_leaves_the_work_as_an_answer_to_the_request(tmp_path, capsys, kind,
                                                                                             history):
@@ -887,12 +890,12 @@ def test_the_printed_anchor_for_a_typed_answer_leaves_the_work_as_an_answer_to_t
         if history != "sent twice":
             assert [meta[tag] for tag in ["work_item", "stage", "work_cycle", "work_round", "work_head"]] == [
                 "issue-1", WORK[kind][0], "2", "3", "a" * 40]
-    assert anchor.startswith("--to-id " if "follow-up" in history and kind != "review-request" else "--to-request ")
+    assert anchor.startswith("--to-id " if "follow-up" in history else "--to-request ")
 
 
 def test_a_review_result_that_names_a_follow_up_can_change_the_work_board(tmp_path, capsys):
-    """Why a review result keeps the request id: the board orders it after a request for details by its reply links,
-    and a second follow-up need not have one."""
+    """Why a review result does not name the follow-up: the board orders it after a request for details by its reply
+    links, and a second follow-up need not have one."""
     _, named, to_request = both_outcomes(
         tmp_path, capsys, "review-request", "second follow-up after a request for details",
         lambda bus: f"--to-id {bus.valid_messages()[-1].id}")
@@ -943,9 +946,9 @@ def test_the_command_for_work_does_not_depend_on_reading_the_history(tmp_path, m
 @pytest.mark.parametrize("fails", [0, 1, 2])
 @pytest.mark.parametrize("kind", WORK)
 def test_a_follow_up_to_work_names_itself_also_when_the_history_cannot_be_read(tmp_path, monkeypatch, kind, fails):
-    """Only the history says that the message is about a review, whose typed result names the request id."""
+    """Only the history says that the message is about a review, whose typed result names the review request."""
     bus = setup_bus(tmp_path)
-    send_work(bus, kind)
+    work = send_work(bus, kind)
     bus.advance_cursor("carol", bus.valid_messages()[-1].id)
     follow_up = send_detail(bus)
     failed = fail_the_history_read(monkeypatch, times=fails)
@@ -954,9 +957,9 @@ def test_a_follow_up_to_work_names_itself_also_when_the_history_cannot_be_read(t
     assert len(failed) == fails
     named = f"agenttalk reply --from carol --to-id {follow_up.id}"
     assert f"  {named} -m 'your answer here'\n" in prompt
-    by_request = kind == "review-request" and fails < 2
-    assert answer_anchor(prompt, kind) == (f"--to-request {RID}" if by_request else f"--to-id {follow_up.id}")
-    assert ("A review result " in prompt) == by_request
+    review = kind == "review-request" and fails < 2
+    assert answer_anchor(prompt, kind) == f"--to-id {work.id if review else follow_up.id}"
+    assert ("A review result " in prompt) == review
     assert follow(bus, named) == "alice"
 
 
@@ -1039,6 +1042,27 @@ def test_a_question_during_the_turn_does_not_get_the_answer_to_work_whose_sender
     answer_work(bus, kind, answer_anchor(prompt, kind))
     assert bus.valid_messages()[-1].recipient == "alice"
     assert "bob" in owed_hints(bus, capsys)
+
+
+@pytest.mark.parametrize("alice_asks_first", [False, True])
+@pytest.mark.parametrize("bob_sends", [["review-request", "question"], ["question", "review-request"]],
+                         ids="-then-".join)
+def test_a_review_result_answers_its_own_review_when_another_seat_sends_one_during_the_turn(tmp_path, alice_asks_first,
+                                                                                              bob_sends):
+    """Reviews without work tags can share a request id. The verdict stays with Alice's review request."""
+    bus = setup_bus(tmp_path)
+    if alice_asks_first:
+        ask(bus, "alice", "direct")
+    work = send_work(bus, "review-request", tagged=False)
+    bus.advance_cursor("carol", work.id)
+    send_detail(bus)
+    prompt = turn_prompt(bus, "alice", during=lambda: [
+        bus.send(sender="bob", recipient="carol", kind=kind, body="mine", meta={"request_id": RID})
+        for kind in bob_sends])
+    assert [m.kind for m in bus.valid_messages() if m.sender == "bob"] == bob_sends
+    answer_work(bus, "review-request", answer_anchor(prompt, "review-request"))
+    reply = bus.valid_messages()[-1]
+    assert (reply.kind, reply.recipient, reply.meta["in_reply_to"]) == ("review-result", "alice", work.id)
 
 
 def test_a_review_result_names_the_follow_up_when_the_request_id_would_reach_somebody_else(tmp_path):
