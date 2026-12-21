@@ -1544,16 +1544,16 @@ def test_check_stops_when_one_received_question_is_cancelled_and_names_the_open_
     assert rescind(bus, canceller, capsys)[0] == 0
     cancel_message = bus.valid_messages()[-1]
     codes, text, record = check_for(bus, "carol", capsys)
-    question = next(m for m in bus.valid_messages() if (m.sender, m.recipient, m.kind) == (other, "carol", "question"))
-    reason = (f"A question under this request ID was cancelled (from {canceller}). Still open: {other} "
-              f"(agenttalk reply --to-id {question.id}). Before you act on an open question, have it re-asked under a "
-              "fresh request ID.")
+    reason = (f"A question under this request ID was cancelled (from {canceller}). Still open: {other}. Before you "
+              "act, have the question re-asked under a fresh request ID.")
     assert codes == [3, 3]
     assert text.startswith(f"superseded  {RID}\n  rescinded by {canceller} at ") and f"\n  {reason}\n" in text
     assert "do NOT act on this request" in text
     assert set(record) == {"request_id", "state", "rescind", "superseded_reason"}
     assert (record["state"], record["rescind"]["by"], record["superseded_reason"]) == ("superseded", canceller, reason)
     assert record["rescind"]["reason"] == cancel_message.body == "no longer needed"
+    for shown in [text, json.dumps(record)]:  # no command: it would teach an answer under the stopped id
+        assert "agenttalk" not in shown and "--" not in shown
 
 
 def test_check_names_only_the_questions_that_are_still_open(tmp_path, capsys):
@@ -1561,12 +1561,12 @@ def test_check_names_only_the_questions_that_are_still_open(tmp_path, capsys):
     for sender in ["alice", "bob", "dave"]:
         assert run(bus, "send", "--from", sender, "--to", "carol", "--kind", "question", "--meta", f"request_id={RID}",
                    "-m", "question", "--quiet") == 0
-    ids = {sender: first_question(bus, sender).id for sender in ["alice", "bob", "dave"]}
     assert rescind(bus, "alice", capsys)[0] == 0
-    assert (f"(from alice). Still open: bob (agenttalk reply --to-id {ids['bob']}), dave (agenttalk reply --to-id "
-            f"{ids['dave']}). Before") in check_for(bus, "carol", capsys)[2]["superseded_reason"]
-    assert run(bus, "reply", "--from", "carol", "--to-id", ids["bob"], "-m", "answer", "--quiet") == 0
-    assert "Still open: dave (" in check_for(bus, "carol", capsys)[2]["superseded_reason"]
+    assert ("(from alice). Still open: bob, dave. Before you act, have the question re-asked under a fresh request ID."
+            in check_for(bus, "carol", capsys)[2]["superseded_reason"])
+    assert run(bus, "reply", "--from", "carol", "--to-id", first_question(bus, "bob").id, "-m", "answer",
+               "--quiet") == 0
+    assert "Still open: dave. Before you act, " in check_for(bus, "carol", capsys)[2]["superseded_reason"]
     assert rescind(bus, "dave", capsys)[0] == 0
     codes, text, record = check_for(bus, "carol", capsys)
     assert codes == [3, 3]

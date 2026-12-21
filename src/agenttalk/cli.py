@@ -529,12 +529,11 @@ def _cancelled_question(rows: list, messages: list[Message], agent: str, rid: st
     if len(rows) < 2 or not cancelled:
         return None, None
     reason = f"A question under this request ID was cancelled (from {', '.join(t.opener_sender for t in cancelled)})."
-    still_open = [t.opener_sender + " (" + pc.cmd("agenttalk reply --to-id {m}", m=question.id) + ")" for t in received
-                  if not t.state.startswith("closed")
-                  and (question := th.latest_question(messages, agent, rid, t.opener_sender))]
-    if still_open:
-        reason += (f" Still open: {', '.join(still_open)}. Before you act on an open question, have it re-asked "
-                   "under a fresh request ID.")
+    still_open = [t.opener_sender for t in received if not t.state.startswith("closed")
+                  and th.latest_question(messages, agent, rid, t.opener_sender)]
+    if still_open:  # names only: a reply command would teach an answer under the stopped id
+        reason += (f" Still open: {', '.join(still_open)}. Before you act, have the question re-asked under a fresh "
+                   "request ID.")
     return cancelled[0], reason
 
 
