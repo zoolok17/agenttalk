@@ -16077,10 +16077,31 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
         # Thread the RESOLVED heartbeat window into acquire (WP2 residual #3): a
         # duplicate controller must not steal earlier than the supervisor would call
         # the owner stuck - and the steal threshold must match the visibility paths.
-        lease = store.acquire_lead_loop_lease(
-            agent, owner_pid=os.getpid(), ttl_seconds=ttl,
-            wrapper_generation=wrapper_generation,
-            heartbeat_stale_after=timing["heartbeat_stale_after"])
+        startup_lease_id = uuid.uuid4().hex
+        try:
+            lease = store.acquire_lead_loop_lease(
+                agent, owner_pid=os.getpid(), ttl_seconds=ttl, lease_id=startup_lease_id,
+                wrapper_generation=wrapper_generation,
+                heartbeat_stale_after=timing["heartbeat_stale_after"])
+        except store_mod.LockContention as exc:
+            # The lease may have landed before its waiting mirror became busy.
+            owned = False
+            try:
+                if (store.read_lead_loop_lease(agent) or {}).get("lease_id") == startup_lease_id:
+                    with store._lead_loop_lease_lock(agent):
+                        owned = (store.read_lead_loop_lease(agent) or {}).get("lease_id") == startup_lease_id
+                        if owned:
+                            writer = WrapperHealthWriter(store, agent, cli, mode="lead-loop", min_interval=min_interval)
+                            writer.crashed_or_exited(reason_code="startup_lock_busy")
+            except Exception:  # noqa: S110 - startup health is best effort
+                pass  # Health is best effort and must not prevent lease cleanup.
+            if owned:
+                try:
+                    store.release_lead_loop_lease(agent, lease_id=startup_lease_id)
+                except Exception:  # noqa: S110 - preserve the original contention
+                    pass  # A dead owner's lease remains recoverable by the next controller.
+            sys.stderr.write(f"agenttalk wrap: {exc}\n")
+            return _wrapper_exit(2, "startup_lock_busy")
         if lease is None:
             existing = store.read_lead_loop_lease(agent) or {}
             store.write_lead_loop_exit(
@@ -16969,7 +16990,13 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
         return _handle_launch_config_blocked(
             store, agent, args.cli, mode=mode, min_interval=args.min_interval,
             summary=launch.blocked)
-    store.clear_config_blocked_hold(agent)
+    try:
+        store.clear_config_blocked_hold(agent)
+    except store_mod.LockContention as exc:
+        sys.stderr.write(f"agenttalk wrap: {exc}\n")
+        if lifecycle_log is not None:
+            lifecycle_log.wrapper_exited(2, reason="startup_lock_busy")
+        return 2
     argv = launch.argv
     if launch_cwd != store.root:
         os.chdir(launch_cwd)
