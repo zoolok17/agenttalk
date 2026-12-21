@@ -76,16 +76,20 @@ def test_slow_failed_wait_starts_interval_after_scan(damaged_store, monkeypatch,
     # A wait that began more than one interval ago stands for an attempt slower than the interval.
     store, path = damaged_store
     original = cli._run_compaction
-    attempts = []
+    attempts, ended = [], []
 
     def scan(*args, **kwargs):
         attempts.append(1)
-        return original(*args, **kwargs)
+        result = original(*args, **kwargs)
+        time.sleep(0.2)  # the scan takes time: the wait must start after it, not when it began
+        ended.append(time.time())
+        return result
 
     monkeypatch.setattr(cli, "_run_compaction", scan)
     cli._maybe_auto_compact(store, now_epoch=time.time() - 3601)
     cli._maybe_auto_compact(store, now_epoch=time.time())
     assert len(attempts) == 1
+    assert (store.state_dir / "compact.json").stat().st_mtime >= ended[0] - 0.05
     assert path.name in capsys.readouterr().err
 
 
