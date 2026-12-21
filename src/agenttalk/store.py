@@ -1292,7 +1292,7 @@ CONTROL_KINDS = frozenset({"composing", "progress"})
 OPENER_KINDS = frozenset({"review-request", "question", "proposal", "task"})
 
 # Kinds that never answer a question: a new request sent back leaves its asker waiting (#1165).
-NOT_ANSWER_KINDS = CONTROL_KINDS | OPENER_KINDS
+NOT_ANSWER_KINDS = CONTROL_KINDS | OPENER_KINDS | frozenset({"wake", "release", "end"})
 
 # Reply-in-flight marker entries older than this are ignored by readers.
 # Deliberately equal to the wait loop's cumulative composing-extension cap

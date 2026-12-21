@@ -1,0 +1,1 @@
+- **Re-reading history keeps questions open** when a wake, release or end signal was the only response.
