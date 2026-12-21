@@ -417,6 +417,18 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
             _json_block(owed),
             "```",
         ]
+    elif record.get("kind") == "question" and (
+        _meta.get("needs_operator") is True or str(_meta.get("needs_operator", "")).lower() == "true"
+    ):
+        out += ["== HOW TO ANSWER THIS OPERATOR QUESTION ==",
+                "Ask the operator, then relay their answer using the typed operator-answer command."]
+        if pc.is_plain(resolved_request_id) and (not seat or pc.is_plain(seat)):
+            from_flag = f" --from {seat}" if seat else ""
+            out.append(f"  & \"$env:AGENTTALK_PY\" -m agenttalk relay operator-answer{from_flag} "
+                       f"--to-request {resolved_request_id} -m 'your answer here'")
+            out.append("For a multi-line answer, write a file and use --file with its path instead of -m.")
+        else:
+            out.append("No ready command is shown because the request id or seat is not a plain token.")
     else:
         # Ordinary replies go via `agenttalk reply`. Give the EXACT invocation so the
         # model does not guess flags: the confusable near-synonyms (--to / --to-id /
