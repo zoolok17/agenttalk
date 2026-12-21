@@ -13791,7 +13791,7 @@ def cmd_ack(args: argparse.Namespace) -> int:
         matches = [m for m in store.messages_for(agent)
                    if (m.meta or {}).get("request_id") == rid]
         seen = matches[-1].id if matches else None
-        store.close_thread(agent, rid, seen_msg_id=seen, reason="manual")
+        unread = store.close_thread(agent, rid, seen_msg_id=seen, reason="manual")
         if matches:
             print(f"thread[{agent}:{pc.meta_text(rid)}] closed")
         else:
@@ -13799,6 +13799,9 @@ def cmd_ack(args: argparse.Namespace) -> int:
                 f"thread[{agent}:{pc.meta_text(rid)}] closed (note: no messages found for "
                 f"request_id {pc.meta_text(rid)} — recorded closure anyway)"
             )
+        for message_id in unread:
+            print(f"note: could not read {pc.meta_text(message_id)}.json while closing; it does not count as an "
+                  "answer sent after the close. If it was your answer, send it again.")
         return 0
     if args.id is not None:
         store.advance_cursor(agent, args.id)

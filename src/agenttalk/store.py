@@ -10117,8 +10117,8 @@ class Store:
 
     def close_thread(self, agent: str, request_id: str, *,
                      seen_msg_id: str | None = None,
-                     reason: str = "manual") -> None:
-        """Explicitly close a thread for ``agent`` (`ack --to-request`).
+                     reason: str = "manual") -> list[str]:
+        """Explicitly close a thread for ``agent`` (`ack --to-request`). Returns the messages it could not read.
 
         Sets ``closed=true`` — the only thing that clears an owed/
         actionable thread in derivation — and advances ``seen_msg_id`` to
@@ -10145,9 +10145,9 @@ class Store:
         try:
             from agenttalk.wrapper.obligations import note_manual_close
 
-            note_manual_close(self, agent, request_id, closed_through=entry["closed_through"])
+            return note_manual_close(self, agent, request_id, closed_through=entry["closed_through"])
         except (OSError, ValueError, RuntimeError):
-            pass
+            return []
 
     def thread_closed(self, agent: str, request_id: str) -> bool:
         """True iff ``agent`` has explicitly closed this thread.

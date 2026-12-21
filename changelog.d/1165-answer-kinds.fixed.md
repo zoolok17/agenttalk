@@ -14,8 +14,12 @@
   still open, it is not counted; a real answer that member sends later is. That later answer does not close the group
   on the answer of another member that is still working; the group then closes when that member finishes. A member that
   was already excused stays excused.
-  The status is read from the response's own message file; the format of the wrapper's saved record does not change.
-  If that file cannot be read at that moment, the response is not counted yet; it is counted when a member that
+  After a member closes the group question by hand (`agenttalk ack --to-request`), only what it sends after the close
+  can count as a later answer. If a message file cannot be read during the close, the command names the file, and that
+  message does not count as a later answer.
+  The wrapper's saved record gets one new field: the messages that a close by hand could not read. Older versions
+  ignore it. The status is read from the response's own message file. If that file cannot be read at that moment, the
+  response is not counted yet; it is counted when a member that
   still owes an answer is checked again, or when the asker next looks for the result or asks the group again. An
   older agenttalk process that keeps running next to the new one still counts the old way and can excuse a member too
   early, and the new version does not undo that. So restart all wrappers after updating.

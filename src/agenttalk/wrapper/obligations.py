@@ -7296,6 +7296,7 @@ class DetectionCommitGate:
                         if not isinstance(evidence, dict) or any((
                             int(evidence.get("sequence", 0))
                             <= int(start.get("sequence", 0)),
+                            answer_id in start.get("data", {}).get("unread", ()),
                             evidence.get("in_reply_to") != inbound_id,
                             evidence.get("correlation_id") != bid,
                             evidence.get("sender") != member,
@@ -7330,6 +7331,7 @@ class DetectionCommitGate:
                             and isinstance(nonce, str)
                             and isinstance(reservations.get(nonce), dict)
                             or finish and int(message_row.get("sequence", 0)) > int(finish.get("sequence", 0))
+                            and message_id not in finish.get("data", {}).get("unread", ())
                         )
                         and self._answers_question(message_id, message_row, unreadable)
                     ):
@@ -9104,8 +9106,8 @@ def note_bus_message(store, message: Message, *, snapshot=None) -> None:
     gate._index_messages(messages, invalid_records=invalid_records)
 
 
-def note_manual_close(store, agent: str, request_id: str, *, closed_through: str | None = None) -> None:
-    """Canonicalize a no-message ACK/manual close for admitted generations."""
+def note_manual_close(store, agent: str, request_id: str, *, closed_through: str | None = None) -> list[str]:
+    """Canonicalize a no-message ACK/manual close for admitted generations. Returns the messages it could not read."""
     gate = DetectionCommitGate(
         store, agent, PolicySnapshot.inactive("append service"), fence="append-service",
     )
@@ -9118,11 +9120,14 @@ def note_manual_close(store, agent: str, request_id: str, *, closed_through: str
         and (closed_through is None or message.id <= closed_through)
     ]
     if not inbounds:
-        return
+        return []
     gate._index_messages(messages, invalid_records=store.list_invalid_messages())
     with store._exclusive_lock(gate.path.with_suffix(".lock"), timeout=10.0):
         ledger = gate._load()
         changed = False
+        # Already sent, but the ledger will number them after this close: they are no later answers (#1165).
+        unread = sorted(path.stem for path in store.messages_dir.glob("*.json")
+                        if path.stem > inbounds[0].id and path.stem not in ledger["messages"])
         for inbound in inbounds:
             key_id = ledger["inbound_index"].get(inbound.id)
             admission = ledger["obligations"].get(key_id) if key_id else None
@@ -9150,11 +9155,13 @@ def note_manual_close(store, agent: str, request_id: str, *, closed_through: str
                     "agent": agent,
                     "request_id": request_id,
                     "inbound_id": inbound.id,
+                    "unread": unread,
                 },
             )
             changed = True
         if changed:
             gate._write(ledger)
+        return unread if changed else []
 
 
 def requester_terminal_for(store, request_id: str, requester: str, *, messages=None) -> dict | None:

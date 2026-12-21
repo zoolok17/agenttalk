@@ -3808,6 +3808,40 @@ def test_a_message_sent_before_a_turn_was_closed_by_hand_is_not_a_later_answer(
     assert three.group()["winning_ids"] == [message.id for message in sent]
 
 
+@pytest.mark.parametrize("admitted", [False, True], ids=["not-admitted", "admitted"])
+def test_a_message_that_could_not_be_read_at_a_close_by_hand_is_not_a_later_answer(
+    tmp_path: Path, monkeypatch, capsys, admitted: bool,
+) -> None:
+    """#1165: the ledger numbers such a message after the close, but it was sent before; the close names its file."""
+    three = _GroupOfThree(tmp_path)
+    record = three.records["beta"]
+    if admitted:
+        three.gates["beta"].admit_or_finalize(record)
+    meta = {"request_id": "b-back", "in_reply_to": record["id"]}
+    with monkeypatch.context() as unindexed:
+        unindexed.setattr(obligations, "note_bus_message", lambda *args, **kwargs: None)
+        early = three.store.send(sender="beta", recipient="alpha", kind="message", body="on it", meta=meta)
+    close = ["--root", str(tmp_path), "ack", "--for", "beta", "--to-request", "b-back"]
+    (three.store.messages_dir / "20200101-000000-000000-old1.json").write_text("{", encoding="utf-8")
+    capsys.readouterr()
+    with _unreadable(three.store, early.id):
+        assert (cli.main(close), cli.main(close)) == (0, 0)
+    shown = capsys.readouterr().out
+    three.finalize("beta")
+    sent = [three.answer("gamma")]
+    three.finalize("gamma")
+    assert obligations.requester_terminal_for(three.store, "b-back", "alpha") is None
+    assert three.group()["state"] == "open"
+    assert early.id in _ledger(three.gates["beta"])["messages"]  # the file could be read again since then
+    # Named once: not again by the second close, and not the broken file from before the question.
+    assert [line.split(".json")[0] for line in shown.splitlines() if "could not read" in line] == [
+        f"note: could not read {early.id}"]
+
+    sent.append(three.store.send(sender="beta", recipient="alpha", kind="message", body="answer", meta=meta))
+    assert obligations.requester_terminal_for(three.store, "b-back", "alpha")["state"] == "broadcast_policy_satisfied"
+    assert three.group()["winning_ids"] == [message.id for message in sent]
+
+
 def test_the_ledger_does_not_store_the_status_of_a_response(tmp_path: Path) -> None:
     """#1165: the saved record keeps its format; the status is read from the message."""
     store = _store(tmp_path)
