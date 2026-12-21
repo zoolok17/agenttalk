@@ -424,6 +424,13 @@ _AWAIT_MAX_ROOT_ENTRIES = 256
 _AWAIT_MAX_DIAGNOSTICS = 64
 
 
+class LockReleaseError(OSError):
+    """The work under a store lock is finished; only giving the lock back failed in the operating system.
+
+    Never a TimeoutError, so no caller can read it as "the lock was not acquired" and ask for the work again (#1184).
+    """
+
+
 class LockContention(TimeoutError):
     """Another live holder kept a store lock past this acquisition deadline.
 
@@ -2315,6 +2322,8 @@ class Store:
                     # not make a caller re-run completed work. Record the exact marker
                     # instead: this process removes it on its next acquisition of this
                     # lock or its next complete_stranded_lock_releases() sweep.
+                    # An error of the operating system stays an error, under its own type;
+                    # it never replaces the exception of the work itself.
                     wait_ended = isinstance(exc, TimeoutError) and exc.errno is None
                     try:
                         marker_left = wait_ended or _same_file(identity, os.lstat(lock))
@@ -2329,8 +2338,14 @@ class Store:
                             " The work under this lock is finished and what it saved is kept; do not repeat it."
                             if finished else "",
                         )
-                    if not wait_ended:
-                        raise
+                    elif not finished:
+                        logger.warning("Could not release lock %s: %s", lock, exc)
+                    if finished and not wait_ended:
+                        raise LockReleaseError(
+                            f"the work under lock {lock} is finished and what it saved is kept; do not repeat it. "
+                            f"Only giving the lock back failed: {exc}. If the command has later steps, they may not "
+                            "have run: check what was saved before you continue"
+                        ) from exc
 
     def _release_owned_marker(
         self,
@@ -5077,6 +5092,7 @@ class Store:
         answers. Callers must not already hold ``_config_lock``: the lock is
         intentionally non-reentrant.
         """
+        msg = None
         try:
             with self._config_lock(timeout=lock_timeout):
                 from agenttalk import threads as _threads
@@ -5133,6 +5149,9 @@ class Store:
                 detail=str(e),
             )
         except Exception as e:
+            if msg is not None and isinstance(e, LockReleaseError):
+                logger.warning("The operator answer %s was sent. %s", msg.id, e)
+                return OperatorAnswerSendResult(True, message=msg)
             return OperatorAnswerSendResult(
                 False, denial_code="operator_answer_state_unreadable",
                 detail=str(e),

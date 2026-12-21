@@ -165,18 +165,92 @@ def test_an_error_of_the_work_itself_still_reaches_the_caller(store, monkeypatch
     assert blocked and "marker left behind" in caplog.text and "saved" not in caplog.text
 
 
-def test_a_timeout_of_the_operating_system_at_release_is_still_raised(store, monkeypatch) -> None:
-    """Only the store's own finished wait counts as "clean up later"; any other error stays an error."""
-    lock, failure = store.state_dir / "work.lock", TimeoutError(errno.ETIMEDOUT, "the network drive did not answer")
+FAILURES = {
+    "timeout": TimeoutError(errno.ETIMEDOUT, "the drive did not answer"),
+    "other": OSError(errno.EIO, "the drive did not answer"),
+}
+
+
+@contextlib.contextmanager
+def _drive_fails(monkeypatch, failure: OSError, lock_names: list[str], step: str = "_release_owned_marker"):
+    """The operating system fails while these locks are given back (or, for another `step`, while they are taken)."""
+    real = getattr(Store, step)
 
     def refuse(*_args, **_kwargs):
         raise failure
 
-    with monkeypatch.context() as patch, pytest.raises(TimeoutError) as caught:
+    def wrapped(self, lock, *args, **kwargs):
+        with monkeypatch.context() as inner:
+            if lock.name in lock_names:
+                inner.setattr(store_mod, "_open_existing_lock_file", refuse)
+            return real(self, lock, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Store, step, wrapped)
+        yield
+
+
+@pytest.mark.parametrize("failure", list(FAILURES))
+@pytest.mark.parametrize("which", ["inner", "outer", "both"])
+@pytest.mark.parametrize("command", list(COMMANDS))
+def test_an_error_of_the_drive_at_release_never_reads_as_work_not_done(
+    store, monkeypatch, capsys, caplog, command, which, failure
+) -> None:
+    argv, saved, expected, _refused = COMMANDS[command]
+    inner, outer = LOCKS[command]
+    names = {"inner": [inner], "outer": [outer], "both": [inner, outer]}[which]
+    capsys.readouterr()
+    with caplog.at_level(logging.WARNING), _drive_fails(monkeypatch, FAILURES[failure], names):
+        code = cli.main(["--root", str(store.root), *argv])
+    out, err = capsys.readouterr()
+    assert saved(store) == expected
+    for false_claim in ("HOLD - ", "Retry", "retry", "could not take", "could not acquire", "no answer was sent"):
+        assert false_claim not in err
+    said = caplog.text if command == "relay operator-answer" else err
+    assert "do not repeat it" in said and "the drive did not answer" in said
+    if command == "relay operator-answer":  # the answer is known to be sent, so that is the result
+        assert code == 0 and "request_id=esc-1" in out
+    else:
+        assert code == 2
+
+
+@pytest.mark.parametrize("command", list(COMMANDS))
+def test_a_timeout_of_the_drive_before_the_work_still_reads_as_not_acquired(store, monkeypatch, capsys, command):
+    argv, saved, _expected, refused = COMMANDS[command]
+    capsys.readouterr()
+
+    def refuse(*_args, **_kwargs):
+        raise FAILURES["timeout"]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store_mod, "_open_existing_lock_file", refuse)
+        assert cli.main(["--root", str(store.root), *argv]) == refused
+    err = capsys.readouterr().err
+    assert saved(store) == [] and "do not repeat it" not in err
+    assert "could not take the lock" in err or "no answer was sent" in err
+
+
+@pytest.mark.parametrize("failure", list(FAILURES))
+def test_an_error_of_the_drive_at_release_is_raised_as_a_release_error(store, monkeypatch, failure) -> None:
+    lock = store.state_dir / "work.lock"
+    with _drive_fails(monkeypatch, FAILURES[failure], [lock.name]), pytest.raises(OSError) as caught:
         with store._exclusive_lock(lock):
-            patch.setattr(store_mod, "_open_existing_lock_file", refuse)
-    assert caught.value is failure
+            pass
+    assert type(caught.value) is store_mod.LockReleaseError and not isinstance(caught.value, TimeoutError)
+    assert caught.value.__cause__ is FAILURES[failure] and str(lock) in str(caught.value)
     assert store.complete_stranded_lock_releases() == 1 and not lock.exists()
+
+
+@pytest.mark.parametrize("failure", list(FAILURES))
+def test_an_error_of_the_drive_at_release_does_not_hide_the_error_of_the_work(
+    store, monkeypatch, caplog, failure
+) -> None:
+    lock = store.state_dir / "work.lock"
+    with caplog.at_level(logging.WARNING), _drive_fails(monkeypatch, FAILURES[failure], [lock.name]):
+        with pytest.raises(ValueError, match="the work failed"):
+            with store._exclusive_lock(lock):
+                raise ValueError("the work failed")
+    assert "the drive did not answer" in caplog.text and "do not repeat it" not in caplog.text
 
 
 def test_a_close_that_changed_meanwhile_is_still_called_a_conflict(capsys) -> None:

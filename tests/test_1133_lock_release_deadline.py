@@ -109,7 +109,7 @@ def test_marker_inspection_error_does_not_replace_release_error(tmp_path, monkey
             with store._exclusive_lock(lock, timeout=0.05):
                 changes.setattr(store_mod, "_open_existing_lock_file", refuse_open)
                 changes.setattr(store_mod.os, "lstat", refuse_inspection)
-    assert caught.value is failure and lock.exists()
+    assert caught.value.__cause__ is failure and lock.exists()  # wrapped since #1184
 
 
 def test_renamed_copy_warning_when_a_new_lock_appears(tmp_path, monkeypatch, caplog):
