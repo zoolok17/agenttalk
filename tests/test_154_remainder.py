@@ -45,14 +45,14 @@ from pathlib import Path
 with open(sys.argv[1], "r+b") as guard:
     msvcrt.locking(guard.fileno(), msvcrt.LK_NBLCK, 1)
     Path(sys.argv[2]).write_text("ready")
-    time.sleep(12.5)
+    time.sleep(14.0)
     guard.seek(0)
     msvcrt.locking(guard.fileno(), msvcrt.LK_UNLCK, 1)
 """
 
 
 @pytest.mark.skipif(os.name != "nt", reason="uses a real Windows byte-range lock")
-@pytest.mark.parametrize("mode", ["one-shot", "lead-loop"])
+@pytest.mark.parametrize("mode", ["one-shot", "lead-loop", "lead-turn", "lead-cadence"])
 def test_real_guard_is_retried_without_duplicate_drive(team, tmp_path, monkeypatch, mode):
     store, message = team
     calls = []
@@ -84,16 +84,28 @@ def test_real_guard_is_retried_without_duplicate_drive(team, tmp_path, monkeypat
     else:
         store.set_managed_lead_loop("beta")
         original_loop = loop.run_loop
-        monkeypatch.setattr(loop, "run_loop", lambda *a, **k: original_loop(*a, **{**k, "max_turns": 1}))
+
+        def run_one(*args, **kwargs):
+            if mode == "lead-cadence":
+                assert not kwargs["cadence"]().ran
+            return original_loop(*args, **{**kwargs, "max_turns": 1})
+
+        monkeypatch.setattr(loop, "run_loop", run_one)
         original = Store.renew_lead_loop_lease
 
         def renew(self, *args, **kwargs):
-            if (
-                calls
-                and not holder
-                and sys._getframe(2).f_code.co_name == "heartbeat"
-                and sys._getframe(3).f_code.co_name == "_run_continuous"
-            ):
+            caller = sys._getframe(2).f_code.co_name
+            blocked_at = (
+                (
+                    mode == "lead-loop"
+                    and calls
+                    and caller == "heartbeat"
+                    and sys._getframe(3).f_code.co_name == "_run_continuous"
+                )
+                or (mode == "lead-turn" and caller == "_lead_loop_drive")
+                or (mode == "lead-cadence" and caller == "_cadence")
+            )
+            if blocked_at and not holder:
                 hold(store.state_dir / ".beta.lead-loop-lease.lock.generation")
             return original(self, *args, **kwargs)
 
@@ -108,7 +120,7 @@ def test_real_guard_is_retried_without_duplicate_drive(team, tmp_path, monkeypat
     assert holder and rc == (0 if mode == "one-shot" else cli._LEAD_LOOP_STOOD_DOWN_EXIT)
     assert calls == [message.id]
     assert len([m for m in store.messages_for("alpha") if m.sender == "beta"]) == 1
-    if mode == "lead-loop":
+    if mode != "one-shot":
         assert store.cursor("beta") == message.id
     else:
         assert store.thread_seen("beta", "q-154") == message.id
@@ -145,8 +157,22 @@ def test_one_shot_authorization_retries_only_contention(team, monkeypatch):
         Path(record["reply_draft"]["path"]).write_text("answer", encoding="utf-8")
         return True
 
-    assert _one_shot(store, gate, drive, sleep=lambda _: None, clock=lambda: 0, max_polls=4) == 1
+    contention = []
+    assert (
+        _one_shot(
+            store,
+            gate,
+            drive,
+            sleep=lambda _: None,
+            clock=lambda: 0,
+            max_polls=4,
+            on_one_shot_contention=contention.append,
+        )
+        == 1
+    )
     assert len(tries) == 3 and calls == [message.id]
+    assert len([value for value in contention if value is not None]) == 2
+    assert contention[-1] is None
 
 
 def test_one_shot_plain_timeout_is_not_retried(team, monkeypatch):
@@ -233,6 +259,38 @@ def test_one_shot_busy_stops_at_wall_without_driving(team, monkeypatch):
     assert sleeps == pytest.approx([0.2]) and store.cursor("beta") == ""
 
 
+def test_one_shot_exhausted_busy_lock_is_named(team, monkeypatch, capsys):
+    store, _ = team
+    _fake_driver(monkeypatch, [])
+    original = loop.run_loop
+    monkeypatch.setattr(
+        loop, "run_loop", lambda *a, **k: original(*a, **{**k, "max_polls": 1, "sleep": lambda _: None})
+    )
+    monkeypatch.setattr(
+        obligations.DetectionCommitGate,
+        "authorize_no_admission_drive",
+        lambda *a, **k: (_ for _ in ()).throw(_busy()),
+    )
+    assert (
+        cli._wrap_loop_mode(
+            store,
+            "beta",
+            cli="codex",
+            base_argv=["codex"],
+            sender="beta",
+            min_interval=0.0,
+            render=False,
+            one_shot_request_id="q-154",
+        )
+        == 1
+    )
+    error = capsys.readouterr().err
+    assert "busy" in error.lower() and "lock" in error.lower()
+    assert "test" in error
+    assert "no message on request" not in error
+    assert store.cursor("beta") == ""
+
+
 def test_lost_lease_stops_at_heartbeat(team, monkeypatch):
     store, _ = team
 
@@ -243,6 +301,38 @@ def test_lost_lease_stops_at_heartbeat(team, monkeypatch):
 
     assert _invoke_wrapper(store, monkeypatch, lose, lead=True) == cli._LEAD_LOOP_LEASE_LOST_EXIT
     assert store.cursor("beta") == ""
+
+
+@pytest.mark.parametrize("phase", ["turn", "cadence"])
+def test_lost_lease_stops_before_a_turn_or_cadence(team, monkeypatch, phase):
+    store, message = team
+    calls = []
+    _fake_driver(monkeypatch, calls)
+    store.set_managed_lead_loop("beta")
+
+    def exercise(*args, **kwargs):
+        monkeypatch.setattr(store, "renew_lead_loop_lease", lambda *a, **k: None)
+        if phase == "turn":
+            args[2]({"id": message.id})
+        else:
+            kwargs["cadence"]()
+        pytest.fail("lost lease must stop the loop")
+
+    monkeypatch.setattr(loop, "run_loop", exercise)
+    assert (
+        cli._wrap_loop_mode(
+            store,
+            "beta",
+            cli="codex",
+            base_argv=["codex"],
+            sender="beta",
+            min_interval=0.0,
+            render=False,
+            lead_loop=True,
+        )
+        == cli._LEAD_LOOP_LEASE_LOST_EXIT
+    )
+    assert calls == [] and store.cursor("beta") == ""
 
 
 def test_precommit_retries_a_busy_lease_before_returning(team, monkeypatch):
@@ -327,7 +417,8 @@ def test_readme_launchers_keep_output():
         text.index("   For example, on Windows (PowerShell, no window):") : text.index("2. **The lead's timers.**")
     ]
     assert "-RedirectStandardOutput" in section and "-RedirectStandardError" in section
-    assert "> codex-rev.log 2>&1" in section and "rotate" in section
+    assert ">> codex-rev.log 2>&1" in section and "rotate" in section
+    assert "copy the logs before you start the seat again" in section
     assert "> /dev/null" not in section
 
 

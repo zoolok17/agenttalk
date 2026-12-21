@@ -16119,6 +16119,8 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
                 pass  # A busy guard defers this renewal, not the heartbeat.
             store.write_heartbeat(agent)
 
+        # The same hard ownership check guards every cursor-advance boundary,
+        # so a lost lease cannot consume a record without ownership.
         def pre_commit() -> None:
             # A bounded second attempt never lets a cursor advance without renewal.
             try:
@@ -16126,10 +16128,6 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
             except store_mod.LockContention:
                 time.sleep(0.05)
                 _renew_or_lost()
-
-        # the SAME hard ownership check guards every cursor-advance boundary in the loop
-        # (commit on success/control/invalid + dead-letter dispose), so a lost lease can
-        # never advance the cursor / consume a record unguarded (codex WP2 blocker).
 
     def _release() -> None:
         if lease_id is not None:
@@ -16249,7 +16247,13 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
         _model_drive = drive
 
         def _lead_loop_drive(record):
-            _renew_or_lost()
+            while True:
+                try:
+                    _renew_or_lost()
+                    break
+                except store_mod.LockContention:
+                    store.write_heartbeat(agent)
+                    time.sleep(0.05)
             return _model_drive(record)
         drive = _lead_loop_drive
     save_and_settle(state)   # persist the (possibly minted) id
@@ -16309,7 +16313,10 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
                 return wloop.CadenceResult(ran=False)
             # DUE. Ownership gate first - a lost-lease controller must not sweep/send; a
             # raise propagates out (run_loop -> _wrap_loop_mode handles lease-loss exit).
-            _renew_or_lost()
+            try:
+                _renew_or_lost()
+            except store_mod.LockContention:
+                return wloop.CadenceResult(ran=False)
 
             def _fail(reason: str = "snapshot/sweep failure") -> "wloop.CadenceResult":
                 new, esc = _cad.apply_tick_failure(
@@ -16415,6 +16422,11 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
             **facts,
         )
 
+    one_shot_busy: list[str] = []
+
+    def _one_shot_contention(exc):
+        one_shot_busy[:] = [f"{exc.what or 'store lock'}: {exc}"] if exc is not None else []
+
     try:
         from .wrapper.obligations import DetectionCommitGate
 
@@ -16474,6 +16486,7 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
             on_proof_warning=health_writer.proof_warning,
             on_health_parked=health_writer.parked,  # #58: config-blocked park is visible, not a frozen 'idle'
             on_health_contention=health_writer.lock_contention,  # #154
+            on_one_shot_contention=_one_shot_contention if one_shot_request_id else None,
             on_contention_persisting=_on_contention_persisting,  # #154
             on_runtime_idle=runtime_writer.idle,
             on_idle_poll=_apply_fresh_when_idle,
@@ -16521,6 +16534,7 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
         env = _recv_api.poll(store, agent, scoped_request_id=one_shot_request_id)
         sc = env.get("scoped") or {}
         why = ("thread closed/superseded" if (sc.get("closed") or sc.get("superseded"))
+               else f"a lock stayed busy: {one_shot_busy[-1]}" if one_shot_busy and env.get("record")
                else f"no message on request {one_shot_request_id!r} within the one-shot bound")
         sys.stderr.write(f"agenttalk wrap --one-shot: no turn driven ({why}).\n")
         return _wrapper_exit(1, "one_shot_request_not_driven")

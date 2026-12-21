@@ -829,6 +829,7 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
              on_proof_warning: Callable[[bool], None] | None = None,
              on_health_parked: Callable[[dict, str], None] | None = None,
              on_health_contention: Callable[[str], None] | None = None,
+             on_one_shot_contention: Callable[[LockContention | None], None] | None = None,
              on_contention_persisting: Callable[[dict], None] | None = None,
              on_runtime_idle: Callable[[], None] | None = None,
              on_idle_poll: Callable[[], None] | None = None,
@@ -965,7 +966,7 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
                 max_turns=max_turns, max_polls=max_polls, max_wall=max_wall,
                 stamp=stamp, on_health_idle=on_health_idle,
                 on_runtime_idle=on_runtime_idle,
-                commit_gate=commit_gate)
+                commit_gate=commit_gate, on_contention=on_one_shot_contention)
         return _run_continuous(
             store, agent, drive, idle_interval=idle_interval,
             max_idle_interval=max_idle_interval, heartbeat_interval=heartbeat_interval,
@@ -2851,7 +2852,7 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
                   stamp: Callable[[], None] | None = None,
                   on_health_idle: Callable[..., None] | None = None,
                   on_runtime_idle: Callable[[], None] | None = None,
-                  commit_gate=None) -> int:
+                  commit_gate=None, on_contention: Callable[[LockContention | None], None] | None = None) -> int:
     """SCOPED one-shot loop for an ephemeral reviewer (see run_loop). Receives only
     messages on ``rid`` so unrelated traffic neither starves it nor is consumed from
     the global inbox; bounded so it always terminates."""
@@ -2952,6 +2953,8 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
         if max_wall is not None and (clock() - start) >= max_wall:
             return turns                # wall timeout: never spin forever
         polls += 1
+        if on_contention is not None:
+            on_contention(None)
         env = recv_api.poll(store, agent, scoped_request_id=rid)
         record = env.get("record")
         scoped = env.get("scoped") or {}
@@ -3262,13 +3265,17 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
                     record,
                     legacy_gate_resolution,
                 )
-            except LockContention:
+            except LockContention as exc:
+                if on_contention is not None:
+                    on_contention(exc)
                 _stamp()
                 delay = fail_sleep if max_wall is None else min(fail_sleep, max(0.0, max_wall - (clock() - start)))
                 if delay:
                     sleep(delay)
                 fail_sleep = min(max_idle_interval, fail_sleep * 2.0)
                 continue
+            if on_contention is not None:
+                on_contention(None)
             if authorized.terminal:
                 finalized = commit_gate.finalize(
                     record,
