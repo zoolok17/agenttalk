@@ -35,6 +35,8 @@ from agenttalk.store import (
     STORE_SCHEMA_CAPABILITIES,
     Store,
     StoreFenceError,
+    _is_dead_letter_payload,
+    _is_reparse_point,
     find_root,
     find_stores_upward,
     store_fence_allows,
@@ -246,6 +248,54 @@ def run(project_root: Path | None = None) -> Report:
     return report
 
 
+def _order_location_files(folder: Path):
+    """List a location without hiding an inspection error."""
+    def linked(path):
+        info = path.lstat()
+        return stat.S_ISLNK(info.st_mode) or _is_reparse_point(info)
+
+    try:
+        if linked(folder) or not stat.S_ISDIR(folder.stat().st_mode):
+            raise OSError(f"not a directory: {folder}")
+    except FileNotFoundError:
+        return []
+
+    def fail(error):
+        raise error
+
+    result = []
+    for root, dirs, files in os.walk(folder, onerror=fail):
+        if any(linked(Path(root, name)) for name in dirs + files):
+            raise OSError(f"linked entry in {root}")
+        result.append((root, files))
+    return result
+
+
+def _unlocated_order_ids(store: Store, order: dict) -> set[str]:
+    """Find ordered IDs absent from all payload locations, without creating locks."""
+    missing = set(order["messages"])
+    locations = ((store.messages_dir, "live"), (store.dir / "archived", "archive"),
+                 (store.dead_letter_dir, "dead"), (store.dir / "dead-letter-archive", "dead"),
+                 (store.quarantine_dir, "archive"))
+    for folder, kind in locations:
+        for root, files in _order_location_files(folder):
+            if kind == "live" and Path(root) != folder:
+                continue
+            for filename in files:
+                if kind == "dead":
+                    if not _is_dead_letter_payload(filename):
+                        continue
+                    ident = filename.split(".", 1)[0]
+                elif kind == "live" and filename.startswith(".") and filename.endswith(".pending"):
+                    ident = filename[1:].split(".", 1)[0]
+                else:
+                    ident, sep, suffix = filename.partition(".json")
+                    if not sep or (suffix and (kind == "live" or not suffix.startswith("."))):
+                        continue
+                missing.discard(ident)
+    return missing
+
+
 def _check_publication_order(store: Store) -> Check:
     """Surface the publication-order sidecar's integrity state (#37).
 
@@ -269,20 +319,36 @@ def _check_publication_order(store: Store) -> Check:
         return Check(name=name, status="ok",
                      details="no durable order yet (legacy or empty store)")
     try:
-        store._read_message_publication_order()
+        order = store._read_message_publication_order()
     except ValueError as exc:
         return Check(
             name=name, status="error",
             details=f"integrity check failed: {exc}",
             fix="investigate before writing; do not delete the sidecar/anchor blindly",
         )
-    if not anchor_path.exists():
-        return Check(
-            name=name, status="warn",
-            details="sidecar present but its tamper-evidence anchor is absent "
-                    "(expected transiently after a crash; the next send re-anchors)",
-            fix="run any send to re-anchor, or investigate if this persists",
-        )
+    anchor_missing = not anchor_path.exists()
+    try:
+        if order is None:
+            raise OSError("order changed during inspection")
+        missing = _unlocated_order_ids(store, order)
+        if missing and (missing != _unlocated_order_ids(store, order)
+                        or store._read_message_publication_order() != order):
+            raise OSError("files or order changed during inspection")
+    except (OSError, ValueError):
+        return Check(name=name, status="warn", details="order inspection incomplete; try again"
+                     + ("; anchor absent" if anchor_missing else ""),
+                     fix="Check that the store locations can be read; do not edit the order.", data={})
+    if missing:
+        ids = sorted(missing)
+        return Check(name=name, status="warn", details=f"{len(ids)} ordered message(s) not found: {', '.join(ids)}"
+                     + ("; anchor absent" if anchor_missing else ""),
+                     fix="Check a backup; do not edit the order.",
+                     data={"missing_count": len(ids), "missing_ids": ids})
+    if anchor_missing:
+        return Check(name=name, status="warn",
+                     details="sidecar present but its tamper-evidence anchor is absent "
+                             "(expected transiently after a crash; the next send re-anchors)",
+                     fix="run any send to re-anchor, or investigate if this persists")
     return Check(name=name, status="ok", details="durable order and anchor present")
 
 

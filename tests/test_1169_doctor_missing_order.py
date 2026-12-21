@@ -1,0 +1,158 @@
+"""Doctor distinguishes an absent ordered payload from a moved one."""
+
+import json
+import pytest
+
+from agenttalk import cli, doctor
+from agenttalk.store import Store
+
+
+def inventory(root):
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize(
+    "location", ["missing", "live", "compacted", "archive", "pending", "dead", "dead_archive", "quarantine", "sidecar"]
+)
+@pytest.mark.parametrize("as_json", [False, True])
+def test_doctor_reports_only_unaccounted_ordered_messages(tmp_path, capsys, location, as_json):
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    message = store.send(sender="alpha", recipient="beta", body="example")
+    source = store.messages_dir / f"{message.id}.json"
+    names = {
+        "compacted": store.dir / "archived" / "compacted" / f"{message.id}.json.20261221",
+        "archive": store.dir / "archived" / "20261221T010101Z" / "messages" / f"{message.id}.json",
+        "pending": store.messages_dir / f".{message.id}.nonce.pending",
+        "dead": store.dead_letter_dir / "beta" / f"{message.id}.20261221.json",
+        "dead_archive": store.dir / "dead-letter-archive" / "20261221" / "beta" / f"{message.id}.json",
+        "quarantine": store.quarantine_dir / f"{message.id}.json.20261221",
+    }
+    if location in names:
+        dest = names[location]
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        source.rename(dest)
+    elif location in ("missing", "sidecar"):
+        source.unlink()
+        if location == "sidecar":
+            sidecar = store.dead_letter_dir / "beta" / f"{message.id}.deadletter.json"
+            sidecar.parent.mkdir(parents=True, exist_ok=True)
+            sidecar.write_text("{}", encoding="utf-8")
+    baseline_code = cli.main(["--root", str(tmp_path), "doctor"])  # Warm the existing PowerShell guard.
+    capsys.readouterr()
+    before = inventory(store.dir)
+    code = cli.main(["--root", str(tmp_path), "doctor", *(["--json"] if as_json else [])])
+    output = capsys.readouterr().out
+    assert inventory(store.dir) == before
+    assert code == baseline_code  # unrelated doctor errors must not change the result
+    if as_json:
+        check = next(c for c in json.loads(output)["checks"] if c["name"] == "publication order")
+        assert check["status"] == ("warn" if location in ("missing", "sidecar") else "ok")
+        if location in ("missing", "sidecar"):
+            assert check["data"]["missing_count"] == 1
+            assert check["data"]["missing_ids"] == [message.id]
+            assert "backup" in check["fix"].lower() and "order" in check["fix"].lower()
+    elif location in ("missing", "sidecar"):
+        assert message.id in output and "backup" in output.lower()
+        assert "do not edit" in output.lower()
+    else:
+        assert message.id not in next(line for line in output.splitlines() if "publication order" in line)
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_unreadable_location_is_incomplete_not_missing(tmp_path, monkeypatch, capsys, as_json):
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    message = store.send(sender="alpha", recipient="beta", body="example")
+    (store.messages_dir / f"{message.id}.json").unlink()
+    archive = store.dir / "archived"
+    archive.mkdir(exist_ok=True)
+    baseline_code = cli.main(["--root", str(tmp_path), "doctor"])  # Warm the existing PowerShell guard.
+    capsys.readouterr()
+    before = inventory(store.dir)
+    actual_read = doctor._order_location_files
+
+    def unreadable(path):
+        if path == archive:
+            raise PermissionError("injected unreadable archive")
+        return actual_read(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(doctor, "_order_location_files", unreadable)
+        code = cli.main(["--root", str(tmp_path), "doctor", *(["--json"] if as_json else [])])
+    output = capsys.readouterr().out
+    assert inventory(store.dir) == before
+    assert code == baseline_code
+    if as_json:
+        check = next(c for c in json.loads(output)["checks"] if c["name"] == "publication order")
+        assert check["status"] == "warn" and "inspection incomplete" in check["details"].lower()
+        assert not check["data"].get("missing_ids")
+    else:
+        assert "inspection incomplete" in output.lower()
+        assert message.id not in output
+
+
+def test_concurrent_move_is_incomplete_and_order_check_takes_no_lock(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    message = store.send(sender="alpha", recipient="beta", body="example")
+    (store.messages_dir / f"{message.id}.json").unlink()
+    before = inventory(store.dir)
+    read_location = doctor._order_location_files
+    reads = 0
+
+    def move_during_check(folder):
+        nonlocal reads
+        result = read_location(folder)
+        if folder == store.messages_dir:
+            reads += 1
+            if reads == 2:
+                result[0][1].append(f"{message.id}.json")
+        return result
+
+    def unexpected_lock(*args, **kwargs):
+        raise AssertionError("doctor took a publication lock")
+
+    monkeypatch.setattr(doctor, "_order_location_files", move_during_check)
+    monkeypatch.setattr(store, "_exclusive_lock_unordered", unexpected_lock)
+    check = doctor._check_publication_order(store)
+    assert check.status == "warn" and "inspection incomplete" in check.details.lower()
+    assert inventory(store.dir) == before
+
+
+def test_missing_order_warning_alone_keeps_success_exit(tmp_path, monkeypatch, capsys):
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    message = store.send(sender="alpha", recipient="beta", body="example")
+    (store.messages_dir / f"{message.id}.json").unlink()
+    check = doctor._check_publication_order(store)
+    report = doctor.Report("test", "test", str(tmp_path), checks=[check])
+    monkeypatch.setattr(doctor, "run", lambda root: report)
+    assert cli.main(["--root", str(tmp_path), "doctor"]) == 0
+    assert "warn" in capsys.readouterr().out.lower()
+
+
+@pytest.mark.parametrize("entry", ["root", "directory", "file"])
+def test_linked_location_is_incomplete(tmp_path, monkeypatch, entry):
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    message = store.send(sender="alpha", recipient="beta", body="example")
+    (store.messages_dir / f"{message.id}.json").unlink()
+    archive = store.dir / "archived"
+    archive.mkdir(exist_ok=True)
+    if entry == "directory":
+        (archive / "linked").mkdir()
+    elif entry == "file":
+        (archive / "linked.json").write_text("{}", encoding="utf-8")
+    target = archive if entry == "root" else archive / ("linked" if entry == "directory" else "linked.json")
+    target_stat = target.lstat()
+    before = inventory(store.dir)
+
+    def is_reparse(info):
+        return (info.st_dev, info.st_ino) == (target_stat.st_dev, target_stat.st_ino)
+
+    monkeypatch.setattr(doctor, "_is_reparse_point", is_reparse)
+    check = doctor._check_publication_order(store)
+    assert check.status == "warn" and "inspection incomplete" in check.details.lower()
+    assert not check.data.get("missing_ids")
+    assert inventory(store.dir) == before
