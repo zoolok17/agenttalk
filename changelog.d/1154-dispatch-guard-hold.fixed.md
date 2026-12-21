@@ -1,1 +1,1 @@
-Scoped dispatch now reuses the message history it has already checked, reducing how long other senders wait while a dispatch is reserved.
+- **Taking the next piece of work no longer blocks other senders for many seconds on a large store.** A one-shot wrapped agent checking that its work is still current now reuses the message history it has just read under the publication guard, instead of reading the whole history a second time while other agents wait to send. At 20,000 messages the guard was held about 3.5 s instead of about 24 s. (#1154, part 1)
