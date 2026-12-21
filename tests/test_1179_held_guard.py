@@ -1,6 +1,8 @@
 """Guard open refusals wait, but persistent failures remain terminal."""
 
+import contextlib
 import json
+import logging
 import os
 import stat
 import subprocess
@@ -15,7 +17,7 @@ from agenttalk.store import Store
 
 @pytest.mark.parametrize("stage", ["acquire", "release"])
 @pytest.mark.parametrize("persistent", [False, True], ids=["freed", "timeout"])
-def test_existing_guard_open_waits(tmp_path, monkeypatch, stage, persistent):
+def test_existing_guard_open_waits(tmp_path, monkeypatch, caplog, stage, persistent):
     store = Store(tmp_path)
     store.init(["alpha"])
     lock = store.state_dir / "operation-publication.lock"
@@ -38,15 +40,18 @@ def test_existing_guard_open_waits(tmp_path, monkeypatch, stage, persistent):
         if stage == "acquire":
             fault.setattr(store_mod, "_open_existing_lock_file", held)
         if persistent:
-            with pytest.raises(TimeoutError) as error:
+            # At release the work is done: the same explanation is a warning, not an error (#1184).
+            refused = pytest.raises(TimeoutError) if stage == "acquire" else contextlib.nullcontext()
+            with caplog.at_level(logging.WARNING), refused as error:
                 with store._exclusive_lock(lock, timeout=0.12, poll=0.01):
                     if stage == "acquire":
                         pytest.fail("a denied guard must not be acquired")
                     completed.append(1)
                     fault.setattr(store_mod, "_open_existing_lock_file", held)
-            assert type(error.value) is TimeoutError
-            assert str(guard) in str(error.value)
-            assert "read-only" in str(error.value) and "held by another program" in str(error.value)
+            assert error is None or type(error.value) is TimeoutError
+            explanation = caplog.text if error is None else str(error.value)
+            assert str(guard) in explanation
+            assert "read-only" in explanation and "held by another program" in explanation
             assert time.monotonic() - start >= 0.12
         else:
             with store._exclusive_lock(lock, timeout=0.8, poll=0.01):

@@ -2156,6 +2156,7 @@ class Store:
         owned_generation = ""
         ownerless_generation: tuple[int, int] | None = None
         ownerless_seen_at: float | None = None
+        finished = False
         try:
             while identity is None:
                 write_denied = False
@@ -2294,6 +2295,7 @@ class Store:
                         ) from None
                     time.sleep(poll)
             yield
+            finished = True
         finally:
             if identity is not None:
                 try:
@@ -2304,27 +2306,31 @@ class Store:
                         poll=poll,
                         what=what,
                     )
-                except LockContention:
-                    # #154 F1: the owner could not re-enter its guard to remove
-                    # its own marker. The critical section itself is complete
-                    # (or its own exception keeps propagating), so this is not
-                    # acquisition contention and must not make a caller re-run
-                    # completed work. Record the exact marker instead: this
-                    # process removes it on its next acquisition of this lock or
-                    # its next complete_stranded_lock_releases() sweep.
-                    _remember_stranded_marker(lock, identity, owned_generation)
-                    logger.warning("Could not release lock %s owned by PID %s; marker left behind", lock, os.getpid())
-                except OSError:
+                except OSError as exc:
+                    # #154 F1, #1184: the owner could not re-enter its guard to remove
+                    # its own marker before its wait ended (an error of the operating
+                    # system has an errno, the end of our own wait has none). The
+                    # critical section itself is complete (or its own exception keeps
+                    # propagating), so this is not acquisition contention and must
+                    # not make a caller re-run completed work. Record the exact marker
+                    # instead: this process removes it on its next acquisition of this
+                    # lock or its next complete_stranded_lock_releases() sweep.
+                    wait_ended = isinstance(exc, TimeoutError) and exc.errno is None
                     try:
-                        marker_left = _same_file(identity, os.lstat(lock))
+                        marker_left = wait_ended or _same_file(identity, os.lstat(lock))
                     except OSError:
                         marker_left = False
                     if marker_left:
                         _remember_stranded_marker(lock, identity, owned_generation)
                         logger.warning(
-                            "Could not release lock %s owned by PID %s; marker left behind", lock, os.getpid(),
+                            "Could not release lock %s owned by PID %s; marker left behind, to be cleaned up later: "
+                            "%s.%s",
+                            lock, os.getpid(), exc,
+                            " The work under this lock is finished and what it saved is kept; do not repeat it."
+                            if finished else "",
                         )
-                    raise
+                    if not wait_ended:
+                        raise
 
     def _release_owned_marker(
         self,

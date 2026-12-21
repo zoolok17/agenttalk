@@ -37,7 +37,7 @@ def test_existing_guard_refusal_at_release_logs_marker_once(tmp_path, caplog, re
     guard = lock.with_name(f".{lock.name}.generation")
     holder = None
     try:
-        with caplog.at_level(logging.WARNING), pytest.raises(OSError):
+        with caplog.at_level(logging.WARNING):  # the work is done, so this is no error (#1184)
             with store._exclusive_lock(lock, timeout=0.05):
                 assert guard.is_file() and lock.exists()
                 if refusal == "read-only":
@@ -341,12 +341,12 @@ def test_guard_open_timeout_logs_marker_and_owner(setup, monkeypatch, caplog):
             raise PermissionError("simulated guard denial")
         return real_open(path, *args)
 
-    with caplog.at_level(logging.WARNING), pytest.raises(TimeoutError, match="could not open"):
+    with caplog.at_level(logging.WARNING):  # the work is done, so this is no error (#1184)
         with store._exclusive_lock(lock, timeout=0.025):
             monkeypatch.setattr(store_mod.os, "open", denied)
     assert attempts and lock.exists()
     assert str(lock) in caplog.text and str(os.getpid()) in caplog.text
-    assert "marker left behind" in caplog.text
+    assert "marker left behind" in caplog.text and "could not open" in caplog.text
 
 
 @pytest.mark.parametrize("wait", [0, 0.025])
