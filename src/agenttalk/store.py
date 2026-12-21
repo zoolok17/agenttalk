@@ -2776,7 +2776,7 @@ class Store:
                     raise PublicationOrderDamage(f"{anchor_path}: {reason}") from exc
                 except (OSError, json.JSONDecodeError) as exc:
                     raise ValueError(
-                        "message publication order anchor is unreadable"
+                        f"message publication order anchor is unreadable: {anchor_path}"
                     ) from exc
                 anchor = self._validate_message_publication_order_anchor(raw_anchor)
             try:
@@ -2786,7 +2786,7 @@ class Store:
                 raise PublicationOrderDamage(f"{order_path}: {reason}") from exc
             except (OSError, json.JSONDecodeError) as exc:
                 raise ValueError(
-                    "message publication order sidecar is unreadable"
+                    f"message publication order sidecar is unreadable: {order_path}"
                 ) from exc
             order = self._validate_message_publication_order(raw_order)
             if anchor is None:
