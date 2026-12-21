@@ -2206,11 +2206,15 @@ class Store:
                                 else:
                                     _forget_stranded_marker(lock, stranded)
                                     continue
-                            os_lock_available = (
-                                stranded is None
-                                and existing.st_size > 0
-                                and _existing_os_lock_available(lock)
-                            )
+                            try:
+                                os_lock_available = (
+                                    stranded is None
+                                    and existing.st_size > 0
+                                    and _existing_os_lock_available(lock)
+                                )
+                            except PermissionError:
+                                # A marker that cannot be opened for writing is busy.
+                                os_lock_available = False
                             persistent_v1 = (
                                 os_lock_available
                                 and existing.st_size == _LOCK_METADATA_BYTES

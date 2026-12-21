@@ -296,3 +296,38 @@ def test_non_dead_marker_removal_keeps_its_existing_error(tmp_path, monkeypatch)
         with store._exclusive_lock(lock, timeout=0.1, poll=0.01):
             pytest.fail("the held marker must remain")
     assert lock.exists()
+
+
+@pytest.mark.parametrize("owner,held_until_deadline", [("dead", False), ("dead", True), ("live", True)])
+def test_marker_write_open_refusal_waits(tmp_path, monkeypatch, owner, held_until_deadline):
+    store = Store(tmp_path)
+    store.init(["alpha"])
+    lock = store.state_dir / "operation-publication.lock"
+    lock.write_text(json.dumps({"pid": 999999999, "protocol": "o_excl_v2", "generation": "owner"}), encoding="utf-8")
+    original_marker = lock.read_bytes()
+    open_existing = store_mod._open_existing_lock_file
+    attempts = []
+
+    def refuse_write(path, flags, *args, **kwargs):
+        if path == lock and flags == store_mod.os.O_RDWR:
+            attempts.append(1)
+            if held_until_deadline or len(attempts) <= 3:
+                raise PermissionError("marker held read-only")
+        return open_existing(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(store_mod, "_open_existing_lock_file", refuse_write)
+    monkeypatch.setattr(
+        store_mod, "_process_liveness", lambda pid: store_mod.PROC_DEAD if owner == "dead" else store_mod.PROC_ALIVE
+    )
+    if held_until_deadline:
+        start = time.monotonic()
+        with pytest.raises(LockContention):
+            with store._exclusive_lock(lock, timeout=0.1, poll=0.01):
+                pytest.fail("must not acquire a held marker")
+        assert time.monotonic() - start >= 0.1
+        assert lock.read_bytes() == original_marker
+    else:
+        with store._exclusive_lock(lock, timeout=0.8, poll=0.01):
+            assert lock.exists()
+        assert not lock.exists()
+    assert len(attempts) >= 2
