@@ -7209,10 +7209,21 @@ class DetectionCommitGate:
         return threads.answers_question(row.get("kind"), status)
 
     @staticmethod
-    def _finishing_message(ledger: dict, admission: dict) -> dict:
-        """The message a finished turn ended on: the member's own, or the question itself when it was closed by hand."""
-        done = (admission.get("state"), admission.get("terminal_state")) == ("finalized", ResolverState.SATISFIED.value)
-        return done and ledger["messages"].get(admission.get("terminal_evidence_id")) or {}
+    def _manual_close(ledger: dict, inbound_id: str) -> dict:
+        """The event of the close by hand. Such a turn names only the question as its evidence (#1165)."""
+        return next((
+            event for event in reversed(ledger["transitions"])
+            if event.get("transition") == "MANUAL_CLOSE" and event.get("source_id") == inbound_id
+        ), {})
+
+    def _finish(self, ledger: dict, admission: dict) -> dict:
+        """What a finished turn ended on: the member's own message, or the event of the close by hand (no sender)."""
+        if (admission.get("state"), admission.get("terminal_state")) != ("finalized", ResolverState.SATISFIED.value):
+            return {}
+        evidence_id, inbound_id = admission.get("terminal_evidence_id"), admission["key"]["inbound_id"]
+        if evidence_id == inbound_id:
+            return self._manual_close(ledger, inbound_id)
+        return ledger["messages"].get(evidence_id) or {}
 
     def _broadcast_qualifying_answers_locked(
         self, ledger: dict, aggregate: dict, *, unreadable: bool = False,
@@ -7279,11 +7290,12 @@ class DetectionCommitGate:
                         else None
                     )
                     # An earlier version may have finished on what is no answer; then a later one counts (#1165).
+                    start = self._manual_close(ledger, inbound_id) if evidence_id == inbound_id else inbound_row
                     for answer_id in (evidence_id, *ledger["messages"]) if evidence_id else ():
                         evidence = ledger["messages"].get(answer_id)
                         if not isinstance(evidence, dict) or any((
                             int(evidence.get("sequence", 0))
-                            <= int(inbound_row.get("sequence", 0)),
+                            <= int(start.get("sequence", 0)),
                             evidence.get("in_reply_to") != inbound_id,
                             evidence.get("correlation_id") != bid,
                             evidence.get("sender") != member,
@@ -7301,7 +7313,7 @@ class DetectionCommitGate:
 
                 # An earlier version may have finished this turn on what is no answer too; a later answer has no
                 # reservation, so it counts without one (#1165).
-                finish = self._finishing_message(ledger, admission)
+                finish = self._finish(ledger, admission)
                 for message_id, message_row in ledger["messages"].items():
                     if not isinstance(message_row, dict):
                         continue
@@ -8342,7 +8354,7 @@ class DetectionCommitGate:
                             continue
                         member_rows = by_responder.get(member, [])
                         if not member_rows or any(
-                            row.get("state") == "open" or self._finishing_message(ledger, row).get("sender") == member
+                            row.get("state") == "open" or self._finish(ledger, row).get("sender") == member
                             for row in member_rows
                         ):
                             possible_members.add(member)

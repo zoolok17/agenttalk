@@ -3782,6 +3782,32 @@ def test_an_answer_after_a_turn_was_closed_by_hand_counts(tmp_path: Path, admitt
     assert three.group()["winning_ids"] == [later.id, sent.id]
 
 
+@pytest.mark.parametrize("policy", ["quorum", "each"])
+@pytest.mark.parametrize("admitted", [False, True], ids=["not-admitted", "admitted"])
+def test_a_message_sent_before_a_turn_was_closed_by_hand_is_not_a_later_answer(
+    tmp_path: Path, admitted: bool, policy: str,
+) -> None:
+    """#1165: a close by hand names the question as its evidence, but only what beta sends after the close counts."""
+    three = _GroupOfThree(tmp_path, policy=policy, quorum=2 if policy == "quorum" else None)
+    record = three.records["beta"]
+    if admitted:
+        three.gates["beta"].admit_or_finalize(record)
+    meta = {"request_id": "b-back", "in_reply_to": record["id"]}
+    three.store.send(sender="beta", recipient="alpha", kind="message", body="on it", meta=meta)
+    three.store.close_thread("beta", "b-back")
+    three.finalize("beta")
+    sent = []
+    for member in ("gamma",) if policy == "quorum" else ("gamma", "lead"):
+        sent.append(three.answer(member))
+        three.finalize(member)
+    assert obligations.requester_terminal_for(three.store, "b-back", "alpha") is None
+    assert three.group()["state"] == "open"
+
+    sent.append(three.store.send(sender="beta", recipient="alpha", kind="message", body="answer", meta=meta))
+    assert obligations.requester_terminal_for(three.store, "b-back", "alpha")["state"] == "broadcast_policy_satisfied"
+    assert three.group()["winning_ids"] == [message.id for message in sent]
+
+
 def test_the_ledger_does_not_store_the_status_of_a_response(tmp_path: Path) -> None:
     """#1165: the saved record keeps its format; the status is read from the message."""
     store = _store(tmp_path)
