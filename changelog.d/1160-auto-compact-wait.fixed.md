@@ -1,1 +1,2 @@
 - **Wait between automatic cleanup attempts when a message file is damaged (#1160).** Cleanup reports the problem once and waits for the configured interval before trying again. Pruning invalid files or a manual cleanup that stops allows an immediate retry; a completed manual cleanup starts the normal wait. Previews leave the wait unchanged.
+The wait starts after a failed cleanup, even if reporting the problem fails.

@@ -72,6 +72,50 @@ def test_five_wait_commands_scan_and_warn_once(damaged_store, monkeypatch, capsy
     assert len(err.splitlines()) == 1 and path.name in err
 
 
+def test_slow_failed_wait_starts_interval_after_scan(damaged_store, monkeypatch, capsys):
+    store, path = damaged_store
+    cfg = json.loads(store.config_path.read_text(encoding="utf-8"))
+    cfg["compact"]["min_interval_seconds"] = 1
+    store.config_path.write_text(json.dumps(cfg), encoding="utf-8")
+    original = cli._run_compaction
+    attempts = []
+
+    def slow_scan(*args, **kwargs):
+        attempts.append(1)
+        time.sleep(1.3)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "_run_compaction", slow_scan)
+    for _ in range(2):
+        cli.main(["--root", str(store.root), "wait", "--for", "bob", "--timeout", "0.01", "--grace", "0", "--quiet"])
+    assert len(attempts) == 1
+    assert path.name in capsys.readouterr().err
+
+
+def test_failed_wait_is_throttled_when_stderr_is_unavailable(damaged_store, monkeypatch):
+    store, _ = damaged_store
+    original = cli._run_compaction
+    attempts = []
+
+    def scan(*args, **kwargs):
+        attempts.append(1)
+        return original(*args, **kwargs)
+
+    class BrokenStderr:
+        def write(self, text):
+            raise OSError("stderr unavailable")
+
+    monkeypatch.setattr(cli, "_run_compaction", scan)
+    with monkeypatch.context() as fault:
+        fault.setattr(cli.sys, "stderr", BrokenStderr())
+        for _ in range(3):
+            cli.main(
+                ["--root", str(store.root), "wait", "--for", "bob", "--timeout", "0.01", "--grace", "0", "--quiet"]
+            )
+    assert len(attempts) == 1
+    assert (store.state_dir / "compact.json").exists()
+
+
 def test_stopped_run_keeps_previous_completion_and_reports_partial_count(damaged_store, monkeypatch, capsys):
     store, path = damaged_store
     now = time.time()

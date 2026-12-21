@@ -1628,13 +1628,13 @@ def _maybe_auto_compact(store: Store, *, now_epoch: float) -> None:
             res = {"archived": exc.records,
                    "reason": f"could not move {pc.line(exc.source.name)}: {pc.line(detail)}."}
         if res["reason"]:
-            sys.stderr.write(f"agenttalk: auto-compacted {len(res['archived'])} message(s); {res['reason']}\n")
             try:
                 if not stamp_path.exists():
                     store.write_compact_stamp({})
-                os.utime(stamp_path, (now_epoch, now_epoch))
+                os.utime(stamp_path)
             except OSError:
                 sys.stderr.write("agenttalk: could not set the automatic cleanup wait; it may retry immediately.\n")
+            sys.stderr.write(f"agenttalk: auto-compacted {len(res['archived'])} message(s); {res['reason']}\n")
         elif res["archived"]:
             sys.stderr.write(
                 f"agenttalk: auto-compacted {len(res['archived'])} message(s) "

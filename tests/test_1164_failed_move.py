@@ -95,7 +95,14 @@ def test_failed_cooldown_write_is_reported(ready_store, monkeypatch, capsys):
         return original_utime(path, *args, **kwargs)
 
     monkeypatch.setattr(store_mod.shutil, "move", fail_move)
-    monkeypatch.setattr(os, "utime", fail_stamp)
+
+    class CliOS:
+        utime = staticmethod(fail_stamp)
+
+        def __getattr__(self, name):
+            return getattr(os, name)
+
+    monkeypatch.setattr(cli, "os", CliOS())
     cli._maybe_auto_compact(store, now_epoch=time.time())
     err = capsys.readouterr().err
     assert "move refused" in err and "could not" in err and "wait" in err
