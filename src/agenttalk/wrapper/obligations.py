@@ -4055,7 +4055,7 @@ class DetectionCommitGate:
             and marker.get("pid") == os.getpid()
         )
 
-    def _dispatch_head_is_current(self, admission: dict, key: ObligationKey) -> bool:
+    def _dispatch_head_is_current(self, admission: dict, key: ObligationKey, *, messages=None) -> bool:
         from agenttalk.wrapper import recv_api
 
         scoped_request_id = (
@@ -4063,10 +4063,12 @@ class DetectionCommitGate:
             if admission.get("delivery_mode") == "scoped"
             else None
         )
+        kwargs = {"messages": messages} if scoped_request_id is not None and messages is not None else {}
         head = recv_api.next_record(
             self.store,
             self.agent,
             scoped_request_id=scoped_request_id,
+            **kwargs,
         )
         return bool(isinstance(head, dict) and head.get("id") == key.inbound_id)
 
@@ -4076,6 +4078,7 @@ class DetectionCommitGate:
         admission: dict | None,
         key: ObligationKey,
         resolution: Resolution,
+        *, messages=None,
     ) -> dict:
         if not isinstance(admission, dict) or admission.get("state") != "open":
             raise DispatchRefused("obligation is no longer open")
@@ -4094,7 +4097,7 @@ class DetectionCommitGate:
             or resolution.readiness_generation not in {None, readiness}
         ):
             raise DispatchRefused("activation or readiness generation changed")
-        if not self._dispatch_head_is_current(admission, key):
+        if not self._dispatch_head_is_current(admission, key, messages=messages):
             raise DispatchRefused("wrapper no longer owns the exact cursor head")
         breaker = ledger["breakers"].get(self.agent, {})
         if breaker.get("tripped") is True or breaker.get("config_blocked") is True:
@@ -4166,7 +4169,7 @@ class DetectionCommitGate:
             # reservation CAS. A canonically published terminal can never be
             # hidden merely because its eager projection hook failed or waited.
             locks.enter_context(self.store._message_publication_lock())
-            self._validated_messages(pre_read)
+            messages, _ = self._validated_messages(pre_read)
             locks.enter_context(
                 self.store._exclusive_lock(
                     self.path.with_suffix(".lock"),
@@ -4180,6 +4183,7 @@ class DetectionCommitGate:
                 admission,
                 key,
                 resolution,
+                messages=messages,
             )
             total = int(admission.get("paid_dispatches_total", 0))
             if nonce is None:
@@ -5079,7 +5083,7 @@ class DetectionCommitGate:
         pre_read = self._pre_read_replay()
         with self.store._message_publication_lock():
             try:
-                self._validated_messages(pre_read)
+                messages, _ = self._validated_messages(pre_read)
             except LedgerUnreadable:
                 return False
             with self.store._exclusive_lock(
@@ -5093,7 +5097,7 @@ class DetectionCommitGate:
                     admission.get("state") != "open",
                     admission.get("fence") != self.fence,
                     not self._live_dispatch_fence_owned(),
-                    not self._dispatch_head_is_current(admission, key),
+                    not self._dispatch_head_is_current(admission, key, messages=messages),
                     int(ledger["scoped_revisions"].get(key.inbound_id, 0))
                     != expected_revision,
                 )):
@@ -5412,7 +5416,7 @@ class DetectionCommitGate:
                 or admission.get("state") != "open"
                 or admission.get("fence") != self.fence
                 or not self._live_dispatch_fence_owned()
-                or not self._dispatch_head_is_current(admission, key)
+                or not self._dispatch_head_is_current(admission, key, messages=messages)
                 or int(ledger["scoped_revisions"].get(key.inbound_id, 0))
                 != expected_revision
                 or not isinstance(row, dict)
@@ -7551,7 +7555,7 @@ class DetectionCommitGate:
                     expected_revision
                 ):
                     raise StaleRevision("delivery failure scoped revision changed")
-                if not self._dispatch_head_is_current(admission, key):
+                if not self._dispatch_head_is_current(admission, key, messages=messages):
                     raise StaleRevision("delivery failure no longer owns the exact cursor head")
                 admission["state"] = "delivery_failed"
                 admission["delivery_failure_reason"] = canonical_reason
@@ -7777,7 +7781,7 @@ class DetectionCommitGate:
             )
         )
 
-    def delivery_status(self, request_id: str, requester: str) -> dict | None:
+    def delivery_status(self, request_id: str, requester: str, *, messages=None) -> dict | None:
         try:
             ledger = self._load(create=False)
         except (LedgerUnreadable, OSError, ValueError, TimeoutError, RuntimeError):
@@ -7807,10 +7811,11 @@ class DetectionCommitGate:
         ]
         if policy_terminals:
             return dict(policy_terminals[-1])
-        try:
-            messages = self.store.publication_ordered_messages()
-        except (OSError, ValueError, TimeoutError, RuntimeError):
-            return None
+        if messages is None:
+            try:
+                messages = self.store.publication_ordered_messages()
+            except (OSError, ValueError, TimeoutError, RuntimeError):
+                return None
         canonical_order = {
             message.id: index for index, message in enumerate(messages)
         }
@@ -8259,7 +8264,7 @@ class DetectionCommitGate:
                 if old.get("state") == "open" and (
                     old.get("fence") != self.fence
                     or not self._live_dispatch_fence_owned()
-                    or not self._dispatch_head_is_current(old, key)
+                    or not self._dispatch_head_is_current(old, key, messages=messages)
                 ):
                     raise GateError("transfer source wrapper no longer owns the exact head")
                 old.pop("transfer_blocked_state", None)
@@ -8678,14 +8683,16 @@ def note_manual_close(store, agent: str, request_id: str) -> None:
             gate._write(ledger)
 
 
-def requester_terminal_for(store, request_id: str, requester: str) -> dict | None:
+def requester_terminal_for(store, request_id: str, requester: str, *, messages=None) -> dict | None:
     gate = DetectionCommitGate(
         store,
         requester,
         PolicySnapshot.inactive("delivery index read"),
         fence="read-only",
     )
-    return gate.delivery_status(request_id, requester)
+    if messages is None:
+        return gate.delivery_status(request_id, requester)
+    return gate.delivery_status(request_id, requester, messages=messages)
 
 
 def requester_broadcast_policy_state(
