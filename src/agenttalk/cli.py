@@ -2770,7 +2770,7 @@ def cmd_rescind(args: argparse.Namespace) -> int:
 _EPOCH_ABSENT = object()  # sentinel: opener has NO epoch_at_send key (pre-0.16)
 
 
-def _epoch_verdict(store: Store, rid: str) -> tuple[str, str | None, int]:
+def _epoch_verdict(store: Store, rid: str, agent: str) -> tuple[str, str | None, int]:
     """The epoch dimension of `check --epoch` (#19 Phase A, B1).
 
     Returns ``(epoch_state, current_epoch_id, exit_code)``:
@@ -2781,18 +2781,18 @@ def _epoch_verdict(store: Store, rid: str) -> tuple[str, str | None, int]:
     `null`/None sorts older than any real id. An absent stamp (a pre-0.16 opener)
     with a live barrier fails CLOSED (exit 3) — automation gates on the exit code
     and a pre-epoch opener must be re-asked for irreversible actions.
+    Shared IDs are current only when every relevant opener is current.
     """
     current = store.current_epoch()
     if current is None:
         return "current", None, 0
-    ea: object = _EPOCH_ABSENT
-    for m in store.valid_messages():
-        if m.kind in OPENER_KINDS and (m.meta or {}).get("request_id") == rid:
-            ea = (m.meta or {}).get("epoch_at_send", _EPOCH_ABSENT)
-            break
-    if ea is _EPOCH_ABSENT:
+    openers = [m for m in store.valid_messages()
+               if m.kind in OPENER_KINDS and (m.meta or {}).get("request_id") == rid]
+    relevant = [m for m in openers if m.sender == agent or m.recipient == agent] or openers
+    epochs = [(m.meta or {}).get("epoch_at_send", _EPOCH_ABSENT) for m in relevant]
+    if not epochs or any(ea is _EPOCH_ABSENT for ea in epochs):
         return "unknown-pre-epoch", current, 3
-    if ea == current:
+    if all(ea == current for ea in epochs):
         return "current", current, 0
     return "previous-epoch", current, 3
 
@@ -2858,7 +2858,7 @@ def cmd_check(args: argparse.Namespace) -> int:
     epoch_obj = None
     exit_code = 0
     if getattr(args, "epoch", False):
-        epoch_state, cur_epoch, exit_code = _epoch_verdict(store, rid)
+        epoch_state, cur_epoch, exit_code = _epoch_verdict(store, rid, agent)
         epoch_obj = {"state": epoch_state, "current_epoch": cur_epoch}
     gate_obj = None
     if getattr(args, "gates", False):
