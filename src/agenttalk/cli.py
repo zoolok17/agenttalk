@@ -20361,9 +20361,12 @@ def build_parser() -> argparse.ArgumentParser:
              "to the asking lead-loop (validated reply on the thread).")
     roa.add_argument("--from", dest="sender", help="Relaying liaison (default: resolved self).")
     roa.add_argument("--to-request", dest="to_request", required=True,
-                     help="The pending escalation request_id to answer.")
+                     help="Request number: with one asker, answers the current question. A saved command "
+                          "can apply an old answer to a newer question; for saved commands and automation, "
+                          "also use --to-id with the question's message id.")
     roa.add_argument("--to-id", dest="to_id",
-                     help="Message id of the question to answer, when several agents asked under this request_id.")
+                     help="Message id of the question to answer. Required when several agents asked under "
+                          "this request number; an older question is refused.")
     roa.add_argument("--subject")
     roa.add_argument("-m", "--message", dest="message", help="The operator's answer text.")
     roa.add_argument("--file", help="Read the answer body from a file (`-` = stdin).")

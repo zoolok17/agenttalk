@@ -2210,6 +2210,7 @@ nothing arrived.
    `agenttalk --root '<team>' rescind --from lead --to-request <id> -m "no longer needed"`.
    A row marked `operator=pending` is a question for your human. Ask them, then answer
    it with `agenttalk --root '<team>' relay operator-answer --from lead --to-request <the esc- id> --file answer.md`.
+   With one asker, `--to-request` alone answers the current question under that request number. A saved command can apply an old answer to a newer question. For saved commands and automation, add `--to-id <message id>` to `--to-request`; an older question is refused.
 4. Tell your human only what needs them (a decision, a blocker, a risk). Do not report
    routine progress.
 
@@ -2986,6 +2987,7 @@ works from a fresh shell; and your human knows how to start, stop and restart.
   messages behind it, and the skipped order is not done, so send it again. Then answer
   the question so it stops showing as owed:
   `agenttalk --root '<team>' relay operator-answer --from lead --to-request <the esc- id> -m 'fixed: ...'`.
+  With one asker, `--to-request` alone answers the current question under that request number. A saved command can apply an old answer to a newer question. For saved commands and automation, add `--to-id <message id>` to `--to-request`; an older question is refused.
   Since 0.101.1: from 0.102.0, `release` also stands a parked seat down (read from the changelog,
   not run).
 - **`request-restart` does not restart anything** here. It only records a request for a

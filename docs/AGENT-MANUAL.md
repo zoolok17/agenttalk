@@ -147,7 +147,7 @@ repair it.
 - Setup/roster: `roster set-operator-facing <name>`; `roster add <name> --unique`; `roster set-role` / `set-group` / `forward` / `retire`.
 - Coordination: `send --from --to --kind question --meta assignment=...`; `broadcast --to-group/--to-role/--all --kind question` (`--resume <bid>` on exit 5; two live batches under one id with missing active recipients are refused with exit 2, naming each sender, kind, and missing recipients; a rescinded batch is refused with exit 3: new work needs a new request); `threads --for $SELF`; `sync --for $SELF`; `status`.
 - Round-trips: `wait --for $SELF --to-request <id>`; `reply --to-request` (use `--dry-run` to preview); `rescind`; `check --for --to-request --epoch --gates`; `ack --to-request`.
-- Operator relay (v0.42.0, see Section 6): `relay operator-answer --to-request <rid> -m "..."`; `relay operator-command [--to <agent>] [--kind ...] [--override --reason ...] -m "..."`.
+- Operator relay (v0.42.0, see Section 6): `relay operator-answer --to-request <rid> -m "..."`; `relay operator-command [--to <agent>] [--kind ...] [--override --reason ...] -m "..."`. With one asker, the request number selects the current question; a saved old answer may reach a newer question. For saved commands and automation, add `--to-id <message id>` to `--to-request`.
 - Stand-down: `release --relay-human --reason "..."` (relay a human's stand-down) or `release --emergency --reason "..."` (narrow override - **must report to operator**).
 - Maintenance: `prune --invalid --dry-run`; `capacity` (team headroom for planning).
 
@@ -310,7 +310,7 @@ Assurance closes (`agenttalk close`) aggregate gates + review lenses + remediati
 |---|---|
 | `roster set-operator-facing <name>` | Mark the human contact |
 | `broadcast --to-group/--to-role/--all --kind question` | Fan-out dispatch |
-| `relay operator-answer --to-request <rid> -m ...` | Relay the operator's answer (audit-owned) |
+| `relay operator-answer --to-request <rid> -m ...` | Relay the operator's answer (audit-owned). With one asker, the number selects the current question, so a saved old answer may reach a newer question. For saved commands and automation add `--to-id <message id>` to `--to-request`. |
 | `relay operator-command [--to] [--override --reason] -m ...` | Relay a spontaneous operator instruction |
 | `release --relay-human --reason ...` / `release --emergency --reason ...` | Relay / narrow-override stand-down |
 | `lane assign` / `lane workspace --id` / `lane approve-shared --path --reason` | Open, locate & govern isolated work lanes |
@@ -374,6 +374,9 @@ v0.42.0 fixes the operator-raised "the lead stops leading" failure by **splittin
 
 ### The relay commands (across the human <-> bus boundary)
 - **`relay operator-answer --to-request <rid> -m "<operator's answer>"`** - relays the operator's **answer** down to the asking lead-loop. It validates that `<rid>` is a pending `needs_operator` escalation addressed to this liaison, sends a thread reply stamped `operator_answer=true` + `operator_origin=<liaison>`, and flips the thread to `operator_state=answered`. The handler is authoritative for reserved audit/routing meta - it **scrubs** any caller-supplied `operator_*`/routing meta, so a `--meta` can never forge an audit marker. Use this instead of the hand-rolled `reply --meta operator_answer=true`. If more than one agent has ever asked an operator question under the same `<rid>`, it refuses, also when only one question is still open, and lists each asker with the message ID of its open question (or `nothing pending`); add `--to-id <message id>` to answer that one. The ID must be that of the asker's latest question; for an older one it refuses and names the latest. If a message file cannot be read, nothing is sent and the refusal names the file.
+
+With one asker, `--to-request` alone answers the current question under that request number. A saved command can apply an old answer to a newer question. For saved commands and automation, add `--to-id <message id>` to `--to-request`; an older question is refused.
+
 - **`relay operator-command [--to <agent>] [--kind question|message] [--override --reason "..."] -m "<instruction>"`** - relays a **spontaneous** operator instruction down to a managed lead-loop. It mints a fresh `request_id` for a question (a caller-supplied `--meta request_id` is refused - the command owns its correlation id), stamps `operator_command=true` + `operator_origin`, and infers `--to` only when exactly one managed lead-loop exists (else requires it). It **fails closed** unless the sender is the current operator-facing liaison; the only exception is an audited `--override --reason`.
 
 ### The upward channel: escalate

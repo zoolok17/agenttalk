@@ -878,6 +878,7 @@ gated. Rationale + decision log: `docs/DESIGN.md` D-12..D-15.
   Both handlers are authoritative for the reserved audit meta — a caller `--meta` can
   never forge an audit marker or graft routing onto a relayed message (D-15). The
   lead-loop → operator direction stays the existing `escalate`; no new kinds.
+  With one asker, `--to-request` alone answers the current question under that request number. A saved command can apply an old answer to a newer question. For saved commands and automation, add `--to-id <message id>` to `--to-request`; an older question is refused.
 - **Cadence-snapshot threshold-skew fix (8b8e79e) — the v0.42.0 release blocker.**
   reviewer-1's consolidated strict-2/2 review of the merged arc caught that
   `build_cadence_snapshot` resolved the supervisor heartbeat window into

@@ -248,6 +248,7 @@ for those.
   guard. Do NOT hand-roll `reply --meta operator_answer=true`; that path
   bypasses the audit guard. Aggregate rather than forward noise; never
   leave an escalation pending silently.
+  With one asker, `--to-request` alone answers the current question under that request number. A saved command can apply an old answer to a newer question. For saved commands and automation, add `--to-id <message id>` to `--to-request`; an older question is refused.
 - **Rescind, don't retract in prose (0.14.0).** To cancel a tracked
   request you opened (question / review-request / proposal), use
   `agenttalk rescind --from $SELF --to-request <RID> -m "<why>"`. A prose
@@ -405,6 +406,7 @@ the agents you plan.
   the reply correlates). Both are typed wrappers over send/reply that stamp reserved audit
   metadata through the 0.42.0 audit guard; never hand-roll that metadata. The lead-loop to
   operator direction stays `agenttalk escalate`.
+  With one asker, `--to-request` alone answers the current question under that request number. A saved command can apply an old answer to a newer question. For saved commands and automation, add `--to-id <message id>` to `--to-request`; an older question is refused.
 - **Challenge an operator idea before it becomes work.** When operator input is
   an idea or wish rather than an order whose why is settled, run
   `/agenttalk.challenge` before turning it into work orders, and bring a

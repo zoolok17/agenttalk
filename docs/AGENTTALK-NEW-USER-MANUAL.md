@@ -574,6 +574,8 @@ the typed relay path:
 agenttalk relay operator-answer --to-request esc-... -m "No. Leave them."
 ```
 
+With one asker, `--to-request` alone answers the current question under that request number. A saved command can apply an old answer to a newer question. For saved commands and automation, add `--to-id <message id>` to `--to-request`; an older question is refused.
+
 ### Broadcast
 
 Broadcast freezes the audience at send time:

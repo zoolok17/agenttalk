@@ -246,6 +246,8 @@ message-classification table, and the stand-down authority envelope).
   behalf, use the marked release envelope (see the lead skill) — never a prose
   "you're done".
 
+With one asker, `--to-request` alone answers the current question under that request number. A saved command can apply an old answer to a newer question. For saved commands and automation, add `--to-id <message id>` to `--to-request`; an older question is refused.
+
 Go deeper: the `agenttalk.lead` skill (your operational checklist).
 
 ---
