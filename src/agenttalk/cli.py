@@ -2770,7 +2770,8 @@ def cmd_rescind(args: argparse.Namespace) -> int:
 _EPOCH_ABSENT = object()  # sentinel: opener has NO epoch_at_send key (pre-0.16)
 
 
-def _epoch_verdict(store: Store, rid: str, agent: str, details: dict | None = None) -> tuple[str, str | None, int]:
+def _epoch_verdict(store: Store, rid: str, agent: str, details: dict | None = None, *,
+                   history=None) -> tuple[str, str | None, int]:
     """The epoch dimension of `check --epoch` (#19 Phase A, B1).
 
     Returns ``(epoch_state, current_epoch_id, exit_code)``:
@@ -2783,10 +2784,10 @@ def _epoch_verdict(store: Store, rid: str, agent: str, details: dict | None = No
     and a pre-epoch opener must be re-asked for irreversible actions.
     Shared IDs are current only when every relevant opener is current.
     """
-    current = store.current_epoch()
+    current = store.current_epoch() if history is None else store.current_epoch(_history=history)
     if current is None:
         return "current", None, 0
-    openers = [m for m in store.valid_messages()
+    openers = [m for m in (store.valid_messages() if history is None else history)
                if m.kind in OPENER_KINDS and (m.meta or {}).get("request_id") == rid]
     relevant = [m for m in openers if m.sender == agent or m.recipient == agent] or openers
     epochs = [(m.meta or {}).get("epoch_at_send", _EPOCH_ABSENT) for m in relevant]
@@ -2828,7 +2829,27 @@ def cmd_check(args: argparse.Namespace) -> int:
     store = _get_store(args)
     agent = _resolve_self(args.agent, roster=store.load_config().get("agents") or [])
     rid = args.to_request
-    messages = store.valid_messages()
+    advice = ("Run agenttalk doctor and agenttalk prune --invalid --dry-run. "
+              "Repair the file or restore it to messages/ from quarantine; no new barrier is needed. "
+              "If it cannot be repaired, run agenttalk barrier bump --from <agent>, then agenttalk prune --invalid "
+              "before acting; re-ask old requests under the new barrier. "
+              "If another program holds the file open, close it before pruning.")
+    try:
+        messages = store._epoch_history() if getattr(args, "epoch", False) else store.valid_messages()
+    except OSError as error:
+        if not getattr(args, "epoch", False):
+            raise
+        print(json.dumps({"request_id": rid, "state": "unreadable", "rescind": None, "error": str(error),
+                          "advice": advice}) if args.json else
+              f"unreadable history: {pc.line(str(error))}\n{advice}")
+        return 3
+    failures = getattr(messages, "raw_scan", ((), ()))[1] if getattr(args, "epoch", False) else ()
+    unreadable = [str(path) for path, _, _ in failures]
+    if unreadable:
+        print(json.dumps({"request_id": rid, "state": "unreadable", "rescind": None, "files": unreadable,
+                          "advice": advice}) if args.json else
+              "unreadable history: " + ", ".join(pc.line(path) for path in unreadable) + "\n" + advice)
+        return 3
     row = _thread_row_for(store, agent, rid, messages)
     if row is None:
         if args.json:
@@ -2870,7 +2891,7 @@ def cmd_check(args: argparse.Namespace) -> int:
     exit_code = 0
     if getattr(args, "epoch", False):
         details: dict = {}
-        epoch_state, cur_epoch, exit_code = _epoch_verdict(store, rid, agent, details)
+        epoch_state, cur_epoch, exit_code = _epoch_verdict(store, rid, agent, details, history=messages)
         epoch_obj = {"state": epoch_state, "current_epoch": cur_epoch}
         if exit_code == 3 and details.get("shared"):
             issue = "has no stamp" if epoch_state == "unknown-pre-epoch" else "is from before the barrier"
@@ -19799,7 +19820,7 @@ def build_parser() -> argparse.ArgumentParser:
                       help="request_id to check.")
     pchk.add_argument("--epoch", action="store_true",
                       help="Also check the global epoch (#19): exit 3 if the "
-                           "request predates the latest barrier (stale / "
+                           "request predates the latest barrier or message history is unreadable or invalid (stale / "
                            "previous-epoch / pre-epoch). Run before irreversible "
                            "actions after an epoch boundary.")
     pchk.add_argument("--gates", action="store_true",
