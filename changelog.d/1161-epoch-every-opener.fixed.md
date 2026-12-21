@@ -1,1 +1,1 @@
-- **Check every relevant question when checking an epoch (#1161).** If questions share an ID and any is from an earlier epoch, the check stops even for a current question under that ID. Re-ask the current question with a fresh request ID.
+- **Check every relevant question when checking an epoch (#1161).** If questions share an ID and any is from an earlier epoch, the check stops even for a current question under that ID. The refusal explains why; re-ask the current question with a fresh request ID.

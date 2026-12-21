@@ -2770,7 +2770,7 @@ def cmd_rescind(args: argparse.Namespace) -> int:
 _EPOCH_ABSENT = object()  # sentinel: opener has NO epoch_at_send key (pre-0.16)
 
 
-def _epoch_verdict(store: Store, rid: str, agent: str) -> tuple[str, str | None, int]:
+def _epoch_verdict(store: Store, rid: str, agent: str, details: dict | None = None) -> tuple[str, str | None, int]:
     """The epoch dimension of `check --epoch` (#19 Phase A, B1).
 
     Returns ``(epoch_state, current_epoch_id, exit_code)``:
@@ -2790,6 +2790,16 @@ def _epoch_verdict(store: Store, rid: str, agent: str) -> tuple[str, str | None,
                if m.kind in OPENER_KINDS and (m.meta or {}).get("request_id") == rid]
     relevant = [m for m in openers if m.sender == agent or m.recipient == agent] or openers
     epochs = [(m.meta or {}).get("epoch_at_send", _EPOCH_ABSENT) for m in relevant]
+    if details is not None and len(relevant) > 1:
+        first = relevant[0]
+        broadcast = (first.meta or {}).get("broadcast_id")
+        same_broadcast = bool(broadcast) and all(
+            m.sender == first.sender and m.kind == first.kind and m.subject == first.subject and m.body == first.body
+            and (m.meta or {}).get("broadcast_id") == broadcast
+            and (m.meta or {}).get("audience_resolved") == (first.meta or {}).get("audience_resolved")
+            for m in relevant
+        ) and len({m.recipient for m in relevant}) == len(relevant)
+        details["shared"] = not same_broadcast or any(e != epochs[0] for e in epochs[1:])
     if not epochs or any(ea is _EPOCH_ABSENT for ea in epochs):
         return "unknown-pre-epoch", current, 3
     if all(ea == current for ea in epochs):
@@ -2856,10 +2866,16 @@ def cmd_check(args: argparse.Namespace) -> int:
     # epoch dimension is reported in the additive "epoch" object and can drive
     # exit 3 on its own (data-model §4).
     epoch_obj = None
+    epoch_reason = None
     exit_code = 0
     if getattr(args, "epoch", False):
-        epoch_state, cur_epoch, exit_code = _epoch_verdict(store, rid, agent)
+        details: dict = {}
+        epoch_state, cur_epoch, exit_code = _epoch_verdict(store, rid, agent, details)
         epoch_obj = {"state": epoch_state, "current_epoch": cur_epoch}
+        if exit_code == 3 and details.get("shared"):
+            issue = "has no stamp" if epoch_state == "unknown-pre-epoch" else "is from before the barrier"
+            epoch_reason = (f"Another question under this request ID {issue}; "
+                            "re-ask the current question under a fresh request ID.")
     gate_obj = None
     if getattr(args, "gates", False):
         gate_obj = gate_mod.check_gates(store.root)
@@ -2869,6 +2885,8 @@ def cmd_check(args: argparse.Namespace) -> int:
         out = {"request_id": rid, "state": "current", "rescind": None}
         if epoch_obj is not None:
             out["epoch"] = epoch_obj
+        if epoch_reason:
+            out["epoch_reason"] = epoch_reason
         if gate_obj is not None:
             out["gates"] = gate_obj
         print(json.dumps(out, indent=2))
@@ -2897,6 +2915,8 @@ def cmd_check(args: argparse.Namespace) -> int:
                   f"re-ask under the current barrier for irreversible actions.")
         elif epoch_obj is not None:
             print(f"  epoch: current ({epoch_obj['current_epoch'] or 'no barrier'})")
+        if epoch_reason:
+            print(f"  {epoch_reason}")
         if gate_obj is not None:
             print(f"  gates: {_gate_verdict_text(gate_obj)}")
             for warning in gate_obj.get("warnings", []):
