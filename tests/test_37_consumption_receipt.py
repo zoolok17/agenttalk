@@ -237,3 +237,37 @@ def test_closed_stderr_does_not_break_peek(team):
     assert result.returncode == 0
     assert b"hello" in result.stdout and b"Traceback" not in result.stdout
     assert team.cursor("beta") == before
+
+
+@pytest.mark.parametrize("verb", ["recv", "drain"])
+def test_closed_stderr_keeps_lead_loop_refusal(team, verb):
+    # Our Codex architect's P2: the managed lead-loop refusal wrote to stderr unguarded.
+    import os
+
+    message = team.send(sender="alpha", recipient="beta", body="hello")
+    team.set_managed_lead_loop("beta")
+    assert team.acquire_lead_loop_lease("beta", owner_pid=os.getpid())
+    before = team.cursor("beta")
+    windows_bash = Path(r"C:\Program Files\Git\bin\bash.exe")
+    bash = (str(windows_bash) if windows_bash.is_file() else None) if sys.platform == "win32" else shutil.which("bash")
+    if bash is None:
+        pytest.skip("bash is required to close stderr before Python starts")
+    result = subprocess.run(
+        [
+            bash,
+            "-c",
+            f'"$1" -m agenttalk --root "$2" {verb} --for beta --limit 1 2>&-',
+            "guard-test",
+            sys.executable,
+            str(team.root),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+        timeout=60,
+        env={k: v for k, v in os.environ.items() if k != "AGENTTALK_LEAD_LOOP_LEASE"},
+    )
+    assert result.returncode == 7
+    assert b"Traceback" not in result.stdout and b"hello" not in result.stdout
+    assert team.cursor("beta") == before
+    assert message.id != before

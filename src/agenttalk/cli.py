@@ -449,11 +449,14 @@ def _guard_lead_loop_consumer(store: Store, agent: str, *, verb: str) -> int | N
     if presented and presented == lease.get("lease_id"):
         return None  # the lease owner -> allowed
     owner_pid = lease.get("owner_pid")
-    sys.stderr.write(
-        f"agenttalk {verb}: refusing to consume {agent!r}'s mailbox - it is owned by a "
-        f"managed lead-loop controller (PID {owner_pid}) that consumes the bus in-process; "
-        f"an external {verb} would race/lose records. Use read-only sync/threads/status/check "
-        f"to inspect, or set {_LEAD_LOOP_LEASE_ENV}=<lease_id> if you ARE the owner.\n")
+    try:
+        sys.stderr.write(
+            f"agenttalk {verb}: refusing to consume {agent!r}'s mailbox - it is owned by a "
+            f"managed lead-loop controller (PID {owner_pid}) that consumes the bus in-process; "
+            f"an external {verb} would race/lose records. Use read-only sync/threads/status/check "
+            f"to inspect, or set {_LEAD_LOOP_LEASE_ENV}=<lease_id> if you ARE the owner.\n")
+    except (AttributeError, OSError, ValueError):
+        pass  # The refusal and its exit code must not depend on a usable stderr.
     return _LEAD_LOOP_GUARD_EXIT
 
 
