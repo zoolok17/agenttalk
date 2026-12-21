@@ -33,6 +33,7 @@ from agenttalk import printed_commands as pc
 from agenttalk import supervisor_lifecycle
 from agenttalk.store import (
     STORE_SCHEMA_CAPABILITIES,
+    PublicationOrderDamage,
     Store,
     StoreFenceError,
     _is_dead_letter_payload,
@@ -371,6 +372,9 @@ def _check_publication_order(store: Store) -> Check:
                 else:
                     changed = changed or not doubtful.issubset(final["messages"])
                     missing.intersection_update(final["messages"])
+    except PublicationOrderDamage as exc:
+        return Check(name=name, status="error", details=f"integrity check failed: {exc}",
+                     fix="investigate before writing; do not delete the sidecar/anchor blindly")
     except (OSError, ValueError) as exc:
         incomplete = f"at {store.dir}: {exc}"
     else:

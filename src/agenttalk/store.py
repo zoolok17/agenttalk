@@ -90,6 +90,10 @@ STORE_FENCE_ENV = "AGENTTALK_STORE_FENCE"
 STORE_FENCE_REPORT_ENV = "AGENTTALK_STORE_FENCE_REPORT"
 
 
+class PublicationOrderDamage(ValueError):
+    """A publication-order file contains permanently unreadable data."""
+
+
 class StoreFenceError(ValueError):
     """A store or folder outside ``AGENTTALK_STORE_FENCE`` was asked for."""
 
@@ -2767,6 +2771,9 @@ class Store:
             if anchor_path.exists():
                 try:
                     raw_anchor = json.loads(anchor_path.read_text(encoding="utf-8"))
+                except (UnicodeDecodeError, RecursionError) as exc:
+                    reason = "invalid UTF-8" if isinstance(exc, UnicodeDecodeError) else "JSON nested too deeply"
+                    raise PublicationOrderDamage(f"{anchor_path}: {reason}") from exc
                 except (OSError, json.JSONDecodeError) as exc:
                     raise ValueError(
                         "message publication order anchor is unreadable"
@@ -2774,6 +2781,9 @@ class Store:
                 anchor = self._validate_message_publication_order_anchor(raw_anchor)
             try:
                 raw_order = json.loads(order_path.read_text(encoding="utf-8"))
+            except (UnicodeDecodeError, RecursionError) as exc:
+                reason = "invalid UTF-8" if isinstance(exc, UnicodeDecodeError) else "JSON nested too deeply"
+                raise PublicationOrderDamage(f"{order_path}: {reason}") from exc
             except (OSError, json.JSONDecodeError) as exc:
                 raise ValueError(
                     "message publication order sidecar is unreadable"
