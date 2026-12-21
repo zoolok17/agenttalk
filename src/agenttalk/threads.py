@@ -41,6 +41,7 @@ from agenttalk.gates import TERMINAL_RESPONSE_STATUSES, task_response_is_termina
 from agenttalk.store import (
     CONTROL_KINDS,
     Message,
+    NOT_ANSWER_KINDS,
     OPENER_KINDS,
     Store,
     _ID_RE,
@@ -63,7 +64,8 @@ from agenttalk.store import (
 #                                       bounces it back to the reviewer — a
 #                                       ping-pong, not a single response)
 #   proposal       -> proposal-response (accepted/rejected/countered all close)
-#   question       -> message/note      (the first answer closes it)
+#   question       -> message/note      (the first answer closes it; a new
+#                                       request sent back does not)
 #   task           -> task-response     (declined/done or verdict without status close;
 #                                        accepted keeps
 #                                        the ball on the assignee - they still
@@ -112,8 +114,8 @@ def _classify_event(opener_kind: str, m: Message, requester: str, responder: str
                 return ("terminal", None)    # declined / done or answered, including FIX
         return None
     if opener_kind == "question":
-        # A question is open-ended: ANY non-control response from the asked
-        # party closes it, regardless of kind. (0.12.0 — fixes the
+        # A question is open-ended: any response from the asked party closes
+        # it, except a new request sent back (#1165). (0.12.0 — fixes the
         # production case where a `review-result` was the real answer to a
         # broadcast question but a strict message/note check left it owed.)
         if (
@@ -121,7 +123,7 @@ def _classify_event(opener_kind: str, m: Message, requester: str, responder: str
             and meta.get("status") not in TERMINAL_RESPONSE_STATUSES[m.kind]
         ):
             return None
-        if m.kind not in CONTROL_KINDS and m.sender == responder and m.recipient == requester:
+        if m.kind not in NOT_ANSWER_KINDS and m.sender == responder and m.recipient == requester:
             return ("terminal", None)
         return None
     return None
@@ -611,12 +613,12 @@ def _broadcast_responses(group: list[Message], openers: list[Message]) -> tuple[
     for m in group:  # id-sorted (chronological): a later reply overwrites earlier
         if m.id <= latest_openers.get(m.sender, first_opener_id):
             continue
-        # A broadcast question is open-ended: any non-control reply from a
-        # member counts as that member responding (e.g. a review-result).
+        # A broadcast question is open-ended: any reply from a member counts as
+        # that member responding (e.g. a review-result), a new request does not (#1165).
         # A rescind is an event ABOUT the thread, not a response on it —
         # without this exclusion a (forged/odd) member rescind would count
         # as that member answering.
-        if (m.kind not in CONTROL_KINDS and m.kind != "rescind"
+        if (m.kind not in NOT_ANSWER_KINDS and m.kind != "rescind"
                 and m.sender in audience and m.recipient == sender):
             responded.add(m.sender)
             # NA closes like any answer; the label (#15) lets the broadcaster
@@ -694,8 +696,8 @@ def _derive_broadcast(
 
     ``openers`` are the per-recipient copies the broadcaster fanned out
     (same sender, distinct recipients, all carrying ``meta.audience``).
-    A response is any non-control message from an audience member back to
-    the broadcaster echoing ``rid``. ``forced_closed`` (the agent
+    A response is any message from an audience member back to the broadcaster
+    echoing ``rid``, except ``NOT_ANSWER_KINDS``. ``forced_closed`` (the agent
     explicitly ack'd the thread) overrides the computed state to
     ``closed``. Returns ``None`` if ``agent`` is neither the broadcaster
     nor an audience member. ``task_replay`` (a task broadcast's sender row,

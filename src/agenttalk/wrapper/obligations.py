@@ -31,6 +31,7 @@ from agenttalk.interpreter_path import launch_path
 from agenttalk.store import (
     CONTROL_KINDS,
     LOCK_WAIT_UNTIL_ENV,
+    NOT_ANSWER_KINDS,
     OPENER_KINDS,
     PROC_DEAD,
     LockContention,
@@ -7288,7 +7289,7 @@ class DetectionCommitGate:
                         and message_row.get("correlation_id") == bid
                         and message_row.get("sender") == member
                         and message_row.get("recipient") == requester
-                        and message_row.get("kind") not in CONTROL_KINDS
+                        and message_row.get("kind") not in NOT_ANSWER_KINDS
                         and message_row.get("operation_payload_valid") is True
                         and isinstance(nonce, str)
                         and isinstance(reservations.get(nonce), dict)

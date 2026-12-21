@@ -3450,6 +3450,35 @@ def test_any_broadcast_policy_closes_member_and_records_late_reply(
     )
 
 
+@pytest.mark.parametrize("kind", ["question", "proposal"])
+def test_a_question_sent_back_does_not_answer_a_gated_group_question(tmp_path: Path, kind: str) -> None:
+    """#1165: the member still owes its answer, and the quorum does not count it and excuse another member."""
+    store = _store(tmp_path)
+    members = ["beta", "gamma", "lead"]
+    for member in members:
+        _broadcast_question(store, member, broadcast_id="b-back", members=members, policy="quorum", quorum=2)
+    gates = {
+        member: _gate(store, agent=member, fence=f"wrapper-{member}", policy_agents=(member, *members))
+        for member in members
+    }
+    records = {member: _record(store, agent=member) for member in members}
+    waiting = gates["lead"].admit_or_finalize(records["lead"]).state
+
+    def answer(member: str, *options: str) -> None:
+        admitted = gates[member].admit_or_finalize(records[member])
+        permit = gates[member].reserve_dispatch(admitted, purpose="initial")
+        owed = gates[member].dispatch_record(records[member], permit)["owed_action"]
+        Path(owed["draft_path"]).write_text("text", encoding="utf-8")
+        assert cli.main(["--root", str(tmp_path), *owed["argv"][3:], *options, "--quiet"]) == 0
+
+    answer("beta", "--kind", kind, "--meta", "request_id=b-back")
+    assert store.valid_messages()[-1].kind == kind
+    answer("gamma")
+    gates["gamma"].finalize(records["gamma"], gates["gamma"].resolve(records["gamma"]))
+    assert gates["beta"].resolve(records["beta"]).state != ResolverState.SATISFIED
+    assert gates["lead"].resolve(records["lead"]).state == waiting
+
+
 def test_quorum_closes_all_nonresponders_and_excludes_delivery_failed(
     tmp_path: Path,
 ) -> None:
@@ -8678,7 +8707,6 @@ def test_landed_response_closes_review_needs_info_continuation(
         ("review-request", "review-result", "approved"),
         ("proposal", "proposal-response", "accepted"),
         ("question", "message", None),
-        ("question", "question", None),
     ],
 )
 def test_landed_response_uses_protocol_terminal_transition(
@@ -8713,6 +8741,42 @@ def test_landed_response_uses_protocol_terminal_transition(
     assert result.proof is not None
     assert result.proof.evidence_id == response.id
     assert result.proof.response_kind == response_kind
+
+
+@pytest.mark.parametrize(
+    ("sent", "clean", "finished"),
+    [
+        ("message", True, True),
+        ("message", False, True),
+        ("question", True, True),
+        ("question", False, False),
+    ],
+)
+def test_a_question_sent_back_finishes_a_clean_turn_but_not_a_failed_one(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    sent: str,
+    clean: bool,
+    finished: bool,
+) -> None:
+    """#1165: only an answer proves that a failed turn did its work, so after a question back it is tried again."""
+    store = _store(tmp_path)
+    monkeypatch.delenv("AGENTTALK_COMMIT_GATE_POLICY", raising=False)
+    gate = DetectionCommitGate.from_environment(store, "beta", fence="wrapper-1")
+    inbound = _question(store)
+
+    def drive(record: dict) -> loop.DriveOutcome:
+        meta = {"request_id": "q-1", "in_reply_to": record["id"]}
+        store.send(sender="beta", recipient="alpha", kind=sent, body="text", meta=meta)
+        if clean:
+            return loop.DriveOutcome(ok=True)
+        return loop.DriveOutcome(ok=False, failure_class=loop.CLASS_CONFIG_BLOCKED, summary="failed")
+
+    loop.run_loop(
+        store, "beta", drive, commit_gate=gate, clock=lambda: 0.0, sleep=lambda _delay: None, max_polls=1,
+        on_escalate=lambda _info: True,
+    )
+    assert store.cursor("beta") == (inbound.id if finished else "")
 
 
 @pytest.mark.parametrize("inbound_kind", ["message", "note"])

@@ -344,7 +344,7 @@ The bus accepts a fixed vocabulary of message kinds. Important kinds are:
 | Kind | Purpose |
 | --- | --- |
 | `message`, `note` | Generic communication or FYI |
-| `question` | Opens a tracked request; any non-control answer from the recipient closes it |
+| `question` | Opens a tracked request; any answer from the recipient closes it; a question, proposal, task or review request sent back does not |
 | `review-request` | Opens a review thread; expects `review-result` |
 | `review-result` | Review verdict; use `meta.status=approved`, `rejected`, or `needs-info` |
 | `proposal` | Concrete proposal; expects `proposal-response` |

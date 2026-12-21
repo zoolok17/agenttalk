@@ -433,7 +433,39 @@ def test_seeded_histories_keep_baseline_derivation():
     #   request 000014 counts as its answer, so b now owes "lead" that result.
     # - history 1125, seat "b", id B: b asked lead its own question (000012), and lead had never asked b; lead's
     #   task response 000015 is the answer, so b now owes that result.
-    # That any non-control message from the asked seat counts as an answer is the older rule, filed as #1165.
+    # #1165: a question, proposal, task or review request that the asked seat sends back is no longer taken as its
+    # answer. That changed 29 of the 9,000 derivations, 214, 755 and 2938 above among them. In each, a result was owed
+    # only because of such a message; now none is owed until a real answer comes. One line per case: history, lead,
+    # request id, and the message (its number) that was wrongly taken as the answer to the lead's question.
+    # 201, b, A: lead's task 07
+    # 214, lead, C: b's proposal 10
+    # 413, a, C: its own review-request 08
+    # 542, b, A: its own review-request 12
+    # 578, b, A: a's question 13
+    # 755, b, A: a's review-request 14, the #1234 case above: as a request sent back it is no answer
+    # 801, lead, C: b's question 05
+    # 843, b, C: a's question 07
+    # 927, a, B: b's question 11
+    # 1117, b, B: its own question 10
+    # 1176, b, C: a's proposal 07
+    # 1191, b, A: its own question 02
+    # 1213, a, C: lead's task 08
+    # 1397, lead, C: a's task 15
+    # 1426, lead, C: a's task 01
+    # 1946, lead, A: its own proposal 09
+    # 2061, lead, A: a's task 12
+    # 2105, b, B: a's question 14
+    # 2139, b, C: lead's review-request 15
+    # 2187, lead, A: its own proposal 02
+    # 2236, a, B: lead's review-request 07
+    # 2292, a, A: b's task 08
+    # 2310, a, C: b's review-request 03
+    # 2539, lead, A: b's review-request 07
+    # 2550, a, A: b's proposal 10
+    # 2687, a, B: lead's review-request 01
+    # 2938, a, A: lead's question 10; now the real answer 05 counts
+    # 2955, lead, A: b's task 05
+    # 2966, b, A: a's question 11
     rng = random.Random(1022)  # noqa: S311 - reproducible test histories
     digest = hashlib.sha256()
     for _ in range(3000):
@@ -463,4 +495,4 @@ def test_seeded_histories_keep_baseline_derivation():
         for lead in ["lead", "a", "b"]:
             result = [vars(ob) for ob in relay.derive(messages, lead)]
             digest.update(json.dumps(result, sort_keys=True, separators=(",", ":")).encode())
-    assert digest.hexdigest() == "615589be314d6c3fa4c008e80531dc03414c598ad2e618d8e53d05f07cf4cd63"
+    assert digest.hexdigest() == "e37616c1759dffaa71781bafbe3c2d23090dad2f33342b0dfebfe156e9b337af"

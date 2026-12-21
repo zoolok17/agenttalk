@@ -1206,8 +1206,8 @@ KIND_SUPPORT_FLOOR = {
 # can show them for audit), but `agenttalk wait` does not return them
 # as a reply and `agenttalk recv` filters them out of the default view.
 # #164: `progress` joins `composing` here for the SAME structural reason
-# (threads.py's question-opener rule closes a thread on ANY non-control
-# response) — a progress note addressed back to a question's asker must
+# (threads.py's question-opener rule closes a thread on almost any
+# response, see NOT_ANSWER_KINDS) — a progress note addressed back to a question's asker must
 # never be misread as the terminal answer.
 CONTROL_KINDS = frozenset({"composing", "progress"})
 
@@ -1216,6 +1216,9 @@ CONTROL_KINDS = frozenset({"composing", "progress"})
 # (`validate_rescind`) — store.py cannot import threads.py (threads
 # imports store), so the constant lives here and threads re-exports it.
 OPENER_KINDS = frozenset({"review-request", "question", "proposal", "task"})
+
+# Kinds that never answer a question: a new request sent back leaves its asker waiting (#1165).
+NOT_ANSWER_KINDS = CONTROL_KINDS | OPENER_KINDS
 
 # Reply-in-flight marker entries older than this are ignored by readers.
 # Deliberately equal to the wait loop's cumulative composing-extension cap
