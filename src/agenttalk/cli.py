@@ -1619,20 +1619,31 @@ def _maybe_auto_compact(store: Store, *, now_epoch: float) -> None:
         keep_count = _keep_count_setting(cc["keep_count"])
         if keep_count is None:  # an unusable saved count keeps everything
             return
-        res = _run_compaction(store, cfg, keep_count=keep_count,
-                              keep_age_days=float(cc["keep_age_days"]),
-                              dry_run=False)
+        try:
+            res = _run_compaction(store, cfg, keep_count=keep_count,
+                                  keep_age_days=float(cc["keep_age_days"]),
+                                  dry_run=False)
+        except store_mod.CompactMoveError as exc:
+            detail = exc.error.strerror or str(exc.error) or type(exc.error).__name__
+            res = {"archived": exc.records,
+                   "reason": f"could not move {pc.line(exc.source.name)}: {pc.line(detail)}."}
         if res["reason"]:
             sys.stderr.write(f"agenttalk: auto-compacted {len(res['archived'])} message(s); {res['reason']}\n")
-            if not stamp_path.exists():
-                store.write_compact_stamp({})
-            os.utime(stamp_path, (now_epoch, now_epoch))
+            try:
+                if not stamp_path.exists():
+                    store.write_compact_stamp({})
+                os.utime(stamp_path, (now_epoch, now_epoch))
+            except OSError:
+                sys.stderr.write("agenttalk: could not set the automatic cleanup wait; it may retry immediately.\n")
         elif res["archived"]:
             sys.stderr.write(
                 f"agenttalk: auto-compacted {len(res['archived'])} message(s) "
                 f"to archived/compacted/ (capped by {res['capped_by']}).\n")
-    except Exception:  # noqa: BLE001 — compaction must never break a wait
-        return
+    except Exception as exc:  # noqa: BLE001 — compaction must never break a wait
+        try:
+            sys.stderr.write(f"agenttalk: automatic cleanup failed unexpectedly ({type(exc).__name__}).\n")
+        except Exception:  # noqa: BLE001, S110 — stderr itself can be unavailable
+            pass
 
 
 def cmd_compact(args: argparse.Namespace) -> int:
@@ -1653,8 +1664,11 @@ def cmd_compact(args: argparse.Namespace) -> int:
         return 2
     keep_age = (args.keep_age_days if args.keep_age_days is not None
                 else float(cc["keep_age_days"]))
-    res = _run_compaction(store, cfg, keep_count=keep_count,
-                          keep_age_days=keep_age, dry_run=args.dry_run)
+    try:
+        res = _run_compaction(store, cfg, keep_count=keep_count,
+                              keep_age_days=keep_age, dry_run=args.dry_run)
+    except store_mod.CompactMoveError as exc:
+        raise exc.error from exc
     # A stopped manual run permits retry; a completed one starts the interval.
     if not args.dry_run and res["reason"]:
         _clear_compact_wait(store)

@@ -1620,6 +1620,16 @@ class _MessageReadSnapshot(list[Message]):
         self.raw_scan = (rows, failures)
 
 
+class CompactMoveError(OSError):
+    """A failed archive move, with the moves already completed in this run."""
+
+    def __init__(self, source: Path, error: OSError, records: list[dict]):
+        super().__init__(str(error))
+        self.source = source
+        self.error = error
+        self.records = records
+
+
 class Store:
     on_lock_wait: Callable[[], None] | None = None  # called after each lost part of a longer wait: a sign of life
 
@@ -8070,7 +8080,11 @@ class Store:
         while True:
             with self._operation_turn("compaction batch"), self._message_publication_lock():
                 floor = floor_fn()
-                part = self.archive_messages_below(floor, limit=batch_size)
+                try:
+                    part = self.archive_messages_below(floor, limit=batch_size)
+                except CompactMoveError as exc:
+                    exc.records = records + exc.records
+                    raise
             records.extend(part)
             if len(part) < batch_size:
                 return floor, records
@@ -8121,7 +8135,10 @@ class Store:
                     dst = self.compacted_dir / (
                         f"{src.name}.{_now_iso().replace(':', '-')}")
                     record["to"] = str(dst)
-                shutil.move(str(src), str(dst))
+                try:
+                    shutil.move(str(src), str(dst))
+                except OSError as exc:
+                    raise CompactMoveError(src, exc, records) from exc
             records.append(record)
         return records
 
