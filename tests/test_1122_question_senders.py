@@ -888,6 +888,66 @@ def test_the_command_for_work_does_not_depend_on_reading_the_history(tmp_path, m
     assert f"--from carol --to-request {RID} " in turn_commands(bus, "alice")[0]
 
 
+MIXED = {  # who asks or sends the work, in order; every work answer belongs to the sender of the work
+    "work, then two askers": ["alice work", "bob direct", "dave direct"],
+    "work, then two askers to the group": ["alice work", "bob group", "dave group"],
+    "a question, work, then another asker": ["alice direct", "alice work", "bob direct"],
+    "another asker first, then work and a question": ["bob direct", "alice work", "dave direct"],
+    "work, then its sender and another asker": ["alice work", "alice direct", "bob direct"],
+    "work from two senders, then two askers": ["bob work", "alice work", "bob direct", "dave direct"],
+    "answered work, then two askers": ["alice work", "carol answers", "bob direct", "dave direct"],
+}
+
+
+def mixed_history(bus, kind, history):
+    """The history; the id of the work that Carol answers is returned."""
+    work = None
+    for sender, what in map(str.split, history):
+        if what == "answers":
+            answer_work(bus, kind, f"--to-request {RID}")
+        elif what == "work":
+            work = bus.send(sender=sender, recipient="carol", kind=kind, body="work", meta={"request_id": RID}).id
+        else:
+            ask(bus, sender, what)
+    return work
+
+
+@pytest.mark.parametrize("history", MIXED.values(), ids=MIXED)
+@pytest.mark.parametrize("kind", WORK)
+def test_the_answer_to_work_goes_to_its_sender_when_several_seats_ask_too(tmp_path, kind, history):
+    bus = setup_four(tmp_path)
+    work = mixed_history(bus, kind, history)
+    answer_work(bus, kind, f"--to-request {RID}")
+    reply = bus.valid_messages()[-1]
+    assert (reply.recipient, reply.meta["in_reply_to"]) == ("alice", work)
+
+
+@pytest.mark.parametrize("kind", WORK)
+@pytest.mark.parametrize("history", MIXED.values(), ids=MIXED)
+def test_an_ordinary_answer_beside_work_goes_to_the_latest_asker(tmp_path, kind, history):
+    bus = setup_four(tmp_path)
+    mixed_history(bus, kind, history)
+    assert answer(bus).recipient == history[-1].split()[0]
+
+
+def test_an_answer_to_other_work_than_was_sent_follows_the_question_rule(tmp_path):
+    bus = setup_four(tmp_path)
+    mixed_history(bus, "proposal", ["alice work", "bob direct", "dave direct"])
+    answer_work(bus, "task", f"--to-request {RID}")
+    assert bus.valid_messages()[-1].recipient == "dave"
+
+
+def test_a_dashboard_answer_to_a_proposal_goes_to_its_sender_when_several_seats_ask_too(tmp_path):
+    bus = setup_four(tmp_path)
+    bus.set_role("carol", "lead")
+    mixed_history(bus, "proposal", ["alice work", "bob direct", "dave direct"])
+    for extra, receiver in [({"reply_kind": "proposal-response", "status": "accepted"}, "alice"), ({}, "dave")]:
+        intent = bus.write_intent("reply", {"to_request": RID, "body": "answer", **extra})
+        intents.drain_intents(bus, pid=123, max_per_tick=1)
+        assert bus.read_intent(intent["intent_id"])["state"] == "applied"
+        assert bus.valid_messages()[-1].recipient == receiver
+
+
 def rescind(bus, sender, capsys):
     """Run ``rescind`` as ``sender``: the exit code, the seats that got a message, and what was said on stderr."""
     before = len(bus.valid_messages())
@@ -961,6 +1021,18 @@ def relay_answer(bus, capsys, *extra, rid=RID, body="answer"):
     return code, [m.recipient for m in bus.valid_messages()[before:]], capsys.readouterr().err
 
 
+def newest_question(bus, sender):
+    return [m.id for m in bus.valid_messages() if m.kind == "question" and m.sender == sender][-1]
+
+
+def several(**askers):
+    """What ``relay_answer`` gives when these agents asked the operator under the request id."""
+    return 2, [], (
+        f"agenttalk relay operator-answer: {len(askers)} agents asked the operator under request id 'q-1122': "
+        + ", ".join(f"'{asker}' ({question})" for asker, question in sorted(askers.items()))
+        + "; answer one with: agenttalk relay operator-answer --to-request q-1122 --to-id <message id>.\n")
+
+
 def pending_askers(bus):
     return sorted(t.opener_sender for t in threads.pending_operator_questions(bus, bus.valid_messages()))
 
@@ -988,16 +1060,108 @@ def test_with_two_operator_questions_the_operator_chooses_one_by_its_message_id(
     for sender in ["alice", "bob"]:
         ask_the_operator(bus, sender, "carol")
         ids[sender] = bus.valid_messages()[-1].id
-    assert relay_answer(bus, capsys) == (2, [], (
-        "agenttalk relay operator-answer: 2 pending operator questions share request id 'q-1122': "
-        f"'alice' ({ids['alice']}), 'bob' ({ids['bob']}); "
-        "answer one with `relay operator-answer --to-request` and `--to-id <message id>`.\n"))
+    assert relay_answer(bus, capsys) == several(alice=ids["alice"], bob=ids["bob"])
     assert pending_askers(bus) == ["alice", "bob"]
     assert relay_answer(bus, capsys, "--to-id", ids[chosen]) == (0, [chosen], "")
     assert pending_askers(bus) == [other]
     code, sent, said = relay_answer(bus, capsys, "--to-id", ids[chosen])  # a repeat must not reach the other asker
     assert (code, sent) == (2, []) and "is not pending" in said
-    assert relay_answer(bus, capsys) == (0, [other], "")
+    assert relay_answer(bus, capsys) == several(**{chosen: "nothing pending", other: ids[other]})
+    assert relay_answer(bus, capsys, "--to-id", ids[other]) == (0, [other], "")
+
+
+@pytest.mark.parametrize("bob_asks", ["direct", "group"])
+def test_a_repeated_answer_does_not_go_to_a_seat_that_asked_the_operator_later(tmp_path, capsys, bob_asks):
+    """The command for Alice's answer, run again after Bob asked, must not give her answer to him."""
+    bus = setup_four(tmp_path)
+    ask_the_operator(bus, "alice", "carol")
+    assert relay_answer(bus, capsys) == (0, ["alice"], "")
+    if bob_asks == "group":  # a group question is answered with reply, but Bob asked the operator all the same
+        assert run(bus, "broadcast", "--from", "bob", "--all", "--kind", "question", "--meta", f"request_id={RID}",
+                   "--meta", "needs_operator=true", "-m", "question", "--quiet") == 0
+        ask_the_operator(bus, "alice", "carol")
+        assert relay_answer(bus, capsys) == several(alice=newest_question(bus, "alice"), bob="nothing pending")
+        return
+    ask_the_operator(bus, "bob", "carol")
+    assert relay_answer(bus, capsys) == several(alice="nothing pending", bob=newest_question(bus, "bob"))
+    assert pending_askers(bus) == ["bob"]
+    assert relay_answer(bus, capsys, "--to-id", newest_question(bus, "bob")) == (0, ["bob"], "")
+
+
+@pytest.mark.parametrize("answered", [True, False], ids=["answered", "still open"])
+@pytest.mark.parametrize("others", [[], ["bob"]], ids=["one asker", "two askers"])
+def test_the_message_id_must_be_the_askers_latest_question(tmp_path, capsys, answered, others):
+    """An answer to Alice's first question must not close the one she asked after it."""
+    bus = setup_four(tmp_path)
+    ask_the_operator(bus, "alice", "carol")
+    old = newest_question(bus, "alice")
+    if answered:
+        assert relay_answer(bus, capsys, "--to-id", old) == (0, ["alice"], "")
+    for sender in ["alice", *others]:
+        ask_the_operator(bus, sender, "carol")
+    new = newest_question(bus, "alice")
+    assert relay_answer(bus, capsys, "--to-id", old) == (2, [], (
+        f"agenttalk relay operator-answer: message '{old}' is not the latest question of 'alice' under request id "
+        f"'q-1122'; to answer the latest one: agenttalk relay operator-answer --to-request q-1122 --to-id {new}.\n"))
+    assert pending_askers(bus) == ["alice", *others]
+    assert relay_answer(bus, capsys, "--to-id", new) == (0, ["alice"], "")
+    assert pending_askers(bus) == others
+
+
+def test_one_asker_who_asks_again_is_answered_by_the_request_id(tmp_path, capsys):
+    bus = setup_four(tmp_path)
+    ask(bus, "bob", "direct")  # an ordinary question does not make Bob an asker of the operator
+    for _ in range(2):
+        ask_the_operator(bus, "alice", "carol")
+        assert relay_answer(bus, capsys) == (0, ["alice"], "")
+        code, sent, said = relay_answer(bus, capsys)
+        assert (code, sent) == (2, []) and "is not pending" in said
+
+
+def fail_the_question_file(monkeypatch, bus, question, times):
+    """Make the file of ``question`` unreadable for the first ``times`` reads of the step that decides who gets the
+    operator's answer; the store then returns the other messages. The list of the failed reads is returned."""
+    path, read, failed = bus.messages_dir / f"{question}.json", Path.read_text, []
+
+    def read_text(self, *args, **kwargs):
+        caller = sys._getframe(1)
+        while caller and caller.f_code.co_name != "resolve_operator_answer_target":
+            caller = caller.f_back
+        if caller and self == path and len(failed) < times:
+            failed.append(self)
+            raise PermissionError(13, "the file is in use just now")
+        return read(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    return failed
+
+
+def unreadable(question):
+    return ("Cannot check which agents asked the operator because these files in .agenttalk/messages could not be "
+            f"read: {question}.json; no answer was sent. ")
+
+
+@pytest.mark.parametrize("extra", [False, True], ids=["request id", "message id"])
+@pytest.mark.parametrize("others", [["bob"], []], ids=["two askers", "one asker"])
+def test_no_operator_answer_is_sent_while_a_question_cannot_be_read(tmp_path, capsys, monkeypatch, others, extra):
+    bus = setup_four(tmp_path)
+    for sender in ["alice", *others, "alice"]:
+        ask_the_operator(bus, sender, "carol")
+    hidden, chosen = first_question(bus, "alice").id, newest_question(bus, "alice")
+    with monkeypatch.context() as patch:
+        failed = fail_the_question_file(patch, bus, hidden, times=1000)
+        code, sent, said = relay_answer(bus, capsys, *(["--to-id", chosen] if extra else []))
+    assert failed and (code, sent) == (2, [])
+    assert said.startswith(f"agenttalk relay operator-answer: {unreadable(hidden)}")
+    assert pending_askers(bus) == ["alice", *others]
+
+
+def test_a_question_file_that_is_in_use_for_a_moment_does_not_stop_the_answer(tmp_path, capsys, monkeypatch):
+    bus = setup_four(tmp_path)
+    ask_the_operator(bus, "alice", "carol")
+    failed = fail_the_question_file(monkeypatch, bus, newest_question(bus, "alice"), times=1)
+    assert relay_answer(bus, capsys) == (0, ["alice"], "")
+    assert failed
 
 
 def test_a_message_id_that_is_not_an_operator_question_is_refused(tmp_path, capsys):
@@ -1038,8 +1202,27 @@ def test_a_dashboard_answer_to_two_operator_questions_is_refused_with_both_asker
     for sender in ["alice", "bob"]:
         ask_the_operator(bus, sender, "carol")
     record = dashboard_answer(bus)
-    assert (record["state"], record["code"]) == ("denied", "several_pending")
+    assert (record["state"], record["code"]) == ("denied", "several_askers")
     assert all(f"{m.sender!r} ({m.id})" in record["error"] for m in bus.valid_messages())
+    assert pending_askers(bus) == ["alice", "bob"]
+    assert relay_answer(bus, capsys, "--to-id", newest_question(bus, "alice"), rid=RID) == (0, ["alice"], "")
+    record = dashboard_answer(bus)  # also when only Bob's question is left
+    assert (record["state"], record["code"]) == ("denied", "several_askers")
+    assert f"'alice' (nothing pending), 'bob' ({newest_question(bus, 'bob')})" in record["error"]
+
+
+def test_a_dashboard_answer_says_that_a_question_cannot_be_read(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys.modules[__name__], "RID", "esc-1122")
+    bus = setup_four(tmp_path)
+    bus.set_role("carol", "lead")
+    for sender in ["alice", "bob"]:
+        ask_the_operator(bus, sender, "carol")
+    hidden = newest_question(bus, "alice")
+    with monkeypatch.context() as patch:
+        fail_the_question_file(patch, bus, hidden, times=1000)
+        record = dashboard_answer(bus)
+    assert (record["state"], record["code"]) == ("denied", "unreadable_history")
+    assert record["error"].startswith(unreadable(hidden))
     assert pending_askers(bus) == ["alice", "bob"]
 
 

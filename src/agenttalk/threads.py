@@ -33,13 +33,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import time
 
+from agenttalk import printed_commands as pc
 from agenttalk.gates import TERMINAL_RESPONSE_STATUSES, task_response_is_terminal
 from agenttalk.store import (
     CONTROL_KINDS,
     Message,
     OPENER_KINDS,
     Store,
+    _id_datetime,
+    _unread_refusal,
 )
 
 # OPENER_KINDS — kinds that OPEN a trackable thread, mapped to the
@@ -395,10 +399,20 @@ def resolve_operator_answer_target(store, actor: str, request_id: str, *, to_id:
     and read-only action annotations. It deliberately uses validated messages
     only, and each fail-closed predicate returns a distinct denial code.
 
-    Several seats may ask under one request_id (#1122): the answer goes to the one whose operator question is
-    pending. With several pending, ``to_id`` (a message from the asker) or ``asker`` picks one, else it is refused.
+    Several seats may ask under one request_id (#1122). Once a second seat has asked the operator, the request id
+    alone is refused, also when one question is left: a repeated command would give that seat the first one's answer.
+    ``to_id`` (the asker's latest question) or ``asker`` names whom to answer.
     """
-    messages = store.valid_messages()
+    for wait in (0.05, 0.05, 0):  # a file that is in use can often be read a moment later
+        messages = store.valid_messages()
+        unread = [path.stem for path, _, reason in getattr(messages, "raw_scan", ((), ()))[1]
+                  if reason.startswith("cannot read file:") and _id_datetime(path.stem) is not None]
+        if not unread:
+            break
+        time.sleep(wait)
+    else:
+        return OperatorAnswerResolution(False, denial_code="unreadable_history", detail=_unread_refusal(
+            "which agents asked the operator", unread, "no answer was sent", answer=True).rstrip("."))
     rows = [t for t in derive_threads(messages, agent=actor, cursor="", closed_rids=set())
             if t.request_id == request_id]
     if not rows:
@@ -413,16 +427,23 @@ def resolve_operator_answer_target(store, actor: str, request_id: str, *, to_id:
             return OperatorAnswerResolution(False, denial_code="unknown_message", detail=(
                 f"message {to_id!r} is not from an asker of request id {request_id!r}"))
     results = [(t, _operator_answer_for_row(store, actor, messages, t)) for t in rows]
-    pending = [(t, r) for t, r in results if r.ok]
-    if len(pending) > 1:
-        pending = [(t, r) for t, r in pending if t.opener_sender == asker] or pending
-    if len(pending) > 1:
-        askers = ", ".join(f"{t.opener_sender!r} ({_operator_opener_for(messages, t).id})" for t, _ in pending)
-        return OperatorAnswerResolution(False, denial_code="several_pending", detail=(
-            f"{len(pending)} pending operator questions share request id {request_id!r}: {askers}; answer one with "
-            "`relay operator-answer --to-request` and `--to-id <message id>`"))
+    pending = {t.opener_sender: r for t, r in results if r.ok}
+    latest = {t.opener_sender: _operator_opener_for(messages[::-1], t).id for t, r in results if r.ok}
+    command = "agenttalk relay operator-answer --to-request {r} --to-id "
+    if to_id is not None and latest and to_id not in latest.values():
+        (sender, current), = latest.items()
+        return OperatorAnswerResolution(False, denial_code="not_latest_question", detail=(
+            f"message {to_id!r} is not the latest question of {sender!r} under request id {request_id!r}; to answer "
+            f"the latest one: {pc.cmd(command + '{m}', r=request_id, m=current)}"))
+    askers = {m.sender for m in messages if (m.meta or {}).get("request_id") == request_id
+              and m.recipient == actor and m.kind in OPENER_KINDS and _needs_operator(m)}
+    if pending and len(askers) > 1 and to_id is None and asker is None:
+        named = ", ".join(f"{sender!r} ({latest.get(sender, 'nothing pending')})" for sender in sorted(askers))
+        return OperatorAnswerResolution(False, denial_code="several_askers", detail=(
+            f"{len(askers)} agents asked the operator under request id {request_id!r}: {named}; answer one with: "
+            f"{pc.cmd(command + '<message id>', r=request_id)}"))
     if pending:
-        return pending[0][1]
+        return pending.get(asker) or next(iter(pending.values()))
     return next((r for _, r in results if r.denial_code not in ("not_found", "not_operator")), results[0][1])
 
 
@@ -739,8 +760,15 @@ def _replay_step(opener: Message, m: Message, requester: str, responder: str, ba
     return False, ball, terminal
 
 
-def reply_anchor(messages: list[Message], agent: str, request_id: str) -> Message | None:
+# A response kind -> the opener kind it answers.
+RESPONSE_TO_OPENER = {"review-result": "review-request", "proposal-response": "proposal", "task-response": "task"}
+
+
+def reply_anchor(messages: list[Message], agent: str, request_id: str, *, kind: str | None = None) -> Message | None:
     """Select the received message that most recently handed this seat the move.
+
+    When several seats asked questions under the id, an answer goes to the latest asker; but a reply whose ``kind``
+    answers work goes to the latest work of that kind sent to this seat (#1122).
 
     The input must be the validated history. Broadcast members answer their newest
     received message from the broadcaster. Superseded requests and threads without
@@ -755,6 +783,9 @@ def reply_anchor(messages: list[Message], agent: str, request_id: str) -> Messag
         m.sender for m in group if m.kind == "question" and ((m.meta or {}).get("broadcast_id") or m.recipient == agent)
     }
     if len(broadcasters) > 1:
+        work = [m for m in matches if m.kind == RESPONSE_TO_OPENER.get(kind)]
+        if work:
+            return work[-1]
         received = [m for m in matches if m.kind == "question" and m.sender in broadcasters]
         if received:
             sender = received[-1].sender

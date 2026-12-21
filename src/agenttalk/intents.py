@@ -268,9 +268,9 @@ def _roster(store: Store) -> tuple[list[str], dict, dict]:
             cfg.get("groups") or {})
 
 
-def resolve_reply_anchor(store: Store, actor: str, request_id: str):
+def resolve_reply_anchor(store: Store, actor: str, request_id: str, *, kind: str | None = None):
     """Select the current obligation using the same rule as reply --to-request."""
-    return th.reply_anchor(store.valid_messages(), actor, request_id)
+    return th.reply_anchor(store.valid_messages(), actor, request_id, kind=kind)
 
 
 def _safe_prefixed_id(value: object, prefix: str) -> bool:
@@ -356,7 +356,7 @@ def _resolve_plan_semantics(store: Store, actor: str, record: dict) -> dict:
         recipients = [target]
     elif kind == "reply":
         rid = payload.get("to_request") or ""
-        anchor = resolve_reply_anchor(store, actor, rid)
+        anchor = resolve_reply_anchor(store, actor, rid, kind=payload.get("reply_kind"))
         if anchor is None:
             raise IntentDenied(
                 "reply_anchor_not_found",
@@ -807,7 +807,7 @@ def _resolve_answer_actor(store: Store, request_id: str) -> str | None:
         operator = None
     if operator:
         resolved = th.resolve_operator_answer_target(store, operator, request_id)
-        if resolved.ok or resolved.denial_code != "not_found":
+        if resolved.ok or resolved.denial_code not in ("not_found", "unreadable_history"):
             return operator
     return resolve_web_actor(store)
 

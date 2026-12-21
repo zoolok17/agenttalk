@@ -257,14 +257,6 @@ _AUTOGEN_REQUEST_ID_PREFIX = {
     "task": "tk-",
 }
 
-# A response kind -> the opener kind it is meant to correlate with. Used
-# only for the soft missing-request_id warning.
-_RESPONSE_TO_OPENER = {
-    "review-result": "review-request",
-    "proposal-response": "proposal",
-    "task-response": "task",
-}
-
 
 def _refuse_bad_work_tags(command: str, kind: str, meta: dict) -> int | None:
     """Refuse a malformed work-tag field (``work_item``, ``stage``, ...) before
@@ -389,7 +381,7 @@ def _warn_missing_request_id(kind: str, meta: dict) -> None:
     pre-correlation request that never had an id to echo. Covers both
     `review-result` and `proposal-response`.
     """
-    opener = _RESPONSE_TO_OPENER.get(kind)
+    opener = th.RESPONSE_TO_OPENER.get(kind)
     if opener is not None and "request_id" not in meta:
         sys.stderr.write(
             f"agenttalk: warning: {kind} has no request_id to correlate "
@@ -10925,7 +10917,7 @@ def _relay_operator_answer(store, sender: str, roster: list, args) -> int:
         elif code == "not_owed":
             sys.stderr.write(f"agenttalk relay operator-answer: {result.detail} - only the "
                              "addressed liaison relays its answer.\n")
-        elif code in ("self_answer", "several_pending", "unknown_message"):
+        elif code in ("self_answer", "several_askers", "unknown_message", "not_latest_question", "unreadable_history"):
             sys.stderr.write(f"agenttalk relay operator-answer: {result.detail}.\n")
         elif code == "operator_answer_lock_unavailable":
             sys.stderr.write("agenttalk relay operator-answer: could not acquire the operator "
@@ -14339,7 +14331,7 @@ def _resolve_reply_anchor(
             f"is addressed to {sender}."
         )
     if to_request:
-        anchor = th.reply_anchor(messages if messages is not None else inbox, sender, to_request)
+        anchor = th.reply_anchor(messages if messages is not None else inbox, sender, to_request, kind=args.kind)
         if anchor:
             return anchor, None
         return None, (
