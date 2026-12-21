@@ -73,6 +73,13 @@ from agenttalk.store import (
 ACTIONABLE_STATES = ("reply-waiting", "owed-inbound", "open-outbound")
 
 
+def answers_question(kind: str, status: object) -> bool:
+    """Whether a reply of this kind and status answers a question, direct or to a group (#1165). A new request sent back
+    does not; a typed response does only with a final status, so not a task ``accepted`` or a review ``needs-info``."""
+    return kind not in NOT_ANSWER_KINDS and (
+        kind not in TERMINAL_RESPONSE_STATUSES or status in TERMINAL_RESPONSE_STATUSES[kind])
+
+
 def _classify_event(opener_kind: str, m: Message, requester: str, responder: str, ball: str):
     """Classify a post-opener message as a thread *event*.
 
@@ -118,12 +125,7 @@ def _classify_event(opener_kind: str, m: Message, requester: str, responder: str
         # it, except a new request sent back (#1165). (0.12.0 — fixes the
         # production case where a `review-result` was the real answer to a
         # broadcast question but a strict message/note check left it owed.)
-        if (
-            m.kind in TERMINAL_RESPONSE_STATUSES
-            and meta.get("status") not in TERMINAL_RESPONSE_STATUSES[m.kind]
-        ):
-            return None
-        if m.kind not in NOT_ANSWER_KINDS and m.sender == responder and m.recipient == requester:
+        if answers_question(m.kind, meta.get("status")) and m.sender == responder and m.recipient == requester:
             return ("terminal", None)
         return None
     return None
@@ -614,11 +616,11 @@ def _broadcast_responses(group: list[Message], openers: list[Message]) -> tuple[
         if m.id <= latest_openers.get(m.sender, first_opener_id):
             continue
         # A broadcast question is open-ended: any reply from a member counts as
-        # that member responding (e.g. a review-result), a new request does not (#1165).
+        # that member responding (e.g. a final review-result), as for a direct question (#1165).
         # A rescind is an event ABOUT the thread, not a response on it —
         # without this exclusion a (forged/odd) member rescind would count
         # as that member answering.
-        if (m.kind not in NOT_ANSWER_KINDS and m.kind != "rescind"
+        if (answers_question(m.kind, (m.meta or {}).get("status")) and m.kind != "rescind"
                 and m.sender in audience and m.recipient == sender):
             responded.add(m.sender)
             # NA closes like any answer; the label (#15) lets the broadcaster
@@ -697,7 +699,7 @@ def _derive_broadcast(
     ``openers`` are the per-recipient copies the broadcaster fanned out
     (same sender, distinct recipients, all carrying ``meta.audience``).
     A response is any message from an audience member back to the broadcaster
-    echoing ``rid``, except ``NOT_ANSWER_KINDS``. ``forced_closed`` (the agent
+    echoing ``rid`` that ``answers_question``. ``forced_closed`` (the agent
     explicitly ack'd the thread) overrides the computed state to
     ``closed``. Returns ``None`` if ``agent`` is neither the broadcaster
     nor an audience member. ``task_replay`` (a task broadcast's sender row,

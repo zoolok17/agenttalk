@@ -3450,9 +3450,23 @@ def test_any_broadcast_policy_closes_member_and_records_late_reply(
     )
 
 
-@pytest.mark.parametrize("kind", ["question", "proposal"])
-def test_a_question_sent_back_does_not_answer_a_gated_group_question(tmp_path: Path, kind: str) -> None:
-    """#1165: the member still owes its answer, and the quorum does not count it and excuse another member."""
+@pytest.mark.parametrize("saved_by", ["this version", "an older version"])
+@pytest.mark.parametrize(
+    ("kind", "status", "answers"),
+    [
+        ("question", None, False),
+        ("proposal", None, False),
+        ("task-response", "accepted", False),
+        ("review-result", "needs-info", False),
+        ("task-response", "done", True),
+        ("review-result", "rejected", True),
+        ("message", None, True),
+    ],
+)
+def test_only_an_answer_counts_for_the_quorum_of_a_gated_group_question(
+    tmp_path: Path, kind: str, status: str | None, answers: bool, saved_by: str,
+) -> None:
+    """#1165: what is no final answer leaves its member owing one, and does not excuse another member."""
     store = _store(tmp_path)
     members = ["beta", "gamma", "lead"]
     for member in members:
@@ -3471,12 +3485,28 @@ def test_a_question_sent_back_does_not_answer_a_gated_group_question(tmp_path: P
         Path(owed["draft_path"]).write_text("text", encoding="utf-8")
         assert cli.main(["--root", str(tmp_path), *owed["argv"][3:], *options, "--quiet"]) == 0
 
-    answer("beta", "--kind", kind, "--meta", "request_id=b-back")
-    assert store.valid_messages()[-1].kind == kind
+    answer("beta", "--kind", kind, "--meta", "request_id=b-back", *(["--meta", f"status={status}"] if status else []))
+    sent = store.valid_messages()[-1]
+    assert (sent.sender, sent.kind) == ("beta", kind)
     answer("gamma")
+    if saved_by == "an older version":  # it kept no status with the messages it had recorded
+        ledger = json.loads(gates["lead"].path.read_text(encoding="utf-8"))
+        assert sent.id in ledger["messages"]
+        for row in ledger["messages"].values():
+            row.pop("status", None)
+        gates["lead"].path.write_text(json.dumps(ledger), encoding="utf-8")
     gates["gamma"].finalize(records["gamma"], gates["gamma"].resolve(records["gamma"]))
-    assert gates["beta"].resolve(records["beta"]).state != ResolverState.SATISFIED
-    assert gates["lead"].resolve(records["lead"]).state == waiting
+    assert (gates["beta"].resolve(records["beta"]).state == ResolverState.SATISFIED) is answers
+    excused = gates["lead"].resolve(records["lead"]).state
+    assert excused == (ResolverState.BROADCAST_POLICY_SATISFIED if answers else waiting)
+
+
+def test_the_ledger_keeps_the_status_of_a_response_from_its_first_reading(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    meta = {"request_id": "q-1", "status": "accepted"}
+    sent = store.send(sender="beta", recipient="alpha", kind="task-response", body="on it", meta=meta)
+    ledger = _gate(store)._index_messages(store.valid_messages())
+    assert ledger["messages"][sent.id]["status"] == "accepted"
 
 
 def test_quorum_closes_all_nonresponders_and_excludes_delivery_failed(

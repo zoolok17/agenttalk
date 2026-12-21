@@ -27,11 +27,11 @@ from typing import Callable
 
 from agenttalk import threads
 from agenttalk._atomic import write_text as _atomic_write_text
+from agenttalk.gates import TERMINAL_RESPONSE_STATUSES
 from agenttalk.interpreter_path import launch_path
 from agenttalk.store import (
     CONTROL_KINDS,
     LOCK_WAIT_UNTIL_ENV,
-    NOT_ANSWER_KINDS,
     OPENER_KINDS,
     PROC_DEAD,
     LockContention,
@@ -1879,10 +1879,14 @@ class DetectionCommitGate:
             ledger = self._load()
             changed = False
             for message in messages:
-                if message.id in ledger["messages"]:
+                meta = message.meta or {}
+                known = ledger["messages"].get(message.id)
+                if known is not None:
+                    if message.kind in TERMINAL_RESPONSE_STATUSES and "status" not in known:
+                        known["status"] = meta.get("status")  # recorded by a version that kept none (#1165)
+                        changed = True
                     continue
                 rid = _correlation(message.meta)
-                meta = message.meta or {}
                 related_inbounds = [
                     mid for mid, row in ledger["messages"].items()
                     if isinstance(row, dict)
@@ -1936,6 +1940,7 @@ class DetectionCommitGate:
                     "sequence": event["sequence"],
                     "correlation_id": rid,
                     "kind": message.kind,
+                    "status": meta.get("status"),
                     "sender": message.sender,
                     "recipient": message.recipient,
                     "in_reply_to": meta.get("in_reply_to"),
@@ -7289,7 +7294,7 @@ class DetectionCommitGate:
                         and message_row.get("correlation_id") == bid
                         and message_row.get("sender") == member
                         and message_row.get("recipient") == requester
-                        and message_row.get("kind") not in NOT_ANSWER_KINDS
+                        and threads.answers_question(message_row.get("kind"), message_row.get("status"))
                         and message_row.get("operation_payload_valid") is True
                         and isinstance(nonce, str)
                         and isinstance(reservations.get(nonce), dict)

@@ -1,5 +1,5 @@
 """#1165: a question stays open until the asked member answers it. A proposal, a question or other new work sent back
-under the same request id is not an answer; a message, a note or a typed response is."""
+under the same request id is not an answer; a message, a note or a typed response with a final status is."""
 
 import pytest
 
@@ -7,7 +7,9 @@ from agenttalk import lead_relay, threads
 from agenttalk.store import Store
 
 RID = "q-1165"
-SENT_BACK = ["question", "proposal", "review-request", "task"]
+SENT_BACK = [("question", None), ("proposal", None), ("review-request", None), ("task", None)]
+# Typed responses that promise more: the task was taken on, the review waits for information.
+NOT_FINAL = [("task-response", "accepted"), ("review-result", "needs-info")]
 ANSWERS = [
     ("message", None),
     ("note", None),
@@ -59,10 +61,10 @@ def asked(request, tmp_path):
 
 
 @pytest.mark.parametrize("how", ["direct", "group"])
-@pytest.mark.parametrize("kind", SENT_BACK)
-def test_what_is_sent_back_does_not_close_the_question(asked, kind, how):
+@pytest.mark.parametrize("kind, status", SENT_BACK + NOT_FINAL)
+def test_what_is_sent_back_does_not_close_the_question(asked, kind, status, how):
     bus, two = asked(how)
-    send(bus, "carol", "alice", kind)
+    send(bus, "carol", "alice", kind, **({"status": status} if status else {}))
     assert states(bus, "alice") == ["owed-inbound", "open-outbound"]
     assert threads.terminal_responses(bus.valid_messages(), "alice") == {}
     send(bus, "alice", "carol", "message")  # what alice says to it changes nothing either
@@ -87,14 +89,31 @@ def test_every_answering_kind_still_closes_the_question(asked, kind, status, how
     assert states(bus, "alice") == ["closed", "closed"]
 
 
-@pytest.mark.parametrize("kind", SENT_BACK)
-def test_a_new_question_after_the_answer_does_not_open_it_again(tmp_path, kind):
+@pytest.mark.parametrize("how", ["direct", "group"])
+@pytest.mark.parametrize("kind, status", SENT_BACK + NOT_FINAL)
+def test_what_is_sent_after_the_answer_does_not_open_the_question_again(tmp_path, kind, status, how):
     bus = setup_bus(tmp_path)
-    ask(bus, "alice", "direct")
+    ask(bus, "alice", how)
     answer = send(bus, "carol", "alice", "message")
-    send(bus, "carol", "alice", kind)
+    if how == "group":
+        answer = send(bus, "dave", "alice", "message")
+    send(bus, "carol", "alice", kind, **({"status": status} if status else {}))
     assert states(bus, "alice") == ["closed", "closed"]
     assert threads.terminal_responses(bus.valid_messages(), "alice")[RID][1].id == answer.id
+
+
+def test_a_member_who_only_accepted_is_not_counted_beside_real_answers(tmp_path):
+    """A group question is complete when everyone answered; before, the acceptance completed it."""
+    bus = setup_bus(tmp_path)
+    ask(bus, "alice", "group")
+    send(bus, "dave", "alice", "message")
+    send(bus, "carol", "alice", "task-response", status="accepted")
+    messages = bus.valid_messages()
+    [row] = threads.derive_threads(messages, agent="alice", cursor=messages[-1].id)
+    assert (row.state, row.responded, row.pending) == ("open-outbound", ["dave"], ["carol"])
+    done = send(bus, "carol", "alice", "task-response", status="done")
+    assert states(bus, "alice") == ["closed", "closed"]
+    assert threads.terminal_responses(bus.valid_messages(), "alice")[RID][1].id == done.id
 
 
 @pytest.mark.parametrize("kind", ["question", "proposal"])
