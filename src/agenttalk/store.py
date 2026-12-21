@@ -2291,6 +2291,7 @@ class Store:
                     except OSError:
                         marker_left = False
                     if marker_left:
+                        _remember_stranded_marker(lock, identity, owned_generation)
                         logger.warning(
                             "Could not release lock %s owned by PID %s; marker left behind", lock, os.getpid(),
                         )

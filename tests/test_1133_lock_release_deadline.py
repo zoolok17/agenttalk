@@ -13,6 +13,21 @@ from agenttalk import store as store_mod
 from agenttalk.store import LockContention, Store
 
 
+@pytest.fixture(autouse=True)
+def isolate_store_os(tmp_path, monkeypatch):
+    class StoreOS:
+        def __getattr__(self, name):
+            return getattr(os, name)
+
+    monkeypatch.setattr(store_mod, "os", StoreOS())
+    yield
+    with store_mod._STRANDED_MARKERS_LOCK:
+        entries = list(store_mod._STRANDED_MARKERS.values())
+    for path, _, generation in entries:
+        if tmp_path in path.parents:
+            store_mod._forget_stranded_marker(path, generation)
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows guard-open behavior")
 @pytest.mark.parametrize("refusal", ["read-only", "held-open"])
 def test_existing_guard_refusal_at_release_logs_marker_once(tmp_path, caplog, refusal):
@@ -113,6 +128,7 @@ def test_renamed_copy_warning_when_a_new_lock_appears(tmp_path, monkeypatch, cap
         with store._exclusive_lock(lock, timeout=0.05):
             monkeypatch.setattr(store_mod.os, "unlink", deny_copy)
     assert lock.read_text(encoding="utf-8") == "new owner"
+    assert store_mod._stranded_key(lock) not in store_mod._STRANDED_MARKERS
     assert len(caplog.records) == 1 and "this lock is released" in caplog.text
     assert "marker left behind" not in caplog.text
 
@@ -300,12 +316,17 @@ def test_removal_failure_logs_owner_and_still_raises(setup, monkeypatch, caplog)
     def denied(*args):
         raise PermissionError("simulated sharing violation")
 
-    with caplog.at_level(logging.WARNING), pytest.raises(OSError, match="could not release"):
+    with (
+        monkeypatch.context() as patch,
+        caplog.at_level(logging.WARNING),
+        pytest.raises(OSError, match="could not release"),
+    ):
         with store._exclusive_lock(lock, timeout=0.05):
-            monkeypatch.setattr(store_mod, "_unlink_if_same_file", denied)
+            patch.setattr(store_mod, "_unlink_if_same_file", denied)
     assert lock.exists() and str(lock) in caplog.text and str(os.getpid()) in caplog.text
     assert sum("marker left behind" in r.getMessage() for r in caplog.records) == 1
-    assert store_mod._stranded_key(lock) not in store_mod._STRANDED_MARKERS
+    assert store_mod._stranded_key(lock) in store_mod._STRANDED_MARKERS
+    assert store.complete_stranded_lock_releases() == 1 and not lock.exists()
 
 
 def test_guard_open_timeout_logs_marker_and_owner(setup, monkeypatch, caplog):
