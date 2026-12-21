@@ -1128,7 +1128,8 @@ commit, and a warning says so; a note with a file or symbol anchor then counts a
 a branch name or `HEAD` in `--verified-against` also needs Git: if Git cannot look it up, nothing is
 published. The full 40-character commit id in lower case needs no Git. It is stored as given; `publish`
 does not check that the commit exists. Give the id of the commit, not of an annotated tag: a close compares
-the ids directly, so a note stored with a tag's own id does not count for the tagged commit.
+the ids directly, so a tag's own id does not match the tagged commit. Such a note counts for that commit
+only if one of its anchors is the commit's own id.
 
 Curate it:
 
