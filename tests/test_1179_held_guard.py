@@ -1,5 +1,10 @@
 """Guard open refusals wait, but persistent failures remain terminal."""
 
+import json
+import os
+import stat
+import subprocess
+import sys
 import time
 
 import pytest
@@ -80,3 +85,37 @@ def test_create_guard_refusal_has_the_same_explanation(tmp_path, monkeypatch):
     assert type(error.value) is TimeoutError
     assert str(guard) in str(error.value)
     assert "read-only" in str(error.value) and "held by another program" in str(error.value)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows read-only file attribute")
+def test_dead_owner_read_only_marker_explains_contention(tmp_path):
+    store = Store(tmp_path)
+    store.init(["alpha"])
+    lock = store.state_dir / "operation-publication.lock"
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    assert child.wait(timeout=10) == 0
+    assert store_mod._process_liveness(child.pid) == store_mod.PROC_DEAD
+    lock.write_text(json.dumps({"pid": child.pid, "protocol": "o_excl_v2", "generation": "dead"}), encoding="utf-8")
+    os.chmod(lock, stat.S_IREAD)
+    try:
+        with pytest.raises(store_mod.LockContention) as error:
+            with store._exclusive_lock(lock, timeout=0.15, poll=0.01):
+                pytest.fail("a read-only marker must not be recovered")
+        assert str(lock) in str(error.value)
+        assert "could not be opened for writing" in str(error.value)
+        assert "read-only" in str(error.value) and "held by another program" in str(error.value)
+        assert lock.exists()
+    finally:
+        os.chmod(lock, stat.S_IREAD | stat.S_IWRITE)
+
+
+def test_live_writable_marker_does_not_claim_write_open_failed(tmp_path):
+    store = Store(tmp_path)
+    store.init(["alpha"])
+    lock = store.state_dir / "operation-publication.lock"
+    lock.write_text(json.dumps({"pid": os.getpid(), "protocol": "o_excl_v2", "generation": "live"}), encoding="utf-8")
+    with pytest.raises(store_mod.LockContention) as error:
+        with store._exclusive_lock(lock, timeout=0.05, poll=0.01):
+            pytest.fail("a live owner's marker must not be recovered")
+    assert "could not be opened for writing" not in str(error.value)
+    assert lock.exists()

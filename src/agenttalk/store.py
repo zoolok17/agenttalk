@@ -2158,6 +2158,7 @@ class Store:
         ownerless_seen_at: float | None = None
         try:
             while identity is None:
+                write_denied = False
                 with self._lock_generation_guard(
                     lock,
                     deadline=deadline,
@@ -2219,6 +2220,7 @@ class Store:
                             except PermissionError:
                                 # A marker that cannot be opened for writing is busy.
                                 os_lock_available = False
+                                write_denied = True
                             persistent_v1 = (
                                 os_lock_available
                                 and existing.st_size == _LOCK_METADATA_BYTES
@@ -2282,7 +2284,11 @@ class Store:
                     if time.monotonic() >= deadline:
                         raise LockContention(
                             f"could not acquire the {what} at {lock} within "
-                            f"{timeout:g}s",
+                            f"{timeout:g}s" + (
+                                "; marker could not be opened for writing; "
+                                "it may be read-only or held by another program"
+                                if write_denied else ""
+                            ),
                             what=what,
                             lock_file=lock.name,
                         ) from None
