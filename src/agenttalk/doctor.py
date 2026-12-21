@@ -255,8 +255,6 @@ def _order_location_files(folder: Path):
         return stat.S_ISLNK(info.st_mode) or _is_reparse_point(info)
 
     try:
-        if linked(folder):
-            raise OSError(f"linked location: {folder}")
         if not stat.S_ISDIR(folder.stat().st_mode):
             raise OSError(f"not a directory: {folder}")
     except FileNotFoundError:
@@ -265,11 +263,21 @@ def _order_location_files(folder: Path):
     def fail(error):
         raise error
 
-    result = []
+    result, skipped = [], []
     for root, dirs, files in os.walk(folder, onerror=fail):
-        if any(linked(Path(root, name)) for name in dirs + files):
-            raise OSError(f"linked entry in {root}")
+        for names in (dirs, files):
+            for name in list(names):
+                try:
+                    if linked(Path(root, name)):
+                        skipped.append(f"linked entry {Path(root, name)}")
+                        names.remove(name)
+                except FileNotFoundError:
+                    pass  # A listed file may have moved; missing IDs are checked again.
         result.append((root, files))
+    if skipped:
+        error = OSError("; ".join(skipped))
+        error.entries = result
+        raise error
     return result
 
 
@@ -287,7 +295,7 @@ def _unlocated_order_ids(store: Store, order: dict) -> set[str]:
             entries = _order_location_files(folder)
         except (OSError, ValueError) as exc:
             problems.append(f"{folder}: {type(exc).__name__}: {exc}")
-            continue
+            entries = getattr(exc, "entries", [])
         for root, files in entries:
             if kind == "live" and Path(root) != folder:
                 continue

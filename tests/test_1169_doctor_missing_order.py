@@ -1,6 +1,8 @@
 """Doctor distinguishes an absent ordered payload from a moved one."""
 
 import json
+from pathlib import Path
+
 import pytest
 
 from agenttalk import cli, doctor
@@ -159,8 +161,12 @@ def test_linked_location_is_incomplete(tmp_path, monkeypatch, entry):
 
     monkeypatch.setattr(doctor, "_is_reparse_point", is_reparse)
     check = doctor._check_publication_order(store)
-    assert check.status == "warn" and "inspection incomplete" in check.details.lower()
-    assert not check.data.get("missing_ids")
+    assert check.status == "warn"
+    if entry == "root":
+        assert check.data["missing_ids"] == [message.id]
+    else:
+        assert "inspection incomplete" in check.details.lower()
+        assert not check.data.get("missing_ids")
     assert inventory(store.dir) == before
 
 
@@ -194,3 +200,79 @@ def test_unreadable_archive_does_not_hide_messages_found_in_later_location(tmp_p
 
     monkeypatch.setattr(doctor, "_order_location_files", unreadable)
     assert doctor._check_publication_order(store).status == "ok"
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_linked_archive_root_is_read_and_real_gaps_are_reported(tmp_path, monkeypatch, missing):
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    archived = store.send(sender="alpha", recipient="beta", body="archived")
+    second = store.send(sender="alpha", recipient="beta", body="second")
+    archive = store.dir / "archived"
+    archive.mkdir(exist_ok=True)
+    (store.messages_dir / f"{archived.id}.json").rename(archive / f"{archived.id}.json")
+    if missing:
+        (store.messages_dir / f"{second.id}.json").unlink()
+    target = archive.lstat()
+    monkeypatch.setattr(
+        doctor, "_is_reparse_point", lambda info: (info.st_dev, info.st_ino) == (target.st_dev, target.st_ino)
+    )
+    check = doctor._check_publication_order(store)
+    assert check.status == ("warn" if missing else "ok")
+    if missing:
+        assert check.data["missing_ids"] == [second.id]
+
+
+@pytest.mark.parametrize("hidden", [False, True])
+def test_linked_entry_preserves_neighbors_but_is_not_followed(tmp_path, monkeypatch, hidden):
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    visible = store.send(sender="alpha", recipient="beta", body="visible")
+    other = store.send(sender="alpha", recipient="beta", body="other")
+    archive = store.dir / "archived"
+    archive.mkdir(exist_ok=True)
+    (store.messages_dir / f"{visible.id}.json").rename(archive / f"{visible.id}.json")
+    linked = archive / "linked"
+    linked.mkdir()
+    if hidden:
+        (store.messages_dir / f"{other.id}.json").rename(linked / f"{other.id}.json")
+    target = linked.lstat()
+    monkeypatch.setattr(
+        doctor, "_is_reparse_point", lambda info: (info.st_dev, info.st_ino) == (target.st_dev, target.st_ino)
+    )
+    check = doctor._check_publication_order(store)
+    if hidden:
+        assert check.status == "warn" and "inspection incomplete" in check.details
+        assert str(linked) in check.details and not check.data.get("missing_ids")
+    else:
+        assert check.status == "ok"
+
+
+@pytest.mark.parametrize("other_missing", [False, True])
+def test_vanished_listed_file_keeps_name_until_recheck(tmp_path, monkeypatch, other_missing):
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    moving = store.send(sender="alpha", recipient="beta", body="moving")
+    other = store.send(sender="alpha", recipient="beta", body="other")
+    moving_path = store.messages_dir / f"{moving.id}.json"
+    if other_missing:
+        (store.messages_dir / f"{other.id}.json").unlink()
+    real_lstat = Path.lstat
+    vanished = []
+
+    def lstat(path, *args, **kwargs):
+        if path == moving_path and not vanished:
+            vanished.append(path)
+            path.unlink()
+            raise FileNotFoundError("injected move after listing")
+        return real_lstat(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "lstat", lstat)
+        check = doctor._check_publication_order(store)
+    assert vanished
+    if other_missing:
+        assert check.status == "warn" and "changed during inspection" in check.details
+        assert "try again" in check.details and not check.data.get("missing_ids")
+    else:
+        assert check.status == "ok"
