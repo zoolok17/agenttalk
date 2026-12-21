@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -13,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from agenttalk import cli, doctor, signing, threads
-from agenttalk.store import Store
+from agenttalk.store import CONTROL_KINDS, Store
 from agenttalk.wrapper import loop, obligations, recv_api
 from agenttalk.wrapper.obligations import (
     COMPLIANCE_BREAKER_TRIP,
@@ -3450,63 +3451,178 @@ def test_any_broadcast_policy_closes_member_and_records_late_reply(
     )
 
 
-@pytest.mark.parametrize("saved_by", ["this version", "an older version"])
-@pytest.mark.parametrize(
-    ("kind", "status", "answers"),
-    [
-        ("question", None, False),
-        ("proposal", None, False),
-        ("task-response", "accepted", False),
-        ("review-result", "needs-info", False),
-        ("task-response", "done", True),
-        ("review-result", "rejected", True),
-        ("message", None, True),
-    ],
-)
+class _GroupOfThree:
+    """A gated group question to beta, gamma and lead that needs two answers; the lead has not answered."""
+
+    members = ("beta", "gamma", "lead")
+
+    def __init__(self, root: Path) -> None:
+        self.root, self.store = root, _store(root)
+        for member in self.members:
+            _broadcast_question(
+                self.store, member, broadcast_id="b-back", members=list(self.members), policy="quorum", quorum=2)
+        self.gates = {
+            member: _gate(self.store, agent=member, fence=f"wrapper-{member}", policy_agents=(member, *self.members))
+            for member in self.members
+        }
+        self.records = {member: _record(self.store, agent=member) for member in self.members}
+
+    def answer(self, member: str, kind: str = "message", status: str | None = None):
+        gate, options = self.gates[member], [] if kind == "message" else ["--kind", kind, "--meta", "request_id=b-back"]
+        permit = gate.reserve_dispatch(gate.admit_or_finalize(self.records[member]), purpose="initial")
+        owed = gate.dispatch_record(self.records[member], permit)["owed_action"]
+        Path(owed["draft_path"]).write_text("text", encoding="utf-8")
+        options += ["--meta", f"status={status}"] if status else []
+        assert cli.main(["--root", str(self.root), *owed["argv"][3:], *options, "--quiet"]) == 0
+        sent = self.store.valid_messages()[-1]
+        assert (sent.sender, sent.kind) == (member, kind)
+        return sent
+
+    def state(self, member: str) -> ResolverState:
+        return self.gates[member].resolve(self.records[member]).state
+
+    def finalize(self, member: str) -> None:
+        gate, record = self.gates[member], self.records[member]
+        resolution = gate.resolve(record)
+        done = gate.finalize(record, resolution, expected_revision=resolution.ledger_revision)
+        assert done.state == ResolverState.SATISFIED
+
+    def group(self) -> dict:
+        return _ledger(self.gates["lead"])["broadcasts"]["b-back"]
+
+
+@contextlib.contextmanager
+def _unreadable(store: Store, message_id: str):
+    """The file of one message cannot be opened for a while, as when another program holds it."""
+    target, read_text = store.messages_dir / f"{message_id}.json", Path.read_text
+
+    def refuse(self, *args, **kwargs):
+        if self == target:
+            raise PermissionError(13, "in use")
+        return read_text(self, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Path, "read_text", refuse)
+        yield
+
+
+ANSWER_CASES = [
+    ("question", None, False),
+    ("proposal", None, False),
+    ("task-response", "accepted", False),
+    ("review-result", "needs-info", False),
+    ("task-response", "done", True),
+    ("review-result", "rejected", True),
+    ("message", None, True),
+]
+
+
+@pytest.mark.parametrize(("kind", "status", "answers"), ANSWER_CASES)
 def test_only_an_answer_counts_for_the_quorum_of_a_gated_group_question(
-    tmp_path: Path, kind: str, status: str | None, answers: bool, saved_by: str,
+    tmp_path: Path, kind: str, status: str | None, answers: bool,
 ) -> None:
     """#1165: what is no final answer leaves its member owing one, and does not excuse another member."""
-    store = _store(tmp_path)
-    members = ["beta", "gamma", "lead"]
-    for member in members:
-        _broadcast_question(store, member, broadcast_id="b-back", members=members, policy="quorum", quorum=2)
-    gates = {
-        member: _gate(store, agent=member, fence=f"wrapper-{member}", policy_agents=(member, *members))
-        for member in members
-    }
-    records = {member: _record(store, agent=member) for member in members}
-    waiting = gates["lead"].admit_or_finalize(records["lead"]).state
-
-    def answer(member: str, *options: str) -> None:
-        admitted = gates[member].admit_or_finalize(records[member])
-        permit = gates[member].reserve_dispatch(admitted, purpose="initial")
-        owed = gates[member].dispatch_record(records[member], permit)["owed_action"]
-        Path(owed["draft_path"]).write_text("text", encoding="utf-8")
-        assert cli.main(["--root", str(tmp_path), *owed["argv"][3:], *options, "--quiet"]) == 0
-
-    answer("beta", "--kind", kind, "--meta", "request_id=b-back", *(["--meta", f"status={status}"] if status else []))
-    sent = store.valid_messages()[-1]
-    assert (sent.sender, sent.kind) == ("beta", kind)
-    answer("gamma")
-    if saved_by == "an older version":  # it kept no status with the messages it had recorded
-        ledger = json.loads(gates["lead"].path.read_text(encoding="utf-8"))
-        assert sent.id in ledger["messages"]
-        for row in ledger["messages"].values():
-            row.pop("status", None)
-        gates["lead"].path.write_text(json.dumps(ledger), encoding="utf-8")
-    gates["gamma"].finalize(records["gamma"], gates["gamma"].resolve(records["gamma"]))
-    assert (gates["beta"].resolve(records["beta"]).state == ResolverState.SATISFIED) is answers
-    excused = gates["lead"].resolve(records["lead"]).state
-    assert excused == (ResolverState.BROADCAST_POLICY_SATISFIED if answers else waiting)
+    three = _GroupOfThree(tmp_path)
+    waiting = three.gates["lead"].admit_or_finalize(three.records["lead"]).state
+    three.answer("beta", kind, status)
+    three.answer("gamma")
+    three.finalize("gamma")
+    assert (three.state("beta") == ResolverState.SATISFIED) is answers
+    assert three.state("lead") == (ResolverState.BROADCAST_POLICY_SATISFIED if answers else waiting)
 
 
-def test_the_ledger_keeps_the_status_of_a_response_from_its_first_reading(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("kind", "status", "answers"), ANSWER_CASES)
+def test_a_response_finished_under_the_old_rule_counts_only_if_it_is_an_answer(
+    tmp_path: Path, monkeypatch, kind: str, status: str | None, answers: bool,
+) -> None:
+    """#1165: an earlier version finished beta's turn on what it sent, before the gate had admitted the question."""
+    three = _GroupOfThree(tmp_path)
+    waiting = three.gates["lead"].admit_or_finalize(three.records["lead"]).state
+    beta = three.records["beta"]
+    with monkeypatch.context() as earlier:
+        earlier.setattr("agenttalk.threads.answers_question", lambda kind, status: kind not in CONTROL_KINDS)
+        sent = three.store.send(
+            sender="beta", recipient="alpha", kind=kind, body="text",
+            meta={"request_id": "b-back", "in_reply_to": beta["id"], **({"status": status} if status else {})},
+        )
+        three.finalize("beta")
+    claim = _ledger(three.gates["beta"])["no_admission_claims"][beta["id"]]
+    assert (claim["state"], claim["terminal_evidence_id"]) == ("finalized", sent.id)
+    assert three.group()["state"] == "open"
+    three.answer("gamma")
+    three.finalize("gamma")
+    assert three.state("lead") == (ResolverState.BROADCAST_POLICY_SATISFIED if answers else waiting)
+
+
+@pytest.mark.parametrize("lead_was_asked", ["before", "after"])
+@pytest.mark.parametrize("beta_finished", [True, False])
+@pytest.mark.parametrize(("status", "answers"), [("done", True), ("accepted", False)])
+def test_a_quorum_is_counted_again_when_an_answer_can_be_read_again(
+    tmp_path: Path, status: str, answers: bool, beta_finished: bool, lead_was_asked: str,
+) -> None:
+    """#1165: beta's answer could not be read while gamma's was counted. No further answer comes to count it."""
+    if beta_finished and not answers:
+        pytest.skip("beta cannot finish on a response that is no answer")
+    three = _GroupOfThree(tmp_path)
+    lead, record = three.gates["lead"], three.records["lead"]
+    if lead_was_asked == "before":
+        lead.admit_or_finalize(record)
+    sent = three.answer("beta", "task-response", status)
+    if beta_finished:
+        three.finalize("beta")
+    three.answer("gamma")
+    with _unreadable(three.store, sent.id):
+        three.finalize("gamma")
+        assert three.group()["state"] == "open"
+        if lead_was_asked == "before":
+            assert three.state("lead") == ResolverState.OWED_UNSATISFIED
+    three.gates["lead"].admit_or_finalize(record)
+    now = three.state("lead")
+    assert now == (ResolverState.BROADCAST_POLICY_SATISFIED if answers else ResolverState.OWED_UNSATISFIED)
+    assert three.group()["state"] == ("policy_satisfied" if answers else "open")
+    assert three.state("lead") == now
+
+
+@pytest.mark.parametrize("beta_finished", [True, False])
+def test_the_last_answer_excuses_a_member_only_when_its_sender_has_finished(
+    tmp_path: Path, beta_finished: bool,
+) -> None:
+    """#1165: checking the waiting member again does not close the group earlier than before."""
+    three = _GroupOfThree(tmp_path)
+    three.gates["lead"].admit_or_finalize(three.records["lead"])
+    three.answer("beta")
+    if beta_finished:
+        three.finalize("beta")
+    three.answer("gamma")
+    assert three.state("lead") == ResolverState.OWED_UNSATISFIED
+    three.finalize("gamma")
+    assert three.state("lead") == ResolverState.BROADCAST_POLICY_SATISFIED
+
+
+def test_an_answer_that_cannot_be_read_is_not_reported_as_a_failed_group(tmp_path: Path) -> None:
+    """#1165: gamma failed, beta answered, the lead can still answer: two of three stay possible."""
+    three = _GroupOfThree(tmp_path)
+    three.gates["lead"].admit_or_finalize(three.records["lead"])
+    sent = three.answer("beta", "task-response", "done")
+    three.finalize("beta")
+    gamma, record = three.gates["gamma"], three.records["gamma"]
+    opened = gamma.admit_or_finalize(record)
+    gamma.delivery_failed(record, opened.key, reason="exhausted", expected_revision=opened.scoped_revision)
+    assert gamma.delivery_status("b-back", "alpha") is None
+    with _unreadable(three.store, sent.id):
+        assert gamma.delivery_status("b-back", "alpha") is None
+
+
+def test_the_ledger_does_not_store_the_status_of_a_response(tmp_path: Path) -> None:
+    """#1165: the saved record keeps its format; the status is read from the message."""
     store = _store(tmp_path)
     meta = {"request_id": "q-1", "status": "accepted"}
     sent = store.send(sender="beta", recipient="alpha", kind="task-response", body="on it", meta=meta)
-    ledger = _gate(store)._index_messages(store.valid_messages())
-    assert ledger["messages"][sent.id]["status"] == "accepted"
+    assert set(_gate(store)._index_messages(store.valid_messages())["messages"][sent.id]) == {
+        "sequence", "correlation_id", "kind", "sender", "recipient", "in_reply_to", "request_id", "broadcast_id",
+        "membership_snapshot", "response_policy", "response_quorum", "broadcast_policy_version", "roster_revision",
+        "authorized_liaisons", "operation_nonce", "operation_payload_valid",
+    }
 
 
 def test_quorum_closes_all_nonresponders_and_excludes_delivery_failed(

@@ -1879,14 +1879,10 @@ class DetectionCommitGate:
             ledger = self._load()
             changed = False
             for message in messages:
-                meta = message.meta or {}
-                known = ledger["messages"].get(message.id)
-                if known is not None:
-                    if message.kind in TERMINAL_RESPONSE_STATUSES and "status" not in known:
-                        known["status"] = meta.get("status")  # recorded by a version that kept none (#1165)
-                        changed = True
+                if message.id in ledger["messages"]:
                     continue
                 rid = _correlation(message.meta)
+                meta = message.meta or {}
                 related_inbounds = [
                     mid for mid, row in ledger["messages"].items()
                     if isinstance(row, dict)
@@ -1940,7 +1936,6 @@ class DetectionCommitGate:
                     "sequence": event["sequence"],
                     "correlation_id": rid,
                     "kind": message.kind,
-                    "status": meta.get("status"),
                     "sender": message.sender,
                     "recipient": message.recipient,
                     "in_reply_to": meta.get("in_reply_to"),
@@ -7198,10 +7193,20 @@ class DetectionCommitGate:
             pass
         return resolution
 
+    def _answers_question(self, message_id: str, row: dict, unreadable: bool) -> bool:
+        """``threads.answers_question`` for a ledger row. The ledger keeps no status, so a typed response is read from
+        its own file; ``unreadable`` is the result when that fails (#1165)."""
+        status = None
+        if row.get("kind") in TERMINAL_RESPONSE_STATUSES:
+            scan = self.store._scan_messages_with_paths(
+                paths=[self.store.messages_dir / f"{message_id}.json"], compacted=True)
+            if self.store._invalid_file_entries(scan_result=scan):
+                return unreadable
+            status = (scan[0][0][0].meta or {}).get("status")
+        return threads.answers_question(row.get("kind"), status)
+
     def _broadcast_qualifying_answers_locked(
-        self,
-        ledger: dict,
-        aggregate: dict,
+        self, ledger: dict, aggregate: dict, *, unreadable: bool = False,
     ) -> list[tuple[int, str, str, str]]:
         """Return canonical answer evidence for the current aggregate generation."""
         descriptor = aggregate.get("descriptor")
@@ -7272,8 +7277,7 @@ class DetectionCommitGate:
                         evidence.get("correlation_id") != bid,
                         evidence.get("sender") != member,
                         evidence.get("recipient") != requester,
-                        evidence.get("kind") in CONTROL_KINDS,
-                    )):
+                    )) or not self._answers_question(evidence_id, evidence, unreadable):
                         continue
                     qualifying.append((
                         int(evidence["sequence"]),
@@ -7294,10 +7298,10 @@ class DetectionCommitGate:
                         and message_row.get("correlation_id") == bid
                         and message_row.get("sender") == member
                         and message_row.get("recipient") == requester
-                        and threads.answers_question(message_row.get("kind"), message_row.get("status"))
                         and message_row.get("operation_payload_valid") is True
                         and isinstance(nonce, str)
                         and isinstance(reservations.get(nonce), dict)
+                        and self._answers_question(message_id, message_row, unreadable)
                     ):
                         continue
                     qualifying.append((
@@ -7315,6 +7319,7 @@ class DetectionCommitGate:
         *,
         broadcast_id: object,
         broadcast_generation: object,
+        recount: bool = False,
     ) -> None:
         bid = broadcast_id
         if not isinstance(bid, str):
@@ -7337,6 +7342,13 @@ class DetectionCommitGate:
         ):
             return
         qualifying = self._broadcast_qualifying_answers_locked(ledger, aggregate)
+        if recount:  # nobody finishes now: leave an answer after the last finished one to its own sender's finish
+            finished = [
+                answer[0] for answer in qualifying
+                if (ledger["obligations"].get(ledger["inbound_index"].get(answer[3]))
+                    or ledger["no_admission_claims"].get(answer[3]) or {}).get("state") == "finalized"
+            ]
+            qualifying = [answer for answer in qualifying if finished and answer[0] <= max(finished)]
         threshold = (
             len(members)
             if policy == "each"
@@ -7698,13 +7710,20 @@ class DetectionCommitGate:
         with self.store._exclusive_lock(self.path.with_suffix(".lock"), timeout=10.0):
             ledger = self._load()
             admission = ledger["obligations"].get(key.digest)
-            if (
-                not isinstance(admission, dict)
-                or not isinstance(admission.get("broadcast_policy_close_pending"), dict)
-            ):
+            if not isinstance(admission, dict):
                 return False
             aggregate = ledger["broadcasts"].get(admission.get("broadcast_id"))
             if not isinstance(aggregate, dict):
+                return False
+            if aggregate.get("state") == "open":
+                # An answer that was unreadable when another member finished may be readable now (#1165).
+                self._apply_broadcast_policy_locked(
+                    ledger, broadcast_id=admission.get("broadcast_id"),
+                    broadcast_generation=admission.get("broadcast_generation"), recount=True)
+                if aggregate.get("state") != "open":
+                    self._write(ledger)
+                    return True
+            if not isinstance(admission.get("broadcast_policy_close_pending"), dict):
                 return False
             landed = any(
                 candidate[3] == key.inbound_id
@@ -8277,6 +8296,7 @@ class DetectionCommitGate:
                 qualifying = self._broadcast_qualifying_answers_locked(
                     ledger,
                     aggregate_state,
+                    unreadable=True,
                 )
                 satisfied_members = {candidate[2] for candidate in qualifying}
                 possible_members: set[str] = set()
