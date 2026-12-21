@@ -253,7 +253,7 @@ def test_dead_owner_renamed_copy_is_reported(tmp_path, monkeypatch, caplog):
     assert "Could not delete renamed copy" in caplog.text
 
 
-def test_held_generation_guard_keeps_its_existing_error(tmp_path, monkeypatch):
+def test_held_generation_guard_times_out(tmp_path, monkeypatch):
     store = Store(tmp_path)
     store.init(["alpha"])
     lock = store.state_dir / "operation-publication.lock"
@@ -270,10 +270,10 @@ def test_held_generation_guard_keeps_its_existing_error(tmp_path, monkeypatch):
         return original(path, *args, **kwargs)
 
     monkeypatch.setattr(store_mod, "_open_existing_lock_file", refuse_guard)
-    with pytest.raises(PermissionError, match="generation guard held open"):
-        with store._exclusive_lock(lock, timeout=0.5, poll=0.01):
+    with pytest.raises(TimeoutError, match="could not open the generation guard"):
+        with store._exclusive_lock(lock, timeout=0.05, poll=0.01):
             pytest.fail("must not acquire while guard cannot be opened")
-    assert attempts == [1]
+    assert len(attempts) >= 2
 
 
 def test_non_dead_marker_removal_keeps_its_existing_error(tmp_path, monkeypatch):

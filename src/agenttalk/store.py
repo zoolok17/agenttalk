@@ -2050,16 +2050,20 @@ class Store:
                 except FileExistsError:
                     try:
                         fd, _identity = _open_existing_lock_file(guard, os.O_RDWR | getattr(os, "O_BINARY", 0))
+                    except PermissionError:
+                        pass
                     except FileNotFoundError:
                         if time.monotonic() >= deadline:
                             raise LockContention(f"could not acquire the generation guard for {what} at {guard}",
                                                  what=what, lock_file=guard.name) from None
                         continue
                 except PermissionError:
+                    pass
+                if fd is None:
                     if time.monotonic() >= deadline:
                         raise TimeoutError(
                             f"could not open the generation guard for {what} "
-                            f"at {guard}"
+                            f"at {guard}; it may be read-only or held by another program"
                         ) from None
                     time.sleep(min(poll, max(0.0, deadline - time.monotonic())))
             _ensure_lock_byte(fd)

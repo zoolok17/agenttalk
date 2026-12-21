@@ -1,0 +1,1 @@
+- **Briefly held lock guards now wait:** If another program briefly holds a lock guard, AgentTalk waits and tries again. If the wait ends, the error names the guard and explains that it may be read-only or held by another program. (#1179)
