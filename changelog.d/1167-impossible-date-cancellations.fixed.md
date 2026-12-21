@@ -1,0 +1,1 @@
+- **Protect cancelled requests with unusual message IDs.** Sending now stops when a cancellation file cannot be read, even if its ID contains an impossible date.

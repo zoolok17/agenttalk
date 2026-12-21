@@ -4124,7 +4124,7 @@ class Store:
             first = min((m for m in group if m.kind == kind and m.sender == sender
                          and m.meta.get("broadcast_id") == bid), key=lambda m: m.id, default=None)
             unread = [p.stem for p, _, reason in history.raw_scan[1]
-                      if reason.startswith("cannot read file:") and _id_datetime(p.stem) is not None]
+                      if reason.startswith("cannot read file:") and _ID_RE.fullmatch(p.stem) is not None]
             rescind = _threads._find_superseding_rescind(group, sender, first.id) if first is not None else None
             if rescind is None and seen is not None and (first is None or first.id > seen.id):
                 raise ValueError("Cannot check whether this broadcast was cancelled; "
@@ -4194,7 +4194,7 @@ class Store:
         can be read proves nothing about two older files. Only an answer to a request that can be read, and a later copy
         of broadcast ``batch``, go by the readable ones: else two files that can never be read would stop them all."""
         unread = [path.stem for path, _, reason in history.raw_scan[1]
-                  if reason.startswith("cannot read file:") and _id_datetime(path.stem) is not None]
+                  if reason.startswith("cannot read file:") and _ID_RE.fullmatch(path.stem) is not None]
         if not rid or not unread:
             return
         requests = [m for m in history if m.kind in OPENER_KINDS and m.sender == requester

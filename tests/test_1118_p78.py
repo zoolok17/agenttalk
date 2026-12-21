@@ -17,7 +17,7 @@ def store(tmp_path):
 
 @pytest.mark.parametrize("scan", [1, 2])
 @pytest.mark.parametrize("odd", ["99999999-999999-999999-aaaa", "２０９９１２３１-２３５９５９-９９９９９８-aaaa"])
-def test_impossible_date_cannot_be_an_unreadable_cancellation(store, monkeypatch, scan, odd):
+def test_impossible_date_may_be_an_unreadable_cancellation(store, monkeypatch, scan, odd):
     fan_out(store, monkeypatch)
     first = copies(store)[0]
     if scan == 1:
@@ -43,9 +43,10 @@ def test_impossible_date_cannot_be_an_unreadable_cancellation(store, monkeypatch
 
         monkeypatch.setattr(Store, "_refuse_cancelled_broadcast", during_guard)
 
-    again(store, first)
+    with pytest.raises(ValueError, match=odd):
+        again(store, first)
 
-    assert sorted(message.recipient for message in copies(store)) == ["alpha", "beta"]
+    assert [message.recipient for message in copies(store)] == ["alpha"]
 
 
 def test_last_real_timestamp_may_still_be_an_unreadable_cancellation(store, monkeypatch):
