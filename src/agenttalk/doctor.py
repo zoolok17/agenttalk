@@ -258,6 +258,8 @@ def _order_location_files(folder: Path):
         if not stat.S_ISDIR(folder.stat().st_mode):
             raise OSError(f"not a directory: {folder}")
     except FileNotFoundError:
+        if os.path.lexists(folder):
+            raise OSError(f"link target not available: {folder}") from None
         return []
 
     def fail(error):

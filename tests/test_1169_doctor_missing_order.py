@@ -7,6 +7,7 @@ import pytest
 
 from agenttalk import cli, doctor
 from agenttalk.store import Store
+from capacity_class_helpers import directory_link
 
 
 def inventory(root):
@@ -276,3 +277,26 @@ def test_vanished_listed_file_keeps_name_until_recheck(tmp_path, monkeypatch, ot
         assert "try again" in check.details and not check.data.get("missing_ids")
     else:
         assert check.status == "ok"
+
+
+@pytest.mark.parametrize("location", ["archived", "quarantine"])
+def test_linked_location_whose_target_is_away_is_incomplete_not_missing(tmp_path, location):
+    store = Store(tmp_path / "team")
+    store.init(["alpha", "beta"])
+    message = store.send(sender="alpha", recipient="beta", body="example")
+    folder, target, away = store.dir / location, tmp_path / "target", tmp_path / "away"
+    if folder.exists():
+        folder.rmdir()
+    target.mkdir()
+    directory_link(folder, target)
+    (store.messages_dir / f"{message.id}.json").rename(target / f"{message.id}.json")
+    assert doctor._check_publication_order(store).status == "ok"
+
+    target.rename(away)
+    check = doctor._check_publication_order(store)
+    assert check.status == "warn" and "inspection incomplete" in check.details
+    assert f"link target not available: {folder}" in check.details
+    assert not check.data.get("missing_ids")
+
+    away.rename(target)
+    assert doctor._check_publication_order(store).status == "ok"
