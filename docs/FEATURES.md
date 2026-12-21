@@ -76,7 +76,7 @@ This page lists agenttalk's features in plain words: what it does today (Part 1)
 - **Ask whether work should be done at all.** Before large work starts, an independent assistant checks whether it is needed and answers with one of: proceed, reshape, probe, replace, defer, stop or unassessed.
   Start with: the `/agenttalk.challenge` skill.
   Details: [roles, skills and procedures](https://github.com/zoolok17/agenttalk/blob/master/docs/ROLES-SKILLS-PROCEDURES.md).
-- **A check before any risky step.** Before merging, releasing or deleting, an assistant asks whether its request is still current. The check says stop when the request was withdrawn, when it was sent before the team's latest reset point (an epoch barrier), or when a named check (a gate) says HOLD.
+- **A check before any risky step.** Before merging, releasing or deleting, an assistant asks whether its request is still current. The check says stop when the request was withdrawn, when it was sent before the team's latest reset point (an epoch barrier), when message history is unreadable or invalid, or when a named check (a gate) says HOLD.
   Start with: `agenttalk check --epoch --gates`. To withdraw a request: `agenttalk rescind`. To set a reset point: `agenttalk barrier bump`. To record a check: `agenttalk gate set`.
   Details: [user manual, section 10](https://github.com/zoolok17/agenttalk/blob/master/docs/USER-MANUAL.md#10-assurance-gates-reviews-and-release-use).
 - **One verdict for a release.** Bring the checks, the reviewers' answers and any open objections together into one HOLD or GO for one fixed version, and publish it. The verdict advises; it does not release anything by itself.
