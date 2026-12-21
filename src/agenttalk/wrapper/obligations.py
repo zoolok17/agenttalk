@@ -9122,7 +9122,8 @@ def note_manual_close(store, agent: str, request_id: str, *, closed_through: str
     if not inbounds:
         return []
     gate._index_messages(messages, invalid_records=store.list_invalid_messages())
-    with store._exclusive_lock(gate.path.with_suffix(".lock"), timeout=10.0):
+    # The publication lock: no message is published between the list below and the record of the close.
+    with store._message_publication_lock(), store._exclusive_lock(gate.path.with_suffix(".lock"), timeout=10.0):
         ledger = gate._load()
         changed = False
         # Already sent, but the ledger will number them after this close: they are no later answers (#1165).

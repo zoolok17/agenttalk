@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import threading
+import time
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -3840,6 +3841,36 @@ def test_a_message_that_could_not_be_read_at_a_close_by_hand_is_not_a_later_answ
     sent.append(three.store.send(sender="beta", recipient="alpha", kind="message", body="answer", meta=meta))
     assert obligations.requester_terminal_for(three.store, "b-back", "alpha")["state"] == "broadcast_policy_satisfied"
     assert three.group()["winning_ids"] == [message.id for message in sent]
+
+
+def test_a_message_sent_while_a_turn_is_closed_by_hand_is_before_or_after_it(tmp_path: Path, monkeypatch) -> None:
+    """#1165: the close lists the messages it has not read; none may be published between that list and its record."""
+    three = _GroupOfThree(tmp_path)
+    meta = {"request_id": "b-back", "in_reply_to": three.records["beta"]["id"]}
+    sent, published_before = [], []
+    sender = threading.Thread(target=lambda: sent.append(
+        three.store.send(sender="beta", recipient="alpha", kind="message", body="on it", meta=meta)))
+    files, append = set(three.store.messages_dir.glob("*.json")), obligations.DetectionCommitGate._append
+
+    def send_before_the_record(gate, ledger, transition, **kwargs):
+        if transition == "MANUAL_CLOSE":
+            sender.start()
+            deadline = time.monotonic() + 3
+            while not published_before and time.monotonic() < deadline:
+                published_before.extend(set(three.store.messages_dir.glob("*.json")) - files)
+                time.sleep(0.01)
+        return append(gate, ledger, transition, **kwargs)
+
+    with monkeypatch.context() as closing:
+        closing.setattr(obligations.DetectionCommitGate, "_append", send_before_the_record)
+        three.store.close_thread("beta", "b-back")
+    sender.join(timeout=30)
+    assert len(sent) == 1
+    three.finalize("beta")
+    three.answer("gamma")
+    three.finalize("gamma")
+    obligations.requester_terminal_for(three.store, "b-back", "alpha")
+    assert three.group()["state"] == ("open" if published_before else "policy_satisfied")
 
 
 def test_the_ledger_does_not_store_the_status_of_a_response(tmp_path: Path) -> None:
