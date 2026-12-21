@@ -420,7 +420,15 @@ def test_validation_only_does_not_warn(bus, capsys):
 
 
 def test_seeded_histories_keep_baseline_derivation():
-    # Digest was generated from f5e109a7, independently compared with this helper on 9,000 derivations.
+    # The first digest was generated from f5e109a7 and independently compared with this helper on 9,000 derivations.
+    # #1122 gave each asker under a request id its own row, which changed 4 of them (maintainers' decision,
+    # 2026-12-21). In each, several seats asked under one id: before, no result was reported for the later asker's
+    # question; now one is owed to the seat that waits for it. "Lead" is the seat the results are derived for.
+    # - history 214, lead "lead", id C: lead asked b, and b's new proposal 000010 counts as its answer.
+    # - history 1778, lead "lead", id A: lead asked itself, and its own message 000008 counts as the answer.
+    # - history 2024, lead "b", id C: b asked a, and a's review result 000013 is the answer to b's own question.
+    # - history 2938, lead "a", id A: a asked lead, and lead's question back, 000010, counts as the answer.
+    # That any non-control message from the asked seat counts as an answer is the older rule, filed as #1165.
     rng = random.Random(1022)  # noqa: S311 - reproducible test histories
     digest = hashlib.sha256()
     for _ in range(3000):
@@ -450,4 +458,4 @@ def test_seeded_histories_keep_baseline_derivation():
         for lead in ["lead", "a", "b"]:
             result = [vars(ob) for ob in relay.derive(messages, lead)]
             digest.update(json.dumps(result, sort_keys=True, separators=(",", ":")).encode())
-    assert digest.hexdigest() == "8e55ebc560961deb22f14812f07280dad004d405548fe554b8412aa116ef28fa"
+    assert digest.hexdigest() == "f8a6cba2ee4a38e0fc43198418cdfaa1242a88bcc9898aa119e8f56b54534134"
