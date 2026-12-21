@@ -663,7 +663,12 @@ Append new decisions here (dated). Keep each short: decision, why, alternatives.
   question). *Liaison-down:* a relayed message is an ordinary durable
   bus record - it QUEUES in the target's inbox whether or not the target is up; a pending
   operator answer is represented by the OPEN THREAD, never by blocking the controller
-  (the cadence sweep treats `operator_pending` as tracked-not-blocking, D-14); with no
+  (the cadence sweep treats `operator_pending` as tracked-not-blocking, D-14). The
+  delivery gate likewise tracks an operator question without requiring an answer on
+  that turn, except for dead-letter notices and `escalation_required` questions; an
+  obligation admitted before this rule still finishes under the old rule. The gate
+  cannot detect an ignored operator question, which remains open in attention and
+  threads. With no
   liaison/lead resolvable the controller does not spin - it surfaces via doctor /
   cadence-health and keeps handling work that needs no operator input. *Rejected:* new
   `operator_answer`/`operator_command` KINDS (the bus skips unknown kinds and every

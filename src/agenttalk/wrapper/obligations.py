@@ -8,6 +8,7 @@ head unless replay proves its delivery assignment terminal.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
@@ -92,6 +93,9 @@ CONTENDED_REASONS = frozenset({
     BLOCK_WRITE_CONTENDED,
     PROJECTION_ACCOUNTING_CONTENDED,
 })
+
+
+OPERATOR_QUESTION_TRACKED = "operator question is tracked on its thread"
 
 
 class ResolverState(str, Enum):
@@ -2224,6 +2228,13 @@ class DetectionCommitGate:
             return ResolverState.CLASSIFICATION_UNKNOWN, "tracked correlation missing", None
         if record.get("to") != self.agent:
             return ResolverState.NOT_OWED, "not addressed to this wrapper", rid
+        # Wait for the operator without closing the tracked thread or requiring a placeholder.
+        if (
+            _true(meta, "needs_operator") is True
+            and _true(meta, "dead_letter") is not True
+            and _true(meta, "escalation_required") is not True
+        ):
+            return ResolverState.NOT_OWED, OPERATOR_QUESTION_TRACKED, rid
         bid = meta.get("broadcast_id")
         if bid:
             descriptor = _broadcast_descriptor(meta, requester=record.get("from"))
@@ -3447,6 +3458,11 @@ class DetectionCommitGate:
             record,
             policy=observed_policy,
         )
+        if detail == OPERATOR_QUESTION_TRACKED:
+            # An obligation admitted before the upgrade must finish under the old rule.
+            with contextlib.suppress(LedgerUnreadable):
+                if record.get("id") in self._load(create=False)["inbound_index"]:
+                    eligibility, detail = ResolverState.ACTIVE, "answer"
         if eligibility != ResolverState.ACTIVE:
             blocked_states = {
                 ResolverState.BLOCKED,

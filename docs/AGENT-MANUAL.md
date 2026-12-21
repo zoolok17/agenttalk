@@ -374,6 +374,8 @@ v0.42.0 fixes the operator-raised "the lead stops leading" failure by **splittin
 
 ### The relay commands (across the human <-> bus boundary)
 - **`relay operator-answer --to-request <rid> -m "<operator's answer>"`** - relays the operator's **answer** down to the asking lead-loop. It validates that `<rid>` is a pending `needs_operator` escalation addressed to this liaison, sends a thread reply stamped `operator_answer=true` + `operator_origin=<liaison>`, and flips the thread to `operator_state=answered`. The handler is authoritative for reserved audit/routing meta - it **scrubs** any caller-supplied `operator_*`/routing meta, so a `--meta` can never forge an audit marker. Use this instead of the hand-rolled `reply --meta operator_answer=true`.
+
+  The delivery gate lets a liaison wait for the operator without answering on that turn. The question remains open in attention and threads, but the gate cannot tell whether the liaison ignored it. Dead-letter notices and questions marked `escalation_required` still require their gated action. Questions admitted before the upgrade finish under the old rule.
 - **`relay operator-command [--to <agent>] [--kind question|message] [--override --reason "..."] -m "<instruction>"`** - relays a **spontaneous** operator instruction down to a managed lead-loop. It mints a fresh `request_id` for a question (a caller-supplied `--meta request_id` is refused - the command owns its correlation id), stamps `operator_command=true` + `operator_origin`, and infers `--to` only when exactly one managed lead-loop exists (else requires it). It **fails closed** unless the sender is the current operator-facing liaison; the only exception is an audited `--override --reason`.
 
 ### The upward channel: escalate
