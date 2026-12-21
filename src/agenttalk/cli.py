@@ -1642,7 +1642,7 @@ def _maybe_auto_compact(store: Store, *, now_epoch: float) -> None:
     except Exception as exc:  # noqa: BLE001 — compaction must never break a wait
         try:
             sys.stderr.write(f"agenttalk: automatic cleanup failed unexpectedly ({type(exc).__name__}).\n")
-        except Exception:  # noqa: BLE001, S110 — stderr itself can be unavailable
+        except Exception:  # noqa: BLE001, S110  # nosec B110 - stderr itself can be unavailable
             pass
 
 
