@@ -2248,8 +2248,15 @@ class Store:
                                 and _process_liveness(pid) == PROC_DEAD
                             )
                             if persistent_v1 or ownerless_old_enough or owner_dead:
-                                if not _unlink_if_same_file(lock, existing):
-                                    continue
+                                try:
+                                    if not _unlink_if_same_file(lock, existing):
+                                        continue
+                                except PermissionError as exc:
+                                    if not owner_dead:
+                                        raise
+                                    if copy := getattr(exc, "_renamed_copy", None):
+                                        logger.warning("Could not delete renamed copy %s of lock %s; "
+                                                       "this lock is released", copy, lock)
                     else:
                         identity = os.lstat(lock)
                         owned_generation = generation

@@ -183,3 +183,116 @@ def test_retake_rechecks_marker_identity_after_a_refusal(tmp_path, monkeypatch):
                 pytest.fail("must not acquire a replacement marker")
     assert attempts == [1]
     assert lock.read_bytes() == original
+
+
+@pytest.mark.parametrize("held_until_deadline", [False, True], ids=["freed", "timeout"])
+def test_held_dead_owner_marker_waits_or_times_out(tmp_path, monkeypatch, held_until_deadline):
+    store = Store(tmp_path)
+    store.init(["alpha"])
+    lock = store.state_dir / "operation-publication.lock"
+    lock.write_text(json.dumps({"pid": 999999999, "protocol": "o_excl_v2", "generation": "dead"}), encoding="utf-8")
+    original_marker = lock.read_bytes()
+    unlink = store_mod._unlink_if_same_file
+    attempts = []
+
+    def held(path, identity):
+        if path == lock:
+            attempts.append(1)
+            if held_until_deadline or len(attempts) <= 3:
+                raise PermissionError("dead owner marker held open")
+        return unlink(path, identity)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(store_mod, "_process_liveness", lambda pid: store_mod.PROC_DEAD)
+        fault.setattr(store_mod, "_existing_os_lock_available", lambda path: True)
+        fault.setattr(store_mod, "_unlink_if_same_file", held)
+        if held_until_deadline:
+            start = time.monotonic()
+            with pytest.raises(LockContention):
+                with store._exclusive_lock(lock, timeout=0.05, poll=0.01):
+                    pytest.fail("the held marker must remain")
+            assert time.monotonic() - start >= 0.05
+            assert lock.read_bytes() == original_marker
+        else:
+            with store._exclusive_lock(lock, timeout=0.5, poll=0.01):
+                assert lock.exists()
+    assert len(attempts) >= 2
+    if held_until_deadline:
+        with monkeypatch.context() as fault:
+            fault.setattr(store_mod, "_process_liveness", lambda pid: store_mod.PROC_DEAD)
+            with store._exclusive_lock(lock, timeout=0.5, poll=0.01):
+                assert lock.exists()
+    assert not lock.exists()
+
+
+def test_dead_owner_renamed_copy_is_reported(tmp_path, monkeypatch, caplog):
+    store = Store(tmp_path)
+    store.init(["alpha"])
+    lock = store.state_dir / "operation-publication.lock"
+    lock.write_text(json.dumps({"pid": 999999999, "protocol": "o_excl_v2", "generation": "dead"}), encoding="utf-8")
+    copied = lock.with_name("held-copy")
+    unlink = store_mod._unlink_if_same_file
+    attempts = []
+
+    def held_after_rename(path, identity):
+        if path == lock and not attempts:
+            attempts.append(1)
+            lock.rename(copied)
+            error = PermissionError("copy held open")
+            error._renamed_copy = copied
+            raise error
+        return unlink(path, identity)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(store_mod, "_process_liveness", lambda pid: store_mod.PROC_DEAD)
+        fault.setattr(store_mod, "_existing_os_lock_available", lambda path: True)
+        fault.setattr(store_mod, "_unlink_if_same_file", held_after_rename)
+        with store._exclusive_lock(lock, timeout=0.5, poll=0.01):
+            assert lock.exists()
+    assert copied.exists()
+    assert "Could not delete renamed copy" in caplog.text
+
+
+def test_held_generation_guard_keeps_its_existing_error(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    store.init(["alpha"])
+    lock = store.state_dir / "operation-publication.lock"
+    with store._exclusive_lock(lock, timeout=0.5):
+        pass
+    guard = lock.with_name(f".{lock.name}.generation")
+    original = store_mod._open_existing_lock_file
+    attempts = []
+
+    def refuse_guard(path, *args, **kwargs):
+        if path == guard:
+            attempts.append(1)
+            raise PermissionError("generation guard held open")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(store_mod, "_open_existing_lock_file", refuse_guard)
+    with pytest.raises(PermissionError, match="generation guard held open"):
+        with store._exclusive_lock(lock, timeout=0.5, poll=0.01):
+            pytest.fail("must not acquire while guard cannot be opened")
+    assert attempts == [1]
+
+
+def test_non_dead_marker_removal_keeps_its_existing_error(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    store.init(["alpha"])
+    lock = store.state_dir / "operation-publication.lock"
+    record = json.dumps({"pid": 999999998, "generation": "legacy"})
+    lock.write_text(record.ljust(store_mod._LOCK_METADATA_BYTES), encoding="utf-8")
+    unlink = store_mod._unlink_if_same_file
+
+    def held(path, identity):
+        if path == lock:
+            raise PermissionError("legacy marker held open")
+        return unlink(path, identity)
+
+    monkeypatch.setattr(store_mod, "_process_liveness", lambda pid: store_mod.PROC_ALIVE)
+    monkeypatch.setattr(store_mod, "_existing_os_lock_available", lambda path: True)
+    monkeypatch.setattr(store_mod, "_unlink_if_same_file", held)
+    with pytest.raises(PermissionError, match="legacy marker held open"):
+        with store._exclusive_lock(lock, timeout=0.1, poll=0.01):
+            pytest.fail("the held marker must remain")
+    assert lock.exists()
