@@ -2932,27 +2932,9 @@ def cmd_check(args: argparse.Namespace) -> int:
         return 3
     agent = _resolve_self(args.agent, roster=config.get("agents") or [])
     try:
-        messages = store._epoch_history() if getattr(args, "epoch", False) else store.valid_messages()
-        invalid_barriers = []
-        if getattr(args, "epoch", False):
-            if not store._known_roster(store.load_config()):
-                raise ValueError("message validation roster is unavailable")
-            if store.signing_enforced():
-                _signing.load_key(store.project_id())
-            raw_scan = getattr(messages, "raw_scan", None)
-            if raw_scan is None:
-                raise ValueError("message validation snapshot is unavailable")
-            invalid = {path for path, _, _ in store._invalid_file_entries(scan_result=raw_scan, strict=True)}
-            valid_ids = {message.id for message in messages}
-            if any((path in invalid) == (message.id in valid_ids) for message, path in raw_scan[0]):
-                raise ValueError("message validation changed during inspection; try again")
-            for message, path in raw_scan[0]:
-                if path in invalid and "barrier" in (message.meta or {}):
-                    invalid_barriers.append(str(path))
-            if not store._known_roster(store.load_config()):
-                raise ValueError("message validation roster is unavailable")
-            if store.signing_enforced():
-                _signing.load_key(store.project_id())
+        messages, invalid_barriers = (
+            store._epoch_history_and_invalid_barriers() if getattr(args, "epoch", False)
+            else (store.valid_messages(), []))
     except Exception as error:  # noqa: BLE001 - an unknown epoch history must not authorize action
         if not getattr(args, "epoch", False):
             raise
@@ -7001,12 +6983,12 @@ def _lane_eval(store, lane: dict, other_active: list[tuple[str, dict]], head: st
     classifications = {p: _classify(p) for p in touched}
     scope = gate_scope or f"lane:{lane.get('lane_id')}"
     gate_check = gate_mod.check_gates(store.root, scope=scope)
-    current_epoch = store.current_epoch()
+    current_epoch, epoch_problem = lane_mod.epoch_state(store)
     verdict = lane_mod.compute_verdict(
         lane, changed=changed, classifications=classifications,
         active_lanes=other_active, current_epoch=current_epoch,
         current_registry_hash=reg.registry_hash, merge=merge, gate_check=gate_check,
-        casefold=cfg_casefold)
+        casefold=cfg_casefold, epoch_problem=epoch_problem)
     ctx = {"changed": changed, "merge": merge, "gate_check": gate_check, "head": head,
            "target_head_now": target_head_now,
            "target_moved": target_head_now != lane.get("target_head_at_assign"),
@@ -7014,6 +6996,11 @@ def _lane_eval(store, lane: dict, other_active: list[tuple[str, dict]], head: st
            "current_registry_hash": reg.registry_hash, "gate_scope": scope,
            "config_snapshot": cfg}
     return verdict, ctx
+
+
+def _lane_deliver_epoch_hold(problem: lane_mod.EpochUnreadable) -> int:
+    sys.stderr.write(f"agenttalk lane deliver: HOLD - lane stays active; NO evidence committed. {problem}\n")
+    return 3
 
 
 def _print_lane_verdict(lane_id: str, verdict: dict, ctx: dict) -> None:
@@ -8331,7 +8318,10 @@ def _cmd_lane(args: argparse.Namespace) -> int:
             )
             return 3
 
-        cooperating_before = lane_mod.cooperating_input_fingerprint(store)
+        try:
+            cooperating_before = lane_mod.cooperating_input_fingerprint(store)
+        except lane_mod.EpochUnreadable as exc:
+            return _lane_deliver_epoch_hold(exc)
         try:
             head, provenance = _lane_candidate(
                 store, current, getattr(args, "head", None), lane_id=args.id, delivery=True,
@@ -8386,7 +8376,10 @@ def _cmd_lane(args: argparse.Namespace) -> int:
             )
             return 3
         provenance = final_provenance
-        cooperating_after = lane_mod.cooperating_input_fingerprint(store)
+        try:
+            cooperating_after = lane_mod.cooperating_input_fingerprint(store)
+        except lane_mod.EpochUnreadable as exc:
+            return _lane_deliver_epoch_hold(exc)
         if cooperating_before != cooperating_after:
             sys.stderr.write(
                 "agenttalk lane deliver: cooperating config/domain/gate/epoch inputs "
@@ -8419,7 +8412,11 @@ def _cmd_lane(args: argparse.Namespace) -> int:
         pending["lane_snapshot"] = dict(current)
         pending["active_lane_fingerprints"] = expected_active
         pending["terminal_rebound"] = False
-        cas_input = lane_mod.cooperating_input_fingerprint(store)
+        try:
+            cas_input = lane_mod.cooperating_input_fingerprint(store)
+        except lane_mod.EpochUnreadable as exc:
+            _lane_remove_prepared(store, pending)
+            return _lane_deliver_epoch_hold(exc)
 
         cas_error = None
         competing_delivery = False
@@ -9180,15 +9177,19 @@ def _cmd_lane(args: argparse.Namespace) -> int:
         if active:
             # Only the active lanes' STALE tags need these, so they are read here and nowhere else.
             reg = _load_domain_registry(store)
-            cur_epoch = store.current_epoch()
+            cur_epoch, epoch_problem = lane_mod.epoch_state(store)
+            if epoch_problem:
+                print(f"every active lane is on hold: {epoch_problem}")
             print(f"active lanes ({len(active)}):")
             for key, lane in active_items:
                 stale = []
-                if lane.get("epoch_at_assign") != cur_epoch:
+                if not epoch_problem and lane.get("epoch_at_assign") != cur_epoch:
                     stale.append("epoch")
                 if lane.get("registry_hash_at_assign") != reg.registry_hash:
                     stale.append("registry")
                 tag = f" STALE[{','.join(stale)}]" if stale else ""
+                if epoch_problem:
+                    tag += f" HOLD[{lane_mod.HOLD_EPOCH_UNREADABLE}]"
                 if lane.get("worktree_path"):
                     wt = f" worktree={lane.get('worktree_state') or lane_mod.STATUS_ACTIVE}"
                 elif lane.get("worktree_waived"):

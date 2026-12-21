@@ -6651,6 +6651,30 @@ class Store:
                 if time.monotonic() >= deadline:
                     return history
 
+    def _epoch_history_and_invalid_barriers(self):
+        """One message scan for an epoch decision: ``(valid history, paths of invalid files that carry a barrier
+        mark)``. Raises when the roster, the signing key or the scan is unavailable: nothing can be judged then.
+        """
+        history = self._epoch_history()
+        if not self._known_roster(self.load_config()):
+            raise ValueError("message validation roster is unavailable")
+        if self.signing_enforced():
+            _signing.load_key(self.project_id())
+        raw_scan = getattr(history, "raw_scan", None)
+        if raw_scan is None:
+            raise ValueError("message validation snapshot is unavailable")
+        invalid = {path for path, _, _ in self._invalid_file_entries(scan_result=raw_scan, strict=True)}
+        valid_ids = {message.id for message in history}
+        if any((path in invalid) == (message.id in valid_ids) for message, path in raw_scan[0]):
+            raise ValueError("message validation changed during inspection; try again")
+        invalid_barriers = [str(path) for message, path in raw_scan[0]
+                            if path in invalid and "barrier" in (message.meta or {})]
+        if not self._known_roster(self.load_config()):
+            raise ValueError("message validation roster is unavailable")
+        if self.signing_enforced():
+            _signing.load_key(self.project_id())
+        return history, invalid_barriers
+
     def current_epoch(self, *, _history=None) -> str | None:
         """The global epoch id = the message id of the latest validated global
         barrier event, or ``None`` if no barrier has fired (#19 Phase A, RFC
