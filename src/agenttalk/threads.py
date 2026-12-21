@@ -42,7 +42,7 @@ from agenttalk.store import (
     Message,
     OPENER_KINDS,
     Store,
-    _id_datetime,
+    _ID_RE,
     _unread_refusal,
 )
 
@@ -406,7 +406,7 @@ def resolve_operator_answer_target(store, actor: str, request_id: str, *, to_id:
     for wait in (0.05, 0.05, 0):  # a file that is in use can often be read a moment later
         messages = store.valid_messages()
         unread = [path.stem for path, _, reason in getattr(messages, "raw_scan", ((), ()))[1]
-                  if reason.startswith("cannot read file:") and _id_datetime(path.stem) is not None]
+                  if reason.startswith("cannot read file:") and _ID_RE.match(path.stem)]
         if not unread:
             break
         time.sleep(wait)

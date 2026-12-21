@@ -1210,6 +1210,27 @@ def test_no_operator_answer_is_sent_while_a_question_cannot_be_read(tmp_path, ca
     assert pending_askers(bus) == ["alice", *others]
 
 
+@pytest.mark.parametrize("odd", ["20261301-000000-000000-Abcd", "20260101-990000-000000-Abcd"],
+                         ids=["month 13", "hour 99"])
+def test_no_operator_answer_is_sent_while_a_question_with_an_impossible_date_cannot_be_read(tmp_path, capsys,
+                                                                                               monkeypatch, odd):
+    """The store checks the shape of a message ID, not its date, so such a message counts like any other."""
+    bus = setup_four(tmp_path)
+    for sender in ["alice", "bob"]:
+        ask_the_operator(bus, sender, "carol")
+    path = bus.messages_dir / f"{first_question(bus, 'alice').id}.json"
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    path.unlink()
+    (bus.messages_dir / f"{odd}.json").write_text(json.dumps({**stored, "id": odd}), encoding="utf-8")
+    assert pending_askers(bus) == ["alice", "bob"]
+    with monkeypatch.context() as patch:
+        failed = fail_the_question_file(patch, bus, odd, times=1000)
+        code, sent, said = relay_answer(bus, capsys)
+    assert failed and (code, sent) == (2, [])
+    assert unreadable(odd) in said
+    assert pending_askers(bus) == ["alice", "bob"]
+
+
 def test_a_question_file_that_is_in_use_for_a_moment_does_not_stop_the_answer(tmp_path, capsys, monkeypatch):
     bus = setup_four(tmp_path)
     ask_the_operator(bus, "alice", "carol")
