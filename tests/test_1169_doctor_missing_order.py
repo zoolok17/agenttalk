@@ -272,9 +272,8 @@ def test_vanished_listed_file_keeps_name_until_recheck(tmp_path, monkeypatch, ot
         patch.setattr(Path, "lstat", lstat)
         check = doctor._check_publication_order(store)
     assert vanished
-    if other_missing:
-        assert check.status == "warn" and "changed during inspection" in check.details
-        assert "try again" in check.details and not check.data.get("missing_ids")
+    if other_missing:  # the vanished file is nowhere in the two later looks either (#1176)
+        assert check.status == "warn" and check.data["missing_ids"] == sorted([moving.id, other.id])
     else:
         assert check.status == "ok"
 

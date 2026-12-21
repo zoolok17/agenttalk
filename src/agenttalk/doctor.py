@@ -351,8 +351,14 @@ def _check_publication_order(store: Store) -> Check:
     anchor_missing = not anchor_path.exists()
     try:
         missing = _unlocated_order_ids(store, order) if order is not None else set()
-        changed = order is None or bool(missing and (missing != _unlocated_order_ids(store, order)
-                        or store._read_message_publication_order() != order))
+        changed = order is None
+        if missing:
+            again, now = _unlocated_order_ids(store, order), store._read_message_publication_order()
+            changed = now is None
+            if now is not None and (again != missing or now != order):
+                # The store is in use: look once more, only for the ids that a look missed and the order still has.
+                doubtful, missing = ({i for i in ids if i in now["messages"]} for ids in (missing | again, again))
+                changed = _unlocated_order_ids(store, {"messages": doubtful}) != missing
     except (OSError, ValueError) as exc:
         incomplete = f"at {store.dir}: {exc}"
     else:
@@ -363,7 +369,9 @@ def _check_publication_order(store: Store) -> Check:
                      fix="Check that the store locations can be read; do not edit the order.", data={})
     if missing:
         ids = sorted(missing)
-        return Check(name=name, status="warn", details=f"{len(ids)} ordered message(s) not found: {', '.join(ids)}"
+        more = f" and {len(ids) - 5} more (doctor --json lists all)" if len(ids) > 5 else ""
+        return Check(name=name, status="warn",
+                     details=f"{len(ids)} ordered message(s) not found: {', '.join(ids[:5])}{more}"
                      + ("; anchor absent" if anchor_missing else ""),
                      fix="Check a backup; do not edit the order.",
                      data={"missing_count": len(ids), "missing_ids": ids})
