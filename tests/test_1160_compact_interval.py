@@ -122,3 +122,53 @@ def test_repair_or_manual_compact_rearms_auto(damaged_store, monkeypatch, capsys
     before = count
     cli._maybe_auto_compact(store, now_epoch=now + 1)
     assert count == before + 1
+
+
+def test_manual_dry_run_preserves_stopped_wait(damaged_store, monkeypatch, capsys):
+    store, path = damaged_store
+    calls = []
+    original = cli._run_compaction
+
+    def run(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "_run_compaction", run)
+    now = time.time()
+    cli._maybe_auto_compact(store, now_epoch=now)
+    assert path.name in capsys.readouterr().err
+    cli._maybe_auto_compact(store, now_epoch=now + 1)
+    assert len(calls) == 1
+    assert cli.main(["--root", str(store.root), "compact", "--dry-run"]) == 0
+    capsys.readouterr()
+    cli._maybe_auto_compact(store, now_epoch=now + 2)
+    assert len(calls) == 2  # The automatic run and the preview only.
+    assert capsys.readouterr().err == ""
+
+
+def test_completed_manual_compact_starts_wait(damaged_store, monkeypatch, capsys):
+    store, path = damaged_store
+    path.unlink()
+    calls = []
+    original = cli._run_compaction
+
+    def run(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "_run_compaction", run)
+    assert cli.main(["--root", str(store.root), "compact"]) == 0
+    assert store.read_compact_stamp() is not None
+    capsys.readouterr()
+    cli._maybe_auto_compact(store, now_epoch=time.time() + 1)
+    assert len(calls) == 1
+    assert capsys.readouterr().err == ""
+
+
+def test_future_stamp_does_not_prevent_auto_compact(damaged_store, capsys):
+    store, path = damaged_store
+    now = time.time()
+    store.write_compact_stamp({})
+    os.utime(store.state_dir / "compact.json", (now + 7200, now + 7200))
+    cli._maybe_auto_compact(store, now_epoch=now)
+    assert path.name in capsys.readouterr().err

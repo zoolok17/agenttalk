@@ -1614,7 +1614,7 @@ def _maybe_auto_compact(store: Store, *, now_epoch: float) -> None:
             last = stamp_path.stat().st_mtime
         except FileNotFoundError:
             last = 0
-        if last and now_epoch - last < float(cc["min_interval_seconds"]):
+        if last and 0 <= now_epoch - last < float(cc["min_interval_seconds"]):
             return
         keep_count = _keep_count_setting(cc["keep_count"])
         if keep_count is None:  # an unusable saved count keeps everything
@@ -1655,7 +1655,9 @@ def cmd_compact(args: argparse.Namespace) -> int:
                 else float(cc["keep_age_days"]))
     res = _run_compaction(store, cfg, keep_count=keep_count,
                           keep_age_days=keep_age, dry_run=args.dry_run)
-    _clear_compact_wait(store)
+    # A stopped manual run permits retry; a completed one starts the interval.
+    if not args.dry_run and res["reason"]:
+        _clear_compact_wait(store)
     n = len(res["archived"])
     if args.json:
         print(json.dumps({
