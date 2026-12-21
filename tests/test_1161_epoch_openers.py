@@ -79,8 +79,8 @@ def test_shared_epoch_refusal_explains_other_question_and_fresh_id(team, capsys,
         assert set(result) == {"request_id", "state", "rescind", "epoch", "epoch_reason"}
         reason = result["epoch_reason"]
     else:
-        reason = next((line for line in result.splitlines() if "Another question" in line), "")
-    assert "Another question" in reason and explanation in reason and "fresh request ID" in reason
+        reason = next((line for line in result.splitlines() if "A question under this request ID" in line), "")
+    assert "A question under this request ID" in reason and explanation in reason and "fresh request ID" in reason
 
 
 def test_second_stale_question_is_explained_even_if_both_stale(team, capsys):
@@ -88,7 +88,7 @@ def test_second_stale_question_is_explained_even_if_both_stale(team, capsys):
     question(team, "alice", "carol", None)
     question(team, "bob", "carol", None)
     code, result = check(team, "carol", capsys)
-    assert code == 3 and "Another question" in result["epoch_reason"]
+    assert code == 3 and "A question under this request ID" in result["epoch_reason"]
 
 
 def test_unrelated_second_question_does_not_add_reason(team, capsys):
@@ -273,7 +273,7 @@ def test_reused_broadcast_id_and_recipient_are_distinct_questions(team, capsys):
             meta={"request_id": "r-shared", "broadcast_id": "r-shared", "epoch_at_send": None},
         )
     code, result = check(team, "carol", capsys)
-    assert code == 3 and "Another question" in result["epoch_reason"]
+    assert code == 3 and "A question under this request ID" in result["epoch_reason"]
 
 
 def test_same_broadcast_id_with_different_questions_is_explained(team, capsys):
@@ -287,4 +287,4 @@ def test_same_broadcast_id_with_different_questions_is_explained(team, capsys):
             meta={"request_id": "r-shared", "broadcast_id": "r-shared", "epoch_at_send": None},
         )
     code, result = check(team, "alice", capsys)
-    assert code == 3 and "Another question" in result["epoch_reason"]
+    assert code == 3 and "A question under this request ID" in result["epoch_reason"]

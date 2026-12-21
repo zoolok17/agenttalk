@@ -2874,7 +2874,7 @@ def cmd_check(args: argparse.Namespace) -> int:
         epoch_obj = {"state": epoch_state, "current_epoch": cur_epoch}
         if exit_code == 3 and details.get("shared"):
             issue = "has no stamp" if epoch_state == "unknown-pre-epoch" else "is from before the barrier"
-            epoch_reason = (f"Another question under this request ID {issue}; "
+            epoch_reason = (f"A question under this request ID {issue}; "
                             "re-ask the current question under a fresh request ID.")
     gate_obj = None
     if getattr(args, "gates", False):
