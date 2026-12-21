@@ -241,14 +241,17 @@ def test_an_error_of_the_drive_at_release_is_raised_as_a_release_error(store, mo
     assert store.complete_stranded_lock_releases() == 1 and not lock.exists()
 
 
+@pytest.mark.parametrize("marker", ["left", "gone"])
 @pytest.mark.parametrize("failure", list(FAILURES))
 def test_an_error_of_the_drive_at_release_does_not_hide_the_error_of_the_work(
-    store, monkeypatch, caplog, failure
+    store, monkeypatch, caplog, failure, marker
 ) -> None:
     lock = store.state_dir / "work.lock"
     with caplog.at_level(logging.WARNING), _drive_fails(monkeypatch, FAILURES[failure], [lock.name]):
         with pytest.raises(ValueError, match="the work failed"):
             with store._exclusive_lock(lock):
+                if marker == "gone":
+                    monkeypatch.setattr(store_mod, "_same_file", lambda *_args: False)
                 raise ValueError("the work failed")
     assert "the drive did not answer" in caplog.text and "do not repeat it" not in caplog.text
 
