@@ -178,26 +178,28 @@ def test_busy_lock_retries_each_interval_and_eventually_cleans(ready_store, monk
     assert any(store.compacted_dir.iterdir())
 
 
-@pytest.mark.parametrize("failure", ["move", "busy"])
+@pytest.mark.parametrize("failure", ["move", "busy", "folder", "stopped"])
 def test_a_slow_failed_attempt_waits_from_when_it_ended(ready_store, monkeypatch, capsys, failure):
-    """A failed attempt that takes longer than the interval still waits a whole interval afterwards:
+    """A failed or stopped attempt that takes longer than the interval still waits a whole interval afterwards:
     the wait counts from when the failure is recorded, not from when the wait began."""
     store, messages = ready_store
-    cfg = json.loads(store.config_path.read_text(encoding="utf-8"))
-    cfg["compact"]["min_interval_seconds"] = 1
-    store.config_path.write_text(json.dumps(cfg), encoding="utf-8")
+    stamp_path = store.state_dir / "compact.json"
     source = store.messages_dir / f"{messages[0].id}.json"
     calls = []
 
-    def slow_failure(*args, **kwargs):
+    def slow_attempt(*args, **kwargs):
         calls.append(1)
-        time.sleep(1.3)
+        past = time.time() - 3601  # the attempt outlasted the one-hour interval
+        os.utime(stamp_path, (past, past))
         if failure == "busy":
             raise store_mod.LockContention("lock busy")
-        raise store_mod.CompactMoveError(source, PermissionError(errno.EACCES, "file held open"), [])
+        if failure == "move":
+            raise store_mod.CompactMoveError(source, PermissionError(errno.EACCES, "file held open"), [])
+        if failure == "folder":
+            raise OSError("archive folder could not be made")
+        return {"archived": [], "reason": "stopped at a damaged file."}
 
-    monkeypatch.setattr(store, "archive_messages_below", slow_failure)
-    monkeypatch.setattr(store, "archive_messages_batched", slow_failure, raising=False)
+    monkeypatch.setattr(cli, "_run_compaction", slow_attempt)
     cli._maybe_auto_compact(store, now_epoch=time.time())
     cli._maybe_auto_compact(store, now_epoch=time.time())
     assert calls == [1]

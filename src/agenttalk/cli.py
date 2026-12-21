@@ -1855,6 +1855,7 @@ def _maybe_auto_compact(store: Store, *, now_epoch: float) -> None:
     """Opportunistic compaction at wait-arm: OFF by default, only above the
     threshold, throttled, and totally fail-safe — it must NEVER raise into the
     wait loop."""
+    claimed = False
     try:
         cfg = store.load_config()
         cc = _compact_config(cfg)
@@ -1873,7 +1874,6 @@ def _maybe_auto_compact(store: Store, *, now_epoch: float) -> None:
         keep_count = _keep_count_setting(cc["keep_count"])
         if keep_count is None:  # an unusable saved count keeps everything
             return
-        claimed = False
         try:
             if not stamp_path.exists():
                 store.write_compact_stamp({})
@@ -1897,9 +1897,9 @@ def _maybe_auto_compact(store: Store, *, now_epoch: float) -> None:
             sys.stderr.write(f"agenttalk: automatic cleanup is busy; {detail}.\n")
             return
         except store_mod.CompactMoveError as exc:
-            if claimed:
-                _restart_compact_wait(stamp_path)
             res = {"archived": exc.records, "reason": str(exc)}
+        if claimed:
+            _restart_compact_wait(stamp_path)
         if res["reason"]:
             why = res['reason'].replace("\n", " ")  # an automatic warning is one line
             sys.stderr.write(f"agenttalk: auto-compacted {len(res['archived'])} message(s); {why}\n")
@@ -1908,6 +1908,8 @@ def _maybe_auto_compact(store: Store, *, now_epoch: float) -> None:
                 f"agenttalk: auto-compacted {len(res['archived'])} message(s) "
                 f"to archived/compacted/ (capped by {res['capped_by']}).\n")
     except Exception as exc:  # noqa: BLE001 — compaction must never break a wait
+        if claimed:
+            _restart_compact_wait(stamp_path)
         try:
             detail = pc.line(str(exc) or type(exc).__name__)
             sys.stderr.write(f"agenttalk: automatic cleanup failed ({type(exc).__name__}: {detail}); "
