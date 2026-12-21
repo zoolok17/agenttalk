@@ -16113,13 +16113,23 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
         def heartbeat() -> None:
             # Combined stamp on BOTH the idle stamp and make_drive streaming (WP2 cond 4):
             # renew the lease (hard-fail on loss) THEN refresh the supervisor heartbeat.
-            _renew_or_lost()
+            try:
+                _renew_or_lost()
+            except store_mod.LockContention:
+                pass  # A busy guard defers this renewal, not the heartbeat.
             store.write_heartbeat(agent)
+
+        def pre_commit() -> None:
+            # A bounded second attempt never lets a cursor advance without renewal.
+            try:
+                _renew_or_lost()
+            except store_mod.LockContention:
+                time.sleep(0.05)
+                _renew_or_lost()
 
         # the SAME hard ownership check guards every cursor-advance boundary in the loop
         # (commit on success/control/invalid + dead-letter dispose), so a lost lease can
         # never advance the cursor / consume a record unguarded (codex WP2 blocker).
-        pre_commit = _renew_or_lost
 
     def _release() -> None:
         if lease_id is not None:
@@ -16491,7 +16501,15 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
         # CRASH / interruption: best-effort release (fast handoff; a SIGKILL skips this
         # but the owner pid is then CONFIRMED-dead -> immediately stealable, D-12). NO
         # exit marker is written -> the supervisor relaunches + the relaunch re-acquires.
-        _release()
+        try:
+            if wrapper_run.is_active_wrapper(store, agent, wrapper_generation):
+                health_writer.crashed_or_exited(reason_code="wrapper_exited")
+        except BaseException:  # noqa: S110 - preserve the original crash or interrupt
+            pass
+        try:
+            _release()
+        except BaseException:  # noqa: S110 - preserve the original exception
+            pass
         raise
     finally:
         if journal is not None:

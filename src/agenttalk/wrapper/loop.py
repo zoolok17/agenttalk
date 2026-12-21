@@ -3257,10 +3257,18 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
         # so a bare ``if drive(record):`` would treat a FAILED turn as success and mark the
         # scoped request seen (lead 4th-verify P1 #1; mirrors _run_continuous's _as_outcome).
         if commit_gate is not None and legacy_gate_resolution is not None:
-            authorized = commit_gate.authorize_no_admission_drive(
-                record,
-                legacy_gate_resolution,
-            )
+            try:
+                authorized = commit_gate.authorize_no_admission_drive(
+                    record,
+                    legacy_gate_resolution,
+                )
+            except LockContention:
+                _stamp()
+                delay = fail_sleep if max_wall is None else min(fail_sleep, max(0.0, max_wall - (clock() - start)))
+                if delay:
+                    sleep(delay)
+                fail_sleep = min(max_idle_interval, fail_sleep * 2.0)
+                continue
             if authorized.terminal:
                 finalized = commit_gate.finalize(
                     record,

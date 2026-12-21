@@ -1,0 +1,1 @@
+- **Wrappers recover from more busy locks (#154).** A brief lease or publication hold no longer stops the affected wrapper, and unexpected exits are reported in its health. The launcher examples now keep per-seat logs.
