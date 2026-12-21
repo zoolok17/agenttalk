@@ -503,13 +503,19 @@ def _ensure_in_roster(name: str, roster: list[str] | None, *, label: str) -> Non
         sys.exit(2)
 
 
-def _thread_row_for(store: Store, agent: str, rid: str, messages=None):
-    """The derived thread row for one rid from ``agent``'s perspective,
-    computed ACK-INDEPENDENTLY (empty ``closed_rids``).
+def _thread_row_for(store: Store, agent: str, rid: str, messages=None, *, own: bool = False):
+    """The first of ``_thread_rows_for``, or None."""
+    return next(iter(_thread_rows_for(store, agent, rid, messages, own=own)), None)
+
+
+def _thread_rows_for(store: Store, agent: str, rid: str, messages=None, *, own: bool = False) -> list:
+    """The derived thread rows for one rid from ``agent``'s perspective (one per asker, #1122),
+    computed ACK-INDEPENDENTLY (empty ``closed_rids``). First comes ``agent``'s own question
+    (``own``), else the row of the asker whom ``reply --to-request`` answers.
 
     The supersession barrier (`check`, the scoped-wait rescind wake) must
     answer from the validated log alone — a local `ack` masks the thread
-    *view*, never the fact that a request was rescinded. Returns ``None``
+    *view*, never the fact that a request was rescinded. Empty
     when the rid is unknown or not ``agent``'s thread. Read-only: thread
     derivation is a pure function; no cursor/threadstate writes.
     """
@@ -518,14 +524,26 @@ def _thread_row_for(store: Store, agent: str, rid: str, messages=None):
     matching = [t for t in rows if t.request_id == rid]
     if len(matching) > 1:
         anchor = th.reply_anchor(messages, agent, rid)
-        if anchor is not None:
-            selected = next((t for t in matching if t.opener_sender == anchor.sender), None)
-            if selected is not None:
-                return selected
-    for t in rows:
-        if t.request_id == rid:
-            return t
-    return None
+        asker = agent if own and any(t.opener_sender == agent for t in matching) else getattr(anchor, "sender", None)
+        matching.sort(key=lambda t: t.opener_sender != asker)
+    return matching
+
+
+def _cancelled_question(rows: list, messages: list[Message], agent: str, rid: str) -> tuple:
+    """``(row, reason)`` when several seats asked under ``rid`` and a question that ``agent`` received was cancelled,
+    else ``(None, None)`` (#1122). Like the epoch check (#1161), ``check`` then stops for the whole request id."""
+    received = sorted((t for t in rows if t.opener_sender != agent), key=lambda t: t.opener_sender)
+    cancelled = [t for t in received if t.state == "closed-superseded"]
+    if len(rows) < 2 or not cancelled:
+        return None, None
+    reason = f"A question under this request ID was cancelled (from {', '.join(t.opener_sender for t in cancelled)})."
+    still_open = [t.opener_sender + " (" + pc.cmd("agenttalk reply --to-id {m}", m=question.id) + ")" for t in received
+                  if not t.state.startswith("closed")
+                  and (question := th.latest_question(messages, agent, rid, t.opener_sender))]
+    if still_open:
+        reason += (f" Still open: {', '.join(still_open)}. Before you act on an open question, have it re-asked "
+                   "under a fresh request ID.")
+    return cancelled[0], reason
 
 
 def _replacement_notes(messages, agent):
@@ -2825,8 +2843,8 @@ def cmd_check(args: argparse.Namespace) -> int:
     agent = _resolve_self(args.agent, roster=store.load_config().get("agents") or [])
     rid = args.to_request
     messages = store.valid_messages()
-    row = _thread_row_for(store, agent, rid, messages)
-    if row is None:
+    rows = _thread_rows_for(store, agent, rid, messages)
+    if not rows:
         if args.json:
             print(json.dumps({"request_id": rid, "state": "unknown",
                               "rescind": None}, indent=2))
@@ -2839,6 +2857,8 @@ def cmd_check(args: argparse.Namespace) -> int:
                 f"the root (`agenttalk whoami`).\n"
             )
         return 4
+    cancelled, reason = _cancelled_question(rows, messages, agent, rid)
+    row = cancelled or rows[0]
     if row.state == "closed-superseded":
         rescind = {
             "id": row.rescind_msg_id,
@@ -2847,14 +2867,16 @@ def cmd_check(args: argparse.Namespace) -> int:
             "reason": row.rescind_reason,
         }
         if args.json:
-            print(json.dumps({"request_id": rid, "state": "superseded",
-                              "rescind": rescind}, indent=2))
+            print(json.dumps({"request_id": rid, "state": "superseded", "rescind": rescind,
+                              **({"superseded_reason": reason} if reason else {})}, indent=2))
         else:
             print(f"superseded  {pc.meta_text(rid)}")
             print(f"  rescinded by {row.rescinded_by} at {row.rescind_at}  "
                   f"(msg {row.rescind_msg_id})")
             if row.rescind_reason:
                 print(f"  reason: {pc.line(row.rescind_reason)}")
+            if reason:
+                print(f"  {reason}")
             print("  do NOT act on this request — a fresh exchange needs a new request_id.")
         return 3
     # Rescind dimension is current. With --epoch, ALSO check the global epoch
@@ -12749,7 +12771,8 @@ def _scoped_wait(store: Store, agent: str, args: argparse.Namespace, wait_token:
     # Checked at entry (the rescind may predate this wait entirely) and
     # re-evaluated when a rescind on this rid arrives mid-wait. Exit 3 —
     # distinct from reply (0) and timeout (1) per the exit-code contract.
-    row = _thread_row_for(store, agent, rid)
+    # With several askers under the id, the waiting seat's own question decides (#1122).
+    row = _thread_row_for(store, agent, rid, own=True)
     if row is not None and row.state == "closed-superseded":
         _print_rescinded(store, rid, row)
         return 3
@@ -12851,7 +12874,7 @@ def _scoped_wait(store: Store, agent: str, args: argparse.Namespace, wait_token:
                 if m.kind == "rescind" and (m.meta or {}).get("request_id") == rid:
                     if m.id not in seen_rescinds:
                         seen_rescinds.add(m.id)
-                        row = _thread_row_for(store, agent, rid)
+                        row = _thread_row_for(store, agent, rid, own=True)
                         if row is not None and row.state == "closed-superseded":
                             _print_rescinded(store, rid, row)
                             return 3

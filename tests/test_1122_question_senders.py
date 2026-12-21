@@ -57,10 +57,11 @@ def test_issue_reproduction_direct_question_while_broadcast_is_open(tmp_path):
         assert run(bus, "broadcast", "--from", sender, "--all", "--kind", "question", "--subject", subject,
                    "--meta", f"request_id={rid}", "-m", body) == 0
     assert run(bus, "rescind", "--from", "alice", "--to-request", rid, "-m", "no longer needed") == 0
-    assert run(bus, "check", "--for", "carol", "--to-request", rid) == 0
+    # the safety check stops for the whole id after one cancel (the maintainers' ruling); answering Bob still works
+    assert run(bus, "check", "--for", "carol", "--to-request", rid) == 3
     assert run(bus, "send", "--from", "bob", "--to", "carol", "--kind", "question",
                "--subject", "bob asks again", "--meta", f"request_id={rid}", "-m", "B again?") == 0
-    assert run(bus, "check", "--for", "carol", "--to-request", rid) == 0
+    assert run(bus, "check", "--for", "carol", "--to-request", rid) == 3
     assert run(bus, "reply", "--from", "carol", "--to-request", rid, "--kind", "message", "-m", "answer") == 0
     assert bus.valid_messages()[-1].recipient == "bob"
     bob = next(t for t in threads.derive_threads(bus.valid_messages(), agent="bob", cursor="")
@@ -122,12 +123,12 @@ def test_readers_keep_later_broadcast_open(tmp_path, monkeypatch, reader):
     assert seen and all(row.state == "owed-inbound" for row in seen)
 
 
-def test_check_uses_latest_question_even_if_the_older_sender_cancelled(tmp_path):
+def test_check_stops_even_if_only_the_older_sender_cancelled(tmp_path):
     bus = setup_bus(tmp_path)
     broadcast(bus, "alice")
     broadcast(bus, "bob")
     cancel(bus)
-    assert run(bus, "check", "--for", "carol", "--to-request", RID) == 0
+    assert run(bus, "check", "--for", "carol", "--to-request", RID) == 3
     assert next(t for t in rows(bus, "alice") if t.opener_sender == "alice").state == "closed-superseded"
 
 
@@ -1052,3 +1053,134 @@ def test_an_answer_for_a_named_asker_is_not_refused_when_another_asks_too(tmp_pa
                                                  expected_recipient=sender)
         assert result.ok and result.message.recipient == sender
     assert pending_askers(bus) == []
+
+
+def wait_for(bus, seat, capsys, timeout="0.2"):
+    """The exit code and the text of a short ``wait`` of ``seat`` on the shared request id."""
+    capsys.readouterr()
+    code = run(bus, "wait", "--for", seat, "--to-request", RID, "--timeout", timeout, "--interval", "0.1",
+               "--grace", "0")
+    return code, capsys.readouterr().out
+
+
+def bob_and_alice_ask(bus, bob_first):
+    """Bob asks Carol directly and Alice asks everybody, so Alice's question reaches Bob too; Bob has read it."""
+    for sender, how in [("bob", "direct"), ("alice", "group")][::1 if bob_first else -1]:
+        ask(bus, sender, how)
+    bus.advance_cursor("bob", bus.valid_messages()[-1].id)
+
+
+@pytest.mark.parametrize("bob_first", [True, False])
+def test_a_wait_for_your_own_question_goes_on_when_another_asker_cancels(tmp_path, capsys, bob_first):
+    bus = setup_four(tmp_path)
+    bob_and_alice_ask(bus, bob_first)
+    assert rescind(bus, "alice", capsys) == (0, ["bob", "carol", "dave"], "")
+    code, text = wait_for(bus, "bob", capsys)
+    assert code == 1 and text.startswith("(timeout: no new messages")
+    question = first_question(bus, "bob")
+    assert run(bus, "reply", "--from", "carol", "--to-id", question.id, "-m", "the answer", "--quiet") == 0
+    code, text = wait_for(bus, "bob", capsys)
+    assert code == 0 and "the answer" in text
+
+
+@pytest.mark.parametrize("bob_first", [True, False])
+@pytest.mark.parametrize("canceller, ends", [("alice", False), ("bob", True)])
+def test_a_cancel_during_a_wait_ends_it_only_for_the_waiting_askers_own_question(tmp_path, capsys, monkeypatch,
+                                                                                bob_first, canceller, ends):
+    bus = setup_four(tmp_path)
+    bob_and_alice_ask(bus, bob_first)
+    pauses = []
+
+    def pause(_seconds):
+        pauses.append(1)
+        if len(pauses) == 1:
+            if ends:  # this cancel goes to Carol only, so Bob's wait looks again when Alice's cancel arrives
+                assert run(bus, "rescind", "--from", "bob", "--to-request", RID, "--quiet") == 0
+            assert run(bus, "rescind", "--from", "alice", "--to-request", RID, "--quiet") == 0
+        elif len(pauses) == 3 and not ends:
+            question = first_question(bus, "bob")
+            assert run(bus, "reply", "--from", "carol", "--to-id", question.id, "-m", "the answer", "--quiet") == 0
+        assert len(pauses) < 50
+
+    monkeypatch.setattr(cli.time, "sleep", pause)
+    code, text = wait_for(bus, "bob", capsys, timeout="60")
+    assert pauses and code == (3 if ends else 0)
+    assert ("RESCIND  bob -> " in text) if ends else ("the answer" in text and "RESCINDED" not in text)
+
+
+@pytest.mark.parametrize("bob_first", [True, False])
+def test_a_wait_for_your_own_cancelled_question_ends_while_another_question_is_open(tmp_path, capsys, bob_first):
+    bus = setup_four(tmp_path)
+    bob_and_alice_ask(bus, bob_first)
+    assert rescind(bus, "bob", capsys)[0] == 0
+    code, text = wait_for(bus, "bob", capsys)
+    assert code == 3 and "RESCIND  bob -> carol" in text
+
+
+def check_for(bus, seat, capsys):
+    """The exit codes of ``check`` for ``seat``, its text, and its JSON."""
+    capsys.readouterr()
+    codes = [run(bus, "check", "--for", seat, "--to-request", RID)]
+    text = capsys.readouterr().out
+    codes.append(run(bus, "check", "--for", seat, "--to-request", RID, "--epoch", "--gates", "--json"))
+    return codes, text, json.loads(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("canceller, other", [("alice", "bob"), ("bob", "alice")])
+@pytest.mark.parametrize("order", ORDERS.values(), ids=ORDERS)
+def test_check_stops_when_one_received_question_is_cancelled_and_names_the_open_one(tmp_path, capsys, order, canceller,
+                                                                                   other):
+    bus = setup_bus(tmp_path)
+    for sender, how in order:
+        ask(bus, sender, how)
+    assert check_for(bus, "carol", capsys)[0] == [0, 0]
+    assert rescind(bus, canceller, capsys)[0] == 0
+    cancel_message = bus.valid_messages()[-1]
+    codes, text, record = check_for(bus, "carol", capsys)
+    question = next(m for m in bus.valid_messages() if (m.sender, m.recipient, m.kind) == (other, "carol", "question"))
+    reason = (f"A question under this request ID was cancelled (from {canceller}). Still open: {other} "
+              f"(agenttalk reply --to-id {question.id}). Before you act on an open question, have it re-asked under a "
+              "fresh request ID.")
+    assert codes == [3, 3]
+    assert text.startswith(f"superseded  {RID}\n  rescinded by {canceller} at ") and f"\n  {reason}\n" in text
+    assert "do NOT act on this request" in text
+    assert set(record) == {"request_id", "state", "rescind", "superseded_reason"}
+    assert (record["state"], record["rescind"]["by"], record["superseded_reason"]) == ("superseded", canceller, reason)
+    assert record["rescind"]["reason"] == cancel_message.body == "no longer needed"
+
+
+def test_check_names_only_the_questions_that_are_still_open(tmp_path, capsys):
+    bus = setup_four(tmp_path)
+    for sender in ["alice", "bob", "dave"]:
+        assert run(bus, "send", "--from", sender, "--to", "carol", "--kind", "question", "--meta", f"request_id={RID}",
+                   "-m", "question", "--quiet") == 0
+    ids = {sender: first_question(bus, sender).id for sender in ["alice", "bob", "dave"]}
+    assert rescind(bus, "alice", capsys)[0] == 0
+    assert (f"(from alice). Still open: bob (agenttalk reply --to-id {ids['bob']}), dave (agenttalk reply --to-id "
+            f"{ids['dave']}). Before") in check_for(bus, "carol", capsys)[2]["superseded_reason"]
+    assert run(bus, "reply", "--from", "carol", "--to-id", ids["bob"], "-m", "answer", "--quiet") == 0
+    assert "Still open: dave (" in check_for(bus, "carol", capsys)[2]["superseded_reason"]
+    assert rescind(bus, "dave", capsys)[0] == 0
+    codes, text, record = check_for(bus, "carol", capsys)
+    assert codes == [3, 3]
+    assert record["superseded_reason"] == "A question under this request ID was cancelled (from alice, dave)."
+
+
+def test_check_for_an_asker_whose_own_question_was_not_cancelled_or_received(tmp_path, capsys):
+    """Only questions that the checking member received count: Alice asked Carol, not Bob, so Bob's check goes on."""
+    bus = setup_bus(tmp_path)
+    ask(bus, "bob", "direct")
+    ask(bus, "alice", "direct")
+    assert rescind(bus, "alice", capsys)[0] == 0
+    codes, text, record = check_for(bus, "bob", capsys)
+    assert codes == [0, 0] and "cancelled" not in text and "superseded_reason" not in record
+
+
+@pytest.mark.parametrize("how", ["direct", "group"])
+def test_check_after_the_only_askers_cancel_has_no_new_reason(tmp_path, capsys, how):
+    bus = setup_bus(tmp_path)
+    ask(bus, "alice", how)
+    assert rescind(bus, "alice", capsys)[0] == 0
+    codes, text, record = check_for(bus, "carol", capsys)
+    assert codes == [3, 3] and "Still open" not in text and "under this request ID" not in text
+    assert set(record) == {"request_id", "state", "rescind"}
