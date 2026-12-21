@@ -1996,6 +1996,9 @@ class DetectionCommitGate:
                                 },
                             )
                     else:
+                        # Asked again: close a group that was complete but for an unreadable answer first (#1165).
+                        self._apply_broadcast_policy_locked(
+                            ledger, broadcast_id=bid, broadcast_generation=aggregate.get("generation"), recount=True)
                         prior_for_member = aggregate.get("member_inbounds", {}).get(
                             message.recipient,
                         )
@@ -7269,22 +7272,25 @@ class DetectionCommitGate:
                         and claim.get("state") in {"finalization_pending", "finalized"}
                         else None
                     )
-                    evidence = ledger["messages"].get(evidence_id)
-                    if not isinstance(evidence, dict) or any((
-                        int(evidence.get("sequence", 0))
-                        <= int(inbound_row.get("sequence", 0)),
-                        evidence.get("in_reply_to") != inbound_id,
-                        evidence.get("correlation_id") != bid,
-                        evidence.get("sender") != member,
-                        evidence.get("recipient") != requester,
-                    )) or not self._answers_question(evidence_id, evidence, unreadable):
-                        continue
-                    qualifying.append((
-                        int(evidence["sequence"]),
-                        str(evidence_id),
-                        str(member),
-                        inbound_id,
-                    ))
+                    # An earlier version may have finished on what is no answer; then a later one counts (#1165).
+                    for answer_id in (evidence_id, *ledger["messages"]) if evidence_id else ():
+                        evidence = ledger["messages"].get(answer_id)
+                        if not isinstance(evidence, dict) or any((
+                            int(evidence.get("sequence", 0))
+                            <= int(inbound_row.get("sequence", 0)),
+                            evidence.get("in_reply_to") != inbound_id,
+                            evidence.get("correlation_id") != bid,
+                            evidence.get("sender") != member,
+                            evidence.get("recipient") != requester,
+                        )) or not self._answers_question(answer_id, evidence, unreadable):
+                            continue
+                        qualifying.append((
+                            int(evidence["sequence"]),
+                            str(answer_id),
+                            str(member),
+                            inbound_id,
+                        ))
+                        break
                     continue
 
                 for message_id, message_row in ledger["messages"].items():
@@ -7704,12 +7710,14 @@ class DetectionCommitGate:
 
     def _reconcile_landed_pending_broadcast_close(
         self,
-        key: ObligationKey,
+        key: ObligationKey | None,
+        group: dict | None = None,
     ) -> bool:
-        """Make a landed reserved response informational before replay can classify it."""
+        """Make a landed reserved response informational before replay can classify it.
+        Without a ``key``, only count the open ``group`` again."""
         with self.store._exclusive_lock(self.path.with_suffix(".lock"), timeout=10.0):
             ledger = self._load()
-            admission = ledger["obligations"].get(key.digest)
+            admission = ledger["obligations"].get(key.digest) if key is not None else group
             if not isinstance(admission, dict):
                 return False
             aggregate = ledger["broadcasts"].get(admission.get("broadcast_id"))
@@ -8195,6 +8203,16 @@ class DetectionCommitGate:
     def delivery_status(self, request_id: str, requester: str, *, messages=None) -> dict | None:
         try:
             ledger = self._load(create=False)
+            aggregate = ledger["broadcasts"].get(request_id)
+            if (isinstance(aggregate, dict) and aggregate.get("state") == "open"
+                    and (aggregate.get("descriptor") or {}).get("requester") == requester):
+                # Once every member has finished, only the asker still looks at the group (#1165). Try on this copy
+                # first: a group that stays open takes no lock and writes nothing.
+                group = {"broadcast_id": request_id, "broadcast_generation": aggregate.get("generation")}
+                self._apply_broadcast_policy_locked(ledger, **group, recount=True)
+                if aggregate["state"] != "open":
+                    self._reconcile_landed_pending_broadcast_close(None, group)
+                    ledger = self._load(create=False)
         except (LedgerUnreadable, OSError, ValueError, TimeoutError, RuntimeError):
             return None
         rows = ledger["delivery_index"].get(request_id, [])

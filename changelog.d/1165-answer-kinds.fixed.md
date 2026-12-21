@@ -11,9 +11,10 @@
   back is shown as open again after the update. A wrapped turn that asks back and ends normally is finished as before;
   one that fails after asking back is tried again, because the question is not answered.
   The same holds for a member whose turn an earlier version already finished on such a message: while the group is
-  still open, it is not counted. A member that was already excused stays excused.
+  still open, it is not counted; a real answer that member sends later is. A member that was already excused stays
+  excused.
   The status is read from the response's own message file; the format of the wrapper's saved record does not change.
   If that file cannot be read at that moment, the response is not counted yet; it is counted when a member that
-  still owes an answer is checked again. An older agenttalk process that keeps running next to the new one still
-  counts the old way and can excuse a member too early, and the new version does not undo that. So restart all
-  wrappers after the update.
+  still owes an answer is checked again, or when the asker next looks for the result or asks the group again. An
+  older agenttalk process that keeps running next to the new one still counts the old way and can excuse a member too
+  early, and the new version does not undo that. So restart all wrappers after updating.
