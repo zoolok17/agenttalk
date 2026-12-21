@@ -3462,16 +3462,14 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
         except Exception:  # noqa: BLE001, S110 - advisory only  # nosec B110
             relay_notice = None
         answer_id = None
-        if active_parent_request_id:
+        if active_parent_request_id and record.get("kind") not in _threads.OPENER_KINDS - {"question"}:
             # Unless the sender's question is found, answer this message itself: that needs no history (a read can fail,
             # or skip a file without an error) and reaches its sender, while --to-request could reach another sender
-            # who asks under the same request id meanwhile (#1122).
+            # who asks under the same request id meanwhile (#1122). Tasks, reviews and proposals keep --to-request.
             answer_id = record.get("id")
             try:
-                question = _threads.latest_question(
-                    store.valid_messages(), agent, active_parent_request_id, record.get("from"))
-                if question is not None:
-                    answer_id = question.id
+                answer_id = _threads.question_turn_answer(
+                    store.valid_messages(), agent, active_parent_request_id, record.get("from"), answer_id)
             except Exception:  # noqa: BLE001, S110 - never fails a turn  # nosec B110
                 pass
         prompt_record = record

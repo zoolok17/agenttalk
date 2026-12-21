@@ -6,12 +6,14 @@ import json
 import linecache
 from pathlib import Path
 import shlex
+import shutil
 import sys
 import time
 
 import pytest
 
 from agenttalk import checkpoint, cli, coordination_stall, deadman, doctor, intents, lead_loop_cadence, threads, web
+from agenttalk import work_board
 from agenttalk.store import Message, Store
 from agenttalk.wrapper.obligations import note_manual_close
 from agenttalk.wrapper import recv_api, run as wrapper_run, session
@@ -765,22 +767,124 @@ def test_a_message_without_a_question_is_answered_to_its_sender(tmp_path, capsys
     assert short == f"agenttalk reply --from carol --to-id {note.id} -m 'your answer here'"
 
 
-@pytest.mark.parametrize("follow_up", [False, True], ids=["opener", "follow-up"])
-@pytest.mark.parametrize("kind, response", [
-    ("task", "--kind task-response --meta status=done"),
-    ("review-request", "--kind review-result --meta status=rejected"),
-    ("proposal", "--kind proposal-response --meta status=accepted"),
+WORK = {  # the work's stage tag and the answer's typed fields
+    "task": ("build", "--kind task-response --meta status=done --meta verdict=done"),
+    "review-request": ("read", "--kind review-result --meta status=rejected --meta verdict=FIX"),
+    "proposal": ("design", "--kind proposal-response --meta status=accepted"),
+}
+
+
+def send_work(bus, kind, *, tagged=True):
+    tags = {"work_item": "issue-1", "stage": WORK[kind][0], "work_cycle": "2", "work_round": "3", "work_head": "a" * 40}
+    return bus.send(sender="alice", recipient="carol", kind=kind, body="work",
+                    meta={"request_id": RID, **(tags if tagged else {})})
+
+
+def send_detail(bus):
+    return bus.send(sender="alice", recipient="carol", kind="message", body="detail", meta={"request_id": RID})
+
+
+def answer_work(bus, kind, anchor):
+    command = f"reply --from carol {anchor} {WORK[kind][1]} -m answer --quiet"
+    assert run(bus, *shlex.split(command)) == 0
+
+
+def work_history(bus, kind, history):
+    if history == "after a question":
+        ask(bus, "alice", "direct")
+    send_work(bus, kind, tagged=history != "sent twice")  # tagged work cannot be sent twice under one request id
+    if history == "sent twice":
+        send_work(bus, kind, tagged=False)
+    if history == "follow-up after the answer":
+        answer_work(bus, kind, f"--to-request {RID}")
+    if history == "follow-up after a request for details":
+        assert run(bus, "reply", "--from", "carol", "--to-request", RID, "--kind", "review-result", "--meta",
+                   "status=needs-info", "--meta", "verdict=HOLD", "-m", "which one?", "--quiet") == 0
+    if history.startswith("follow-up"):
+        send_detail(bus)
+
+
+def outcome(bus, capsys):
+    """The stored reply, and what the work board, the gate check and the rows show after it."""
+    messages = bus.valid_messages()
+    reply = messages[-1]
+    checks = []
+    for seat in ["alice", "carol"]:
+        capsys.readouterr()
+        code = run(bus, "check", "--for", seat, "--to-request", RID, "--gates", "--json")
+        checks.append((code, capsys.readouterr().out))
+    board = json.dumps(work_board.reduce(messages, lead="alice"), sort_keys=True).replace(reply.id, "the reply")
+    states = [[(t.opener_kind, t.state) for t in threads.derive_threads(messages, agent=seat, cursor="")]
+              for seat in ["alice", "carol"]]
+    return (reply.sender, reply.recipient, reply.kind, reply.meta), board, checks, states
+
+
+@pytest.mark.parametrize("kind, history", [
+    *[(kind, history) for kind in WORK for history in [
+        "opener", "follow-up", "sent twice", "follow-up after the answer", "after a question"]],
+    ("review-request", "follow-up after a request for details"),
 ])
-def test_the_command_for_other_work_names_its_message_and_closes_the_request(tmp_path, kind, response, follow_up):
+def test_the_printed_command_for_work_stores_the_same_reply_as_to_request(tmp_path, capsys, kind, history):
+    """The maintainers' condition (#1122): same reply meta, work board and gate outcome, in two copies of one store."""
+    (tmp_path / "printed").mkdir()
+    bus = setup_bus(tmp_path / "printed")
+    bus.set_role("alice", "lead")
+    work_history(bus, kind, history)
+    twin = shutil.copytree(bus.root, tmp_path / "to-request")
+    if history != "opener":
+        bus.advance_cursor("carol", bus.valid_messages()[-2].id)
+    anchor = " ".join(turn_commands(bus, "alice")[0].split()[4:6])
+    answer_work(bus, kind, anchor)
+    printed = outcome(bus, capsys)
+    answer_work(Store(twin), kind, f"--to-request {RID}")
+    assert printed == outcome(Store(twin), capsys)
+    (_, recipient, _, meta), *_ = printed
+    assert recipient == "alice" and meta["request_id"] == RID
+    assert f"status={meta['status']}" in WORK[kind][1].split()
+    if kind != "proposal":
+        assert f"verdict={meta['verdict']}" in WORK[kind][1].split()
+        if history != "sent twice":
+            assert [meta[tag] for tag in ["work_item", "stage", "work_cycle", "work_round", "work_head"]] == [
+                "issue-1", WORK[kind][0], "2", "3", "a" * 40]
+    assert anchor == f"--to-request {RID}"
+
+
+@pytest.mark.parametrize("asks_again", [False, True])
+def test_a_follow_up_belongs_to_what_its_sender_opened_last(tmp_path, asks_again):
+    """Alice asked a question, then sent a task and a detail under the same id: the detail is not about the question,
+    unless she asked again after the task."""
     bus = setup_bus(tmp_path)
-    inbound = bus.send(sender="alice", recipient="carol", kind=kind, body="work", meta={"request_id": RID})
-    if follow_up:
-        bus.advance_cursor("carol", inbound.id)
-        inbound = bus.send(sender="alice", recipient="carol", kind="message", body="detail", meta={"request_id": RID})
-    short = turn_commands(bus, "alice")[0].split(" -m ")[0]
-    assert short.split(" --kind ")[0] == f"agenttalk reply --from carol --to-id {inbound.id}"
-    assert follow(bus, f"{short.split(' --kind ')[0]} {response}") == "alice"
-    assert [t.state for t in rows(bus, "carol") if t.request_id == RID] == ["closed"]
+    ask(bus, "alice", "direct")
+    send_work(bus, "task")
+    if asks_again:
+        ask(bus, "alice", "direct")
+    bus.advance_cursor("carol", bus.valid_messages()[-1].id)
+    anchor = f"--to-id {bus.valid_messages()[-1].id}" if asks_again else f"--to-request {RID}"
+    send_detail(bus)
+    assert turn_commands(bus, "alice")[0] == f"agenttalk reply --from carol {anchor} -m 'your answer here'"
+
+
+def test_a_message_from_another_seat_in_a_task_keeps_the_request_command(tmp_path):
+    bus = setup_bus(tmp_path)
+    send_work(bus, "task")
+    bus.send(sender="bob", recipient="carol", kind="message", body="a hint", meta={"request_id": RID})
+    assert turn_commands(bus, "bob")[0] == f"agenttalk reply --from carol --to-request {RID} -m 'your answer here'"
+
+
+def test_the_command_for_the_answer_to_carols_own_work_keeps_the_request_id(tmp_path):
+    bus = setup_bus(tmp_path)
+    bus.send(sender="carol", recipient="alice", kind="task", body="work", meta={"request_id": RID})
+    assert run(bus, "reply", "--from", "alice", "--to-request", RID, "--kind", "task-response", "--meta", "status=done",
+               "-m", "done", "--quiet") == 0
+    assert turn_commands(bus, "alice")[0] == f"agenttalk reply --from carol --to-request {RID} -m 'your answer here'"
+
+
+@pytest.mark.parametrize("kind", WORK)
+def test_the_command_for_work_does_not_depend_on_reading_the_history(tmp_path, monkeypatch, kind):
+    bus = setup_bus(tmp_path)
+    send_work(bus, kind)
+    fail_the_history_read_once(monkeypatch)
+    assert f"--from carol --to-request {RID} " in turn_commands(bus, "alice")[0]
 
 
 def rescind(bus, sender, capsys):

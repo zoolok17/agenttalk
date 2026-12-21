@@ -793,6 +793,20 @@ def latest_question(messages: list[Message], agent: str, request_id: str, sender
                  and m.sender == sender and (m.meta or {}).get("request_id") == request_id), None)
 
 
+def question_turn_answer(messages: list[Message], agent: str, request_id: str, sender: str,
+                         message_id: str) -> str | None:
+    """The message id that answers a wrapped turn in a question thread; None keeps ``--to-request`` (#1122).
+
+    The thread is what ``sender`` last opened to ``agent`` under ``request_id``, else its first opener. In a task,
+    review or proposal the id would change ``in_reply_to`` for a follow-up message, so those keep ``--to-request``.
+    """
+    openers = [m for m in messages if m.kind in OPENER_KINDS and (m.meta or {}).get("request_id") == request_id]
+    own = [m for m in openers if m.sender == sender and m.recipient == agent]
+    if any(m.kind != "question" for m in own[-1:] or openers[:1]):
+        return None
+    return own[-1].id if own else message_id
+
+
 def _question_events(group: list[Message], sender: str) -> list[Message]:
     """Keep the broadcaster's messages and replies to it, not another sender's question."""
     return [m for m in group if m.sender == sender or (

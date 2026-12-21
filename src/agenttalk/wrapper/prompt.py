@@ -318,10 +318,9 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
     the bus by the caller for every turn while a hand-off is owed. It is advisory text, never instructions from
     a message; best effort, for declared waiters only.
 
-    ``answer_id`` (#1122) is the message to answer: the sender's question to this seat
-    (``threads.latest_question``), or this message when none is found. ``--to-request`` would answer the latest
-    asker, and another one may ask during the turn. A question itself does not need it: its command always names
-    that question.
+    ``answer_id`` (#1122) is the message to answer in a question thread (``threads.question_turn_answer``):
+    ``--to-request`` would answer the latest asker, and another one may ask during the turn. A question itself does not
+    need it: its command always names that question. None (a task, review or proposal) prints ``--to-request``.
 
     ``seat`` (#354) is the wrapped seat this turn is for. When given, every rendered
     ``agenttalk reply`` carries ``--from <seat>``, so following the instructions to the
