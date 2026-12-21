@@ -63,8 +63,9 @@ def test_failed_move_warns_once_keeps_partial_progress_and_retries(ready_store, 
     assert store.read_compact_stamp() == previous
     assert len(list(store.compacted_dir.iterdir())) == failed_index
     blocked[0] = False
-    after_interval = (store.state_dir / "compact.json").stat().st_mtime + 3601
-    cli._maybe_auto_compact(store, now_epoch=after_interval)
+    past = time.time() - 3601
+    os.utime(store.state_dir / "compact.json", (past, past))
+    cli._maybe_auto_compact(store, now_epoch=time.time())
     assert not failed.exists()
     assert store.read_compact_stamp() != previous
 
@@ -126,3 +127,45 @@ def test_unavailable_stderr_does_not_break_wait(ready_store, monkeypatch):
     with monkeypatch.context() as fault:
         fault.setattr(cli.sys, "stderr", BrokenStderr())
         cli._maybe_auto_compact(store, now_epoch=time.time())
+
+
+def test_cleanup_completed_after_wait_started_is_not_repeated(ready_store, monkeypatch, capsys):
+    store, _ = ready_store
+    wait_started = time.time() - 10
+    assert cli.main(["--root", str(store.root), "compact"]) == 0
+    assert (store.state_dir / "compact.json").stat().st_mtime > wait_started
+    capsys.readouterr()
+    calls = []
+    original = cli._run_compaction
+
+    def run(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "_run_compaction", run)
+    cli._maybe_auto_compact(store, now_epoch=wait_started)
+    assert calls == []
+    assert capsys.readouterr().err == ""
+
+
+def test_archive_folder_setup_failure_warns_once_and_waits(ready_store, monkeypatch, capsys):
+    store, messages = ready_store
+    store.compacted_dir.parent.mkdir(parents=True, exist_ok=True)
+    store.compacted_dir.write_text("not a folder", encoding="utf-8")
+    attempts = []
+    original = cli._run_compaction
+
+    def run(*args, **kwargs):
+        attempts.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "_run_compaction", run)
+    for _ in range(3):
+        cli._maybe_auto_compact(store, now_epoch=time.time())
+    err = capsys.readouterr().err
+    assert len(attempts) == 1
+    assert len(err.splitlines()) == 1
+    assert "auto-compacted 0 message(s)" in err and messages[0].id in err
+    assert "failed unexpectedly" not in err
+    assert (store.state_dir / "compact.json").exists()
+    assert all((store.messages_dir / f"{message.id}.json").exists() for message in messages)

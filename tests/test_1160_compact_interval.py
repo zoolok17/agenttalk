@@ -49,7 +49,8 @@ def test_stopped_waits_are_throttled_and_expire(damaged_store, monkeypatch, caps
     assert count == 1
     assert len(err.splitlines()) == 1 and path.name in err and "auto-compacted 0" in err
     assert store.read_compact_stamp() is None
-    cli._maybe_auto_compact(store, now_epoch=now + 3601)
+    os.utime(store.state_dir / "compact.json", (now - 3601, now - 3601))
+    cli._maybe_auto_compact(store, now_epoch=now)
     assert count == 2
 
 

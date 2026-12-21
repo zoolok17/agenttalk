@@ -8159,14 +8159,14 @@ class Store:
             dst = self.compacted_dir / src.name
             record = {"id": m.id, "from": str(src), "to": str(dst)}
             if not dry_run:
-                if not made_dir:
-                    self.compacted_dir.mkdir(parents=True, exist_ok=True)
-                    made_dir = True
-                if dst.exists():
-                    dst = self.compacted_dir / (
-                        f"{src.name}.{_now_iso().replace(':', '-')}")
-                    record["to"] = str(dst)
                 try:
+                    if not made_dir:
+                        self.compacted_dir.mkdir(parents=True, exist_ok=True)
+                        made_dir = True
+                    if dst.exists():
+                        dst = self.compacted_dir / (
+                            f"{src.name}.{_now_iso().replace(':', '-')}")
+                        record["to"] = str(dst)
                     shutil.move(str(src), str(dst))
                 except OSError as exc:
                     raise CompactMoveError(src, exc, records) from exc

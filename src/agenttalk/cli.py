@@ -1614,7 +1614,7 @@ def _maybe_auto_compact(store: Store, *, now_epoch: float) -> None:
             last = stamp_path.stat().st_mtime
         except FileNotFoundError:
             last = 0
-        if last and 0 <= now_epoch - last < float(cc["min_interval_seconds"]):
+        if last and 0 <= time.time() - last < float(cc["min_interval_seconds"]):
             return
         keep_count = _keep_count_setting(cc["keep_count"])
         if keep_count is None:  # an unusable saved count keeps everything
