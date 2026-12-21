@@ -1213,6 +1213,62 @@ def test_a_review_result_never_answers_an_earlier_review_of_the_same_sender(tmp_
     assert answer_anchor(turn_prompt(bus, "alice"), "review-request") == f"--to-id {named.id}"
 
 
+@pytest.mark.parametrize("bob_asks", [False, True])
+@pytest.mark.parametrize("history, turn, named", [
+    ("first ask1 second give1 ask2 give2", "give1", "give1"),  # the reviewer's sequence
+    ("first ask1 second give1 ask2 give2", "give2", "give2"),
+    ("first ask1 second ask2 give2 give1", "give2", "give2"),
+    ("first ask1 second ask2 give2 give1", "give1", "give1"),
+    ("first ask1 second give1", "first", "give1"),  # the turn of the first request runs again
+    ("first ask1 second give1", "second", "second"),
+    ("first ask1 second give1 detail", "detail", "second"),  # answers nothing, so it follows what was sent last
+    ("first ask1 second ask2 give2 give1 ask1 give1 ask2 give2", "give1", "give1"),
+    ("first ask1 task give1 asktask givetask", "give1", "give1"),
+    ("first ask1 give1 task asktask givetask", "givetask", "give1"),
+    ("first ask1 task detail", "detail", "detail"),  # it can be the details that Carol asked for
+])
+def test_a_review_result_follows_the_replies_back_to_its_review_when_two_reviews_alternate(
+        tmp_path, history, turn, named, bob_asks):
+    """Alice goes back to her first review request after she sent other work under the same id: her details belong to
+    the message that they answer. For a step that comes twice, the last one is meant."""
+    bus = setup_bus(tmp_path)
+    at = {}
+    for step in history.split():
+        if step in ("first", "second", "task"):
+            at[step] = send_work(bus, "task" if step == "task" else "review-request", tagged=False)
+        elif step == "detail":
+            at[step] = send_detail(bus)
+        else:  # ask... comes from Carol and answers the newest message of that work, give... is Alice's answer to it
+            work = {"1": "first", "2": "second", "k": "task"}[step[-1]]
+            asks, name = step.startswith("ask"), step.removeprefix("ask").removeprefix("give")
+            before = at.get(f"give{name}", at[work]) if asks else at[f"ask{name}"]
+            typed = ["--kind", "review-result", "--meta", "status=needs-info", "--meta", "verdict=HOLD"]
+            at[step] = reply_to(bus, "carol" if asks else "alice", before,
+                                *(typed if asks and work != "task" else []))
+    if bob_asks:
+        ask(bus, "bob", "direct")
+    bus.advance_cursor("carol", max([m.id for m in bus.valid_messages() if m.id < at[turn].id], default=""))
+    prompt = turn_prompt(bus, "alice")
+    assert f"agenttalk reply --from carol --to-id {at[turn].id} " in prompt
+    anchor = answer_anchor(prompt, "review-request")
+    assert anchor == f"--to-id {at[named].id}"
+    answer_work(bus, "review-request", anchor)
+    result = bus.valid_messages()[-1]
+    assert (result.recipient, result.meta["in_reply_to"]) == ("alice", at[named].id)
+
+
+def test_a_review_result_never_answers_a_message_from_before_its_review_request(tmp_path):
+    """Carol had asked Alice for a review under the same id. By the rule for the whole id, Alice's request for details
+    about that one is what Carol has to answer."""
+    bus = setup_bus(tmp_path)
+    other = bus.send(sender="carol", recipient="alice", kind="review-request", body="mine", meta={"request_id": RID})
+    reply_to(bus, "alice", other, "--kind", "review-result", "--meta", "status=needs-info", "--meta", "verdict=HOLD")
+    named = send_work(bus, "review-request", tagged=False)
+    bus.advance_cursor("carol", named.id)
+    send_detail(bus)
+    assert answer_anchor(turn_prompt(bus, "alice"), "review-request") == f"--to-id {named.id}"
+
+
 def test_a_follow_up_to_work_stays_with_the_work_when_its_sender_asks_later(tmp_path):
     bus = setup_bus(tmp_path)
     send_work(bus, "task")

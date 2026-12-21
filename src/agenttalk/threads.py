@@ -841,7 +841,8 @@ def question_turn_answer(messages: list[Message], agent: str, request_id: str, s
     after the command is printed. Only a review result, once ``sender`` has asked for a review, does not name it:
     the work board orders review results by ``in_reply_to``, so it names the message that the request id would lead to
     (the review request instead of a question or of a message before it) without other seats' messages and without the
-    sender's next work after this message: that belongs to another turn.
+    messages about other work of the sender. A message is about the work that its replies lead back to, else about the
+    work that the sender had last sent.
     """
     openers = [m for m in messages if m.kind in OPENER_KINDS and m.id <= message_id
                and (m.meta or {}).get("request_id") == request_id]
@@ -853,11 +854,26 @@ def question_turn_answer(messages: list[Message], agent: str, request_id: str, s
     review = next((m for m in reversed(own) if m.kind == "review-request"), None)
     if review is None:
         return answer, None
-    part = [m for m in messages if sender in (m.sender, m.recipient)]
-    end = next((i for i, m in enumerate(part) if m.id > message_id and m.kind in RESPONSE_TO_OPENER.values()
-                and m.sender == sender and m.recipient == agent
-                and (m.meta or {}).get("request_id") == request_id), None)
-    anchor = reply_anchor(part[:end], agent, request_id, kind="review-result")
+    by_id = {m.id: m for m in messages}
+    works = [m for m in messages if m.kind in RESPONSE_TO_OPENER.values() and m.sender == sender
+             and m.recipient == agent and (m.meta or {}).get("request_id") == request_id]
+
+    def answered(m: Message | None) -> Message | None:
+        while m is not None and m not in works:
+            before = by_id.get(str((m.meta or {}).get("in_reply_to")))
+            m = before if before is not None and before.id < m.id else None
+        return m
+
+    def last_sent(message_id: str) -> Message | None:
+        return next((m for m in reversed(works) if m.id <= message_id), None)
+
+    linked = answered(by_id.get(message_id))
+    if linked is not None and linked.kind == "review-request":
+        review = linked
+    about = (None, review, review if linked else last_sent(message_id))
+    part = [m for m in messages if sender in (m.sender, m.recipient) and (
+        (m.meta or {}).get("request_id") != request_id or (answered(m) or last_sent(m.id)) in about)]
+    anchor = reply_anchor(part, agent, request_id, kind="review-result")
     return answer, review.id if anchor is None or anchor.kind == "question" else max(anchor.id, review.id)
 
 
