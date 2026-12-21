@@ -2947,7 +2947,7 @@ def cmd_check(args: argparse.Namespace) -> int:
             if any((path in invalid) == (message.id in valid_ids) for message, path in raw_scan[0]):
                 raise ValueError("message validation changed during inspection; try again")
             for message, path in raw_scan[0]:
-                if path in invalid and "barrier" in message.meta:
+                if path in invalid and "barrier" in (message.meta or {}):
                     invalid_barriers.append(str(path))
             if not store._known_roster(store.load_config()):
                 raise ValueError("message validation roster is unavailable")
