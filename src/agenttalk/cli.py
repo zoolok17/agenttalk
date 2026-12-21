@@ -1872,7 +1872,7 @@ def _maybe_auto_compact(store: Store, *, now_epoch: float) -> None:
         except OSError:
             try:
                 sys.stderr.write("agenttalk: could not set the automatic cleanup wait; it may retry immediately.\n")
-            except Exception:  # noqa: BLE001, S110  # stderr itself can be unavailable
+            except Exception:  # noqa: BLE001, S110  # nosec B110 - stderr itself can be unavailable
                 pass
         try:
             res = _run_compaction(store, cfg, keep_count=keep_count,
