@@ -2048,6 +2048,9 @@ class Store:
                     try:
                         fd, _identity = _open_existing_lock_file(guard, os.O_RDWR | getattr(os, "O_BINARY", 0))
                     except FileNotFoundError:
+                        if time.monotonic() >= deadline:
+                            raise LockContention(f"could not acquire the generation guard for {what} at {guard}",
+                                                 what=what, lock_file=guard.name) from None
                         continue
                 except PermissionError:
                     if time.monotonic() >= deadline:
@@ -2055,7 +2058,7 @@ class Store:
                             f"could not open the generation guard for {what} "
                             f"at {guard}"
                         ) from None
-                    time.sleep(poll)
+                    time.sleep(min(poll, max(0.0, deadline - time.monotonic())))
             _ensure_lock_byte(fd)
             guard_identity = os.fstat(fd)
             _validate_lock_file_stat(guard, guard_identity)
@@ -2077,7 +2080,7 @@ class Store:
                 delay = poll
                 if what == "retirement/message publication":
                     delay = max(0.001, 0.04 * (1 - (time.monotonic() - began) / 5))
-                time.sleep(delay)
+                time.sleep(min(delay, max(0.0, deadline - time.monotonic())))
             acquired = True
             current_guard = os.lstat(guard)
             _validate_lock_file_stat(guard, current_guard)
@@ -2265,7 +2268,7 @@ class Store:
                     self._release_owned_marker(
                         lock,
                         identity,
-                        deadline=max(deadline, time.monotonic() + timeout),
+                        deadline=_lock_deadline(timeout),
                         poll=poll,
                         what=what,
                     )
@@ -2278,6 +2281,7 @@ class Store:
                     # process removes it on its next acquisition of this lock or
                     # its next complete_stranded_lock_releases() sweep.
                     _remember_stranded_marker(lock, identity, owned_generation)
+                    logger.warning("Could not release lock %s owned by PID %s; marker left behind", lock, os.getpid())
 
     def _release_owned_marker(
         self,
@@ -2295,6 +2299,7 @@ class Store:
             what=what,
         ):
             last_error: OSError | None = None
+            deadline = _lock_deadline(1.0)
             for _ in range(100):
                 try:
                     current = os.lstat(lock)
@@ -2310,11 +2315,15 @@ class Store:
                     break
                 except PermissionError as exc:
                     last_error = exc
-                    time.sleep(0.01)
+                    if time.monotonic() >= deadline:
+                        break
+                    time.sleep(min(0.01, max(0.0, deadline - time.monotonic())))
                 except OSError as exc:
                     last_error = exc
                     break
             if last_error is not None:
+                if isinstance(last_error, PermissionError):
+                    logger.warning("Could not release lock %s owned by PID %s; marker left behind", lock, os.getpid())
                 raise OSError(
                     f"could not release the {what} at {lock}: {last_error}"
                 ) from last_error
@@ -5125,9 +5134,8 @@ class Store:
             try:
                 text = p.read_text(encoding="utf-8")
             except UnicodeError as e:
-                if not compacted:
-                    raise  # preserve active scanner's existing failure shape
-                invalid.append((p, p.stem, f"invalid encoding: {e}"))
+                reason = f"invalid encoding: {e}" if compacted else "invalid JSON: invalid UTF-8 encoding"
+                invalid.append((p, p.stem, reason))
                 continue
             except OSError as e:
                 invalid.append((p, p.stem, f"cannot read file: {e}"))
@@ -6487,7 +6495,30 @@ class Store:
         )
         return valid
 
-    def current_epoch(self) -> str | None:
+    def _epoch_history(self):
+        # Three reads at most, with two waits of up to 50 ms, limited by the caller.
+        # Read time does not consume the waiting budget.
+        deadline = _lock_deadline(math.inf)
+        for attempt in range(3):
+            try:
+                history = self.valid_messages()
+            except OSError:
+                if attempt == 2 or time.monotonic() >= deadline:
+                    raise
+                time.sleep(max(0, min(0.05, deadline - time.monotonic())))
+                if time.monotonic() >= deadline:
+                    raise
+            else:
+                failures = getattr(history, "raw_scan", ((), ()))[1]
+                if not any(reason.startswith("cannot read file:") for _, _, reason in failures):
+                    return history
+                if attempt == 2 or time.monotonic() >= deadline:
+                    return history
+                time.sleep(max(0, min(0.05, deadline - time.monotonic())))
+                if time.monotonic() >= deadline:
+                    return history
+
+    def current_epoch(self, *, _history=None) -> str | None:
         """The global epoch id = the message id of the latest validated global
         barrier event, or ``None`` if no barrier has fired (#19 Phase A, RFC
         §"Global Epochs And Send-Time Barriers").
@@ -6506,7 +6537,7 @@ class Store:
         control (see SECURITY.md).
         """
         latest: str | None = None
-        for m in self.valid_messages():
+        for m in self._epoch_history() if _history is None else _history:
             b = (m.meta or {}).get("barrier")
             if (isinstance(b, dict) and b.get("scope") == "global"
                     and "version" in b and "type" in b):

@@ -2770,7 +2770,8 @@ def cmd_rescind(args: argparse.Namespace) -> int:
 _EPOCH_ABSENT = object()  # sentinel: opener has NO epoch_at_send key (pre-0.16)
 
 
-def _epoch_verdict(store: Store, rid: str) -> tuple[str, str | None, int]:
+def _epoch_verdict(store: Store, rid: str, agent: str, details: dict | None = None, *,
+                   history=None) -> tuple[str, str | None, int]:
     """The epoch dimension of `check --epoch` (#19 Phase A, B1).
 
     Returns ``(epoch_state, current_epoch_id, exit_code)``:
@@ -2781,18 +2782,28 @@ def _epoch_verdict(store: Store, rid: str) -> tuple[str, str | None, int]:
     `null`/None sorts older than any real id. An absent stamp (a pre-0.16 opener)
     with a live barrier fails CLOSED (exit 3) — automation gates on the exit code
     and a pre-epoch opener must be re-asked for irreversible actions.
+    Shared IDs are current only when every relevant opener is current.
     """
-    current = store.current_epoch()
+    current = store.current_epoch() if history is None else store.current_epoch(_history=history)
     if current is None:
         return "current", None, 0
-    ea: object = _EPOCH_ABSENT
-    for m in store.valid_messages():
-        if m.kind in OPENER_KINDS and (m.meta or {}).get("request_id") == rid:
-            ea = (m.meta or {}).get("epoch_at_send", _EPOCH_ABSENT)
-            break
-    if ea is _EPOCH_ABSENT:
+    openers = [m for m in (store.valid_messages() if history is None else history)
+               if m.kind in OPENER_KINDS and (m.meta or {}).get("request_id") == rid]
+    relevant = [m for m in openers if m.sender == agent or m.recipient == agent] or openers
+    epochs = [(m.meta or {}).get("epoch_at_send", _EPOCH_ABSENT) for m in relevant]
+    if details is not None and len(relevant) > 1:
+        first = relevant[0]
+        broadcast = (first.meta or {}).get("broadcast_id")
+        same_broadcast = bool(broadcast) and all(
+            m.sender == first.sender and m.kind == first.kind and m.subject == first.subject and m.body == first.body
+            and (m.meta or {}).get("broadcast_id") == broadcast
+            and (m.meta or {}).get("audience_resolved") == (first.meta or {}).get("audience_resolved")
+            for m in relevant
+        ) and len({m.recipient for m in relevant}) == len(relevant)
+        details["shared"] = not same_broadcast or any(e != epochs[0] for e in epochs[1:])
+    if not epochs or any(ea is _EPOCH_ABSENT for ea in epochs):
         return "unknown-pre-epoch", current, 3
-    if ea == current:
+    if all(ea == current for ea in epochs):
         return "current", current, 0
     return "previous-epoch", current, 3
 
@@ -2818,7 +2829,27 @@ def cmd_check(args: argparse.Namespace) -> int:
     store = _get_store(args)
     agent = _resolve_self(args.agent, roster=store.load_config().get("agents") or [])
     rid = args.to_request
-    messages = store.valid_messages()
+    advice = ("Run agenttalk doctor and agenttalk prune --invalid --dry-run. "
+              "Repair the file or restore it to messages/ from quarantine; no new barrier is needed. "
+              "If it cannot be repaired, run agenttalk barrier bump --from <agent>, then agenttalk prune --invalid "
+              "before acting; re-ask old requests under the new barrier. "
+              "If another program holds the file open, close it before pruning.")
+    try:
+        messages = store._epoch_history() if getattr(args, "epoch", False) else store.valid_messages()
+    except OSError as error:
+        if not getattr(args, "epoch", False):
+            raise
+        print(json.dumps({"request_id": rid, "state": "unreadable", "rescind": None, "error": str(error),
+                          "advice": advice}) if args.json else
+              f"unreadable history: {pc.line(str(error))}\n{advice}")
+        return 3
+    failures = getattr(messages, "raw_scan", ((), ()))[1] if getattr(args, "epoch", False) else ()
+    unreadable = [str(path) for path, _, _ in failures]
+    if unreadable:
+        print(json.dumps({"request_id": rid, "state": "unreadable", "rescind": None, "files": unreadable,
+                          "advice": advice}) if args.json else
+              "unreadable history: " + ", ".join(pc.line(path) for path in unreadable) + "\n" + advice)
+        return 3
     row = _thread_row_for(store, agent, rid, messages)
     if row is None:
         if args.json:
@@ -2856,10 +2887,16 @@ def cmd_check(args: argparse.Namespace) -> int:
     # epoch dimension is reported in the additive "epoch" object and can drive
     # exit 3 on its own (data-model §4).
     epoch_obj = None
+    epoch_reason = None
     exit_code = 0
     if getattr(args, "epoch", False):
-        epoch_state, cur_epoch, exit_code = _epoch_verdict(store, rid)
+        details: dict = {}
+        epoch_state, cur_epoch, exit_code = _epoch_verdict(store, rid, agent, details, history=messages)
         epoch_obj = {"state": epoch_state, "current_epoch": cur_epoch}
+        if exit_code == 3 and details.get("shared"):
+            issue = "has no stamp" if epoch_state == "unknown-pre-epoch" else "is from before the barrier"
+            epoch_reason = (f"A question under this request ID {issue}; "
+                            "re-ask the current question under a fresh request ID.")
     gate_obj = None
     if getattr(args, "gates", False):
         gate_obj = gate_mod.check_gates(store.root)
@@ -2869,6 +2906,8 @@ def cmd_check(args: argparse.Namespace) -> int:
         out = {"request_id": rid, "state": "current", "rescind": None}
         if epoch_obj is not None:
             out["epoch"] = epoch_obj
+        if epoch_reason:
+            out["epoch_reason"] = epoch_reason
         if gate_obj is not None:
             out["gates"] = gate_obj
         print(json.dumps(out, indent=2))
@@ -2897,6 +2936,8 @@ def cmd_check(args: argparse.Namespace) -> int:
                   f"re-ask under the current barrier for irreversible actions.")
         elif epoch_obj is not None:
             print(f"  epoch: current ({epoch_obj['current_epoch'] or 'no barrier'})")
+        if epoch_reason:
+            print(f"  {epoch_reason}")
         if gate_obj is not None:
             print(f"  gates: {_gate_verdict_text(gate_obj)}")
             for warning in gate_obj.get("warnings", []):
@@ -19779,7 +19820,7 @@ def build_parser() -> argparse.ArgumentParser:
                       help="request_id to check.")
     pchk.add_argument("--epoch", action="store_true",
                       help="Also check the global epoch (#19): exit 3 if the "
-                           "request predates the latest barrier (stale / "
+                           "request predates the latest barrier or message history is unreadable or invalid (stale / "
                            "previous-epoch / pre-epoch). Run before irreversible "
                            "actions after an epoch boundary.")
     pchk.add_argument("--gates", action="store_true",
