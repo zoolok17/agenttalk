@@ -1162,7 +1162,8 @@ def _unread_refusal(what: str, unread: list[str], outcome: str, *, answer: bool 
         f"Cannot check {what} because these files in {DIRNAME}/messages could not be read: {named}{more}; {outcome}. "
         "Make them readable again (close the program that holds them, or correct their permissions), then try again: "
         "once they can be read, the same command works, unless the request was cancelled. "
-        "If a file is not a real message, move it out of the messages folder and try again."
+        "Only if you are sure a file is not a real message, move it out of the messages folder and try again; "
+        "if you are not sure, ask the sender whether the request was cancelled."
         + ("" if answer else " New work can go out now without a request id of your own: agenttalk makes a new one.")
     )
 
