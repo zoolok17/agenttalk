@@ -781,3 +781,68 @@ def test_the_command_for_other_work_names_its_message_and_closes_the_request(tmp
     assert short.split(" --kind ")[0] == f"agenttalk reply --from carol --to-id {inbound.id}"
     assert follow(bus, f"{short.split(' --kind ')[0]} {response}") == "alice"
     assert [t.state for t in rows(bus, "carol") if t.request_id == RID] == ["closed"]
+
+
+def rescind(bus, sender, capsys):
+    """Run ``rescind`` as ``sender``: the exit code, the seats that got a message, and what was said on stderr."""
+    before = len(bus.valid_messages())
+    capsys.readouterr()
+    code = run(bus, "rescind", "--from", sender, "--to-request", RID, "-m", "no longer needed", "--quiet")
+    sent = bus.valid_messages()[before:]
+    assert all((m.sender, m.kind) == (sender, "rescind") for m in sent)
+    return code, sorted(m.recipient for m in sent), capsys.readouterr().err
+
+
+@pytest.mark.parametrize("canceller, other", [("alice", "bob"), ("bob", "alice")])
+@pytest.mark.parametrize("order", ORDERS.values(), ids=ORDERS)
+def test_each_asker_cancels_only_its_own_question(tmp_path, capsys, order, canceller, other):
+    bus = setup_bus(tmp_path)
+    for sender, how in order:
+        ask(bus, sender, how)
+    before = asked_by(bus, other)
+    asked = ["carol"] if dict(order)[canceller] == "direct" else sorted({"carol", other})
+    assert rescind(bus, canceller, capsys) == (0, asked, "")
+    assert asked_by(bus, canceller)["carol"] == asked_by(bus, canceller)[canceller] == ["closed-superseded"]
+    assert asked_by(bus, other) == before and before["carol"] == ["owed-inbound"]
+    assert list(owed_hints(bus, capsys)) == [other]
+
+
+def test_a_cancellation_does_not_reach_a_seat_that_only_the_other_asker_asked(tmp_path, capsys):
+    bus = setup_four(tmp_path)
+    for sender, recipient in [("alice", "carol"), ("bob", "dave")]:
+        assert run(bus, "send", "--from", sender, "--to", recipient, "--kind", "question",
+                   "--meta", f"request_id={RID}", "-m", "question", "--quiet") == 0
+    assert rescind(bus, "alice", capsys) == (0, ["carol"], "")
+    assert asked_by(bus, "bob")["dave"] == ["owed-inbound"]
+    assert rescind(bus, "bob", capsys) == (0, ["dave"], "")
+    assert asked_by(bus, "bob")["dave"] == ["closed-superseded"]
+
+
+def test_a_seat_that_did_not_ask_may_not_cancel(tmp_path, capsys):
+    bus = setup_four(tmp_path)
+    ask(bus, "alice", "direct")
+    assert run(bus, "send", "--from", "carol", "--to", "alice", "--kind", "question", "--meta", f"request_id={RID}",
+               "-m", "which one?", "--quiet") == 0  # asked back: Carol is not an asker
+    refusal = "agenttalk rescind: only the requester ({}) may rescind thread 'q-1122'; {!r} did not open it\n"
+    for seat in ["bob", "carol", "dave"]:
+        assert rescind(bus, seat, capsys) == (2, [], refusal.format("'alice'", seat))
+    ask(bus, "bob", "direct")
+    for seat in ["carol", "dave"]:
+        assert rescind(bus, seat, capsys) == (2, [], refusal.format("'alice' or 'bob'", seat))
+
+
+def test_with_one_asker_a_cancellation_goes_where_it_always_went(tmp_path, capsys):
+    bus = setup_four(tmp_path)
+    ask(bus, "alice", "direct")
+    assert run(bus, "send", "--from", "carol", "--to", "alice", "--kind", "question", "--meta", f"request_id={RID}",
+               "-m", "which one?", "--quiet") == 0  # asked back: a copy to Alice herself, as before #1122
+    assert rescind(bus, "alice", capsys) == (0, ["alice", "carol"], "")
+
+
+def test_the_already_cancelled_note_is_about_the_askers_own_question(tmp_path, capsys):
+    bus = setup_bus(tmp_path)
+    broadcast(bus, "bob")
+    broadcast(bus, "alice")
+    assert rescind(bus, "alice", capsys)[2] == ""
+    assert rescind(bus, "bob", capsys)[2] == ""
+    assert "was already superseded" in rescind(bus, "bob", capsys)[2]

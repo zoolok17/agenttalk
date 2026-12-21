@@ -10114,15 +10114,17 @@ def validate_rescind(
 ) -> list[Message]:
     """Validate a rescind attempt; return the thread's opener copies.
 
-    Rules (research.md D2): only the thread's **requester** — the sender
-    of its opener(s) — may rescind it, and the thread must be visible in
+    Rules (research.md D2): only a **requester** may rescind, and only its own
+    request: the sender of the thread's first opener, or a seat whose question
+    under the same id has its own row (#1122). The thread must be visible in
     ``valid_messages()`` (visibility matches derivation, so you cannot
     rescind what derivation cannot see). ``target_msg_id``, when given,
     must be a message in the thread.
 
     Returns the opener copies in id order: one for a pairwise thread,
-    one per recipient for a broadcast fan-out (all sharing the same
-    sender). The caller addresses one rescind message to each distinct
+    one per recipient for a broadcast fan-out, and only ``sender``'s own
+    when another seat asked somebody else under the same id (a question asked
+    back to ``sender`` is not that). The caller addresses one rescind message to each distinct
     opener recipient. Raises ``ValueError`` with an actionable message
     otherwise.
     """
@@ -10139,14 +10141,19 @@ def validate_rescind(
             f"thread {request_id!r} has no visible opener (review-request/"
             f"question/proposal) — nothing to rescind"
         )
-    requester = openers[0].sender  # fan-out copies share one sender
-    if sender != requester:
+    from agenttalk import threads as _threads  # lazy: avoid import cycle
+
+    requesters = [s for s in dict.fromkeys(m.sender for m in openers) if s == openers[0].sender or any(
+        t.opener_sender == s for t in _threads.derive_threads(thread, agent=s, cursor=""))]
+    if sender not in requesters:
         raise ValueError(
-            f"only the requester ({requester!r}) may rescind thread "
+            f"only the requester ({' or '.join(map(repr, requesters))}) may rescind thread "
             f"{request_id!r}; {sender!r} did not open it"
         )
     if target_msg_id is not None and not any(m.id == target_msg_id for m in thread):
         raise ValueError(
             f"--to-id {target_msg_id!r} is not a message in thread {request_id!r}"
         )
+    if any(sender not in (m.sender, m.recipient) for m in openers):
+        return [m for m in openers if m.sender == sender]
     return openers

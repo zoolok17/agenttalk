@@ -2721,7 +2721,8 @@ def cmd_rescind(args: argparse.Namespace) -> int:
     a RESCINDED outcome (exit 3); `check --to-request` reports
     superseded. Generic primitive only — HOLD/VOID/strike conventions
     live in skills, never in the transport (C-006). Requester-only:
-    you can only rescind threads you opened.
+    you can only rescind what you asked yourself, also when another seat
+    asked under the same request_id (#1122).
     """
     store = _get_store(args)
     cfg = store.load_config()
@@ -2735,8 +2736,10 @@ def cmd_rescind(args: argparse.Namespace) -> int:
     # Idempotent audit semantics: rescinding an already-superseded thread
     # still writes the message (the transcript is the provenance), but the
     # derived state cannot change — say so.
-    row = _thread_row_for(store, sender, rid)
-    already = row is not None and row.state == "closed-superseded"
+    already = any(
+        t.request_id == rid and t.opener_sender == sender and t.state == "closed-superseded"
+        for t in th.derive_threads(store.valid_messages(), agent=sender, cursor="")
+    )
     # Reason is OPTIONAL: read it only when explicitly provided (-m/--file).
     # No implicit stdin fallback — a bare `rescind` must not block on (or
     # sniff) stdin the way body-required commands may.
