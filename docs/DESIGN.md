@@ -980,7 +980,10 @@ Append new decisions here (dated). Keep each short: decision, why, alternatives.
   shape and artifact generation, and preserves the same-user trust ceiling.
 
 - **D-30 A saved operator answer names the question by its message id (2026-12-21, #1122,
-  #1174).** With one asker, `relay operator-answer --to-request <rid>` alone answers the
+  #1174).** Questions are owed per sender: when several agents ask under the same request
+  number, each agent's question is a separate obligation, and answering one does not answer
+  another (direct questions and broadcast copies alike). With one asker,
+  `relay operator-answer --to-request <rid>` alone answers the
   current question under that request number. *Why:* a saved command can apply an old answer
   to a newer question. *Decision:* for saved commands and automation, add
   `--to-id <message id>` to `--to-request`; an older question is refused. When several agents
