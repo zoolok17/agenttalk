@@ -199,22 +199,46 @@ def once_at(monkeypatch, window, action):
     return reached
 
 
+def raise_damaged_barrier(store, fault):
+    event = store.send(
+        sender="lead", recipient="lead", kind="message", body="barrier",
+        meta={"barrier": {"version": 1, "scope": "global", "type": "epoch-bump"}},
+    )  # fmt: skip
+    damage(store, store.messages_dir / f"{event.id}.json", fault)
+
+
+# The look that stops the delivery: the first two come before anything is saved.
+STOPPED_BY = {"evaluated": "changed during evaluation", "prepared": "CAS refused", "saved": "at the delivery boundary"}
+
+
 @pytest.mark.parametrize("window", list(WINDOWS))
 @pytest.mark.parametrize("fault", FAULTS)
 def test_a_barrier_raised_and_damaged_during_deliver_stops_it(lane, monkeypatch, window, fault):
-    def raise_damaged_barrier():
-        event = lane.store.send(
-            sender="lead", recipient="lead", kind="message", body="barrier",
-            meta={"barrier": {"version": 1, "scope": "global", "type": "epoch-bump"}},
-        )  # fmt: skip
-        damage(lane.store, lane.store.messages_dir / f"{event.id}.json", fault)
-
-    reached = once_at(monkeypatch, window, raise_damaged_barrier)
+    reached = once_at(monkeypatch, window, lambda: raise_damaged_barrier(lane.store, fault))
     code, output = lane.deliver()
-    assert reached == [window] and code == 3 and "changed" in output
+    assert reached == [window] and code == 3 and STOPPED_BY[window] in output
     lane.assert_not_delivered()
     code, output = lane.deliver()
     assert code == 3 and f"HOLD[{CODE}]" in output
+
+
+@pytest.mark.parametrize("fault", FAULTS)
+def test_a_barrier_damaged_after_the_last_evaluation_stops_the_delivery(lane, monkeypatch, fault):
+    # No verdict is worked out after this moment, so only the fingerprint can see the damage.
+    last, calls, real = 4, [], lanes.compute_verdict
+
+    def evaluated(*args, **kwargs):
+        verdict = real(*args, **kwargs)
+        calls.append(verdict["verdict"])
+        if len(calls) == last:
+            raise_damaged_barrier(lane.store, fault)
+        return verdict
+
+    monkeypatch.setattr(lanes, "compute_verdict", evaluated)
+    code, output = lane.deliver()
+    assert calls == ["GO"] * last, "the number of evaluations in one delivery changed: damage after the last one"
+    assert code == 3 and STOPPED_BY["saved"] in output
+    lane.assert_not_delivered()
 
 
 @pytest.mark.parametrize("window", list(WINDOWS))
