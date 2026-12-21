@@ -557,14 +557,15 @@ def test_a_question_asked_back_is_not_another_asker(tmp_path, capsys):
     assert seen_by(bus, capsys, "bob") == []
 
 
-def fail_the_history_read_once(monkeypatch):
-    """Make the wrapper's read of the history for the question's sender fail once, as a busy disk can; the list of
-    the failed reads is returned."""
+def fail_the_history_read(monkeypatch, times=1):
+    """Make the wrapper's read of the history for the question's sender fail ``times`` times, as a busy disk can; the
+    list of the failed reads is returned."""
     read, failed = Store.valid_messages, []
 
     def valid_messages(self):
         caller = sys._getframe(1)
-        if not failed and "active_parent_request_id" in linecache.getline(caller.f_code.co_filename, caller.f_lineno):
+        line = linecache.getline(caller.f_code.co_filename, caller.f_lineno)
+        if len(failed) < times and "active_parent_request_id" in line:
             failed.append(caller.f_lineno)
             raise OSError("the history could not be read just now")
         return read(self)
@@ -593,12 +594,12 @@ def fail_the_question_file_once(monkeypatch, bus, question):
 
 
 def disturb(monkeypatch, bus, history, question):
-    if history == "fails once":
-        return fail_the_history_read_once(monkeypatch)
+    if history.startswith("fails"):
+        return fail_the_history_read(monkeypatch, times=2 if history == "fails twice" else 1)
     return fail_the_question_file_once(monkeypatch, bus, question) if history == "misses the question" else [True]
 
 
-@pytest.mark.parametrize("history", ["readable", "fails once", "misses the question"])
+@pytest.mark.parametrize("history", ["readable", "fails once", "fails twice", "misses the question"])
 def test_a_follow_up_is_answered_to_its_sender_also_when_the_history_cannot_be_read(tmp_path, capsys, monkeypatch,
                                                                                     history):
     bus = setup_bus(tmp_path)
@@ -613,11 +614,11 @@ def test_a_follow_up_is_answered_to_its_sender_also_when_the_history_cannot_be_r
     assert failed
     assert follow(bus, short.replace(" -m 'your answer here'", "")) == "alice"
     assert list(owed_hints(bus, capsys)) == ["bob"]
-    if history != "readable":
-        assert short == f"agenttalk reply --from carol --to-id {follow_up.id} -m 'your answer here'"
+    anchor = question.id if history in ["readable", "fails once"] else follow_up.id
+    assert short == f"agenttalk reply --from carol --to-id {anchor} -m 'your answer here'"
 
 
-@pytest.mark.parametrize("history", ["readable", "fails once", "misses the question"])
+@pytest.mark.parametrize("history", ["readable", "fails once", "fails twice", "misses the question"])
 def test_a_direct_follow_up_names_the_question_or_without_the_history_its_own_message(tmp_path, capsys, monkeypatch,
                                                                                        history):
     bus = setup_bus(tmp_path)
@@ -629,7 +630,7 @@ def test_a_direct_follow_up_names_the_question_or_without_the_history_its_own_me
     short, _ = turn_commands(bus, "alice")
     monkeypatch.undo()
     assert failed
-    anchor = f"--to-id {question.id if history == 'readable' else follow_up.id}"
+    anchor = f"--to-id {question.id if history in ['readable', 'fails once'] else follow_up.id}"
     assert short == f"agenttalk reply --from carol {anchor} -m 'your answer here'"
     assert follow(bus, short.replace(" -m 'your answer here'", "")) == "alice"
     assert owed_hints(bus, capsys) == {}
@@ -884,8 +885,61 @@ def test_the_command_for_the_answer_to_carols_own_work_keeps_the_request_id(tmp_
 def test_the_command_for_work_does_not_depend_on_reading_the_history(tmp_path, monkeypatch, kind):
     bus = setup_bus(tmp_path)
     send_work(bus, kind)
-    fail_the_history_read_once(monkeypatch)
+    failed = fail_the_history_read(monkeypatch)
     assert f"--from carol --to-request {RID} " in turn_commands(bus, "alice")[0]
+    assert not failed  # the work itself needs no history
+
+
+@pytest.mark.parametrize("fails", [0, 1, 2])
+@pytest.mark.parametrize("kind", WORK)
+def test_a_follow_up_to_work_keeps_the_request_command_when_the_history_can_be_read_again(tmp_path, monkeypatch, kind,
+                                                                                            fails):
+    """Only the history says that the message is about work. Without it the message itself is answered: the answer
+    still goes to its sender."""
+    bus = setup_bus(tmp_path)
+    send_work(bus, kind)
+    bus.advance_cursor("carol", bus.valid_messages()[-1].id)
+    follow_up = send_detail(bus)
+    failed = fail_the_history_read(monkeypatch, times=fails)
+    short, _ = turn_commands(bus, "alice")
+    monkeypatch.undo()
+    assert len(failed) == fails
+    anchor = f"--to-id {follow_up.id}" if fails == 2 else f"--to-request {RID}"
+    assert short == f"agenttalk reply --from carol {anchor} -m 'your answer here'"
+    assert follow(bus, short.replace(" -m 'your answer here'", "")) == "alice"
+
+
+@pytest.mark.parametrize("bob_asks", ["before the turn", "during the turn"])
+@pytest.mark.parametrize("how", ["direct", "group"])
+@pytest.mark.parametrize("later", [*WORK, "question"])
+def test_a_follow_up_belongs_to_what_was_open_when_it_was_sent(tmp_path, capsys, later, how, bob_asks):
+    """Alice asks, sends a detail, and opens something else under the same id before Carol's turn for the detail."""
+    bus = setup_bus(tmp_path)
+    ask(bus, "alice", how)
+    question = newest_question(bus, "alice")
+    bus.advance_cursor("carol", question)
+    send_detail(bus)
+    if later == "question":
+        ask(bus, "alice", how)
+    else:
+        send_work(bus, later)
+    if bob_asks == "before the turn":
+        ask(bus, "bob", "direct")
+    short, _ = turn_commands(bus, "alice", during=lambda: bob_asks == "during the turn" and ask(bus, "bob", "direct"))
+    assert short == f"agenttalk reply --from carol --to-id {question} -m 'your answer here'"
+    assert follow(bus, short.replace(" -m 'your answer here'", "")) == "alice"
+    assert "bob" in owed_hints(bus, capsys)
+
+
+def test_a_follow_up_to_work_stays_with_the_work_when_its_sender_asks_later(tmp_path):
+    bus = setup_bus(tmp_path)
+    send_work(bus, "task")
+    bus.advance_cursor("carol", bus.valid_messages()[-1].id)
+    send_detail(bus)
+    ask(bus, "alice", "direct")
+    short, _ = turn_commands(bus, "alice")
+    assert short == f"agenttalk reply --from carol --to-request {RID} -m 'your answer here'"
+    assert follow(bus, short.replace(" -m 'your answer here'", "")) == "alice"
 
 
 MIXED = {  # who asks or sends the work, in order; every work answer belongs to the sender of the work
@@ -1022,7 +1076,7 @@ def relay_answer(bus, capsys, *extra, rid=RID, body="answer"):
 
 
 def newest_question(bus, sender):
-    return [m.id for m in bus.valid_messages() if m.kind == "question" and m.sender == sender][-1]
+    return [m.id for m in bus.valid_messages() if (m.kind, m.sender, m.recipient) == ("question", sender, "carol")][-1]
 
 
 def several(**askers):

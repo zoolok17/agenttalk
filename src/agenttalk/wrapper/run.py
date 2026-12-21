@@ -3465,13 +3465,16 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
         if active_parent_request_id and record.get("kind") not in _threads.OPENER_KINDS - {"question"}:
             # Unless the sender's question is found, answer this message itself: that needs no history (a read can fail,
             # or skip a file without an error) and reaches its sender, while --to-request could reach another sender
-            # who asks under the same request id meanwhile (#1122). Tasks, reviews and proposals keep --to-request.
+            # who asks under the same request id meanwhile (#1122). Tasks, reviews and proposals keep --to-request, but
+            # only the history tells that a follow-up is about one, so a failed read is tried once more.
             answer_id = record.get("id")
-            try:
-                answer_id = _threads.question_turn_answer(
-                    store.valid_messages(), agent, active_parent_request_id, record.get("from"), answer_id)
-            except Exception:  # noqa: BLE001, S110 - never fails a turn  # nosec B110
-                pass
+            for wait in (0.05, 0):
+                try:
+                    answer_id = _threads.question_turn_answer(
+                        store.valid_messages(), agent, active_parent_request_id, record.get("from"), answer_id)
+                    break
+                except Exception:  # noqa: BLE001 - never fails a turn
+                    time.sleep(wait)
         prompt_record = record
         shown_reminder = False
         reminder = record.get("unsent_task_draft")
