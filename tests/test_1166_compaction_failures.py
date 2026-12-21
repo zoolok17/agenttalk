@@ -204,3 +204,21 @@ def test_a_slow_failed_attempt_waits_from_when_it_ended(ready_store, monkeypatch
     cli._maybe_auto_compact(store, now_epoch=time.time())
     assert calls == [1]
     assert len(capsys.readouterr().err.splitlines()) == 1
+
+
+@pytest.mark.parametrize("failure", ["folder", "stopped"])
+def test_a_wait_that_cannot_be_restarted_says_cleanup_may_retry(ready_store, monkeypatch, capsys, failure):
+    """When the wait was claimed but cannot be restarted after the attempt, the warning says so."""
+    store, _ = ready_store
+
+    def attempt(*args, **kwargs):
+        if failure == "folder":
+            raise OSError("archive folder could not be made")
+        return {"archived": [], "reason": "stopped at a damaged file."}
+
+    monkeypatch.setattr(cli, "_run_compaction", attempt)
+    monkeypatch.setattr(cli, "_restart_compact_wait", lambda stamp_path: False)
+    cli._maybe_auto_compact(store, now_epoch=time.time())
+    err = capsys.readouterr().err
+    assert "could not set the automatic cleanup wait; it may retry immediately" in err
+    assert len(err.splitlines()) == 2

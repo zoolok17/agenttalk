@@ -1841,6 +1841,9 @@ def _clear_compact_wait(store: Store) -> None:
         pass
 
 
+_COMPACT_WAIT_UNSET = "agenttalk: could not set the automatic cleanup wait; it may retry immediately.\n"
+
+
 def _restart_compact_wait(stamp_path: Path) -> bool:
     """Start the automatic cleanup wait now. A failed attempt can take longer than the interval itself, so its
     wait counts from when the failure is recorded, not from when the attempt began."""
@@ -1881,7 +1884,7 @@ def _maybe_auto_compact(store: Store, *, now_epoch: float) -> None:
             claimed = True
         except OSError:
             try:
-                sys.stderr.write("agenttalk: could not set the automatic cleanup wait; it may retry immediately.\n")
+                sys.stderr.write(_COMPACT_WAIT_UNSET)
             except Exception:  # noqa: BLE001, S110  # nosec B110 - stderr itself can be unavailable
                 pass
         try:
@@ -1898,8 +1901,8 @@ def _maybe_auto_compact(store: Store, *, now_epoch: float) -> None:
             return
         except store_mod.CompactMoveError as exc:
             res = {"archived": exc.records, "reason": str(exc)}
-        if claimed:
-            _restart_compact_wait(stamp_path)
+        if claimed and not _restart_compact_wait(stamp_path):
+            sys.stderr.write(_COMPACT_WAIT_UNSET)
         if res["reason"]:
             why = res['reason'].replace("\n", " ")  # an automatic warning is one line
             sys.stderr.write(f"agenttalk: auto-compacted {len(res['archived'])} message(s); {why}\n")
@@ -1908,9 +1911,10 @@ def _maybe_auto_compact(store: Store, *, now_epoch: float) -> None:
                 f"agenttalk: auto-compacted {len(res['archived'])} message(s) "
                 f"to archived/compacted/ (capped by {res['capped_by']}).\n")
     except Exception as exc:  # noqa: BLE001 — compaction must never break a wait
-        if claimed:
-            _restart_compact_wait(stamp_path)
+        restarted = not claimed or _restart_compact_wait(stamp_path)
         try:
+            if not restarted:
+                sys.stderr.write(_COMPACT_WAIT_UNSET)
             detail = pc.line(str(exc) or type(exc).__name__)
             sys.stderr.write(f"agenttalk: automatic cleanup failed ({type(exc).__name__}: {detail}); "
                              "check the archive and run agenttalk compact.\n")
