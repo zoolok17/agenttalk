@@ -2285,8 +2285,15 @@ class Store:
                     # its next complete_stranded_lock_releases() sweep.
                     _remember_stranded_marker(lock, identity, owned_generation)
                     logger.warning("Could not release lock %s owned by PID %s; marker left behind", lock, os.getpid())
-                except TimeoutError:
-                    logger.warning("Could not release lock %s owned by PID %s; marker left behind", lock, os.getpid())
+                except OSError:
+                    try:
+                        marker_left = _same_file(identity, os.lstat(lock))
+                    except OSError:
+                        marker_left = False
+                    if marker_left:
+                        logger.warning(
+                            "Could not release lock %s owned by PID %s; marker left behind", lock, os.getpid(),
+                        )
                     raise
 
     def _release_owned_marker(
@@ -2321,7 +2328,7 @@ class Store:
                     break
                 except PermissionError as exc:
                     if copy := getattr(exc, "_renamed_copy", None):
-                        logger.warning("Could not delete renamed copy %s of lock %s; the lock itself is free",
+                        logger.warning("Could not delete renamed copy %s of lock %s; this lock is released",
                                        copy, lock)
                     last_error = exc
                     if time.monotonic() >= deadline:
@@ -2331,8 +2338,6 @@ class Store:
                     last_error = exc
                     break
             if last_error is not None:
-                if isinstance(last_error, PermissionError) and not getattr(last_error, "_renamed_copy", None):
-                    logger.warning("Could not release lock %s owned by PID %s; marker left behind", lock, os.getpid())
                 raise OSError(
                     f"could not release the {what} at {lock}: {last_error}"
                 ) from last_error
