@@ -3767,6 +3767,21 @@ def test_a_member_finished_on_a_question_back_can_still_complete_the_group(
     assert gamma.delivery_status("b-back", "alpha") is None
 
 
+@pytest.mark.parametrize("admitted", [False, True], ids=["not-admitted", "admitted"])
+def test_an_answer_after_a_turn_was_closed_by_hand_counts(tmp_path: Path, admitted: bool) -> None:
+    three = _GroupOfThree(tmp_path)
+    beta, record = three.gates["beta"], three.records["beta"]
+    if admitted:
+        beta.admit_or_finalize(record)
+    note_manual_close(three.store, "beta", "b-back")
+    three.finalize("beta")
+    meta = {"request_id": "b-back", "in_reply_to": record["id"]}
+    later = three.store.send(sender="beta", recipient="alpha", kind="message", body="answer", meta=meta)
+    sent = three.answer("gamma")
+    three.finalize("gamma")
+    assert three.group()["winning_ids"] == [later.id, sent.id]
+
+
 def test_the_ledger_does_not_store_the_status_of_a_response(tmp_path: Path) -> None:
     """#1165: the saved record keeps its format; the status is read from the message."""
     store = _store(tmp_path)
