@@ -2914,7 +2914,6 @@ def cmd_check(args: argparse.Namespace) -> int:
     a rescind). Exit codes: 0 current, 3 stop or unreadable history, 4 unknown rid.
     """
     store = _get_store(args)
-    agent = _resolve_self(args.agent, roster=store.load_config().get("agents") or [])
     rid = args.to_request
     advice = ("Run agenttalk doctor and agenttalk prune --invalid --dry-run. "
               "Repair the file or restore it to messages/ from quarantine; no new barrier is needed. "
@@ -2922,8 +2921,40 @@ def cmd_check(args: argparse.Namespace) -> int:
               "before acting; re-ask old requests under the new barrier. "
               "If another program holds the file open, close it before pruning.")
     try:
+        config = store.load_config()
+    except Exception as error:  # noqa: BLE001 - an unknown epoch history must not authorize action
+        if not getattr(args, "epoch", False):
+            raise
+        print(json.dumps({"request_id": rid, "state": "unreadable", "rescind": None, "error": str(error),
+                          "advice": advice}) if args.json else
+              f"unreadable history: {pc.line(str(error))}\n{advice}")
+        return 3
+    agent = _resolve_self(args.agent, roster=config.get("agents") or [])
+    try:
         messages = store._epoch_history() if getattr(args, "epoch", False) else store.valid_messages()
-    except OSError as error:
+        invalid_barriers = []
+        if getattr(args, "epoch", False):
+            if not store._known_roster(store.load_config()):
+                raise ValueError("message validation roster is unavailable")
+            if store.signing_enforced():
+                _signing.load_key(store.project_id())
+            raw_scan = getattr(messages, "raw_scan", None)
+            if raw_scan is None:
+                raise ValueError("message validation snapshot is unavailable")
+            invalid = {path for path, _, _ in store._invalid_file_entries(scan_result=raw_scan, strict=True)}
+            valid_ids = {message.id for message in messages}
+            if any((path in invalid) == (message.id in valid_ids) for message, path in raw_scan[0]):
+                raise ValueError("message validation changed during inspection; try again")
+            for message, path in raw_scan[0]:
+                barrier = (message.meta or {}).get("barrier")
+                if (path in invalid and isinstance(barrier, dict) and barrier.get("scope") == "global"
+                        and "version" in barrier and "type" in barrier):
+                    invalid_barriers.append(str(path))
+            if not store._known_roster(store.load_config()):
+                raise ValueError("message validation roster is unavailable")
+            if store.signing_enforced():
+                _signing.load_key(store.project_id())
+    except Exception as error:  # noqa: BLE001 - an unknown epoch history must not authorize action
         if not getattr(args, "epoch", False):
             raise
         print(json.dumps({"request_id": rid, "state": "unreadable", "rescind": None, "error": str(error),
@@ -2931,7 +2962,7 @@ def cmd_check(args: argparse.Namespace) -> int:
               f"unreadable history: {pc.line(str(error))}\n{advice}")
         return 3
     failures = getattr(messages, "raw_scan", ((), ()))[1]
-    unreadable = [str(path) for path, _, _ in failures]
+    unreadable = [str(path) for path, _, _ in failures] + invalid_barriers
     if unreadable:
         print(json.dumps({"request_id": rid, "state": "unreadable", "rescind": None, "files": unreadable,
                           "advice": advice}) if args.json else
@@ -20085,8 +20116,8 @@ def build_parser() -> argparse.ArgumentParser:
              "Prints current|superseded|unknown|unreadable; exit 0/3/4. Run it "
              "immediately before any irreversible action tied to a request "
              "— exit 3 is a hard stop when a message file cannot be read or is not well-formed, "
-             "even for an unknown request. A file rejected only for its team, signature or unknown kind "
-             "does not stop check yet (#1156); run doctor. "
+             "even for an unknown request. A non-barrier file rejected only for its team, signature or unknown kind "
+             "does not stop check (#1156); run doctor. An invalid barrier stops check --epoch. "
              "Read-only; a local ack never masks "
              "a rescind.",
     )

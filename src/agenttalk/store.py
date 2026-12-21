@@ -5337,6 +5337,7 @@ class Store:
         self,
         *,
         scan_result: tuple[list[tuple[Message, Path]], list[tuple[Path, str, str]]] | None = None,
+        strict: bool = False,
     ) -> list[tuple[Path, str, str]]:
         """ONE path-aware walk over the FULL gate set (parse + schema +
         roster + signature). Returns ``[(path, ident, reason)]``.
@@ -5354,15 +5355,20 @@ class Store:
         SAME instant doesn't pay for a second (#184: `agenttalk status` was).
         Reasons stay the same detailed, raw exception text this method has
         always produced; only the disk walk is shared, not the verdict format.
+        ``strict`` propagates unavailable roster or signing trust.
         """
         try:
             cfg = self.load_config()
         except (ValueError, OSError, FileNotFoundError):
+            if strict:
+                raise
             cfg = {}
         # D3 (#19): history is validated against the KNOWN roster (active ∪
         # retired) so a message from a now-retired identity stays valid — a
         # tombstone must not turn its own past messages into "invalid" debris.
         roster = self._known_roster(cfg)
+        if strict and not roster:
+            raise ValueError("message validation roster is unavailable")
         require_sig = self.signing_enforced()
         project_id = self.project_id() if require_sig else None
         key: bytes | None = None
@@ -5370,6 +5376,8 @@ class Store:
             try:
                 key = _signing.load_key(project_id)
             except (FileNotFoundError, OSError, ValueError):
+                if strict:
+                    raise
                 key = None
         if scan_result is not None:
             valid_p, parse_failures = scan_result

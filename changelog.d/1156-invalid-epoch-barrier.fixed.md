@@ -1,0 +1,1 @@
+- **Invalid epoch barriers stop action checks:** `check --epoch` now names a barrier that cannot be validated and asks you to repair it or create a replacement before removing it. (#1156)
