@@ -1719,7 +1719,7 @@ def test_recv_hint_fires_on_plain_peek(
     capsys: pytest.CaptureFixture,
 ) -> None:
     """Plain `recv` (no --ack, no --since) that shows messages nudges the
-    user toward the consuming verbs — and leaves the cursor untouched."""
+    user toward acknowledging handled messages — and leaves the cursor untouched."""
     store.send(sender="alpha", recipient="beta", body="one", kind="message")
     capsys.readouterr()
     rc = _run(["recv", "--for", "beta"], store_root)
@@ -1727,7 +1727,7 @@ def test_recv_hint_fires_on_plain_peek(
     captured = capsys.readouterr()
     assert "one" in captured.out.split("\n")
     assert "hint:" in captured.err
-    assert "drain" in captured.err
+    assert "ack --for beta --id <last handled id>" in captured.err
     assert store.cursor("beta") == ""  # peek did not move the cursor
 
 

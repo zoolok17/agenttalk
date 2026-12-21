@@ -2,8 +2,10 @@
 
 import io
 import json
+import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -167,9 +169,44 @@ def test_receipt_survives_message_removal_after_read(team, capsys, monkeypatch):
     ],
 )
 def test_skills_read_then_ack_a_handled_prefix(skill):
-    from pathlib import Path
-
     text = (Path(__file__).parents[1] / "src/agenttalk/skills" / skill).read_text(encoding="utf-8")
     assert "--limit 10" in text
     assert "--id <last handled id>" in text
     assert "drain --for" not in text
+    assert "marks that message and every older one read" in text
+    assert "the id of the last message before the first one you have not handled" in text
+    assert "the id line of the message, not its request id" in text
+    if "lead" in skill:
+        assert "Never acknowledge the signal's id while older messages are unhandled" in text
+
+
+def test_peek_hint_recommends_ack(team):
+    team.send(sender="alpha", recipient="beta", body="hello")
+    result = run(team, ["recv", "--for", "beta", "--limit", "1"])
+    assert result.returncode == 0
+    assert b"ack --for beta --id <last handled id>" in result.stderr
+
+
+def test_closed_stderr_does_not_break_consuming_read(team):
+    message = team.send(sender="alpha", recipient="beta", body="hello")
+    windows_bash = Path(r"C:\Program Files\Git\bin\bash.exe")
+    bash = (str(windows_bash) if windows_bash.is_file() else None) if sys.platform == "win32" else shutil.which("bash")
+    if bash is None:
+        pytest.skip("bash is required to close stderr before Python starts")
+    result = subprocess.run(
+        [
+            bash,
+            "-c",
+            '"$1" -m agenttalk --root "$2" drain --for beta --limit 1 2>&-',
+            "receipt-test",
+            sys.executable,
+            str(team.root),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+        timeout=60,
+    )
+    assert result.returncode == 0
+    assert b"hello" in result.stdout and b"Traceback" not in result.stdout
+    assert team.cursor("beta") == message.id

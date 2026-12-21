@@ -563,8 +563,8 @@ inventing one.
    ```bash
    python -I -m agenttalk recv --for "$SELF" --limit 10
    ```
-   Handle messages in order, then run `python -I -m agenttalk ack --for "$SELF" --id <last handled id>`
-   for the contiguous handled prefix. Repeat for more messages.
+   Handle messages in order, then run `python -I -m agenttalk ack --for "$SELF" --id <last handled id>`.
+   `ack --id` marks that message and every older one read, so give the id of the last message before the first one you have not handled. Use the id line of the message, not its request id. Repeat for more messages.
 2. **See who is alive and who is stuck.** Look into any seat whose heartbeat
    is stale, or that shows as stuck or parked, before giving it more work;
    `python -I -m agenttalk doctor` checks deeper.
@@ -788,10 +788,7 @@ Then pick the cheapest way to be told, in this order:
    handover note. When the wait ends with exit 0, read the message; that wake uses
    one wake from the budget on the watch line. If it is the agreed signal, close
    the watch line, or agree the next decision point and start a new watch, and
-   read the message through your normal inbox (`python -I -m agenttalk recv --for "$SELF" --limit 10`),
-   handle it in order, and acknowledge the last handled id (`python -I -m agenttalk ack --for "$SELF" --id <last handled id>`): the scoped wait
-   does not mark it read, so it would otherwise turn up again as new at the next
-   check-in. If it is only an acknowledgement (for example that a task was
+   then process your inbox as in step 1 of the check-in: oldest first, page by page. The signal turns up there in its turn. Never acknowledge the signal's id while older messages are unhandled: `ack --id` marks read everything up to that id. The signal remains unread because the scoped wait does not mark it read. If it is only an acknowledgement (for example that a task was
    accepted), re-arm the wait while the expiry has not come and wakes are left.
    The check-in timer stays your backstop, so
    never leave risky work watched by one wait alone. A lead runs one background

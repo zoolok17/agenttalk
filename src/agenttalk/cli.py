@@ -12499,7 +12499,10 @@ def _consuming_read_receipt(store: Store, agent: str, *, ack: bool, since: str |
         if consumed:
             command = pc.cmd("agenttalk recv --for {n} --since {p} --include-control",
                              n=agent, p=before or "0")
-            sys.stderr.write(f"marked read {len(consumed)}: {consumed[0]}..{consumed[-1]}; re-read: {command}\n")
+            try:
+                sys.stderr.write(f"marked read {len(consumed)}: {consumed[0]}..{consumed[-1]}; re-read: {command}\n")
+            except (AttributeError, OSError, ValueError):
+                pass  # The receipt must not break a completed read.
 
 
 def _do_recv(
@@ -12562,8 +12565,8 @@ def _do_recv(
         # inspection) and when --ack already consumed.
         sys.stderr.write(
             f"hint: recv only peeks — cursor[{agent}] did NOT move. "
-            f"Use `{pc.cmd('agenttalk drain --for {n}', n=agent)}` (or `recv --ack`) to "
-            f"consume + advance.\n"
+            f"After handling messages in order, use "
+            f"`{pc.cmd('agenttalk ack --for {n}', n=agent)} --id <last handled id>` to advance.\n"
         )
     return 0
 
