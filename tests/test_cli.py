@@ -1727,7 +1727,7 @@ def test_recv_hint_fires_on_plain_peek(
     captured = capsys.readouterr()
     assert "one" in captured.out.split("\n")
     assert "hint:" in captured.err
-    assert "ack --for beta --id <last handled id>" in captured.err
+    assert "ack --for beta --id <last handled message id>" in captured.err
     assert store.cursor("beta") == ""  # peek did not move the cursor
 
 

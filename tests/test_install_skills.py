@@ -1055,7 +1055,7 @@ def test_lead_routine_claims_only_what_the_commands_do() -> None:
     assert "If it is only an acknowledgement (for example that a task was accepted), re-arm the wait" in routine
     assert "the scoped wait does not mark it read" in routine
     assert "agenttalk recv --for $SELF --limit 10" in routine
-    assert "agenttalk ack --for $SELF --id <last handled id>" in routine
+    assert "agenttalk ack --for $SELF --id <last handled message id>" in routine
     assert "Its interval is no longer than the longest delay you accepted" in routine
     assert "still shows in `agenttalk threads --for $SELF` as owed to you" in routine
     assert "--heartbeat-interval 0" in routine

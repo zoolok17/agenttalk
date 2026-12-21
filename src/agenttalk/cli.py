@@ -12566,7 +12566,7 @@ def _do_recv(
         sys.stderr.write(
             f"hint: recv only peeks — cursor[{agent}] did NOT move. "
             f"After handling messages in order, use "
-            f"`{pc.cmd('agenttalk ack --for {n}', n=agent)} --id <last handled id>` to advance.\n"
+            f"`{pc.cmd('agenttalk ack --for {n}', n=agent)} --id <last handled message id>` to advance.\n"
         )
     return 0
 

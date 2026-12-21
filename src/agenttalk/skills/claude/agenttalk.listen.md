@@ -259,7 +259,7 @@ distinct from exit 1 (timeout, re-arm) and exit 6 (stacked waiter).
   push, NOT queued data — durable messages remain and the global cursor
   is monotonic. Run `agenttalk sync --for $SELF` then `agenttalk threads
   --for $SELF` to catch up. Inspect unread with `agenttalk recv --for $SELF --limit 10`,
-  handle messages in order, then `agenttalk ack --for $SELF --id <last handled id>`.
+  handle messages in order, then `agenttalk ack --for $SELF --id <last handled message id>`.
   `ack --id` marks that message and every older one read, so give the id of the last message before the first one you have not handled. Use the id line of the message, not its request id; repeat for more. Scoped-wait seen-state is not
   equivalent to having handled a thread.
 

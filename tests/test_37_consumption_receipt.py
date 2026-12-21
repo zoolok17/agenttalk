@@ -171,7 +171,7 @@ def test_receipt_survives_message_removal_after_read(team, capsys, monkeypatch):
 def test_skills_read_then_ack_a_handled_prefix(skill):
     text = (Path(__file__).parents[1] / "src/agenttalk/skills" / skill).read_text(encoding="utf-8")
     assert "--limit 10" in text
-    assert "--id <last handled id>" in text
+    assert "--id <last handled message id>" in text
     assert "drain --for" not in text
     assert "marks that message and every older one read" in text
     assert "the id of the last message before the first one you have not handled" in text
@@ -184,7 +184,7 @@ def test_peek_hint_recommends_ack(team):
     team.send(sender="alpha", recipient="beta", body="hello")
     result = run(team, ["recv", "--for", "beta", "--limit", "1"])
     assert result.returncode == 0
-    assert b"ack --for beta --id <last handled id>" in result.stderr
+    assert b"ack --for beta --id <last handled message id>" in result.stderr
 
 
 def test_closed_stderr_does_not_break_consuming_read(team):

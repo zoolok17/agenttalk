@@ -563,7 +563,7 @@ inventing one.
    ```bash
    python -I -m agenttalk recv --for "$SELF" --limit 10
    ```
-   Handle messages in order, then run `python -I -m agenttalk ack --for "$SELF" --id <last handled id>`.
+   Handle messages in order, then run `python -I -m agenttalk ack --for "$SELF" --id <last handled message id>`.
    `ack --id` marks that message and every older one read, so give the id of the last message before the first one you have not handled. Use the id line of the message, not its request id. Repeat for more messages.
 2. **See who is alive and who is stuck.** Look into any seat whose heartbeat
    is stale, or that shows as stuck or parked, before giving it more work;
