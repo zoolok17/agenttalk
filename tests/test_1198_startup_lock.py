@@ -140,3 +140,39 @@ def test_startup_cleanup_is_owner_fenced_and_survives_health_failure(tmp_path, m
     lease = store.read_lead_loop_lease("beta")
     assert lease is None if owned else lease["lease_id"] == "incumbent"
     assert store.read_health_raw("beta")["reason_code"] == "prior-run"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="real Windows lock")
+def test_launch_config_blocked_with_busy_config_lock_exits_as_startup_lock_busy(tmp_path, monkeypatch):
+    # Our Claude reviewer's P2: a launch problem recorded under a busy config lock ended as a general error.
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    with store._config_lock():
+        pass
+    store.write_health("beta", {"state": "idle_waiting", "reason_code": "prior-run"})
+    log = io.StringIO()
+    monkeypatch.setattr(
+        WrapperLifecycleLog, "from_environment", classmethod(lambda cls, agent, **kw: cls(agent, stream=log))
+    )
+    monkeypatch.setattr(run, "select_runtime_mode", lambda *a, **k: "source")
+    monkeypatch.setattr(
+        run, "preflight_launch_runtime", lambda argv, *a, **k: run.LaunchPreflightResult(argv, "runtime missing")
+    )
+    monkeypatch.setattr(loop, "run_loop", lambda *a, **k: pytest.fail("must not drive"))
+    ready, release = tmp_path / "ready", tmp_path / "release"
+    guard = store.dir / ".config.lock.generation"
+    holder = subprocess.Popen([sys.executable, "-c", HOLDER, str(guard), str(ready), str(release)])
+    try:
+        deadline = time.monotonic() + 15
+        while not ready.exists():
+            assert holder.poll() is None and time.monotonic() < deadline
+            time.sleep(0.02)
+        args = ["--root", str(tmp_path), "wrap", "--for", "beta", "--cli", "codex", "--loop", "--", "fake-child"]
+        assert cli.main(args) == 2
+        event = json.loads(log.getvalue().splitlines()[-1])
+        assert (event["event"], event["exit_code"], event["reason"]) == ("wrapper_exited", 2, "startup_lock_busy")
+        assert store.read_health_raw("beta")["reason_code"] == "prior-run"
+        assert not store.config_blocked_hold_path("beta").exists()
+    finally:
+        release.write_text("release", encoding="utf-8")
+        holder.wait(timeout=20)

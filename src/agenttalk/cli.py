@@ -15686,7 +15686,7 @@ def _launch_config_blocked_notifier(store, agent: str):
 
 def _handle_launch_config_blocked(store, agent: str, cli_name: str, *,
                                   mode: str, min_interval: float,
-                                  summary: str) -> int:
+                                  summary: str, lifecycle_log=None) -> int:
     from agenttalk import health as health_model
     from .wrapper import loop as wloop
     from .wrapper.health import WrapperHealthWriter
@@ -15699,7 +15699,14 @@ def _handle_launch_config_blocked(store, agent: str, cli_name: str, *,
     health_writer = WrapperHealthWriter(
         store, agent, cli_name, mode=mode, min_interval=min_interval)
     sig = {"error": summary, "config_blocked": True, "config_blocked_text": summary}
-    store.write_config_blocked_hold(agent, summary=summary)
+    try:
+        store.write_config_blocked_hold(agent, summary=summary)
+    except store_mod.LockContention as exc:
+        # #1198: a busy config lock is a start-up lock problem, not a crash; the next start tries again.
+        sys.stderr.write(f"agenttalk wrap: launch config-blocked: {summary}; {exc}\n")
+        if lifecycle_log is not None:
+            lifecycle_log.wrapper_exited(2, reason="startup_lock_busy")
+        return 2
     health_writer.failure(sig, wloop.CLASS_CONFIG_BLOCKED)
     try:
         store.write_heartbeat(agent)
@@ -16947,8 +16954,7 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
                     args.cli,
                     mode=mode,
                     min_interval=args.min_interval,
-                    summary=summary,
-                )
+                    summary=summary, lifecycle_log=lifecycle_log)
             try:
                 front_token = read_secret_file(default_front_token_path())
             except GatewayConfigError as exc:
@@ -16974,7 +16980,8 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
         mode = ("lead-loop" if lead_loop else "wrapper-one-shot" if args.one_shot else
                 "wrapper-loop" if getattr(args, "loop", False) else "wrapper")
         return _handle_launch_config_blocked(
-            store, agent, args.cli, mode=mode, min_interval=args.min_interval, summary=str(exc))
+            store, agent, args.cli, mode=mode, min_interval=args.min_interval, summary=str(exc),
+            lifecycle_log=lifecycle_log)
     child_env["AGENTTALK_RUNTIME_MODE"] = runtime_mode
     if backend_profile == "ovh-qwen":
         Path(child_env["CLAUDE_CONFIG_DIR"]).mkdir(parents=True, exist_ok=True)
@@ -16989,7 +16996,7 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
         )
         return _handle_launch_config_blocked(
             store, agent, args.cli, mode=mode, min_interval=args.min_interval,
-            summary=launch.blocked)
+            summary=launch.blocked, lifecycle_log=lifecycle_log)
     try:
         store.clear_config_blocked_hold(agent)
     except store_mod.LockContention as exc:
@@ -17085,7 +17092,7 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
                 sys.stderr.write(f"agenttalk wrap: {summary}\n")
                 return _handle_launch_config_blocked(
                     store, agent, args.cli, mode=whb_mode,
-                    min_interval=args.min_interval, summary=summary)
+                    min_interval=args.min_interval, summary=summary, lifecycle_log=lifecycle_log)
         # #202 D2: interruption-aware redelivery knobs. A present-but-corrupt value
         # refuses visibly through the launch config-blocked path (never silently
         # clamped) - same discipline as work_heartbeat above.
@@ -17097,7 +17104,7 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
             sys.stderr.write(f"agenttalk wrap: {summary}\n")
             return _handle_launch_config_blocked(
                 store, agent, args.cli, mode=whb_mode,
-                min_interval=args.min_interval, summary=summary)
+                min_interval=args.min_interval, summary=summary, lifecycle_log=lifecycle_log)
         # #202 D2 launch validation (rev 3): the chunked backoff stamps once per
         # heartbeat_interval slice, keeping heartbeat age <= heartbeat_interval no
         # matter how long the total backoff - so the ONE load-bearing invariant is
@@ -17114,7 +17121,7 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
             sys.stderr.write(f"agenttalk wrap: {summary}\n")
             return _handle_launch_config_blocked(
                 store, agent, args.cli, mode=whb_mode,
-                min_interval=args.min_interval, summary=summary)
+                min_interval=args.min_interval, summary=summary, lifecycle_log=lifecycle_log)
         # #wrapper-reply-channels increment B: per-agent -> global -> per-CLI
         # default, same precedence chain as the dead-letter caps above.
         reply_shell = _sup.resolve_reply_shell(sup_cfg, cfg_agent, cli=args.cli)
