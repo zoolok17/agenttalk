@@ -1127,7 +1127,8 @@ Git for the current commit (`HEAD`). If Git cannot read it, the note is still pu
 commit, and a warning says so; a note with a file or symbol anchor then counts as stale. A short id,
 a branch name or `HEAD` in `--verified-against` also needs Git: if Git cannot look it up, nothing is
 published. The full 40-character commit id in lower case needs no Git. It is stored as given; `publish`
-does not check that the commit exists.
+does not check that the commit exists. Give the id of the commit, not of an annotated tag: a close compares
+the ids directly, so a note stored with a tag's own id does not count for the tagged commit.
 
 Curate it:
 
