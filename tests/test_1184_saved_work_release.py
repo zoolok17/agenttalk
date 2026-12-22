@@ -260,3 +260,53 @@ def test_a_close_that_changed_meanwhile_is_still_called_a_conflict(capsys) -> No
     assert cli._close_conflict_result("ack", close.CloseConflict("generation changed")) == 3
     err = capsys.readouterr().err
     assert "concurrent close update conflict: generation changed. Reload the close and retry." in err
+
+
+OPEN_CLOSE = COMMANDS["close open"][0]
+PUBLISH = ["close", "publish", "--id", "rel", "--from", "lead", "--verdict"]
+REFUSALS = {  # a command that ends normally under its locks with a refusal: nothing was saved
+    "relay operator-answer": (
+        ["relay", "operator-answer", "--from", "lead", "--to-request", "esc-none", "-m", "proceed", "--quiet"],
+        "no answer was sent",
+        LOCKS["relay operator-answer"],
+    ),
+    "close publish": ([*PUBLISH, "go"], "refusing GO", [".rel.lock", ".acceptance-write.lock"]),
+}
+
+
+def _published(store: Store) -> list:
+    return [close.load_close(store, "rel").get("status") == close.PUBLISHED]
+
+
+@pytest.mark.parametrize("failure", list(FAILURES))
+@pytest.mark.parametrize("command", list(REFUSALS))
+def test_a_refusal_whose_lock_cannot_be_given_back_is_never_called_saved(
+    store, monkeypatch, capsys, caplog, command, failure
+) -> None:
+    argv, refusal, names = REFUSALS[command]
+    if command == "close publish":
+        assert cli.main(["--root", str(store.root), *OPEN_CLOSE]) == 0
+    capsys.readouterr()
+    with caplog.at_level(logging.WARNING), _drive_fails(monkeypatch, FAILURES[failure], names):
+        code = cli.main(["--root", str(store.root), *argv])
+    err = capsys.readouterr().err
+    assert code != 0 and refusal in err and "the drive did not answer" in err + caplog.text
+    if command == "close publish":
+        assert _published(store) == [False] and "retry the same publish command" not in err.lower()
+    else:
+        assert _answers(store) == []
+    for advice in ("do not repeat it", "what it saved is kept"):
+        assert advice not in err and advice not in caplog.text
+
+
+@pytest.mark.parametrize("failure", list(FAILURES))
+def test_a_published_close_whose_lock_cannot_be_given_back_says_only_do_not_repeat(
+    store, monkeypatch, capsys, caplog, failure
+) -> None:
+    assert cli.main(["--root", str(store.root), *OPEN_CLOSE]) == 0
+    capsys.readouterr()
+    with caplog.at_level(logging.WARNING), _drive_fails(monkeypatch, FAILURES[failure], REFUSALS["close publish"][2]):
+        code = cli.main(["--root", str(store.root), *PUBLISH, "hold", "--reason", "not yet"])
+    err = capsys.readouterr().err
+    assert (code, _published(store)) == (2, [True])
+    assert "do not repeat it" in err and "the drive did not answer" in err and "retry" not in err.lower()

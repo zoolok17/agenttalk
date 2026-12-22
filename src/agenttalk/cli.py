@@ -43,6 +43,7 @@ from agenttalk.store import (
     LEAD_LOOP_LEASE_ENV,
     LEAD_LOOP_REMINDER_AFTER_DEFAULT,
     OPENER_KINDS,
+    LockReleaseError,
     Message,
     RequeueRefused,
     PreparedMessageRefused,
@@ -5251,7 +5252,7 @@ def cmd_close(args: argparse.Namespace) -> int:
                             store, transaction, actor=actor)
         except (close_mod.CloseConflict, TimeoutError) as e:
             return _close_conflict_result("publish", e)
-        except close_mod.CloseError as e:
+        except (close_mod.CloseError, LockReleaseError) as e:  # a release error says itself what was saved (#1184)
             sys.stderr.write(f"agenttalk close publish: {e}\n")
             return 2
         except (OSError, ValueError) as e:

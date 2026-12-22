@@ -1799,13 +1799,16 @@ def _close_update_lock(store, close_id: str, *, timeout: float):
         yield
 
 
-def _write_close(path, record: dict) -> None:
+def _write_close(path, record: dict, *, result: bool = True) -> None:
     from agenttalk import _atomic
+    from agenttalk.store import mark_work_saved
 
     _atomic.write_text(
         path,
         json.dumps(record, ensure_ascii=False, indent=2, sort_keys=True),
     )
+    if result:  # the command's own result is saved; a format upgrade on reading is not (#1184)
+        mark_work_saved()
 
 
 def _validate_expected_tokens(expected_generation: int | None,
@@ -1849,7 +1852,7 @@ def _upgrade_legacy_locked(store, close_id: str, current: dict) -> dict:
     upgraded["generation"] = close_generation(current) + 1
     if not _is_wellformed(upgraded):
         raise CloseError(f"close {close_id!r} is malformed")
-    _write_close(close_path(store, close_id), upgraded)
+    _write_close(close_path(store, close_id), upgraded, result=False)
     return upgraded
 
 

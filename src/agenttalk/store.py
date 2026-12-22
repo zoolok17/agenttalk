@@ -435,6 +435,18 @@ class GuardOpenTimeout(TimeoutError):
     """A lock's generation guard could not be opened before the deadline."""
 
 
+_SAVED_WORK = threading.local()  # per thread, one [saved] frame for each store lock it holds
+
+
+def mark_work_saved() -> None:
+    """Say that the command holding this thread's store locks has saved its result (#1184).
+
+    Only then does a lock whose release fails say "what it saved is kept; do not repeat it": a command can also end
+    normally with a refusal, and then nothing was saved. A lock taken later in the same command keeps the mark."""
+    for frame in getattr(_SAVED_WORK, "frames", ()):
+        frame[0] = True
+
+
 class LockContention(TimeoutError):
     """Another live holder kept a store lock past this acquisition deadline.
 
@@ -2179,6 +2191,9 @@ class Store:
         ownerless_generation: tuple[int, int] | None = None
         ownerless_seen_at: float | None = None
         finished = False
+        frames = _SAVED_WORK.__dict__.setdefault("frames", [])
+        saved = [bool(frames) and frames[-1][0]]
+        frames.append(saved)
         try:
             while identity is None:
                 write_denied = False
@@ -2319,6 +2334,7 @@ class Store:
             yield
             finished = True
         finally:
+            frames[:] = [frame for frame in frames if frame is not saved]
             if identity is not None:
                 try:
                     self._release_owned_marker(
@@ -2351,14 +2367,15 @@ class Store:
                             "%s.%s",
                             lock, os.getpid(), exc,
                             " The work under this lock is finished and what it saved is kept; do not repeat it."
-                            if finished else "",
+                            if finished and saved[0] else "",
                         )
                     elif not finished:
                         logger.warning("Could not release lock %s: %s", lock, exc)
                     if finished and not wait_ended:
                         raise LockReleaseError(
-                            f"the work under lock {lock} is finished and what it saved is kept; do not repeat it. "
-                            f"Only giving the lock back failed: {exc}. If the command has later steps, they may not "
+                            (f"the work under lock {lock} is finished and what it saved is kept; do not repeat it. "
+                             if saved[0] else f"the work under lock {lock} ran to its end. ")
+                            + f"Only giving the lock back failed: {exc}. If the command has later steps, they may not "
                             "have run: check what was saved before you continue"
                         ) from exc
 
@@ -5157,6 +5174,7 @@ class Store:
                         detail=str(e),
                         failed=True,
                     )
+                mark_work_saved()
                 return OperatorAnswerSendResult(True, message=msg)
         except TimeoutError as e:
             return OperatorAnswerSendResult(
