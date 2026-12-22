@@ -304,10 +304,13 @@ def test_held_generation_guard_times_out(tmp_path, monkeypatch):
         return original(path, *args, **kwargs)
 
     monkeypatch.setattr(store_mod, "_open_existing_lock_file", refuse_guard)
+    clock = _RetryClock()
+    monkeypatch.setattr(store_mod, "time", clock)
     with pytest.raises(TimeoutError, match="could not open the generation guard"):
         with store._exclusive_lock(lock, timeout=0.05, poll=0.01):
             pytest.fail("must not acquire while guard cannot be opened")
-    assert attempts
+    # It keeps trying until its deadline instead of giving up after the first refusal.
+    assert len(attempts) >= 2 and clock.now >= 0.05
 
 
 def test_non_dead_marker_removal_keeps_its_existing_error(tmp_path, monkeypatch):
