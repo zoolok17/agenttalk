@@ -1,4 +1,1 @@
-- **Code pull requests use seven test jobs instead of fourteen.** Linux, Windows and macOS each run
-  the full suite once from source. Each system also checks the installed package and reads back a
-  sample lesson. Pull requests no longer run the full suite against the installed package, so a
-  package-only problem may first appear after merge. Master, scheduled and manual runs still test both ways.
+- **Pull requests that change code now use seven test jobs instead of fourteen.** This concerns people who contribute code. A pull request is a proposed change. Linux, Windows and macOS each run all the tests once, from the program's source files. Each system also builds the installable package, installs it, compares its files and reads back a sample lesson. Before, each system also ran all the tests a second time against that package. This replaces what the #1103 note says about pull requests testing the installed package. A fault that shows only in the package may now first appear after the change is merged. The main version, the scheduled runs and runs started by hand still test both ways. Nothing to do.

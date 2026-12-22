@@ -106,7 +106,7 @@ assistant that talks to you.
    `agenttalk check --for <seat> --to-request <request-id> --epoch --gates`. It says
    stop if the request was withdrawn, if it was sent before the team's latest epoch
    barrier (set with `agenttalk barrier bump`, which starts a new epoch), if message
-   history is unreadable or invalid, or if a gate still says HOLD; a gate is a named check the team records as HOLD (not
+   history is unreadable or invalid, or if a gate still says HOLD. A message file anywhere that cannot be read or is not a well-formed message stops `check` with exit 3, even for an unknown request ID and without `--epoch`. A file rejected only for its team, signature or unknown kind does not stop `check` yet (#1156); run `agenttalk doctor`. A gate is a named check the team records as HOLD (not
    yet) or GO. Without `--epoch` the check does not look at the barrier, and without
    `--gates` it does not look at the gates. Sending a newer request
    in place of an old one does not stop the old one: to stop it, withdraw it
@@ -1245,8 +1245,8 @@ a team or runs unattended:
 - **Operator safety** — `rescind` so a stale request can't quietly get
   actioned (sending a newer request in its place does not do this by
   itself), epoch barriers, and a pre-action `check` that stops on a
-  rescinded request and, with `--epoch` and `--gates`, on a request sent
-  before the latest barrier, unreadable or invalid message history, or a gate at HOLD.
+  rescinded request or unreadable or malformed message history and, with `--epoch` and `--gates`, on a request sent
+  before the latest barrier or a gate at HOLD. A message file anywhere that cannot be read or is not a well-formed message stops `check` with exit 3, even for an unknown request ID and without `--epoch`. A file rejected only for its team, signature or unknown kind does not stop `check` yet (#1156); run `agenttalk doctor`.
 - **24/7 supervision** — a background monitor that restarts agents
   across provider outages or stuck turns (the generated monitor is
   Windows-only today, see [#356](https://github.com/zoolok17/agenttalk/issues/356)), and a progress wrapper (`agenttalk wrap`) that
@@ -1315,7 +1315,7 @@ command for the full set.
 | `gate {set,list,check,waive}` | Lightweight `HOLD`/`GO` assurance state; `check` exits 3 on an unwaived blocker. |
 | `close {open,ack,draft,counter,check,publish,reopen,acceptance attach,acceptance cold,acceptance successor,list,show}` | Aggregates gates + typed review evidence into one milestone/release verdict. Acceptance open adds `--acceptance-plan PLAN --project-repo PROJECT`; attach takes `--file BUNDLE --from ACTOR`; cold phases commit observations before attachment and reconcile after reveal. Schema-3 cooperative GO requires bound reproducer/independent reviewer accepts and execution/offline/close-out hygiene evidence. `show` lists successor alternatives. Per-attempt operator amendments preserve original failures; recovery roots retain related-change obligations. See the [acceptance guide](https://github.com/zoolok17/agenttalk/blob/master/docs/ACCEPTANCE.md) and [implementation contract](https://github.com/zoolok17/agenttalk/blob/master/docs/STEP-ACCEPTANCE-INC1.md). |
 | `close signoffs {plan,apply,override}` | Derives specialist sign-off routing by risk class. |
-| `check` | Pre-action HOLD/GO check for one request: `agenttalk check --for <seat> --to-request <request-id> --epoch --gates`. It says stop (exit 3) for a rescinded request; `--epoch` adds a stop for a request sent before the latest epoch barrier or unreadable or invalid message history, and `--gates` adds one for any gate at HOLD (without these flags neither is checked). A newer request sent in place of an old one does not stop the old one: rescind it. |
+| `check` | Pre-action HOLD/GO check for one request: `agenttalk check --for <seat> --to-request <request-id> --epoch --gates`. It says stop (exit 3) for a rescinded request or unreadable or malformed message history. A message file anywhere that cannot be read or is not a well-formed message stops `check` with exit 3, even for an unknown request ID and without `--epoch`. A file rejected only for its team, signature or unknown kind does not stop `check` yet (#1156); run `agenttalk doctor`. `--epoch` adds a stop for a request sent before the latest epoch barrier, and `--gates` adds one for any gate at HOLD (without these flags neither is checked). A newer request sent in place of an old one does not stop the old one: rescind it. |
 | `lane {assign,check,deliver,status,approve-shared}` | Scoped deliver-gate: bounds a change against the domain registry and other active lanes. |
 | `onboarding {create,list,show,state,record}` | Durable first-pass ledger: segments, claims, drift, unknowns. |
 | `comprehension {scan,status,report,validate,prune}` | Offline static comprehension inventory (features, units) for one legacy repository; `pack` and the HTTP surface are planned, not yet built. |
@@ -2076,7 +2076,7 @@ automation to depend on):
 | `0` | Success. For `wait`: a message was received. |
 | `1` | `wait` timeout — treat as "keep waiting," not an error. A few other commands also return `1` for a not-found/blocked case (e.g. `attention show` on an unknown item, `checkpoint show` with no checkpoint, `wrap` on a config-blocked launch) or an uncaught error — check the command's own output to tell those apart from a `wait` timeout. |
 | `2` | Usage error: bad/missing identity, unsafe name, corrupt config, missing `.agenttalk/`, or a `serve`/`dashboard` bind failure. |
-| `3` | The request was superseded/rescinded (also `broadcast --resume` of a cancelled batch), or `close`/`gate`/`lane` check is `HOLD`. |
+| `3` | The request was superseded/rescinded (also `broadcast --resume` of a cancelled batch), a `check` is stopped by unreadable or malformed message history or an earlier epoch, or `close`/`gate`/`lane` check is `HOLD`. A message file anywhere that cannot be read or is not a well-formed message stops `check` with exit 3, even for an unknown request ID and without `--epoch`. A file rejected only for its team, signature or unknown kind does not stop `check` yet (#1156); run `agenttalk doctor`. |
 | `4` | Unknown request id (`check`). |
 | `5` | Partial broadcast fan-out — see the delivered/missed manifest, or `--resume`. A rescind that lands during a fresh broadcast also stops it here; `--resume` then exits `3`. |
 | `6` | `wait` duplicate-wait class: `--refuse-stacked-wait` refusal, or superseded by a newer same-thread waiter. |
