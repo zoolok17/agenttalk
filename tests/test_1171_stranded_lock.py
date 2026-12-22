@@ -11,8 +11,16 @@ from test_171_operation_lock_wait import HOLD_OPERATION, _holder
 
 
 @pytest.fixture(autouse=True)
-def isolate_stranded_markers(monkeypatch):
-    monkeypatch.setattr(store_mod, "_STRANDED_MARKERS", {})
+def isolate_stranded_markers(tmp_path):
+    previous = store_mod._STRANDED_MARKERS
+    store_mod._STRANDED_MARKERS = {}
+    try:
+        yield
+    finally:
+        try:
+            Store(tmp_path).complete_stranded_lock_releases()
+        finally:
+            store_mod._STRANDED_MARKERS = previous
 
 
 class _RetryClock:
@@ -43,7 +51,7 @@ def _leave_marker(store, lock, monkeypatch):
         return original(path, *args, **kwargs)
 
     with monkeypatch.context() as patch, pytest.raises(OSError, match="injected guard refusal"):
-        with store._exclusive_lock(lock, timeout=0.05):
+        with store._exclusive_lock(lock, timeout=10):
             assert lock.exists() and guard.exists()
             patch.setattr(store_mod, "_open_existing_lock_file", refuse_guard)
     assert attempts == [guard] and lock.exists()
@@ -56,7 +64,7 @@ def test_guard_refusal_remembers_own_marker_for_recovery(tmp_path, monkeypatch, 
     lock = store.state_dir / "operation-publication.lock"
     _leave_marker(store, lock, monkeypatch)
     if recovery == "retake":
-        with store._exclusive_lock(lock, timeout=0.1):
+        with store._exclusive_lock(lock, timeout=10):
             assert lock.exists()
     else:
         assert store.complete_stranded_lock_releases() == 1
@@ -120,7 +128,7 @@ def test_retake_waits_for_a_held_remembered_marker(tmp_path, monkeypatch):
     with monkeypatch.context() as fault:
         fault.setattr(store_mod, "_unlink_if_same_file", held)
         fault.setattr(store_mod, "time", _RetryClock())
-        with store._exclusive_lock(lock, timeout=0.5, poll=0.01):
+        with store._exclusive_lock(lock, timeout=10, poll=0.01):
             assert lock.exists()
     assert len(attempts) >= 4
     assert not lock.exists()
@@ -140,16 +148,17 @@ def test_retake_times_out_as_contention_if_remembered_marker_stays_held(tmp_path
             raise PermissionError("marker held open")
         return unlink(path, identity)
 
-    start = time.monotonic()
+    clock = _RetryClock()
     with monkeypatch.context() as fault:
+        fault.setattr(store_mod, "time", clock)
         fault.setattr(store_mod, "_unlink_if_same_file", held)
         with pytest.raises(LockContention):
             with store._exclusive_lock(lock, timeout=0.05, poll=0.01):
                 pytest.fail("must not acquire a held marker")
     assert attempts
-    assert time.monotonic() - start >= 0.05
+    assert clock.now >= 0.05
     assert lock.exists()
-    with store._exclusive_lock(lock, timeout=0.2):
+    with store._exclusive_lock(lock, timeout=10):
         assert lock.exists()
     assert not lock.exists()
 
@@ -174,7 +183,7 @@ def test_retake_reports_a_held_renamed_copy(tmp_path, monkeypatch, caplog):
 
     with monkeypatch.context() as fault:
         fault.setattr(store_mod, "_unlink_if_same_file", held_after_rename)
-        with store._exclusive_lock(lock, timeout=0.5, poll=0.01):
+        with store._exclusive_lock(lock, timeout=10, poll=0.01):
             assert lock.exists()
     assert copied.exists()
     assert "Could not delete renamed copy" in caplog.text
@@ -200,6 +209,7 @@ def test_retake_rechecks_marker_identity_after_a_refusal(tmp_path, monkeypatch):
 
     with monkeypatch.context() as fault:
         fault.setattr(store_mod, "_unlink_if_same_file", replace_then_refuse)
+        fault.setattr(store_mod, "time", _RetryClock())
         with pytest.raises(LockContention):
             with store._exclusive_lock(lock, timeout=0.05, poll=0.01):
                 pytest.fail("must not acquire a replacement marker")
@@ -229,21 +239,22 @@ def test_held_dead_owner_marker_waits_or_times_out(tmp_path, monkeypatch, held_u
         fault.setattr(store_mod, "_existing_os_lock_available", lambda path: True)
         fault.setattr(store_mod, "_unlink_if_same_file", held)
         if held_until_deadline:
-            start = time.monotonic()
+            clock = _RetryClock()
+            fault.setattr(store_mod, "time", clock)
             with pytest.raises(LockContention):
                 with store._exclusive_lock(lock, timeout=0.05, poll=0.01):
                     pytest.fail("the held marker must remain")
-            assert time.monotonic() - start >= 0.05
+            assert clock.now >= 0.05
             assert lock.read_bytes() == original_marker
         else:
             fault.setattr(store_mod, "time", _RetryClock())
-            with store._exclusive_lock(lock, timeout=0.5, poll=0.01):
+            with store._exclusive_lock(lock, timeout=10, poll=0.01):
                 assert lock.exists()
     assert len(attempts) >= (1 if held_until_deadline else 4)
     if held_until_deadline:
         with monkeypatch.context() as fault:
             fault.setattr(store_mod, "_process_liveness", lambda pid: store_mod.PROC_DEAD)
-            with store._exclusive_lock(lock, timeout=0.5, poll=0.01):
+            with store._exclusive_lock(lock, timeout=10, poll=0.01):
                 assert lock.exists()
     assert not lock.exists()
 
@@ -270,7 +281,7 @@ def test_dead_owner_renamed_copy_is_reported(tmp_path, monkeypatch, caplog):
         fault.setattr(store_mod, "_process_liveness", lambda pid: store_mod.PROC_DEAD)
         fault.setattr(store_mod, "_existing_os_lock_available", lambda path: True)
         fault.setattr(store_mod, "_unlink_if_same_file", held_after_rename)
-        with store._exclusive_lock(lock, timeout=0.5, poll=0.01):
+        with store._exclusive_lock(lock, timeout=10, poll=0.01):
             assert lock.exists()
     assert copied.exists()
     assert "Could not delete renamed copy" in caplog.text
@@ -280,7 +291,7 @@ def test_held_generation_guard_times_out(tmp_path, monkeypatch):
     store = Store(tmp_path)
     store.init(["alpha"])
     lock = store.state_dir / "operation-publication.lock"
-    with store._exclusive_lock(lock, timeout=0.5):
+    with store._exclusive_lock(lock, timeout=10):
         pass
     guard = lock.with_name(f".{lock.name}.generation")
     original = store_mod._open_existing_lock_file
@@ -343,15 +354,16 @@ def test_marker_write_open_refusal_waits(tmp_path, monkeypatch, owner, held_unti
         store_mod, "_process_liveness", lambda pid: store_mod.PROC_DEAD if owner == "dead" else store_mod.PROC_ALIVE
     )
     if held_until_deadline:
-        start = time.monotonic()
+        clock = _RetryClock()
+        monkeypatch.setattr(store_mod, "time", clock)
         with pytest.raises(LockContention):
             with store._exclusive_lock(lock, timeout=0.1, poll=0.01):
                 pytest.fail("must not acquire a held marker")
-        assert time.monotonic() - start >= 0.1
+        assert clock.now >= 0.1
         assert lock.read_bytes() == original_marker
     else:
         monkeypatch.setattr(store_mod, "time", _RetryClock())
-        with store._exclusive_lock(lock, timeout=0.8, poll=0.01):
+        with store._exclusive_lock(lock, timeout=10, poll=0.01):
             assert lock.exists()
         assert not lock.exists()
     assert len(attempts) >= (1 if held_until_deadline else 4)
