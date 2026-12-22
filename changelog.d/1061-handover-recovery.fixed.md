@@ -1,0 +1,1 @@
+- **Project-setup hand-over explains recovery and accepts equivalent Windows paths (#1061, #1062).** Previously recovery files were hard to identify and alternate spellings could stop a resume; now the message names the files and equivalent Windows paths resume.

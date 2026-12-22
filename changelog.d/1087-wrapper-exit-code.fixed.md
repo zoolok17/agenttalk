@@ -1,0 +1,1 @@
+- **The wrapper keeps its own exit code when its output closes (#1087).** Previously, output waiting to be written could make the wrapper exit with code 120 instead. Other commands keep their existing behavior.

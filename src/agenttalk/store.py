@@ -90,6 +90,10 @@ STORE_FENCE_ENV = "AGENTTALK_STORE_FENCE"
 STORE_FENCE_REPORT_ENV = "AGENTTALK_STORE_FENCE_REPORT"
 
 
+class PublicationOrderDamage(ValueError):
+    """A publication-order file contains permanently unreadable data."""
+
+
 class StoreFenceError(ValueError):
     """A store or folder outside ``AGENTTALK_STORE_FENCE`` was asked for."""
 
@@ -1097,8 +1101,9 @@ _SESSION_ID_RE = re.compile(r"\A[0-9]{8}T[0-9]{6}(-[A-Za-z0-9]{4})?Z\Z")
 # Sidecars that share the dead-letter sink alongside the <stem>.json payloads. They also
 # end in .json, so every payload scan (list_dead_letters / dead_lettered_count) MUST exclude
 # them or a sidecar leaks in as a phantom dead-letter with a bogus stem message_id. The
-# .resolved.json sidecar was added in 0.56.0 (dead-letter resolve).
-_DEAD_LETTER_SIDECAR_SUFFIXES = (".deadletter.json", ".resolved.json")
+# .resolved.json sidecar was added in 0.56.0 (dead-letter resolve). `dead-letter purge` puts
+# eight more characters before .json when the name is taken in the archive.
+_DEAD_LETTER_SIDECAR_RE = re.compile(r"\.(?:deadletter|resolved)(?:\.[0-9A-Za-z]{8})?\.json\Z")
 _LEAD_CHAT_AVAILABLE_STATES = frozenset({
     _health.STATE_IDLE_WAITING,
     _health.STATE_WORKING_TURN,
@@ -1108,7 +1113,7 @@ _LEAD_CHAT_HEARTBEAT_STALE_AFTER_SECONDS = 120.0
 
 
 def _is_dead_letter_payload(name: str) -> bool:
-    return name.endswith(".json") and not name.endswith(_DEAD_LETTER_SIDECAR_SUFFIXES)
+    return name.endswith(".json") and not _DEAD_LETTER_SIDECAR_RE.search(name)
 
 
 def escape_controls(value: object) -> str:
@@ -2779,16 +2784,22 @@ class Store:
             if anchor_path.exists():
                 try:
                     raw_anchor = json.loads(anchor_path.read_text(encoding="utf-8"))
+                except (UnicodeDecodeError, RecursionError) as exc:
+                    reason = "invalid UTF-8" if isinstance(exc, UnicodeDecodeError) else "JSON nested too deeply"
+                    raise PublicationOrderDamage(f"{anchor_path}: {reason}") from exc
                 except (OSError, json.JSONDecodeError) as exc:
                     raise ValueError(
-                        "message publication order anchor is unreadable"
+                        f"message publication order anchor is unreadable: {anchor_path}"
                     ) from exc
                 anchor = self._validate_message_publication_order_anchor(raw_anchor)
             try:
                 raw_order = json.loads(order_path.read_text(encoding="utf-8"))
+            except (UnicodeDecodeError, RecursionError) as exc:
+                reason = "invalid UTF-8" if isinstance(exc, UnicodeDecodeError) else "JSON nested too deeply"
+                raise PublicationOrderDamage(f"{order_path}: {reason}") from exc
             except (OSError, json.JSONDecodeError) as exc:
                 raise ValueError(
-                    "message publication order sidecar is unreadable"
+                    f"message publication order sidecar is unreadable: {order_path}"
                 ) from exc
             order = self._validate_message_publication_order(raw_order)
             if anchor is None:
@@ -6674,7 +6685,7 @@ class Store:
             return None
         try:
             raw = p.read_text(encoding="utf-8").strip()
-        except OSError:
+        except (OSError, UnicodeDecodeError):  # bytes that are not text are a damaged file too (#1207)
             return None
         if not raw:
             return None
@@ -6806,7 +6817,7 @@ class Store:
             return None
         try:
             raw = p.read_text(encoding="utf-8").strip()
-        except OSError:
+        except (OSError, UnicodeDecodeError):  # bytes that are not text are a damaged file too (#1207)
             return None
         if not raw:
             return None
@@ -7173,7 +7184,7 @@ class Store:
             return None
         try:
             raw = p.read_text(encoding="utf-8").strip()
-        except OSError:
+        except (OSError, UnicodeDecodeError):  # bytes that are not text are a damaged marker too (#1207)
             return None
         if not raw:
             return None
