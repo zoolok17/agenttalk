@@ -16178,7 +16178,7 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
                 agent, owner_pid=os.getpid(), ttl_seconds=ttl, lease_id=startup_lease_id,
                 wrapper_generation=wrapper_generation,
                 heartbeat_stale_after=timing["heartbeat_stale_after"])
-        except store_mod.LockContention as exc:
+        except (store_mod.LockContention, store_mod.GuardOpenTimeout) as exc:
             # The lease may have landed before its waiting mirror became busy.
             owned = False
             try:

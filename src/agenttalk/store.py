@@ -431,6 +431,10 @@ class LockReleaseError(OSError):
     """
 
 
+class GuardOpenTimeout(TimeoutError):
+    """A lock's generation guard could not be opened before the deadline."""
+
+
 class LockContention(TimeoutError):
     """Another live holder kept a store lock past this acquisition deadline.
 
@@ -2079,7 +2083,7 @@ class Store:
                     pass
                 if fd is None:
                     if time.monotonic() >= deadline:
-                        raise TimeoutError(
+                        raise GuardOpenTimeout(
                             f"could not open the generation guard for {what} "
                             f"at {guard}; it may be read-only or held by another program"
                         ) from None

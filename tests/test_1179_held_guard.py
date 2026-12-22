@@ -48,7 +48,7 @@ def test_existing_guard_open_waits(tmp_path, monkeypatch, caplog, stage, persist
                         pytest.fail("a denied guard must not be acquired")
                     completed.append(1)
                     fault.setattr(store_mod, "_open_existing_lock_file", held)
-            assert error is None or type(error.value) is TimeoutError
+            assert error is None or type(error.value) is store_mod.GuardOpenTimeout
             explanation = caplog.text if error is None else str(error.value)
             assert str(guard) in explanation
             assert "read-only" in explanation and "held by another program" in explanation
@@ -87,7 +87,7 @@ def test_create_guard_refusal_has_the_same_explanation(tmp_path, monkeypatch):
     with pytest.raises(TimeoutError) as error:
         with store._exclusive_lock(lock, timeout=0.05, poll=0.01):
             pytest.fail("a denied guard must not be acquired")
-    assert type(error.value) is TimeoutError
+    assert type(error.value) is store_mod.GuardOpenTimeout
     assert str(guard) in str(error.value)
     assert "read-only" in str(error.value) and "held by another program" in str(error.value)
 
