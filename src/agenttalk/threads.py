@@ -353,6 +353,7 @@ class OperatorAnswerResolution:
     recipient: str | None = None
     denial_code: str | None = None
     detail: str = ""
+    opener_id: str | None = None
 
 
 def wrapper_notice_has_canonical_row(store, meta: dict, sender: str) -> bool:
@@ -445,7 +446,7 @@ def resolve_operator_answer_target(store, actor: str,
             detail=(f"escalation {request_id!r} is a redundant wrapper notice; "
                     "answer the canonical attention item instead"),
         )
-    return OperatorAnswerResolution(True, recipient=row.opener_sender)
+    return OperatorAnswerResolution(True, recipient=row.opener_sender, opener_id=opener.id)
 
 
 def _parse_ts(ts: str) -> datetime | None:
