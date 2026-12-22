@@ -535,3 +535,30 @@ def test_a_lead_waiting_for_its_busy_lease_lock_shows_contention_then_idle(team,
     assert rc == cli._LEAD_LOOP_STOOD_DOWN_EXIT and calls == [message.id]
     assert while_busy[1:] == [("rate_limited_or_outage", loop.LOCK_CONTENTION_REASON)] * 2
     assert at_turn == [("idle_waiting", "idle_waiting")]
+
+
+def test_a_lead_that_loses_its_lease_after_a_busy_wait_does_not_keep_saying_busy(team, monkeypatch):
+    """#154 (third read of PR-B): the lease-loss exit replaces the lock-contention health."""
+    store, _ = team
+    store.set_managed_lead_loop("beta")
+    _fake_driver(monkeypatch, [])
+    original_loop = loop.run_loop
+    monkeypatch.setattr(loop, "run_loop", lambda *args, **kwargs: original_loop(*args, **{**kwargs, "max_turns": 1}))
+    original = Store.renew_lead_loop_lease
+    attempts = []
+
+    def renew(self, *args, **kwargs):
+        if sys._getframe(2).f_code.co_name == "_lead_loop_drive":
+            attempts.append(1)
+            if len(attempts) == 1:
+                raise _busy()  # first the lease lock is busy ...
+            return None  # ... then the lease is gone
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Store, "renew_lead_loop_lease", renew)
+    rc = cli.main(
+        ["--root", str(store.root), "wrap", "--for", "beta", "--cli", "codex", "--loop", "--lead-loop", "--", "codex"]
+    )
+    health = store.read_health("beta", ttl_seconds=999999)
+    assert rc == cli._LEAD_LOOP_LEASE_LOST_EXIT and len(attempts) == 2
+    assert (health["state"], health["reason_code"]) == ("crashed_or_exited", "managed_lead_loop_lease_lost")

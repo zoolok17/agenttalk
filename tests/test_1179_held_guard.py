@@ -124,3 +124,42 @@ def test_live_writable_marker_does_not_claim_write_open_failed(tmp_path):
             pytest.fail("a live owner's marker must not be recovered")
     assert "could not be opened for writing" not in str(error.value)
     assert lock.exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="real Windows sharing rules")
+def test_own_left_behind_marker_held_by_another_program_explains_contention(tmp_path, monkeypatch):
+    """#1179, the maintainers' case: retaking this process's own left-behind marker while a reader holds it."""
+    from test_1198_startup_lock import READ_ONLY_HOLDER
+
+    store = Store(tmp_path)
+    store.init(["alpha"])
+    lock = store.state_dir / "operation-publication.lock"
+    guard = lock.with_name(f".{lock.name}.generation")
+    original_open = store_mod._open_existing_lock_file
+
+    def refuse_guard(path, *args, **kwargs):
+        if path == guard:
+            raise OSError("injected guard refusal")
+        return original_open(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch, contextlib.suppress(OSError):
+        with store._exclusive_lock(lock, timeout=0.05):
+            patch.setattr(store_mod, "_open_existing_lock_file", refuse_guard)
+    assert lock.stat().st_size > 0  # the release could not finish: this process's own marker stays
+    ready, release = tmp_path / "ready", tmp_path / "release"
+    holder = subprocess.Popen([sys.executable, "-I", "-c", READ_ONLY_HOLDER, str(lock), str(ready), str(release)])
+    try:
+        deadline = time.monotonic() + 15
+        while not ready.exists():
+            assert holder.poll() is None and time.monotonic() < deadline
+            time.sleep(0.02)
+        with pytest.raises(store_mod.LockContention) as error:
+            with store._exclusive_lock(lock, timeout=0.3, poll=0.01):
+                pytest.fail("a marker another program holds must not be taken")
+        assert "read-only" in str(error.value) and "held by another program" in str(error.value)
+    finally:
+        release.write_text("x")
+        holder.wait(timeout=20)
+    with store._exclusive_lock(lock, timeout=1.0, poll=0.01):
+        pass
+    assert not lock.exists()

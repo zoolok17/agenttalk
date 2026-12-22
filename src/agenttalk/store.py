@@ -2246,6 +2246,8 @@ class Store:
                                         logger.warning("Could not delete renamed copy %s of lock %s; "
                                                        "this lock is released", copy, lock)
                                         _forget_stranded_marker(lock, stranded)
+                                    else:
+                                        write_denied = True  # #1179: read-only or held by another program
                                 else:
                                     _forget_stranded_marker(lock, stranded)
                                     continue

@@ -16629,6 +16629,9 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
         # if another owner now holds it). NO exit marker -> the supervisor relaunches and
         # the relaunch re-acquires (or HOLDS if the new owner is live). Clean nonzero exit
         # (not a traceback) - the supervisor recovers via the stale heartbeat, not the code.
+        with contextlib.suppress(Exception):  # #154: never leave a busy-lock health behind
+            if wrapper_run.is_active_wrapper(store, agent, wrapper_generation):
+                health_writer.crashed_or_exited(reason_code="managed_lead_loop_lease_lost")
         _release()
         sys.stderr.write(f"agenttalk wrap --lead-loop: {agent!r} lost the mailbox lease "
                          f"(stolen / torn / force-released); exiting for supervisor recovery.\n")
