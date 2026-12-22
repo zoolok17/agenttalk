@@ -178,12 +178,12 @@ def test_expired_caller_deadline_does_not_wait_for_retry(bus, monkeypatch):
     assert len(calls) == 1
 
 
-def test_plain_check_ignores_unreadable_file_as_before(bus, monkeypatch):
+def test_plain_check_refuses_unreadable_file(bus, monkeypatch):
     question(bus)
     path = bus.messages_dir / "unreadable.json"
     path.write_text("damaged", encoding="utf-8")
     block_file(monkeypatch, path)
-    assert main(["--root", str(bus.root), "check", "--for", "bob", "--to-request", "q-1140"]) == 0
+    assert main(["--root", str(bus.root), "check", "--for", "bob", "--to-request", "q-1140"]) == 3
     assert check(bus) == 3
 
 
