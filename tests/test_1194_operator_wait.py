@@ -157,3 +157,21 @@ def test_previously_admitted_operator_question_finishes_under_old_rule(tmp_path,
     assert resolved.state == ResolverState.SATISFIED
     gate.finalize(record, resolved, expected_revision=resolved.ledger_revision)
     assert store.cursor("beta") == inbound.id
+
+
+@pytest.mark.parametrize("value", [True, "TRUE", "true"])
+def test_dashboard_chat_shows_the_operator_question_it_lists(tmp_path, value):
+    # Our Codex reviewer's delta finding: the pending list used the shared reading,
+    # but the lead-chat transcript compared with the exact text "true" and left
+    # the question itself out.
+    from agenttalk import web
+
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    store.set_operator_facing("beta")
+    msg = store.send(sender="alpha", recipient="beta", kind="question", body="Need a decision",
+                     meta={"request_id": "esc-check", "needs_operator": value})
+    pending = web._lead_chat_pending_decisions(store, operator="beta", lead="alpha")
+    assert any(item["request_id"] == "esc-check" for item in pending)
+    chat = web._lead_chat_messages(store, request_id="chat-other", operator="beta", lead="alpha", limit=100)
+    assert any(item["id"] == msg.id for item in chat)
