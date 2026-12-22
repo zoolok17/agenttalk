@@ -332,10 +332,19 @@ def cancelled_request(
     return None if rescind is None else (opener, rescind)
 
 
+def is_operator_question(meta: dict | None) -> bool:
+    """The one shared reading of ``needs_operator``: the boolean True or the text "true".
+
+    Threads, attention and the commit gate all use it, so a question is either an
+    operator question everywhere or nowhere (#1194).
+    """
+    v = (meta or {}).get("needs_operator")
+    return v is True or (isinstance(v, str) and v.lower() == "true")
+
+
 def _needs_operator(opener: Message) -> bool:
     """True when the opener carries the escalation discriminator."""
-    v = (opener.meta or {}).get("needs_operator")
-    return v is True or (isinstance(v, str) and v.lower() == "true")
+    return is_operator_question(opener.meta)
 
 
 @dataclass(frozen=True)

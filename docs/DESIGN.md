@@ -668,7 +668,11 @@ Append new decisions here (dated). Keep each short: decision, why, alternatives.
   that turn, except for dead-letter notices and `escalation_required` questions; an
   obligation admitted before this rule still finishes under the old rule. The gate
   cannot detect an ignored operator question, which remains open in attention and
-  threads. With no
+  threads. agenttalk's own operator questions (the breaker alert, the cadence-health
+  notice, the launch config-blocked notice, the comprehension escalation) wait the same
+  way; the parked-message notice carries `dead_letter=true` and stays owed, because a
+  parked message must still be handled. Threads, attention and the gate share one
+  reading of `needs_operator` (`threads.is_operator_question`). With no
   liaison/lead resolvable the controller does not spin - it surfaces via doctor /
   cadence-health and keeps handling work that needs no operator input. *Rejected:* new
   `operator_answer`/`operator_command` KINDS (the bus skips unknown kinds and every

@@ -2230,7 +2230,7 @@ class DetectionCommitGate:
             return ResolverState.NOT_OWED, "not addressed to this wrapper", rid
         # Wait for the operator without closing the tracked thread or requiring a placeholder.
         if (
-            _true(meta, "needs_operator") is True
+            threads.is_operator_question(meta)
             and _true(meta, "dead_letter") is not True
             and _true(meta, "escalation_required") is not True
         ):

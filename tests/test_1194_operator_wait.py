@@ -106,6 +106,23 @@ def test_special_operator_question_remains_owed(tmp_path, exception):
     assert resolution.key is not None and resolution.key.inbound_id == inbound.id
 
 
+@pytest.mark.parametrize(
+    ("value", "is_operator"),
+    [("true", True), ("TRUE", True), (True, True), ("yes", False), ("1", False), ("false", False)],
+)
+def test_gate_and_threads_agree_on_operator_questions(tmp_path, value, is_operator):
+    # The maintainers' P3: the gate counted "yes" and "1" as operator questions while
+    # threads and attention did not, so such a question dropped out of both lists.
+    store, gate = setup_team(tmp_path)
+    store.send(sender="alpha", recipient="beta", kind="question", body="Choose",
+               meta={"request_id": "q-mark", "needs_operator": value})
+    record = recv_api.next_record(store, "beta")
+    resolution = gate.admit_or_finalize(record)
+    assert threads.is_operator_question(record["meta"]) is is_operator
+    expected = ResolverState.NOT_OWED if is_operator else ResolverState.OWED_UNSATISFIED
+    assert resolution.state == expected
+
+
 def test_ordinary_question_remains_owed(tmp_path):
     store, gate = setup_team(tmp_path)
     inbound = store.send(sender="alpha", recipient="beta", kind="question", body="Choose",
