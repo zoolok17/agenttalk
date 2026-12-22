@@ -10123,7 +10123,19 @@ class Store:
         Sets ``closed=true`` — the only thing that clears an owed/
         actionable thread in derivation — and advances ``seen_msg_id`` to
         ``seen_msg_id`` (the latest matching id at ack time) if newer.
+
+        The gate's record of the close is written first. If it cannot be written (for example while another
+        process holds a lock it needs), the error goes to the caller and nothing is closed: a closed thread
+        without that record would let a message sent before the close count as an answer (#1165).
         """
+        from agenttalk.wrapper.obligations import note_manual_close
+
+        closed_through = max(
+            (m.id for m in self.valid_messages() if (agent in (m.sender, m.recipient)
+                                                    and (m.meta or {}).get("request_id") == request_id)),
+            default="",
+        )
+        unread = note_manual_close(self, agent, request_id, closed_through=closed_through)
         data = self.read_threadstate(agent)
         entry = data.get(request_id)
         if not isinstance(entry, dict):
@@ -10132,22 +10144,13 @@ class Store:
             cur = entry.get("seen_msg_id")
             if not isinstance(cur, str) or seen_msg_id > cur:
                 entry["seen_msg_id"] = seen_msg_id
-        entry["closed_through"] = max(
-            (m.id for m in self.valid_messages() if (agent in (m.sender, m.recipient)
-                                                    and (m.meta or {}).get("request_id") == request_id)),
-            default="",
-        )
+        entry["closed_through"] = closed_through
         entry["closed"] = True
         entry["closed_at"] = _now_iso()
         entry["closed_reason"] = reason
         data[request_id] = entry
         self._write_threadstate(agent, data)
-        try:
-            from agenttalk.wrapper.obligations import note_manual_close
-
-            return note_manual_close(self, agent, request_id, closed_through=entry["closed_through"])
-        except (OSError, ValueError, RuntimeError):
-            return []
+        return unread
 
     def thread_closed(self, agent: str, request_id: str) -> bool:
         """True iff ``agent`` has explicitly closed this thread.

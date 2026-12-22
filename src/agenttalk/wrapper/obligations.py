@@ -7291,6 +7291,8 @@ class DetectionCommitGate:
                     )
                     # An earlier version may have finished on what is no answer; then a later one counts (#1165).
                     start = self._manual_close(ledger, inbound_id) if evidence_id == inbound_id else inbound_row
+                    if not start:  # closed by hand, but its record is missing: count nothing, not from sequence zero
+                        continue
                     for answer_id in (evidence_id, *ledger["messages"]) if evidence_id else ():
                         evidence = ledger["messages"].get(answer_id)
                         if not isinstance(evidence, dict) or any((

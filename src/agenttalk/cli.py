@@ -13791,7 +13791,12 @@ def cmd_ack(args: argparse.Namespace) -> int:
         matches = [m for m in store.messages_for(agent)
                    if (m.meta or {}).get("request_id") == rid]
         seen = matches[-1].id if matches else None
-        unread = store.close_thread(agent, rid, seen_msg_id=seen, reason="manual")
+        try:
+            unread = store.close_thread(agent, rid, seen_msg_id=seen, reason="manual")
+        except (OSError, ValueError, RuntimeError) as e:
+            sys.stderr.write(f"agenttalk ack: could not record the close of thread[{agent}:{pc.meta_text(rid)}] "
+                             f"({pc.line(str(e))}); nothing was closed. Run the same command again.\n")
+            return 2
         if matches:
             print(f"thread[{agent}:{pc.meta_text(rid)}] closed")
         else:

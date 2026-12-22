@@ -16,7 +16,9 @@
   was already excused stays excused.
   After a member closes the group question by hand (`agenttalk ack --to-request`), only what it sends after the close
   can count as a later answer. If a message file cannot be read during the close, the command names the file, and that
-  message does not count as a later answer.
+  message does not count as a later answer. If the close cannot be recorded, for example because another program is
+  busy with the message history, `ack` says so, closes nothing and exits with code 2; run it again. Before, it closed
+  the thread anyway, and then a message sent before the close could count as an answer.
   The wrapper's saved record gets one new field: the messages that a close by hand could not read. Older versions
   ignore it. The status is read from the response's own message file. If that file cannot be read at that moment, the
   response is not counted yet; it is counted when a member that

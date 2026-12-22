@@ -3873,6 +3873,88 @@ def test_a_message_sent_while_a_turn_is_closed_by_hand_is_before_or_after_it(tmp
     assert three.group()["state"] == ("open" if published_before else "policy_satisfied")
 
 
+@pytest.mark.parametrize("lock", ["publication", "ledger"])
+def test_a_close_by_hand_that_cannot_be_recorded_closes_nothing(tmp_path: Path, capsys, lock: str) -> None:
+    """#1165: while another holder keeps a lock the close needs, the close fails and closes nothing; run again, it
+    counts. Before, the thread was closed without its record, and beta's message from before the close counted."""
+    three = _GroupOfThree(tmp_path)
+    meta = {"request_id": "b-back", "in_reply_to": three.records["beta"]["id"]}
+    three.store.send(sender="beta", recipient="alpha", kind="message", body="on it", meta=meta)
+    held, release = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        taken = (three.store._message_publication_lock() if lock == "publication"
+                 else three.store._exclusive_lock(three.gates["beta"].path.with_suffix(".lock")))
+        with taken:
+            held.set()
+            release.wait(60)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    assert held.wait(10)
+    close = ["--root", str(tmp_path), "ack", "--for", "beta", "--to-request", "b-back"]
+    capsys.readouterr()
+    try:
+        refused = cli.main(close)
+    finally:
+        release.set()
+        holder.join(30)
+    assert not holder.is_alive()
+    assert refused == 2
+    assert "nothing was closed" in capsys.readouterr().err
+    assert not three.store.thread_closed("beta", "b-back")
+    ledger_made = three.gates["beta"].path.exists()  # with the ledger lock held, the close stops before making it
+    assert not ledger_made or not [
+        event for event in _ledger(three.gates["beta"])["transitions"] if event["transition"] == "MANUAL_CLOSE"]
+
+    assert cli.main(close) == 0
+    assert three.store.thread_closed("beta", "b-back")
+    three.finalize("beta")
+    three.answer("gamma")
+    three.finalize("gamma")
+    assert obligations.requester_terminal_for(three.store, "b-back", "alpha") is None
+    assert three.group()["state"] == "open"
+
+
+def test_a_close_by_hand_that_stopped_after_its_record_is_finished_by_running_it_again(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    """#1165: the record of the close is written first; if marking the thread closed then fails, the thread stays
+    open (the safe side) and the same command run again closes it, with one record."""
+    three = _GroupOfThree(tmp_path)
+    meta = {"request_id": "b-back", "in_reply_to": three.records["beta"]["id"]}
+    three.store.send(sender="beta", recipient="alpha", kind="message", body="on it", meta=meta)
+    close = ["--root", str(tmp_path), "ack", "--for", "beta", "--to-request", "b-back"]
+    with monkeypatch.context() as failing:
+        failing.setattr(Store, "_write_threadstate", lambda *args: (_ for _ in ()).throw(PermissionError(13, "in use")))
+        assert cli.main(close) == 2
+    assert not three.store.thread_closed("beta", "b-back")
+    assert cli.main(close) == 0
+    assert three.store.thread_closed("beta", "b-back")
+    events = _ledger(three.gates["beta"])["transitions"]
+    assert len([event for event in events if event["transition"] == "MANUAL_CLOSE"]) == 1
+    three.finalize("beta")
+    three.answer("gamma")
+    three.finalize("gamma")
+    assert obligations.requester_terminal_for(three.store, "b-back", "alpha") is None
+    assert three.group()["state"] == "open"
+
+
+def test_a_turn_closed_by_hand_without_its_record_counts_no_answer(tmp_path: Path, monkeypatch) -> None:
+    """#1165: if the record of a close by hand cannot be found, no message of that member counts, not from sequence
+    zero. (A ledger edited by hand is refused as a whole; this is the last line of defence.)"""
+    three = _GroupOfThree(tmp_path)
+    meta = {"request_id": "b-back", "in_reply_to": three.records["beta"]["id"]}
+    three.store.send(sender="beta", recipient="alpha", kind="message", body="on it", meta=meta)
+    three.store.close_thread("beta", "b-back")
+    three.finalize("beta")
+    monkeypatch.setattr(obligations.DetectionCommitGate, "_manual_close", staticmethod(lambda ledger, inbound_id: {}))
+    three.answer("gamma")
+    three.finalize("gamma")
+    assert obligations.requester_terminal_for(three.store, "b-back", "alpha") is None
+    assert three.group()["state"] == "open"
+
+
 def test_the_ledger_does_not_store_the_status_of_a_response(tmp_path: Path) -> None:
     """#1165: the saved record keeps its format; the status is read from the message."""
     store = _store(tmp_path)
