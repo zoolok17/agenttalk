@@ -166,14 +166,26 @@ Who is the least experienced person who may have to understand this code: <answe
 
 - **X rows are mandatory.** A map cannot be confirmed without X1 to X3. A row may say **"not applicable: <true
   reason>"**. It may never say "none, deliberately" for access. An unknown access policy is an open question; it
-  blocks only the exposure it affects.
+  blocks only the exposure it affects. In a project that stores nothing, X3 reads "not applicable: <true reason>;
+  when stored data is added: <default>". The second part is only a proposal for later; it does not make the row
+  applicable.
 - Older confirmed maps without X rows stay valid; the access duty (section 7) applies to them anyway.
 - **The reader note.** Ask who is the least experienced person who may have to understand the code, and who will
   inherit it. Level 1 is a newcomer to the language, level 2 a working developer of the stack, level 3 an expert.
   **Level 2 is proposed only after the person has named working developers as the heirs**; if that is unknown, the
   least experienced plausible reader stays and the wizard says so. It never chooses level 2 silently for a beginner.
+  A first-day draft therefore shows level 1: the heirs are not named yet, and the least experienced plausible reader
+  stays until they are.
 - **Java module identity.** A module is a build module identified by its build file's path; a package name never
   identifies a module. Generated sources belong to the generating module and are marked "generated, not scanned".
+- **Python module identity.** In Python, modules are dotted names, and so are an area's module patterns (`app.store`,
+  `app.*`). A folder beside the package is its own top-level module, dotted too (`checks.*`). A module pattern is never
+  a path.
+- **A use the build file does not declare.** A module that uses another module without declaring it in its build file
+  is a known violation of the inferred rule "a module declares in its build file every module it uses": importer the
+  using module, imported the used module. The person confirms or drops the row like any row. The row says that the
+  module uses the other undeclared, never that it declares it. A build-file entry without a group or a version is not
+  checked; it gets one line in the Exceptions section: "not checked: <entry> has no group or version".
 
 ## 5. From draft to binding, and the target-rules record
 
@@ -361,7 +373,10 @@ modes `auto` and `bypassPermissions` go on.
    the one narrow exception to "never overwrite".
    The same holds for the temporary names of the journal and the completion record: the wizard writes a claim marker
    (new files only) in the scratch folder before it first uses a name, and a file at such a name **without** its marker
-   is somebody else's and is refused, whatever it holds. Every observation of the seat (status, file lists, `HEAD`) must
+   is somebody else's and is refused, whatever it holds. A marker must name this run and its file; any other marker is
+   refused and kept. A `handover-SEAT.TAG.claim` marker whose only line is `claimed TARGET` (the target's file name)
+   comes from an older version of this page; only when all seats are stopped and no hand-over is running, move it aside
+   and run the page again. Every observation of the seat (status, file lists, `HEAD`) must
    succeed before its output is used; an unreadable seat is refused before any change.
 6. **Verify, and repeat the same checks whenever the record is read.** `handover-<seat>.done` stores the hashes but is
    never trusted alone: every run observes the seat again (team bytes, the project part, `HEAD`, the file inventory,
@@ -426,7 +441,7 @@ if (-not $SeatsStopped) { Refuse 'the seats must be stopped first (status shows 
 foreach ($Setting in 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES') {
     if (Test-Path "env:$Setting") { Refuse "$Setting is set (only its name is shown): Git would work on another repository than the seat's own" }
 }
-foreach ($Id in $Delivered, $Approved, $MapBlob) { if ($Id -notmatch '^[0-9a-f]{40}$') { Refuse "'$Id' is not a full Git id" } }
+foreach ($Id in $Delivered, $Approved, $MapBlob) { if ($Id -cnotmatch '^[0-9a-f]{40}$') { Refuse "'$Id' is not a full Git id" } }
 foreach ($Folder in $Seat, $Scratch) {
     if (-not (Test-Path -LiteralPath $Folder -PathType Container)) { Refuse "$Folder is not an existing folder" }
     if ((Get-Item -LiteralPath $Folder -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { Refuse "$Folder is a link; a link is never followed" }
@@ -442,6 +457,11 @@ $OrigPath = Join-Path $Seat $Orig; $TeamPath = Join-Path $Seat $Team; $ComposePa
 $GitDir = Join-Path $Seat '.git'; $Exclude = Join-Path (Join-Path $GitDir 'info') 'exclude'
 $W8Path = Join-Path $Scratch "handover-$Name.w8"; $W8New = "$W8Path.new"
 $JournalPath = Join-Path $Scratch "handover-$Name.json"; $DonePath = Join-Path $Scratch "handover-$Name.done"
+$RunPath = Join-Path $Scratch "handover-$Name.run"
+$RunId = if (Test-Path -LiteralPath $RunPath) { [IO.File]::ReadAllText($RunPath).Trim() } else { '' }
+$Leftover = 'If no hand-over is running for this seat, these files are left over from an earlier run.'
+if ((Test-Path -LiteralPath $RunPath) -and $RunId -cnotmatch '^[0-9a-f]{32}$') { Refuse "Cannot verify run record $RunPath; files were left untouched. Ask for help. $Leftover" }
+$Resuming = [bool]$RunId   # a valid record from an earlier invocation: StartRun says so once
 $Base = @('-c', "core.hooksPath=$(Join-Path $Scratch 'no-hooks')", '-c', 'core.fsmonitor=false', '--no-optional-locks')
 
 function GitAt([string]$Dir, [string[]]$Rest) { $Out = & $Git @Base -C $Dir @Rest 2>$null; $script:Code = $LASTEXITCODE; $Out }
@@ -457,12 +477,14 @@ function GitBlob([string]$Spec) {   # the raw bytes Git stores, never a decoded 
 }
 function Sha([byte[]]$B) { [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($B)).ToLowerInvariant() }
 function Same([byte[]]$A, [byte[]]$B) { ($A.Length -eq $B.Length) -and ((Exact (Sha $A) (Sha $B))) }
+$NameCase = if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
+function SameName([string]$A, [string]$B) { [string]::Equals($A, $B, $NameCase) }
 function IsPrefix([byte[]]$Part, [byte[]]$Whole) {
     if ($Part.Length -gt $Whole.Length) { return $false }
     $Head = [byte[]]::new($Part.Length); [Array]::Copy($Whole, $Head, $Part.Length); Same $Part $Head
 }
 function Norm([string]$N) { $N.TrimEnd('.', ' ').ToLowerInvariant() }
-function WriteNew([string]$Path, [byte[]]$Bytes, [string]$ClaimedPoint) {   # a new file, or this wizard's own cut-short leftover; Observe has checked which
+function WriteNew([string]$Path, [byte[]]$Bytes, [string]$ClaimedPoint) {   # a new file, or a leftover with a matching run marker
     $Mode = if (Test-Path -LiteralPath $Path) { 'Truncate' } else { 'CreateNew' }
     $Stream = [IO.File]::Open($Path, $Mode, 'Write', 'None')
     try { if ($ClaimedPoint) { Crash $ClaimedPoint }; $Stream.Write($Bytes, 0, $Bytes.Length); $Stream.Flush($true) } finally { $Stream.Dispose() }
@@ -472,13 +494,46 @@ function WriteAtomic([string]$Path, [string]$Text) {
     if ($StopAfter -eq 'journal-part' -and (Exact $Path $JournalPath)) { [IO.File]::WriteAllBytes("$Path.new", [byte[]]$Bytes[0..16]); Crash 'journal-part' }
     [IO.File]::WriteAllBytes("$Path.new", $Bytes); [IO.File]::Move("$Path.new", $Path, $true)
 }
-# A temporary name is the wizard's own only once a marker, written new in the scratch folder, says so; a file at that
-# name without the marker is somebody else's and is never rewritten, whatever it holds.
+# Markers name the run and target; this does not protect against someone who can read or edit the run record itself.
 function MarkerPath([string]$Tag) { Join-Path $Scratch "handover-$Name.$Tag.claim" }
+function WriteExclusive([string]$Path, [string]$Text) {
+    $Bytes = [Text.Encoding]::UTF8.GetBytes($Text)
+    $Stream = [IO.File]::Open($Path, 'CreateNew', 'Write', 'None')
+    try { $Stream.Write($Bytes, 0, $Bytes.Length); $Stream.Flush($true) } finally { $Stream.Dispose() }
+}
+function VerifyClaim([string]$Tag, [string]$Target) {
+    $Marker = MarkerPath $Tag
+    $Parts = @([IO.File]::ReadAllLines($Marker))
+    if (-not $RunId -or $Parts.Count -ne 2 -or -not (Exact $Parts[0] $RunId) -or -not (SamePath $Parts[1] $Target)) {
+        Refuse "Cannot verify claim marker $Marker for $Target; files were left untouched. Ask for help. $Leftover A handover-SEAT.TAG.claim marker whose only line starts with 'claimed ' comes from an older version of this page; only when all seats are stopped and no hand-over is running, move it aside and run the page again."
+    }
+}
+function SamePath([string]$A, [string]$B) {   # the same file, however the folder was spelled; never a guess
+    try { $A = [IO.Path]::GetFullPath($A); $B = [IO.Path]::GetFullPath($B) } catch { return $false }
+    SameName $A $B
+}
+function SayResuming { if ($script:Resuming) { [Console]::Out.WriteLine("Resuming hand-over from run record $RunPath."); $script:Resuming = $false } }
+function StartRun {
+    if ($RunId) {
+        SayResuming
+        return
+    }
+    $script:RunId = [guid]::NewGuid().ToString('N')
+    WriteExclusive $RunPath $RunId
+    Crash 'run-record'
+}
+function FinishRun {
+    foreach ($Tag in 'journal', 'done', 'compose', 'w8') {
+        $Marker = MarkerPath $Tag
+        if (Test-Path -LiteralPath $Marker) { [IO.File]::Delete($Marker) }
+    }
+    Crash 'finish-markers'
+    if (Test-Path -LiteralPath $RunPath) { [IO.File]::Delete($RunPath) }
+}
 function Claim([string]$Tag, [string]$Target) {
-    if (Test-Path -LiteralPath (MarkerPath $Tag)) { return }
+    if (Test-Path -LiteralPath (MarkerPath $Tag)) { VerifyClaim $Tag $Target; return }
     if (Test-Path -LiteralPath $Target) { Refuse "$Target exists and this wizard never claimed it, so it is not rewritten" }
-    WriteNew (MarkerPath $Tag) ([Text.Encoding]::UTF8.GetBytes("claimed $(Split-Path -Leaf $Target)`n")) ''
+    WriteExclusive (MarkerPath $Tag) "$RunId`n$Target`n"
 }
 
 function SourceGit([string[]]$Rest) { $Out = & $Git @Base -C $Source @Rest 2>$null; $script:Code = $LASTEXITCODE; $Out }
@@ -506,7 +561,8 @@ function Observe {   # the whole check, from the seat itself; returns S0 to S5 o
     $HasTeam = Test-Path -LiteralPath $TeamPath -PathType Leaf
     $HasRepo = Test-Path -LiteralPath $GitDir
     foreach ($Own in @('journal', "$JournalPath.new"), @('done', "$DonePath.new"), @('compose', $ComposePath), @('w8', $W8New)) {
-        if ((Test-Path -LiteralPath $Own[1]) -and -not (Test-Path -LiteralPath (MarkerPath $Own[0]))) { Refuse "$($Own[1]) exists and this wizard never claimed it, so it is not rewritten" }
+        if (Test-Path -LiteralPath (MarkerPath $Own[0])) { VerifyClaim $Own[0] $Own[1] }
+        elseif (Test-Path -LiteralPath $Own[1]) { Refuse "$($Own[1]) exists and this wizard never claimed it, so it is not rewritten" }
     }
     if ($HasOrig -and $HasTeam -and (-not $HasRepo -or (IsUnborn))) { Refuse "both $Orig and $Team exist before the project is in place" }
     if (Test-Path -LiteralPath $W8Path) { $script:W8 = [IO.File]::ReadAllBytes($W8Path) }
@@ -531,7 +587,7 @@ function Observe {   # the whole check, from the seat itself; returns S0 to S5 o
         if (-not (Same ([IO.File]::ReadAllBytes($OrigPath)) $W8)) { Refuse "$Orig is not the recorded team file: its bytes changed" }
         if ($Kind -eq 'claude' -and $HasRepo) { Refuse 'a Claude seat folder is not a repository, but this one holds a Git repository' }
         if ($Kind -eq 'codex' -and (-not $HasRepo -or -not (IsUnborn))) { Refuse 'a Codex seat starts with an empty repository, and this one does not' }
-        $Extra = @($Names | Where-Object { -not (Among $_ @($Orig, '.git')) })
+        $Extra = @($Names | Where-Object { -not (SameName $_ $Orig) -and -not (SameName $_ '.git') })
         if ($Extra) { Refuse "unexpected file in the seat folder: $($Extra -join ', ')" }
         return 'S0'
     }
@@ -542,7 +598,7 @@ function Observe {   # the whole check, from the seat itself; returns S0 to S5 o
     if ($IsComposed -and $Kind -eq 'codex' -and $HasRepo -and (IsUnborn)) { Refuse "the team file $Team holds a project section before the project is in place" }
     if (-not $HasRepo -or (IsUnborn)) {   # S1, S2
         if (-not $IsW8) { Refuse "the team file $Team is not the recorded team bytes" }
-        $Extra = @($Names | Where-Object { -not (Among $_ @($Team, '.git')) })
+        $Extra = @($Names | Where-Object { -not (SameName $_ $Team) -and -not (SameName $_ '.git') })
         if ($Extra) { Refuse "unexpected file in the seat folder: $($Extra -join ', ')" }
         if (-not $HasRepo) { if ($Kind -ne 'claude') { Refuse 'a Codex seat folder has no repository' }; return 'S1' }
         return 'S2'
@@ -554,7 +610,7 @@ function Observe {   # the whole check, from the seat itself; returns S0 to S5 o
     if ($Code -eq 0) { Refuse 'HEAD is on a branch, not detached at the delivered revision' }
     $Status = ((GitSeat 'status', '--porcelain=v1', '-z', '--ignored', '-uall') -join "`n") -split "`0" | Where-Object { $_ }
     foreach ($Entry in $Status) {
-        if ((Among $Entry.Substring(3) @($Team, $Compose)) -and (Among $Entry.Substring(0, 2) @('??', '!!'))) { continue }
+        if (((SameName $Entry.Substring(3) $Team) -or (SameName $Entry.Substring(3) $Compose)) -and (Among $Entry.Substring(0, 2) @('??', '!!'))) { continue }
         Refuse "the seat folder is not clean: git status shows '$Entry'"
     }
     if (-not (Exact (GitSeat 'rev-parse', "HEAD:$Map") $MapBlob)) { Refuse 'the map in the seat is not the pinned one' }
@@ -584,6 +640,7 @@ function Run([string]$What, [string[]]$Rest) {
 
 $State = Observe
 if ($State -ne 'DONE') {
+    StartRun
     Claim 'journal' "$JournalPath.new"
     if ($State -eq 'S0' -and -not (Test-Path -LiteralPath $W8Path)) { Claim 'w8' $W8New }
     $Changed = $true
@@ -620,8 +677,10 @@ if ($State -ne 'DONE') {
 }
 $Record = [ordered]@{ seat = $Name; kind = $Kind; delivered = $Delivered; approved = $Approved; map_blob = $MapBlob; w8_sha256 = (Sha $W8); w8_length = $W8.Length; team_sha256 = (Sha ([IO.File]::ReadAllBytes($TeamPath))) } | ConvertTo-Json
 $Known = (Test-Path -LiteralPath $DonePath) -and (Exact (Get-Content -LiteralPath $DonePath -Raw) $Record)
-if ($Known -and -not $Changed) { "Seat ${Name}: nothing to do. Revision $Delivered is in place and verified."; exit 0 }
+if ($Known -and -not $Changed) { SayResuming; FinishRun; "Seat ${Name}: nothing to do. Revision $Delivered is in place and verified."; exit 0 }
+StartRun
 Claim 'done' "$DonePath.new"; WriteAtomic $DonePath $Record; Crash 'done'
+FinishRun
 "Seat ${Name}: revision $Delivered is in place and verified."
 ```
 
