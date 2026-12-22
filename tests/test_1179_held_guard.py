@@ -156,6 +156,9 @@ def test_own_left_behind_marker_held_by_another_program_explains_contention(tmp_
         with pytest.raises(store_mod.LockContention) as error:
             with store._exclusive_lock(lock, timeout=0.3, poll=0.01):
                 pytest.fail("a marker another program holds must not be taken")
+        # The retake tried to move the marker away, not to open it for writing (#1179).
+        assert "could not be moved or removed" in str(error.value)
+        assert "opened for writing" not in str(error.value)
         assert "read-only" in str(error.value) and "held by another program" in str(error.value)
     finally:
         release.write_text("x")

@@ -16553,6 +16553,14 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
     def _one_shot_contention(exc):
         one_shot_busy[:] = [f"{exc.what or 'store lock'}: {exc}"] if exc is not None else []
 
+    def _record_exit_and_release() -> None:
+        # Best effort before re-raising: neither step may replace the original exception.
+        with contextlib.suppress(BaseException):
+            if wrapper_run.is_active_wrapper(store, agent, wrapper_generation):
+                health_writer.crashed_or_exited(reason_code="wrapper_exited")
+        with contextlib.suppress(BaseException):
+            _release()
+
     try:
         from .wrapper.obligations import DetectionCommitGate
 
@@ -16643,15 +16651,7 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
         # CRASH / interruption: best-effort release (fast handoff; a SIGKILL skips this
         # but the owner pid is then CONFIRMED-dead -> immediately stealable, D-12). NO
         # exit marker is written -> the supervisor relaunches + the relaunch re-acquires.
-        try:
-            if wrapper_run.is_active_wrapper(store, agent, wrapper_generation):
-                health_writer.crashed_or_exited(reason_code="wrapper_exited")
-        except BaseException:  # noqa: S110 - preserve the original crash or interrupt
-            pass
-        try:
-            _release()
-        except BaseException:  # noqa: S110 - preserve the original exception
-            pass
+        _record_exit_and_release()
         raise
     finally:
         if journal is not None:
@@ -16673,9 +16673,14 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
         # before releasing the lease so the supervisor does NOT relaunch (the v0.39 stand-down
         # sticks until an operator request-restart re-arms - which overrides the HOLD and
         # clears the marker on the confirmed relaunch).
-        store.write_lead_loop_exit(agent, state=store.LEAD_LOOP_EXIT_STOOD_DOWN,
-                                   owner_pid=os.getpid(),
-                                   reason="valid human release/end (deliberate stand-down)")
+        try:
+            store.write_lead_loop_exit(agent, state=store.LEAD_LOOP_EXIT_STOOD_DOWN,
+                                       owner_pid=os.getpid(),
+                                       reason="valid human release/end (deliberate stand-down)")
+        except BaseException:
+            # #154: no stand-down marker, so this exit is a crash: health must not keep saying idle.
+            _record_exit_and_release()
+            raise
         try:
             released = _release()
         except store_mod.LockContention:

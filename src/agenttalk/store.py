@@ -2196,7 +2196,7 @@ class Store:
         frames.append(saved)
         try:
             while identity is None:
-                write_denied = False
+                denied = ""  # #1179: what the marker refused, for the timeout message
                 with self._lock_generation_guard(
                     lock,
                     deadline=deadline,
@@ -2247,7 +2247,7 @@ class Store:
                                                        "this lock is released", copy, lock)
                                         _forget_stranded_marker(lock, stranded)
                                     else:
-                                        write_denied = True  # #1179: read-only or held by another program
+                                        denied = "moved or removed"
                                 else:
                                     _forget_stranded_marker(lock, stranded)
                                     continue
@@ -2260,7 +2260,7 @@ class Store:
                             except PermissionError:
                                 # A marker that cannot be opened for writing is busy.
                                 os_lock_available = False
-                                write_denied = True
+                                denied = "opened for writing"
                             persistent_v1 = (
                                 os_lock_available
                                 and existing.st_size == _LOCK_METADATA_BYTES
@@ -2325,9 +2325,9 @@ class Store:
                         raise LockContention(
                             f"could not acquire the {what} at {lock} within "
                             f"{timeout:g}s" + (
-                                "; marker could not be opened for writing; "
+                                f"; marker could not be {denied}; "
                                 "it may be read-only or held by another program"
-                                if write_denied else ""
+                                if denied else ""
                             ),
                             what=what,
                             lock_file=lock.name,

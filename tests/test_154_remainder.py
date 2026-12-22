@@ -562,3 +562,35 @@ def test_a_lead_that_loses_its_lease_after_a_busy_wait_does_not_keep_saying_busy
     health = store.read_health("beta", ttl_seconds=999999)
     assert rc == cli._LEAD_LOOP_LEASE_LOST_EXIT and len(attempts) == 2
     assert (health["state"], health["reason_code"]) == ("crashed_or_exited", "managed_lead_loop_lease_lost")
+
+
+def test_a_lead_whose_stand_down_marker_fails_does_not_keep_saying_idle(team, monkeypatch, capsys):
+    """#154 (fourth read of PR-B): a failed stand-down marker write still records the exit and frees the lease."""
+    store, _ = team
+    store.set_managed_lead_loop("beta")
+    _fake_driver(monkeypatch, [])
+    original_loop = loop.run_loop
+    monkeypatch.setattr(loop, "run_loop", lambda *args, **kwargs: original_loop(*args, **{**kwargs, "max_turns": 1}))
+    original = Store.renew_lead_loop_lease
+    attempts = []
+
+    def renew(self, *args, **kwargs):
+        if sys._getframe(2).f_code.co_name == "_lead_loop_drive":
+            attempts.append(1)
+            if len(attempts) == 1:
+                raise _busy()  # a busy wait first, so health has been rewritten to idle before the return
+        return original(self, *args, **kwargs)
+
+    def fail_marker(*args, **kwargs):
+        raise OSError("injected exit marker failure")
+
+    monkeypatch.setattr(Store, "renew_lead_loop_lease", renew)
+    monkeypatch.setattr(Store, "write_lead_loop_exit", fail_marker)
+    rc = cli.main(
+        ["--root", str(store.root), "wrap", "--for", "beta", "--cli", "codex", "--loop", "--lead-loop", "--", "codex"]
+    )
+    health = store.read_health("beta", ttl_seconds=999999)
+    assert rc != 0 and len(attempts) == 2
+    assert "injected exit marker failure" in capsys.readouterr().err  # the error stays visible
+    assert (health["state"], health["reason_code"]) == ("crashed_or_exited", "wrapper_exited")
+    assert store.read_lead_loop_lease("beta") is None
