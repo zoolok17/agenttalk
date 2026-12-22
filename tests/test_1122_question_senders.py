@@ -563,6 +563,28 @@ def test_a_question_asked_back_is_not_another_asker(tmp_path, capsys):
     assert seen_by(bus, capsys, "bob") == []
 
 
+def test_a_lead_is_reminded_of_its_group_question_once_when_another_asker_also_asks_directly(tmp_path):
+    """Alice and Carol ask the group, then Carol asks Bob directly: Alice's question was in Carol's part too, so Alice
+    had two waiting rows for one request id and the reminder loop raised them again on every round."""
+    bus = setup_bus(tmp_path)
+    broadcast(bus, "alice")
+    broadcast(bus, "carol")
+    assert run(bus, "send", "--from", "carol", "--to", "bob", "--kind", "question",
+               "--meta", f"request_id={RID}", "-m", "and you?", "--quiet") == 0
+    assert sorted((t.opener_sender, t.state) for t in rows(bus, "alice")) == [
+        ("alice", "open-outbound"), ("carol", "owed-inbound")]
+    cstate, reminders = {}, []
+    start = datetime(2100, 1, 1, tzinfo=timezone.utc).timestamp()
+    for now in range(int(start), int(start) + 6 * 600, 600):
+        snapshot = lead_loop_cadence.build_cadence_snapshot(bus, "alice", now_epoch=now)
+        items = lead_loop_cadence.cadence_actionable(snapshot, cstate, now_epoch=now, reminder_after_seconds=60)
+        reminders.append(len(items))
+        cstate = lead_loop_cadence.apply_tick_success(
+            cstate, now_epoch=now, escalation_keys=[],
+            reminded_keys=[(it["request_id"], it["last_msg_id"]) for it in items])
+    assert reminders == [1, 0, 0, 0, 0, 0]
+
+
 def is_the_history_read(frame):
     """Whether the frame is the wrapper's read of the history for the question's sender."""
     line = linecache.getline(frame.f_code.co_filename, frame.f_lineno)

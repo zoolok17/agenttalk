@@ -889,8 +889,9 @@ def _question_events(group: list[Message], sender: str) -> list[Message]:
 def _split_by_asker(group: list[Message]) -> dict[str | None, list[Message]]:
     """One part per asker when several seats asked questions under one request_id and one of them asked directly
     (#1122): each asker's questions, the messages between it and the seats it asked, and its rescinds to any seat (a
-    rescind is request-wide). A question asked back to an asker does not make another asker. Otherwise
-    ``{None: group}`` (group questions alone are split per sender later).
+    rescind is request-wide). Another asker's group question stays in that asker's part only: in two parts it gave the
+    asker two waiting rows for one request id. A question asked back to an asker does not make another asker.
+    Otherwise ``{None: group}`` (group questions alone are split per sender later).
     """
     questions = [m for m in group if m.kind == "question"]
     askers: list[str] = []
@@ -904,7 +905,8 @@ def _split_by_asker(group: list[Message]) -> dict[str | None, list[Message]]:
         return {None: group}
     return {
         s: [m for m in group if (m.sender == s and (m.recipient in to or m.kind == "rescind"))
-            or (m.recipient == s and m.sender in to)]
+            or (m.recipient == s and m.sender in to
+                and not (m.kind == "question" and m.sender in asked and (m.meta or {}).get("broadcast_id")))]
         for s, to in asked.items()
     }
 
