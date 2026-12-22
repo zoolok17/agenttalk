@@ -323,9 +323,9 @@ _EXPECTED_CLIENT_JOB = (
     '    # "checked, found nothing" pass - never claim a run that did not happen.\n'
     "    if: github.event_name == 'push' || github.event_name == 'pull_request'\n" '    permissions:\n'
     '      contents: read\n' '    steps:\n'
-    '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1\n' '        with:\n'
+    '      - uses: actions/checkout@<pin>\n' '        with:\n'
     '          fetch-depth: 0\n' '          persist-credentials: false\n'
-    '      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0\n' '        with:\n'
+    '      - uses: actions/setup-python@<pin>\n' '        with:\n'
     "          python-version: '3.12'\n" '      - name: Check added lines for denylisted client references\n'
     '        env:\n' '          AGENTTALK_TRIPWIRE_SALT: ${{ secrets.AGENTTALK_TRIPWIRE_SALT }}\n'
     "          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.s"
@@ -378,7 +378,7 @@ _EXPECTED_CLIENT_JOB = (
 _EXPECTED_CODEQL_JOB = (
     '  codeql:\n' '    name: codeql (security-extended)\n' '    runs-on: ubuntu-latest\n' '    permissions:\n'
     '      security-events: write\n' '      actions: read\n' '      contents: read\n' '    steps:\n'
-    '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1\n' '        with:\n'
+    '      - uses: actions/checkout@<pin>\n' '        with:\n'
     '          persist-credentials: false\n' '      - uses: github/codeql-action/init@<pin>  # <version>\n'
     '        with:\n' '          languages: python\n' '          queries: security-extended\n'
     '      - uses: github/codeql-action/analyze@<pin>  # <version>\n' '\n'
@@ -389,6 +389,9 @@ _OLD_TRIPWIRE_ADVICE = (
 )
 _CODEQL_USE = re.compile(
     r"(?m)^(      - uses: github/codeql-action/(init|analyze))@([0-9a-f]{40})  # v(\d+)\.(\d+)\.(\d+)$"
+)
+_COMMON_ACTION_USE = re.compile(
+    r"(?m)^(      - uses: actions/(?:checkout|setup-python))@[0-9a-fA-F]{40}(?:[ \t]+#[^\r\n]*)?$"
 )
 
 
@@ -423,10 +426,10 @@ def _codeql_problems(workflow: str) -> list[str]:
             any(int(m.group(4)) < 4 for m in uses) or
             len({m.group(3, 4, 5, 6) for m in uses}) != 1):
         problems.append("CodeQL pins")
-    normalized = _CODEQL_USE.sub(r"\1@<pin>  # <version>", codeql)
+    normalized = _COMMON_ACTION_USE.sub(r"\1@<pin>", _CODEQL_USE.sub(r"\1@<pin>  # <version>", codeql))
     if normalized != _EXPECTED_CODEQL_JOB:
         problems.append("CodeQL structure")
-    if blocks[1].group() != _EXPECTED_CLIENT_JOB:
+    if _COMMON_ACTION_USE.sub(r"\1@<pin>", blocks[1].group()) != _EXPECTED_CLIENT_JOB:
         problems.append("client-reference structure or advice")
     return problems
 
@@ -438,11 +441,25 @@ def test_security_workflow_contains_only_declared_codeql_exception() -> None:
     assert workflow.count("open a pull request from that branch into master") == 2
 
 
+@pytest.mark.parametrize("action", ["checkout", "setup-python"])
+@pytest.mark.parametrize("pin", ["a" * 40 + "  # v99.0.0", "A" * 40])
+def test_security_workflow_accepts_updated_action_commit(action: str, pin: str) -> None:
+    workflow = Path(".github/workflows/security.yml").read_text(encoding="utf-8")
+    updated, count = re.subn(
+        rf"(uses: actions/{action}@)[0-9a-f]{{40}}  # v\d+\.\d+\.\d+",
+        lambda match: match.group(1) + pin,
+        workflow,
+    )
+    assert count == (2 if action == "checkout" else 1)
+    assert not _codeql_problems(updated)
+
+
 @pytest.mark.parametrize("damage", [
     "init-if", "analyze-if", "job-if", "continue", "skip", "upload-never", "upload-false", "category",
     "config", "tools", "env", "permissions", "trigger", "different-pin", "tag", "short-version", "anchor",
     "language", "old-advice", "recommend-dispatch", "extra-job", "extra-document", "workflow-permissions",
     "extra-top-key", "old-major", "different-version", "alias", "merge", "ignored-path",
+    "checkout-tag", "setup-python-removed",
 ])
 def test_security_workflow_rejects_harmful_edits(damage: str) -> None:
     text = Path(".github/workflows/security.yml").read_text(encoding="utf-8").replace("\r\n", "\n")
@@ -469,7 +486,14 @@ def test_security_workflow_rejects_harmful_edits(damage: str) -> None:
         "recommend-dispatch": ("a manual workflow_dispatch run or a push to a branch other than master skips it",
                                "run workflow_dispatch to run this job"),
     }
-    if damage in {"init-if", "analyze-if", "upload-never", "upload-false", "category"}:
+    if damage == "checkout-tag":
+        changed = re.sub(r"(uses: actions/checkout@)[0-9a-f]{40}", r"\1v7", text, count=1)
+    elif damage == "setup-python-removed":
+        changed = re.sub(
+            r"(?m)^      - uses: actions/setup-python@[^\n]*\n        with:\n          python-version: '[^']+'\n",
+            "", text, count=1,
+        )
+    elif damage in {"init-if", "analyze-if", "upload-never", "upload-false", "category"}:
         action = "init" if damage == "init-if" else "analyze"
         added = {"init-if": "if: false", "analyze-if": "if: false",
                  "upload-never": "with:\n          upload: never", "upload-false": "with:\n          upload: false",
