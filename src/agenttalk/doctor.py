@@ -341,7 +341,13 @@ def _check_publication_order(store: Store) -> Check:
         return Check(name=name, status="ok",
                      details="no durable order yet (legacy or empty store)")
     try:
-        order = store._read_message_publication_order()
+        try:
+            order = store._read_message_publication_order()
+        except ValueError as exc:
+            if not isinstance(exc.__cause__, (OSError, json.JSONDecodeError)):
+                raise
+            time.sleep(0.05)
+            order = store._read_message_publication_order()
     except ValueError as exc:
         return Check(
             name=name, status="error",
