@@ -1161,7 +1161,9 @@ def _unread_refusal(what: str, unread: list[str], outcome: str, *, answer: bool 
     return (
         f"Cannot check {what} because these files in {DIRNAME}/messages could not be read: {named}{more}; {outcome}. "
         "Make them readable again (close the program that holds them, or correct their permissions), then try again: "
-        "once they can be read, the same command works, unless the request was cancelled."
+        "once they can be read, the same command works, unless the request was cancelled. "
+        "Only if you are sure a file is not a real message, move it out of the messages folder and try again; "
+        "if you are not sure, ask the sender whether the request was cancelled."
         + ("" if answer else " New work can go out now without a request id of your own: agenttalk makes a new one.")
     )
 
@@ -4135,7 +4137,7 @@ class Store:
             first = min((m for m in group if m.kind == kind and m.sender == sender
                          and m.meta.get("broadcast_id") == bid), key=lambda m: m.id, default=None)
             unread = [p.stem for p, _, reason in history.raw_scan[1]
-                      if reason.startswith("cannot read file:") and _id_datetime(p.stem) is not None]
+                      if reason.startswith("cannot read file:") and _ID_RE.fullmatch(p.stem) is not None]
             rescind = _threads._find_superseding_rescind(group, sender, first.id) if first is not None else None
             if rescind is None and seen is not None and (first is None or first.id > seen.id):
                 raise ValueError("Cannot check whether this broadcast was cancelled; "
@@ -4205,7 +4207,7 @@ class Store:
         can be read proves nothing about two older files. Only an answer to a request that can be read, and a later copy
         of broadcast ``batch``, go by the readable ones: else two files that can never be read would stop them all."""
         unread = [path.stem for path, _, reason in history.raw_scan[1]
-                  if reason.startswith("cannot read file:") and _id_datetime(path.stem) is not None]
+                  if reason.startswith("cannot read file:") and _ID_RE.fullmatch(path.stem) is not None]
         if not rid or not unread:
             return
         requests = [m for m in history if m.kind in OPENER_KINDS and m.sender == requester
