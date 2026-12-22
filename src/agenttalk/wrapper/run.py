@@ -170,7 +170,7 @@ _PYTHON_VERSIONED_BASENAME_RE = re.compile(
 _POWERSHELL_COMMAND_TOKENS = frozenset({"pwsh", "pwsh.exe", "powershell", "powershell.exe"})
 _CMD_COMMAND_TOKENS = frozenset({"cmd", "cmd.exe"})
 _POSIX_SHELL_COMMAND_TOKENS = frozenset({"sh", "sh.exe", "bash", "bash.exe"})
-_REQUIRED_BUS_WRITE_VERBS = frozenset({"reply", "send", "escalate"})
+_REQUIRED_BUS_WRITE_VERBS = frozenset({"reply", "send", "escalate", "relay operator-answer", "relay operator-command"})
 _BEST_EFFORT_BUS_VERBS = frozenset({"composing"})
 _CHECK_BUS_VERBS = frozenset({"check"})
 _CLASSIFIED_BUS_VERBS = _REQUIRED_BUS_WRITE_VERBS | _BEST_EFFORT_BUS_VERBS | _CHECK_BUS_VERBS
@@ -398,6 +398,10 @@ def _bus_command_verb_after_agenttalk(args: list[str]) -> str | None:
             # argparse treats either token as the help action even when it
             # follows a write-shaped subcommand. Help never attempts a write.
             return None
+        if low == "relay" and idx + 1 < len(args):
+            subcommand = _clean_argument_token(args[idx + 1]).casefold()
+            if subcommand in {"operator-answer", "operator-command"}:
+                return f"relay {subcommand}"
         return low
     return None
 
