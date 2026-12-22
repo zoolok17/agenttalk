@@ -9790,9 +9790,14 @@ def cmd_knowledge(args: argparse.Namespace) -> int:
         print(f"stored in domain {domain_id}{scope_hint}. To verify it: "
               + pc.cmd("agenttalk knowledge curate verify --domain {d} --key {k}", d=domain_id, k=args.key))
         if vsha is None:
-            with contextlib.suppress(Exception):  # the note is written: a closed stderr must not report a failure
+            try:  # the note is written: a stderr nobody reads must not report a failure, now or when Python exits
                 sys.stderr.write("agenttalk knowledge publish: the note has no base commit, because Git could not read "
                                  "HEAD here. A full 40-character commit id in --verified-against needs no Git.\n")
+                sys.stderr.flush()
+            except Exception:
+                # Closing drops the unwritten bytes, so shutdown does not retry them and exit with 120 (#1192).
+                with contextlib.suppress(Exception):
+                    sys.stderr.close()
         return 0
 
     if action == "curate":

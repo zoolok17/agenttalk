@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import os
+import subprocess  # nosec B404
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -164,3 +167,57 @@ def test_the_help_says_when_git_is_used(capsys, command, says):
         cli.main(["knowledge", command, "--help"])
     text = " ".join(capsys.readouterr().out.split())
     assert all(words in text for words in says), text
+
+
+def test_closed_warning_pipe_does_not_turn_a_saved_lesson_into_a_failure(store, tmp_path):
+    """The maintainers' case: no Git and no reader of the warnings; the lesson is saved once and exit is 0."""
+    env = dict(os.environ)
+    env.pop("PYTHONUNBUFFERED", None)
+    env.update(PATH=str(tmp_path), PYTHONPATH=str(Path(cli.__file__).resolve().parents[1]))
+    args = [
+        sys.executable,
+        "-m",
+        "agenttalk",
+        "--root",
+        str(store.root),
+        "knowledge",
+        "publish",
+        "--from",
+        "dev",
+        "--type",
+        "lesson",
+        "--scope",
+        "review",
+        "--trigger",
+        "example",
+        "--review-after",
+        "2098-01-01",
+        "--expires-at",
+        "2099-01-01",
+        "--evidence-ref",
+        "example",
+        "-m",
+        "example",
+        "--key",
+    ]
+    for key, options in [("control", ["--verified-against", "a" * 40]), ("default", [])]:
+        reader, writer = os.pipe()
+        os.close(reader)
+        try:
+            child = subprocess.run(
+                [*args, key, *options],
+                cwd=store.root,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=writer,
+                timeout=30,
+                check=False,
+            )
+        finally:
+            os.close(writer)
+        assert b"published note" in child.stdout
+        events, errors = kn.read_events(store)
+        assert not errors
+        assert [e["key"] for e in events].count(key) == 1
+        assert events[-1]["verified_against_sha"] == ("a" * 40 if options else None)
+        assert child.returncode == 0, key
