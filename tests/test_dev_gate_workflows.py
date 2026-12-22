@@ -391,7 +391,7 @@ _CODEQL_USE = re.compile(
     r"(?m)^(      - uses: github/codeql-action/(init|analyze))@([0-9a-f]{40})  # v(\d+)\.(\d+)\.(\d+)$"
 )
 _COMMON_ACTION_USE = re.compile(
-    r"(?m)^(      - uses: actions/(?:checkout|setup-python))@[0-9a-fA-F]{40}(?:[ \t]+#[^\r\n]*)?$"
+    r"(?m)^(      - uses: actions/(?:checkout|setup-python))@[0-9a-f]{40}(?:[ \t]+#[^\r\n]*)?$"
 )
 
 
@@ -442,7 +442,7 @@ def test_security_workflow_contains_only_declared_codeql_exception() -> None:
 
 
 @pytest.mark.parametrize("action", ["checkout", "setup-python"])
-@pytest.mark.parametrize("pin", ["a" * 40 + "  # v99.0.0", "A" * 40])
+@pytest.mark.parametrize("pin", ["a" * 40 + "  # v99.0.0", "b" * 40])
 def test_security_workflow_accepts_updated_action_commit(action: str, pin: str) -> None:
     workflow = Path(".github/workflows/security.yml").read_text(encoding="utf-8")
     updated, count = re.subn(
@@ -454,15 +454,21 @@ def test_security_workflow_accepts_updated_action_commit(action: str, pin: str) 
     assert not _codeql_problems(updated)
 
 
-@pytest.mark.parametrize("damage", [
+_HARMFUL_EDITS = [
     "init-if", "analyze-if", "job-if", "continue", "skip", "upload-never", "upload-false", "category",
     "config", "tools", "env", "permissions", "trigger", "different-pin", "tag", "short-version", "anchor",
     "language", "old-advice", "recommend-dispatch", "extra-job", "extra-document", "workflow-permissions",
     "extra-top-key", "old-major", "different-version", "alias", "merge", "ignored-path",
-    "checkout-tag", "setup-python-removed",
-])
+    "checkout-tag", "setup-python-removed", "checkout-uppercase", "setup-python-uppercase",
+]
+
+
+@pytest.mark.parametrize("damage", _HARMFUL_EDITS)
 def test_security_workflow_rejects_harmful_edits(damage: str) -> None:
     text = Path(".github/workflows/security.yml").read_text(encoding="utf-8").replace("\r\n", "\n")
+    codeql = next(_CODEQL_USE.finditer(text))
+    major, minor, patch = codeql.group(4, 5, 6)
+    version = f"  # v{major}.{minor}.{patch}"
     replacements = {
         "job-if": ("  codeql:\n", "  codeql:\n    if: false\n"),
         "continue": ("    runs-on: ubuntu-latest\n", "    continue-on-error: true\n    runs-on: ubuntu-latest\n"),
@@ -475,8 +481,8 @@ def test_security_workflow_rejects_harmful_edits(damage: str) -> None:
         "workflow-permissions": ("permissions:\n  contents: read", "permissions:\n  contents: write"),
         "extra-top-key": ("jobs:\n", "unexpected: true\njobs:\n"),
         "trigger": ("  pull_request:\n    branches: [master]\n", ""),
-        "short-version": ("  # v4.39.7", "  # v4"),
-        "different-version": ("  # v4.39.7", "  # v4.39.8"),
+        "short-version": (version, f"  # v{major}"),
+        "different-version": (version, f"  # v{major}.{minor}.{int(patch) + 1}"),
         "anchor": ("concurrency:\n", "concurrency: &settings\n"),
         "alias": ("concurrency:\n", "concurrency: *settings\n"),
         "merge": ("concurrency:\n", "concurrency:\n  <<: *settings\n"),
@@ -488,6 +494,9 @@ def test_security_workflow_rejects_harmful_edits(damage: str) -> None:
     }
     if damage == "checkout-tag":
         changed = re.sub(r"(uses: actions/checkout@)[0-9a-f]{40}", r"\1v7", text, count=1)
+    elif damage in {"checkout-uppercase", "setup-python-uppercase"}:
+        action = damage.removesuffix("-uppercase")
+        changed = re.sub(rf"(uses: actions/{action}@)[0-9a-f]{{40}}", lambda m: m.group(1) + "A" * 40, text, count=1)
     elif damage == "setup-python-removed":
         changed = re.sub(
             r"(?m)^      - uses: actions/setup-python@[^\n]*\n        with:\n          python-version: '[^']+'\n",
@@ -502,14 +511,14 @@ def test_security_workflow_rejects_harmful_edits(damage: str) -> None:
             lambda m: m.group() + "\n        " + added if m.group(2) == action else m.group(), text
         )
     elif damage in {"different-pin", "tag"}:
-        pin = "1" * 40 if damage == "different-pin" else "v4"
+        pin = ("0" if codeql.group(3) != "0" * 40 else "1") * 40 if damage == "different-pin" else "v4"
         changed = _CODEQL_USE.sub(
             lambda m: m.group().replace(m.group(3), pin) if m.group(2) == "init" else m.group(), text
         )
     elif damage == "extra-job":
         changed = text + "  unwanted:\n    if: false\n"
     elif damage == "old-major":
-        changed = text.replace("  # v4.39.7", "  # v3.39.7")
+        changed = text.replace(version, f"  # v3.{minor}.{patch}")
     elif damage == "old-advice":
         corrected = "Before merging, a maintainer with repo secret access must push this exact commit"
         line = next(line for line in text.splitlines() if corrected in line)
@@ -519,6 +528,25 @@ def test_security_workflow_rejects_harmful_edits(damage: str) -> None:
         changed = text.replace(before, after, 1)
     assert changed != text
     assert _codeql_problems(changed), damage
+
+
+def test_codeql_update_preserves_all_harmful_edit_checks(monkeypatch) -> None:
+    path = Path(".github/workflows/security.yml")
+    text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+    matches = list(_CODEQL_USE.finditer(text))
+    assert len(matches) == 2
+    first = matches[0]
+    pin = "0" * 40 if first.group(3) != "0" * 40 else "1" * 40
+    version = f"{first.group(4)}.{first.group(5)}.{int(first.group(6)) + 1}"
+    updated = _CODEQL_USE.sub(lambda m: f"{m.group(1)}@{pin}  # v{version}", text)
+    assert updated != text
+    assert not _codeql_problems(updated)
+    original_read_text = Path.read_text
+    monkeypatch.setattr(Path, "read_text", lambda self, *args, **kwargs: (
+        updated if self == path else original_read_text(self, *args, **kwargs)
+    ))
+    for damage in _HARMFUL_EDITS:
+        test_security_workflow_rejects_harmful_edits(damage)
 
 
 
