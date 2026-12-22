@@ -32,6 +32,17 @@ def check(bus, capsys, *flags):
     return code, json.loads(capsys.readouterr().out)
 
 
+def test_unreceived_request_stays_unknown_after_withdrawal(tmp_path, capsys):
+    bus = make_bus(tmp_path)
+    send(bus, "alice", "dave", "question")
+    for withdrawn in (False, True):
+        if withdrawn:
+            assert run(bus, "rescind", "--from", "alice", "--to-request", RID, "-m", "withdrawn", "--quiet") == 0
+        for flags in ((), ("--epoch",), ("--gates",), ("--epoch", "--gates")):
+            code, result = check(bus, capsys, *flags)
+            assert (code, result["state"]) == (4, "unknown"), (withdrawn, flags)
+
+
 @pytest.mark.parametrize("kind", ["direct", "review"])
 def test_withdrawn_received_request_stops_before_and_after_ack(tmp_path, capsys, kind):
     bus = make_bus(tmp_path)
