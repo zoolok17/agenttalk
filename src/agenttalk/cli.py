@@ -9795,9 +9795,9 @@ def cmd_knowledge(args: argparse.Namespace) -> int:
                                  "HEAD here. A full 40-character commit id in --verified-against needs no Git.\n")
                 sys.stderr.flush()
             except Exception:
-                # Closing drops the unwritten bytes, so shutdown does not retry them and exit with 120 (#1192).
-                with contextlib.suppress(Exception):
-                    sys.stderr.close()
+                # The stream stays open for the next command in this process; console_main
+                # drops the unwritten bytes at exit, so shutdown cannot exit with 120 (#1192).
+                _PUBLISH_WARNING_UNWRITTEN[0] = True
         return 0
 
     if action == "curate":
@@ -22386,6 +22386,10 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
 
+# Set when knowledge publish could not write its warning (#1192); console_main reads it at exit.
+_PUBLISH_WARNING_UNWRITTEN = [False]
+
+
 def console_main(argv: list[str] | None = None) -> int:
     """Shared body for every REAL top-level script/console invocation of
     this CLI - agenttalk/__main__.py's `if __name__ == "__main__":` guard
@@ -22418,8 +22422,14 @@ def console_main(argv: list[str] | None = None) -> int:
         return 1
     finally:
         call_argv = argv if argv is not None else sys.argv[1:]
+        streams = ()
         if "wrap" in call_argv and _resolves_to_cmd_wrap(call_argv):
-            for stream in (sys.stdout, sys.stderr):
+            streams = (sys.stdout, sys.stderr)
+        elif _PUBLISH_WARNING_UNWRITTEN[0]:
+            streams = (sys.stderr,)
+        _PUBLISH_WARNING_UNWRITTEN[0] = False
+        if streams:
+            for stream in streams:
                 if stream is None:
                     continue
                 try:

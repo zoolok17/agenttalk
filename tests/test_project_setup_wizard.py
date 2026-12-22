@@ -211,7 +211,8 @@ class World:
         self.git(self.source, "commit", "-q", "-m", message)
         return self.head(self.source)
 
-    def run(self, stop: str = "", stopped: bool = True, **override: str) -> subprocess.CompletedProcess:
+    def run(self, stop: str = "", stopped: bool = True, cwd: Path | None = None,
+            **override: str) -> subprocess.CompletedProcess:
         values = {"Seat": self.seat, "Kind": self.kind, "Source": self.source, "Delivered": self.sha,
                   "Approved": self.sha, "MapBlob": self.map_blob, "Scratch": self.scratch,
                   "Git": shutil.which("git"), "ClaudeMode": self.mode, **override}
@@ -221,7 +222,7 @@ class World:
         if stop:
             argv += ["-StopAfter", stop]
         argv += ["-SeatsStopped"] if stopped else []
-        return subprocess.run(argv, env=self.env, capture_output=True, text=True, timeout=180)
+        return subprocess.run(argv, env=self.env, capture_output=True, text=True, timeout=180, cwd=cwd)
 
     def files(self, folder: Path, skip_git: bool = False) -> dict[str, bytes]:
         found = {}
@@ -1038,3 +1039,16 @@ def test_the_target_rule_commit_runs_none_of_the_projects_hooks(tmp_path):
         path.chmod(0o755)
     assert _record(world, "New services go under app/services.").startswith("T1 blob ")
     assert not seen.exists(), seen.read_text(encoding="utf-8")
+
+
+@needs_pwsh
+def test_a_hand_over_started_with_a_relative_scratch_folder_resumes_from_another_folder(make):
+    """#1232: the run record must name the same files when the resume is started elsewhere with the full path."""
+    world = make("claude")
+    crashed = world.run(stop="backup-claimed", cwd=world.root, Scratch="scratch")
+    assert crashed.returncode == 99, f"exit {crashed.returncode}\n{crashed.stdout}\n{crashed.stderr}"
+    elsewhere = world.root / "elsewhere"
+    elsewhere.mkdir()
+    out = _ok(world.run(cwd=elsewhere))
+    assert "Resuming hand-over from run record" in out
+    assert (world.scratch / "handover-builder-1.w8").read_bytes() == world.w8

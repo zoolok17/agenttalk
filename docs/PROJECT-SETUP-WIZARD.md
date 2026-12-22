@@ -446,6 +446,8 @@ foreach ($Folder in $Seat, $Scratch) {
     if (-not (Test-Path -LiteralPath $Folder -PathType Container)) { Refuse "$Folder is not an existing folder" }
     if ((Get-Item -LiteralPath $Folder -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { Refuse "$Folder is a link; a link is never followed" }
 }
+# Full paths from here on, so a run record names the same files when the hand-over resumes from another folder
+$Seat = (Resolve-Path -LiteralPath $Seat).ProviderPath; $Scratch = (Resolve-Path -LiteralPath $Scratch).ProviderPath
 $SeatFull = [IO.Path]::GetFullPath($Seat).TrimEnd('\', '/')
 if ([IO.Path]::GetFullPath($Scratch).StartsWith($SeatFull + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { Refuse 'the scratch folder is inside the seat folder' }
 

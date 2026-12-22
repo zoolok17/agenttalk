@@ -2719,7 +2719,7 @@ def _check_heartbeats(store: Store) -> list[Check]:
         hb = store.read_heartbeat(a)
         if hb is None:
             status = "warn"
-            details = "no heartbeat can be read — agent has not run `agenttalk wait`, or its heartbeat file is damaged"
+            details = "no heartbeat can be read"
         else:
             age = (now - hb).total_seconds()
             if age > 300:  # 5 min

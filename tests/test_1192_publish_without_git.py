@@ -221,3 +221,39 @@ def test_closed_warning_pipe_does_not_turn_a_saved_lesson_into_a_failure(store, 
         assert [e["key"] for e in events].count(key) == 1
         assert events[-1]["verified_against_sha"] == ("a" * 40 if options else None)
         assert child.returncode == 0, key
+
+
+@pytest.mark.parametrize("failing", ["write", "flush"])
+def test_an_unwritten_warning_leaves_the_next_command_working(store, no_git, monkeypatch, capsys, failing):
+    """The maintainers' case: the warning fails once during publish; a later command in this process still works."""
+    from agenttalk import lanes
+
+    real = sys.stderr
+    failed = []
+
+    class FailsOnce:
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+        def write(self, text):
+            if failing == "write" and not failed:
+                failed.append(text)
+                raise OSError("the warning could not be written")
+            return real.write(text)
+
+        def flush(self):
+            if failing == "flush" and not failed:
+                failed.append("flush")
+                raise OSError("the warning could not be flushed")
+            return real.flush()
+
+    monkeypatch.setattr(sys, "stderr", FailsOnce())
+    assert publish(store, *LESSON) == 0
+    assert failed and baselines(store) == [None]
+    path = lanes.lanes_path(store)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{bad", encoding="utf-8")
+    capsys.readouterr()
+    assert cli.main(["--root", str(store.root), "lane", "status"]) == 2
+    assert "lanes.json" in capsys.readouterr().err
+    assert path.read_text(encoding="utf-8") == "{bad"
