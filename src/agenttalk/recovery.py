@@ -246,7 +246,7 @@ def _probe_hardlink_support(store_dir: Path, staging: Path) -> bool:
         return False  # a guess that cannot be made means copying, which is always correct
     if src is None:
         return False
-    probe = staging / f".hardlink-probe-{uuid.uuid4().hex}"
+    probe = staging / ".link-probe"  # the staging folder is new and its own, so a fixed short name is free (#1200)
     try:
         os.link(src, probe)
         return True
@@ -339,13 +339,31 @@ def _hash_file(path: Path) -> str:
     return h.hexdigest()
 
 
+_STAGING_ATTEMPTS = 5
+
+
+def _make_staging_dir(project_dir: Path, length: int) -> Path:
+    """Make the folder a backup is built in: ``.tmp-`` and random hex, exactly ``length`` characters, the length of the
+    finished backup's name (#1200). Longer, a backup into a deep folder failed while copying although the finished one
+    would fit (Windows refuses a path over 260 characters); shorter could publish files too long to open. Fifteen hex
+    characters hold 56 random bits; a name already there is drawn again, never reused."""
+    for _ in range(_STAGING_ATTEMPTS):
+        staging = project_dir / (".tmp-" + uuid.uuid4().hex)[:length]
+        try:
+            staging.mkdir(exist_ok=False)
+        except FileExistsError:
+            continue
+        return staging
+    raise FileExistsError(f"{_STAGING_ATTEMPTS} random staging folder names were all taken in {project_dir}")
+
+
 def create_backup(store, *, dest_root: Path | None = None,
                   now: datetime | None = None) -> BackupResult:
     """Write a verified out-of-tree snapshot of ``store`` and return its
     manifest info. Raises on any failure - a caller printing a success
     message only sees one once this has actually returned.
 
-    Staged under a ``.tmp-<uuid>`` sibling first and only renamed into its
+    Staged under a ``.tmp-<random>`` sibling first and only renamed into its
     final timestamped name once the manifest is fully written and
     self-verified, so a killed backup never leaves a directory that looks
     like a complete one (the same discipline #156's design comment asks
@@ -364,8 +382,7 @@ def create_backup(store, *, dest_root: Path | None = None,
     _store_mod.check_folder_fence(project_dir)
     project_dir.mkdir(parents=True, exist_ok=True)
     final_name = _timestamp_dirname(now)
-    staging = project_dir / f".tmp-{uuid.uuid4().hex}"
-    staging.mkdir(parents=True, exist_ok=False)
+    staging = _make_staging_dir(project_dir, len(final_name))
     try:
         # A hard link gives each store file a second name in the snapshot, which the store
         # fence (tests and probes) refuses; under the fence the snapshot is a copy instead.
