@@ -101,8 +101,9 @@ def test_typed_review_replays_handover_with_several_askers(tmp_path):
     assert_review_result(bus, result, details)
 
 
-@pytest.mark.parametrize("canceller,expected", [("alice", True), ("bob", False)])
+@pytest.mark.parametrize("canceller,expected", [("alice", False), ("bob", False)])
 def test_scoped_wait_follows_its_own_asker(tmp_path, canceller, expected):
+    """Bob's question to Alice is still open, so Alice's own cancel does not end her wait either (#1145)."""
     bus = Store(tmp_path)
     bus.init(["alice", "bob", "carol"])
     for sender in ("alice", "bob"):

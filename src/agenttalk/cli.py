@@ -2977,7 +2977,8 @@ def cmd_check(args: argparse.Namespace) -> int:
             )
         return 4
     cancelled, reason = _cancelled_question(rows, messages, agent, rid)
-    row = cancelled or (rows[0] if rows else None)
+    # the seat's own withdrawn request decides only when it received none: a received one is still valid here
+    row = cancelled or next((t for t in rows if not received or t.opener_sender != agent), None)
     if withdrawn is not None or (row is not None and row.state == "closed-superseded"):
         rescind = {
             "id": withdrawn.id if withdrawn else row.rescind_msg_id,
@@ -13361,8 +13362,15 @@ def cmd_sync(args: argparse.Namespace) -> int:
     _owe = {"owed-inbound": "you", "reply-waiting": "read", "open-outbound": "peer"}
 
     def _reply(t) -> str:
-        question = (th.latest_question(by_rid[t.request_id], agent, t.request_id, t.opener_sender)
-                    if t.opener_kind == "question" else None)
+        group = by_rid[t.request_id]
+        if t.opener_kind == "question":
+            question = th.latest_question(group, agent, t.request_id, t.opener_sender)
+        elif getattr(th.reply_anchor(group, agent, t.request_id), "sender", t.opener_sender) != t.opener_sender:
+            # the request id would reach another seat that asked later: name the work itself
+            question = next((m for m in reversed(group) if m.kind == t.opener_kind and m.sender == t.opener_sender
+                             and m.recipient == agent), None)
+        else:
+            question = None
         if question is None:
             return pc.cmd("agenttalk reply --to-request {r}", r=t.request_id, lookup=_THREAD_LOOKUP)
         return pc.cmd("agenttalk reply --to-id {m}", m=question.id, lookup=_THREAD_LOOKUP)

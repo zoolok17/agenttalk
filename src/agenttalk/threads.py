@@ -774,7 +774,7 @@ def reply_anchor(messages: list[Message], agent: str, request_id: str, *, kind: 
     """Select the received message that most recently handed this seat the move.
 
     When several seats asked questions under the id, an answer goes to the latest asker; but a reply whose ``kind``
-    answers work goes to the latest work of that kind sent to this seat (#1122).
+    answers work goes to the latest work of that kind sent to this seat (#1122), also when that work was withdrawn.
 
     The input must be the validated history. Broadcast members answer their newest
     received message from the broadcaster. Superseded requests and threads without
@@ -792,7 +792,8 @@ def reply_anchor(messages: list[Message], agent: str, request_id: str, *, kind: 
     if len(broadcasters) > 1:
         work = [m for m in matches if m.kind == RESPONSE_TO_OPENER.get(kind)]
         if work:
-            work_opener = work[-1]
+            # withdrawn work is answered by its own message, which the reply then refuses: never by another seat's
+            work_opener = fallback = work[-1]
         else:
             received = [m for m in matches if m.kind == "question" and m.sender in broadcasters]
             if received:

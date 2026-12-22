@@ -80,14 +80,20 @@ def test_withdrawn_received_request_stops_before_and_after_ack(tmp_path, capsys,
 
 
 def test_withdrawal_matrix_uses_received_request_oracle(tmp_path, capsys):
+    """Carol may also have sent a question under the id and withdrawn it, before or after Alice's request: only the
+    requests that Carol received decide. The sent role takes turns, so each kind meets all three."""
     kinds = ("direct", "group", "task", "review-request", "proposal")
     for n, (kind, two, first, earlier, withdrawn) in enumerate(
         itertools.product(kinds, (False, True), (False, True), (False, True), (False, True))
     ):
+        sent = (None, "before", "after")[n % 3]
         case = tmp_path / str(n)
         case.mkdir()
         bus = make_bus(case)
         opener_kind = "question" if kind in ("direct", "group") else kind
+        if sent == "before":
+            send(bus, "carol", "dave", "question")
+            send(bus, "carol", "dave", "rescind")
         if earlier:
             send(bus, "alice", "dave", opener_kind)
         if kind == "group":
@@ -116,6 +122,9 @@ def test_withdrawal_matrix_uses_received_request_oracle(tmp_path, capsys):
                 send(bus, "bob", "carol", "question")
             elif action == "withdraw" and withdrawn:
                 send(bus, "alice", "carol", "rescind")
+        if sent == "after":
+            send(bus, "carol", "dave", "question")
+            send(bus, "carol", "dave", "rescind")
         messages = bus.valid_messages()
         # The specification's oracle uses only sender, recipient and ordering,
         # not derived rows or the code that implements check.
@@ -132,7 +141,18 @@ def test_withdrawal_matrix_uses_received_request_oracle(tmp_path, capsys):
             first,
             earlier,
             withdrawn,
+            sent,
         )
+
+
+@pytest.mark.parametrize("withdrawn", [False, True])
+def test_a_seat_that_only_sent_keeps_the_answer_for_its_own_request(tmp_path, capsys, withdrawn):
+    bus = make_bus(tmp_path)
+    send(bus, "carol", "dave", "question")
+    if withdrawn:
+        send(bus, "carol", "dave", "rescind")
+    code, result = check(bus, capsys)
+    assert (code, result["state"]) == ((3, "superseded") if withdrawn else (0, "current"))
 
 
 def test_answered_question_is_not_named_open_after_two_answers(tmp_path, capsys):

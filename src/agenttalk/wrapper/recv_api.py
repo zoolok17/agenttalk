@@ -69,12 +69,14 @@ def _terminal_state(store, agent: str, rid: str, messages=None) -> tuple[bool, b
         cursor=store.cursor(agent), closed_rids=closed_rids,
     )
     matching = [t for t in rows if t.request_id == rid]
+    done = ("closed", "closed-superseded")
+    # the seat's own row decides only while no row that it received is still open
+    still_open = next((t for t in matching if t.opener_sender != agent and t.state not in done), None)
     own = next((t for t in matching if t.opener_sender == agent), None)
-    if own or matching:
-        t = own or matching[0]
-        return (t.state in ("closed", "closed-superseded"),
-                t.state == "closed-superseded")
-    return (False, False)
+    t = still_open or own or next(iter(matching), None)
+    if t is None:
+        return (False, False)
+    return (t.state in done, t.state == "closed-superseded")
 
 
 def _requester_terminal(store, agent: str, rid: str, messages=None) -> dict | None:

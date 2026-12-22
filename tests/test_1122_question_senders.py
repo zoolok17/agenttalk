@@ -1802,3 +1802,60 @@ def test_check_after_the_only_askers_cancel_has_no_new_reason(tmp_path, capsys, 
     codes, text, record = check_for(bus, "carol", capsys)
     assert codes == [3, 3] and "Still open" not in text and "under this request ID" not in text
     assert set(record) == {"request_id", "state", "rescind"}
+
+
+@pytest.mark.parametrize("where", ["reply", "dashboard"])
+def test_the_answer_to_withdrawn_work_is_refused_and_never_goes_to_another_asker(tmp_path, where):
+    """Alice sends Carol work and a question and withdraws them; then Bob asks. The answer to Alice's work went to Bob.
+    The reply refuses it; the dashboard sends a proposal answer to Alice, as before #1122."""
+    bus = setup_four(tmp_path)
+    bus.set_role("carol", "lead")
+    kind = "review-request" if where == "reply" else "proposal"  # the dashboard answers only a proposal by its kind
+    bus.send(sender="alice", recipient="carol", kind=kind, body="work", meta={"request_id": RID})
+    ask(bus, "alice", "direct")
+    assert run(bus, "rescind", "--from", "alice", "--to-request", RID, "-m", "withdrawn", "--quiet") == 0
+    ask(bus, "bob", "direct")
+    before = bus.valid_messages()
+    if where == "reply":
+        assert run(bus, *shlex.split(f"reply --from carol --to-request {RID} {WORK[kind][1]} -m answer --quiet")) == 3
+    else:
+        intent = bus.write_intent("reply", {"to_request": RID, "body": "answer", "reply_kind": "proposal-response",
+                                            "status": "accepted"})
+        intents.drain_intents(bus, pid=123, max_per_tick=1)
+        assert bus.read_intent(intent["intent_id"])["state"] == "applied"
+    assert [m.recipient for m in bus.valid_messages()[len(before):]] == ([] if where == "reply" else ["alice"])
+
+
+@pytest.mark.parametrize("history", [["alice work", "bob direct", "dave direct"],
+                                     ["alice work", "alice direct", "bob direct"]],
+                         ids=["two askers", "alice asks too"])
+@pytest.mark.parametrize("kind", WORK)
+def test_the_printed_command_for_work_answers_its_sender_when_another_seat_asked_last(tmp_path, capsys, monkeypatch,
+                                                                                     kind, history):
+    monkeypatch.setenv("AGENTTALK_SELF", "carol")
+    bus = setup_four(tmp_path)
+    work = mixed_history(bus, kind, history)
+    assert follow(bus, owed_hints(bus, capsys)["alice"]) == "alice"
+    assert bus.valid_messages()[-1].meta["in_reply_to"] == work
+
+
+@pytest.mark.parametrize("own", ["answered", "withdrawn"])
+def test_a_wait_for_a_received_question_goes_on_when_the_seats_own_question_ends(tmp_path, own):
+    """Alice asks Carol, and Carol asks Dave under the same id: the end of Carol's question does not end Alice's."""
+    bus = setup_four(tmp_path)
+    ask(bus, "alice", "direct")
+    assert run(bus, "send", "--from", "carol", "--to", "dave", "--kind", "question",
+               "--meta", f"request_id={RID}", "-m", "which one?", "--quiet") == 0
+    if own == "answered":
+        assert run(bus, "reply", "--from", "dave", "--to-request", RID, "-m", "this one", "--quiet") == 0
+    else:
+        assert run(bus, "rescind", "--from", "carol", "--to-request", RID, "-m", "withdrawn", "--quiet") == 0
+
+    def scoped():
+        bus.advance_cursor("carol", bus.valid_messages()[-1].id)
+        state = recv_api.poll(bus, "carol", scoped_request_id=RID)["scoped"]
+        return state["closed"], state["superseded"]
+
+    assert scoped() == (False, False)
+    assert run(bus, "reply", "--from", "carol", "--to-id", first_question(bus, "alice").id, "-m", "a", "--quiet") == 0
+    assert scoped()[0]  # nothing received is open now: the seat's own row decides
