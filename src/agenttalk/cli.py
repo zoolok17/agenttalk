@@ -16129,9 +16129,10 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
                 time.sleep(0.05)
                 _renew_or_lost()
 
-    def _release() -> None:
+    def _release() -> bool:
         if lease_id is not None:
-            store.release_lead_loop_lease(agent, lease_id=lease_id)
+            return store.release_lead_loop_lease(agent, lease_id=lease_id)
+        return True
 
     state = wsession.load_session(store, agent, cli)
     # v0.75.0 runtime fingerprint: reconcile the EFFECTIVE launch (model, effort)
@@ -16540,14 +16541,25 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
         return _wrapper_exit(1, "one_shot_request_not_driven")
     if lead_loop:
         # A CLEAN return from the unbounded continuous lead-loop == a VALID human
-        # release/end (classify_loop_control "stop"): a DELIBERATE stand-down. Release
-        # the lease + record it so the supervisor does NOT relaunch (the v0.39 stand-down
+        # release/end (classify_loop_control "stop"): a DELIBERATE stand-down. Record it
+        # before releasing the lease so the supervisor does NOT relaunch (the v0.39 stand-down
         # sticks until an operator request-restart re-arms - which overrides the HOLD and
         # clears the marker on the confirmed relaunch).
-        _release()
         store.write_lead_loop_exit(agent, state=store.LEAD_LOOP_EXIT_STOOD_DOWN,
                                    owner_pid=os.getpid(),
                                    reason="valid human release/end (deliberate stand-down)")
+        try:
+            released = _release()
+        except store_mod.LockContention:
+            health_writer.crashed_or_exited(reason_code="lead_loop_lease_release_contended")
+            sys.stderr.write(f"agenttalk wrap --lead-loop: {agent!r} stood down, but its lease lock is busy.\n")
+        except Exception:
+            health_writer.crashed_or_exited(reason_code="lead_loop_lease_release_failed")
+            raise
+        else:
+            health_writer.crashed_or_exited(
+                reason_code="managed_lead_loop_stood_down" if released else "lead_loop_lease_release_failed"
+            )
         return _wrapper_exit(
             _LEAD_LOOP_STOOD_DOWN_EXIT,
             "managed_lead_loop_stood_down",
