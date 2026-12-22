@@ -54,7 +54,7 @@ def to_record(msg, *, mode: str, cursor_before: str, cursor_after: str,
     }
 
 
-def _terminal_state(store, agent: str, rid: str) -> tuple[bool, bool]:
+def _terminal_state(store, agent: str, rid: str, messages=None) -> tuple[bool, bool]:
     """(closed, superseded) for a scoped thread - best-effort, READ-ONLY. Derived
     once per recv (not per idle-poll), so the cost is bounded. Correctness must not
     depend on this (Codex): it only lets the wrapper stop waiting on a dead thread.
@@ -65,7 +65,7 @@ def _terminal_state(store, agent: str, rid: str) -> tuple[bool, bool]:
     closed_rids = {r: e.get("closed_through") for r, e in ts.items()
                    if isinstance(e, dict) and e.get("closed") is True}
     rows = _threads.derive_threads(
-        store.valid_messages(), agent=agent,
+        store.valid_messages() if messages is None else messages, agent=agent,
         cursor=store.cursor(agent), closed_rids=closed_rids,
     )
     for t in rows:
@@ -75,10 +75,12 @@ def _terminal_state(store, agent: str, rid: str) -> tuple[bool, bool]:
     return (False, False)
 
 
-def _requester_terminal(store, agent: str, rid: str) -> dict | None:
+def _requester_terminal(store, agent: str, rid: str, messages=None) -> dict | None:
     from .obligations import requester_terminal_for
 
-    return requester_terminal_for(store, rid, agent)
+    if messages is None:
+        return requester_terminal_for(store, rid, agent)
+    return requester_terminal_for(store, rid, agent, messages=messages)
 
 
 def _requester_broadcast_state(store, agent: str, rid: str) -> str | None:
@@ -94,7 +96,8 @@ def _delivery_failed(terminal: dict | None) -> dict | None:
 
 
 def records(store, agent: str, *, scoped_request_id: str | None = None,
-            since: str | None = None, include_control: bool = False) -> list[dict]:
+            since: str | None = None, include_control: bool = False,
+            messages=None) -> list[dict]:
     """All currently-unread messages for ``agent`` as structured records (oldest
     first), NON-consuming. Control kinds (composing) are filtered unless
     ``include_control``. ``since`` overrides the GLOBAL floor (history inspection);
@@ -110,12 +113,14 @@ def records(store, agent: str, *, scoped_request_id: str | None = None,
     seen = store.thread_seen(agent, rid)
     gcur = store.cursor(agent)
     floor = max(seen, gcur)
-    msgs = store.messages_for(agent, since_id=floor or None)
+    ordered = None if messages is None else sorted(messages, key=lambda m: m.id)
+    msgs = (store.messages_for(agent, since_id=floor or None) if ordered is None else
+            [m for m in ordered if m.recipient == agent and (not floor or m.id > floor)])
     if not include_control:
         msgs = [m for m in msgs if m.kind not in CONTROL_KINDS]
     msgs = [m for m in msgs if m.meta.get("request_id") == rid]
-    closed, superseded = _terminal_state(store, agent, rid)
-    terminal = _requester_terminal(store, agent, rid)
+    closed, superseded = _terminal_state(store, agent, rid, ordered)
+    terminal = _requester_terminal(store, agent, rid, messages)
     broadcast_state = _requester_broadcast_state(store, agent, rid)
     if broadcast_state in {"open", "blocked"} and terminal is None:
         closed = superseded
@@ -172,11 +177,12 @@ def poll(store, agent: str, *, scoped_request_id: str | None = None,
     return env
 
 
-def next_record(store, agent: str, *, scoped_request_id: str | None = None) -> dict | None:
+def next_record(store, agent: str, *, scoped_request_id: str | None = None,
+                messages=None) -> dict | None:
     """The NEXT (oldest) unread message as a structured record, or None. A PEEK -
     call ``commit`` to consume. For scoped mode, prefer ``poll`` when you also need
     to learn terminal (rescinded/closed) state with no message pending."""
-    recs = records(store, agent, scoped_request_id=scoped_request_id)
+    recs = records(store, agent, scoped_request_id=scoped_request_id, messages=messages)
     return recs[0] if recs else None
 
 

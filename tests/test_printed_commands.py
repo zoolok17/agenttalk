@@ -1214,7 +1214,7 @@ def test_legacy_id_echo_is_one_safe_line_on_real_cli_paths(tmp_path, capsys, mon
             expected_code = 1
     elif site in {"previous-epoch", "pre-epoch"}:
         state = "previous-epoch" if site == "previous-epoch" else "unknown-pre-epoch"
-        monkeypatch.setattr(cli, "_epoch_verdict", lambda *args: (state, "barrier-1", 3))
+        monkeypatch.setattr(cli, "_epoch_verdict", lambda *_a, **_k: (state, "barrier-1", 3))
         argv += ["--epoch"]
         if site == "previous-epoch":
             out = (

@@ -2124,11 +2124,13 @@ def _check_store_hygiene(store: Store) -> Check:
     live invalid files draw a warn, with the inspect-first remediation
     (--dry-run before the move - the install-skills --force lesson).
     """
-    invalid = len(store.list_invalid_messages())
+    invalid_files = store._invalid_file_entries()
+    invalid = len(invalid_files)
     quarantined = store.quarantined_count()
     data = {"invalid": invalid, "quarantined": quarantined}
     if invalid:
         details = f"{invalid} INVALID message file(s) in messages/"
+        details += ": " + ", ".join(pc.line(path.name) for path, _, _ in invalid_files[:3])
         if quarantined:
             details += f" (+{quarantined} already quarantined)"
         return Check(

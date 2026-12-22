@@ -1451,8 +1451,8 @@ def _compute_keep_floor(store: Store, cfg: dict, *, keep_count: int,
 
     Archive valid messages with ``id < keep_floor``. ``""`` means a fail-safe
     fired — archive NOTHING. Pure read; reuses the SAME validated message set
-    and per-agent cursor / closed_rids / retired that ``threads``/``sync`` use,
-    so an ``ack --to-request`` thread stops pinning compaction.
+    and per-agent cursor / closed_rids / retired that ``threads``/``sync`` use.
+    Withdrawn groups remain protected even after every member acknowledges them.
     """
     now = now or datetime.now(timezone.utc)
     components: dict[str, str | None] = {}
@@ -1471,8 +1471,36 @@ def _compute_keep_floor(store: Store, cfg: dict, *, keep_count: int,
     # Need the validated log for epoch + thread + keeptail; if it can't be
     # read, fail safe.
     try:
-        msgs = store.valid_messages()
+        # Keep rejected but readable messages in the conservative withdrawal view.
+        msgs, problems, _, rows, failures = store._validated_message_snapshot(collect_problems=True)
+        parsed = [m for m, _ in rows]
+        bad = []
+        for path, _, reason in failures:
+            if reason.startswith("filename stem "):
+                try:
+                    from agenttalk.store import Message
+                    parsed.append(Message.from_raw(json.loads(path.read_text(encoding="utf-8"))))
+                    continue
+                except (OSError, UnicodeError, ValueError):
+                    pass
+            bad.append(path.name)
+        if bad:
+            components["_failed_files"] = bad
+            return "", "fail-safe", components
+        if any(p["reason"] == "message_roster_unavailable" for p in problems):
+            return "", "fail-safe", components
         epoch = store.current_epoch()
+    except UnicodeError:
+        bad = []
+        for path in sorted(store.messages_dir.glob("*.json")):
+            try:
+                _, failures = store._scan_messages_with_paths(paths=[path])
+                bad.extend(p.name for p, _, reason in failures if not reason.startswith("filename stem "))
+            except (OSError, UnicodeError):
+                bad.append(path.name)
+        if bad:
+            components["_failed_files"] = bad
+        return "", "fail-safe", components
     except (ValueError, OSError, FileNotFoundError):
         return "", "fail-safe", components
 
@@ -1481,7 +1509,11 @@ def _compute_keep_floor(store: Store, cfg: dict, *, keep_count: int,
     # thread: keep the WHOLE request group of any protected row. Earliest group
     # id (opener) so opener+replies+rescind provenance all stay live.
     try:
+        from agenttalk.tagged_reask import grouped_history
+
+        groups = grouped_history(parsed)
         retired = set(store.retired_agents())
+        withdrawn = {rid for rid, group in groups.items() if any(m.kind == "rescind" for m in group)}
         protected: set[str] = set()
         for a in active:
             for t in th.derive_threads(msgs, agent=a, cursor=store.cursor(a),
@@ -1489,16 +1521,26 @@ def _compute_keep_floor(store: Store, cfg: dict, *, keep_count: int,
                                        retired=retired):
                 if t.state in _COMPACT_PROTECTED_STATES:
                     protected.add(t.request_id)
-        if protected:
-            earliest: dict[str, str] = {}
-            for m in msgs:
-                rid = (m.meta or {}).get("request_id")
-                if isinstance(rid, str) and rid in protected:
-                    if rid not in earliest or m.id < earliest[rid]:
-                        earliest[rid] = m.id
-            components["thread"] = min(earliest.values()) if earliest else None
-        else:
-            components["thread"] = None
+        floor_ids = {m.id for m in msgs if isinstance(m.meta.get("request_id"), str)
+                     and m.meta["request_id"] in protected}
+        if withdrawn:
+            linked = {m.id for rid in withdrawn for m in groups[rid]}
+            known = {m.id for m in parsed}
+            # Keep the connected anchor chain, including replies without a request id.
+            links: dict[str, list[str]] = {}
+            for m in parsed:
+                anchor = m.meta.get("in_reply_to")
+                if isinstance(anchor, str) and anchor in known:
+                    links.setdefault(m.id, []).append(anchor)
+                    links.setdefault(anchor, []).append(m.id)
+            pending = list(linked)
+            while pending:
+                for other in links.get(pending.pop(), []):
+                    if other not in linked:
+                        linked.add(other)
+                        pending.append(other)
+            floor_ids.update(linked)
+        components["thread"] = min(floor_ids, default=None)
     except Exception:  # noqa: BLE001 — a derivation error must archive NOTHING
         components["thread"] = ""
 
@@ -1548,7 +1590,11 @@ def _run_compaction(store: Store, cfg: dict, *, keep_count: int,
 
     _, records = store.archive_messages_batched(floor_fn, dry_run=dry_run)
     keep_floor, capped_by, components = last["floor"], last["capped_by"], last["components"]
-    if not dry_run:
+    files = components.pop("_failed_files", [])
+    reason = (f"{len(files)} unreadable or invalid message file(s): "
+              f"{', '.join(pc.line(name) for name in files[:5])}. Run agenttalk doctor, then "
+              "agenttalk prune --invalid --dry-run, then agenttalk prune --invalid.") if files else ""
+    if not dry_run and not files:
         store.write_compact_stamp({
             "at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
             "at_epoch": time.time(),
@@ -1556,7 +1602,14 @@ def _run_compaction(store: Store, cfg: dict, *, keep_count: int,
             "archived": len(records),
         })
     return {"dry_run": dry_run, "keep_floor": keep_floor, "capped_by": capped_by,
-            "components": components, "archived": records}
+            "components": components, "archived": records, "reason": reason, "files": files}
+
+
+def _clear_compact_wait(store: Store) -> None:
+    try:
+        os.utime(store.state_dir / "compact.json", (0, 0))
+    except OSError:
+        pass
 
 
 def _maybe_auto_compact(store: Store, *, now_epoch: float) -> None:
@@ -1570,24 +1623,42 @@ def _maybe_auto_compact(store: Store, *, now_epoch: float) -> None:
             return
         if store.live_message_count() <= int(cc["trigger_threshold"]):
             return
-        stamp = store.read_compact_stamp()
-        if stamp is not None:
-            last = stamp.get("at_epoch")
-            if (isinstance(last, (int, float))
-                    and now_epoch - last < float(cc["min_interval_seconds"])):
-                return
+        # Keep the last completed run in the contents; mtime throttles attempts.
+        stamp_path = store.state_dir / "compact.json"
+        try:
+            last = stamp_path.stat().st_mtime
+        except FileNotFoundError:
+            last = 0
+        if last and 0 <= time.time() - last < float(cc["min_interval_seconds"]):
+            return
         keep_count = _keep_count_setting(cc["keep_count"])
         if keep_count is None:  # an unusable saved count keeps everything
             return
-        res = _run_compaction(store, cfg, keep_count=keep_count,
-                              keep_age_days=float(cc["keep_age_days"]),
-                              dry_run=False)
-        if res["archived"]:
+        try:
+            res = _run_compaction(store, cfg, keep_count=keep_count,
+                                  keep_age_days=float(cc["keep_age_days"]),
+                                  dry_run=False)
+        except store_mod.CompactMoveError as exc:
+            detail = exc.error.strerror or str(exc.error) or type(exc.error).__name__
+            res = {"archived": exc.records,
+                   "reason": f"could not move {pc.line(exc.source.name)}: {pc.line(detail)}."}
+        if res["reason"]:
+            try:
+                if not stamp_path.exists():
+                    store.write_compact_stamp({})
+                os.utime(stamp_path)
+            except OSError:
+                sys.stderr.write("agenttalk: could not set the automatic cleanup wait; it may retry immediately.\n")
+            sys.stderr.write(f"agenttalk: auto-compacted {len(res['archived'])} message(s); {res['reason']}\n")
+        elif res["archived"]:
             sys.stderr.write(
                 f"agenttalk: auto-compacted {len(res['archived'])} message(s) "
                 f"to archived/compacted/ (capped by {res['capped_by']}).\n")
-    except Exception:  # noqa: BLE001 — compaction must never break a wait
-        return
+    except Exception as exc:  # noqa: BLE001 — compaction must never break a wait
+        try:
+            sys.stderr.write(f"agenttalk: automatic cleanup failed unexpectedly ({type(exc).__name__}).\n")
+        except Exception:  # noqa: BLE001, S110  # nosec B110 - stderr itself can be unavailable
+            pass
 
 
 def cmd_compact(args: argparse.Namespace) -> int:
@@ -1608,8 +1679,14 @@ def cmd_compact(args: argparse.Namespace) -> int:
         return 2
     keep_age = (args.keep_age_days if args.keep_age_days is not None
                 else float(cc["keep_age_days"]))
-    res = _run_compaction(store, cfg, keep_count=keep_count,
-                          keep_age_days=keep_age, dry_run=args.dry_run)
+    try:
+        res = _run_compaction(store, cfg, keep_count=keep_count,
+                              keep_age_days=keep_age, dry_run=args.dry_run)
+    except store_mod.CompactMoveError as exc:
+        raise exc.error from exc
+    # A stopped manual run permits retry; a completed one starts the interval.
+    if not args.dry_run and res["reason"]:
+        _clear_compact_wait(store)
     n = len(res["archived"])
     if args.json:
         print(json.dumps({
@@ -1619,9 +1696,14 @@ def cmd_compact(args: argparse.Namespace) -> int:
             "archived_count": n,
             "archived_ids": [r["id"] for r in res["archived"]],
             "components": res["components"],
+            "reason": res["reason"], "files": res["files"],
         }, ensure_ascii=False))
         return 0
-    if not res["keep_floor"]:
+    if res["reason"]:
+        verb = "would archive" if res["dry_run"] else "archived"
+        print(f"compact: {verb} {n} message(s); {res['reason']}")
+        return 0
+    if not res["keep_floor"] and not n:
         print(f"compact: nothing archived — a keep-everything fail-safe held "
               f"(capped by {res['capped_by']}).")
         return 0
@@ -2284,7 +2366,7 @@ def _format_age(seconds: float) -> str:
 
 
 def _owed_decision_notice(store, sender: str, recipient: str,
-                          outgoing_request_id: str | None) -> str | None:
+                          outgoing_request_id: str | None, history: list[Message]) -> str | None:
     """Compute (never print - #297 fix round 2, tk-ae24ae339328) a soft,
     best-effort pre-send nudge (0.24.0, feedback 3.2), or ``None`` if nothing is
     owed.
@@ -2296,6 +2378,7 @@ def _owed_decision_notice(store, sender: str, recipient: str,
     itself a reply on that same ``request_id``, and silent for non-decision
     traffic (plain question/review/note). NEVER blocks or fails the send: any
     thread-derivation error is swallowed (the notice is advisory only).
+    ``history`` is what the send itself read before its lock (#171).
 
     The caller prints the returned text only once the send this notice talks
     about has actually succeeded - its own wording claims "this message was
@@ -2306,7 +2389,7 @@ def _owed_decision_notice(store, sender: str, recipient: str,
     """
     try:
         rows = th.derive_threads(
-            store.valid_messages(), agent=sender, cursor=store.cursor(sender),
+            history, agent=sender, cursor=store.cursor(sender),
             closed_rids=_closed_rids(store, sender),
         )
         owed = [
@@ -2512,7 +2595,7 @@ def cmd_send(args: argparse.Namespace) -> int:
     _warn_missing_request_id(args.kind, meta)
     _validate_response_status_with_guidance(args.kind, meta, store=store, recipient=recipient, sender=sender)
     gate_mod.validate_review_result_evidence(args.kind, meta)
-    owed_notice = _owed_decision_notice(store, sender, recipient, meta.get("request_id"))
+    owed_notices: list[str | None] = []
     msg = store.send(
         sender=sender,
         recipient=recipient,
@@ -2520,9 +2603,11 @@ def cmd_send(args: argparse.Namespace) -> int:
         kind=args.kind,
         subject=args.subject or "",
         meta=meta,
+        _on_history=lambda history: owed_notices.append(
+            _owed_decision_notice(store, sender, recipient, meta.get("request_id"), history)),
     )
     _warn_unrecognized_task_verdict(msg)
-    minted_id = _after_durable_write(True, minted_id, owed_notice)
+    minted_id = _after_durable_write(True, minted_id, *owed_notices)
     _print_autogen_request_id(args.kind, minted_id, quiet=args.quiet)
     if not args.quiet:
         print(render(msg, header=f"AGENTTALK :: SENT  {msg.sender} -> {msg.recipient}"))
@@ -2785,7 +2870,8 @@ def cmd_rescind(args: argparse.Namespace) -> int:
 _EPOCH_ABSENT = object()  # sentinel: opener has NO epoch_at_send key (pre-0.16)
 
 
-def _epoch_verdict(store: Store, rid: str) -> tuple[str, str | None, int]:
+def _epoch_verdict(store: Store, rid: str, agent: str, details: dict | None = None, *,
+                   history=None) -> tuple[str, str | None, int]:
     """The epoch dimension of `check --epoch` (#19 Phase A, B1).
 
     Returns ``(epoch_state, current_epoch_id, exit_code)``:
@@ -2796,18 +2882,28 @@ def _epoch_verdict(store: Store, rid: str) -> tuple[str, str | None, int]:
     `null`/None sorts older than any real id. An absent stamp (a pre-0.16 opener)
     with a live barrier fails CLOSED (exit 3) — automation gates on the exit code
     and a pre-epoch opener must be re-asked for irreversible actions.
+    Shared IDs are current only when every relevant opener is current.
     """
-    current = store.current_epoch()
+    current = store.current_epoch() if history is None else store.current_epoch(_history=history)
     if current is None:
         return "current", None, 0
-    ea: object = _EPOCH_ABSENT
-    for m in store.valid_messages():
-        if m.kind in OPENER_KINDS and (m.meta or {}).get("request_id") == rid:
-            ea = (m.meta or {}).get("epoch_at_send", _EPOCH_ABSENT)
-            break
-    if ea is _EPOCH_ABSENT:
+    openers = [m for m in (store.valid_messages() if history is None else history)
+               if m.kind in OPENER_KINDS and (m.meta or {}).get("request_id") == rid]
+    relevant = [m for m in openers if m.sender == agent or m.recipient == agent] or openers
+    epochs = [(m.meta or {}).get("epoch_at_send", _EPOCH_ABSENT) for m in relevant]
+    if details is not None and len(relevant) > 1:
+        first = relevant[0]
+        broadcast = (first.meta or {}).get("broadcast_id")
+        same_broadcast = bool(broadcast) and all(
+            m.sender == first.sender and m.kind == first.kind and m.subject == first.subject and m.body == first.body
+            and (m.meta or {}).get("broadcast_id") == broadcast
+            and (m.meta or {}).get("audience_resolved") == (first.meta or {}).get("audience_resolved")
+            for m in relevant
+        ) and len({m.recipient for m in relevant}) == len(relevant)
+        details["shared"] = not same_broadcast or any(e != epochs[0] for e in epochs[1:])
+    if not epochs or any(ea is _EPOCH_ABSENT for ea in epochs):
         return "unknown-pre-epoch", current, 3
-    if ea == current:
+    if all(ea == current for ea in epochs):
         return "current", current, 0
     return "previous-epoch", current, 3
 
@@ -2833,7 +2929,27 @@ def cmd_check(args: argparse.Namespace) -> int:
     store = _get_store(args)
     agent = _resolve_self(args.agent, roster=store.load_config().get("agents") or [])
     rid = args.to_request
-    messages = store.valid_messages()
+    advice = ("Run agenttalk doctor and agenttalk prune --invalid --dry-run. "
+              "Repair the file or restore it to messages/ from quarantine; no new barrier is needed. "
+              "If it cannot be repaired, run agenttalk barrier bump --from <agent>, then agenttalk prune --invalid "
+              "before acting; re-ask old requests under the new barrier. "
+              "If another program holds the file open, close it before pruning.")
+    try:
+        messages = store._epoch_history() if getattr(args, "epoch", False) else store.valid_messages()
+    except OSError as error:
+        if not getattr(args, "epoch", False):
+            raise
+        print(json.dumps({"request_id": rid, "state": "unreadable", "rescind": None, "error": str(error),
+                          "advice": advice}) if args.json else
+              f"unreadable history: {pc.line(str(error))}\n{advice}")
+        return 3
+    failures = getattr(messages, "raw_scan", ((), ()))[1] if getattr(args, "epoch", False) else ()
+    unreadable = [str(path) for path, _, _ in failures]
+    if unreadable:
+        print(json.dumps({"request_id": rid, "state": "unreadable", "rescind": None, "files": unreadable,
+                          "advice": advice}) if args.json else
+              "unreadable history: " + ", ".join(pc.line(path) for path in unreadable) + "\n" + advice)
+        return 3
     rows = _thread_rows_for(store, agent, rid, messages)
     if not rows:
         if args.json:
@@ -2875,10 +2991,16 @@ def cmd_check(args: argparse.Namespace) -> int:
     # epoch dimension is reported in the additive "epoch" object and can drive
     # exit 3 on its own (data-model §4).
     epoch_obj = None
+    epoch_reason = None
     exit_code = 0
     if getattr(args, "epoch", False):
-        epoch_state, cur_epoch, exit_code = _epoch_verdict(store, rid)
+        details: dict = {}
+        epoch_state, cur_epoch, exit_code = _epoch_verdict(store, rid, agent, details, history=messages)
         epoch_obj = {"state": epoch_state, "current_epoch": cur_epoch}
+        if exit_code == 3 and details.get("shared"):
+            issue = "has no stamp" if epoch_state == "unknown-pre-epoch" else "is from before the barrier"
+            epoch_reason = (f"A question under this request ID {issue}; "
+                            "re-ask the current question under a fresh request ID.")
     gate_obj = None
     if getattr(args, "gates", False):
         gate_obj = gate_mod.check_gates(store.root)
@@ -2888,6 +3010,8 @@ def cmd_check(args: argparse.Namespace) -> int:
         out = {"request_id": rid, "state": "current", "rescind": None}
         if epoch_obj is not None:
             out["epoch"] = epoch_obj
+        if epoch_reason:
+            out["epoch_reason"] = epoch_reason
         if gate_obj is not None:
             out["gates"] = gate_obj
         print(json.dumps(out, indent=2))
@@ -2916,6 +3040,8 @@ def cmd_check(args: argparse.Namespace) -> int:
                   f"re-ask under the current barrier for irreversible actions.")
         elif epoch_obj is not None:
             print(f"  epoch: current ({epoch_obj['current_epoch'] or 'no barrier'})")
+        if epoch_reason:
+            print(f"  {epoch_reason}")
         if gate_obj is not None:
             print(f"  gates: {_gate_verdict_text(gate_obj)}")
             for warning in gate_obj.get("warnings", []):
@@ -10155,6 +10281,8 @@ def cmd_prune(args: argparse.Namespace) -> int:
         )
         return 2
     records = store.quarantine_invalid(dry_run=args.dry_run)
+    if not args.dry_run:
+        _clear_compact_wait(store)
     if args.json:
         print(json.dumps({
             "selected": records,
@@ -19801,7 +19929,7 @@ def build_parser() -> argparse.ArgumentParser:
                       help="request_id to check.")
     pchk.add_argument("--epoch", action="store_true",
                       help="Also check the global epoch (#19): exit 3 if the "
-                           "request predates the latest barrier (stale / "
+                           "request predates the latest barrier or message history is unreadable or invalid (stale / "
                            "previous-epoch / pre-epoch). Run before irreversible "
                            "actions after an epoch boundary.")
     pchk.add_argument("--gates", action="store_true",

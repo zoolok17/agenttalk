@@ -84,7 +84,7 @@ When you need operator input and an operator-facing liaison exists, **escalate**
 To withdraw one of your own tracked requests/proposals, use `rescind --from $SELF --to-request <id>` (thread becomes closed-superseded). Ask the same member again only under a new request id: a task, question, review request or proposal under the rescinded id is refused (exit 3). Later task responses and review results to a rescinded request are refused; a refused wrapper draft is preserved for inspection. Never "retract" in prose.
 
 ### Check before irreversible actions
-Before an irreversible action gated on a request, run `check --for $SELF --to-request <id> --epoch --gates` (exit 0 = current, 3 = superseded, rescinded, sent before the latest epoch barrier, or a gate at HOLD -> HOLD, 4 = unknown). Without `--epoch` the check ignores epoch barriers, and without `--gates` it does not consult assurance gates, so always include both. If several agents asked you under the same request ID and one of them cancelled, the check stops (exit 3) for all of them; it names the questions that are still open and the command to answer each.
+Before an irreversible action gated on a request, run `check --for $SELF --to-request <id> --epoch --gates` (exit 0 = current, 3 = superseded, rescinded, sent before the latest epoch barrier, message history is unreadable or invalid, or a gate at HOLD -> HOLD, 4 = unknown). Without `--epoch` the check ignores epoch barriers, and without `--gates` it does not consult assurance gates, so always include both. If several agents asked you under the same request ID and one of them cancelled, the check stops (exit 3) for all of them; it names the questions that are still open and the command to answer each.
 
 ### Capacity hints
 Publish your own headroom with `capacity refresh --for $SELF` (5h/weekly rate-limit budget + context-window fill); a lead reads `capacity` (or `capacity show`) to plan work. Advisory only.
@@ -199,7 +199,7 @@ repair it.
 **Your commands.**
 - Hand off for review: generate `$reqId = rq-<guid>`, then `send --from $SELF --to <reviewer> --kind review-request --meta request_id=$reqId --meta base_sha=.. --meta head_sha=.. --meta branch/scope=.. -m "<body>"`, then `wait --for $SELF --to-request $reqId --kind review-result --timeout 600` (or 1800/0).
 - Lane work: `lane assign` (lead, provisions `lane/<id>` worktree by default) -> developer `lane workspace --id <id>` and `cd` there -> `lane check --id --json` (exit 0=GO/3=HOLD) -> `lane deliver --id <id> --from $SELF --gate-scope <scope>`. Do **not** create or reuse your own checkout. `--no-worktree` is only for an explicitly `--advisory` lane with a recorded reason and can never satisfy release isolation.
-- Pre-action gate: `check --for $SELF --to-request <id> --epoch --gates` (exit 3 = rescinded, sent before the latest epoch barrier, or a gate says HOLD).
+- Pre-action gate: `check --for $SELF --to-request <id> --epoch --gates` (exit 3 = rescinded, sent before the latest epoch barrier, message history is unreadable or invalid, or a gate says HOLD).
 - Operator input: `escalate --from $SELF`.
 
 **Your cadence.**

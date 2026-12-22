@@ -1868,14 +1868,15 @@ lessons before work). State these yourself as well:
   seat can write `--from lead`), so the team is a trusted group on one computer account,
   and a faulty or tricked seat could forge a "GO". Before any of them, run
   `agenttalk check --for <you> --to-request <id> --epoch --gates`. Exit code 0 means the
-  request is still current; 3 means stop (it was withdrawn or is out of date, or a gate
-  says HOLD); 4 means the request is unknown, so stop and find out why.
+  request is still current; 3 means stop (it was withdrawn or is out of date, message
+  history is unreadable or invalid, or a gate says HOLD); 4 means the request is unknown,
+  so stop and find out why.
   **`check` only shows that the request is current.** It does not read the review: a
   rejected review still prints `current`, so read the final review's own reply yourself,
   and merge only if it says `approved` (and verdict `GO`, if the request was tagged).
-  `agenttalk check --help` explains only exit 3 (a request older than the latest barrier,
-  or a gate in HOLD). The other meanings were seen by running it: 0 for a current request, 4
-  for an unknown one, and 3 also for a request that had been rescinded.
+  `agenttalk check --help` explains that `--epoch` exits 3 for a request older than the
+  latest barrier or unreadable or invalid message history, and `--gates` exits 3 for HOLD.
+  The check also exits 0 for a current request, 3 for a withdrawn request and 4 for an unknown one.
   Check the id of the **final review** of the change you are about to merge (step 11).
 
 If you will use **Codex as the lead** (the assistant your human talks to), Codex

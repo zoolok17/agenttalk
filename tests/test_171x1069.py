@@ -1,5 +1,7 @@
-from test_1069_tagged_reask import RID, _team
+import pytest
+
 from agenttalk.tagged_reask import TaggedReaskRefused
+from test_1069_tagged_reask import RID, _team
 
 
 def test_task_does_not_full_scan_under_publication_lock(tmp_path, monkeypatch):
@@ -188,8 +190,10 @@ def test_unsigned_answer_in_window_is_ignored(tmp_path, monkeypatch):
     assert [message.id for message in writer.valid_messages()] == [opener.id]
 
 
-def test_non_utf8_in_window_fails_without_publication(tmp_path, monkeypatch):
+@pytest.mark.parametrize("damage", [b"\xff", b"{"])
+def test_invalid_file_in_window_still_refuses_ambiguous_reask(tmp_path, monkeypatch, damage):
     import pytest
+    from agenttalk import work_tags
     from agenttalk.store import Store
 
     store = _team(tmp_path)
@@ -197,8 +201,8 @@ def test_non_utf8_in_window_fails_without_publication(tmp_path, monkeypatch):
     writer = Store(tmp_path)
     before = set(writer.messages_dir.glob("*.json"))
     damaged = writer.messages_dir / "damage.json"
-    _window(store, monkeypatch, lambda: damaged.write_bytes(b"\xff"))
-    with pytest.raises(UnicodeDecodeError):
+    _window(store, monkeypatch, lambda: damaged.write_bytes(damage))
+    with pytest.raises(work_tags.AmbiguousOpenersRefused):
         _reask(store)
     assert set(writer.messages_dir.glob("*.json")) == before | {damaged}
 

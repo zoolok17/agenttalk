@@ -1,0 +1,1 @@
+- **Cleanup keeps withdrawn requests and their messages together (#1107).** Acknowledging a withdrawal no longer lets cleanup archive it, even after every member acknowledges it. If a message file cannot be read, cleanup names it and stops; run `agenttalk doctor`, then `agenttalk prune --invalid --dry-run`, then `agenttalk prune --invalid`.

@@ -1620,6 +1620,16 @@ class _MessageReadSnapshot(list[Message]):
         self.raw_scan = (rows, failures)
 
 
+class CompactMoveError(OSError):
+    """A failed archive move, with the moves already completed in this run."""
+
+    def __init__(self, source: Path, error: OSError, records: list[dict]):
+        super().__init__(str(error))
+        self.source = source
+        self.error = error
+        self.records = records
+
+
 class Store:
     on_lock_wait: Callable[[], None] | None = None  # called after each lost part of a longer wait: a sign of life
 
@@ -2031,6 +2041,7 @@ class Store:
         still interoperate through the public O_EXCL ownership marker.
         """
         guard = lock.with_name(f".{lock.name}.generation")
+        wait_started = time.monotonic()
         fd: int | None = None
         acquired = False
         try:
@@ -2047,6 +2058,9 @@ class Store:
                     try:
                         fd, _identity = _open_existing_lock_file(guard, os.O_RDWR | getattr(os, "O_BINARY", 0))
                     except FileNotFoundError:
+                        if time.monotonic() >= deadline:
+                            raise LockContention(f"could not acquire the generation guard for {what} at {guard}",
+                                                 what=what, lock_file=guard.name) from None
                         continue
                 except PermissionError:
                     if time.monotonic() >= deadline:
@@ -2054,7 +2068,7 @@ class Store:
                             f"could not open the generation guard for {what} "
                             f"at {guard}"
                         ) from None
-                    time.sleep(poll)
+                    time.sleep(min(poll, max(0.0, deadline - time.monotonic())))
             _ensure_lock_byte(fd)
             guard_identity = os.fstat(fd)
             _validate_lock_file_stat(guard, guard_identity)
@@ -2069,14 +2083,14 @@ class Store:
                 if time.monotonic() >= deadline:
                     raise LockContention(
                         f"could not acquire the generation guard for {what} "
-                        f"at {guard}",
+                        f"at {guard} after waiting {time.monotonic() - wait_started:.1f} s",
                         what=what,
                         lock_file=guard.name,
                     ) from None
                 delay = poll
                 if what == "retirement/message publication":
                     delay = max(0.001, 0.04 * (1 - (time.monotonic() - began) / 5))
-                time.sleep(delay)
+                time.sleep(min(delay, max(0.0, deadline - time.monotonic())))
             acquired = True
             current_guard = os.lstat(guard)
             _validate_lock_file_stat(guard, current_guard)
@@ -2264,7 +2278,7 @@ class Store:
                     self._release_owned_marker(
                         lock,
                         identity,
-                        deadline=max(deadline, time.monotonic() + timeout),
+                        deadline=_lock_deadline(timeout),
                         poll=poll,
                         what=what,
                     )
@@ -2277,6 +2291,7 @@ class Store:
                     # process removes it on its next acquisition of this lock or
                     # its next complete_stranded_lock_releases() sweep.
                     _remember_stranded_marker(lock, identity, owned_generation)
+                    logger.warning("Could not release lock %s owned by PID %s; marker left behind", lock, os.getpid())
 
     def _release_owned_marker(
         self,
@@ -2294,6 +2309,7 @@ class Store:
             what=what,
         ):
             last_error: OSError | None = None
+            deadline = _lock_deadline(1.0)
             for _ in range(100):
                 try:
                     current = os.lstat(lock)
@@ -2309,11 +2325,15 @@ class Store:
                     break
                 except PermissionError as exc:
                     last_error = exc
-                    time.sleep(0.01)
+                    if time.monotonic() >= deadline:
+                        break
+                    time.sleep(min(0.01, max(0.0, deadline - time.monotonic())))
                 except OSError as exc:
                     last_error = exc
                     break
             if last_error is not None:
+                if isinstance(last_error, PermissionError):
+                    logger.warning("Could not release lock %s owned by PID %s; marker left behind", lock, os.getpid())
                 raise OSError(
                     f"could not release the {what} at {lock}: {last_error}"
                 ) from last_error
@@ -4223,6 +4243,7 @@ class Store:
         _reask_audience: list[str] | None = None,
         _broadcast_copy: bool = False,  # set by `agenttalk broadcast` only: a caller can write any broadcast_id
         _single_wait: bool = False,
+        _on_history: Callable[[list[Message]], None] | None = None,  # gets the history read before the lock, for advice
     ) -> Message:
         if not self.initialized():
             raise FileNotFoundError("agenttalk not initialized; run `agenttalk init`.")
@@ -4251,6 +4272,7 @@ class Store:
                     _reask_audience=_reask_audience,
                     _broadcast_copy=_broadcast_copy,
                     _single_wait=_single_wait,
+                    _on_history=_on_history,
                 )
         config_before = os.stat(self.config_path)
         cfg = self.load_config()
@@ -4359,7 +4381,14 @@ class Store:
                 if self.messages_dir.exists() else set()
             )
             prelock_fingerprints = self._message_file_fingerprints()
-            prelock = self.valid_messages()
+            try:
+                prelock = self.valid_messages()
+                if _on_history is not None:
+                    _on_history(prelock)
+            except Exception:
+                if _on_history is None:
+                    raise
+                prelock = self.valid_messages()  # a failed read costs the caller its advice, not yet the send
             prelock_names.intersection_update(getattr(prelock, "read_names", prelock_names))
         def published() -> set[str]:
             found = os.listdir(self.messages_dir) if kind in OPENER_KINDS and self.messages_dir.exists() else ()
@@ -5116,9 +5145,8 @@ class Store:
             try:
                 text = p.read_text(encoding="utf-8")
             except UnicodeError as e:
-                if not compacted:
-                    raise  # preserve active scanner's existing failure shape
-                invalid.append((p, p.stem, f"invalid encoding: {e}"))
+                reason = f"invalid encoding: {e}" if compacted else "invalid JSON: invalid UTF-8 encoding"
+                invalid.append((p, p.stem, reason))
                 continue
             except OSError as e:
                 invalid.append((p, p.stem, f"cannot read file: {e}"))
@@ -6478,7 +6506,30 @@ class Store:
         )
         return valid
 
-    def current_epoch(self) -> str | None:
+    def _epoch_history(self):
+        # Three reads at most, with two waits of up to 50 ms, limited by the caller.
+        # Read time does not consume the waiting budget.
+        deadline = _lock_deadline(math.inf)
+        for attempt in range(3):
+            try:
+                history = self.valid_messages()
+            except OSError:
+                if attempt == 2 or time.monotonic() >= deadline:
+                    raise
+                time.sleep(max(0, min(0.05, deadline - time.monotonic())))
+                if time.monotonic() >= deadline:
+                    raise
+            else:
+                failures = getattr(history, "raw_scan", ((), ()))[1]
+                if not any(reason.startswith("cannot read file:") for _, _, reason in failures):
+                    return history
+                if attempt == 2 or time.monotonic() >= deadline:
+                    return history
+                time.sleep(max(0, min(0.05, deadline - time.monotonic())))
+                if time.monotonic() >= deadline:
+                    return history
+
+    def current_epoch(self, *, _history=None) -> str | None:
         """The global epoch id = the message id of the latest validated global
         barrier event, or ``None`` if no barrier has fired (#19 Phase A, RFC
         §"Global Epochs And Send-Time Barriers").
@@ -6497,7 +6548,7 @@ class Store:
         control (see SECURITY.md).
         """
         latest: str | None = None
-        for m in self.valid_messages():
+        for m in self._epoch_history() if _history is None else _history:
             b = (m.meta or {}).get("barrier")
             if (isinstance(b, dict) and b.get("scope") == "global"
                     and "version" in b and "type" in b):
@@ -8062,7 +8113,11 @@ class Store:
         while True:
             with self._operation_turn("compaction batch"), self._message_publication_lock():
                 floor = floor_fn()
-                part = self.archive_messages_below(floor, limit=batch_size)
+                try:
+                    part = self.archive_messages_below(floor, limit=batch_size)
+                except CompactMoveError as exc:
+                    exc.records = records + exc.records
+                    raise
             records.extend(part)
             if len(part) < batch_size:
                 return floor, records
@@ -8106,14 +8161,17 @@ class Store:
             dst = self.compacted_dir / src.name
             record = {"id": m.id, "from": str(src), "to": str(dst)}
             if not dry_run:
-                if not made_dir:
-                    self.compacted_dir.mkdir(parents=True, exist_ok=True)
-                    made_dir = True
-                if dst.exists():
-                    dst = self.compacted_dir / (
-                        f"{src.name}.{_now_iso().replace(':', '-')}")
-                    record["to"] = str(dst)
-                shutil.move(str(src), str(dst))
+                try:
+                    if not made_dir:
+                        self.compacted_dir.mkdir(parents=True, exist_ok=True)
+                        made_dir = True
+                    if dst.exists():
+                        dst = self.compacted_dir / (
+                            f"{src.name}.{_now_iso().replace(':', '-')}")
+                        record["to"] = str(dst)
+                    shutil.move(str(src), str(dst))
+                except OSError as exc:
+                    raise CompactMoveError(src, exc, records) from exc
             records.append(record)
         return records
 
@@ -8126,7 +8184,7 @@ class Store:
             data = json.loads(p.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, ValueError, OSError):
             return None
-        return data if isinstance(data, dict) else None
+        return data if isinstance(data, dict) and data else None
 
     def write_compact_stamp(self, payload: dict) -> None:
         """Best-effort throttle/audit stamp for the last compaction run."""

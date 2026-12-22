@@ -435,8 +435,8 @@ agenttalk check --for codex-dev --to-request <request-id> --epoch --gates
 ```
 
 Exit `0` means current. Exit `3` means stop: the request was withdrawn, it was
-sent before the latest epoch barrier, or a gate says HOLD. Exit `4` means
-unknown.
+sent before the latest epoch barrier, message history is unreadable or invalid,
+or a gate says HOLD. Exit `4` means unknown.
 
 ## 6. First workflow: two agents
 

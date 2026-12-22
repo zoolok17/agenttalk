@@ -1008,12 +1008,12 @@ def test_unsatisfied_attempt_revalidation_failure_returns_blocked(
     original = gate._validated_messages
     reads = 0
 
-    def fail_second_read():
+    def fail_second_read(*args):
         nonlocal reads
         reads += 1
         if reads == 2:
             raise LedgerUnreadable("injected second replay failure")
-        return original()
+        return original(*args)
 
     monkeypatch.setattr(gate, "_validated_messages", fail_second_read)
 
@@ -10056,7 +10056,7 @@ def test_unlocalizable_operation_exhaustion_is_durably_blocked_after_restart(
     def fail_replay_after_initial_resolution(key):
         captured = original_captured(key)
 
-        def unreadable_replay():
+        def unreadable_replay(*args):
             raise LedgerUnreadable("global projection unavailable at exhaustion")
 
         monkeypatch.setattr(gate, "_validated_messages", unreadable_replay)

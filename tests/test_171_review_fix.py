@@ -144,7 +144,8 @@ def test_overtaken_signed_send_is_resigned(tmp_path, monkeypatch):
     assert [m.id for m in other.messages_for("alpha")] == [seen[0].id, first.id]
 
 
-def test_invalid_utf8_in_refresh_refuses_plain_send(tmp_path, monkeypatch):
+@pytest.mark.parametrize("damage", [b"\xff", b"{"])
+def test_invalid_file_in_refresh_keeps_plain_send_behavior(tmp_path, monkeypatch, damage):
     store = _team(tmp_path)
     old = store.send(sender="lead", recipient="alpha", body="old")
     original = store.valid_messages
@@ -152,13 +153,13 @@ def test_invalid_utf8_in_refresh_refuses_plain_send(tmp_path, monkeypatch):
 
     def read():
         result = original()
-        damaged.write_bytes(b"\xff")
+        damaged.write_bytes(damage)
         return result
 
     monkeypatch.setattr(store, "valid_messages", read)
-    with pytest.raises(UnicodeDecodeError):
-        store.send(sender="lead", recipient="alpha", body="must fail")
-    assert list(store.messages_dir.glob("*.json")) == [damaged]
+    sent = store.send(sender="lead", recipient="alpha", body="new")
+    assert set(store.messages_dir.glob("*.json")) == {damaged, store.messages_dir / f"{sent.id}.json"}
+    assert damaged.read_bytes() == damage
 
 
 def test_wrapper_gets_the_serialized_audience(tmp_path, monkeypatch):
