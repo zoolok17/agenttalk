@@ -154,6 +154,40 @@ def test_corrupt_health_degrades_unknown_and_supervisor_does_not_crash(tmp_path:
     assert plan["health"]["state"] == hm.STATE_UNKNOWN
 
 
+def test_health_whose_bytes_are_not_text_reads_as_no_record_and_status_still_shows_everyone(
+    tmp_path: Path,
+    capsys,
+) -> None:
+    """#1207: both readers promise "no record" for a health file they cannot read, and never to fail. Bytes that are
+    not UTF-8 made both raise, and with them `agenttalk status`."""
+    s = _store(tmp_path)
+    s.write_health(
+        "alpha",
+        hm.build_snapshot(
+            agent="alpha",
+            cli="claude",
+            mode="wrapper-loop",
+            state=hm.STATE_IDLE_WAITING,
+            reason_code="idle_waiting",
+        ),
+    )
+    s.health_path("beta").write_bytes(b'\xff\xfe{"mode": "wrapper-loop"}')
+
+    assert s.read_health_raw("beta") is None
+    damaged = s.read_health("beta", now_epoch=NOW)
+    assert damaged["state"] == hm.STATE_UNKNOWN
+
+    assert cli.main(["--root", str(tmp_path), "status", "--json"]) == 0
+    health = {a["name"]: a["health"]["state"] for a in json.loads(capsys.readouterr().out)["agents"]}
+    assert health == {"alpha": hm.STATE_IDLE_WAITING, "beta": hm.STATE_UNKNOWN}
+    assert cli.main(["--root", str(tmp_path), "status"]) == 0
+    out = capsys.readouterr().out
+    assert "alpha" in out and "beta" in out
+
+    s.health_path("beta").unlink()
+    assert s.read_health("beta", now_epoch=NOW) == damaged  # the same answer as for no file at all
+
+
 def test_stale_health_with_fresh_heartbeat_is_ignored_with_warning(tmp_path: Path) -> None:
     s = _store(tmp_path)
     _set_hb(s, "beta", NOW - 5)
