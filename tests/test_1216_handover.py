@@ -127,3 +127,64 @@ def test_scoped_wait_follows_its_own_asker(tmp_path, canceller, expected):
     bus.advance_cursor("alice", bus.valid_messages()[-1].id)
     scope = recv_api.poll(bus, "alice", scoped_request_id=RID)["scoped"]
     assert (scope["closed"], scope["superseded"]) == (expected, expected)
+
+
+@pytest.mark.parametrize("routes", [("direct", "direct"), ("group", "group"), ("direct", "group"), ("group", "direct")])
+@pytest.mark.parametrize("first", ["alice", "bob"])
+def test_responder_scoped_wait_until_all_askers_close(tmp_path, routes, first):
+    """a responder's wait on a shared number ends only when every row under that number is closed"""
+    bus = Store(tmp_path / "shared")
+    bus.init(["alice", "bob", "carol"])
+    for sender, route in zip(("alice", "bob"), routes, strict=True):
+        destination = ("send", "--to", "carol") if route == "direct" else ("broadcast", "--all")
+        assert (
+            run(
+                bus,
+                destination[0],
+                "--from",
+                sender,
+                *destination[1:],
+                "--kind",
+                "question",
+                "--meta",
+                f"request_id={RID}",
+                "-m",
+                "question",
+                "--quiet",
+            )
+            == 0
+        )
+
+    def cancel(sender):
+        assert run(bus, "rescind", "--from", sender, "--to-request", RID, "-m", "cancel", "--quiet") == 0
+        bus.advance_cursor("carol", bus.valid_messages()[-1].id)
+        scope = recv_api.poll(bus, "carol", scoped_request_id=RID)["scoped"]
+        return scope["closed"], scope["superseded"]
+
+    assert cancel(first) == (False, False)
+    assert cancel("bob" if first == "alice" else "alice") == (True, True)
+
+    solo = Store(tmp_path / "solo")
+    solo.init(["alice", "bob", "carol"])
+    assert (
+        run(
+            solo,
+            "send",
+            "--from",
+            "alice",
+            "--to",
+            "carol",
+            "--kind",
+            "question",
+            "--meta",
+            f"request_id={RID}",
+            "-m",
+            "question",
+            "--quiet",
+        )
+        == 0
+    )
+    assert run(solo, "rescind", "--from", "alice", "--to-request", RID, "-m", "cancel", "--quiet") == 0
+    solo.advance_cursor("carol", solo.valid_messages()[-1].id)
+    scope = recv_api.poll(solo, "carol", scoped_request_id=RID)["scoped"]
+    assert (scope["closed"], scope["superseded"]) == (True, True)
