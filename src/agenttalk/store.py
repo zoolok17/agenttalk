@@ -424,6 +424,13 @@ _AWAIT_MAX_ROOT_ENTRIES = 256
 _AWAIT_MAX_DIAGNOSTICS = 64
 
 
+class LockReleaseError(OSError):
+    """The work under a store lock is finished; only giving the lock back failed in the operating system.
+
+    Never a TimeoutError, so no caller can read it as "the lock was not acquired" and ask for the work again (#1184).
+    """
+
+
 class LockContention(TimeoutError):
     """Another live holder kept a store lock past this acquisition deadline.
 
@@ -737,7 +744,11 @@ def _unlink_if_same_file(path: Path, expected: os.stat_result) -> bool:
         raise OSError(f"could not move {path} aside, so it was not removed: {exc}") from exc
     moved = os.lstat(quarantine)
     if _same_file(moved, expected):
-        os.unlink(quarantine)
+        try:
+            os.unlink(quarantine)
+        except PermissionError as exc:
+            exc._renamed_copy = quarantine
+            raise
         return True
 
     if stat.S_ISLNK(moved.st_mode) or _is_reparse_point(moved):
@@ -2057,16 +2068,20 @@ class Store:
                 except FileExistsError:
                     try:
                         fd, _identity = _open_existing_lock_file(guard, os.O_RDWR | getattr(os, "O_BINARY", 0))
+                    except PermissionError:
+                        pass
                     except FileNotFoundError:
                         if time.monotonic() >= deadline:
                             raise LockContention(f"could not acquire the generation guard for {what} at {guard}",
                                                  what=what, lock_file=guard.name) from None
                         continue
                 except PermissionError:
+                    pass
+                if fd is None:
                     if time.monotonic() >= deadline:
                         raise TimeoutError(
                             f"could not open the generation guard for {what} "
-                            f"at {guard}"
+                            f"at {guard}; it may be read-only or held by another program"
                         ) from None
                     time.sleep(min(poll, max(0.0, deadline - time.monotonic())))
             _ensure_lock_byte(fd)
@@ -2159,8 +2174,10 @@ class Store:
         owned_generation = ""
         ownerless_generation: tuple[int, int] | None = None
         ownerless_seen_at: float | None = None
+        finished = False
         try:
             while identity is None:
+                write_denied = False
                 with self._lock_generation_guard(
                     lock,
                     deadline=deadline,
@@ -2203,13 +2220,26 @@ class Store:
                                 # hold now. Validated above (PID, generation,
                                 # inode), so remove it instead of waiting on
                                 # ourselves forever.
-                                _unlink_if_same_file(lock, existing)
-                                _forget_stranded_marker(lock, stranded)
-                                continue
-                            os_lock_available = (
-                                existing.st_size > 0
-                                and _existing_os_lock_available(lock)
-                            )
+                                try:
+                                    _unlink_if_same_file(lock, existing)
+                                except PermissionError as exc:
+                                    if copy := getattr(exc, "_renamed_copy", None):
+                                        logger.warning("Could not delete renamed copy %s of lock %s; "
+                                                       "this lock is released", copy, lock)
+                                        _forget_stranded_marker(lock, stranded)
+                                else:
+                                    _forget_stranded_marker(lock, stranded)
+                                    continue
+                            try:
+                                os_lock_available = (
+                                    stranded is None
+                                    and existing.st_size > 0
+                                    and _existing_os_lock_available(lock)
+                                )
+                            except PermissionError:
+                                # A marker that cannot be opened for writing is busy.
+                                os_lock_available = False
+                                write_denied = True
                             persistent_v1 = (
                                 os_lock_available
                                 and existing.st_size == _LOCK_METADATA_BYTES
@@ -2247,8 +2277,15 @@ class Store:
                                 and _process_liveness(pid) == PROC_DEAD
                             )
                             if persistent_v1 or ownerless_old_enough or owner_dead:
-                                if not _unlink_if_same_file(lock, existing):
-                                    continue
+                                try:
+                                    if not _unlink_if_same_file(lock, existing):
+                                        continue
+                                except PermissionError as exc:
+                                    if not owner_dead:
+                                        raise
+                                    if copy := getattr(exc, "_renamed_copy", None):
+                                        logger.warning("Could not delete renamed copy %s of lock %s; "
+                                                       "this lock is released", copy, lock)
                     else:
                         identity = os.lstat(lock)
                         owned_generation = generation
@@ -2266,12 +2303,17 @@ class Store:
                     if time.monotonic() >= deadline:
                         raise LockContention(
                             f"could not acquire the {what} at {lock} within "
-                            f"{timeout:g}s",
+                            f"{timeout:g}s" + (
+                                "; marker could not be opened for writing; "
+                                "it may be read-only or held by another program"
+                                if write_denied else ""
+                            ),
                             what=what,
                             lock_file=lock.name,
                         ) from None
                     time.sleep(poll)
             yield
+            finished = True
         finally:
             if identity is not None:
                 try:
@@ -2282,16 +2324,39 @@ class Store:
                         poll=poll,
                         what=what,
                     )
-                except LockContention:
-                    # #154 F1: the owner could not re-enter its guard to remove
-                    # its own marker. The critical section itself is complete
-                    # (or its own exception keeps propagating), so this is not
-                    # acquisition contention and must not make a caller re-run
-                    # completed work. Record the exact marker instead: this
-                    # process removes it on its next acquisition of this lock or
-                    # its next complete_stranded_lock_releases() sweep.
-                    _remember_stranded_marker(lock, identity, owned_generation)
-                    logger.warning("Could not release lock %s owned by PID %s; marker left behind", lock, os.getpid())
+                except OSError as exc:
+                    # #154 F1, #1184: the owner could not re-enter its guard to remove
+                    # its own marker before its wait ended (an error of the operating
+                    # system has an errno, the end of our own wait has none). The
+                    # critical section itself is complete (or its own exception keeps
+                    # propagating), so this is not acquisition contention and must
+                    # not make a caller re-run completed work. Record the exact marker
+                    # instead: this process removes it on its next acquisition of this
+                    # lock or its next complete_stranded_lock_releases() sweep.
+                    # An error of the operating system stays an error, under its own type;
+                    # it never replaces the exception of the work itself.
+                    wait_ended = isinstance(exc, TimeoutError) and exc.errno is None
+                    try:
+                        marker_left = wait_ended or _same_file(identity, os.lstat(lock))
+                    except OSError:
+                        marker_left = False
+                    if marker_left:
+                        _remember_stranded_marker(lock, identity, owned_generation)
+                        logger.warning(
+                            "Could not release lock %s owned by PID %s; marker left behind, to be cleaned up later: "
+                            "%s.%s",
+                            lock, os.getpid(), exc,
+                            " The work under this lock is finished and what it saved is kept; do not repeat it."
+                            if finished else "",
+                        )
+                    elif not finished:
+                        logger.warning("Could not release lock %s: %s", lock, exc)
+                    if finished and not wait_ended:
+                        raise LockReleaseError(
+                            f"the work under lock {lock} is finished and what it saved is kept; do not repeat it. "
+                            f"Only giving the lock back failed: {exc}. If the command has later steps, they may not "
+                            "have run: check what was saved before you continue"
+                        ) from exc
 
     def _release_owned_marker(
         self,
@@ -2324,6 +2389,9 @@ class Store:
                     last_error = exc
                     break
                 except PermissionError as exc:
+                    if copy := getattr(exc, "_renamed_copy", None):
+                        logger.warning("Could not delete renamed copy %s of lock %s; this lock is released",
+                                       copy, lock)
                     last_error = exc
                     if time.monotonic() >= deadline:
                         break
@@ -2332,8 +2400,6 @@ class Store:
                     last_error = exc
                     break
             if last_error is not None:
-                if isinstance(last_error, PermissionError):
-                    logger.warning("Could not release lock %s owned by PID %s; marker left behind", lock, os.getpid())
                 raise OSError(
                     f"could not release the {what} at {lock}: {last_error}"
                 ) from last_error
@@ -5037,6 +5103,7 @@ class Store:
         answers. Callers must not already hold ``_config_lock``: the lock is
         intentionally non-reentrant.
         """
+        msg = None
         try:
             with self._config_lock(timeout=lock_timeout):
                 from agenttalk import threads as _threads
@@ -5093,6 +5160,9 @@ class Store:
                 detail=str(e),
             )
         except Exception as e:
+            if msg is not None and isinstance(e, LockReleaseError):
+                logger.warning("The operator answer %s was sent. %s", msg.id, e)
+                return OperatorAnswerSendResult(True, message=msg)
             return OperatorAnswerSendResult(
                 False, denial_code="operator_answer_state_unreadable",
                 detail=str(e),

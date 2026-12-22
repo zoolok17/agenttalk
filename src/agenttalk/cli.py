@@ -3408,7 +3408,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
     try:
         return _cmd_gate(args)
     except TimeoutError as exc:
-        sys.stderr.write(f"agenttalk gate: HOLD - concurrent obligation write conflict: {exc}. Retry.\n")
+        sys.stderr.write(f"agenttalk gate: HOLD - could not take the lock: {exc}. Retry when it is free.\n")
         return 3
 
 
@@ -4535,6 +4535,10 @@ def close_na_error(msg: str):
 
 
 def _close_conflict_result(action: str, error: Exception) -> int:
+    if isinstance(error, TimeoutError):
+        sys.stderr.write(f"agenttalk close {action}: HOLD - could not take the lock: {error}. "
+                         "Reload the close and retry when the lock is free.\n")
+        return 3
     sys.stderr.write(
         f"agenttalk close {action}: HOLD - concurrent close update conflict: {error}. "
         "Reload the close and retry.\n")
