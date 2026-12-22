@@ -16374,12 +16374,14 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
                     contended = True
                     # #154: a lead waiting for its busy lease lock says so, as the loop's own lock waits do
                     with contextlib.suppress(Exception):
-                        health_writer.lock_contention(wloop.LOCK_CONTENTION_PHASE_ADMISSION)
+                        if wrapper_run.is_active_wrapper(store, agent, wrapper_generation):
+                            health_writer.lock_contention(wloop.LOCK_CONTENTION_PHASE_ADMISSION)
                     store.write_heartbeat(agent)
                     time.sleep(0.05)
             if contended:
                 with contextlib.suppress(Exception):
-                    health_writer.idle()  # the wait is over: clear the contention state
+                    if wrapper_run.is_active_wrapper(store, agent, wrapper_generation):
+                        health_writer.idle()  # the wait is over: clear the contention state
             return _model_drive(record)
         drive = _lead_loop_drive
     save_and_settle(state)   # persist the (possibly minted) id
@@ -16681,18 +16683,22 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
             # #154: no stand-down marker, so this exit is a crash: health must not keep saying idle.
             _record_exit_and_release()
             raise
+        # Publish the old owner's stop before releasing the lease to its replacement.
+        if wrapper_run.is_active_wrapper(store, agent, wrapper_generation):
+            health_writer.crashed_or_exited(reason_code="managed_lead_loop_stood_down")
         try:
             released = _release()
         except store_mod.LockContention:
-            health_writer.crashed_or_exited(reason_code="lead_loop_lease_release_contended")
+            if wrapper_run.is_active_wrapper(store, agent, wrapper_generation):
+                health_writer.crashed_or_exited(reason_code="lead_loop_lease_release_contended")
             sys.stderr.write(f"agenttalk wrap --lead-loop: {agent!r} stood down, but its lease lock is busy.\n")
         except Exception:
-            health_writer.crashed_or_exited(reason_code="lead_loop_lease_release_failed")
+            if wrapper_run.is_active_wrapper(store, agent, wrapper_generation):
+                health_writer.crashed_or_exited(reason_code="lead_loop_lease_release_failed")
             raise
         else:
-            health_writer.crashed_or_exited(
-                reason_code="managed_lead_loop_stood_down" if released else "lead_loop_lease_release_failed"
-            )
+            if not released and wrapper_run.is_active_wrapper(store, agent, wrapper_generation):
+                health_writer.crashed_or_exited(reason_code="lead_loop_lease_release_failed")
         return _wrapper_exit(
             _LEAD_LOOP_STOOD_DOWN_EXIT,
             "managed_lead_loop_stood_down",

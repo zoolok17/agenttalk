@@ -594,3 +594,77 @@ def test_a_lead_whose_stand_down_marker_fails_does_not_keep_saying_idle(team, mo
     assert "injected exit marker failure" in capsys.readouterr().err  # the error stays visible
     assert (health["state"], health["reason_code"]) == ("crashed_or_exited", "wrapper_exited")
     assert store.read_lead_loop_lease("beta") is None
+
+
+def test_stand_down_does_not_overwrite_replacement_health(team, monkeypatch):
+    from agenttalk.wrapper.health import WrapperHealthWriter
+
+    store, _ = team
+    release = store.release_lead_loop_lease
+    replaced = []
+
+    def handoff(agent, **kwargs):
+        released = release(agent, **kwargs)
+        assert released
+        new = store.acquire_lead_loop_lease(agent, owner_pid=os.getpid(), wrapper_generation="replacement")
+        assert new is not None
+        run.claim_wrapper_ownership(store, agent, "replacement")
+        WrapperHealthWriter(store, agent, "codex", mode="lead-loop", min_interval=0).idle()
+        replaced.append(new["lease_id"])
+        return released
+
+    monkeypatch.setattr(store, "release_lead_loop_lease", handoff)
+    assert _invoke_wrapper(store, monkeypatch, lambda *a, **k: 0, lead=True) == cli._LEAD_LOOP_STOOD_DOWN_EXIT
+    assert replaced and store.read_lead_loop_lease("beta")["lease_id"] == replaced[0]
+    assert store.read_health("beta")["state"] == "idle_waiting"
+
+
+@pytest.mark.parametrize("failure", ["busy", "error"])
+def test_failed_release_does_not_overwrite_replacement_health(team, monkeypatch, failure):
+    from agenttalk.wrapper.health import WrapperHealthWriter
+
+    store, _ = team
+
+    def failed_release(agent, **kwargs):
+        run.claim_wrapper_ownership(store, agent, "replacement")
+        WrapperHealthWriter(store, agent, "codex", mode="lead-loop", min_interval=0).idle()
+        if failure == "busy":
+            raise _busy()
+        raise OSError("release failed")
+
+    monkeypatch.setattr(store, "release_lead_loop_lease", failed_release)
+    if failure == "busy":
+        assert _invoke_wrapper(store, monkeypatch, lambda *a, **k: 0, lead=True) == cli._LEAD_LOOP_STOOD_DOWN_EXIT
+    else:
+        with pytest.raises(OSError, match="release failed"):
+            _invoke_wrapper(store, monkeypatch, lambda *a, **k: 0, lead=True)
+    assert store.read_health("beta")["state"] == "idle_waiting"
+
+
+def test_busy_renewal_does_not_overwrite_replacement_health(team, monkeypatch):
+    from agenttalk.wrapper.health import WrapperHealthWriter
+
+    store, _ = team
+    store.set_managed_lead_loop("beta")
+    _fake_driver(monkeypatch, [])
+    original_loop = loop.run_loop
+    monkeypatch.setattr(loop, "run_loop", lambda *a, **k: original_loop(*a, **{**k, "max_turns": 1}))
+    original = Store.renew_lead_loop_lease
+    attempts = []
+
+    def renew(self, *args, **kwargs):
+        if sys._getframe(2).f_code.co_name == "_lead_loop_drive":
+            attempts.append(1)
+            if len(attempts) == 1:
+                run.claim_wrapper_ownership(store, "beta", "replacement")
+                WrapperHealthWriter(store, "beta", "codex", mode="lead-loop", min_interval=0).idle()
+                raise _busy()
+            return None
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Store, "renew_lead_loop_lease", renew)
+    rc = cli.main(
+        ["--root", str(store.root), "wrap", "--for", "beta", "--cli", "codex", "--loop", "--lead-loop", "--", "codex"]
+    )
+    assert rc == cli._LEAD_LOOP_LEASE_LOST_EXIT and len(attempts) == 2
+    assert store.read_health("beta")["state"] == "idle_waiting"
