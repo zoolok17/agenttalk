@@ -212,8 +212,8 @@ def test_linked_archive_root_is_read_and_real_gaps_are_reported(tmp_path, monkey
     archived = store.send(sender="alpha", recipient="beta", body="archived")
     second = store.send(sender="alpha", recipient="beta", body="second")
     archive = store.dir / "archived"
-    archive.mkdir(exist_ok=True)
-    (store.messages_dir / f"{archived.id}.json").rename(archive / f"{archived.id}.json")
+    store.compacted_dir.mkdir(parents=True)  # messages are kept in archived/compacted, not at the top of archived/
+    (store.messages_dir / f"{archived.id}.json").rename(store.compacted_dir / f"{archived.id}.json")
     if missing:
         (store.messages_dir / f"{second.id}.json").unlink()
     target = archive.lstat()
@@ -233,8 +233,8 @@ def test_linked_entry_preserves_neighbors_but_is_not_followed(tmp_path, monkeypa
     visible = store.send(sender="alpha", recipient="beta", body="visible")
     other = store.send(sender="alpha", recipient="beta", body="other")
     archive = store.dir / "archived"
-    archive.mkdir(exist_ok=True)
-    (store.messages_dir / f"{visible.id}.json").rename(archive / f"{visible.id}.json")
+    store.compacted_dir.mkdir(parents=True)  # messages are kept in archived/compacted, not at the top of archived/
+    (store.messages_dir / f"{visible.id}.json").rename(store.compacted_dir / f"{visible.id}.json")
     linked = archive / "linked"
     linked.mkdir()
     if hidden:
@@ -288,9 +288,10 @@ def test_linked_location_whose_target_is_away_is_incomplete_not_missing(tmp_path
     folder, target, away = store.dir / location, tmp_path / "target", tmp_path / "away"
     if folder.exists():
         folder.rmdir()
-    target.mkdir()
+    kept = target / "compacted" if location == "archived" else target  # where each location keeps messages
+    kept.mkdir(parents=True)
     directory_link(folder, target)
-    (store.messages_dir / f"{message.id}.json").rename(target / f"{message.id}.json")
+    (store.messages_dir / f"{message.id}.json").rename(kept / f"{message.id}.json")
     assert doctor._check_publication_order(store).status == "ok"
 
     target.rename(away)
