@@ -668,3 +668,44 @@ def test_busy_renewal_does_not_overwrite_replacement_health(team, monkeypatch):
     )
     assert rc == cli._LEAD_LOOP_LEASE_LOST_EXIT and len(attempts) == 2
     assert store.read_health("beta")["state"] == "idle_waiting"
+
+
+def test_damaged_owner_file_does_not_prevent_lead_stand_down(team, monkeypatch):
+    store, _ = team
+    store.set_managed_lead_loop("beta")
+    _fake_driver(monkeypatch, [])
+
+    def stop(*args, **kwargs):
+        kwargs["on_health_idle"]()
+        assert store.read_lead_loop_lease("beta") is not None
+        assert store.read_waiting("beta") is not None
+        run._owner_path(store, "beta").write_bytes(b"\xff")
+        return 0
+
+    monkeypatch.setattr(loop, "run_loop", stop)
+    rc = cli.main(
+        ["--root", str(store.root), "wrap", "--for", "beta", "--cli", "codex", "--loop", "--lead-loop", "--", "codex"]
+    )
+    assert rc == cli._LEAD_LOOP_STOOD_DOWN_EXIT
+    assert store.read_lead_loop_lease("beta") is None
+    assert store.read_waiting("beta") is None
+
+
+@pytest.mark.parametrize("outcome", ["busy", "error", "not-owned"])
+def test_damaged_owner_file_does_not_mask_release_result(team, monkeypatch, outcome):
+    store, _ = team
+
+    def release(agent, **kwargs):
+        run._owner_path(store, agent).write_bytes(b"\xff")
+        if outcome == "busy":
+            raise _busy()
+        if outcome == "error":
+            raise OSError("original release error")
+        return False
+
+    monkeypatch.setattr(store, "release_lead_loop_lease", release)
+    if outcome == "error":
+        with pytest.raises(OSError, match="original release error"):
+            _invoke_wrapper(store, monkeypatch, lambda *a, **k: 0, lead=True)
+    else:
+        assert _invoke_wrapper(store, monkeypatch, lambda *a, **k: 0, lead=True) == cli._LEAD_LOOP_STOOD_DOWN_EXIT
