@@ -9718,15 +9718,19 @@ def cmd_knowledge(args: argparse.Namespace) -> int:
                 sys.stderr.write(f"agenttalk knowledge publish: {error}\n")
             return 2
 
-        # Resolve Git only after the pure aggregate preflight succeeds.
-        if args.verified_against:
-            try:
-                vsha = _lane_resolve(store, args.verified_against)
-            except lane_mod.LaneError as e:
-                sys.stderr.write(f"agenttalk knowledge publish: {e}\n")
-                return 2
-        else:
+        # Resolve Git only after the pure aggregate preflight succeeds. A full id needs no Git: it is stored as
+        # given, and a pointer note's freshness check does not trust it (#1192).
+        vsha = args.verified_against
+        if not vsha:
             vsha = _kn_full_head(store)
+        elif not kn._FULL_SHA_RE.match(vsha):
+            try:
+                vsha = _lane_resolve(store, vsha)
+            except lane_mod.LaneError as e:
+                sys.stderr.write(f"agenttalk knowledge publish: {e}\nOnly looking up a short id, a branch or HEAD "
+                                 "needs Git and this project's repository; the full 40-character commit id "
+                                 "(lower case) does not. Nothing was published.\n")
+                return 2
         with store._config_lock():
             reg = _load_domain_registry(store)
             try:
@@ -9784,6 +9788,10 @@ def cmd_knowledge(args: argparse.Namespace) -> int:
             if scope and scope != domain_id else "")
         print(f"stored in domain {domain_id}{scope_hint}. To verify it: "
               + pc.cmd("agenttalk knowledge curate verify --domain {d} --key {k}", d=domain_id, k=args.key))
+        if vsha is None:
+            with contextlib.suppress(Exception):  # the note is written: a closed stderr must not report a failure
+                sys.stderr.write("agenttalk knowledge publish: the note has no base commit, because Git could not read "
+                                 "HEAD here. A full 40-character commit id in --verified-against needs no Git.\n")
         return 0
 
     if action == "curate":
@@ -20574,7 +20582,9 @@ def build_parser() -> argparse.ArgumentParser:
     knpub.add_argument("-m", "--message",
                        help="The insight (not a copy of the anchor). Required.")
     knpub.add_argument("--verified-against", dest="verified_against",
-                       help="Ref/SHA the insight was verified against (default: HEAD).")
+                       help="Commit the insight was verified against (default: HEAD). A full 40-character commit id "
+                            "(lower case) is stored as given and not checked, without Git. A short id, a branch or "
+                            "HEAD needs Git; without this option and without Git the note gets no base commit.")
     knpub.add_argument("--scope", metavar="{" + ",".join(lesson_scope_choices) + "}",
                        help="Lesson scope (required for --type lesson). It labels the "
                             "kind of lesson; it does not choose the domain (see --domain).")
@@ -20604,8 +20614,11 @@ def build_parser() -> argparse.ArgumentParser:
         c.set_defaults(func=cmd_knowledge)
     kncur.set_defaults(func=cmd_knowledge, curate_cmd=None)
 
+    kn_git = ("Checking whether pointer notes are still fresh can start git; reading only lessons (--type lesson) does "
+              "not. When git cannot read the repository, pointer notes can count as stale and are left out; "
+              "--include-stale shows them with the reason.")
     knpull = knsub.add_parser(
-        "pull", help="List active notes and lessons (default: curated, non-stale).")
+        "pull", help="List active notes and lessons (default: curated, non-stale).", epilog=kn_git)
     knpull.add_argument("--domain", help="Limit to a domain.")
     knpull.add_argument("--type", choices=sorted(["seam", "gotcha", "decision", "pointer", "lesson"]))
     knpull.add_argument("--scope", choices=lesson_scope_choices,
@@ -20621,7 +20634,7 @@ def build_parser() -> argparse.ArgumentParser:
     knpull.set_defaults(func=cmd_knowledge)
 
     knsearch = knsub.add_parser(
-        "search", help="Substring search over pointer and lesson fields.")
+        "search", help="Substring search over pointer and lesson fields.", epilog=kn_git)
     knsearch.add_argument("query", nargs="?",
                           help="Search string. Optional with --tags, which then lists "
                                "every lesson with one of those tags.")
@@ -20668,7 +20681,7 @@ def build_parser() -> argparse.ArgumentParser:
              "only these lesson files, never roles, prompts or brief templates. The name must not be one "
              "that ships with agenttalk. The lessons get the key prefix pack.ext.<name>: and the tag "
              "pack-ext.<name>, and the store records the folder, the file's hash and, in a git "
-             "checkout, its commit.")
+             "checkout, its commit (read with git).")
     knpack_verbs["unload"].add_argument(
         "--outside", action="store_true",
         help="Unload the outside pack of this name, even if a pack of the same name ships with agenttalk.")
@@ -20703,7 +20716,7 @@ def build_parser() -> argparse.ArgumentParser:
     knpack_export.set_defaults(func=cmd_knowledge)
 
     knonb = knsub.add_parser(
-        "onboard", help="Bounded mixed digest (20 pointer notes plus 5 lessons by default).")
+        "onboard", help="Bounded mixed digest (20 pointer notes plus 5 lessons by default).", epilog=kn_git)
     knonb.add_argument("--domain")
     knonb.add_argument("--type",
                        choices=sorted(["seam", "gotcha", "decision", "pointer", "lesson"]))
