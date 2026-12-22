@@ -10166,6 +10166,14 @@ class Store:
         entry = self.read_threadstate(agent).get(request_id)
         return isinstance(entry, dict) and entry.get("closed") is True
 
+    def threadstate_shown_path(self, agent: str) -> str:
+        """Where ``agent``'s thread state is kept, relative to the project folder, for messages (#1165)."""
+        path = self.state_dir / f"{agent}.threadstate.json"
+        try:
+            return path.relative_to(self.root).as_posix()
+        except ValueError:  # a name that leaves the project folder: shown as it is, never raised
+            return str(path)
+
     def thread_closed_or_unknown(self, agent: str, request_id: str) -> bool | None:
         """``thread_closed``, but None when ``agent``'s thread state cannot be read whole right now (#1165)."""
         data = self._threadstate_or_none(agent)

@@ -245,6 +245,9 @@ def run(project_root: Path | None = None) -> Report:
         ad_check = _check_attention_dispositions(store)
         if ad_check is not None:  # additive: absent unless torn disposition lines exist
             report.checks.append(ad_check)
+        thread_state = _check_thread_states(store)
+        if thread_state is not None:  # additive: absent unless a thread-state file cannot be read whole
+            report.checks.append(thread_state)
         esc_check = _check_dead_letter_escalations(store)
         if esc_check is not None:  # additive: absent unless an unrouted backstop exists
             report.checks.append(esc_check)
@@ -1682,6 +1685,25 @@ def _check_turn_journal(store) -> Check | None:
                  fix=("a journal that did not start means turns were not observed; "
                       "see `agenttalk status`, then restart the wrapper") if worrying else "",
                  data={"agents": labels})
+
+
+def _check_thread_states(store: Store) -> Check | None:
+    """A seat's thread-state file that is there but cannot be read whole (#1165). A close by hand that needs it waits
+    until it can. Reported only, never repaired; absent when every such file reads whole or is missing."""
+    try:
+        damaged = [agent for agent in store.load_config().get("agents") or []
+                   if isinstance(agent, str) and store._threadstate_or_none(agent) is None]
+    except Exception as e:  # noqa: BLE001 - doctor never crashes
+        return Check(name="thread_state", status="warn",
+                     details=f"could not check the thread-state files: {type(e).__name__}")
+    if not damaged:
+        return None
+    return Check(name="thread_state", status="warn",
+                 details="; ".join(f"{pc.line(agent)}: {pc.line(store.threadstate_shown_path(agent))} cannot be read "
+                                   "whole, so a close by hand on its threads waits" for agent in damaged),
+                 fix="if no command is writing it right now, restore that file from a copy or remove it "
+                     "(removing it reopens that seat's closed threads)",
+                 data={"agents": damaged})
 
 
 def _check_attention_dispositions(store) -> Check | None:

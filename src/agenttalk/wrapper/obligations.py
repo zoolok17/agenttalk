@@ -25,6 +25,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Callable
 
+from agenttalk import printed_commands as pc
 from agenttalk import threads
 from agenttalk._atomic import write_text as _atomic_write_text
 from agenttalk.gates import TERMINAL_RESPONSE_STATUSES
@@ -2720,7 +2721,13 @@ class DetectionCommitGate:
             if transition == "MANUAL_CLOSE":
                 held = self._close_held(event)
                 if held is None:  # decided once the thread state can be read whole again (#1165)
-                    return Resolution(ResolverState.INDETERMINATE, "the state of a closed thread is unreadable", key)
+                    agent = event["data"]["agent"]
+                    return Resolution(
+                        ResolverState.INDETERMINATE,
+                        f"the thread state of {pc.line(agent)} cannot be read whole "
+                        f"({pc.line(self.store.threadstate_shown_path(agent))}); its close by hand waits until it can",
+                        key,
+                    )
                 if not held:
                     continue  # recorded by an ack that then could not close the thread: nothing was closed (#1165)
             state = transition_states.get(transition)

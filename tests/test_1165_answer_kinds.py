@@ -322,3 +322,43 @@ def test_a_thread_state_that_cannot_be_read_still_reads_as_no_scoped_state(tmp_p
     assert store.thread_closed_or_unknown("beta", "b-back") is None
     path.unlink()
     assert store.thread_closed_or_unknown("beta", "b-back") is False  # no file is a fresh agent: nothing closed
+
+
+# ------------------------------------------- a close that waits names the agent and its thread-state file (round 5)
+
+SHOWN_FILE = ".agenttalk/state/beta.threadstate.json"
+
+
+def test_a_close_that_waits_names_the_agent_and_its_thread_state_file(tmp_path):
+    """#1165: while a close by hand cannot be decided, the gate's reason says whose thread state and which file."""
+    from agenttalk import cli
+    from agenttalk.wrapper.obligations import ResolverState
+
+    three = _group_of_three(tmp_path, admitted=False)
+    assert cli.main(_close(three)) == 0
+    (three.store.state_dir / "beta.threadstate.json").write_bytes(b'{"b-back": {"clo')
+    resolution = three.gates["beta"].resolve(three.records["beta"])
+    assert resolution.state == ResolverState.INDETERMINATE
+    assert "beta" in resolution.reason and SHOWN_FILE in resolution.reason
+
+
+@pytest.mark.parametrize("damage", ["torn", "empty", "not-utf8", "healthy"])
+def test_doctor_names_a_thread_state_file_that_cannot_be_read_whole(tmp_path, monkeypatch, capsys, damage):
+    """#1165: agenttalk doctor gives one line naming the agent and the file, and leaves the file as it is."""
+    from agenttalk import cli
+
+    monkeypatch.delenv("AGENTTALK_ROOT", raising=False)
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    store.close_thread("beta", "b-back")
+    path = store.state_dir / "beta.threadstate.json"
+    if damage != "healthy":
+        path.write_bytes({"torn": b'{"b-back": {"clo', "empty": b"", "not-utf8": b"\xff\xfe"}[damage])
+    before = path.read_bytes()
+    cli.main(["--root", str(tmp_path), "doctor"])
+    lines = [line for line in capsys.readouterr().out.splitlines() if SHOWN_FILE in line]
+    assert path.read_bytes() == before
+    if damage == "healthy":
+        assert lines == []
+    else:
+        assert len(lines) == 1 and "beta" in lines[0]

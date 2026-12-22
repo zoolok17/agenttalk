@@ -24,7 +24,8 @@
   To tell the two apart, the wrapper reads whether the thread is closed. If that state cannot be read whole at that
   moment, for example while another command is writing it, the member's turn waits and is decided once it can be read.
   Before, such a moment counted a close that had succeeded as no close, and a message sent before it could count as
-  the member's answer for good.
+  the member's answer for good. While such a turn waits, its reason and `agenttalk doctor` name the agent and the
+  thread-state file; doctor only reports it and never changes the file.
   The wrapper's saved record of a close by hand gets two new fields: the messages it could not read, and a mark that
   it counts only once the thread is closed. Older versions ignore both. The status is read from the response's own
   message file. If that file cannot be read at that moment, the response is not counted yet; it is counted when a
