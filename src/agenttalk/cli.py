@@ -2977,8 +2977,17 @@ def cmd_check(args: argparse.Namespace) -> int:
             )
         return 4
     cancelled, reason = _cancelled_question(rows, messages, agent, rid)
-    # the seat's own withdrawn request decides only when it received none: a received one is still valid here
-    row = cancelled or next((t for t in rows if not received or t.opener_sender != agent), None)
+    # the seat's own withdrawn request decides only when it received none: a received one is still valid here. A
+    # question from a seat that it had sent this request to is asked back, not received (#1145)
+    counted = [
+        m
+        for m in received
+        if m.kind != "question"
+        or not any(
+            s.sender == agent and s.recipient == m.sender and s.kind in OPENER_KINDS and s.id < m.id for s in group
+        )
+    ]
+    row = cancelled or next((t for t in rows if not counted or t.opener_sender != agent), None)
     if withdrawn is not None or (row is not None and row.state == "closed-superseded"):
         rescind = {
             "id": withdrawn.id if withdrawn else row.rescind_msg_id,
@@ -13363,7 +13372,17 @@ def cmd_sync(args: argparse.Namespace) -> int:
 
     def _reply(t) -> str:
         group = by_rid[t.request_id]
-        if t.opener_kind == "question":
+        if t.opener_sender == agent:
+            # the seat's own row: the request id could reach another seat that asked it; name what the seats that it
+            # asked sent last (#1145)
+            asked = {m.recipient for m in group if m.sender == agent and m.kind in OPENER_KINDS}
+            anchor = th.reply_anchor(group, agent, t.request_id)
+            question = (
+                None
+                if anchor is None or anchor.sender in asked
+                else next((m for m in reversed(group) if m.recipient == agent and m.sender in asked), None)
+            )
+        elif t.opener_kind == "question":
             question = th.latest_question(group, agent, t.request_id, t.opener_sender)
         elif getattr(th.reply_anchor(group, agent, t.request_id), "sender", t.opener_sender) != t.opener_sender:
             # the request id would reach another seat that asked later: name the work itself

@@ -841,7 +841,9 @@ def question_turn_answer(messages: list[Message], agent: str, request_id: str, s
     The thread is what ``sender`` had last opened to ``agent`` under ``request_id`` when it sent the turn's message
     ``message_id``, else the first opener; what is opened later does not change what that message is about. A follow-up
     to the sender's own task, review or proposal is answered by its own id: the request id could reach a seat that asks
-    after the command is printed. Only a review result, once ``sender`` has asked for a review, does not name it:
+    after the command is printed. A message about ``agent``'s own work to ``sender`` is answered by its own id when
+    the request id would reach another seat (#1145). Only a review result, once ``sender`` has asked for a review, does
+    not name it:
     the work board orders review results by ``in_reply_to``, so it names the message that the request id would lead to
     (the review request instead of a question or of a message before it) without other seats' messages and without the
     messages about other work of the sender. A message is about the work that its replies lead back to, else about the
@@ -852,7 +854,10 @@ def question_turn_answer(messages: list[Message], agent: str, request_id: str, s
     own = [m for m in openers if m.sender == sender and m.recipient == agent]
     work = any(m.kind != "question" for m in own[-1:] or openers[:1])
     if work and not own:
-        return None, None
+        # the seat's own work to the sender: the request id could reach another seat that asked it (#1145)
+        mine = any(m.sender == agent and m.recipient == sender for m in openers)
+        anchor = reply_anchor(messages, agent, request_id) if mine else None
+        return (message_id if anchor is not None and anchor.sender != sender else None), None
     answer = message_id if work or not own else own[-1].id
     review = next((m for m in reversed(own) if m.kind == "review-request"), None)
     if review is None:

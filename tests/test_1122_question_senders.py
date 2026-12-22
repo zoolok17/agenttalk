@@ -1345,6 +1345,47 @@ def test_an_ordinary_answer_beside_work_goes_to_the_latest_asker(tmp_path, kind,
     assert answer(bus).recipient == history[-1].split()[0]
 
 
+OWN_WORK = {  # Carol's own work to Dave, then other seats ask Carol under the same id (#1145, case B); with one asker
+    # the request id still reaches Dave
+    "review, two askers": ("review-request", ["bob direct", "alice direct"]),
+    "review, one asker": ("review-request", ["alice direct"]),
+    "task, two askers": ("task", ["alice direct", "bob direct"]),
+    "proposal, one asker": ("proposal", ["alice direct"]),
+}
+
+
+def own_work_history(bus, kind, asks):
+    """Carol sends Dave work, the seats in ``asks`` ask Carol, and Dave asks Carol for details: his message."""
+    work = bus.send(sender="carol", recipient="dave", kind=kind, body="work", meta={"request_id": RID})
+    for sender, how in map(str.split, asks):
+        ask(bus, sender, how)
+    typed = ["--kind", "review-result", "--meta", "status=needs-info", "--meta", "verdict=HOLD"] * (
+        kind == "review-request"
+    )
+    assert run(bus, "reply", "--from", "dave", "--to-id", work.id, *typed, "-m", "which one?", "--quiet") == 0
+    return bus.valid_messages()[-1]
+
+
+@pytest.mark.parametrize("kind, asks", OWN_WORK.values(), ids=OWN_WORK)
+def test_the_details_for_the_seats_own_work_go_to_the_seat_that_asked_for_them(
+    tmp_path, capsys, monkeypatch, kind, asks
+):
+    """The command that ``sync`` prints once Carol has read her mail, and the one in her wrapped turn. A plain message
+    about a task or a proposal leaves Carol waiting for Dave: there ``sync`` prints a wait, not a reply."""
+    monkeypatch.setenv("AGENTTALK_SELF", "carol")
+    for where in ["sync", "turn"] if kind == "review-request" else ["turn"]:
+        bus = setup_four(tmp_path / where)
+        details = own_work_history(bus, kind, asks)
+        if where == "sync":
+            bus.advance_cursor("carol", details.id)
+            command = owed_hints(bus, capsys)["dave"].split("   #")[0]
+        else:
+            command = turn_commands(bus, "dave")[0].replace(" -m 'your answer here'", "")
+        assert command.endswith(f" --to-id {details.id}" if len(asks) > 1 else f" --to-request {RID}"), where
+        assert follow(bus, command) == "dave", where
+        assert bus.valid_messages()[-1].meta["in_reply_to"] == details.id, where
+
+
 def test_an_answer_to_other_work_than_was_sent_follows_the_question_rule(tmp_path):
     bus = setup_four(tmp_path)
     mixed_history(bus, "proposal", ["alice work", "bob direct", "dave direct"])
