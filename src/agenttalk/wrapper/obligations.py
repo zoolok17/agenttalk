@@ -9108,8 +9108,13 @@ def note_bus_message(store, message: Message, *, snapshot=None) -> None:
     gate._index_messages(messages, invalid_records=invalid_records)
 
 
-def note_manual_close(store, agent: str, request_id: str, *, closed_through: str | None = None) -> list[str]:
-    """Canonicalize a no-message ACK/manual close for admitted generations. Returns the messages it could not read."""
+def note_manual_close(
+    store, agent: str, request_id: str, *, closed_through: str | None = None, thread_closed: bool = True,
+) -> list[str]:
+    """Canonicalize a no-message ACK/manual close for admitted generations. Returns the messages it could not read.
+
+    ``thread_closed=False`` says the thread is still open: an earlier record of a close is then from a run that failed
+    before it closed the thread, so this run records its own close, and the newest record counts (#1165)."""
     gate = DetectionCommitGate(
         store, agent, PolicySnapshot.inactive("append service"), fence="append-service",
     )
@@ -9134,9 +9139,11 @@ def note_manual_close(store, agent: str, request_id: str, *, closed_through: str
         for inbound in inbounds:
             key_id = ledger["inbound_index"].get(inbound.id)
             admission = ledger["obligations"].get(key_id) if key_id else None
-            if isinstance(admission, dict) and admission.get("state") != "open":
+            if isinstance(admission, dict) and admission.get("state") != "open" and (
+                thread_closed or admission.get("terminal_evidence_id") != inbound.id  # finished on a failed close
+            ):
                 continue
-            duplicate = any(
+            duplicate = thread_closed and any(
                 event.get("transition") == "MANUAL_CLOSE"
                 and (
                     event.get("key_digest") == key_id

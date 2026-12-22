@@ -10126,7 +10126,8 @@ class Store:
 
         The gate's record of the close is written first. If it cannot be written (for example while another
         process holds a lock it needs), the error goes to the caller and nothing is closed: a closed thread
-        without that record would let a message sent before the close count as an answer (#1165).
+        without that record would let a message sent before the close count as an answer (#1165). If that run
+        failed after the record, the thread is still open, and running it again records the close anew.
         """
         from agenttalk.wrapper.obligations import note_manual_close
 
@@ -10135,7 +10136,8 @@ class Store:
                                                     and (m.meta or {}).get("request_id") == request_id)),
             default="",
         )
-        unread = note_manual_close(self, agent, request_id, closed_through=closed_through)
+        unread = note_manual_close(self, agent, request_id, closed_through=closed_through,
+                                   thread_closed=self.thread_closed(agent, request_id))
         data = self.read_threadstate(agent)
         entry = data.get(request_id)
         if not isinstance(entry, dict):
