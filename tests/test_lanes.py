@@ -8011,7 +8011,13 @@ def test_786_timed_out_add_keeps_hook_work_and_branch_with_recovery_steps(tmp_pa
     _git(root, "config", "status.showUntrackedFiles", "no")
     hook = root / ".git/hooks/post-checkout"
     hook.parent.mkdir(parents=True, exist_ok=True)
-    hook.write_bytes(b"#!/bin/sh\nprintf 'unfinished hook work\\n' > hook-work.txt\nsleep 3\n")
+    release = tmp_path / "hook-release"  # outside the work folder the test checks
+    monkeypatch.setenv("HOOK_RELEASE", release.as_posix())
+    # The hook stays until the time-out is seen, so a slow parent cannot let Git finish first. It gives up by itself.
+    hook.write_bytes(
+        b"#!/bin/sh\nprintf 'unfinished hook work\\n' > hook-work.txt\n"
+        b'n=0; while [ ! -e "$HOOK_RELEASE" ] && [ $n -lt 600 ]; do sleep 0.1; n=$((n+1)); done\n'
+    )
     hook.chmod(0o755)
     _git(root, "config", "core.hooksPath", str(hook.parent))
     real_write, real_cmds = cli._git_write, cli.pc.cmds
@@ -8041,13 +8047,18 @@ def test_786_timed_out_add_keeps_hook_work_and_branch_with_recovery_steps(tmp_pa
     def limit_starts_after_hook_wrote(proc, input=None, timeout=None):  # noqa: ANN001
         # On a slow machine 1 second can end before Git reaches the hook, so the add's limit starts only once
         # the hook's file is complete. A Git that hangs before that is still cut off, after 60 seconds more.
-        if timeout == 1.0 and "worktree" in proc.args:
+        if timeout != 1.0 or "worktree" not in proc.args:
+            return real_communicate(proc, input=input, timeout=timeout)
+        try:
             written, give_up = planned[0] / "hook-work.txt", time.monotonic() + 60
             while proc.poll() is None and time.monotonic() < give_up:
                 if written.is_file() and written.read_bytes().endswith(b"\n"):
                     break
                 time.sleep(0.05)
-        return real_communicate(proc, input=input, timeout=timeout)
+            return real_communicate(proc, input=input, timeout=timeout)
+        except BaseException:  # the real time-out, or any other error: let the hook end
+            release.touch()
+            raise
 
     monkeypatch.setattr(subprocess.Popen, "communicate", limit_starts_after_hook_wrote)
     monkeypatch.setattr(cli, "_git_write", short_add)
