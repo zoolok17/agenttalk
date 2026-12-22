@@ -1,0 +1,145 @@
+"""Check every received request against its own sender's withdrawals."""
+
+import itertools
+import json
+
+import pytest
+
+from agenttalk import cli
+from agenttalk.store import Store
+
+
+RID = "q-1145"
+
+
+def make_bus(path):
+    bus = Store(path)
+    bus.init(["alice", "bob", "carol", "dave"])
+    return bus
+
+
+def run(bus, *args):
+    return cli.main(["--root", str(bus.root), *args])
+
+
+def send(bus, sender, recipient, kind):
+    return bus.send(sender=sender, recipient=recipient, kind=kind, body="request", meta={"request_id": RID})
+
+
+def check(bus, capsys, *flags):
+    capsys.readouterr()
+    code = run(bus, "check", "--for", "carol", "--to-request", RID, "--json", *flags)
+    return code, json.loads(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("kind", ["direct", "review"])
+def test_withdrawn_received_request_stops_before_and_after_ack(tmp_path, capsys, kind):
+    bus = make_bus(tmp_path)
+    if kind == "direct":
+        send(bus, "alice", "dave", "question")
+        send(bus, "alice", "carol", "question")
+        send(bus, "bob", "carol", "question")
+    else:
+        send(bus, "alice", "carol", "review-request")
+        assert (
+            run(
+                bus,
+                "broadcast",
+                "--from",
+                "bob",
+                "--all",
+                "--kind",
+                "question",
+                "--meta",
+                f"request_id={RID}",
+                "-m",
+                "question",
+                "--quiet",
+            )
+            == 0
+        )
+    assert run(bus, "rescind", "--from", "alice", "--to-request", RID, "-m", "withdrawn", "--quiet") == 0
+    for acked in (False, True):
+        if acked:
+            assert run(bus, "ack", "--for", "carol", "--to-request", RID) == 0
+        for flags in ((), ("--epoch",), ("--gates",), ("--epoch", "--gates")):
+            code, result = check(bus, capsys, *flags)
+            assert (code, result["state"]) == (3, "superseded")
+            assert result["rescind"]["by"] == "alice"
+
+
+def test_withdrawal_matrix_uses_received_request_oracle(tmp_path, capsys):
+    kinds = ("direct", "group", "task", "review-request", "proposal")
+    for n, (kind, two, first, earlier, withdrawn) in enumerate(
+        itertools.product(kinds, (False, True), (False, True), (False, True), (False, True))
+    ):
+        case = tmp_path / str(n)
+        case.mkdir()
+        bus = make_bus(case)
+        opener_kind = "question" if kind in ("direct", "group") else kind
+        if earlier:
+            send(bus, "alice", "dave", opener_kind)
+        if kind == "group":
+            assert (
+                run(
+                    bus,
+                    "broadcast",
+                    "--from",
+                    "alice",
+                    "--all",
+                    "--kind",
+                    "question",
+                    "--meta",
+                    f"request_id={RID}",
+                    "-m",
+                    "question",
+                    "--quiet",
+                )
+                == 0
+            )
+        else:
+            send(bus, "alice", "carol", opener_kind)
+
+        for action in ("withdraw", "other") if first else ("other", "withdraw"):
+            if action == "other" and two:
+                send(bus, "bob", "carol", "question")
+            elif action == "withdraw" and withdrawn:
+                send(bus, "alice", "carol", "rescind")
+        messages = bus.valid_messages()
+        # The specification's oracle uses only sender, recipient and ordering,
+        # not derived rows or the code that implements check.
+        requests = [
+            m
+            for m in messages
+            if m.recipient == "carol" and m.kind in ("question", "task", "review-request", "proposal")
+        ]
+        expected = any(r.sender == w.sender and w.kind == "rescind" and w.id > r.id for r in requests for w in messages)
+        code, result = check(bus, capsys)
+        assert (code, result["state"]) == ((3, "superseded") if expected else (0, "current")), (
+            kind,
+            two,
+            first,
+            earlier,
+            withdrawn,
+        )
+
+
+def test_answered_question_is_not_named_open_after_two_answers(tmp_path, capsys):
+    bus = make_bus(tmp_path)
+    send(bus, "alice", "carol", "question")
+    bob = send(bus, "bob", "carol", "question")
+    assert run(bus, "reply", "--from", "carol", "--to-id", bob.id, "-m", "answer", "--quiet") == 0
+    bob = send(bus, "bob", "carol", "question")
+    assert run(bus, "reply", "--from", "carol", "--to-id", bob.id, "-m", "answer", "--quiet") == 0
+    assert run(bus, "rescind", "--from", "alice", "--to-request", RID, "-m", "withdrawn", "--quiet") == 0
+    code, result = check(bus, capsys)
+    assert code == 3
+    assert "bob" not in result.get("superseded_reason", "")
+
+
+def test_received_request_without_withdrawal_is_current(tmp_path, capsys):
+    bus = make_bus(tmp_path)
+    send(bus, "alice", "carol", "review-request")
+    send(bus, "bob", "carol", "question")
+    code, result = check(bus, capsys, "--epoch", "--gates")
+    assert (code, result["state"]) == (0, "current")

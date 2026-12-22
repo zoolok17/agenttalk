@@ -529,8 +529,16 @@ def _cancelled_question(rows: list, messages: list[Message], agent: str, rid: st
     if len(rows) < 2 or not cancelled:
         return None, None
     reason = f"A question under this request ID was cancelled (from {', '.join(t.opener_sender for t in cancelled)})."
+    def unanswered(sender):
+        question = th.latest_question(messages, agent, rid, sender)
+        return question is not None and not any(
+            m.id > question.id and m.kind != "rescind"
+            and th._classify_event("question", m, sender, agent, agent) == ("terminal", None)
+            for m in messages if (m.meta or {}).get("request_id") == rid
+        )
+
     still_open = [t.opener_sender for t in received if not t.state.startswith("closed")
-                  and th.latest_question(messages, agent, rid, t.opener_sender)]
+                  and unanswered(t.opener_sender)]
     if still_open:  # names only: a reply command would teach an answer under the stopped id
         reason += (f" Still open: {', '.join(still_open)}. Before you act, have the question re-asked under a fresh "
                    "request ID.")
@@ -2950,8 +2958,12 @@ def cmd_check(args: argparse.Namespace) -> int:
                           "advice": advice}) if args.json else
               "unreadable history: " + ", ".join(pc.line(path) for path in unreadable) + "\n" + advice)
         return 3
+    group = sorted((m for m in messages if (m.meta or {}).get("request_id") == rid), key=lambda m: m.id)
+    received = [m for m in group if m.kind in OPENER_KINDS and m.recipient == agent]
+    withdrawn = next((rescind for opener in received
+                      if (rescind := th._find_superseding_rescind(group, opener.sender, opener.id)) is not None), None)
     rows = _thread_rows_for(store, agent, rid, messages)
-    if not rows:
+    if not rows and not received:
         if args.json:
             print(json.dumps({"request_id": rid, "state": "unknown",
                               "rescind": None}, indent=2))
@@ -2965,23 +2977,23 @@ def cmd_check(args: argparse.Namespace) -> int:
             )
         return 4
     cancelled, reason = _cancelled_question(rows, messages, agent, rid)
-    row = cancelled or rows[0]
-    if row.state == "closed-superseded":
+    row = cancelled or (rows[0] if rows else None)
+    if withdrawn is not None or (row is not None and row.state == "closed-superseded"):
         rescind = {
-            "id": row.rescind_msg_id,
-            "by": row.rescinded_by,
-            "at": row.rescind_at,
-            "reason": row.rescind_reason,
+            "id": withdrawn.id if withdrawn else row.rescind_msg_id,
+            "by": withdrawn.sender if withdrawn else row.rescinded_by,
+            "at": withdrawn.ts if withdrawn else row.rescind_at,
+            "reason": withdrawn.body if withdrawn else row.rescind_reason,
         }
         if args.json:
             print(json.dumps({"request_id": rid, "state": "superseded", "rescind": rescind,
                               **({"superseded_reason": reason} if reason else {})}, indent=2))
         else:
             print(f"superseded  {pc.meta_text(rid)}")
-            print(f"  rescinded by {row.rescinded_by} at {row.rescind_at}  "
-                  f"(msg {row.rescind_msg_id})")
-            if row.rescind_reason:
-                print(f"  reason: {pc.line(row.rescind_reason)}")
+            print(f"  rescinded by {rescind['by']} at {rescind['at']}  "
+                  f"(msg {rescind['id']})")
+            if rescind["reason"]:
+                print(f"  reason: {pc.line(rescind['reason'])}")
             if reason:
                 print(f"  {reason}")
             print("  do NOT act on this request — a fresh exchange needs a new request_id.")
