@@ -1,1 +1,1 @@
-- **Conversation size warnings now keep the current health details and other warnings (#1126).**
+- **An agent's health report keeps its details when a conversation-size warning changes (#1126).** Before, when the warning that the size of the conversation could not be saved appeared or cleared, the report lost why the agent had failed or was paused, and its other warnings. Now they stay. Nothing to do.
