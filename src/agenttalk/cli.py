@@ -1611,10 +1611,10 @@ def _maybe_auto_compact(store: Store, *, now_epoch: float) -> None:
         # Keep the last completed run in the contents; mtime throttles attempts.
         stamp_path = store.state_dir / "compact.json"
         try:
-            last = stamp_path.stat().st_mtime
+            last = stamp_path.stat().st_mtime_ns
         except FileNotFoundError:
             last = 0
-        if last and 0 <= time.time() - last < float(cc["min_interval_seconds"]):
+        if last and 0 <= time.time_ns() - last < float(cc["min_interval_seconds"]) * 1e9:
             return
         keep_count = _keep_count_setting(cc["keep_count"])
         if keep_count is None:  # an unusable saved count keeps everything
