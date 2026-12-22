@@ -15,7 +15,10 @@ import json
 import os
 import threading
 import time
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -492,3 +495,194 @@ def test_agenttalk_backup_under_the_fence_prints_the_refusal_and_exits_2(
     err = capsys.readouterr().err
     assert err.startswith("agenttalk backup: refusing ") and STORE_FENCE_ENV in err
     assert not user.exists()
+
+
+# ----------------------------------------- #1200: the folder a backup is built in is no deeper than the finished one
+
+
+def _deepest(store: Store) -> tuple[int, int]:
+    """(longest file path, longest folder path) inside the store that a backup copies, as Windows counts them."""
+    files = recovery._list_files(store.dir)
+    names = [p.relative_to(store.dir) for p in files if not recovery._is_lock_artifact(p.name)]
+    return max(len(str(name)) for name in names), max(len(str(name.parent)) for name in names)
+
+
+def _final_name_length() -> int:
+    return len(recovery._timestamp_dirname(datetime.now(timezone.utc)))
+
+
+def _deepest_dest_root(tmp_path: Path, store: Store) -> Path:
+    """A backup folder as deep as it can be with every finished file of ``store`` within the Windows limits (a file path
+    of at most 259 characters, a folder path of at most 247)."""
+    deepest_file, deepest_folder = _deepest(store)
+    room = min(259 - deepest_file, 247 - deepest_folder) - _final_name_length() - 2  # two path separators
+    base = tmp_path / "r"
+    if room - len(str(base)) - 1 < 1:
+        pytest.skip(f"the test folder {base} is already too deep for this check")
+    dest_root = base / ("d" * (room - len(str(base)) - 1))
+    assert len(str(dest_root)) == room
+    return dest_root
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the path length limit is the one of Windows")
+def test_a_backup_into_a_folder_as_deep_as_the_finished_backup_allows_works(tmp_path: Path) -> None:
+    """#1200: the folder a backup is built in had a name 17 characters longer than the finished backup's, so a backup
+    into a deep folder failed while copying although the finished backup would have fit. Here the backup folder is as
+    deep as it can be with every finished file within the Windows limits (a file path of at most 259 characters, a
+    folder path of at most 247); before the fix, copying the first message failed."""
+    s = _store(tmp_path / "p", n_seed_messages=2)
+    dest_root = _deepest_dest_root(tmp_path, s)
+
+    result = recovery.create_backup(s, dest_root=dest_root)
+
+    assert result.file_count == len(result.files) > 0
+    for rel, expected in result.files.items():  # the finished backup can be read back, every file of it
+        assert recovery._hash_file(result.destination / rel) == expected, rel
+
+
+def test_the_folder_a_backup_is_built_in_is_named_as_long_as_the_finished_backup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#1200: shorter would let a backup be published whose files are too long to open; longer made deep backups
+    fail while copying."""
+    s = _store(tmp_path / "p", n_seed_messages=1)
+    built_in = []
+    clone = recovery._clone_with_retries
+
+    def watched(store_dir, staging, **kwargs):
+        built_in.append(staging)
+        return clone(store_dir, staging, **kwargs)
+
+    monkeypatch.setattr(recovery, "_clone_with_retries", watched)
+    result = recovery.create_backup(s, dest_root=tmp_path / "r")
+    (staging,) = built_in
+    assert staging.name.startswith(".tmp-")
+    assert len(staging.name) == len(result.destination.name) == _final_name_length()
+    assert staging.parent == result.destination.parent and not staging.exists()
+
+
+def test_the_hard_link_probe_name_is_no_longer_than_the_finished_backup_name(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#1200: a long probe name failed on a deep folder, and the backup then copied every file instead of linking."""
+    s = _store(tmp_path / "p", n_seed_messages=1)
+    staging = tmp_path / "r" / ".tmp-probe"
+    staging.mkdir(parents=True)
+    made = []
+
+    def link(src, dst):
+        made.append(Path(dst))
+        raise OSError(errno.EXDEV, "not here")
+
+    monkeypatch.setattr(recovery.os, "link", link)
+    assert recovery._probe_hardlink_support(s.dir, staging) is False
+    (probe,) = made
+    assert probe.parent == staging and len(probe.name) <= _final_name_length()
+
+
+def _drawn(*values: int):
+    """Stands in for the uuid module: each uuid4() gives the next value, in the first hex digits (the part kept);
+    ``left`` holds the values not drawn yet."""
+    left = list(values)
+    return SimpleNamespace(uuid4=lambda: uuid.UUID(int=left.pop(0) << 100), left=left)
+
+
+def _staging_name_for(value: int) -> str:
+    return (".tmp-" + uuid.UUID(int=value << 100).hex)[: _final_name_length()]
+
+
+def test_a_staging_name_already_in_use_is_drawn_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#1200: the shorter random part is drawn again when the folder is there already; that folder is left alone."""
+    s = _store(tmp_path / "p", n_seed_messages=1)
+    dest_root = tmp_path / "r"
+    taken = dest_root / _staging_name_for(1)
+    taken.mkdir(parents=True)
+    (taken / "another backup.txt").write_text("in progress", encoding="utf-8")
+    fake = _drawn(1, 1, 2)
+    monkeypatch.setattr(recovery, "uuid", fake)
+
+    result = recovery.create_backup(s, dest_root=dest_root)
+
+    assert result.file_count > 0 and fake.left == []  # taken, taken, then free
+    assert [p.name for p in taken.iterdir()] == ["another backup.txt"]
+    assert sorted(p.name for p in dest_root.iterdir()) == sorted([taken.name, result.destination.name])
+
+
+def test_a_backup_whose_every_staging_name_is_in_use_refuses_and_changes_nothing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    s = _store(tmp_path / "p", n_seed_messages=1)
+    dest_root = tmp_path / "r"
+    taken = dest_root / _staging_name_for(1)
+    taken.mkdir(parents=True)
+    fake = _drawn(*[1] * 20)
+    monkeypatch.setattr(recovery, "uuid", fake)
+
+    with pytest.raises(FileExistsError, match="all taken"):
+        recovery.create_backup(s, dest_root=dest_root)
+
+    assert len(fake.left) == 20 - recovery._STAGING_ATTEMPTS  # it gives up after a few names, it does not loop
+    assert [p.name for p in dest_root.iterdir()] == [taken.name]
+    assert list(taken.iterdir()) == []
+
+
+_NOW = datetime(2026, 12, 22, 10, 0, 0, 123000, tzinfo=timezone.utc)
+
+
+def _earlier_backup(dest_root: Path, name: str) -> Path:
+    earlier = dest_root / name
+    earlier.mkdir(parents=True)
+    (earlier / "manifest.json").write_text("an earlier backup", encoding="utf-8")
+    return earlier
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the path length limit is the one of Windows")
+def test_a_backup_whose_timestamp_name_is_taken_fits_where_the_first_one_did(tmp_path: Path) -> None:
+    """#1200: when the folder name a backup would get is taken (two backups of one store in the same millisecond), the
+    other name was 9 characters longer, so a backup that only just fit was published with files too long to open."""
+    s = _store(tmp_path / "p", n_seed_messages=2)
+    dest_root = _deepest_dest_root(tmp_path, s)
+    earlier = _earlier_backup(dest_root, "20261222T100000-123Z")
+
+    result = recovery.create_backup(s, dest_root=dest_root, now=_NOW)
+
+    for rel, expected in result.files.items():  # the finished backup can be read back, every file of it
+        assert recovery._hash_file(result.destination / rel) == expected, rel
+    assert result.destination.name == "20261222T100000-124Z"
+    assert [p.name for p in earlier.iterdir()] == ["manifest.json"]
+
+
+def test_a_taken_timestamp_name_moves_to_the_next_free_millisecond(tmp_path: Path) -> None:
+    """#1200: the other name is a timestamp of the same length, later than the one taken; the manifest keeps the real
+    time."""
+    s = _store(tmp_path / "p", n_seed_messages=1)
+    dest_root = tmp_path / "r"
+    taken = [_earlier_backup(dest_root, name) for name in ("20261222T100000-123Z", "20261222T100000-124Z")]
+
+    result = recovery.create_backup(s, dest_root=dest_root, now=_NOW)
+
+    assert result.destination.name == "20261222T100000-125Z"
+    assert json.loads(result.manifest_path.read_text(encoding="utf-8"))["created_at"] == "2026-12-22T10:00:00.123000Z"
+    for earlier in taken:
+        assert (earlier / "manifest.json").read_text(encoding="utf-8") == "an earlier backup"
+    assert sorted(p.name for p in dest_root.iterdir()) == [*(p.name for p in taken), result.destination.name]
+
+
+def test_a_backup_whose_every_timestamp_name_is_taken_refuses_and_leaves_nothing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    s = _store(tmp_path / "p", n_seed_messages=1)
+    dest_root = tmp_path / "r"
+    names = ["20261222T100000-123Z", "20261222T100000-124Z", "20261222T100000-125Z"]
+    for name in names:
+        _earlier_backup(dest_root, name)
+    monkeypatch.setattr(recovery, "_FINAL_NAME_ATTEMPTS", 2)
+
+    with pytest.raises(FileExistsError, match="all taken"):
+        recovery.create_backup(s, dest_root=dest_root, now=_NOW)
+
+    assert sorted(p.name for p in dest_root.iterdir()) == names  # the staging folder is gone, nothing was published

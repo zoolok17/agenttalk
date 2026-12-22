@@ -78,7 +78,7 @@ import shutil
 import time
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import _atomic
@@ -246,7 +246,7 @@ def _probe_hardlink_support(store_dir: Path, staging: Path) -> bool:
         return False  # a guess that cannot be made means copying, which is always correct
     if src is None:
         return False
-    probe = staging / f".hardlink-probe-{uuid.uuid4().hex}"
+    probe = staging / ".link-probe"  # the staging folder is new and its own, so a fixed short name is free (#1200)
     try:
         os.link(src, probe)
         return True
@@ -339,13 +339,46 @@ def _hash_file(path: Path) -> str:
     return h.hexdigest()
 
 
+_STAGING_ATTEMPTS = 5
+
+
+def _make_staging_dir(project_dir: Path, length: int) -> Path:
+    """Make the folder a backup is built in: ``.tmp-`` and random hex, exactly ``length`` characters, the length of the
+    finished backup's name (#1200). Longer, a backup into a deep folder failed while copying although the finished one
+    would fit (Windows refuses a path over 260 characters); shorter could publish files too long to open. Fifteen hex
+    characters hold 56 random bits; a name already there is drawn again, never reused."""
+    for _ in range(_STAGING_ATTEMPTS):
+        staging = project_dir / (".tmp-" + uuid.uuid4().hex)[:length]
+        try:
+            staging.mkdir(exist_ok=False)
+        except FileExistsError:
+            continue
+        return staging
+    raise FileExistsError(f"{_STAGING_ATTEMPTS} random staging folder names were all taken in {project_dir}")
+
+
+_FINAL_NAME_ATTEMPTS = 1000  # one second of later milliseconds
+
+
+def _free_final_dir(project_dir: Path, now: datetime) -> Path:
+    """The finished backup's folder when its timestamp name is taken (two backups of one store in the same millisecond):
+    the next free millisecond. It never overwrites a prior backup, and the name stays exactly as long as the one the
+    staging folder was measured against, so a backup that fit while copying fits when published (#1200). The manifest
+    keeps the real time."""
+    for step in range(1, _FINAL_NAME_ATTEMPTS + 1):
+        candidate = project_dir / _timestamp_dirname(now + timedelta(milliseconds=step))
+        if not candidate.exists():
+            return candidate
+    raise FileExistsError(f"{_FINAL_NAME_ATTEMPTS} later backup folder names were all taken in {project_dir}")
+
+
 def create_backup(store, *, dest_root: Path | None = None,
                   now: datetime | None = None) -> BackupResult:
     """Write a verified out-of-tree snapshot of ``store`` and return its
     manifest info. Raises on any failure - a caller printing a success
     message only sees one once this has actually returned.
 
-    Staged under a ``.tmp-<uuid>`` sibling first and only renamed into its
+    Staged under a ``.tmp-<random>`` sibling first and only renamed into its
     final timestamped name once the manifest is fully written and
     self-verified, so a killed backup never leaves a directory that looks
     like a complete one (the same discipline #156's design comment asks
@@ -364,8 +397,7 @@ def create_backup(store, *, dest_root: Path | None = None,
     _store_mod.check_folder_fence(project_dir)
     project_dir.mkdir(parents=True, exist_ok=True)
     final_name = _timestamp_dirname(now)
-    staging = project_dir / f".tmp-{uuid.uuid4().hex}"
-    staging.mkdir(parents=True, exist_ok=False)
+    staging = _make_staging_dir(project_dir, len(final_name))
     try:
         # A hard link gives each store file a second name in the snapshot, which the store
         # fence (tests and probes) refuses; under the fence the snapshot is a copy instead.
@@ -426,9 +458,7 @@ def create_backup(store, *, dest_root: Path | None = None,
 
         final_dir = project_dir / final_name
         if final_dir.exists():
-            # Timestamp collision (sub-millisecond, extremely unlikely) -
-            # never silently overwrite a prior backup.
-            final_dir = project_dir / f"{final_name}-{uuid.uuid4().hex[:8]}"
+            final_dir = _free_final_dir(project_dir, now)  # never silently overwrite a prior backup
         os.replace(staging, final_dir)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
