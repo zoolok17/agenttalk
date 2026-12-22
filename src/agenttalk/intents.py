@@ -132,7 +132,7 @@ def validate_intent(kind: object, payload: object) -> list[str]:
     if kind == "send":
         allowed = {"target", "subject", "body", "message_kind"}
     elif kind == "reply":
-        allowed = {"to_request", "body", "reply_kind", "status"}
+        allowed = {"to_request", "to_id", "body", "reply_kind", "status"}
     elif kind == "propose":
         allowed = {"target", "subject", "body"}
     elif kind == "broadcast":
@@ -161,6 +161,11 @@ def validate_intent(kind: object, payload: object) -> list[str]:
         if rk not in _REPLY_KINDS:
             errors.append(f"reply_kind {rk!r} not allowed "
                           f"(allowed: {sorted(_REPLY_KINDS)})")
+        to_id = payload.get("to_id")
+        if to_id is not None and not (isinstance(to_id, str) and _SAFE_BUS_ID_RE.fullmatch(to_id)):
+            errors.append("field 'to_id' must be a safe bus message id")
+        elif to_id is not None and rk != "message":
+            errors.append("field 'to_id' is only valid with reply_kind='message'")
         status = payload.get("status")
         if rk == "proposal-response":
             if status not in _PROPOSAL_STATUSES:
@@ -356,7 +361,21 @@ def _resolve_plan_semantics(store: Store, actor: str, record: dict) -> dict:
         recipients = [target]
     elif kind == "reply":
         rid = payload.get("to_request") or ""
-        anchor = resolve_reply_anchor(store, actor, rid, kind=payload.get("reply_kind"))
+        to_id = payload.get("to_id")
+        if to_id:  # the dashboard row names its asker's question: the answer goes to that asker (#1145)
+            anchor = next((m for m in store.valid_messages() if m.id == to_id), None)
+            if (
+                anchor is None
+                or anchor.kind != "question"
+                or anchor.recipient != actor
+                or (anchor.meta or {}).get("request_id") != rid
+            ):
+                raise IntentDenied(
+                    "reply_question_mismatch",
+                    f"message {to_id!r} is not a question to {actor!r} under request_id {rid!r}",
+                )
+        else:
+            anchor = resolve_reply_anchor(store, actor, rid, kind=payload.get("reply_kind"))
         if anchor is None:
             raise IntentDenied(
                 "reply_anchor_not_found",

@@ -4,6 +4,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
 import linecache
+import os
 from pathlib import Path
 import shlex
 import shutil
@@ -1859,3 +1860,39 @@ def test_a_wait_for_a_received_question_goes_on_when_the_seats_own_question_ends
     assert scoped() == (False, False)
     assert run(bus, "reply", "--from", "carol", "--to-id", first_question(bus, "alice").id, "-m", "a", "--quiet") == 0
     assert scoped()[0]  # nothing received is open now: the seat's own row decides
+
+
+def test_a_dashboard_answer_goes_to_the_asker_of_the_chosen_row(tmp_path):
+    """Alice and Bob ask Carol under one id; the answer typed on Alice's row went to Bob, the latest asker."""
+    bus = setup_four(tmp_path)
+    bus.set_role("carol", "lead")
+    alice = bus.send(sender="alice", recipient="carol", kind="question", body="A?", meta={"request_id": RID})
+    bus.send(sender="bob", recipient="carol", kind="question", body="B?", meta={"request_id": RID})
+    other = bus.send(sender="alice", recipient="carol", kind="question", body="C?", meta={"request_id": "q-other"})
+    to_dave = bus.send(sender="alice", recipient="dave", kind="question", body="D?", meta={"request_id": RID})
+    rows = web._derive_root_thread_sets(bus, bus.valid_messages(), ["alice", "bob", "carol", "dave"], None).active
+    chosen = next(r for r in rows if r["request_id"] == RID and r["opener"] == "alice")
+    assert chosen["question_id"] == alice.id
+
+    def answer(question_id):
+        before = len(bus.valid_messages())
+        intent = bus.write_intent("reply", {"to_request": RID, "to_id": question_id, "body": "answer"})
+        intents.drain_intents(bus, pid=123, max_per_tick=1)
+        return bus.read_intent(intent["intent_id"])["state"], [m.recipient for m in bus.valid_messages()[before:]]
+
+    assert answer(other.id) == ("denied", [])  # a question under another number
+    assert answer(to_dave.id) == ("denied", [])  # a question that was not sent to Carol
+    assert answer(chosen["question_id"]) == ("applied", ["alice"])
+
+
+def test_a_wait_edge_uses_the_waiters_own_row_when_another_seat_asked_it_under_the_same_id(tmp_path):
+    """Dave asks Alice, then Alice asks the group under the same id and waits: Dave's row for Alice came first."""
+    bus = setup_four(tmp_path)
+    bus.send(sender="dave", recipient="alice", kind="question", body="D?", meta={"request_id": RID})
+    broadcast(bus, "alice")
+    bus.write_waiting(
+        "alice",
+        {"pid": os.getpid(), "to_request": RID, "since": "2026-01-01T00:00:00Z", "deadline_epoch": time.time() + 60},
+    )
+    edges, _ = coordination_stall._wait_edges(bus, bus.valid_messages(), {}, now_epoch=time.time())
+    assert [(e.waiter, e.request_id, e.responders) for e in edges] == [("alice", RID, ("bob", "carol", "dave"))]

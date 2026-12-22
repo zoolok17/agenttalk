@@ -1254,6 +1254,8 @@ def _derive_root_thread_sets(
     question_openers: dict[tuple[str, str], Message] = {}  # (rid, sender) -> its first question (#1122)
     last_msgs: dict[str, Message] = {}
     verdicts: dict[str, str] = {}  # rid -> latest decision (0.58.0, §3b)
+    operator = store.operator_facing() or store.sole_lead()  # the dashboard answers as this seat
+    asked_operator: dict[tuple[str, str], str] = {}  # (rid, sender) -> its latest question to the operator (#1145)
     for m in msgs_sorted:
         rid = (m.meta or {}).get("request_id")
         if not (isinstance(rid, str) and rid):
@@ -1262,6 +1264,8 @@ def _derive_root_thread_sets(
             openers[rid] = m
         if m.kind == "question":
             question_openers.setdefault((rid, m.sender), m)
+            if m.recipient == operator:
+                asked_operator[(rid, m.sender)] = m.id
         last_msgs[rid] = m
         v = _thread_verdict(m)
         if v is not None:
@@ -1341,6 +1345,9 @@ def _derive_root_thread_sets(
         # meta.status only — never body. Omitted when the thread has no verdict.
         if rid in verdicts:
             d["verdict"] = verdicts[rid]
+        if sender and (rid, sender) in asked_operator:
+            # the composer sends it back, so the answer reaches this row's asker (#1145)
+            d["question_id"] = asked_operator[(rid, sender)]
         # active_review: emit ONLY when true (absent-not-null) — a non-terminal
         # review-request/proposal thread drives the dashed/animated graph edge.
         if d.get("opener_kind") in ("review-request", "proposal"):

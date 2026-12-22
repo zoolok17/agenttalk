@@ -129,6 +129,7 @@
     view: 'overview',
     selectedAgent: null,   // agent name
     sessionRid: null,      // thread request_id
+    sessionQuestion: null, // the chosen asker's question id, when one number has several askers (#1145)
     filter: 'active',      // active run by default; all history remains opt-in
     selectedRootId: initialRootId(),
     now: null,             // server-derived wall time; never the browser clock
@@ -939,6 +940,7 @@
     if (state.view === 'agent') state.view = 'overview';
     state.selectedAgent = null;
     state.sessionRid = null;
+    state.sessionQuestion = null;
     attentionData = null;
     leadChatData = null;
     leadChatPayloadHash = null;
@@ -1588,7 +1590,10 @@
   function go(view, opts) {
     state.view = view;
     if (opts && 'selectedAgent' in opts) state.selectedAgent = opts.selectedAgent;
-    if (opts && 'sessionRid' in opts) state.sessionRid = opts.sessionRid;
+    if (opts && 'sessionRid' in opts) {
+      state.sessionRid = opts.sessionRid;
+      state.sessionQuestion = opts.sessionQuestion || null;
+    }
     // Attention/thread data is view-scoped; refetch on entry.
     if (view === 'attention') fetchAttention();
     if (view === 'lead-chat') fetchLeadChat();
@@ -1602,7 +1607,7 @@
     renderChrome();
   }
   function openAgent(name) { go('agent', { selectedAgent: name }); }
-  function openThread(rid) { go('sessions', { sessionRid: rid }); }
+  function openThread(rid, qid) { go('sessions', { sessionRid: rid, sessionQuestion: qid }); }
 
   // ------------------------------------------------------------ chrome (top bar + sidebar)
   function renderChrome() {
@@ -3825,6 +3830,7 @@
           return;
         }
         payload = { to_request: state.sessionRid, body: body.value, reply_kind: 'message' };
+        if (state.sessionQuestion) payload.to_id = state.sessionQuestion;  // answers this row's asker
       } else if (m === 'broadcast') {
         payload = { audience: { kind: audienceKind.value }, subject: subject.value,
           body: body.value, message_kind: kind.value };
@@ -3944,7 +3950,7 @@
   }
 
   function sessionListRow(t) {
-    var sel = state.sessionRid === t.request_id;
+    var sel = state.sessionRid === t.request_id && state.sessionQuestion === (t.question_id || null);
     var row = el('div', 'tc-session-row' + (sel ? ' is-selected' : ''));
     var top = el('div', 'tc-session-row-head');
     top.appendChild(kindChip(t.opener_kind || t.kind));
@@ -3954,7 +3960,7 @@
     row.appendChild(top);
     row.appendChild(el('div', 'tc-session-subject', t.subject || t.request_id || ''));
     row.appendChild(el('div', 'tc-session-parts', threadParts(t)));
-    on(row, 'click', function () { openThread(t.request_id); });
+    on(row, 'click', function () { openThread(t.request_id, t.question_id); });
     return row;
   }
 
