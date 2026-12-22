@@ -136,3 +136,105 @@ def test_an_operator_question_stays_pending_when_the_liaison_asks_back(tmp_path,
     assert [row.operator_state for row in threads.pending_operator_questions(bus, bus.valid_messages())] == ["pending"]
     send(bus, "carol", "alice", "message")
     assert threads.pending_operator_questions(bus, bus.valid_messages()) == []
+
+
+# ------------------------------------------------- a close by hand that failed closed nothing (fix round 3)
+
+
+def _group_of_three(root, admitted: bool):
+    from test_owed_action_detection import _GroupOfThree  # the gated group question to beta, gamma and lead
+
+    three = _GroupOfThree(root)
+    if admitted:
+        three.gates["beta"].admit_or_finalize(three.records["beta"])
+    return three
+
+
+def _close(three) -> list[str]:
+    return ["--root", str(three.root), "ack", "--for", "beta", "--to-request", "b-back"]
+
+
+def _close_that_fails_after_its_record(three, monkeypatch) -> None:
+    """ack writes the gate's record, then cannot mark the thread closed: it exits 2 and says nothing was closed."""
+    from agenttalk import cli
+
+    with monkeypatch.context() as failing:
+        failing.setattr(Store, "_write_threadstate", lambda *args: (_ for _ in ()).throw(PermissionError(13, "in use")))
+        assert cli.main(_close(three)) == 2
+    assert not three.store.thread_closed("beta", "b-back")
+
+
+@pytest.mark.parametrize("admitted", [False, True], ids=["not-admitted", "admitted"])
+def test_a_failed_close_by_hand_does_not_finish_the_turn(tmp_path, monkeypatch, admitted):
+    """#1165: the record of a close counts only once the thread is closed. Before, the record of the failed run finished
+    beta's turn as closed by hand, although ack had said nothing was closed; the next run of ack does finish it."""
+    from agenttalk import cli
+    from agenttalk.wrapper.obligations import ResolverState
+
+    three = _group_of_three(tmp_path, admitted)
+    _close_that_fails_after_its_record(three, monkeypatch)
+    assert three.state("beta") != ResolverState.SATISFIED
+    assert cli.main(_close(three)) == 0
+    assert three.state("beta") == ResolverState.SATISFIED
+
+
+@pytest.mark.parametrize("admitted", [False, True], ids=["not-admitted", "admitted"])
+def test_after_a_failed_close_by_hand_an_answer_counts_as_with_no_close(tmp_path, monkeypatch, admitted):
+    """#1165, the reviewer's case: the close fails, beta answers, beta and gamma finish before any retry. Nothing was
+    closed, so the result is the one without any close: beta's turn ends on its own answer, which counts. Before, the
+    turn ended on the failed close, and the answer counted only as a message after that close."""
+    from test_owed_action_detection import _ledger
+
+    from agenttalk.wrapper.obligations import ResolverState
+
+    seen = {}
+    for attempted in (False, True):
+        three = _group_of_three(tmp_path / ("attempted" if attempted else "none"), admitted)
+        if attempted:
+            _close_that_fails_after_its_record(three, monkeypatch)
+        inbound = three.records["beta"]["id"]
+        sent = three.store.send(
+            sender="beta",
+            recipient="alpha",
+            kind="message",
+            body="the answer",
+            meta={"request_id": "b-back", "in_reply_to": inbound},
+        )
+        beta = three.state("beta")
+        if beta == ResolverState.SATISFIED:
+            three.finalize("beta")
+        three.answer("gamma")
+        three.finalize("gamma")
+        ledger = _ledger(three.gates["beta"])
+        turn = (
+            ledger["obligations"][ledger["inbound_index"][inbound]]
+            if admitted
+            else ledger["no_admission_claims"].get(inbound, {})
+        )
+        seen[attempted] = (three.group()["state"], beta, turn.get("terminal_evidence_id") == sent.id)
+    assert seen[True] == seen[False]
+    if not admitted:  # an admitted turn is answered through its dispatch, so the plain message finishes only this one
+        assert seen[True] == ("policy_satisfied", ResolverState.SATISFIED, True)
+
+
+def test_a_close_by_hand_run_again_after_the_group_closed_undoes_nothing(tmp_path, monkeypatch):
+    """#1165, the reviewer's second case: the group closed on beta's and gamma's answers; ack run again then closes
+    beta's thread and leaves the group as it is."""
+    from agenttalk import cli
+
+    three = _group_of_three(tmp_path, admitted=False)
+    _close_that_fails_after_its_record(three, monkeypatch)
+    three.store.send(
+        sender="beta",
+        recipient="alpha",
+        kind="message",
+        body="the answer",
+        meta={"request_id": "b-back", "in_reply_to": three.records["beta"]["id"]},
+    )
+    three.finalize("beta")
+    three.answer("gamma")
+    three.finalize("gamma")
+    assert three.group()["state"] == "policy_satisfied"
+    assert cli.main(_close(three)) == 0
+    assert three.store.thread_closed("beta", "b-back")
+    assert three.group()["state"] == "policy_satisfied"

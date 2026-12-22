@@ -19,9 +19,10 @@
   message does not count as a later answer. If the close cannot be recorded, for example because another program is
   busy with the message history, `ack` says so, closes nothing and exits with code 2; run it again. Before, it closed
   the thread anyway, and then a message sent before the close could count as an answer. The close is the run that
-  succeeds, so a message sent between a failed run and that run does not count as a later answer either.
-  The wrapper's saved record gets one new field: the messages that a close by hand could not read. Older versions
-  ignore it. The status is read from the response's own message file. If that file cannot be read at that moment, the
+  succeeds, so a message sent between a failed run and that run does not count as a later answer either. A run that
+  fails does not finish the member's turn: until a run succeeds, what the member sends counts as if it had not closed.
+  The wrapper's saved record of a close by hand gets two new fields: the messages it could not read, and a mark that
+  it counts only once the thread is closed. Older versions ignore both. The status is read from the response's own message file. If that file cannot be read at that moment, the
   response is not counted yet; it is counted when a member that
   still owes an answer is checked again, or when the asker next looks for the result or asks the group again. An
   older agenttalk process that keeps running next to the new one still counts the old way and can excuse a member too

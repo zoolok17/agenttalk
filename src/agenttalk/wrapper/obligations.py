@@ -2717,6 +2717,8 @@ class DetectionCommitGate:
             if transition in ("OBLIGATION_BLOCKED", "OBLIGATION_REOPENED"):
                 blocked_event = event if transition == "OBLIGATION_BLOCKED" else None
                 continue
+            if transition == "MANUAL_CLOSE" and not self._close_held(event):
+                continue  # recorded by an ack that then could not close the thread: nothing was closed (#1165)
             state = transition_states.get(transition)
             if state is not None:
                 return Resolution(
@@ -7208,12 +7210,21 @@ class DetectionCommitGate:
             status = (scan[0][0][0].meta or {}).get("status")
         return threads.answers_question(row.get("kind"), status)
 
-    @staticmethod
-    def _manual_close(ledger: dict, inbound_id: str) -> dict:
+    def _close_held(self, event: dict) -> bool:
+        """False for the record of a close by hand that was written before its thread was closed, while that thread is
+        still open: the ack failed after the record, so nothing was closed (#1165). Every other record holds."""
+        data = event.get("data") if isinstance(event.get("data"), dict) else {}
+        if data.get("requires_closed_thread") is not True:
+            return True
+        agent, request_id = data.get("agent"), data.get("request_id")
+        return isinstance(agent, str) and isinstance(request_id, str) and self.store.thread_closed(agent, request_id)
+
+    def _manual_close(self, ledger: dict, inbound_id: str) -> dict:
         """The event of the close by hand. Such a turn names only the question as its evidence (#1165)."""
         return next((
             event for event in reversed(ledger["transitions"])
             if event.get("transition") == "MANUAL_CLOSE" and event.get("source_id") == inbound_id
+            and self._close_held(event)
         ), {})
 
     def _finish(self, ledger: dict, admission: dict) -> dict:
@@ -9114,7 +9125,8 @@ def note_manual_close(
     """Canonicalize a no-message ACK/manual close for admitted generations. Returns the messages it could not read.
 
     ``thread_closed=False`` says the thread is still open: an earlier record of a close is then from a run that failed
-    before it closed the thread, so this run records its own close, and the newest record counts (#1165)."""
+    before it closed the thread, so this run records its own close, and the newest record counts. Such a record is
+    written before the thread is closed, so it counts only once the thread is closed (#1165)."""
     gate = DetectionCommitGate(
         store, agent, PolicySnapshot.inactive("append service"), fence="append-service",
     )
@@ -9139,9 +9151,7 @@ def note_manual_close(
         for inbound in inbounds:
             key_id = ledger["inbound_index"].get(inbound.id)
             admission = ledger["obligations"].get(key_id) if key_id else None
-            if isinstance(admission, dict) and admission.get("state") != "open" and (
-                thread_closed or admission.get("terminal_evidence_id") != inbound.id  # finished on a failed close
-            ):
+            if isinstance(admission, dict) and admission.get("state") != "open":
                 continue
             duplicate = thread_closed and any(
                 event.get("transition") == "MANUAL_CLOSE"
@@ -9166,6 +9176,7 @@ def note_manual_close(
                     "request_id": request_id,
                     "inbound_id": inbound.id,
                     "unread": unread,
+                    **({} if thread_closed else {"requires_closed_thread": True}),
                 },
             )
             changed = True

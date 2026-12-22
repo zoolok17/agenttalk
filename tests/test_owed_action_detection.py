@@ -3945,13 +3945,13 @@ def test_a_close_by_hand_that_stopped_after_its_record_is_finished_by_running_it
 
 
 @pytest.mark.parametrize("admitted", [False, True], ids=["not-admitted", "admitted"])
-@pytest.mark.parametrize("turn_ended", [False, True], ids=["turn-open", "turn-ended"])
 def test_a_message_sent_between_a_failed_close_and_its_retry_is_before_the_close(
-    tmp_path: Path, monkeypatch, admitted: bool, turn_ended: bool,
+    tmp_path: Path, monkeypatch, admitted: bool,
 ) -> None:
     """#1165: ack fails after the gate's record, so nothing is closed; beta then sends a message and runs ack again.
     The close is the run that closed the thread, so that message is from before it and does not count. Before, the
-    record of the failed run stayed the boundary, and the message counted. Also when beta's turn ended in between."""
+    record of the failed run stayed the boundary, and the message counted. (The failed run cannot end beta's turn:
+    see test_1165_answer_kinds.py.)"""
     three = _GroupOfThree(tmp_path)
     if admitted:
         three.gates["beta"].admit_or_finalize(three.records["beta"])
@@ -3960,13 +3960,10 @@ def test_a_message_sent_between_a_failed_close_and_its_retry_is_before_the_close
         failing.setattr(Store, "_write_threadstate", lambda *args: (_ for _ in ()).throw(PermissionError(13, "in use")))
         assert cli.main(close) == 2
     assert not three.store.thread_closed("beta", "b-back")
-    if turn_ended:
-        three.finalize("beta")
     meta = {"request_id": "b-back", "in_reply_to": three.records["beta"]["id"]}
     three.store.send(sender="beta", recipient="alpha", kind="message", body="before the close", meta=meta)
     assert cli.main(close) == 0
-    if not turn_ended:
-        three.finalize("beta")
+    three.finalize("beta")
     three.answer("gamma")
     three.finalize("gamma")
     assert obligations.requester_terminal_for(three.store, "b-back", "alpha") is None
