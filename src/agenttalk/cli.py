@@ -1634,10 +1634,10 @@ def _maybe_auto_compact(store: Store, *, now_epoch: float) -> None:
         # Keep the last completed run in the contents; mtime throttles attempts.
         stamp_path = store.state_dir / "compact.json"
         try:
-            last = stamp_path.stat().st_mtime
+            last = stamp_path.stat().st_mtime_ns
         except FileNotFoundError:
             last = 0
-        if last and 0 <= time.time() - last < float(cc["min_interval_seconds"]):
+        if last and 0 <= time.time_ns() - last < float(cc["min_interval_seconds"]) * 1e9:
             return
         keep_count = _keep_count_setting(cc["keep_count"])
         if keep_count is None:  # an unusable saved count keeps everything
@@ -2932,7 +2932,7 @@ def cmd_check(args: argparse.Namespace) -> int:
     executor-already-drained race that no inbox primitive can close).
     Read-only: no cursor, heartbeat, or threadstate writes. Computed
     ack-independently from the validated log (a local ack never masks
-    a rescind). Exit codes: 0 current, 3 superseded, 4 unknown rid.
+    a rescind). Exit codes: 0 current, 3 stop or unreadable history, 4 unknown rid.
     """
     store = _get_store(args)
     agent = _resolve_self(args.agent, roster=store.load_config().get("agents") or [])
@@ -2951,7 +2951,7 @@ def cmd_check(args: argparse.Namespace) -> int:
                           "advice": advice}) if args.json else
               f"unreadable history: {pc.line(str(error))}\n{advice}")
         return 3
-    failures = getattr(messages, "raw_scan", ((), ()))[1] if getattr(args, "epoch", False) else ()
+    failures = getattr(messages, "raw_scan", ((), ()))[1]
     unreadable = [str(path) for path, _, _ in failures]
     if unreadable:
         print(json.dumps({"request_id": rid, "state": "unreadable", "rescind": None, "files": unreadable,
@@ -19931,9 +19931,12 @@ def build_parser() -> argparse.ArgumentParser:
     pchk = sub.add_parser(
         "check",
         help="Pre-action currentness gate: is this request still current? "
-             "Prints current|superseded|unknown; exit 0/3/4. Run it "
+             "Prints current|superseded|unknown|unreadable; exit 0/3/4. Run it "
              "immediately before any irreversible action tied to a request "
-             "— exit 3 is a hard stop. Read-only; a local ack never masks "
+             "— exit 3 is a hard stop when a message file cannot be read or is not well-formed, "
+             "even for an unknown request. A file rejected only for its team, signature or unknown kind "
+             "does not stop check yet (#1156); run doctor. "
+             "Read-only; a local ack never masks "
              "a rescind.",
     )
     pchk.add_argument("--for", dest="agent",
@@ -19942,7 +19945,7 @@ def build_parser() -> argparse.ArgumentParser:
                       help="request_id to check.")
     pchk.add_argument("--epoch", action="store_true",
                       help="Also check the global epoch (#19): exit 3 if the "
-                           "request predates the latest barrier or message history is unreadable or invalid (stale / "
+                           "request predates the latest barrier (stale / "
                            "previous-epoch / pre-epoch). Run before irreversible "
                            "actions after an epoch boundary.")
     pchk.add_argument("--gates", action="store_true",

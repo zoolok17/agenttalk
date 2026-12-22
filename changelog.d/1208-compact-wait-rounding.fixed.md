@@ -1,0 +1,1 @@
+- **On Windows, automatic cleanup no longer runs twice because the clock and the file round the same time differently.** With Python 3.10 to 3.12, a tiny rounding difference could make the last attempt look as if it happened in the future, so cleanup skipped the wait and ran a second time. You do not need to do anything.

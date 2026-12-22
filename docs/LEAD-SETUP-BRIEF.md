@@ -1871,11 +1871,12 @@ lessons before work). State these yourself as well:
   request is still current; 3 means stop (it was withdrawn or is out of date, message
   history is unreadable or invalid, or a gate says HOLD); 4 means the request is unknown,
   so stop and find out why.
+  A message file anywhere that cannot be read or is not a well-formed message stops `check` with exit 3, even for an unknown request ID and without `--epoch`. A file rejected only for its team, signature or unknown kind does not stop `check` yet (#1156); run `agenttalk doctor`.
   **`check` only shows that the request is current.** It does not read the review: a
   rejected review still prints `current`, so read the final review's own reply yourself,
   and merge only if it says `approved` (and verdict `GO`, if the request was tagged).
   `agenttalk check --help` explains that `--epoch` exits 3 for a request older than the
-  latest barrier or unreadable or invalid message history, and `--gates` exits 3 for HOLD.
+  latest barrier, and `--gates` exits 3 for HOLD.
   The check also exits 0 for a current request, 3 for a withdrawn request and 4 for an unknown one.
   Check the id of the **final review** of the change you are about to merge (step 11).
 
