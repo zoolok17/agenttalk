@@ -22411,6 +22411,7 @@ def console_main(argv: list[str] | None = None) -> int:
     and leaves no state behind on working streams. It also handles failed
     standard-stream flushes for wrap before shutdown can replace its exit code.
     """
+    _PUBLISH_WARNING_UNWRITTEN[0] = False  # only this run's own publish counts, not an earlier embedded call
     try:
         return main(argv)
     except SystemExit:

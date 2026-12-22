@@ -257,3 +257,29 @@ def test_an_unwritten_warning_leaves_the_next_command_working(store, no_git, mon
     assert cli.main(["--root", str(store.root), "lane", "status"]) == 2
     assert "lanes.json" in capsys.readouterr().err
     assert path.read_text(encoding="utf-8") == "{bad"
+
+
+def test_an_earlier_embedded_warning_does_not_close_a_later_commands_stderr(store, no_git, monkeypatch):
+    """The reviewer's case: a failed warning in an embedded main() call must not reach a later console_main's exit."""
+
+    class Broken:
+        closed = False
+
+        def write(self, text):
+            raise OSError("the warning could not be written")
+
+        def flush(self):
+            raise OSError("cannot flush")
+
+        def close(self):
+            self.closed = True
+
+    with monkeypatch.context() as broken:
+        broken.setattr(sys, "stderr", Broken())
+        assert publish(store, *LESSON) == 0
+    later = Broken()
+    monkeypatch.setattr(sys, "stderr", later)
+    monkeypatch.setattr(cli, "main", lambda argv=None: 2)
+    assert cli.console_main(["--root", str(store.root), "lane", "status"]) == 2
+    assert not later.closed
+
