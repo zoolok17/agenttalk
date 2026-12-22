@@ -2973,7 +2973,8 @@ def _web_needs_operator(store: Store, for_agent: str) -> list[dict]:
     """Pending operator questions from the shared reader, each
     as {request_id, subject, sender, age_seconds, meta, prompt_excerpt}. Parity
     with the CLI's ``_needs_operator_items``: an escalation is an opener carrying
-    ``meta.needs_operator == "true"`` whose derived thread is still
+    ``meta.needs_operator`` (read by ``threads.is_operator_question``: the boolean
+    or the text "true" in any letter case) whose derived thread is still
     ``operator_state == "pending"``. Envelope-first: opener meta feeds the
     fail-safe parser, while ``prompt_excerpt`` is a bounded body excerpt used
     only by action-enabled Attention cards."""
@@ -2986,7 +2987,7 @@ def _web_needs_operator(store: Store, for_agent: str) -> list[dict]:
     opener_prompt: dict[str, str] = {}
     for m in msgs_sorted:
         rid = (m.meta or {}).get("request_id")
-        if rid and (m.meta or {}).get("needs_operator") == "true" and rid not in opener_meta:
+        if rid and th.is_operator_question(m.meta) and rid not in opener_meta:
             opener_meta[rid] = m.meta or {}
             opener_sender[rid] = m.sender
             opener_prompt[rid] = _attention_prompt_excerpt(m.body or "")
@@ -4082,7 +4083,7 @@ def _lead_chat_messages(
                 isinstance((m.meta or {}).get("request_id"), str)
                 and str((m.meta or {}).get("request_id")).startswith("esc-")
                 and (
-                    (m.meta or {}).get("needs_operator") == "true"
+                    th.is_operator_question(m.meta)
                     or (m.meta or {}).get("operator_answer") == "true"
                 )
             )
