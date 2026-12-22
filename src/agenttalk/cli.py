@@ -9055,8 +9055,8 @@ def _cmd_lane(args: argparse.Namespace) -> int:
         data = lane_mod.load_lanes(store)
         # What THIS run found, by row. The annotation goes on the copies that are printed, never on a stored row, and
         # a `checkout_path_error` key a row already carries (`load_lanes` keeps extra fields, so a hand edit can leave
-        # one) is just data: it is never read back as a finding, so it cannot relabel a healthy row or hide its real
-        # diagnosis.
+        # one) is never read back as a finding, so it cannot relabel a healthy row or hide its real diagnosis, and it
+        # is left out of what is printed: the field always means the error of this run (#778).
         found: dict[int, str] = {}
         damaged = []
         for lane_id, row in (data.get("lanes") or {}).items():
@@ -9083,9 +9083,10 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                     unfinishable[id(lane)] = (state, f"{state_detail} ({_LANE_CANNOT_COMPLETE_REPORT})")
 
         def shown(row: dict) -> dict:
+            view = {name: value for name, value in row.items() if name != "checkout_path_error"}
             if id(row) in found and id(row) not in unfinishable:
-                return {**row, "checkout_path_error": found[id(row)]}
-            return row
+                view["checkout_path_error"] = found[id(row)]
+            return view
 
         # #834: the text names each lane by its registry key, and marks a record whose inside id is not that key.
         active_items = [(key, shown(row)) for key, row in lane_mod.active_lane_items(data)]
