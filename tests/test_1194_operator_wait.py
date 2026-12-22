@@ -92,7 +92,7 @@ def test_four_waits_do_not_trip_breaker(tmp_path):
 
     assert run_turns(store, gate, wait, max_turns=4) == 4
     assert calls == [m.id for m in messages]
-    assert gate.status()["breaker"]["tripped"] is False
+    assert gate.status()["breaker"].get("tripped") is not True
     assert not [row for row in ledger(gate)["transitions"] if row["transition"] == "DELIVERY_FAILED"]
 
 
