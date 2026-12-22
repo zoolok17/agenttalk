@@ -606,11 +606,11 @@ def test_a_member_who_never_got_a_copy_is_still_asked(team, run, kind):
 
 @pytest.mark.parametrize("kind", OTHER_KINDS)
 def test_both_members_of_two_separate_sends_are_not_asked_again(team, run, kind):
-    """`check` knows this id only as the request to beta, who got it first, and tells alpha "unknown"."""
+    """Both recipients see the withdrawn request as superseded, including the later recipient."""
     for seat in ("beta", "alpha"):
         _ok(run(*_direct(kind, to=seat)))
     _ok(run(*RESCIND))
-    assert (_check(run, "beta"), _check(run, "alpha")) == (3, 4)
+    assert (_check(run, "beta"), _check(run, "alpha")) == (3, 3)
     before = _ids(team)
     for seat in ("beta", "alpha"):
         assert run(*_direct(kind, to=seat))[0] == 3
