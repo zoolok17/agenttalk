@@ -1,5 +1,13 @@
-- **A cancelled request can no longer be sent again under its old request id (#1104).** A request id links a request to its answers. Before, the send looked successful, but the answer was refused. Now nothing is sent: use a new request id.
+- **A cancelled request number can no longer be reused for work that could not be answered (#1104).** A request number links a request to its answers. Before, such a task could arrive but its answer was refused. Now it is not delivered.
 
-  A task is refused if the member's answer would be. A question, review request or proposal is refused when that member already got a cancelled request from you under that id. Someone who never got a copy can still receive it. Cancelled question and proposal broadcasts cannot be resumed. A broadcast reusing a cancelled one-member task's id is still sent, but that member's answer is refused. A cancellation made just as a send starts may not stop it. Broadcasting a question now slows as messages pile up.
+  What to do: use a new request number; the text can stay the same.
 
-  For scripts: refusal or cancellation exits 3 (a part-sent, cancelled broadcast used to exit 5). A work-tag refusal before any copy exits 2; other sending failures exit 5.
+  Special cases:
+  - Your cancellation covers everyone who got your earlier task, question, review request or proposal, across kinds.
+  - Other senders, and first-time recipients, can normally reuse the number. A first direct task is still refused if its answer would be.
+  - A cancellation made just as a send starts may miss it; later, it stops copies not yet published.
+  - A new broadcast without work tags can reuse a cancelled direct task's number, but that member cannot answer it.
+  - No cancelled broadcast can use `--resume`.
+  - If the settings cannot be read, a copy may be refused. Questions to a group take longer on large stores.
+
+  For scripts: a send blocked by cancellation exits 3, even before the first copy. A broadcast cancelled partway lists who received or missed it, and exits 3 instead of 5. A work-tag conflict before delivery exits 2. Other failures while delivering broadcast copies exit 5.
