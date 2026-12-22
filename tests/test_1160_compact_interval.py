@@ -3,6 +3,8 @@
 import json
 import os
 import time
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -221,19 +223,18 @@ def test_future_stamp_does_not_prevent_auto_compact(damaged_store, capsys):
 
 
 def test_wait_holds_when_clock_and_stamp_are_the_same_instant(damaged_store, monkeypatch):
-    # Floats built from one instant can differ by a fraction of a microsecond, stamp above clock.
+    # One instant, rounded two ways: the file's float reading lands just above the clock's.
+    # Both readings are fixed here, so neither the disk nor this Python's rounding decides them.
     store, _ = damaged_store
-    store.write_compact_stamp({})
     stamp = store.state_dir / "compact.json"
-    for instant in range(1_700_000_000_000_000_000, 1_700_000_000_000_100_000, 100):
-        os.utime(stamp, ns=(instant, instant))
-        if stamp.stat().st_mtime > instant / 1e9:
-            break
-    assert stamp.stat().st_mtime_ns == instant and stamp.stat().st_mtime > instant / 1e9
+    instant = 1_700_000_000_000_000_600
+    reading = SimpleNamespace(st_mtime=1700000000.0000007, st_mtime_ns=instant)
+    real_stat = Path.stat
     calls = []
     idle = {"reason": None, "archived": []}
     monkeypatch.setattr(cli, "_run_compaction", lambda *args, **kwargs: calls.append(1) or idle)
-    monkeypatch.setattr(cli.time, "time", lambda: instant / 1e9)
+    monkeypatch.setattr(Path, "stat", lambda path, **kw: reading if path == stamp else real_stat(path, **kw))
+    monkeypatch.setattr(cli.time, "time", lambda: 1700000000.0000005)
     monkeypatch.setattr(cli.time, "time_ns", lambda: instant)
-    cli._maybe_auto_compact(store, now_epoch=instant / 1e9)
+    cli._maybe_auto_compact(store, now_epoch=1700000000.0000005)
     assert calls == []
