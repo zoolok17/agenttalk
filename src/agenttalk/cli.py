@@ -22375,15 +22375,15 @@ def console_main(argv: list[str] | None = None) -> int:
     An embedder that imports this module and calls main([...]) directly
     never calls this function at all - main()'s own contract (propagate an
     unexpected exception's ORIGINAL type, uncaught) is exactly what such a
-    caller gets, unchanged. This function exists ONLY to add one thing a
-    real top-level process needs that an embedder must never be given:
+    caller gets, unchanged. This function adds behavior a real top-level
+    process needs that an embedder must never be given:
     when an unexpected exception is genuinely uncaught, print it through
     the same bounded mechanism a supervised wrapper's own crash traceback
     already uses, instead of letting Python's default printer write an
     unbounded second copy to whatever raw stream is current by the time
     nothing is left to catch it. It installs no hook, replaces no stream,
-    and leaves no state behind - the one call it makes beyond main() itself
-    is a single, self-contained, best-effort write.
+    and leaves no state behind on working streams. It also handles failed
+    standard-stream flushes for wrap before shutdown can replace its exit code.
     """
     try:
         return main(argv)
@@ -22394,6 +22394,19 @@ def console_main(argv: list[str] | None = None) -> int:
 
         print_bounded_uncaught_exception()
         return 1
+    finally:
+        call_argv = argv if argv is not None else sys.argv[1:]
+        if "wrap" in call_argv and _resolves_to_cmd_wrap(call_argv):
+            for stream in (sys.stdout, sys.stderr):
+                if stream is None:
+                    continue
+                try:
+                    stream.flush()
+                except (OSError, ValueError):
+                    # Closing prevents shutdown retrying buffered bytes and replacing
+                    # the exit status with 120.
+                    with contextlib.suppress(OSError, ValueError):
+                        stream.close()
 
 
 if __name__ == "__main__":
