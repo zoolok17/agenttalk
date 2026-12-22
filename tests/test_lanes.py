@@ -8000,6 +8000,8 @@ def test_786_unregistered_setup_with_lstat_error_keeps_branch_and_folder(tmp_pat
 
 @pytest.mark.parametrize("relative_root", [False, True], ids=["absolute-root", "relative-root"])
 def test_786_timed_out_add_keeps_hook_work_and_branch_with_recovery_steps(tmp_path, capsys, monkeypatch, relative_root):
+    import time
+
     root, base = _repo(tmp_path)
     lane_id = "slow-hook"
     cwd = root / "subfolder"
@@ -8034,6 +8036,20 @@ def test_786_timed_out_add_keeps_hook_work_and_branch_with_recovery_steps(tmp_pa
             mutations.append(argv)
         return real_write(git_root, argv, **kwargs)
 
+    real_communicate = subprocess.Popen.communicate
+
+    def limit_starts_after_hook_wrote(proc, input=None, timeout=None):  # noqa: ANN001
+        # On a slow machine 1 second can end before Git reaches the hook, so the add's limit starts only once
+        # the hook's file is complete. A Git that hangs before that is still cut off, after 60 seconds more.
+        if timeout == 1.0 and "worktree" in proc.args:
+            written, give_up = planned[0] / "hook-work.txt", time.monotonic() + 60
+            while proc.poll() is None and time.monotonic() < give_up:
+                if written.is_file() and written.read_bytes().endswith(b"\n"):
+                    break
+                time.sleep(0.05)
+        return real_communicate(proc, input=input, timeout=timeout)
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", limit_starts_after_hook_wrote)
     monkeypatch.setattr(cli, "_git_write", short_add)
     monkeypatch.setattr(cli.pc, "cmds", capture)
     args = _786_assign_args(root, base, lane_id)
