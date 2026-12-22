@@ -788,15 +788,17 @@ def reply_anchor(messages: list[Message], agent: str, request_id: str, *, kind: 
     broadcasters = {
         m.sender for m in group if m.kind == "question" and ((m.meta or {}).get("broadcast_id") or m.recipient == agent)
     }
+    work_opener = None
     if len(broadcasters) > 1:
         work = [m for m in matches if m.kind == RESPONSE_TO_OPENER.get(kind)]
         if work:
-            return work[-1]
-        received = [m for m in matches if m.kind == "question" and m.sender in broadcasters]
-        if received:
-            sender = received[-1].sender
-            return next(m for m in reversed(matches) if m.sender == sender)
-    opener = next((m for m in group if m.kind in OPENER_KINDS), None)
+            work_opener = work[-1]
+        else:
+            received = [m for m in matches if m.kind == "question" and m.sender in broadcasters]
+            if received:
+                sender = received[-1].sender
+                return next(m for m in reversed(matches) if m.sender == sender)
+    opener = work_opener or next((m for m in group if m.kind in OPENER_KINDS), None)
     if opener is None:
         return fallback
     if _find_superseding_rescind(group, opener.sender, opener.id) is not None:

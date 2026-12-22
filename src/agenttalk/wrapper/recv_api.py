@@ -68,10 +68,12 @@ def _terminal_state(store, agent: str, rid: str, messages=None) -> tuple[bool, b
         store.valid_messages() if messages is None else messages, agent=agent,
         cursor=store.cursor(agent), closed_rids=closed_rids,
     )
-    for t in rows:
-        if t.request_id == rid:
-            return (t.state in ("closed", "closed-superseded"),
-                    t.state == "closed-superseded")
+    matching = [t for t in rows if t.request_id == rid]
+    own = next((t for t in matching if t.opener_sender == agent), None)
+    if own or matching:
+        t = own or matching[0]
+        return (t.state in ("closed", "closed-superseded"),
+                t.state == "closed-superseded")
     return (False, False)
 
 

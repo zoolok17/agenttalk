@@ -13349,7 +13349,8 @@ def cmd_sync(args: argparse.Namespace) -> int:
     _owe = {"owed-inbound": "you", "reply-waiting": "read", "open-outbound": "peer"}
 
     def _reply(t) -> str:
-        question = th.latest_question(by_rid[t.request_id], agent, t.request_id, t.opener_sender)
+        question = (th.latest_question(by_rid[t.request_id], agent, t.request_id, t.opener_sender)
+                    if t.opener_kind == "question" else None)
         if question is None:
             return pc.cmd("agenttalk reply --to-request {r}", r=t.request_id, lookup=_THREAD_LOOKUP)
         return pc.cmd("agenttalk reply --to-id {m}", m=question.id, lookup=_THREAD_LOOKUP)
