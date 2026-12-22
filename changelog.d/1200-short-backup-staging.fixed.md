@@ -7,9 +7,13 @@
   The short test file that checks whether a backup can use hard links (a second name for the same file, which saves
   space) was 47 characters long. A backup folder that was too deep for that test made the backup copy every file
   without saying so. Its name is now short too, so on such a folder backups keep using hard links. The length of
-  the store's own folder never counted: the backup folder is named after a fixed-length code made from it. One
-  limit remains: when two backups of the same store start in the same thousandth of a second, the second one gets
-  9 more characters in its name, and a backup that only just fits could then hold files too long to open. Nothing to
+  the store's own folder never counted: the backup folder is named after a fixed-length code made from it.
+  When two backups of the same store start in the same thousandth of a second, the second one cannot take the
+  first one's name. Before this, it got 9 more characters added to its name, so a backup that only just fit could be
+  finished with files too long to open. Now, it is named after the next thousandth of a second that is still free, a
+  name just as long, so it fits wherever the first one fits; its saved list of files keeps the real time. Nothing to
   do. Technical details: `recovery._make_staging_dir` names the staging folder `.tmp-` plus random hex, cut to the
   length of the timestamp name (20 characters, 56 random bits), and draws again up to 5 times if that name is taken;
-  the hard-link probe is now `.link-probe`; the rename into place and the fence checks are unchanged.
+  `recovery._free_final_dir` picks the next free millisecond for a taken final name, up to 1000 of them, and refuses
+  the backup after that; the hard-link probe is now `.link-probe`; the rename into place and the fence checks are
+  unchanged.

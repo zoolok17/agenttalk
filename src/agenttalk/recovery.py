@@ -78,7 +78,7 @@ import shutil
 import time
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import _atomic
@@ -357,6 +357,21 @@ def _make_staging_dir(project_dir: Path, length: int) -> Path:
     raise FileExistsError(f"{_STAGING_ATTEMPTS} random staging folder names were all taken in {project_dir}")
 
 
+_FINAL_NAME_ATTEMPTS = 1000  # one second of later milliseconds
+
+
+def _free_final_dir(project_dir: Path, now: datetime) -> Path:
+    """The finished backup's folder when its timestamp name is taken (two backups of one store in the same millisecond):
+    the next free millisecond. It never overwrites a prior backup, and the name stays exactly as long as the one the
+    staging folder was measured against, so a backup that fit while copying fits when published (#1200). The manifest
+    keeps the real time."""
+    for step in range(1, _FINAL_NAME_ATTEMPTS + 1):
+        candidate = project_dir / _timestamp_dirname(now + timedelta(milliseconds=step))
+        if not candidate.exists():
+            return candidate
+    raise FileExistsError(f"{_FINAL_NAME_ATTEMPTS} later backup folder names were all taken in {project_dir}")
+
+
 def create_backup(store, *, dest_root: Path | None = None,
                   now: datetime | None = None) -> BackupResult:
     """Write a verified out-of-tree snapshot of ``store`` and return its
@@ -443,9 +458,7 @@ def create_backup(store, *, dest_root: Path | None = None,
 
         final_dir = project_dir / final_name
         if final_dir.exists():
-            # Timestamp collision (sub-millisecond, extremely unlikely) -
-            # never silently overwrite a prior backup.
-            final_dir = project_dir / f"{final_name}-{uuid.uuid4().hex[:8]}"
+            final_dir = _free_final_dir(project_dir, now)  # never silently overwrite a prior backup
         os.replace(staging, final_dir)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
