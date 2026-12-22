@@ -19,6 +19,10 @@ updates:
     labels:
       - dependencies
       - ci
+    groups:
+      codeql:
+        patterns:
+          - 'github/codeql-action*'
 
   # We have no runtime deps and only a small `[dev]` / `[security]`
   # extras set. Dependabot will surface security-only updates here

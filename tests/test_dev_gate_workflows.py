@@ -315,14 +315,187 @@ def test_the_real_browser_permission_is_set_only_on_github_hosted_machines() -> 
         assert runs_on in ("${{ matrix.os.runner }}", "windows-latest"), runs_on
 
 
+# The client-reference job is pinned too: only its two corrected advice sentences may change.
+_EXPECTED_CLIENT_JOB = (
+    '  client-reference-tripwire:\n' '    name: client-reference-tripwire\n' '    runs-on: ubuntu-latest\n'
+    '    # Only a push or PR event has a meaningful base..head pair to diff; a\n'
+    '    # scheduled/manual run has neither, so it is N/A rather than a false\n'
+    '    # "checked, found nothing" pass - never claim a run that did not happen.\n'
+    "    if: github.event_name == 'push' || github.event_name == 'pull_request'\n" '    permissions:\n'
+    '      contents: read\n' '    steps:\n'
+    '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1\n' '        with:\n'
+    '          fetch-depth: 0\n' '          persist-credentials: false\n'
+    '      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0\n' '        with:\n'
+    "          python-version: '3.12'\n" '      - name: Check added lines for denylisted client references\n'
+    '        env:\n' '          AGENTTALK_TRIPWIRE_SALT: ${{ secrets.AGENTTALK_TRIPWIRE_SALT }}\n'
+    "          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.s"
+    'ha || github.event.before }}\n'
+    "          HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.s"
+    'ha || github.sha }}\n'
+    "          IS_FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head"
+    '.repo.fork == true }}\n' '        run: |\n' '          set +e\n'
+    '          python scripts/client_reference_tripwire.py check-diff "$BASE_SHA" "$HEAD_SHA" --repo' ' .\n'
+    '          status=$?\n' '          set -e\n' '          case "$status" in\n' '            0)\n'
+    '              echo "client-reference-tripwire: clean."\n' '              ;;\n' '            1)\n'
+    '              echo "::error::client-reference-tripwire: denylisted content detected in added li'
+    'nes - see the step output above for file/line; this blocks the merge."\n' '              exit 1\n'
+    '              ;;\n' '            2)\n' '              if [ "$IS_FORK_PR" = "true" ]; then\n'
+    '                echo "::error::client-reference-tripwire: HOLD - the salt secret is not exposed'
+    " to fork-PR runs (GitHub's own security model). This check did NOT run and cannot be treated as"
+    ' a pass. Before merging, a maintainer with repo secret access must push this exact commit to a '
+    'branch in this repository and open a pull request from that branch into master; that pull-reque'
+    'st run is the one that runs this job (a manual workflow_dispatch run or a push to a branch othe'
+    'r than master skips it)."\n' '              else\n'
+    '                echo "::error::client-reference-tripwire: HOLD - the salt secret is unavailable'
+    ' in this run (AGENTTALK_TRIPWIRE_SALT is unset). This check did NOT run and cannot be treated a'
+    's a pass. Provision the repo secret before merging."\n' '              fi\n' '              exit 1\n'
+    '              ;;\n' '            *)\n'
+    '              echo "::error::client-reference-tripwire: unexpected exit status $status - treati'
+    'ng as a HOLD, not a pass."\n' '              exit 1\n' '              ;;\n' '          esac\n'
+    '      - name: Check the full tracked tree for denylisted client references\n' '        env:\n'
+    '          AGENTTALK_TRIPWIRE_SALT: ${{ secrets.AGENTTALK_TRIPWIRE_SALT }}\n'
+    "          IS_FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head"
+    '.repo.fork == true }}\n' '        run: |\n' '          set +e\n'
+    '          python scripts/client_reference_tripwire.py check-tree --repo .\n' '          status=$?\n'
+    '          set -e\n' '          case "$status" in\n' '            0)\n'
+    '              echo "client-reference-tripwire (full tree): clean."\n' '              ;;\n' '            1)\n'
+    '              echo "::error::client-reference-tripwire (full tree): denylisted content detected'
+    ' in tracked files - see the step output above for file/line; this blocks the merge."\n' '              exit 1\n'
+    '              ;;\n' '            2)\n' '              if [ "$IS_FORK_PR" = "true" ]; then\n'
+    '                echo "::error::client-reference-tripwire (full tree): HOLD - the salt secret is'
+    " not exposed to fork-PR runs (GitHub's own security model). This check did NOT run and cannot b"
+    'e treated as a pass. Before merging, a maintainer with repo secret access must push this exact '
+    'commit to a branch in this repository and open a pull request from that branch into master; tha'
+    't pull-request run is the one that runs this job (a manual workflow_dispatch run or a push to a'
+    ' branch other than master skips it)."\n' '              else\n'
+    '                echo "::error::client-reference-tripwire (full tree): HOLD - the salt secret is'
+    ' unavailable in this run (AGENTTALK_TRIPWIRE_SALT is unset). This check did NOT run and cannot '
+    'be treated as a pass. Provision the repo secret before merging."\n' '              fi\n' '              exit 1\n'
+    '              ;;\n' '            *)\n'
+    '              echo "::error::client-reference-tripwire (full tree): unexpected exit status $sta'
+    'tus - treating as a HOLD, not a pass."\n' '              exit 1\n' '              ;;\n' '          esac\n'
+)
+_EXPECTED_CODEQL_JOB = (
+    '  codeql:\n' '    name: codeql (security-extended)\n' '    runs-on: ubuntu-latest\n' '    permissions:\n'
+    '      security-events: write\n' '      actions: read\n' '      contents: read\n' '    steps:\n'
+    '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1\n' '        with:\n'
+    '          persist-credentials: false\n' '      - uses: github/codeql-action/init@<pin>  # <version>\n'
+    '        with:\n' '          languages: python\n' '          queries: security-extended\n'
+    '      - uses: github/codeql-action/analyze@<pin>  # <version>\n' '\n'
+)
+_OLD_TRIPWIRE_ADVICE = (
+    'A maintainer with repo secret access must re-run this job (workflow_dispatch, or by pulling the'
+    ' branch into a same-repo branch) before merging.'
+)
+_CODEQL_USE = re.compile(
+    r"(?m)^(      - uses: github/codeql-action/(init|analyze))@([0-9a-f]{40})  # v(\d+)\.(\d+)\.(\d+)$"
+)
+
+
+def _codeql_problems(workflow: str) -> list[str]:
+    text = workflow.replace("\r\n", "\n")
+    problems = []
+    top = re.findall(r"(?m)^([a-zA-Z][\w-]*):", text)
+    if top != ["name", "on", "concurrency", "permissions", "jobs"]:
+        problems.append("top-level keys")
+    prefix, sep, jobs = text.partition("\njobs:\n")
+    if not sep:
+        return problems + ["missing jobs"]
+    on = re.search(r"(?ms)^on:\n.*?(?=^#|^[a-zA-Z][\w-]*:)", prefix)
+    expected_on = ("on:\n  push:\n    branches: [master]\n  pull_request:\n    branches: [master]\n"
+                   "  schedule:\n    - cron: '17 9 * * 1'\n  workflow_dispatch:\n\n")
+    if not on or on.group() != expected_on:
+        problems.append("triggers")
+    permissions = re.search(r"(?ms)^permissions:\n.*?(?=^[a-zA-Z][\w-]*:|\Z)", prefix)
+    permission_text = re.sub(r"(?m)^#.*(?:\n|\Z)", "", permissions.group()).strip() if permissions else ""
+    if permission_text != "permissions:\n  contents: read":
+        problems.append("workflow permissions")
+    # Workflow shell bodies can contain '*' case arms; check only YAML outside those pinned bodies.
+    yaml_lines = "\n".join(line.split("#", 1)[0] for line in prefix.splitlines())
+    if re.search(r"(?m)^---\s*$|<<\s*:|(?:^|[\s\[,{])(?:&|\*)[\w-]+", yaml_lines):
+        problems.append("YAML anchors, aliases, merges or documents")
+    blocks = list(re.finditer(r"(?ms)^  ([\w-]+):\n.*?(?=^  [\w-]+:\n|\Z)", jobs))
+    if [m.group(1) for m in blocks] != ["codeql", "client-reference-tripwire"]:
+        return problems + ["jobs"]
+    codeql = blocks[0].group()
+    uses = list(_CODEQL_USE.finditer(codeql))
+    if ([m.group(2) for m in uses] != ["init", "analyze"] or
+            any(int(m.group(4)) < 4 for m in uses) or
+            len({m.group(3, 4, 5, 6) for m in uses}) != 1):
+        problems.append("CodeQL pins")
+    normalized = _CODEQL_USE.sub(r"\1@<pin>  # <version>", codeql)
+    if normalized != _EXPECTED_CODEQL_JOB:
+        problems.append("CodeQL structure")
+    if blocks[1].group() != _EXPECTED_CLIENT_JOB:
+        problems.append("client-reference structure or advice")
+    return problems
+
+
 def test_security_workflow_contains_only_declared_codeql_exception() -> None:
     workflow = Path(".github/workflows/security.yml").read_text(encoding="utf-8")
+    assert not _codeql_problems(workflow)
+    assert workflow.count("a manual workflow_dispatch run or a push to a branch other than master skips it") == 2
+    assert workflow.count("open a pull request from that branch into master") == 2
 
-    assert "  codeql:" in workflow
-    for migrated_job in ("  ruff:", "  bandit:", "  pip-audit:", "  gitleaks:", "  semgrep:", "  zizmor:"):
-        assert migrated_job not in workflow
-    assert "github/codeql-action/init@78ed0c7291d93e40c51b085850dc669a4c3ab73b" in workflow
-    assert "github/codeql-action/analyze@78ed0c7291d93e40c51b085850dc669a4c3ab73b" in workflow
+
+@pytest.mark.parametrize("damage", [
+    "init-if", "analyze-if", "job-if", "continue", "skip", "upload-never", "upload-false", "category",
+    "config", "tools", "env", "permissions", "trigger", "different-pin", "tag", "short-version", "anchor",
+    "language", "old-advice", "recommend-dispatch", "extra-job", "extra-document", "workflow-permissions",
+    "extra-top-key", "old-major", "different-version", "alias", "merge", "ignored-path",
+])
+def test_security_workflow_rejects_harmful_edits(damage: str) -> None:
+    text = Path(".github/workflows/security.yml").read_text(encoding="utf-8").replace("\r\n", "\n")
+    replacements = {
+        "job-if": ("  codeql:\n", "  codeql:\n    if: false\n"),
+        "continue": ("    runs-on: ubuntu-latest\n", "    continue-on-error: true\n    runs-on: ubuntu-latest\n"),
+        "skip": ("          queries: security-extended\n", "          queries: security-extended\n"
+                 "          skip-queries: true\n"),
+        "config": ("          languages: python\n", "          config-file: bad.yml\n          languages: python\n"),
+        "tools": ("          languages: python\n", "          tools: latest\n          languages: python\n"),
+        "env": ("  codeql:\n", "  codeql:\n    env: {CODEQL_SKIP: true}\n"),
+        "permissions": ("      security-events: write", "      security-events: read"),
+        "workflow-permissions": ("permissions:\n  contents: read", "permissions:\n  contents: write"),
+        "extra-top-key": ("jobs:\n", "unexpected: true\njobs:\n"),
+        "trigger": ("  pull_request:\n    branches: [master]\n", ""),
+        "short-version": ("  # v4.39.7", "  # v4"),
+        "different-version": ("  # v4.39.7", "  # v4.39.8"),
+        "anchor": ("concurrency:\n", "concurrency: &settings\n"),
+        "alias": ("concurrency:\n", "concurrency: *settings\n"),
+        "merge": ("concurrency:\n", "concurrency:\n  <<: *settings\n"),
+        "ignored-path": ("    branches: [master]\n", "    branches: [master]\n    paths-ignore: ['src/**']\n"),
+        "language": ("          languages: python", "          languages: javascript"),
+        "extra-document": ("name: security\n", "---\nname: security\n"),
+        "recommend-dispatch": ("a manual workflow_dispatch run or a push to a branch other than master skips it",
+                               "run workflow_dispatch to run this job"),
+    }
+    if damage in {"init-if", "analyze-if", "upload-never", "upload-false", "category"}:
+        action = "init" if damage == "init-if" else "analyze"
+        added = {"init-if": "if: false", "analyze-if": "if: false",
+                 "upload-never": "with:\n          upload: never", "upload-false": "with:\n          upload: false",
+                 "category": "with:\n          category: altered"}[damage]
+        changed = _CODEQL_USE.sub(
+            lambda m: m.group() + "\n        " + added if m.group(2) == action else m.group(), text
+        )
+    elif damage in {"different-pin", "tag"}:
+        pin = "1" * 40 if damage == "different-pin" else "v4"
+        changed = _CODEQL_USE.sub(
+            lambda m: m.group().replace(m.group(3), pin) if m.group(2) == "init" else m.group(), text
+        )
+    elif damage == "extra-job":
+        changed = text + "  unwanted:\n    if: false\n"
+    elif damage == "old-major":
+        changed = text.replace("  # v4.39.7", "  # v3.39.7")
+    elif damage == "old-advice":
+        corrected = "Before merging, a maintainer with repo secret access must push this exact commit"
+        line = next(line for line in text.splitlines() if corrected in line)
+        changed = text.replace(line, line[:line.index(corrected)] + _OLD_TRIPWIRE_ADVICE + '"', 1)
+    else:
+        before, after = replacements[damage]
+        changed = text.replace(before, after, 1)
+    assert changed != text
+    assert _codeql_problems(changed), damage
+
 
 
 def _scope():
