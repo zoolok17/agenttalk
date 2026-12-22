@@ -6328,6 +6328,7 @@ class Store:
         self,
         *,
         since_id: str | None = None,
+        paths: list[Path] | None = None,
         collect_problems: bool,
     ) -> tuple[
         list[Message],
@@ -6352,6 +6353,8 @@ class Store:
         ``scan_result``/pre-scanned parameter instead of re-walking the
         message directory (#184: a multi-agent caller like ``status`` was
         paying for this walk 20+ times over).
+
+        ``paths`` limits the walk to these files; the checks stay the same.
 
         ``collect_problems=False`` is the delivery hot path.  In particular, it
         preserves the historical fail-closed early return when no usable roster
@@ -6381,6 +6384,7 @@ class Store:
 
         scanned, scan_failures = self._scan_messages_with_paths(
             since_id=since_id,
+            paths=paths,
         )
         present_stems = {
             path.stem for _, path in scanned
@@ -6626,10 +6630,28 @@ class Store:
         _atomic_write_text(p, msg_id)
 
     def advance_cursor(self, agent: str, msg_id: str) -> None:
-        """Set cursor to msg_id unless it would move backwards."""
+        """Set cursor to msg_id unless it would move backwards. Raises ValueError if it is not a message id."""
+        if not _ID_RE.match(msg_id):
+            raise ValueError(f"not a message id: {msg_id!r}")
         cur = self.cursor(agent)
         if msg_id > cur:
             self.set_cursor(agent, msg_id)
+
+    def can_ack(self, agent: str, msg_id: str) -> bool:
+        """True if ``msg_id`` is at or behind the cursor, or an unread message to ``agent``.
+
+        At or behind the cursor nothing would move, so nothing is looked up. Ahead of it,
+        only the file of that id is read, through the checks every delivered message passes.
+        """
+        if not _ID_RE.match(msg_id):
+            return False
+        if msg_id <= self.cursor(agent):
+            return True
+        valid, *_ = self._validated_message_snapshot(
+            paths=[self.messages_dir / f"{msg_id}.json"],
+            collect_problems=False,
+        )
+        return any(m.recipient == agent for m in valid)
 
     # ----------------------------------------------------------- heartbeats
 

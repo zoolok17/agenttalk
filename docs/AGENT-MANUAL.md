@@ -24,7 +24,8 @@ Membership, roles, the operator-facing liaison, and group makeup change over tim
 - `recv` / `drain` - read your queued messages; `drain` = `recv --ack` (advances the cursor to newest).
 - `wait` - block until a new message arrives, then print it (the listen-loop primitive).
 - `reply` - without an anchor, answer the most recent received message; use `--to-request` for the current obligation in a thread, or `--to-id` for one specific message. A broadcast member's `--to-request` answer targets the newest message received from the broadcaster. If a task is re-sent before its first answer, one of the two deliveries has no landed proof. A task response or review result to a rescinded request is refused with exit 3.
-- `ack` - advance your cursor, or close a thread with `--to-request`.
+- `ack` - advance your cursor (to the newest message, or to `--id <message id>`), or close a thread with
+  `--to-request`. An id ahead of your cursor that is not one of your messages is refused, and nothing changes.
 - `broadcast` - fan out one message to a group/role/`--all`.
 - `threads --for $SELF` - see open request/reply threads (reply-waiting / owed-inbound / open-outbound / closed). Run before declaring done or going idle.
 - `sync --for $SELF` - rejoin digest (identity, roster, actionable threads, last decision per thread, recent unread). Run on every restart/rejoin **before acting**.

@@ -47,6 +47,7 @@ from agenttalk.store import (
     RequeueRefused,
     PreparedMessageRefused,
     Store,
+    _ID_RE,
     _owner_identity_gone,
     escape_controls,
     find_root,
@@ -13299,15 +13300,35 @@ def _cmd_wait_core(args: argparse.Namespace) -> int:
         _clear_waiting_marker(store, agent, wait_token)
 
 
+def _ack_refusal(store: Store, agent: str, args: argparse.Namespace) -> str | None:
+    """Why this ack must not run, or None. It changes nothing."""
+    if args.id is not None and args.to_request is not None:
+        return "use --id or --to-request, not both. Nothing was changed."
+    for option, value in (("--to-request", args.to_request), ("--id", args.id)):
+        if value == "":
+            return f"{option} is empty (is a variable unset?). Nothing was changed."
+    if args.id is None or store.can_ack(agent, args.id):
+        return None
+    shown = pc.meta_text(args.id, source=pc.SUPPLIED_SOURCE)
+    if not _ID_RE.match(args.id):
+        return (f"{shown} is not a message id. Nothing was changed.\n"
+                '  A message id looks like 20261221-181346-202335-6cag; recv shows it on the "id" line.')
+    return f"{shown} is not an unread message to {agent}. Nothing was changed."
+
+
 def cmd_ack(args: argparse.Namespace) -> int:
     store = _get_store(args)
     agent = _resolve_self(args.agent, roster=store.load_config().get("agents") or [])
     blocked = _guard_lead_loop_consumer(store, agent, verb="ack")
     if blocked is not None:
         return blocked
+    refusal = _ack_refusal(store, agent, args)
+    if refusal is not None:
+        sys.stderr.write(f"agenttalk ack: refusing - {refusal}\n")
+        return 2
     # Explicit thread closure (the manual escape hatch + the way to close
     # an off-contract/handled thread). Does NOT touch the global cursor.
-    if getattr(args, "to_request", None):
+    if args.to_request is not None:
         rid = args.to_request
         matches = [m for m in store.messages_for(agent)
                    if (m.meta or {}).get("request_id") == rid]
@@ -13321,7 +13342,7 @@ def cmd_ack(args: argparse.Namespace) -> int:
                 f"request_id {pc.meta_text(rid)} — recorded closure anyway)"
             )
         return 0
-    if args.id:
+    if args.id is not None:
         store.advance_cursor(agent, args.id)
     else:
         msgs = store.messages_for(agent)
@@ -21220,14 +21241,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     pa = sub.add_parser("ack", help="Advance an agent's cursor, OR close a thread (--to-request).")
     pa.add_argument("--for", dest="agent", help="Agent name (default: $AGENTTALK_SELF)")
-    pa.add_argument("--id", help="Specific message id (default: latest message for this agent)")
+    pa.add_argument("--id", help="A message id (default: latest message for this agent). It must be an "
+                                 "unread message to this agent, or lie at or behind its read position. "
+                                 "Anything else is refused (exit 2). Not together with --to-request.")
     pa.add_argument("--to-request", dest="to_request",
                     help="Explicitly CLOSE this request thread for the agent "
                          "(manual closure / escape hatch). Does not touch the "
                          "global cursor. Permanent: a later message on the same "
                          "request_id won't re-open the thread in `threads` (it's "
                          "still delivered by drain/wait/sync) — a fresh exchange "
-                         "needs a new request_id.")
+                         "needs a new request_id. Must not be empty.")
     pa.set_defaults(func=cmd_ack)
 
     psync = sub.add_parser(
