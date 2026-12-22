@@ -16365,13 +16365,21 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
         _model_drive = drive
 
         def _lead_loop_drive(record):
+            contended = False
             while True:
                 try:
                     _renew_or_lost()
                     break
                 except store_mod.LockContention:
+                    contended = True
+                    # #154: a lead waiting for its busy lease lock says so, as the loop's own lock waits do
+                    with contextlib.suppress(Exception):
+                        health_writer.lock_contention(wloop.LOCK_CONTENTION_PHASE_ADMISSION)
                     store.write_heartbeat(agent)
                     time.sleep(0.05)
+            if contended:
+                with contextlib.suppress(Exception):
+                    health_writer.idle()  # the wait is over: clear the contention state
             return _model_drive(record)
         drive = _lead_loop_drive
     save_and_settle(state)   # persist the (possibly minted) id

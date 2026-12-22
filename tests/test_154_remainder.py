@@ -494,3 +494,44 @@ def test_release_failure_does_not_replace_original_crash(team, monkeypatch):
         _invoke_wrapper(store, monkeypatch, crash, lead=True)
     assert caught.value is original
     assert store.read_health("beta")["state"] == "crashed_or_exited"
+
+
+def test_a_lead_waiting_for_its_busy_lease_lock_shows_contention_then_idle(team, monkeypatch):
+    """#154 (second read of PR-B): while a lead waits for its busy lease lock before a turn, its health says so."""
+    store, message = team
+    store.set_managed_lead_loop("beta")
+
+    def health():
+        view = store.read_health("beta", ttl_seconds=999999)
+        return view["state"], view["reason_code"]
+
+    calls, at_turn, while_busy = [], [], []
+
+    def make_drive(*args, **kwargs):
+        def drive(record):
+            at_turn.append(health())
+            calls.append(record["id"])
+            Path(record["reply_draft"]["path"]).write_text("answer", encoding="utf-8")
+            return True
+
+        return drive
+
+    monkeypatch.setattr(run, "make_drive", make_drive)
+    monkeypatch.setattr(run, "preflight_launch_runtime", lambda argv, *a, **k: run.LaunchPreflightResult(argv, None))
+    original_loop = loop.run_loop
+    monkeypatch.setattr(loop, "run_loop", lambda *args, **kwargs: original_loop(*args, **{**kwargs, "max_turns": 1}))
+    original = Store.renew_lead_loop_lease
+
+    def renew(self, *args, **kwargs):
+        if sys._getframe(2).f_code.co_name == "_lead_loop_drive" and len(while_busy) < 3:
+            while_busy.append(health())  # the lease lock stays busy for three polls
+            raise _busy()
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Store, "renew_lead_loop_lease", renew)
+    rc = cli.main(
+        ["--root", str(store.root), "wrap", "--for", "beta", "--cli", "codex", "--loop", "--lead-loop", "--", "codex"]
+    )
+    assert rc == cli._LEAD_LOOP_STOOD_DOWN_EXIT and calls == [message.id]
+    assert while_busy[1:] == [("rate_limited_or_outage", loop.LOCK_CONTENTION_REASON)] * 2
+    assert at_turn == [("idle_waiting", "idle_waiting")]
