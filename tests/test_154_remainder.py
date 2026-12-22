@@ -475,7 +475,7 @@ def test_readme_launchers_keep_output():
     ]
     assert "-RedirectStandardOutput" in section and "-RedirectStandardError" in section
     assert ">> codex-rev.log 2>&1" in section and "rotate" in section
-    assert "copy the logs before you start the seat again" in section
+    assert "copy them before you start the seat again" in section
     assert "> /dev/null" not in section
 
 
