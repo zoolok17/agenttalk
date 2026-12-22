@@ -7,6 +7,8 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+import pytest
+
 from agenttalk import (
     cli,
     health as hm,
@@ -186,6 +188,39 @@ def test_health_whose_bytes_are_not_text_reads_as_no_record_and_status_still_sho
 
     s.health_path("beta").unlink()
     assert s.read_health("beta", now_epoch=NOW) == damaged  # the same answer as for no file at all
+
+
+@pytest.mark.parametrize(
+    "damaged",
+    [("heartbeat",), ("waiting",), ("health", "heartbeat", "waiting")],
+    ids=["heartbeat", "waiting", "all three"],
+)
+def test_a_heartbeat_or_waiting_file_whose_bytes_are_not_text_reads_as_none_and_status_still_shows_everyone(
+    tmp_path: Path,
+    capsys,
+    damaged: tuple[str, ...],
+) -> None:
+    """#1207: read_heartbeat ("None if absent/unreadable") and read_waiting ("never raises") read their files like the
+    health reader did, and `agenttalk status` reads all three for every agent: bytes that are not UTF-8 in any of them
+    stopped it."""
+    s = _store(tmp_path)
+    s.write_heartbeat("alpha")
+    files = {
+        "health": s.health_path("beta"),
+        "heartbeat": s.state_dir / "beta.heartbeat",
+        "waiting": s.state_dir / "beta.waiting",
+    }
+    for name in damaged:
+        files[name].write_bytes(b"\xff\xfe")
+
+    assert (s.read_heartbeat("beta"), s.read_waiting("beta"), s.read_health_raw("beta")) == (None, None, None)
+    assert s.read_heartbeat("alpha") is not None
+
+    assert cli.main(["--root", str(tmp_path), "status", "--json"]) == 0
+    assert sorted(a["name"] for a in json.loads(capsys.readouterr().out)["agents"]) == ["alpha", "beta"]
+    assert cli.main(["--root", str(tmp_path), "status"]) == 0
+    out = capsys.readouterr().out
+    assert "alpha" in out and "beta" in out
 
 
 def test_stale_health_with_fresh_heartbeat_is_ignored_with_warning(tmp_path: Path) -> None:

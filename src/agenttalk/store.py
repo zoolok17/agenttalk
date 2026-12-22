@@ -6650,7 +6650,7 @@ class Store:
             return None
         try:
             raw = p.read_text(encoding="utf-8").strip()
-        except OSError:
+        except (OSError, UnicodeDecodeError):  # bytes that are not text are a damaged file too (#1207)
             return None
         if not raw:
             return None
@@ -6782,7 +6782,7 @@ class Store:
             return None
         try:
             raw = p.read_text(encoding="utf-8").strip()
-        except OSError:
+        except (OSError, UnicodeDecodeError):  # bytes that are not text are a damaged file too (#1207)
             return None
         if not raw:
             return None
