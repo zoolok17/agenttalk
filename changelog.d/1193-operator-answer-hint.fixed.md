@@ -1,0 +1,1 @@
+- **Operator questions now show the relay command in sync and ordinary wrapped turns.** Use it to send the operator's answer with its audit details. (#1193)

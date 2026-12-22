@@ -1,0 +1,1 @@
+- **A failed operator answer or command sent through relay is now reported as a failure.** Before this, a wrapped agent did not count `relay operator-answer` or `relay operator-command` as a sending command, so a failed send could pass as a successful turn. Nothing to do. (#1193)
