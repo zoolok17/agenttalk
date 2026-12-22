@@ -29,18 +29,29 @@ def damaged_path(store, which):
     return store.state_dir / name
 
 
-def content(payload):
+def content(payload, monkeypatch):
     if payload == b"deep":
         depth = max(100_000, sys.getrecursionlimit() * 2)
-        return b"[" * depth + b"]" * depth
+        deep = b"[" * depth + b"]" * depth
+        # Whether this depth exhausts the parser depends on the platform: Python
+        # 3.14 on Linux has room for it. Make the parser fail on it everywhere.
+        real_loads = json.loads
+
+        def loads(text, *args, **kwargs):
+            if isinstance(text, str) and text.startswith("[" * depth):
+                raise RecursionError("maximum recursion depth exceeded")
+            return real_loads(text, *args, **kwargs)
+
+        monkeypatch.setattr(json, "loads", loads)
+        return deep
     return payload
 
 
 @pytest.mark.parametrize("which,payload,reason,cause", CASES)
 @pytest.mark.parametrize("as_json", [False, True], ids=["text", "json"])
-def test_doctor_names_damage_and_continues(tmp_path, capsys, which, payload, reason, cause, as_json):
+def test_doctor_names_damage_and_continues(tmp_path, capsys, monkeypatch, which, payload, reason, cause, as_json):
     store, _ = make_store(tmp_path)
-    payload = content(payload)
+    payload = content(payload, monkeypatch)
     path = damaged_path(store, which)
     path.write_bytes(payload)
     notes = knowledge.notes_path(store)
@@ -65,7 +76,7 @@ def test_doctor_names_damage_and_continues(tmp_path, capsys, which, payload, rea
 @pytest.mark.parametrize("which,payload,reason,cause", CASES)
 def test_store_chains_damage_and_doctor_does_not_retry(tmp_path, monkeypatch, which, payload, reason, cause):
     store, _ = make_store(tmp_path)
-    payload = content(payload)
+    payload = content(payload, monkeypatch)
     path = damaged_path(store, which)
     path.write_bytes(payload)
     read = store._read_message_publication_order
@@ -89,7 +100,7 @@ def test_store_chains_damage_and_doctor_does_not_retry(tmp_path, monkeypatch, wh
 @pytest.mark.parametrize("read_number", [2, 3], ids=["second", "third"])
 def test_damage_on_later_read_is_error(tmp_path, monkeypatch, which, payload, reason, cause, read_number):
     store, message = make_store(tmp_path)
-    payload = content(payload)
+    payload = content(payload, monkeypatch)
     lost = store.messages_dir / f"{message.id}.json"
     saved = lost.read_bytes()
     lost.unlink()
