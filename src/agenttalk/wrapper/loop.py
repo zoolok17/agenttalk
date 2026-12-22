@@ -829,6 +829,7 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
              on_proof_warning: Callable[[bool], None] | None = None,
              on_health_parked: Callable[[dict, str], None] | None = None,
              on_health_contention: Callable[[str], None] | None = None,
+             on_one_shot_contention: Callable[[LockContention | None], None] | None = None,
              on_contention_persisting: Callable[[dict], None] | None = None,
              on_runtime_idle: Callable[[], None] | None = None,
              on_idle_poll: Callable[[], None] | None = None,
@@ -965,7 +966,7 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
                 max_turns=max_turns, max_polls=max_polls, max_wall=max_wall,
                 stamp=stamp, on_health_idle=on_health_idle,
                 on_runtime_idle=on_runtime_idle,
-                commit_gate=commit_gate)
+                commit_gate=commit_gate, on_contention=on_one_shot_contention)
         return _run_continuous(
             store, agent, drive, idle_interval=idle_interval,
             max_idle_interval=max_idle_interval, heartbeat_interval=heartbeat_interval,
@@ -2851,7 +2852,7 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
                   stamp: Callable[[], None] | None = None,
                   on_health_idle: Callable[..., None] | None = None,
                   on_runtime_idle: Callable[[], None] | None = None,
-                  commit_gate=None) -> int:
+                  commit_gate=None, on_contention: Callable[[LockContention | None], None] | None = None) -> int:
     """SCOPED one-shot loop for an ephemeral reviewer (see run_loop). Receives only
     messages on ``rid`` so unrelated traffic neither starves it nor is consumed from
     the global inbox; bounded so it always terminates."""
@@ -2981,7 +2982,7 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
             return turns
         legacy_gate_resolution = None
         if commit_gate is not None:
-            from .obligations import GateError, ResolverState
+            from .obligations import LANDED_REPLAY_CONTENDED, GateError, ResolverState
 
             resolution = commit_gate.admit_or_finalize(record)
             if resolution.allows_legacy_commit:
@@ -3224,6 +3225,11 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
         if commit_gate is not None and legacy_gate_resolution is not None:
             landed = commit_gate.resolve_landed_response(record)
             if landed.unavailable_reason is not None:
+                if landed.unavailable_reason == LANDED_REPLAY_CONTENDED and on_contention is not None:
+                    on_contention(LockContention(
+                        "message publication lock busy", what="message publication",
+                        lock_file=".message-publication.generation",
+                    ))
                 _stamp()
                 if on_health_idle is not None:
                     on_health_idle()
@@ -3257,10 +3263,22 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
         # so a bare ``if drive(record):`` would treat a FAILED turn as success and mark the
         # scoped request seen (lead 4th-verify P1 #1; mirrors _run_continuous's _as_outcome).
         if commit_gate is not None and legacy_gate_resolution is not None:
-            authorized = commit_gate.authorize_no_admission_drive(
-                record,
-                legacy_gate_resolution,
-            )
+            try:
+                authorized = commit_gate.authorize_no_admission_drive(
+                    record,
+                    legacy_gate_resolution,
+                )
+            except LockContention as exc:
+                if on_contention is not None:
+                    on_contention(exc)
+                _stamp()
+                delay = fail_sleep if max_wall is None else min(fail_sleep, max(0.0, max_wall - (clock() - start)))
+                if delay:
+                    sleep(delay)
+                fail_sleep = min(max_idle_interval, fail_sleep * 2.0)
+                continue
+            if on_contention is not None:
+                on_contention(None)
             if authorized.terminal:
                 finalized = commit_gate.finalize(
                     record,

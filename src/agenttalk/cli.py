@@ -16201,17 +16201,26 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
         def heartbeat() -> None:
             # Combined stamp on BOTH the idle stamp and make_drive streaming (WP2 cond 4):
             # renew the lease (hard-fail on loss) THEN refresh the supervisor heartbeat.
-            _renew_or_lost()
+            try:
+                _renew_or_lost()
+            except store_mod.LockContention:
+                pass  # A busy guard defers this renewal, not the heartbeat.
             store.write_heartbeat(agent)
 
-        # the SAME hard ownership check guards every cursor-advance boundary in the loop
-        # (commit on success/control/invalid + dead-letter dispose), so a lost lease can
-        # never advance the cursor / consume a record unguarded (codex WP2 blocker).
-        pre_commit = _renew_or_lost
+        # The same hard ownership check guards every cursor-advance boundary,
+        # so a lost lease cannot consume a record without ownership.
+        def pre_commit() -> None:
+            # A bounded second attempt never lets a cursor advance without renewal.
+            try:
+                _renew_or_lost()
+            except store_mod.LockContention:
+                time.sleep(0.05)
+                _renew_or_lost()
 
-    def _release() -> None:
+    def _release() -> bool:
         if lease_id is not None:
-            store.release_lead_loop_lease(agent, lease_id=lease_id)
+            return store.release_lead_loop_lease(agent, lease_id=lease_id)
+        return True
 
     state = wsession.load_session(store, agent, cli)
     # v0.75.0 runtime fingerprint: reconcile the EFFECTIVE launch (model, effort)
@@ -16327,7 +16336,13 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
         _model_drive = drive
 
         def _lead_loop_drive(record):
-            _renew_or_lost()
+            while True:
+                try:
+                    _renew_or_lost()
+                    break
+                except store_mod.LockContention:
+                    store.write_heartbeat(agent)
+                    time.sleep(0.05)
             return _model_drive(record)
         drive = _lead_loop_drive
     save_and_settle(state)   # persist the (possibly minted) id
@@ -16387,7 +16402,10 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
                 return wloop.CadenceResult(ran=False)
             # DUE. Ownership gate first - a lost-lease controller must not sweep/send; a
             # raise propagates out (run_loop -> _wrap_loop_mode handles lease-loss exit).
-            _renew_or_lost()
+            try:
+                _renew_or_lost()
+            except store_mod.LockContention:
+                return wloop.CadenceResult(ran=False)
 
             def _fail(reason: str = "snapshot/sweep failure") -> "wloop.CadenceResult":
                 new, esc = _cad.apply_tick_failure(
@@ -16493,6 +16511,11 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
             **facts,
         )
 
+    one_shot_busy: list[str] = []
+
+    def _one_shot_contention(exc):
+        one_shot_busy[:] = [f"{exc.what or 'store lock'}: {exc}"] if exc is not None else []
+
     try:
         from .wrapper.obligations import DetectionCommitGate
 
@@ -16552,6 +16575,7 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
             on_proof_warning=health_writer.proof_warning,
             on_health_parked=health_writer.parked,  # #58: config-blocked park is visible, not a frozen 'idle'
             on_health_contention=health_writer.lock_contention,  # #154
+            on_one_shot_contention=_one_shot_contention if one_shot_request_id else None,
             on_contention_persisting=_on_contention_persisting,  # #154
             on_runtime_idle=runtime_writer.idle,
             on_idle_poll=_apply_fresh_when_idle,
@@ -16579,7 +16603,15 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
         # CRASH / interruption: best-effort release (fast handoff; a SIGKILL skips this
         # but the owner pid is then CONFIRMED-dead -> immediately stealable, D-12). NO
         # exit marker is written -> the supervisor relaunches + the relaunch re-acquires.
-        _release()
+        try:
+            if wrapper_run.is_active_wrapper(store, agent, wrapper_generation):
+                health_writer.crashed_or_exited(reason_code="wrapper_exited")
+        except BaseException:  # noqa: S110 - preserve the original crash or interrupt
+            pass
+        try:
+            _release()
+        except BaseException:  # noqa: S110 - preserve the original exception
+            pass
         raise
     finally:
         if journal is not None:
@@ -16591,19 +16623,31 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
         env = _recv_api.poll(store, agent, scoped_request_id=one_shot_request_id)
         sc = env.get("scoped") or {}
         why = ("thread closed/superseded" if (sc.get("closed") or sc.get("superseded"))
+               else f"a lock stayed busy: {one_shot_busy[-1]}" if one_shot_busy and env.get("record")
                else f"no message on request {one_shot_request_id!r} within the one-shot bound")
         sys.stderr.write(f"agenttalk wrap --one-shot: no turn driven ({why}).\n")
         return _wrapper_exit(1, "one_shot_request_not_driven")
     if lead_loop:
         # A CLEAN return from the unbounded continuous lead-loop == a VALID human
-        # release/end (classify_loop_control "stop"): a DELIBERATE stand-down. Release
-        # the lease + record it so the supervisor does NOT relaunch (the v0.39 stand-down
+        # release/end (classify_loop_control "stop"): a DELIBERATE stand-down. Record it
+        # before releasing the lease so the supervisor does NOT relaunch (the v0.39 stand-down
         # sticks until an operator request-restart re-arms - which overrides the HOLD and
         # clears the marker on the confirmed relaunch).
-        _release()
         store.write_lead_loop_exit(agent, state=store.LEAD_LOOP_EXIT_STOOD_DOWN,
                                    owner_pid=os.getpid(),
                                    reason="valid human release/end (deliberate stand-down)")
+        try:
+            released = _release()
+        except store_mod.LockContention:
+            health_writer.crashed_or_exited(reason_code="lead_loop_lease_release_contended")
+            sys.stderr.write(f"agenttalk wrap --lead-loop: {agent!r} stood down, but its lease lock is busy.\n")
+        except Exception:
+            health_writer.crashed_or_exited(reason_code="lead_loop_lease_release_failed")
+            raise
+        else:
+            health_writer.crashed_or_exited(
+                reason_code="managed_lead_loop_stood_down" if released else "lead_loop_lease_release_failed"
+            )
         return _wrapper_exit(
             _LEAD_LOOP_STOOD_DOWN_EXIT,
             "managed_lead_loop_stood_down",

@@ -1,0 +1,1 @@
+- **Wrappers recover from more busy locks (#154).** A brief lock hold no longer stops the affected wrapper. Once the loop is running, unexpected exits appear in its health; a busy lock during startup is handled separately in #1198. The launcher examples keep per-seat logs.
