@@ -2717,8 +2717,12 @@ class DetectionCommitGate:
             if transition in ("OBLIGATION_BLOCKED", "OBLIGATION_REOPENED"):
                 blocked_event = event if transition == "OBLIGATION_BLOCKED" else None
                 continue
-            if transition == "MANUAL_CLOSE" and not self._close_held(event):
-                continue  # recorded by an ack that then could not close the thread: nothing was closed (#1165)
+            if transition == "MANUAL_CLOSE":
+                held = self._close_held(event)
+                if held is None:  # decided once the thread state can be read whole again (#1165)
+                    return Resolution(ResolverState.INDETERMINATE, "the state of a closed thread is unreadable", key)
+                if not held:
+                    continue  # recorded by an ack that then could not close the thread: nothing was closed (#1165)
             state = transition_states.get(transition)
             if state is not None:
                 return Resolution(
@@ -7210,22 +7214,30 @@ class DetectionCommitGate:
             status = (scan[0][0][0].meta or {}).get("status")
         return threads.answers_question(row.get("kind"), status)
 
-    def _close_held(self, event: dict) -> bool:
+    def _close_held(self, event: dict) -> bool | None:
         """False for the record of a close by hand that was written before its thread was closed, while that thread is
-        still open: the ack failed after the record, so nothing was closed (#1165). Every other record holds."""
+        still open: the ack failed after the record, so nothing was closed (#1165). None while that thread's state
+        cannot be read whole (for example while it is being written): then neither reading may be acted on. Every
+        other record holds."""
         data = event.get("data") if isinstance(event.get("data"), dict) else {}
         if data.get("requires_closed_thread") is not True:
             return True
         agent, request_id = data.get("agent"), data.get("request_id")
-        return isinstance(agent, str) and isinstance(request_id, str) and self.store.thread_closed(agent, request_id)
+        if not (isinstance(agent, str) and isinstance(request_id, str)):
+            return False
+        return self.store.thread_closed_or_unknown(agent, request_id)
 
     def _manual_close(self, ledger: dict, inbound_id: str) -> dict:
-        """The event of the close by hand. Such a turn names only the question as its evidence (#1165)."""
-        return next((
-            event for event in reversed(ledger["transitions"])
-            if event.get("transition") == "MANUAL_CLOSE" and event.get("source_id") == inbound_id
-            and self._close_held(event)
-        ), {})
+        """The event of the close by hand. Such a turn names only the question as its evidence (#1165). Empty when there
+        is none, or while it is not known whether the latest one holds."""
+        for event in reversed(ledger["transitions"]):
+            if event.get("transition") == "MANUAL_CLOSE" and event.get("source_id") == inbound_id:
+                held = self._close_held(event)
+                if held is None:
+                    return {}
+                if held:
+                    return event
+        return {}
 
     def _finish(self, ledger: dict, admission: dict) -> dict:
         """What a finished turn ended on: the member's own message, or the event of the close by hand (no sender)."""

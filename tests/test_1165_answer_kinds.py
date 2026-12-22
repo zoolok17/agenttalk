@@ -238,3 +238,87 @@ def test_a_close_by_hand_run_again_after_the_group_closed_undoes_nothing(tmp_pat
     assert cli.main(_close(three)) == 0
     assert three.store.thread_closed("beta", "b-back")
     assert three.group()["state"] == "policy_satisfied"
+
+
+# ------------------------------------ a close by hand whose thread state cannot be read decides nothing (fix round 4)
+
+STATE_DAMAGE = ["torn", "empty", "not-utf8", "locked"]
+
+
+def _beta_state_damaged(three, damage, monkeypatch):
+    """Beta's thread-state file cannot be read whole for a while: half written, emptied, not UTF-8, or held open."""
+    from pathlib import Path
+
+    path = three.store.state_dir / "beta.threadstate.json"
+    if damage == "locked":
+        read_text = Path.read_text
+
+        def refuse(self, *args, **kwargs):
+            if self == path:
+                raise PermissionError(13, "in use")
+            return read_text(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", refuse)
+    else:
+        path.write_bytes({"torn": b'{"b-back": {"clo', "empty": b"", "not-utf8": b"\xff\xfe"}[damage])
+
+
+@pytest.mark.parametrize("damage", STATE_DAMAGE)
+@pytest.mark.parametrize("admitted", [False, True], ids=["not-admitted", "admitted"])
+def test_a_close_by_hand_whose_thread_state_cannot_be_read_finishes_nothing(tmp_path, monkeypatch, admitted, damage):
+    """#1165, the reviewer's case: beta says "on it", closes the thread by hand, and then its thread state cannot be
+    read whole while beta and gamma finish. That close succeeded, so it must not be read as no close; the turn waits
+    until the state can be read, then ends on the close, and "on it" never counts as beta's answer. Before, the
+    unreadable state read as an open thread, and the turn ended on "on it" for good."""
+    from test_owed_action_detection import _ledger
+
+    from agenttalk import cli
+    from agenttalk.wrapper.obligations import GateError, ResolverState, requester_terminal_for
+
+    three = _group_of_three(tmp_path, admitted)
+    inbound = three.records["beta"]["id"]
+    three.store.send(
+        sender="beta",
+        recipient="alpha",
+        kind="message",
+        body="on it",
+        meta={"request_id": "b-back", "in_reply_to": inbound},
+    )
+    assert cli.main(_close(three)) == 0
+    path = three.store.state_dir / "beta.threadstate.json"
+    whole = path.read_bytes()
+    with monkeypatch.context() as patch:
+        _beta_state_damaged(three, damage, patch)
+        gate, record = three.gates["beta"], three.records["beta"]
+        resolution = gate.resolve(record)
+        assert resolution.state == ResolverState.INDETERMINATE
+        with pytest.raises(GateError):
+            gate.finalize(record, resolution, expected_revision=resolution.ledger_revision)
+        three.answer("gamma")
+        three.finalize("gamma")
+        assert three.group()["state"] == "open"
+    path.write_bytes(whole)
+    three.finalize("beta")
+    ledger = _ledger(three.gates["beta"])
+    turn = (
+        ledger["obligations"][ledger["inbound_index"][inbound]] if admitted else ledger["no_admission_claims"][inbound]
+    )
+    assert turn["terminal_evidence_id"] == inbound  # ended on the close by hand
+    assert three.group()["state"] == "open"
+    assert requester_terminal_for(three.store, "b-back", "alpha") is None
+
+
+@pytest.mark.parametrize("damage", ["torn", "empty", "not-utf8"])
+def test_a_thread_state_that_cannot_be_read_still_reads_as_no_scoped_state(tmp_path, damage):
+    """Every other reader keeps the old rule: such a file reads as an empty state and never raises (invalid UTF-8 used
+    to raise). Only the gate's check of a close by hand tells it apart from an open thread."""
+    store = Store(tmp_path)
+    store.init(["beta"])
+    store.close_thread("beta", "b-back")
+    path = store.state_dir / "beta.threadstate.json"
+    path.write_bytes({"torn": b'{"b-back": {"clo', "empty": b"", "not-utf8": b"\xff\xfe"}[damage])
+    assert store.read_threadstate("beta") == {}
+    assert store.thread_closed("beta", "b-back") is False
+    assert store.thread_closed_or_unknown("beta", "b-back") is None
+    path.unlink()
+    assert store.thread_closed_or_unknown("beta", "b-back") is False  # no file is a fresh agent: nothing closed

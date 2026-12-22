@@ -10073,20 +10073,23 @@ class Store:
         Never raises — a missing/corrupt/partially-written file reads as
         ``{}`` (degrade to "no scoped state", same as a fresh agent).
         """
+        return self._threadstate_or_none(agent) or {}
+
+    def _threadstate_or_none(self, agent: str) -> dict | None:
+        """``read_threadstate``, but None when the file is there and cannot be read whole: unreadable, not UTF-8, or
+        not a JSON object, as while another process is still writing it. A missing file is no scoped state (``{}``)."""
         p = self.state_dir / f"{agent}.threadstate.json"
-        if not p.exists():
-            return {}
         try:
             raw = p.read_text(encoding="utf-8").strip()
-        except OSError:
+        except FileNotFoundError:
             return {}
-        if not raw:
-            return {}
+        except (OSError, UnicodeDecodeError):
+            return None
         try:
-            data = json.loads(raw)
-        except (json.JSONDecodeError, ValueError, RecursionError):
-            return {}
-        return data if isinstance(data, dict) else {}
+            data = json.loads(raw) if raw else None
+        except (ValueError, RecursionError):
+            return None
+        return data if isinstance(data, dict) else None
 
     def _write_threadstate(self, agent: str, data: dict) -> None:
         p = self.state_dir / f"{agent}.threadstate.json"
@@ -10161,6 +10164,14 @@ class Store:
         value in a hand-edited threadstate can't accidentally close a
         thread."""
         entry = self.read_threadstate(agent).get(request_id)
+        return isinstance(entry, dict) and entry.get("closed") is True
+
+    def thread_closed_or_unknown(self, agent: str, request_id: str) -> bool | None:
+        """``thread_closed``, but None when ``agent``'s thread state cannot be read whole right now (#1165)."""
+        data = self._threadstate_or_none(agent)
+        if data is None:
+            return None
+        entry = data.get(request_id)
         return isinstance(entry, dict) and entry.get("closed") is True
 
 
