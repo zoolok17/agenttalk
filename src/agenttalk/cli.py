@@ -15774,7 +15774,7 @@ def _launch_config_blocked_notifier(store, agent: str):
 
 def _handle_launch_config_blocked(store, agent: str, cli_name: str, *,
                                   mode: str, min_interval: float,
-                                  summary: str) -> int:
+                                  summary: str, lifecycle_log=None) -> int:
     from agenttalk import health as health_model
     from .wrapper import loop as wloop
     from .wrapper.health import WrapperHealthWriter
@@ -15787,7 +15787,14 @@ def _handle_launch_config_blocked(store, agent: str, cli_name: str, *,
     health_writer = WrapperHealthWriter(
         store, agent, cli_name, mode=mode, min_interval=min_interval)
     sig = {"error": summary, "config_blocked": True, "config_blocked_text": summary}
-    store.write_config_blocked_hold(agent, summary=summary)
+    try:
+        store.write_config_blocked_hold(agent, summary=summary)
+    except store_mod.LockContention as exc:
+        # #1198: a busy config lock is a start-up lock problem, not a crash; the next start tries again.
+        sys.stderr.write(f"agenttalk wrap: launch config-blocked: {summary}; {exc}\n")
+        if lifecycle_log is not None:
+            lifecycle_log.wrapper_exited(2, reason="startup_lock_busy")
+        return 2
     health_writer.failure(sig, wloop.CLASS_CONFIG_BLOCKED)
     try:
         store.write_heartbeat(agent)
@@ -16165,10 +16172,31 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
         # Thread the RESOLVED heartbeat window into acquire (WP2 residual #3): a
         # duplicate controller must not steal earlier than the supervisor would call
         # the owner stuck - and the steal threshold must match the visibility paths.
-        lease = store.acquire_lead_loop_lease(
-            agent, owner_pid=os.getpid(), ttl_seconds=ttl,
-            wrapper_generation=wrapper_generation,
-            heartbeat_stale_after=timing["heartbeat_stale_after"])
+        startup_lease_id = uuid.uuid4().hex
+        try:
+            lease = store.acquire_lead_loop_lease(
+                agent, owner_pid=os.getpid(), ttl_seconds=ttl, lease_id=startup_lease_id,
+                wrapper_generation=wrapper_generation,
+                heartbeat_stale_after=timing["heartbeat_stale_after"])
+        except store_mod.LockContention as exc:
+            # The lease may have landed before its waiting mirror became busy.
+            owned = False
+            try:
+                if (store.read_lead_loop_lease(agent) or {}).get("lease_id") == startup_lease_id:
+                    with store._lead_loop_lease_lock(agent):
+                        owned = (store.read_lead_loop_lease(agent) or {}).get("lease_id") == startup_lease_id
+                        if owned:
+                            writer = WrapperHealthWriter(store, agent, cli, mode="lead-loop", min_interval=min_interval)
+                            writer.crashed_or_exited(reason_code="startup_lock_busy")
+            except Exception:  # noqa: S110  # nosec B110 - startup health is best effort
+                pass  # Health is best effort and must not prevent lease cleanup.
+            if owned:
+                try:
+                    store.release_lead_loop_lease(agent, lease_id=startup_lease_id)
+                except Exception:  # noqa: S110  # nosec B110 - preserve the original contention
+                    pass  # A dead owner's lease remains recoverable by the next controller.
+            sys.stderr.write(f"agenttalk wrap: {exc}\n")
+            return _wrapper_exit(2, "startup_lock_busy")
         if lease is None:
             existing = store.read_lead_loop_lease(agent) or {}
             store.write_lead_loop_exit(
@@ -17058,8 +17086,7 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
                     args.cli,
                     mode=mode,
                     min_interval=args.min_interval,
-                    summary=summary,
-                )
+                    summary=summary, lifecycle_log=lifecycle_log)
             try:
                 front_token = read_secret_file(default_front_token_path())
             except GatewayConfigError as exc:
@@ -17085,7 +17112,8 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
         mode = ("lead-loop" if lead_loop else "wrapper-one-shot" if args.one_shot else
                 "wrapper-loop" if getattr(args, "loop", False) else "wrapper")
         return _handle_launch_config_blocked(
-            store, agent, args.cli, mode=mode, min_interval=args.min_interval, summary=str(exc))
+            store, agent, args.cli, mode=mode, min_interval=args.min_interval, summary=str(exc),
+            lifecycle_log=lifecycle_log)
     child_env["AGENTTALK_RUNTIME_MODE"] = runtime_mode
     if backend_profile == "ovh-qwen":
         Path(child_env["CLAUDE_CONFIG_DIR"]).mkdir(parents=True, exist_ok=True)
@@ -17100,8 +17128,14 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
         )
         return _handle_launch_config_blocked(
             store, agent, args.cli, mode=mode, min_interval=args.min_interval,
-            summary=launch.blocked)
-    store.clear_config_blocked_hold(agent)
+            summary=launch.blocked, lifecycle_log=lifecycle_log)
+    try:
+        store.clear_config_blocked_hold(agent)
+    except store_mod.LockContention as exc:
+        sys.stderr.write(f"agenttalk wrap: {exc}\n")
+        if lifecycle_log is not None:
+            lifecycle_log.wrapper_exited(2, reason="startup_lock_busy")
+        return 2
     argv = launch.argv
     if launch_cwd != store.root:
         os.chdir(launch_cwd)
@@ -17190,7 +17224,7 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
                 sys.stderr.write(f"agenttalk wrap: {summary}\n")
                 return _handle_launch_config_blocked(
                     store, agent, args.cli, mode=whb_mode,
-                    min_interval=args.min_interval, summary=summary)
+                    min_interval=args.min_interval, summary=summary, lifecycle_log=lifecycle_log)
         # #202 D2: interruption-aware redelivery knobs. A present-but-corrupt value
         # refuses visibly through the launch config-blocked path (never silently
         # clamped) - same discipline as work_heartbeat above.
@@ -17202,7 +17236,7 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
             sys.stderr.write(f"agenttalk wrap: {summary}\n")
             return _handle_launch_config_blocked(
                 store, agent, args.cli, mode=whb_mode,
-                min_interval=args.min_interval, summary=summary)
+                min_interval=args.min_interval, summary=summary, lifecycle_log=lifecycle_log)
         # #202 D2 launch validation (rev 3): the chunked backoff stamps once per
         # heartbeat_interval slice, keeping heartbeat age <= heartbeat_interval no
         # matter how long the total backoff - so the ONE load-bearing invariant is
@@ -17219,7 +17253,7 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
             sys.stderr.write(f"agenttalk wrap: {summary}\n")
             return _handle_launch_config_blocked(
                 store, agent, args.cli, mode=whb_mode,
-                min_interval=args.min_interval, summary=summary)
+                min_interval=args.min_interval, summary=summary, lifecycle_log=lifecycle_log)
         # #wrapper-reply-channels increment B: per-agent -> global -> per-CLI
         # default, same precedence chain as the dead-letter caps above.
         reply_shell = _sup.resolve_reply_shell(sup_cfg, cfg_agent, cli=args.cli)
