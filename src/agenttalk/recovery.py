@@ -360,15 +360,23 @@ def _make_staging_dir(project_dir: Path, length: int) -> Path:
 _FINAL_NAME_ATTEMPTS = 1000  # one second of later milliseconds
 
 
-def _free_final_dir(project_dir: Path, now: datetime) -> Path:
-    """The finished backup's folder when its timestamp name is taken (two backups of one store in the same millisecond):
-    the next free millisecond. It never overwrites a prior backup, and the name stays exactly as long as the one the
-    staging folder was measured against, so a backup that fit while copying fits when published (#1200). The manifest
-    keeps the real time."""
-    for step in range(1, _FINAL_NAME_ATTEMPTS + 1):
+def _publish_backup(staging: Path, project_dir: Path, now: datetime) -> Path:
+    """Rename the checked backup to its timestamp name or, when that is taken (two backups of one store in the same
+    millisecond), to the next free millisecond. A name another backup takes between the look and the rename is skipped
+    the same way. It never overwrites a prior backup, and the name stays exactly as long as the one the staging folder
+    was measured against, so a backup that fit while copying fits when published (#1200). The manifest keeps the real
+    time."""
+    for step in range(_FINAL_NAME_ATTEMPTS + 1):
         candidate = project_dir / _timestamp_dirname(now + timedelta(milliseconds=step))
-        if not candidate.exists():
-            return candidate
+        if candidate.exists():
+            continue
+        try:
+            os.replace(staging, candidate)
+        except OSError:
+            if not candidate.exists():
+                raise  # not a name another backup took first
+            continue
+        return candidate
     raise FileExistsError(f"{_FINAL_NAME_ATTEMPTS} later backup folder names were all taken in {project_dir}")
 
 
@@ -456,10 +464,7 @@ def create_backup(store, *, dest_root: Path | None = None,
                     f"snapshot and manifest write ({expected} -> {actual})"
                 )
 
-        final_dir = project_dir / final_name
-        if final_dir.exists():
-            final_dir = _free_final_dir(project_dir, now)  # never silently overwrite a prior backup
-        os.replace(staging, final_dir)
+        final_dir = _publish_backup(staging, project_dir, now)  # never silently overwrite a prior backup
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise

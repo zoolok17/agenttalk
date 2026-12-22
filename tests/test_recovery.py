@@ -16,7 +16,7 @@ import os
 import threading
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -686,3 +686,32 @@ def test_a_backup_whose_every_timestamp_name_is_taken_refuses_and_leaves_nothing
         recovery.create_backup(s, dest_root=dest_root, now=_NOW)
 
     assert sorted(p.name for p in dest_root.iterdir()) == names  # the staging folder is gone, nothing was published
+
+
+def test_backup_can_publish_when_its_fallback_name_is_taken_during_the_rename(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#1200, the maintainers' read: three backups in the same millisecond. The third found its name taken and chose
+    the next one, but another backup took that name between the look and the rename, and the rename failed ("access
+    denied" on Windows). It takes the next free name instead; no earlier backup is lost."""
+    s = _store(tmp_path / "p", n_seed_messages=1)
+    root = tmp_path / "snapshots"
+    first = recovery.create_backup(s, dest_root=root, now=_NOW)
+    replace = os.replace
+    overlapping = []
+
+    def finish_another_backup_first(src, dst):
+        if Path(src).parent == root and Path(src).name.startswith(".tmp-") and not overlapping:
+            with monkeypatch.context() as other:
+                other.setattr(os, "replace", replace)
+                overlapping.append(recovery.create_backup(s, dest_root=root, now=_NOW + timedelta(milliseconds=1)))
+        return replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", finish_another_backup_first)
+    last = recovery.create_backup(s, dest_root=root, now=_NOW)
+    backups = [first, *overlapping, last]
+    assert len({item.destination for item in backups}) == 3
+    for item in backups:
+        assert item.manifest_path.is_file()
+        assert all(recovery._hash_file(item.destination / path) == digest for path, digest in item.files.items())
