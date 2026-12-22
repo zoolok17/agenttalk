@@ -5175,6 +5175,7 @@ class Store:
                 meta["request_id"] = request_id
                 meta["operator_answer"] = "true"
                 meta["operator_origin"] = actor
+                meta["in_reply_to"] = resolved.opener_id
                 try:
                     msg = self.send(
                         sender=actor,

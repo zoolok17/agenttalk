@@ -527,6 +527,8 @@ def test_api_lead_chat_get_post_and_pending_decision_shape(
             "request_id": "esc-choice",
             "operator_answer": "true",
             "operator_origin": "operator",
+            "in_reply_to": next(m.id for m in s.valid_messages()
+                                if (m.meta or {}).get("request_id") == "esc-choice" and m.kind == "question"),
         }
         refreshed = _get_json(f"{base}/api/lead-chat")
         bodies = [m["body"] for m in refreshed["messages"]]
