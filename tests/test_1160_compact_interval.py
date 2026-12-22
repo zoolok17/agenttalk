@@ -218,3 +218,22 @@ def test_future_stamp_does_not_prevent_auto_compact(damaged_store, capsys):
     os.utime(store.state_dir / "compact.json", (now + 7200, now + 7200))
     cli._maybe_auto_compact(store, now_epoch=now)
     assert path.name in capsys.readouterr().err
+
+
+def test_wait_holds_when_clock_and_stamp_are_the_same_instant(damaged_store, monkeypatch):
+    # Floats built from one instant can differ by a fraction of a microsecond, stamp above clock.
+    store, _ = damaged_store
+    store.write_compact_stamp({})
+    stamp = store.state_dir / "compact.json"
+    for instant in range(1_700_000_000_000_000_000, 1_700_000_000_000_100_000, 100):
+        os.utime(stamp, ns=(instant, instant))
+        if stamp.stat().st_mtime > instant / 1e9:
+            break
+    assert stamp.stat().st_mtime_ns == instant and stamp.stat().st_mtime > instant / 1e9
+    calls = []
+    idle = {"reason": None, "archived": []}
+    monkeypatch.setattr(cli, "_run_compaction", lambda *args, **kwargs: calls.append(1) or idle)
+    monkeypatch.setattr(cli.time, "time", lambda: instant / 1e9)
+    monkeypatch.setattr(cli.time, "time_ns", lambda: instant)
+    cli._maybe_auto_compact(store, now_epoch=instant / 1e9)
+    assert calls == []

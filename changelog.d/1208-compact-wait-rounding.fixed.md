@@ -1,0 +1,1 @@
+- **Automatic cleanup now always waits its full interval, including when it is asked again in the same instant.** On Windows with Python 3.10 to 3.12, a tiny rounding difference could make the last attempt look as if it happened in the future, so cleanup skipped the wait and ran a second time. You do not need to do anything.
