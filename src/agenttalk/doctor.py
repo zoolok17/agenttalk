@@ -32,6 +32,7 @@ from agenttalk import powershell_host as psh
 from agenttalk import printed_commands as pc
 from agenttalk import supervisor_lifecycle
 from agenttalk.store import (
+    _SESSION_ID_RE,
     STORE_SCHEMA_CAPABILITIES,
     PublicationOrderDamage,
     Store,
@@ -288,7 +289,8 @@ def _unlocated_order_ids(store: Store, order: dict) -> set[str]:
     """Find ordered IDs absent from all payload locations, without creating locks."""
     missing = set(order["messages"])
     problems = []
-    locations = ((store.messages_dir, "live"), (store.dir / "archived", "archive"),
+    archived = store.dir / "archived"
+    locations = ((store.messages_dir, "live"), (archived, "archive"),
                  (store.dead_letter_dir, "dead"), (store.dir / "dead-letter-archive", "dead"),
                  (store.quarantine_dir, "archive"))
     for folder, kind in locations:
@@ -300,7 +302,15 @@ def _unlocated_order_ids(store: Store, order: dict) -> set[str]:
             problems.append(f"{folder}: {type(exc).__name__}: {exc}")
             entries = getattr(exc, "entries", [])
         for root, files in entries:
-            if kind == "live" and Path(root) != folder:
+            here = Path(root)
+            if kind == "live" and here != folder:
+                continue
+            # In archived/ only compacted messages and a reset's <session>/messages[.<time>] folders hold messages:
+            # a file of another kind with a message's name (an archived launch request) is not the message (#1169).
+            in_session = (folder == archived and here.parent.parent == archived
+                          and _SESSION_ID_RE.match(here.parent.name) is not None
+                          and here.name.partition(".")[0] == "messages")
+            if folder == archived and here != store.compacted_dir and not in_session:
                 continue
             for filename in files:
                 if kind == "dead":
@@ -311,7 +321,7 @@ def _unlocated_order_ids(store: Store, order: dict) -> set[str]:
                     ident = filename[1:].split(".", 1)[0]
                 else:
                     ident, sep, suffix = filename.partition(".json")
-                    if not sep or (suffix and (kind == "live" or not suffix.startswith("."))):
+                    if not sep or (suffix and (kind == "live" or in_session or not suffix.startswith("."))):
                         continue
                 missing.discard(ident)
     if missing and problems:

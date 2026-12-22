@@ -1,6 +1,8 @@
 """Doctor distinguishes an absent ordered payload from a moved one."""
 
 import json
+import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -299,3 +301,57 @@ def test_linked_location_whose_target_is_away_is_incomplete_not_missing(tmp_path
 
     away.rename(target)
     assert doctor._check_publication_order(store).status == "ok"
+
+
+def test_archived_launch_request_cannot_replace_a_missing_message(tmp_path, monkeypatch):
+    """The maintainers' case: an archived file of another kind with the message's name is not the message."""
+    for name in list(os.environ):
+        if name.startswith("AGENTTALK_"):
+            monkeypatch.delenv(name)
+    store = Store(tmp_path / "team")
+    store.init(["alpha", "beta"])
+    store.set_role("alpha", "lead")
+    message = store.send(sender="alpha", recipient="beta", body="example")
+    payload = store.messages_dir / f"{message.id}.json"
+    assert doctor._check_publication_order(store).status == "ok"
+    payload.unlink()
+    missing = doctor._check_publication_order(store)
+    assert missing.status == "warn" and missing.data["missing_ids"] == [message.id]
+
+    saved = tmp_path / "snapshot"
+    shutil.copytree(store.dir, saved)
+    assert (
+        cli.main(
+            [
+                "--root",
+                str(store.root),
+                "request-launch",
+                "--from",
+                "alpha",
+                "--profile",
+                "review",
+                "--skill",
+                "review-code",
+                "--revision",
+                "a" * 40,
+                "--request-id",
+                message.id,
+                "-m",
+                "check",
+            ]
+        )
+        == 0
+    )
+    _, archive = store.reset(archive=True)
+    shutil.copytree(saved, store.dir, dirs_exist_ok=True)
+
+    marker = archive / "state" / "launch-requests" / payload.name
+    assert json.loads(marker.read_bytes())["kind"] == "request-launch"
+    assert list(store.dir.rglob(payload.name)) == [marker]
+    assert store._find_message("beta", message.id) is None
+    with_marker = doctor._check_publication_order(store)
+    marker.rename(marker.with_name("other.json"))
+    renamed = doctor._check_publication_order(store)
+    assert renamed.status == "warn" and renamed.data["missing_ids"] == [message.id]
+    assert with_marker.status == "warn", with_marker.details
+    assert with_marker.data["missing_ids"] == [message.id]
