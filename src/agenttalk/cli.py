@@ -449,11 +449,14 @@ def _guard_lead_loop_consumer(store: Store, agent: str, *, verb: str) -> int | N
     if presented and presented == lease.get("lease_id"):
         return None  # the lease owner -> allowed
     owner_pid = lease.get("owner_pid")
-    sys.stderr.write(
-        f"agenttalk {verb}: refusing to consume {agent!r}'s mailbox - it is owned by a "
-        f"managed lead-loop controller (PID {owner_pid}) that consumes the bus in-process; "
-        f"an external {verb} would race/lose records. Use read-only sync/threads/status/check "
-        f"to inspect, or set {_LEAD_LOOP_LEASE_ENV}=<lease_id> if you ARE the owner.\n")
+    try:
+        sys.stderr.write(
+            f"agenttalk {verb}: refusing to consume {agent!r}'s mailbox - it is owned by a "
+            f"managed lead-loop controller (PID {owner_pid}) that consumes the bus in-process; "
+            f"an external {verb} would race/lose records. Use read-only sync/threads/status/check "
+            f"to inspect, or set {_LEAD_LOOP_LEASE_ENV}=<lease_id> if you ARE the owner.\n")
+    except (AttributeError, OSError, ValueError):
+        pass  # The refusal and its exit code must not depend on a usable stderr.
     return _LEAD_LOOP_GUARD_EXIT
 
 
@@ -12561,6 +12564,34 @@ def _write_stdout_line(text: str) -> None:
     sys.stdout.flush()
 
 
+@contextlib.contextmanager
+def _consuming_read_receipt(store: Store, agent: str, *, ack: bool, since: str | None):
+    """Report the consumed portion of the reader's snapshot on redirected output."""
+    try:
+        redirected = not sys.stdout.isatty()
+    except (AttributeError, OSError, ValueError):
+        redirected = True
+    if not ack or not redirected:
+        yield None
+        return
+    before = store.cursor(agent)
+    # An explicit future floor also consumes earlier unread messages.
+    marked = ([m.id for m in store.messages_for(agent, since_id=before or None) if m.id <= since]
+              if since and since > before else [])
+    try:
+        yield marked.extend
+    finally:
+        after = store.cursor(agent)
+        consumed = sorted({item for item in marked if before < item <= after})
+        if consumed:
+            command = pc.cmd("agenttalk recv --for {n} --since {p} --include-control",
+                             n=agent, p=before or "0")
+            try:
+                sys.stderr.write(f"marked read {len(consumed)}: {consumed[0]}..{consumed[-1]}; re-read: {command}\n")
+            except (AttributeError, OSError, ValueError):
+                pass  # The receipt must not break a completed read.
+
+
 def _do_recv(
     store: Store,
     agent: str,
@@ -12571,6 +12602,7 @@ def _do_recv(
     quiet: bool,
     emit_hint: bool,
     limit: int | None,
+    receipt=None,
 ) -> int:
     """Shared inbox-print path behind both `recv` and `drain`.
 
@@ -12589,6 +12621,8 @@ def _do_recv(
         limit=limit,
     )
     msgs = msgs[:prefix_length]
+    if receipt is not None:
+        receipt(m.id for m in msgs)
     # Hide control-plane kinds (composing) from the default view — they
     # are wait-loop signals, not agent content. --include-control opts
     # back in for debugging.
@@ -12616,11 +12650,14 @@ def _do_recv(
         # unbounded (the issue #5 footgun). Nudge toward the consuming
         # verbs. Suppressed when --since is used (intentional history
         # inspection) and when --ack already consumed.
-        sys.stderr.write(
-            f"hint: recv only peeks — cursor[{agent}] did NOT move. "
-            f"Use `{pc.cmd('agenttalk drain --for {n}', n=agent)}` (or `recv --ack`) to "
-            f"consume + advance.\n"
-        )
+        try:
+            sys.stderr.write(
+                f"hint: recv only peeks — cursor[{agent}] did NOT move. "
+                f"After handling messages in order, use "
+                f"`{pc.cmd('agenttalk ack --for {n}', n=agent)} --id <last handled message id>` to advance.\n"
+            )
+        except (AttributeError, OSError, ValueError):
+            pass  # The hint must not break a completed read.
     return 0
 
 
@@ -12632,6 +12669,7 @@ def _do_recv_json(
     ack: bool,
     include_control: bool,
     limit: int | None,
+    receipt=None,
 ) -> int:
     """`recv --json`: a CLI MIRROR over the SAME in-process recv_api functions the
     wrapper uses - NOT a second implementation. It routes the cursor/floor/control
@@ -12648,6 +12686,8 @@ def _do_recv_json(
         limit=limit,
     )
     raw = raw[:prefix_length]
+    if receipt is not None:
+        receipt(record["id"] for record in raw)
     recs = raw if include_control else [
         record for record in raw if record["kind"] not in CONTROL_KINDS
     ]
@@ -12682,21 +12722,23 @@ def cmd_recv(args: argparse.Namespace) -> int:
     blocked = _guard_lead_loop_consumer(store, agent, verb="recv")
     if blocked is not None:
         return blocked
-    if getattr(args, "json", False):
-        return _do_recv_json(store, agent, since=args.since, ack=args.ack,
-                             include_control=args.include_control, limit=args.limit)
-    rc = _do_recv(
-        store,
-        agent,
-        since=args.since,
-        ack=args.ack,
-        include_control=args.include_control,
-        quiet=args.quiet,
-        limit=args.limit,
-        # Only nudge for the plain inspecting recv. Explicit --since is
-        # deliberate history browsing, so don't nag there.
-        emit_hint=args.since is None,
-    )
+    with _consuming_read_receipt(store, agent, ack=args.ack, since=args.since) as receipt:
+        if getattr(args, "json", False):
+            return _do_recv_json(store, agent, since=args.since, ack=args.ack,
+                                 include_control=args.include_control, limit=args.limit, receipt=receipt)
+        rc = _do_recv(
+            store,
+            agent,
+            since=args.since,
+            ack=args.ack,
+            include_control=args.include_control,
+            quiet=args.quiet,
+            limit=args.limit,
+            # Only nudge for the plain inspecting recv. Explicit --since is
+            # deliberate history browsing, so don't nag there.
+            emit_hint=args.since is None,
+            receipt=receipt,
+        )
     _emit_owed_notice(store, agent, rc, quiet=args.quiet)
     return rc
 
@@ -12713,16 +12755,18 @@ def cmd_drain(args: argparse.Namespace) -> int:
     blocked = _guard_lead_loop_consumer(store, agent, verb="drain")
     if blocked is not None:
         return blocked
-    rc = _do_recv(
-        store,
-        agent,
-        since=None,  # drain always consumes from the cursor forward
-        ack=True,
-        include_control=args.include_control,
-        quiet=args.quiet,
-        limit=args.limit,
-        emit_hint=False,  # drain IS the remedy; never hint
-    )
+    with _consuming_read_receipt(store, agent, ack=True, since=None) as receipt:
+        rc = _do_recv(
+            store,
+            agent,
+            since=None,  # drain always consumes from the cursor forward
+            ack=True,
+            include_control=args.include_control,
+            quiet=args.quiet,
+            limit=args.limit,
+            emit_hint=False,  # drain IS the remedy; never hint
+            receipt=receipt,
+        )
     _emit_owed_notice(store, agent, rc, quiet=args.quiet)
     return rc
 
@@ -21072,7 +21116,8 @@ def build_parser() -> argparse.ArgumentParser:
     pr = sub.add_parser("recv", help="Print all queued messages for an agent.")
     pr.add_argument("--for", dest="agent", help="Agent name (default: $AGENTTALK_SELF)")
     pr.add_argument("--since", help="Only messages with id > this (default: agent cursor)")
-    pr.add_argument("--ack", action="store_true", help="Advance cursor past the last shown msg")
+    pr.add_argument("--ack", action="store_true",
+                    help="Mark messages read when written, even if the reader did not take them.")
     pr.add_argument("-n", "--limit", type=_positive_int_arg,
                     help="Show at most N surfaced messages; with --ack, consume only that page.")
     pr.add_argument("--quiet", action="store_true")
@@ -21089,6 +21134,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     pdr = sub.add_parser(
         "drain",
+        description="Marks messages read when written, even if the reader did not take them.",
         help="Consume the inbox: print all unread for an agent AND advance "
              "the cursor to the newest message. Equivalent to `recv --ack`, "
              "but unmissable — use this instead of hand-rolled polling.",

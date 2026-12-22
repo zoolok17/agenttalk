@@ -1,0 +1,1 @@
+- **Redirected consuming reads now report what was marked read (#37).** The receipt appears on standard error, including with `--quiet`, and includes a command to read those messages again.
