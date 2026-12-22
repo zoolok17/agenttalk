@@ -14,7 +14,8 @@ PAST = "20000101-000000-000000-abcd"
 
 
 @pytest.fixture
-def team(tmp_path):
+def team(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENTTALK_HMAC_KEY_FILE", str(tmp_path / "signing.key"))  # a signing key stays in the test
     store = Store(tmp_path)
     store.init(["alpha", "beta", "gamma"])
     return store
@@ -323,6 +324,8 @@ def test_only_the_named_message_file_is_read_and_only_when_it_is_ahead(halfway, 
     monkeypatch.setattr(type(store.messages_dir), "read_text", counted)
     for message_id in (PAST, first):
         _accepted(store, "--id", message_id, moves=None)
+    assert read == []
+    assert _ack(store, "--id", "../messages/" + last) == 2
     assert read == []
     _accepted(store, "--id", unread, moves=unread)
     assert read == [unread] and last > unread
