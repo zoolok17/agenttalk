@@ -52,13 +52,20 @@ def test_partial_broadcast_reports_resume_without_claiming_nothing_sent(team, mo
     assert [m.recipient for m in team.valid_messages()] == ["alpha"]
 
 
-def test_partial_release_reports_only_missed_recipients_without_plain_retry(team, monkeypatch, capsys):
+@pytest.mark.parametrize("quiet", [False, True], ids=["normal", "quiet"])
+def test_partial_release_reports_only_missed_recipients_without_plain_retry(team, monkeypatch, capsys, quiet):
     busy_for(monkeypatch, "beta")
-    assert run(team, "release", "--from", "lead", "--all", "--relay-human", "-m", "stop") == 5
+    assert (
+        run(team, "release", "--from", "lead", "--all", "--relay-human", "-m", "stop", *(["--quiet"] if quiet else []))
+        == 5
+    )
     out = capsys.readouterr()
     assert "publication busy" in out.err
     assert "Nothing was sent" not in out.err and "Try again in a minute" not in out.err
     assert "Re-run" not in out.err and "missed" in out.err
+    report = out.err if quiet else out.out
+    assert "delivered=[alpha]" in report and "missed=[beta, gamma]" in report
+    assert "Send a release to each missed recipient." in out.err
     assert [m.recipient for m in team.valid_messages()] == ["alpha"]
 
 
@@ -86,12 +93,14 @@ def test_resume_immediately_blocked_does_not_deny_the_existing_copy(team, monkey
     assert [m.recipient for m in team.valid_messages()] == ["alpha"]
 
 
-@pytest.mark.parametrize("command", ["end", "rescind"])
-def test_other_fanouts_do_not_claim_nothing_sent_after_a_copy(team, monkeypatch, capsys, command):
+@pytest.mark.parametrize(("command", "quiet"), [("end", False), ("rescind", False), ("rescind", True)])
+def test_other_fanouts_do_not_claim_nothing_sent_after_a_copy(team, monkeypatch, capsys, command, quiet):
     if command == "rescind":
         assert run(team, "broadcast", "--from", "lead", "--to-group", "team", "--kind", "question", "-m", "ask") == 0
         batch = team.valid_messages()[0].meta["broadcast_id"]
         args = ["rescind", "--from", "lead", "--to-request", batch]
+        if quiet:
+            args.append("--quiet")
     else:
         args = ["end", "--from", "lead"]
     capsys.readouterr()
@@ -100,6 +109,8 @@ def test_other_fanouts_do_not_claim_nothing_sent_after_a_copy(team, monkeypatch,
     out = capsys.readouterr()
     assert "publication busy" in out.err and "Nothing was sent" not in out.err
     assert "Try again in a minute" not in out.err
+    assert "delivered=[alpha]" in out.err and "missed=[beta, gamma]" in out.err
+    assert "Contact each missed recipient" in out.err
     assert [m.recipient for m in team.valid_messages() if m.kind == command] == ["alpha"]
 
 

@@ -2855,7 +2855,11 @@ def cmd_rescind(args: argparse.Namespace) -> int:
         except store_mod.LockContention as exc:
             if not index:
                 raise
-            sys.stderr.write(f"agenttalk rescind: partial — copy for {r!r} failed: {_partial_send_failure(exc)}\n")
+            sys.stderr.write(
+                f"agenttalk rescind: partial — copy for {r!r} failed: {_partial_send_failure(exc)}\n"
+                f"  delivered=[{', '.join(recipients[:index])}]\n"
+                f"  missed=[{', '.join(recipients[index:])}]\n"
+                "  Contact each missed recipient about the withdrawal.\n")
             return 2
         if not args.quiet:
             print(render(msg, header=f"AGENTTALK :: RESCIND  {sender} -> {r}"))
@@ -15152,6 +15156,8 @@ def cmd_release(args: argparse.Namespace) -> int:
         if not args.quiet:
             print(f"delivered=[{', '.join(delivered)}]")
             print(f"missed=[{', '.join(missed)}]")
+        elif delivered:
+            sys.stderr.write(f"delivered=[{', '.join(delivered)}]\nmissed=[{', '.join(missed)}]\n")
         detail = _partial_send_failure(failure) if delivered else str(failure)
         action = "Send a release to each missed recipient." if delivered else "Re-run to retry the missed recipients."
         sys.stderr.write(
@@ -19573,7 +19579,11 @@ def cmd_end(args: argparse.Namespace) -> int:
         except store_mod.LockContention as exc:
             if not index:
                 raise
-            sys.stderr.write(f"agenttalk end: partial — copy for {other!r} failed: {_partial_send_failure(exc)}\n")
+            sys.stderr.write(
+                f"agenttalk end: partial — copy for {other!r} failed: {_partial_send_failure(exc)}\n"
+                f"  delivered=[{', '.join(others[:index])}]\n"
+                f"  missed=[{', '.join(others[index:])}]\n"
+                "  Contact each missed recipient about ending the session.\n")
             return 2
     out = tx.export(store, fmt="md")
     print(f"agenttalk: ended session, transcript at {out}")
