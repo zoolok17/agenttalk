@@ -175,3 +175,43 @@ def test_dashboard_chat_shows_the_operator_question_it_lists(tmp_path, value):
     assert any(item["request_id"] == "esc-check" for item in pending)
     chat = web._lead_chat_messages(store, request_id="chat-other", operator="beta", lead="alpha", limit=100)
     assert any(item["id"] == msg.id for item in chat)
+
+
+@pytest.mark.parametrize("damaged", [["esc-list"], {"id": "esc-map"}, 7, ""])
+def test_a_damaged_request_id_does_not_hide_other_operator_decisions(tmp_path, damaged):
+    # The maintainers' third read of PR-C1: one stored question whose number is not a
+    # non-empty text must not hide every other open decision, in the lead's chat,
+    # on the dashboard or in the CLI attention list.
+    from agenttalk import store as store_mod
+    from agenttalk import web
+
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    store.set_operator_facing("beta")
+    bad = store_mod.Message(
+        id=store_mod._new_id(),
+        ts=store_mod._now_iso(),
+        sender="alpha",
+        recipient="beta",
+        kind="question",
+        body="Damaged",
+        meta={"request_id": damaged, "needs_operator": "true"},
+    )
+    store._reserve_message_publication_sequence(bad.id, store.valid_messages())
+    (store.messages_dir / (bad.id + ".json")).write_text(json.dumps(bad.to_dict()), encoding="utf-8")
+    store.send(
+        sender="alpha",
+        recipient="beta",
+        kind="question",
+        body="Need a decision",
+        meta={"request_id": "esc-good", "needs_operator": "true"},
+    )
+
+    chat = web._lead_chat_pending_decisions(store, operator="beta", lead="alpha")
+    assert [item["request_id"] for item in chat] == ["esc-good"]
+    assert [item["request_id"] for item in web._web_needs_operator(store, "beta")] == ["esc-good"]
+    from datetime import datetime, timezone
+
+    now = datetime.now(timezone.utc)
+    items = cli._needs_operator_items(store, "beta", now)
+    assert [ref["request_id"] for item in items for ref in item["source_refs"]] == ["esc-good"]

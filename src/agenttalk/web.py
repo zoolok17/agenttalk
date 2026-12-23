@@ -2987,7 +2987,8 @@ def _web_needs_operator(store: Store, for_agent: str) -> list[dict]:
     opener_prompt: dict[str, str] = {}
     for m in msgs_sorted:
         rid = (m.meta or {}).get("request_id")
-        if rid and th.is_operator_question(m.meta) and rid not in opener_meta:
+        # #1194: only a non-empty text is a request id, as in threads.group_messages_by_request_id
+        if isinstance(rid, str) and rid and th.is_operator_question(m.meta) and rid not in opener_meta:
             opener_meta[rid] = m.meta or {}
             opener_sender[rid] = m.sender
             opener_prompt[rid] = _attention_prompt_excerpt(m.body or "")
