@@ -331,7 +331,8 @@ def test_attention_drafts_and_queue_belong_to_the_question():
     script = (
         """
 var queuedAnswers = {}, answerComposerState = {}, answerDraftRequests = {}, answerErrors = {}, answerPrompts = {},
-    intentsData = null, actionSession = {pending:false};
+    intentsData = null, actionSession = {pending:false}, attentionData = null, leadChatData = null;
+function isArray(x){return Array.isArray(x);}
 var sent = null, reject = false;
 function el(tag, cls, text) { return {tag:tag, text:text, value:'', children:[], handlers:{},
   appendChild:function(x){this.children.push(x);}}; }
@@ -367,10 +368,12 @@ var buttons=[]; function collect(n){if(n.tag==='button')buttons.push(n); n.child
 if(buttons[buttons.length-1].text==='Queued') throw Error('queue mark crossed questions');
 input=find(other,'textarea'); input.value='yes'; input.handlers.input(); reject=true;
 buttons[buttons.length-1].handlers.click();
+attentionData={items:[card('q2')]};  // q1 was refused and is open nowhere now; q2 is still open
 other=attentionAnswerComposer(card('q2'));
 if(!contains(other,'The question changed')) throw Error('refusal not shown on card');
 if(find(other,'textarea').value!=='yes') throw Error('refusal lost the draft');
 if(!contains(other,'Written for an earlier question')) throw Error('old draft not offered');
+attentionData={items:[]};  // q2 was refused too
 var orphans=el('div'); answerOrphans(orphans, []);
 if(!contains(orphans,'yes') || !contains(orphans,'The question changed')) throw Error('lost refused orphan draft');
 """
@@ -392,7 +395,7 @@ def test_lead_chat_keeps_draft_and_refusal_on_the_correct_question():
     script = (
         """
 var queuedAnswers={}, answerComposerState={}, answerDraftRequests={}, answerErrors={}, answerPrompts={},
-    intentsData=null, actionSession={enabled:true,pending:false}, sent=null;
+    intentsData=null, actionSession={enabled:true,pending:false}, sent=null, attentionData=null, leadChatData=null;
 function el(tag,cls,text){return {tag:tag,text:text,value:'',children:[],handlers:{},
   appendChild:function(x){this.children.push(x);}};}
 var document={createElement:function(tag){return el(tag);}};
@@ -415,6 +418,61 @@ first=leadChatDecisionForm(card('q1')); find(first,'button').handlers.click();
 if(sent.question_id!=='q1' || sent.body!=='blue') throw Error('wrong question submitted');
 first=leadChatDecisionForm(card('q1'));
 if(find(first,'textarea').value!=='blue' || !contains(first,'The question changed')) throw Error('refusal lost draft');
+"""
+    )
+    env = {"SystemRoot": os.environ.get("SystemRoot", "C:\\Windows")}
+    result = subprocess.run([node, "-e", script], capture_output=True, text=True, env=env, check=False)
+    assert result.returncode == 0, result.stderr
+
+
+def test_a_draft_is_earlier_only_when_its_question_is_open_nowhere():
+    """Two questions open: the second card does not offer to discard the first card's half-typed answer, and a draft
+    typed in the Attention view is not "earlier" in the Lead chat, nor the other way round. Once the question is open
+    in no feed the page has, the draft is offered with Discard."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is needed to exercise the isolated composer")
+    source = (Path(__file__).parents[1] / "src/agenttalk/web_static/console.js").read_text(encoding="utf-8")
+    helpers = source[source.index("  function answerDraftNotice(") : source.index("  function answerQueueError(")]
+    script = (
+        """
+var answerComposerState={}, answerDraftRequests={}, answerErrors={}, answerPrompts={}, intentsData=null,
+    attentionData=null, leadChatData=null;
+function el(tag,cls,text){return {tag:tag,text:text,children:[],handlers:{},
+  appendChild:function(x){this.children.push(x);}};}
+function on(node,event,fn){node.handlers[event]=fn;} function isArray(x){return Array.isArray(x);}
+function renderActiveView(){}
+function contains(n,text){return !!(n.text && n.text.includes(text)) ||
+  n.children.some(function(x){return contains(x,text);});}
+function find(n,text){if(n.tag==='button' && n.text===text)return n;
+  for(var x of n.children){var y=find(x,text); if(y)return y;} return null;}
+"""
+        + helpers
+        + """
+function att(id){return {answer_escalation:{to_request:'esc-shared',question_id:id}};}
+function lead(id){return {request_id:'esc-shared',question_id:id};}
+var EARLIER='Written for an earlier question';
+attentionData={items:[att('q1'),att('q2')]}; leadChatData={pending_decisions:[]};
+answerComposerState.q1='half typed'; answerDraftRequests.q1='esc-shared';
+var second=el('div'); answerDraftNotice(second,'esc-shared','q2');
+if(contains(second,EARLIER)) throw Error('second card offered the open first question draft');
+var view=el('div'); answerOrphans(view,[att('q2')]);
+if(contains(view,EARLIER)) throw Error('open draft shown as earlier in a view without its card');
+var chat=el('div'); answerOrphans(chat,[]);
+if(contains(chat,EARLIER)) throw Error('attention draft shown as earlier in the lead chat');
+var chatCard=el('div'); leadChatData={pending_decisions:[lead('q2')]}; answerDraftNotice(chatCard,'esc-shared','q2');
+if(contains(chatCard,EARLIER)) throw Error('attention draft offered on a lead chat card');
+leadChatData={pending_decisions:[lead('q3')]};
+answerComposerState.q3='from the chat'; answerDraftRequests.q3='esc-chat';
+var attention=el('div'); answerOrphans(attention,[att('q1'),att('q2')]);
+if(contains(attention,'from the chat')) throw Error('lead chat draft shown as earlier in attention');
+attentionData={items:[att('q2')]};
+second=el('div'); answerDraftNotice(second,'esc-shared','q2');
+if(!contains(second,EARLIER) || !contains(second,'half typed')) throw Error('closed draft not offered');
+find(second,'Discard earlier draft').handlers.click();
+if('q1' in answerComposerState) throw Error('discard kept the closed draft');
+leadChatData={pending_decisions:[]}; view=el('div'); answerOrphans(view,[]);
+if(!contains(view,EARLIER) || !contains(view,'from the chat')) throw Error('closed draft without a card not offered');
 """
     )
     env = {"SystemRoot": os.environ.get("SystemRoot", "C:\\Windows")}

@@ -2528,7 +2528,8 @@
 
   function answerDraftNotice(box, requestId, questionId) {
     Object.keys(answerComposerState).forEach(function (oldId) {
-      if (oldId < questionId && answerDraftRequests[oldId] === requestId && answerComposerState[oldId]) {
+      if (oldId < questionId && answerDraftRequests[oldId] === requestId && answerComposerState[oldId] &&
+          !answerQuestionOpen(oldId)) {
         if (answerErrors[oldId]) box.appendChild(el('div', 'tc-attn-detail', answerErrors[oldId]));
         box.appendChild(el('div', 'tc-attn-detail', 'Written for an earlier question (copy or discard): ' + answerComposerState[oldId]));
         var discard = el('button', 'tc-btn', 'Discard earlier draft');
@@ -2541,6 +2542,28 @@
         box.appendChild(discard);
       }
     });
+  }
+
+  // #1256: a draft is "earlier" only when its question is open in none of the feeds this page has loaded (the
+  // Attention queue and the Lead chat's decisions), never merely because this view has no card for it: the
+  // question can still be open in the other view, or on a card of its own. With no usable feed nothing is known,
+  // so the draft counts as open and is never offered for discarding.
+  function answerQuestionOpen(questionId) {
+    var known = false, open = false;
+    if (attentionData && isArray(attentionData.items) &&
+        !(isArray(attentionData.errors) && attentionData.errors.length)) {
+      known = true;
+      attentionData.items.forEach(function (item) {
+        if ((item.answer_escalation || {}).question_id === questionId) open = true;
+      });
+    }
+    if (leadChatData && isArray(leadChatData.pending_decisions)) {
+      known = true;
+      leadChatData.pending_decisions.forEach(function (item) {
+        if (item.question_id === questionId) open = true;
+      });
+    }
+    return open || !known;
   }
 
   function answerOrphans(box, items) {
@@ -2558,7 +2581,7 @@
         var id = action.question_id || '';
         return (action.to_request || action.request_id) === requestId && (id === oldId || id > oldId);
       });
-      if (visible || !answerComposerState[oldId]) return;
+      if (visible || !answerComposerState[oldId] || answerQuestionOpen(oldId)) return;
       var orphan = el('div', 'tc-attn-card');
       orphan.appendChild(el('div', 'tc-attn-title', 'Written for an earlier question'));
       if (answerPrompts[oldId]) orphan.appendChild(el('div', 'tc-attn-question-text', answerPrompts[oldId]));
