@@ -2241,7 +2241,7 @@ def _check_scratch_hygiene(project_root: Path) -> Check | None:
 # #1249: a project's identity comes from its folder, so after a move or a copy its messages claim another one. The
 # only sign is what the message files say about themselves, and anyone who can write them can fake it: advice only.
 MOVED_HINT = "this project was probably moved or copied"
-MOVED_FIX = ("use the project from its original folder, with its key, to see them again (for example, restore its "
+MOVED_FIX = ("use the project from its original folder, with its key (for example, restore its "
              "backup there); do not set them aside with `agenttalk prune --invalid`")
 
 
@@ -2260,9 +2260,12 @@ def signed_elsewhere_unchecked(store: Store) -> int:
         return (isinstance(meta.get("signature"), str) and isinstance(meta.get("signed_at"), str)
                 and meta.get("signature_version") == _signing.SIGNATURE_VERSION
                 and meta.get("signature_alg") == _signing.SIGNATURE_ALG
-                and isinstance(meta.get("key_id"), str) and meta["key_id"] != project_id)
+                and isinstance(meta.get("key_id"), str) and meta["key_id"] and meta["key_id"] != project_id)
 
-    return sum(1 for m in store.valid_messages() if signed_elsewhere_meta(m.meta or {}))
+    try:
+        return sum(1 for m in store.valid_messages() if signed_elsewhere_meta(m.meta or {}))
+    except (OSError, ValueError, RecursionError):
+        return 0  # The optional warning must not prevent normal commands from running.
 
 
 def _check_store_hygiene(store: Store) -> Check:

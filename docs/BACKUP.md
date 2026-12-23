@@ -89,7 +89,8 @@ will be able to pick a specific one or default to the latest.
   can edit `config.json` or `supervisor.json`), and a linked one would change
   inside the backup too. If a person or a tool writes a linked message file in
   place after a backup, that backup changes with it and its hash no longer
-  matches.
+  matches. If the `messages` folder itself is a symbolic link or junction to a
+  folder elsewhere, its messages are not included in the backup (see #1272).
 - **A file that is being written while the backup copies it can be caught
   half-written. Stopping all other writers prevents that; it does not repair a
   file that was already damaged.** Most files other than messages are written

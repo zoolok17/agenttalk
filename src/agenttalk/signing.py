@@ -353,6 +353,8 @@ def verify_message(msg_dict: dict, key: bytes, *,
         raise ValueError(
             f"unsupported signature_alg {meta.get('signature_alg')!r}"
         )
+    if expected_key_id is not None and (not isinstance(meta.get("key_id"), str) or not meta["key_id"]):
+        raise ValueError("missing or invalid key_id")
     if expected_key_id is not None and meta.get("key_id") != expected_key_id:
         raise ValueError(
             f"{KEY_ID_MISMATCH}: message claims {meta.get('key_id')!r}, "

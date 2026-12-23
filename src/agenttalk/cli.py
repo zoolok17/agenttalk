@@ -13987,7 +13987,8 @@ def cmd_hmac_init(args: argparse.Namespace) -> int:
     print("  - Outbound messages from `agenttalk send` are signed automatically.")
     print("  - Inbound messages without a valid signature are silently skipped")
     print("    (visible in `agenttalk status` and `agenttalk doctor`).")
-    print("To disable enforcement, delete the key file at the path above.")
+    if not moved:
+        print("To disable enforcement, delete the key file at the path above.")
     if moved:
         print()
         print(f"Note: {moved} earlier message(s) are signed for another folder ({dr.MOVED_HINT}).")

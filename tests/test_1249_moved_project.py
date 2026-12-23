@@ -7,6 +7,7 @@ printed before.
 """
 
 import json
+import os
 from pathlib import Path
 import shutil
 
@@ -140,6 +141,106 @@ def test_hmac_init_in_a_copy_says_earlier_messages_will_no_longer_be_shown(tmp_p
     assert code == 0 and "3 earlier message(s)" in said and "no longer be shown" in said and MOVED in said
     note = said.split("earlier message(s)")[1]
     assert "original folder" in note and "delet" not in note.lower()  # deleting the key is no recovery (round 2)
+    expected = [
+        f"agenttalk: HMAC key written to {signing.default_key_path(store.project_id())}",
+        f"  project_id: {store.project_id()}",
+    ]
+    expected += (
+        [
+            "  reminder:   on Windows, ensure the per-user keys dir is",
+            "              NOT inherited by other accounts on this box.",
+        ]
+        if os.name == "nt"
+        else ["  file mode:  0600 (user-readable only)"]
+    )
+    expected += [
+        "",
+        "Signature enforcement is now ACTIVE for this project:",
+        "  - Outbound messages from `agenttalk send` are signed automatically.",
+        "  - Inbound messages without a valid signature are silently skipped",
+        "    (visible in `agenttalk status` and `agenttalk doctor`).",
+        "",
+        f"Note: 3 earlier message(s) are signed for another folder ({doctor.MOVED_HINT}).",
+        "They will no longer be shown here; the files stay as they are. To see them again, use the project",
+        "from its original folder, with the key it was signed with (for example, restore its backup there).",
+    ]
+    assert said == "\n".join(expected) + "\n"
+
+
+@pytest.mark.parametrize("failure", [OSError("cannot list messages"), ValueError("cannot parse message data")])
+def test_failed_warning_scan_does_not_stop_hmac_health(tmp_path, monkeypatch, failure):
+    store = project(tmp_path / "orig", signed=False)
+
+    def unreadable(_self):
+        raise failure
+
+    monkeypatch.setattr(Store, "valid_messages", unreadable)
+    assert doctor._check_hmac(store, store.root).status != "error"
+
+
+@pytest.mark.parametrize("failure", [OSError("cannot list messages"), ValueError("cannot parse message data")])
+def test_warning_scan_failure_does_not_break_doctor_or_status(tmp_path, capsys, monkeypatch, failure):
+    store = project(tmp_path / "orig", signed=False)
+    original = doctor.signed_elsewhere_unchecked
+
+    def failed_scan(current):
+        def unreadable():
+            raise failure
+
+        with monkeypatch.context() as scope:
+            scope.setattr(current, "valid_messages", unreadable)
+            return original(current)
+
+    monkeypatch.setattr(doctor, "signed_elsewhere_unchecked", failed_scan)
+    assert checks(store)["hmac"].status != "error"
+    code, _ = say(capsys, store, "status")
+    assert code == 0
+
+
+@pytest.mark.parametrize("failure", [OSError("cannot list messages"), ValueError("cannot parse message data")])
+def test_failed_warning_scan_does_not_stop_hmac_init(tmp_path, capsys, monkeypatch, failure):
+    store = project(tmp_path / "orig", signed=False)
+
+    def unreadable(_self):
+        raise failure
+
+    monkeypatch.setattr(Store, "valid_messages", unreadable)
+    code, said = say(capsys, store, "hmac-init")
+    assert code == 0 and signing.default_key_path(store.project_id()).exists()
+    assert MOVED not in said
+
+
+@pytest.mark.parametrize("key_id", [None, "", 123], ids=["missing", "empty", "number"])
+def test_damaged_key_id_is_not_a_moved_project_and_message_is_refused(tmp_path, capsys, key_id):
+    store = project(tmp_path / "orig")
+    path = sorted(store.messages_dir.glob("*.json"))[0]
+    record = json.loads(path.read_text(encoding="utf-8"))
+    if key_id is None:
+        del record["meta"]["key_id"]
+    else:
+        record["meta"]["key_id"] = key_id
+    path.write_text(json.dumps(record), encoding="utf-8")
+    assert len(store.valid_messages()) == 2
+    hygiene = checks(store)["store_hygiene"]
+    assert hygiene.status == "warn" and MOVED not in hygiene.details and MOVED not in (hygiene.fix or "")
+    code, said = say(capsys, store, "status")
+    assert code == 0 and "INVALID" in said and MOVED not in said
+
+
+@pytest.mark.parametrize("key_id", ["", 123])
+def test_invalid_key_id_is_not_a_moved_unsigned_project(tmp_path, key_id):
+    store = project(tmp_path / "orig", signed=False)
+    forge(store, key_id=key_id)
+    assert checks(store)["hmac"].status == "ok"
+
+
+def test_unreadable_number_in_message_does_not_stop_hmac_init(tmp_path, capsys):
+    store = project(tmp_path / "orig", signed=False)
+    (store.messages_dir / "20261223-000000-000000-Bad0.json").write_text(
+        '{"number": ' + "1" * 5000 + "}", encoding="utf-8"
+    )
+    code, _ = say(capsys, store, "hmac-init")
+    assert code == 0 and signing.default_key_path(store.project_id()).exists()
 
 
 def unsigned_with_a_key_id(tmp_path):
@@ -195,6 +296,7 @@ def test_a_signed_copy_says_moved_and_never_advises_setting_messages_aside(tmp_p
     no_set_aside(advice(found))
     code, said = say(capsys, store, "status")
     assert code == 0 and MOVED in said and "original folder" in said
+    assert said.count("to see them again") + said.count("To see them again") == 1
     no_set_aside(said)
 
 
