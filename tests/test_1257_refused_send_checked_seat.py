@@ -242,6 +242,31 @@ def test_after_a_restart_the_new_wrapper_gives_the_second_turn(tmp_path: Path, m
     assert [m.body for m in _replies(store, inbound.id)] == [ANSWER]
 
 
+@pytest.mark.parametrize("field", ["command", "kind"])
+@pytest.mark.parametrize("damage", [[], {}], ids=["list", "mapping"])
+def test_a_damaged_refusal_note_is_dropped_and_the_restart_answers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str, damage
+) -> None:
+    """A note whose verb or kind is not text (a list, a mapping) is dropped, as master ignores such a field: the
+    restart neither stops with an error nor shows the note, and the second turn answers."""
+    store = _store(tmp_path)
+    inbound = _question(store)
+    drive, seen = _model(tmp_path, "meta", correct_on=2)
+    gate = _gate(store, "wrapper-1")
+    _run(store, drive, gate, one_shot=False, max_polls=1)
+    ledger = json.loads(gate.path.read_text(encoding="utf-8"))
+    [row] = [r for a in ledger["obligations"].values() for r in a["reservations"].values() if "refused" in r]
+    row["refused"][field] = damage
+    gate.path.write_text(json.dumps(ledger), encoding="utf-8")
+    monkeypatch.setattr("agenttalk.wrapper.obligations._process_liveness", lambda _pid: "dead")
+
+    _run(store, drive, _gate(store, "wrapper-2"), one_shot=False)
+
+    assert len(seen) == 2
+    assert "previous_attempt_refused" not in seen[1]["owed_action"]
+    assert [m.body for m in _replies(store, inbound.id)] == [ANSWER]
+
+
 # ------------------------------------------------ what this change must leave alone
 
 

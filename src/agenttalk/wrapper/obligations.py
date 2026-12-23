@@ -674,10 +674,13 @@ _REFUSED_WRITE_COMMANDS = frozenset({"reply", "send", "escalate"})
 
 
 def _refused_write_facts(refused: object) -> dict | None:
-    """The only two facts kept about a refused bus write: its verb and its kind, both from fixed lists."""
+    """The only two facts kept about a refused bus write: its verb and its kind, both from fixed lists. A damaged
+    note (a field that is not text) is dropped, as master ignores such a field."""
     if not isinstance(refused, dict):
         return None
     command, kind = refused.get("command"), refused.get("kind")
+    if not isinstance(command, str) or not isinstance(kind, str):
+        return None
     if command not in _REFUSED_WRITE_COMMANDS or kind not in REFUSED_WRITE_REASONS:
         return None
     return {"command": command, "kind": kind}
