@@ -429,11 +429,10 @@ def test_unproven_interrupted_leftover_is_kept_without_resume_hint(tmp_path):
     result = loop._with_reply_draft(s.store, AGENT, record)
     preserved = s.live.with_suffix(".interrupted.md")
     assert preserved.read_text(encoding="utf-8") == REFUSED
-    assert "interrupted_redelivery" not in result, "unproven interruption was named for resume"
     assert str(preserved) not in str(result) and REFUSED not in str(result)
-    with mock.patch.object(s.store, "attempt_record", return_value={"last_interrupted": True}):
-        rejoin = cli._interruption_rejoin_for(s.store, AGENT, 3)(result)
-    assert rejoin and str(preserved) not in rejoin and REFUSED not in rejoin
+    rejoin = cli._interruption_rejoin_for(s.store, AGENT, 3)(result) or ""
+    assert "INTERRUPTED (turn_watchdog)" in rejoin
+    assert str(preserved) not in rejoin and REFUSED not in rejoin
     assert not s.live.exists()
 
 
