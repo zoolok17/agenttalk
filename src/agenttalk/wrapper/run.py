@@ -1336,10 +1336,11 @@ def _cli_refusal(verb: str, exit_code: int | None, output: str) -> dict | None:
 
 
 # #1193: the relay's own line when the question it names was already answered (on the page, for example) or withdrawn.
-# It sent nothing and nothing is left to do, so the turn is finished, not failed. Same rule as above: exit status 2 and
-# the very start of the command's real output.
+# It sent nothing and nothing is left to do, so the turn is finished, not failed. Stricter than the rule above: exit
+# status 2, and the whole first line of the real output is exactly this line (nothing before it, nothing after it).
 _RELAY_SETTLED = re.compile(
-    r"agenttalk relay operator-answer: question \S+ was (?:already answered|withdrawn); nothing was sent\.")
+    r"agenttalk relay operator-answer: question \S+ was (?:already answered|withdrawn); nothing was sent\.\r?"
+)
 
 
 def classify_bus_execution(
@@ -1360,7 +1361,7 @@ def classify_bus_execution(
     failed = _bus_execution_failed(exit_status, raw_event)
     if not failed:
         return _bus_result(BUS_KIND_OK_OR_NO_SIGNAL, "no_failed_execution_signal", "")
-    if verb == "relay operator-answer" and exit_code == 2 and _RELAY_SETTLED.match(text.lstrip()):
+    if verb == "relay operator-answer" and exit_code == 2 and _RELAY_SETTLED.fullmatch(text.split("\n", 1)[0]):
         return _bus_result(BUS_KIND_OK_OR_NO_SIGNAL, "operator_question_settled", "")
     runtime_blocked = _runtime_config_blocked_summary(text)
     if runtime_blocked:

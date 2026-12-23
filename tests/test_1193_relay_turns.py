@@ -377,9 +377,10 @@ def test_a_checked_contact_is_given_a_withdrawn_question_at_most_once(tmp_path: 
 # --- the check after the turn, alone --------------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("end", ["\n", "\r\n", ""])
 @pytest.mark.parametrize("how", ["already answered", "withdrawn"])
-def test_a_relay_that_found_the_question_settled_is_a_finished_command(how: str) -> None:
-    output = f"agenttalk relay operator-answer: question 20261223-000000-000000-abcd was {how}; nothing was sent.\n"
+def test_a_relay_that_found_the_question_settled_is_a_finished_command(how: str, end: str) -> None:
+    output = f"agenttalk relay operator-answer: question 20261223-000000-000000-abcd was {how}; nothing was sent.{end}"
     command = "agenttalk relay operator-answer --from liaison --to-request esc-1 --to-id 20261223-000000-000000-abcd"
     result = run.classify_bus_execution(command, output, 2)
     assert result["kind"] == run.BUS_KIND_OK_OR_NO_SIGNAL and result["subtype"] == "operator_question_settled"
@@ -400,6 +401,24 @@ def test_a_relay_that_found_the_question_settled_is_a_finished_command(how: str)
             "warning\nagenttalk relay operator-answer: question 1 was already answered; nothing was sent.\n",
             2,
             id="not-at-the-start",
+        ),
+        pytest.param(
+            "agenttalk relay operator-answer --to-request esc-1",
+            "agenttalk relay operator-answer: question 1 was already answered; nothing was sent. EXTRA\n",
+            2,
+            id="more-on-the-same-line",
+        ),
+        pytest.param(
+            "agenttalk relay operator-answer --to-request esc-1",
+            "  agenttalk relay operator-answer: question 1 was withdrawn; nothing was sent.\n",
+            2,
+            id="leading-spaces",
+        ),
+        pytest.param(
+            "agenttalk relay operator-answer --to-request esc-1",
+            "\nagenttalk relay operator-answer: question 1 was withdrawn; nothing was sent.\n",
+            2,
+            id="leading-empty-line",
         ),
         pytest.param(
             "agenttalk relay operator-answer --to-request esc-1",
