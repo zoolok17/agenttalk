@@ -463,10 +463,11 @@ class LockContention(TimeoutError):
     """
 
     def __init__(self, message: str, *, what: str = "lock",
-                 lock_file: str | None = None) -> None:
+                 lock_file: str | None = None, publication_detail: str | None = None) -> None:
         super().__init__(message)
         self.what = what
         self.lock_file = lock_file
+        self.publication_detail = publication_detail
 
 
 # #154 F1: ownership markers THIS process created but could not remove, because
@@ -2731,13 +2732,12 @@ class Store:
                             quiet_for = _SEND_LOCK_QUIET_WINDOWS * _RETIREMENT_LOCK_TIMEOUT
                             status += f"; nothing moved for {quiet_for:g} seconds"
                         publication = guard == self.dir / ".message-publication.generation"
-                        prefix = f"{_PUBLICATION_WAIT_NOTICE} " if publication else ""
                         ending = "" if publication else "; nothing was published. Send it again."
+                        detail = (f"{exc}; waited {time.monotonic() - began:.1f} seconds in {window} "
+                                  f"{'try' if window == 1 else 'tries'}; {status}{ending}")
                         raise LockContention(
-                            f"{prefix}{exc}; waited {time.monotonic() - began:.1f} seconds in {window} "
-                            f"{'try' if window == 1 else 'tries'}; "
-                            f"{status}{ending}",
-                            what=exc.what, lock_file=exc.lock_file,
+                            f"{_PUBLICATION_WAIT_NOTICE}\n{detail}" if publication else detail,
+                            what=exc.what, lock_file=exc.lock_file, publication_detail=detail if publication else None,
                         ) from None
                     seen = turn or seen
                     try:
@@ -4586,7 +4586,8 @@ class Store:
                     publication.enter_context(self._message_publication_lock())
                 except LockContention as exc:
                     raise LockContention(
-                        f"{_PUBLICATION_WAIT_NOTICE} {exc}", what=exc.what, lock_file=exc.lock_file,
+                        f"{_PUBLICATION_WAIT_NOTICE}\n{exc}", what=exc.what, lock_file=exc.lock_file,
+                        publication_detail=str(exc),
                     ) from None
                 # Durable payload preparation is deliberately OUTSIDE this lock,
                 # so unrelated sends do not serialize their write+fsync cost.

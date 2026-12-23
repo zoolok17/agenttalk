@@ -55,7 +55,7 @@ def test_cli_send_locked_publication_says_nothing_sent_and_can_retry(store, monk
         assert cli.main(args) == 2
         output = capsys.readouterr()
         assert output.out == ""
-        assert output.err.startswith(f"agenttalk: {PLAIN} ")
+        assert output.err.startswith(f"agenttalk: {PLAIN}\n")
         assert "could not acquire the generation guard for message publication" in output.err
         assert len(store.valid_messages()) == before
     monkeypatch.delenv("AGENTTALK_LOCK_WAIT_UNTIL")

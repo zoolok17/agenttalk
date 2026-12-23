@@ -292,6 +292,13 @@ def _raw_meta_values(items: list[str] | None, key: str) -> list[str]:
     return [v for k, _eq, v in (item.partition("=") for item in items or []) if _eq and k.strip() == key]
 
 
+def _partial_send_failure(exc: Exception) -> str:
+    """Keep a single-copy retry notice out of a report after earlier copies landed."""
+    if isinstance(exc, store_mod.LockContention) and exc.publication_detail is not None:
+        return exc.publication_detail
+    return str(exc)
+
+
 def _refuse_bad_new_request_id(
     command: str, kind: str, meta: dict, raw_items: list[str] | None = None
 ) -> int | None:
@@ -2835,15 +2842,21 @@ def cmd_rescind(args: argparse.Namespace) -> int:
     # one opener copy per member; the rescind mirrors that so every
     # waiter wakes). NOT a broadcast itself — no broadcast_id.
     recipients = list(dict.fromkeys(m.recipient for m in openers))
-    for r in recipients:
-        msg = store.send(
-            sender=sender,
-            recipient=r,
-            body=reason,
-            kind="rescind",
-            subject=args.subject or f"rescind: {rid}",
-            meta=dict(meta),
-        )
+    for index, r in enumerate(recipients):
+        try:
+            msg = store.send(
+                sender=sender,
+                recipient=r,
+                body=reason,
+                kind="rescind",
+                subject=args.subject or f"rescind: {rid}",
+                meta=dict(meta),
+            )
+        except store_mod.LockContention as exc:
+            if not index:
+                raise
+            sys.stderr.write(f"agenttalk rescind: partial — copy for {r!r} failed: {_partial_send_failure(exc)}\n")
+            return 2
         if not args.quiet:
             print(render(msg, header=f"AGENTTALK :: RESCIND  {sender} -> {r}"))
     if already:
@@ -11784,7 +11797,7 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
                 return 3
             sys.stderr.write(
                 f"agenttalk broadcast: resume of {resume} STILL partial - "
-                f"copy for {still_missed[0]!r} failed: {failure}\n")
+                f"copy for {still_missed[0]!r} failed: {_partial_send_failure(failure)}\n")
             return 5
         # Success: all active copies sent. Build ONE manifest; --json emits
         # only parseable JSON, otherwise the friendly summary (respecting
@@ -11989,7 +12002,7 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
         if delivered:
             sys.stderr.write(
                 f"agenttalk broadcast: PARTIAL fan-out — copy for "
-                f"{missed[0]!r} failed: {failure}\n"
+                f"{missed[0]!r} failed: {_partial_send_failure(failure)}\n"
                 f"  Recover with `{pc.cmd('agenttalk broadcast --from {n} --resume {r}', n=sender, r=bid)}` "
                 "(re-sends the missing frozen copies), or "
                 f"rescind the thread (`{pc.cmd('agenttalk rescind --to-request {r}', r=bid)}`).\n"
@@ -15139,9 +15152,11 @@ def cmd_release(args: argparse.Namespace) -> int:
         if not args.quiet:
             print(f"delivered=[{', '.join(delivered)}]")
             print(f"missed=[{', '.join(missed)}]")
+        detail = _partial_send_failure(failure) if delivered else str(failure)
+        action = "Send a release to each missed recipient." if delivered else "Re-run to retry the missed recipients."
         sys.stderr.write(
             f"agenttalk release: partial — copy for {missed[0]!r} failed: "
-            f"{failure}. Re-run to retry the missed recipients.\n")
+            f"{detail}. {action}\n")
         return 5
     if not args.quiet:
         n = len(sent)
@@ -19547,13 +19562,19 @@ def cmd_end(args: argparse.Namespace) -> int:
         sys.stderr.write("agenttalk end: no other agents registered\n")
         return 2
     body = args.reason or "session ended"
-    for other in others:
-        store.send(
-            sender=sender,
-            recipient=other,
-            body=body,
-            kind="end",
-        )
+    for index, other in enumerate(others):
+        try:
+            store.send(
+                sender=sender,
+                recipient=other,
+                body=body,
+                kind="end",
+            )
+        except store_mod.LockContention as exc:
+            if not index:
+                raise
+            sys.stderr.write(f"agenttalk end: partial — copy for {other!r} failed: {_partial_send_failure(exc)}\n")
+            return 2
     out = tx.export(store, fmt="md")
     print(f"agenttalk: ended session, transcript at {out}")
     return 0

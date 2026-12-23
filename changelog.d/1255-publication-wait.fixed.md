@@ -1,1 +1,1 @@
-- **Know when a message was not sent.** If another program is using the message store, the error now says nothing was sent and you can try again in a minute.
+- **Know when a message was not sent.** If another program is using the message store, a failed single-message send now says nothing was sent and you can try again in a minute. Partial group sends say which copies were sent and how to handle the rest.

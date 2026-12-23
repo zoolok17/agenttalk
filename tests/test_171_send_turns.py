@@ -315,7 +315,7 @@ def test_first_number_wait_uses_send_queue_policy(tmp_path, monkeypatch, move, s
     if move:
         assert send().body == "work" and len(waits) >= 3
     else:
-        with pytest.raises(LockContention, match=r"^Nothing was sent\..*publication busy"):
+        with pytest.raises(LockContention, match=r"(?s)^Nothing was sent\..*publication busy"):
             send()
         assert len(waits) == (1 if single else 2)
         assert not store.messages_for("beta")
