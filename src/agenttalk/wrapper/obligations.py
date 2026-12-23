@@ -662,6 +662,28 @@ def _validate_ledger(raw: object) -> dict:
     return raw
 
 
+# #1257: why a bus write was refused, as one fixed text per known kind. Never the command's own output: it can quote
+# what the agent typed (a malformed --meta value comes back word for word), and this text reaches the next prompt.
+REFUSED_WRITE_REASONS = {
+    "unknown_request": "no message addressed to you carries that request id",
+    "unknown_recipient": "that agent is not in the project roster",
+    "empty_body": "the answer was empty",
+    "malformed_meta": "a --meta value was not key=value",
+    "other": "the command was refused before anything was saved; check its arguments",
+}
+_REFUSED_WRITE_COMMANDS = frozenset({"reply", "send", "escalate"})
+
+
+def _refused_write_facts(refused: object) -> dict | None:
+    """The only two facts kept about a refused bus write: its verb and its kind, both from fixed lists."""
+    if not isinstance(refused, dict):
+        return None
+    command, kind = refused.get("command"), refused.get("kind")
+    if command not in _REFUSED_WRITE_COMMANDS or kind not in REFUSED_WRITE_REASONS:
+        return None
+    return {"command": command, "kind": kind}
+
+
 class DetectionCommitGate:
     """One wrapper-process view of the detection-grade commit authority."""
 
@@ -4464,9 +4486,9 @@ class DetectionCommitGate:
                     ),
                 )
                 refused = [
-                    row["refused"] for row in admission.get("reservations", {}).values()
+                    facts for row in admission.get("reservations", {}).values()
                     if isinstance(row, dict) and row.get("state") == "uncaptured_infra"
-                    and isinstance(row.get("refused"), dict)
+                    and (facts := _refused_write_facts(row.get("refused"))) is not None
                 ]
                 reservation = admission.get("reservations", {}).get(permit.nonce)
                 if (
@@ -4601,7 +4623,8 @@ class DetectionCommitGate:
             "body_transport": "structured-write-then-file",
         }
         if refused:  # the last refused command of this question, for the agent to correct (#1257)
-            decorated["owed_action"]["previous_attempt_refused"] = refused[-1]
+            reason = REFUSED_WRITE_REASONS[refused[-1]["kind"]]
+            decorated["owed_action"]["previous_attempt_refused"] = {**refused[-1], "reason": reason}
         return decorated
 
     @staticmethod
@@ -4839,10 +4862,11 @@ class DetectionCommitGate:
         action_infra: bool = False,
         refused: dict | None = None,
     ) -> bool:
-        """Record one turn's result. True only for a failed bus write that saved nothing under this turn's operation
-        number (#1257): there is no operation to retry and nothing that can have landed under that number, so the
-        turn is an ordinary failed turn. ``refused`` (the command and the reason, nothing from the message) is kept
-        on it for the next turn's prompt."""
+        """Record one turn's result. True only for a bus write this turn really attempted and that was refused
+        (``refused``: its verb and kind) with nothing saved under this turn's operation number (#1257): there is no
+        operation to retry and nothing that can have landed under that number, so the turn is an ordinary failed turn,
+        and the verb and kind are kept for the next turn's prompt. Any other infrastructure failure keeps the
+        captured-operation handling."""
         pre_write = False
         with self.store._exclusive_lock(self.path.with_suffix(".lock"), timeout=10.0):
             ledger = self._load()
@@ -4873,9 +4897,10 @@ class DetectionCommitGate:
                     )
                 else:
                     reservation["state"] = "uncaptured_infra"
-                    pre_write = self._nothing_saved_under(permit.nonce)
-                    if pre_write and refused is not None:
-                        reservation["refused"] = refused
+                    facts = _refused_write_facts(refused)
+                    pre_write = facts is not None and self._nothing_saved_under(permit.nonce)
+                    if pre_write:
+                        reservation["refused"] = facts
             elif action_rejected:
                 transition = "ACTION_REJECTED"
                 reservation["state"] = "action_rejected"

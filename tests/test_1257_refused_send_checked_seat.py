@@ -4,7 +4,11 @@ The stand-in model runs the real CLI in process, and its turn is classified the 
 command (run.classify_bus_execution). A command refused before anything was saved under this turn's operation number
 is an ordinary failed turn: it is recorded, the agent gets the existing second (recovery) turn, told which command was
 refused and why, and the question stays unread until it is answered or the existing bound gives up on it. A saved
-operation, a damaged one and one that may already have landed keep their existing handling.
+operation, a damaged one and one that may already have landed keep their existing handling, and so does a turn that
+failed for another reason without a refused bus write (a model or provider outage).
+
+The agent is told why with a fixed text per known kind of refusal, never the command's own output: that output can quote
+what the agent typed (a malformed --meta value comes back word for word).
 """
 
 from __future__ import annotations
@@ -19,7 +23,7 @@ import pytest
 
 from agenttalk import cli
 from agenttalk.store import Store
-from agenttalk.wrapper import loop, run
+from agenttalk.wrapper import loop, obligations, run
 from agenttalk.wrapper.obligations import (
     DETECTION_GRADE,
     DetectionCommitGate,
@@ -30,6 +34,8 @@ from agenttalk.wrapper.obligations import (
 
 QUESTION = "What is 19 * 21?"
 ANSWER = "399"
+SECRET = "the-answer-is-399"  # what a careless agent put in a --meta value; the CLI's error quotes it
+KIND = {"request": "unknown_request", "recipient": "unknown_recipient", "empty": "empty_body", "meta": "malformed_meta"}
 
 
 def _store(tmp_path: Path) -> Store:
@@ -84,9 +90,10 @@ def _mistake(kind: str, draft: Path, owed: dict | None) -> list[str]:
         return ["reply", "--from", "beta", "--to-request", "q-typo", "--file", str(draft)]
     if kind == "recipient":
         return ["send", "--from", "beta", "--to", "nobody", "--file", str(draft)]
-    if owed is not None:  # empty: the exact operation the wrapper gave, with an empty draft
-        return list(owed["argv"][3:])
-    return ["reply", "--from", "beta", "--to-request", "q-1", "--file", str(draft)]
+    bad_meta = ["--meta", SECRET] if kind == "meta" else []
+    if owed is not None:  # empty or meta: the exact operation the wrapper gave, with an empty draft or a bad --meta
+        return [*owed["argv"][3:], *bad_meta]
+    return ["reply", "--from", "beta", "--to-request", "q-1", "--file", str(draft), *bad_meta]
 
 
 def _correct(draft: Path, owed: dict | None) -> list[str]:
@@ -128,7 +135,7 @@ def _run(store: Store, drive, gate: DetectionCommitGate | None, *, one_shot: boo
     )
 
 
-MISTAKES = ["request", "recipient", "empty"]
+MISTAKES = ["request", "recipient", "empty", "meta"]
 MODES = [pytest.param(False, id="continuous"), pytest.param(True, id="one-shot")]
 
 
@@ -142,6 +149,7 @@ def test_the_mistakes_are_refused_before_anything_is_saved(tmp_path: Path, kind:
     code, text = _cli(tmp_path, args)
 
     assert code != 0 and text
+    assert (SECRET in text) == (kind == "meta")  # the --meta error really quotes what was typed
     assert not (_outcome(args, code, text)).ok
     assert [m.sender for m in store.valid_messages()] == ["alpha"]
 
@@ -162,8 +170,11 @@ def test_a_checked_seat_gets_a_second_turn_after_a_refused_command_and_can_corre
     assert turns == 1
     assert seen[1]["owed_action"]["purpose"] == "recovery"
     told = seen[1]["owed_action"]["previous_attempt_refused"]
-    assert told["command"] in {"reply", "send"} and told["reason"]
+    assert told["command"] in {"reply", "send"}
+    reason = obligations.REFUSED_WRITE_REASONS[KIND[kind]]
+    assert told == {"command": told["command"], "kind": KIND[kind], "reason": reason}
     assert QUESTION not in json.dumps(told) and ANSWER not in json.dumps(told)  # nothing from the message itself
+    assert SECRET not in gate.path.read_text(encoding="utf-8")  # nor kept on the record
     assert [m.body for m in _replies(store, inbound.id)] == [ANSWER]
     if not one_shot:  # a run for one request does not move the agent's reading position
         assert store.cursor("beta") == inbound.id
@@ -207,14 +218,25 @@ def test_an_unchecked_seat_keeps_its_retry_and_can_correct_it(tmp_path: Path, ki
 def test_after_a_restart_the_new_wrapper_gives_the_second_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     store = _store(tmp_path)
     inbound = _question(store)
-    drive, seen = _model(tmp_path, "request", correct_on=2)
-    _run(store, drive, _gate(store, "wrapper-1"), one_shot=False, max_polls=1)
+    drive, seen = _model(tmp_path, "meta", correct_on=2)
+    gate = _gate(store, "wrapper-1")
+    _run(store, drive, gate, one_shot=False, max_polls=1)
     assert len(seen) == 1 and _replies(store, inbound.id) == []
+    ledger = json.loads(gate.path.read_text(encoding="utf-8"))
+    rows = [r for a in ledger["obligations"].values() for r in a["reservations"].values() if "refused" in r]
+    assert [r["refused"] for r in rows] == [{"command": "reply", "kind": "malformed_meta"}]  # only these two are kept
+    rows[0]["refused"]["reason"] = SECRET  # even text that got onto the record somehow is never shown
+    gate.path.write_text(json.dumps(ledger), encoding="utf-8")
     monkeypatch.setattr("agenttalk.wrapper.obligations._process_liveness", lambda _pid: "dead")
 
     _run(store, drive, _gate(store, "wrapper-2"), one_shot=False)
 
     assert len(seen) == 2
+    assert seen[1]["owed_action"]["previous_attempt_refused"] == {
+        "command": "reply",
+        "kind": "malformed_meta",
+        "reason": obligations.REFUSED_WRITE_REASONS["malformed_meta"],
+    }
     assert [m.body for m in _replies(store, inbound.id)] == [ANSWER]
 
 
@@ -329,6 +351,42 @@ def test_a_send_that_landed_although_the_turn_failed_is_not_sent_again(tmp_path:
     assert len(seen) == 1
     assert [m.body for m in _replies(store, inbound.id)] == [ANSWER]
     assert store.cursor("beta") == inbound.id
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        pytest.param("model provider overloaded (status code: 529)", id="provider-outage"),
+        pytest.param(
+            "bus_write_failed_unknown; command=agenttalk reply --from beta --to-request q-1; exit_status=2; "
+            "error=agenttalk reply: empty body (use -m TEXT); remediation=retry",
+            id="refusal-text-without-a-bus-write",
+        ),
+    ],
+)
+def test_an_infrastructure_failure_without_a_refused_bus_write_keeps_the_old_handling(
+    tmp_path: Path, summary: str
+) -> None:
+    """No bus write was made, so nothing was refused: the turn keeps master's captured-operation handling, which stops
+    on the missing operation instead of spending the second turn and failing the delivery."""
+    store = _store(tmp_path)
+    inbound = _question(store)
+    gate = _gate(store)
+    seen: list[dict] = []
+
+    def drive(record: dict) -> loop.DriveOutcome:
+        seen.append(record)
+        return loop.DriveOutcome(ok=False, failure_class=loop.CLASS_INFRA, summary=summary, bus_action_attempted=False)
+
+    with pytest.raises(DispatchRefused):
+        _run(store, drive, gate, one_shot=False)
+
+    assert len(seen) == 1
+    assert _replies(store, inbound.id) == []
+    status = gate.delivery_status("q-1", "alpha")
+    assert status is None or status["state"] != "delivery_failed"
+    ledger = json.loads(gate.path.read_text(encoding="utf-8"))
+    assert not any("refused" in r for a in ledger["obligations"].values() for r in a["reservations"].values())
 
 
 def test_a_real_permission_hold_is_still_a_configuration_block_not_a_refused_send(tmp_path: Path) -> None:

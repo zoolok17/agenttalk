@@ -809,14 +809,27 @@ _REFUSED_WRITE = re.compile(
 )
 
 
-def _refused_write(summary: str) -> dict | None:
-    """The refused bus command for the next turn's prompt (#1257): its verb only, never its arguments, which can hold
-    the text, and the command's own error message, as the drive's bus summary (run.classify_bus_execution) gives it."""
+_REFUSED_WRITE_KINDS = (
+    ("unknown_request", "carries that request_id"),
+    ("unknown_recipient", "is not in the project roster"),
+    ("empty_body", "empty body ("),
+    ("malformed_meta", "--meta expects key=value"),
+)
+
+
+def _refused_write(outcome: DriveOutcome) -> dict | None:
+    """A bus write this turn really attempted and that wrap's drive classified as refused (#1257), for the next
+    turn's prompt: its verb and a fixed kind, never its arguments or its error text, which can quote the answer."""
+    if not (outcome.bus_action_attempted and outcome.bus_action_infra):
+        return None
     from .run import _bus_command_verb
 
-    match = _REFUSED_WRITE.match(summary or "")
+    match = _REFUSED_WRITE.match(outcome.summary or "")
     verb = _bus_command_verb(match["command"]) if match else None
-    return {"command": verb, "reason": match["error"][:240]} if verb else None
+    if not verb:
+        return None
+    kind = next((kind for kind, marker in _REFUSED_WRITE_KINDS if marker in match["error"]), "other")
+    return {"command": verb, "kind": kind}
 
 
 def run_loop(store, agent: str, drive: Callable[[dict], object], *,
@@ -2011,7 +2024,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                     action_attempted=outcome.bus_action_attempted,
                     action_rejected=action_rejected,
                     action_infra=action_infra,
-                    refused=_refused_write(outcome.summary) if action_infra else None,
+                    refused=_refused_write(outcome) if action_infra else None,
                 )
                 # #1257: a bus write refused before it saved anything has no operation to retry; it is an ordinary
                 # failed turn, bounded below like any other.
@@ -3164,7 +3177,7 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
                     action_attempted=outcome.bus_action_attempted,
                     action_rejected=action_rejected,
                     action_infra=action_infra,
-                    refused=_refused_write(outcome.summary) if action_infra else None,
+                    refused=_refused_write(outcome) if action_infra else None,
                 )
                 if post_budget_composing:
                     resolved = commit_gate.resolve(record)
