@@ -1,5 +1,7 @@
 import json
+import re
 import shlex
+from pathlib import Path
 
 import pytest
 
@@ -177,3 +179,78 @@ def test_wrapped_prompt_gives_no_relay_command_for_an_unsafe_question_id(tmp_pat
     assert "== HOW TO ANSWER THIS OPERATOR QUESTION ==" in prompt
     assert "-m agenttalk relay operator-answer" not in prompt
     assert "No ready command is shown because the request id, question id or seat is not a plain token." in prompt
+
+
+def _sync_hint_args(tmp_path, capsys, pick):
+    assert cli.main(["--root", str(tmp_path), "sync", "--for", "liaison", "--json"]) == 0
+    hint = next(row["hint"] for row in pick(json.loads(capsys.readouterr().out)) if row["request_id"] == "esc-two")
+    return shlex.split(hint.split("   #")[0].removeprefix("agenttalk "))
+
+
+def _sync_text_args(tmp_path, capsys):
+    assert cli.main(["--root", str(tmp_path), "sync", "--for", "liaison"]) == 0
+    line = next(line for line in capsys.readouterr().out.splitlines() if "agenttalk relay operator-answer" in line)
+    return shlex.split(line.split("agenttalk ", 1)[1].split("   #")[0])
+
+
+def _prompt_args(store, question):
+    record = next(r for r in recv_api.records(store, "liaison") if r["id"] == question.id)
+    line = next(
+        line
+        for line in assemble_turn_prompt(record, rules="", seat="liaison").splitlines()
+        if "-m agenttalk relay operator-answer" in line
+    )
+    return shlex.split(line.split("-m agenttalk ", 1)[1])
+
+
+# Every place that prints a relay operator-answer command for a seat, and the question that place is about.
+# The sync hint (JSON thread row, JSON escalation row and text) is about the request's earliest open question;
+# a wrapped turn is about its own question. The dead-letter and parked notices reach the lead as a question and
+# are printed by these same places (test_wrapper_notice_printed_answer_command_works).
+RELAY_COMMAND_PLACES = {
+    "sync-json-thread": lambda store, capsys, one, two: (
+        _sync_hint_args(store.root, capsys, lambda result: result["threads"]),
+        one,
+    ),
+    "sync-json-escalation": lambda store, capsys, one, two: (
+        _sync_hint_args(store.root, capsys, lambda result: result["escalations"]),
+        one,
+    ),
+    "sync-text": lambda store, capsys, one, two: (_sync_text_args(store.root, capsys), one),
+    "prompt-first-question": lambda store, capsys, one, two: (_prompt_args(store, one), one),
+    "prompt-second-question": lambda store, capsys, one, two: (_prompt_args(store, two), two),
+}
+
+
+def test_relay_command_places_are_all_listed():
+    source = Path(cli.__file__).parent
+    printed = re.compile(r"relay operator-answer( --|\{\w+\} \")")
+    printers = sorted(
+        path.relative_to(source).as_posix()
+        for path in source.rglob("*.py")
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if printed.search(line)
+    )
+    # One sync hint with a question, one without (no open question: nothing to name), one wrapped-turn command.
+    # A new printer must be added to RELAY_COMMAND_PLACES above.
+    assert printers == ["cli.py", "cli.py", "wrapper/prompt.py"]
+
+
+@pytest.mark.parametrize("place", sorted(RELAY_COMMAND_PLACES))
+def test_every_printed_relay_command_answers_the_question_it_is_about(tmp_path, capsys, place):
+    store, one, two = two_operator_questions(tmp_path)
+    args, question = RELAY_COMMAND_PLACES[place](store, capsys, one, two)
+    assert "--to-id" in args and args[args.index("--to-id") + 1] == question.id
+    if "--from" not in args:
+        args[2:2] = ["--from", "liaison"]
+    answer_file = tmp_path / "answer.txt"
+    answer_file.write_text("yes", encoding="utf-8")
+    body = "--file" if "--file" in args else "-m"
+    index = args.index(body)
+    args[index : index + 2] = ["--file", str(answer_file)]
+    assert cli.main(["--root", str(tmp_path), *args, "--quiet"]) == 0
+    capsys.readouterr()
+    answer = store.valid_messages()[-1]
+    assert answer.meta["operator_answer"] == "true"
+    assert answer.meta["in_reply_to"] == question.id
+    assert open_question_ids(store) == {one.id, two.id} - {question.id}
