@@ -2228,11 +2228,14 @@ class DetectionCommitGate:
             return ResolverState.CLASSIFICATION_UNKNOWN, "tracked correlation missing", None
         if record.get("to") != self.agent:
             return ResolverState.NOT_OWED, "not addressed to this wrapper", rid
-        # Wait for the operator without closing the tracked thread or requiring a placeholder.
+        # Wait for the operator without closing the tracked thread or requiring a placeholder. A transfer target
+        # keeps the transfer checks below: its source may never have committed the transfer (#1194).
         if (
             threads.is_operator_question(meta)
             and _true(meta, "dead_letter") is not True
             and _true(meta, "escalation_required") is not True
+            and meta.get("transfer_from_key_digest") is None
+            and meta.get("transfer_policy_generation") is None
         ):
             return ResolverState.NOT_OWED, OPERATOR_QUESTION_TRACKED, rid
         bid = meta.get("broadcast_id")

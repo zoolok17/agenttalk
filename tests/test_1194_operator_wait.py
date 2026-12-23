@@ -215,3 +215,80 @@ def test_a_damaged_request_id_does_not_hide_other_operator_decisions(tmp_path, d
     now = datetime.now(timezone.utc)
     items = cli._needs_operator_items(store, "beta", now)
     assert [ref["request_id"] for item in items for ref in item["source_refs"]] == ["esc-good"]
+
+
+def _operator_question_transfer(tmp_path, monkeypatch):
+    """An operator question admitted on beta under the old rule, and its transfer target for gamma published.
+
+    The transfer itself is not committed yet: this is the state a crash between the two steps leaves behind.
+    """
+    from test_owed_action_detection import _gate, _policy, _record, _store
+
+    store = _store(tmp_path)
+    store.send(
+        sender="alpha", recipient="beta", kind="question", body="Choose",
+        meta={"request_id": "esc-transfer", "needs_operator": "true"},
+    )
+    source = _gate(store, policy_agents=("beta", "gamma"))
+    source_record = _record(store)
+    original = source._eligibility
+
+    def old_eligibility(rec, **kwargs):
+        return original({**rec, "meta": {**rec["meta"], "needs_operator": "false"}}, **kwargs)
+
+    with monkeypatch.context() as old:
+        old.setattr(source, "_eligibility", old_eligibility)
+        admitted = source.admit_or_finalize(source_record)
+    assert admitted.key is not None
+    destination_policy = _policy("gamma", "beta")
+    target = store.send(
+        sender=admitted.key.requester, recipient="gamma", kind="question", body="transferred question",
+        meta={
+            "request_id": admitted.key.correlation_id,
+            "needs_operator": "true",
+            "transfer_from_key_digest": admitted.key.digest,
+            "transfer_policy_generation": destination_policy.generation,
+        },
+    )
+    destination = _gate(store, agent="gamma", fence="wrapper-gamma", policy_agents=("gamma", "beta"))
+    return store, source, source_record, admitted, target, destination, destination_policy
+
+
+def _gamma_turn(store, destination):
+    calls = []
+
+    def drive(record):
+        calls.append(record["id"])
+        return loop.DriveOutcome(ok=True)
+
+    loop.run_loop(store, "gamma", drive, commit_gate=destination, clock=lambda: 0.0, sleep=lambda _: None, max_polls=1)
+    return calls
+
+
+def test_an_uncommitted_transfer_of_an_operator_question_is_aborted_without_a_turn(tmp_path, monkeypatch):
+    # #1194: the operator-wait exemption must not skip the transfer checks; as on master, a target whose transfer
+    # was never committed is aborted with zero work, and the source obligation stays open.
+    store, source, _, admitted, target, destination, _ = _operator_question_transfer(tmp_path, monkeypatch)
+
+    assert _gamma_turn(store, destination) == []
+
+    transitions = ledger(destination)["transitions"]
+    assert any(t["transition"] == "TRANSFER_TARGET_ABORTED" and t["source_id"] == target.id for t in transitions)
+    assert ledger(source)["obligations"][admitted.key.digest]["state"] == "open"
+    assert store.cursor("gamma") == target.id
+
+
+def test_a_committed_transfer_of_an_operator_question_goes_to_its_destination(tmp_path, monkeypatch):
+    store, source, source_record, admitted, target, destination, policy = _operator_question_transfer(
+        tmp_path, monkeypatch
+    )
+    current = source.resolve(source_record)
+    roster = source.roster_snapshot()
+    source.transfer(
+        source_record, admitted.key, destination="gamma", new_inbound_id=target.id, destination_policy=policy,
+        actor="lead", expected_roster_revision=roster["revision"], expected_revision=current.scoped_revision,
+    )
+
+    # Committed: the destination owes the answer under the old rule and gets its turn for it.
+    assert _gamma_turn(store, destination) == [target.id]
+    assert target.id in ledger(destination)["inbound_index"]
