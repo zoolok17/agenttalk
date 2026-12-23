@@ -5134,6 +5134,7 @@ class Store:
         subject: str | None = None,
         extra_meta: dict | None = None,
         expected_recipient: str | None = None,
+        question_id: str | None = None,
         lock_timeout: float = 10.0,
     ) -> OperatorAnswerSendResult:
         """Atomically re-check and emit a final operator answer.
@@ -5149,8 +5150,22 @@ class Store:
                 from agenttalk import threads as _threads
 
                 try:
+                    messages = self.valid_messages()
                     resolved = _threads.resolve_operator_answer_target(
-                        self, actor, request_id)
+                        self, actor, request_id, messages=messages)
+                    if question_id is None:
+                        old = _threads.resolve_operator_answer_target(
+                            self, actor, request_id, legacy=True, messages=messages)
+                        if old.question_id != resolved.question_id:
+                            return OperatorAnswerSendResult(
+                                False, denial_code="operator_question_changed",
+                                detail="the question changed; answer it by its message id",
+                            )
+                    elif question_id != resolved.question_id:
+                        return OperatorAnswerSendResult(
+                            False, denial_code="operator_question_changed",
+                            detail="the question changed; answer the current question by its message id",
+                        )
                 except Exception as e:
                     return OperatorAnswerSendResult(
                         False,
@@ -5175,6 +5190,7 @@ class Store:
                 meta["request_id"] = request_id
                 meta["operator_answer"] = "true"
                 meta["operator_origin"] = actor
+                meta["in_reply_to"] = resolved.question_id
                 try:
                     msg = self.send(
                         sender=actor,

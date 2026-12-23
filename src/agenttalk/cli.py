@@ -1505,6 +1505,7 @@ def _compute_keep_floor(store: Store, cfg: dict, *, keep_count: int,
         retired = set(store.retired_agents())
         withdrawn = {rid for rid, group in groups.items() if any(m.kind == "rescind" for m in group)}
         protected: set[str] = set()
+        protected.update(t.request_id for t in th.pending_operator_questions(store, msgs, now=now))
         for a in active:
             for t in th.derive_threads(msgs, agent=a, cursor=store.cursor(a),
                                        now=now, closed_rids=_closed_rids(store, a),
@@ -11034,7 +11035,7 @@ def _relay_operator_answer(store, sender: str, roster: list, args) -> int:
         meta.pop(k, None)                            # SCRUB: handler-authoritative audit meta
     result = store.send_operator_answer_atomic(
         actor=sender, request_id=rid, body=body,
-        subject=args.subject, extra_meta=meta)
+        subject=args.subject, extra_meta=meta, question_id=getattr(args, "to_id", None))
     if not result.ok:
         code = result.denial_code or "denied"
         if code == "not_found":
@@ -13391,7 +13392,8 @@ def cmd_sync(args: argparse.Namespace) -> int:
     closed = _closed_rids(store, agent)
     rows = th.derive_threads(msgs, agent=agent, cursor=cursor, closed_rids=closed,
                              retired=set(store.retired_agents()))
-    actionable = [t for t in rows if t.state in th.ACTIONABLE_STATES]
+    actionable = [t for t in rows if t.state in th.ACTIONABLE_STATES
+                  or (t.needs_operator and t.operator_state == "pending" and t.role == "responder")]
 
     # Per-thread last terminal decision (review-result / proposal-response).
     by_rid: dict[str, list] = {}
@@ -13413,8 +13415,12 @@ def cmd_sync(args: argparse.Namespace) -> int:
     _owe = {"owed-inbound": "you", "reply-waiting": "read", "open-outbound": "peer"}
 
     def _hint(t) -> str:
-        if t.needs_operator and t.operator_state == "pending" and t.state == "owed-inbound":
-            return (pc.cmd("agenttalk reply --to-request {r}", r=t.request_id, lookup=_THREAD_LOOKUP)
+        if t.needs_operator and t.operator_state == "pending" and t.role == "responder":
+            question = th._open_operator_question(by_rid[t.request_id], agent)
+            command = (pc.cmd("agenttalk reply --to-id {m}", m=question.id, lookup=_THREAD_LOOKUP)
+                       if question else pc.cmd("agenttalk reply --to-request {r}", r=t.request_id,
+                                               lookup=_THREAD_LOOKUP))
+            return (command
                     + "   # OPERATOR INPUT NEEDED — ask your human, then relay")
         if t.state == "reply-waiting":
             return pc.cmd("agenttalk drain --for {n}", n=agent) + "   # a reply landed — read it first"
@@ -13429,7 +13435,8 @@ def cmd_sync(args: argparse.Namespace) -> int:
     thread_payload = []
     for t in actionable:
         d = t.to_dict()
-        d["owe"] = _owe.get(t.state, "-")
+        d["owe"] = ("you" if t.needs_operator and t.operator_state == "pending" and t.role == "responder"
+                    else _owe.get(t.state, "-"))
         d["last_decision"] = _last_decision(t.request_id)
         d["hint"] = _hint(t)
         _inject_next(d, t)  # #19 next-owner / next-action hint (CLI-surfaced)
@@ -20657,6 +20664,7 @@ def build_parser() -> argparse.ArgumentParser:
     roa.add_argument("--from", dest="sender", help="Relaying liaison (default: resolved self).")
     roa.add_argument("--to-request", dest="to_request", required=True,
                      help="The pending escalation request_id to answer.")
+    roa.add_argument("--to-id", dest="to_id", help="The message id of the operator question being answered.")
     roa.add_argument("--subject")
     roa.add_argument("-m", "--message", dest="message", help="The operator's answer text.")
     roa.add_argument("--file", help="Read the answer body from a file (`-` = stdin).")

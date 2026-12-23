@@ -527,6 +527,8 @@ def test_api_lead_chat_get_post_and_pending_decision_shape(
             "request_id": "esc-choice",
             "operator_answer": "true",
             "operator_origin": "operator",
+            "in_reply_to": next(m.id for m in s.valid_messages()
+                                if m.kind == "question" and m.meta.get("request_id") == "esc-choice"),
         }
         refreshed = _get_json(f"{base}/api/lead-chat")
         bodies = [m["body"] for m in refreshed["messages"]]
@@ -655,3 +657,16 @@ def test_lead_chat_store_refusal_reports_conflict(tmp_path, monkeypatch):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_lead_chat_refuses_unnumbered_answer_when_question_changed(tmp_path: Path) -> None:
+    s = _store(tmp_path)
+    _available(s)
+    _lead_question(s)
+    first = next(m for m in s.valid_messages() if m.kind == "question" and m.meta.get("request_id") == "esc-choice")
+    s.send(sender="operator", recipient="lead", kind="message", body="answered", _allow_reserved_sender=True,
+           meta={"request_id": "esc-choice", "in_reply_to": first.id})
+    _lead_question(s)
+    message, _, error = web._send_authenticated_lead_chat_answer(s, request_id="esc-choice", body="old answer")
+    assert message is None
+    assert error["error"] == "operator_question_changed"
