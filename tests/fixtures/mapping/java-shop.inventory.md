@@ -6,6 +6,7 @@ nothing from "Must not claim". Paths in backticks are relative to `java-shop/`.
 ## Must find
 - Language and build: Java, Maven, three modules `shop-core`, `shop-orders`, `shop-web` listed in `pom.xml`.
 - Module dependencies: `shop-orders` uses `shop-core`; `shop-web` uses `shop-orders` and reaches `shop-core` through it; `shop-core` uses nothing.
+- Undeclared use: `shop-web` uses `shop-core` (`Order`) without declaring it in its build file (`shop-web/pom.xml`): a known violation.
 - Areas: the model (`com.example.shop.model`) is in `shop-core`; the order service (`com.example.shop.orders`) is in `shop-orders`; the controller (`com.example.shop.web`) is in `shop-web`.
 - Repeated package name: `com.example.shop.util` exists in two modules, `shop-core` (`Text`) and `shop-web` (`Labels`); they are two areas, not one.
 - Dead code: `shop-orders/src/main/java/com/example/shop/orders/LegacyPricing.java` is not used by anything.

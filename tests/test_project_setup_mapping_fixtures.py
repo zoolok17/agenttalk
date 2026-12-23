@@ -134,3 +134,23 @@ def test_the_java_fixture_keeps_every_fact_its_inventory_promises() -> None:
         r"(?i)\b(auth\w*|principal|role|permission\w*|user|jdbc|kafka|rabbit\w*|datasource|sql)\b",
         " ".join(files.values()),
     )
+
+
+UNDECLARED_USE = (
+    "- Undeclared use: `shop-web` uses `shop-core` (`Order`) without declaring it in its build file "
+    "(`shop-web/pom.xml`): a known violation."
+)
+
+
+def test_the_java_fixture_uses_shop_core_from_shop_web_undeclared_as_its_inventory_says() -> None:
+    """#1060: shop-web imports shop-core's Order, and its build file declares only shop-orders. The inventory finds
+    that use as a known violation, and still says a map must not claim that shop-web declares shop-core."""
+    sections = _sections("java-shop")
+    assert UNDECLARED_USE in sections["Must find"]
+    assert "- That `shop-web` depends on `shop-core` directly (it does not declare it)." in sections["Must not claim"]
+    files = _sources("java-shop")
+    assert re.search(r"(?m)^public record Order\b", files["shop-core/src/main/java/com/example/shop/model/Order.java"])
+    controller = files["shop-web/src/main/java/com/example/shop/web/OrderController.java"]
+    assert re.search(r"(?m)^import com\.example\.shop\.model\.Order;$", controller)  # the use
+    declared = re.findall(r"(?s)<dependency>(.*?)</dependency>", files["shop-web/pom.xml"])
+    assert declared and not [d for d in declared if "shop-core" in d]  # undeclared

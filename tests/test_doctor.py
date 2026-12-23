@@ -1374,6 +1374,17 @@ def test_doctor_heartbeat_check_distinguishes_fresh_stale_missing(
     assert "no heartbeat" in hb_by_name["heartbeat.absent"].details
 
 
+def test_doctor_does_not_say_never_run_for_a_damaged_heartbeat(tmp_path: Path) -> None:
+    """#1207, the maintainers' read: a heartbeat file whose bytes are not text reads as no heartbeat. Doctor only knows
+    that no heartbeat can be read, so it must not claim the agent never ran."""
+    s = Store(tmp_path)
+    s.init(["damaged"])
+    (tmp_path / ".agenttalk" / "state" / "damaged.heartbeat").write_bytes(b"\xff\xfe\x00")
+    details = {c.name: c for c in doctor.run(tmp_path).checks}["heartbeat.damaged"].details
+    assert "no heartbeat can be read" in details
+    assert "never run" not in details
+
+
 def test_doctor_heartbeat_check_downgrades_on_strict_cli_child_verdict(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
