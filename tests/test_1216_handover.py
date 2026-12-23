@@ -90,7 +90,7 @@ def test_sync_review_hint_keeps_the_handover(tmp_path, capsys):
     assert run(bus, "sync", "--for", "carol", "--json") == 0
     rows = json.loads(capsys.readouterr().out)["threads"]
     hint = next(row["hint"] for row in rows if row["request_id"] == RID and row["opener_kind"] == "review-request")
-    assert f"--to-request {RID}" in hint
+    assert f"--to-id {details.id}" in hint  # one message, the handover itself (#1145)
     result = reply_review(bus)
     assert_review_result(bus, result, details)
 

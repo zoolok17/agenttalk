@@ -308,10 +308,10 @@ def test_sync_works_for_a_requester_who_owes_the_next_move(tmp_path, capsys):
     """A needs-info review gives the move back to the seat that asked: it has no row as somebody who was asked."""
     bus = setup_bus(tmp_path)
     bus.send(sender="carol", recipient="bob", kind="review-request", body="review", meta={"request_id": "r-1"})
-    bus.send(sender="bob", recipient="carol", kind="review-result", body="which one?",
-             meta={"request_id": "r-1", "status": "needs-info"})
+    result = bus.send(sender="bob", recipient="carol", kind="review-result", body="which one?",
+                      meta={"request_id": "r-1", "status": "needs-info"})
     assert run(bus, "ack", "--for", "carol") == 0
-    assert owed_hints(bus, capsys) == {"bob": "agenttalk reply --to-request r-1   # you owe a response"}
+    assert owed_hints(bus, capsys) == {"bob": f"agenttalk reply --to-id {result.id}   # you owe a response"}
 
 
 def turn_prompt(bus, sender, during=lambda: None):
@@ -943,19 +943,22 @@ def test_a_follow_up_belongs_to_what_its_sender_opened_last(tmp_path, asks_again
     assert turn_commands(bus, "alice")[0] == f"agenttalk reply --from carol {anchor} -m 'your answer here'"
 
 
-def test_a_message_from_another_seat_in_a_task_keeps_the_request_command(tmp_path):
+def test_a_message_from_another_seat_in_a_task_is_answered_to_that_seat(tmp_path):
+    """Rule 1 (#1145): the turn for Bob's message names Bob's message; the request id alone answered Alice's task."""
     bus = setup_bus(tmp_path)
     send_work(bus, "task")
-    bus.send(sender="bob", recipient="carol", kind="message", body="a hint", meta={"request_id": RID})
-    assert turn_commands(bus, "bob")[0] == f"agenttalk reply --from carol --to-request {RID} -m 'your answer here'"
+    hint = bus.send(sender="bob", recipient="carol", kind="message", body="a hint", meta={"request_id": RID})
+    assert turn_commands(bus, "bob")[0] == f"agenttalk reply --from carol --to-id {hint.id} -m 'your answer here'"
 
 
-def test_the_command_for_the_answer_to_carols_own_work_keeps_the_request_id(tmp_path):
+def test_the_command_for_the_answer_to_carols_own_work_names_that_answer(tmp_path):
+    """Rule 1 (#1145): the message that the request id led to before, so the stored reply is the same."""
     bus = setup_bus(tmp_path)
     bus.send(sender="carol", recipient="alice", kind="task", body="work", meta={"request_id": RID})
     assert run(bus, "reply", "--from", "alice", "--to-request", RID, "--kind", "task-response", "--meta", "status=done",
                "-m", "done", "--quiet") == 0
-    assert turn_commands(bus, "alice")[0] == f"agenttalk reply --from carol --to-request {RID} -m 'your answer here'"
+    done = bus.valid_messages()[-1]
+    assert turn_commands(bus, "alice")[0] == f"agenttalk reply --from carol --to-id {done.id} -m 'your answer here'"
 
 
 @pytest.mark.parametrize("kind", WORK)
@@ -1345,12 +1348,12 @@ def test_an_ordinary_answer_beside_work_goes_to_the_latest_asker(tmp_path, kind,
     assert answer(bus).recipient == history[-1].split()[0]
 
 
-OWN_WORK = {  # Carol's own work to Dave, then other seats ask Carol under the same id (#1145, case B); with one asker
-    # the request id still reaches Dave
+OWN_WORK = {  # Carol's own work to Dave, then other seats ask Carol under the same id (#1145, case B, table line 5)
     "review, two askers": ("review-request", ["bob direct", "alice direct"]),
-    "review, one asker": ("review-request", ["alice direct"]),
     "task, two askers": ("task", ["alice direct", "bob direct"]),
-    "proposal, one asker": ("proposal", ["alice direct"]),
+    "proposal, two askers": ("proposal", ["bob direct", "alice direct"]),
+    "review, one asker": ("review-request", ["alice direct"]),
+    "proposal, nobody else asks": ("proposal", []),
 }
 
 
@@ -1381,16 +1384,16 @@ def test_the_details_for_the_seats_own_work_go_to_the_seat_that_asked_for_them(
             command = owed_hints(bus, capsys)["dave"].split("   #")[0]
         else:
             command = turn_commands(bus, "dave")[0].replace(" -m 'your answer here'", "")
-        assert command.endswith(f" --to-id {details.id}" if len(asks) > 1 else f" --to-request {RID}"), where
+        assert command.endswith(f" --to-id {details.id}"), where  # one message, also with one asker (Rule 1)
         assert follow(bus, command) == "dave", where
         assert bus.valid_messages()[-1].meta["in_reply_to"] == details.id, where
 
 
-def test_an_answer_to_other_work_than_was_sent_follows_the_question_rule(tmp_path):
+def test_a_typed_answer_to_other_work_than_was_sent_is_refused(tmp_path):
+    """Rule 2 (#1145): no task was sent, so a task answer has nobody to go to; it went to the latest asker."""
     bus = setup_four(tmp_path)
     mixed_history(bus, "proposal", ["alice work", "bob direct", "dave direct"])
-    answer_work(bus, "task", f"--to-request {RID}")
-    assert bus.valid_messages()[-1].recipient == "dave"
+    assert typed_answer(bus, "task") == (2, [])
 
 
 def test_a_dashboard_answer_to_a_proposal_goes_to_its_sender_when_several_seats_ask_too(tmp_path):
@@ -1937,3 +1940,102 @@ def test_a_wait_edge_uses_the_waiters_own_row_when_another_seat_asked_it_under_t
     )
     edges, _ = coordination_stall._wait_edges(bus, bus.valid_messages(), {}, now_epoch=time.time())
     assert [(e.waiter, e.request_id, e.responders) for e in edges] == [("alice", RID, ("bob", "carol", "dave"))]
+
+
+# The maintainers' table for the last round (#1145): one test per line, for a task, a review and a proposal. Rule 1:
+# a printed answer command names one message. Rule 2: a typed answer goes to the sender of that kind of work, or it is
+# refused. Line 5 is test_the_details_for_the_seats_own_work_go_to_the_seat_that_asked_for_them above.
+
+
+def typed_answer(bus, kind, rid=RID):
+    """Carol's typed answer to the work by its request id: the exit code and who got it."""
+    before = len(bus.valid_messages())
+    code = run(bus, *shlex.split(f"reply --from carol --to-request {rid} {WORK[kind][1]} -m answer --quiet"))
+    return code, [m.recipient for m in bus.valid_messages()[before:]]
+
+
+def send_alices(bus, kind, rid=RID, **meta):
+    return bus.send(sender="alice", recipient="carol", kind=kind, body="work", meta={"request_id": rid, **meta})
+
+
+@pytest.mark.parametrize("kind", WORK)
+def test_table_1_a_typed_answer_to_withdrawn_work_is_refused_when_another_seat_asks(tmp_path, kind):
+    """Alice sends work and withdraws it, Bob asks, Carol gives a typed answer: refused; for a proposal: Alice."""
+    bus = setup_four(tmp_path)
+    send_alices(bus, kind)
+    assert run(bus, "rescind", "--from", "alice", "--to-request", RID, "-m", "withdrawn", "--quiet") == 0
+    ask(bus, "bob", "direct")
+    assert typed_answer(bus, kind) == ((0, ["alice"]) if kind == "proposal" else (3, []))
+
+
+@pytest.mark.parametrize("kind", WORK)
+def test_table_2_a_typed_answer_goes_to_the_work_when_another_seat_asked_first(tmp_path, kind):
+    """Bob asks, Alice sends work, Carol gives a typed answer: Alice."""
+    bus = setup_four(tmp_path)
+    ask(bus, "bob", "direct")
+    work = send_alices(bus, kind)
+    assert typed_answer(bus, kind) == (0, ["alice"])
+    assert bus.valid_messages()[-1].meta["in_reply_to"] == work.id
+
+
+@pytest.mark.parametrize("kind", WORK)
+def test_table_3_a_printed_command_keeps_its_receiver_when_others_ask_later(tmp_path, capsys, monkeypatch, kind):
+    """Alice sends work, the command is printed, Bob and Dave ask, the command is used: Alice. Printed by sync while
+    Alice is the only one who asked (Rule 1), and in the wrapped turn of the work."""
+    monkeypatch.setenv("AGENTTALK_SELF", "carol")
+    for where in ["sync", "turn"]:
+        bus = setup_four(tmp_path / where)
+        work = send_alices(bus, kind)
+        if where == "sync":
+            command = owed_hints(bus, capsys)["alice"].split("   #")[0]
+        else:
+            command = turn_commands(bus, "alice")[0].split(" --kind")[0].replace(" -m 'your answer here'", "")
+        ask(bus, "bob", "direct")
+        ask(bus, "dave", "direct")
+        assert follow(bus, command) == "alice", where
+        assert command.endswith(f" --to-id {work.id}"), where
+
+
+@pytest.mark.parametrize("kind", ["task", "review-request"])  # the store replaces only these two (work_tags.OPENERS)
+def test_table_4_a_command_for_replaced_work_goes_to_its_sender_when_another_seat_asks(
+    tmp_path, capsys, monkeypatch, kind
+):
+    """Alice replaces her work by a new number, Bob asks under the old one, the printed command is used at once:
+    Alice. Also a typed answer to the old work by its number goes to Alice (Rule 2)."""
+    monkeypatch.setenv("AGENTTALK_SELF", "carol")
+    bus = setup_four(tmp_path)
+    tags = {"work_item": "issue-1", "stage": WORK[kind][0], "work_cycle": "2", "work_round": "3"}
+    old = send_alices(bus, kind, **tags)
+    send_alices(bus, kind, rid="q-new", supersedes=RID, **tags)
+    ask(bus, "bob", "direct")
+    command = owed_hints(bus, capsys)["alice"].split("   #")[0]
+    assert follow(bus, command) == "alice"
+    assert command.endswith(f" --to-id {old.id}")
+    assert typed_answer(bus, kind) == (0, ["alice"])
+
+
+def test_table_6_a_dashboard_answer_to_a_withdrawn_proposal_goes_to_its_sender_when_another_seat_asks(tmp_path):
+    """Alice's proposal is withdrawn, Bob asks, the proposal is answered on the dashboard: Alice. The dashboard gives a
+    typed answer only to a proposal, so this line has no task or review."""
+    bus = setup_four(tmp_path)
+    bus.set_role("carol", "lead")
+    send_alices(bus, "proposal")
+    assert run(bus, "rescind", "--from", "alice", "--to-request", RID, "-m", "withdrawn", "--quiet") == 0
+    ask(bus, "bob", "direct")
+    before = len(bus.valid_messages())
+    intent = bus.write_intent(
+        "reply", {"to_request": RID, "body": "answer", "reply_kind": "proposal-response", "status": "accepted"}
+    )
+    intents.drain_intents(bus, pid=123, max_per_tick=1)
+    assert bus.read_intent(intent["intent_id"])["state"] == "applied"
+    assert [m.recipient for m in bus.valid_messages()[before:]] == ["alice"]
+
+
+@pytest.mark.parametrize("kind", WORK)
+def test_a_typed_answer_without_that_kind_of_work_is_refused(tmp_path, capsys, kind):
+    """Rule 2 without any work: only Bob asked, so a typed answer has nobody to go to."""
+    bus = setup_four(tmp_path)
+    ask(bus, "bob", "direct")
+    capsys.readouterr()
+    assert typed_answer(bus, kind) == (2, [])
+    assert f"no {kind} under that request_id was sent to carol" in capsys.readouterr().err

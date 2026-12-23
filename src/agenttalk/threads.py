@@ -774,7 +774,8 @@ def reply_anchor(messages: list[Message], agent: str, request_id: str, *, kind: 
     """Select the received message that most recently handed this seat the move.
 
     When several seats asked questions under the id, an answer goes to the latest asker; but a reply whose ``kind``
-    answers work goes to the latest work of that kind sent to this seat (#1122), also when that work was withdrawn.
+    answers work goes to the latest work of that kind sent to this seat (#1122), also when that work was withdrawn,
+    and without such work to nobody (#1145).
 
     The input must be the validated history. Broadcast members answer their newest
     received message from the broadcaster. Superseded requests and threads without
@@ -789,16 +790,22 @@ def reply_anchor(messages: list[Message], agent: str, request_id: str, *, kind: 
         m.sender for m in group if m.kind == "question" and ((m.meta or {}).get("broadcast_id") or m.recipient == agent)
     }
     work_opener = None
-    if len(broadcasters) > 1:
-        work = [m for m in matches if m.kind == RESPONSE_TO_OPENER.get(kind)]
-        if work:
-            # withdrawn work is answered by its own message, which the reply then refuses: never by another seat's
-            work_opener = fallback = work[-1]
-        else:
-            received = [m for m in matches if m.kind == "question" and m.sender in broadcasters]
-            if received:
-                sender = received[-1].sender
-                return next(m for m in reversed(matches) if m.sender == sender)
+    if kind in RESPONSE_TO_OPENER:
+        # a typed answer belongs to the latest work of its kind, before any count of askers, or to nobody (#1145).
+        # Withdrawn work is answered by its own message, which the reply then refuses: never by another seat's
+        work = [m for m in matches if m.kind == RESPONSE_TO_OPENER[kind]]
+        if not work and len({m.sender for m in matches}) == 1:
+            # one seat wrote: its other work, so that the reply can say which kind answers it; never a question
+            work = [m for m in matches if m.kind in OPENER_KINDS and m.kind != "question"]
+        if not work:
+            return None
+        # the replay starts at that sender's first copy: a repeat before the answer is chatter
+        work_opener, fallback = next(m for m in work if m.sender == work[-1].sender), work[-1]
+    elif len(broadcasters) > 1:
+        received = [m for m in matches if m.kind == "question" and m.sender in broadcasters]
+        if received:
+            sender = received[-1].sender
+            return next(m for m in reversed(matches) if m.sender == sender)
     opener = work_opener or next((m for m in group if m.kind in OPENER_KINDS), None)
     if opener is None:
         return fallback
@@ -823,6 +830,12 @@ def reply_anchor(messages: list[Message], agent: str, request_id: str, *, kind: 
     return anchor or fallback
 
 
+def pair_anchor(messages: list[Message], agent: str, request_id: str, other: str) -> Message | None:
+    """The message that a printed answer command names (#1145): ``reply_anchor`` over only the messages between
+    ``agent`` and ``other``, so a seat that asks under the id after the command is printed does not change it."""
+    return reply_anchor([m for m in messages if {m.sender, m.recipient} == {agent, other}], agent, request_id)
+
+
 def latest_question(messages: list[Message], agent: str, request_id: str, sender: str) -> Message | None:
     """The latest question of ``sender`` to ``agent`` under ``request_id``, directly or to a group; else None.
 
@@ -835,29 +848,26 @@ def latest_question(messages: list[Message], agent: str, request_id: str, sender
 
 def question_turn_answer(messages: list[Message], agent: str, request_id: str, sender: str,
                          message_id: str) -> tuple[str | None, str | None]:
-    """The message id that answers a wrapped turn for a follow-up (None keeps ``--to-request``), and the id that a typed
-    review result answers instead, if another one (#1122).
+    """The message id that answers a wrapped turn for a follow-up, and the id that a typed review result answers
+    instead, if another one (#1122). A printed command never names the request id alone (#1145).
 
     The thread is what ``sender`` had last opened to ``agent`` under ``request_id`` when it sent the turn's message
     ``message_id``, else the first opener; what is opened later does not change what that message is about. A follow-up
     to the sender's own task, review or proposal is answered by its own id: the request id could reach a seat that asks
-    after the command is printed. A message about ``agent``'s own work to ``sender`` is answered by its own id when
-    the request id would reach another seat (#1145). Only a review result, once ``sender`` has asked for a review, does
-    not name it:
-    the work board orders review results by ``in_reply_to``, so it names the message that the request id would lead to
-    (the review request instead of a question or of a message before it) without other seats' messages and without the
-    messages about other work of the sender. A message is about the work that its replies lead back to, else about the
-    work that the sender had last sent.
+    after the command is printed. Any other message, for example about ``agent``'s own work, is answered by the message
+    that ``pair_anchor`` finds between the two seats (#1145). Only a review result, once ``sender`` has asked for a
+    review, does not name it: the work board orders review results by ``in_reply_to``, so it names the message that the
+    request id would lead to (the review request instead of a question or of a message before it) without other seats'
+    messages and without the messages about other work of the sender. A message is about the work that its replies
+    lead back to, else about the work that the sender had last sent.
     """
     openers = [m for m in messages if m.kind in OPENER_KINDS and m.id <= message_id
                and (m.meta or {}).get("request_id") == request_id]
     own = [m for m in openers if m.sender == sender and m.recipient == agent]
     work = any(m.kind != "question" for m in own[-1:] or openers[:1])
     if work and not own:
-        # the seat's own work to the sender: the request id could reach another seat that asked it (#1145)
-        mine = any(m.sender == agent and m.recipient == sender for m in openers)
-        anchor = reply_anchor(messages, agent, request_id) if mine else None
-        return (message_id if anchor is not None and anchor.sender != sender else None), None
+        anchor = pair_anchor(messages, agent, request_id, sender)
+        return (anchor.id if anchor is not None else message_id), None
     answer = message_id if work or not own else own[-1].id
     review = next((m for m in reversed(own) if m.kind == "review-request"), None)
     if review is None:

@@ -305,12 +305,14 @@ def test_replaced_request_keeps_newest_received_fallback(bus):
     note = send(bus, "observer", "worker", "message", "rq-original")
     send(bus, "lead", "observer", "task", "rq-replacement", work_item="item", stage="build", supersedes="rq-original")
     assert intents.resolve_reply_anchor(bus, "worker", "rq-original").id == note.id
+    # a typed answer goes to the sender of the replaced task, which is not cancelled (#1145); it went to the note
     assert (
         reply(
             bus, "worker", "rq-original", "--kind", "task-response", "--meta", "status=done", "--meta", "verdict=done"
         )
-        == 2
+        == 0
     )
+    assert bus.valid_messages()[-1].recipient == "lead"
 
 
 def test_tagged_duplicate_openers_still_refuse_ambiguous_answer(bus):

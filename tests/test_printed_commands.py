@@ -173,10 +173,11 @@ def _hint_text(tmp_path: Path, capsys: pytest.CaptureFixture[str], request_id: s
     return "\n".join(str(t.get("hint")) for t in out["threads"])
 
 
-def test_site_thread_hint_ordinary_output_is_unchanged(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assert "agenttalk reply --to-request tk-0be0b135c334   # you owe a response" in _hint_text(
-        tmp_path, capsys, "tk-0be0b135c334", "review-request"
-    )
+def test_site_thread_hint_for_work_names_the_work(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """#1145: every printed answer command names one message, also for work and with one asker."""
+    text = _hint_text(tmp_path, capsys, "tk-0be0b135c334", "review-request")
+    review = Store(tmp_path).valid_messages()[0]
+    assert text == f"agenttalk reply --to-id {review.id}   # you owe a response"
 
 
 @pytest.mark.parametrize("request_id", ["tk-0be0b135c334", *(i for i in HOSTILE_IDS if i and "\r" not in i)])
@@ -190,15 +191,14 @@ def test_site_thread_hint_for_a_question_names_the_question_and_not_the_request_
 
 
 @pytest.mark.parametrize("request_id", [i for i in HOSTILE_IDS if i and "\r" not in i])
-def test_site_thread_hint_with_an_odd_request_id_is_not_a_ready_command(
+def test_site_thread_hint_with_an_odd_request_id_names_the_work_and_not_the_request_id(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], request_id: str
 ) -> None:
+    """#1145: the hint names the message (its id is made by the code, so plain), never the odd request id."""
     text = _hint_text(tmp_path, capsys, request_id, "review-request")
-
-    assert "agenttalk reply --to-request <r>" in text and "agenttalk threads --json" in text
-    assert f"reply --to-request {request_id}" not in text
-    command_part = text.split("  (not a ready command")[0]  # what a paste would run: the placeholder form only
-    assert SENTINEL not in command_part and "&" not in command_part and ";" not in command_part
+    review = Store(tmp_path).valid_messages()[0]
+    assert text == f"agenttalk reply --to-id {review.id}   # you owe a response"
+    assert SENTINEL not in text and "--to-request" not in text
 
 
 def _prompt(record: dict, shell: str = "powershell", seat: str | None = "claude-dev") -> str:
@@ -293,9 +293,8 @@ def test_site_prompt_every_reply_line_of_the_final_prompt_carries_a_plain_anchor
 
     section = text.split("== HOW TO REPLY TO THIS MESSAGE (exact form) ==", 1)[1].split("== HOW TO HANDLE ==", 1)[0]
     lines = [ln.strip() for ln in section.splitlines() if " -m agenttalk reply " in ln]
-    # the command for a question or a task names that message itself (#1122)
-    plain_request = request_id == "tk-1" and kind == "message"
-    anchor = "--to-request tk-1" if plain_request else "--to-id 20261111-143102-123456-AbCd"
+    # every command names that message itself (#1122, #1145)
+    anchor = "--to-id 20261111-143102-123456-AbCd"
     prefix = '"$AGENTTALK_PY"' if shell == "bash" else '& "$env:AGENTTALK_PY"'
     assert len(lines) == (2 if kind in ("message", "task") else 1), lines
     assert all(anchor in ln and ln.startswith(prefix) and "--from claude-dev" in ln for ln in lines)

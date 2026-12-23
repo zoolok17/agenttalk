@@ -150,28 +150,14 @@ def test_broadcast_marker_on_ordinary_followup_does_not_change_anchor(bus):
 
 
 def test_rescinded_broadcast_question_answer_exit_code(bus):
+    """A typed task answer has no task here, so it is refused (#1145); a plain answer still goes out."""
     copies = broadcast(bus)
     own, other = copies[0], copies[1]
     send(bus, "lead", own.recipient, "rescind")
     send(bus, other.recipient, own.recipient)
-    assert (
-        run(
-            bus,
-            "reply",
-            "--from",
-            own.recipient,
-            "--to-request",
-            "b-1031",
-            "--kind",
-            "task-response",
-            "--meta",
-            "status=done",
-            "-m",
-            "answer",
-            "--quiet",
-        )
-        == 0
-    )
+    answer = ["reply", "--from", own.recipient, "--to-request", "b-1031", "-m", "answer", "--quiet"]
+    assert run(bus, *answer, "--kind", "task-response", "--meta", "status=done") == 2
+    assert run(bus, *answer) == 0
 
 
 def test_rescinded_task_and_missing_recipient_exit_codes(bus):

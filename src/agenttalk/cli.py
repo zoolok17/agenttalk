@@ -13371,28 +13371,17 @@ def cmd_sync(args: argparse.Namespace) -> int:
     _owe = {"owed-inbound": "you", "reply-waiting": "read", "open-outbound": "peer"}
 
     def _reply(t) -> str:
+        # a printed command names one message, never the request id alone: a seat that asks under the id later would
+        # take the answer (#1145). On the seat's own row the other seat is the one it asked that wrote last
         group = by_rid[t.request_id]
-        if t.opener_sender == agent:
-            # the seat's own row: the request id could reach another seat that asked it; name what the seats that it
-            # asked sent last (#1145)
+        other = t.opener_sender
+        if other == agent:
             asked = {m.recipient for m in group if m.sender == agent and m.kind in OPENER_KINDS}
-            anchor = th.reply_anchor(group, agent, t.request_id)
-            question = (
-                None
-                if anchor is None or anchor.sender in asked
-                else next((m for m in reversed(group) if m.recipient == agent and m.sender in asked), None)
-            )
-        elif t.opener_kind == "question":
-            question = th.latest_question(group, agent, t.request_id, t.opener_sender)
-        elif getattr(th.reply_anchor(group, agent, t.request_id), "sender", t.opener_sender) != t.opener_sender:
-            # the request id would reach another seat that asked later: name the work itself
-            question = next((m for m in reversed(group) if m.kind == t.opener_kind and m.sender == t.opener_sender
-                             and m.recipient == agent), None)
-        else:
-            question = None
-        if question is None:
+            other = next((m.sender for m in reversed(group) if m.recipient == agent and m.sender in asked), None)
+        anchor = th.pair_anchor(group, agent, t.request_id, other) if other else None
+        if anchor is None:
             return pc.cmd("agenttalk reply --to-request {r}", r=t.request_id, lookup=_THREAD_LOOKUP)
-        return pc.cmd("agenttalk reply --to-id {m}", m=question.id, lookup=_THREAD_LOOKUP)
+        return pc.cmd("agenttalk reply --to-id {m}", m=anchor.id, lookup=_THREAD_LOOKUP)
 
     def _hint(t) -> str:
         if t.needs_operator and t.operator_state == "pending" and t.state == "owed-inbound":
@@ -14501,6 +14490,12 @@ def _resolve_reply_anchor(
         anchor = th.reply_anchor(messages if messages is not None else inbox, sender, to_request, kind=args.kind)
         if anchor:
             return anchor, None
+        if (work := th.RESPONSE_TO_OPENER.get(args.kind)) is not None:
+            # a typed answer goes only to the sender of that kind of work (#1145)
+            return None, (
+                f"--to-request {pc.meta_text(to_request)}: no {work} under that request_id was sent to {sender}, "
+                f"so there is nobody to send a {args.kind} to; to answer a question, leave out --kind."
+            )
         return None, (
             f"--to-request {pc.meta_text(to_request)}: no validated message addressed to "
             f"{sender} carries that request_id."

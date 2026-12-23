@@ -817,8 +817,8 @@ def test_ack_to_request_makes_threads_report_closed(
 def test_sync_separates_owed_work_from_fyi(
     store: Store, store_root: Path, capsys: pytest.CaptureFixture,
 ) -> None:
-    store.send(sender="beta", recipient="alpha", kind="review-request",
-               body="please review", subject="WP1", meta={"request_id": "r1"})
+    review = store.send(sender="beta", recipient="alpha", kind="review-request",
+                        body="please review", subject="WP1", meta={"request_id": "r1"})
     store.send(sender="beta", recipient="alpha", kind="note", body="just an fyi")
     capsys.readouterr()
     _run(["sync", "--for", "alpha", "--json"], store_root)
@@ -828,7 +828,7 @@ def test_sync_separates_owed_work_from_fyi(
     # the owed thread is actionable, with owe=you and a reply hint
     t = payload["threads"][0]
     assert t["request_id"] == "r1" and t["owe"] == "you"
-    assert "reply --to-request r1" in t["hint"]
+    assert f"reply --to-id {review.id}" in t["hint"]  # one message, never the request id alone (#1145)
     # the note is FYI, kept OUT of owed work
     fyi_kinds = [f["kind"] for f in payload["unread_fyi"]]
     assert "note" in fyi_kinds

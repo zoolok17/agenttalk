@@ -155,7 +155,8 @@ def test_prompt_reply_anchor_resolves_request_id_from_meta() -> None:
            "correlation_id": None, "request_id": None, "broadcast_id": None,
            "meta": {"request_id": "qwen-auto-clamp-3"}}
     p = prompt.assemble_turn_prompt(rec)
-    assert "--to-request qwen-auto-clamp-3" in p            # concrete anchor from meta
+    assert "--to-id 20260721-165700-178595-iVUi" in p       # one message, never the request id alone (#1145)
+    assert "--to-request qwen-auto-clamp-3" not in p
     assert "request_id=qwen-auto-clamp-3" in p              # header echoes the resolved id
     assert "<request_id from the header above>" not in p    # never a placeholder here
 
