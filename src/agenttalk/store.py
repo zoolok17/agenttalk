@@ -677,31 +677,55 @@ def is_lock_or_guard_artifact(name: str) -> bool:
     )
 
 
-def is_copy_only_backup_path(relative_posix: str) -> bool:
+def is_copy_only_backup_path(relative_posix: str, *, messages_folder: str | None) -> bool:
     """True if a backup must COPY the file at ``relative_posix`` (its path under ``.agenttalk/``), never link it.
 
     The one place that decides (#1243). Every file is copied, also one the backup does not know, except a message:
-    a file directly in ``messages/`` named ``<message id>.json``. A link is the same file under a second name, so a
-    linked file that is later changed in place (edited by hand or by a tool, or appended to) changes inside the backup
-    too. A message is safe to link: agenttalk writes it once, under the publication lock the backup holds while it
-    clones, by renaming a finished file into place, and never changes it afterwards. Its temporary files next to it
-    (``.<id>.<hex>.pending``, ``*.requeue-stage``) are written outside that lock and are copied. Do not add another
-    linked file without a test that shows nothing ever changes it in place.
+    a file directly in the store's real messages folder named ``<message id>.json``. ``messages_folder`` is the name
+    the disk lists that folder under (see `backup_messages_folder_name`), or None when it was not found, and then
+    nothing is linked. A link is the same file under a second name, so a linked file that is later changed in place
+    (edited by hand or by a tool, or appended to) changes inside the backup too. A message is safe to link: agenttalk
+    writes it once, under the publication lock the backup holds while it clones, by renaming a finished file into
+    place, and never changes it afterwards. Its temporary files next to it (``.<id>.<hex>.pending``,
+    ``*.requeue-stage``) are written outside that lock and are copied. Do not add another linked file without a test
+    that shows nothing ever changes it in place.
 
     This also keeps the launch requests and lane delivery records copied: `_publish_text_no_replace` checks, right
     after publishing, that the file has exactly one name, and a backup's extra name would fail the writer.
     tests/test_recovery_transient.py scans for a new caller of that writer.
 
-    The folder name is compared without regard to case: on Windows (and a case-insensitive macOS volume)
-    ``MESSAGES/<id>.json`` is the very file the writer made. The file name is not: a writer and a listing spell it
-    as it was created, and copying a file that could have been linked is always correct.
+    Names are compared exactly, never case-folded: on a case-sensitive disk ``MESSAGES/`` next to ``messages/`` is
+    another, unknown folder, and its files are copied. Copying a file that could have been linked is always correct.
     """
     parts = relative_posix.split("/")
     name = parts[-1]
     is_message = (
-        len(parts) == 2 and parts[0].casefold() == "messages" and name.endswith(".json") and _ID_RE.match(name[:-5])
+        messages_folder is not None
+        and len(parts) == 2
+        and parts[0] == messages_folder
+        and name.endswith(".json")
+        and _ID_RE.match(name[:-5]) is not None
     )
     return not is_message
+
+
+def backup_messages_folder_name(store_dir: Path) -> str | None:
+    """The name the disk lists the store's real messages folder under, or None if that cannot be shown.
+
+    agenttalk makes the folder as ``messages``. On Windows (and a case-insensitive macOS volume) it can be listed in
+    another case, ``MESSAGES`` for example, and it is still the same folder; on a case-sensitive disk such a name is
+    another folder. So the disk decides: a folder whose name differs from ``messages`` only in case counts only if it
+    is the very folder that ``messages`` reaches. Anything uncertain (an error, a link instead of a folder, more than
+    one answer) gives None, and then the backup copies every file.
+    """
+    real = store_dir / "messages"
+    try:
+        with os.scandir(store_dir) as entries:
+            names = [e.name for e in entries if e.name.casefold() == "messages" and e.is_dir(follow_symlinks=False)]
+        found = [name for name in names if os.path.samefile(store_dir / name, real)]
+    except OSError:
+        return None
+    return found[0] if len(found) == 1 else None
 
 
 def _file_revision(info: os.stat_result) -> tuple[int, int, int, int]:

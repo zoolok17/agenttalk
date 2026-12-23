@@ -166,9 +166,12 @@ will be able to pick a specific one or default to the latest.
   written. The writer checks right after writing that the file has exactly
   one name. A link made by a backup in that moment would add a second name
   and make the writer fail, so the backup copies them (`store.
-  is_copy_only_backup_path`). The name `messages` is matched without regard to
-  case: on Windows and on a case-insensitive Mac volume `MESSAGES/` is the
-  same folder. Do not add another linked file to that rule without a test
+  is_copy_only_backup_path`). Only the store's real messages folder counts.
+  On Windows and on a case-insensitive Mac volume it may be listed as
+  `MESSAGES/`, and it is still linked, because the disk shows that it is the
+  same folder. On a case-sensitive disk a `MESSAGES/` next to `messages/` is
+  another, unknown folder, and its files are copied. When the backup cannot
+  tell, it copies. Do not add another linked file to that rule without a test
   that shows nothing ever changes it in place.
 - **This command does not restore, delete-protect, or detect a vanished
   store.** Those are #156 increments 2-4, designed (see the issue) but

@@ -148,7 +148,8 @@ def test_message_files_are_still_linked(tmp_path: Path, monkeypatch: pytest.Monk
     ("rel", "copied"),
     [
         ("messages/20261223-101500-123456-AbC9.json", False),
-        ("MESSAGES/20261223-101500-123456-AbC9.json", False),  # the same folder on Windows
+        ("MESSAGES/20261223-101500-123456-AbC9.json", True),  # not the folder the disk lists the messages under
+        ("Messages/20261223-101500-123456-AbC9.json", True),
         ("messages/.20261223-101500-123456-AbC9.0123456789abcdef0123456789abcdef.pending", True),  # being written
         ("messages/.0123456789abcdef0123456789abcdef.requeue-stage", True),
         ("messages/notes.json", True),  # not a message id
@@ -164,7 +165,92 @@ def test_message_files_are_still_linked(tmp_path: Path, monkeypatch: pytest.Monk
     ],
 )
 def test_only_a_message_file_directly_in_messages_may_be_linked(rel: str, copied: bool) -> None:
-    assert is_copy_only_backup_path(rel) is copied
+    assert is_copy_only_backup_path(rel, messages_folder="messages") is copied
+
+
+def test_the_folder_is_the_one_the_disk_lists_the_messages_under_and_none_links_nothing() -> None:
+    message = "20261223-101500-123456-AbC9.json"
+    assert is_copy_only_backup_path(f"MESSAGES/{message}", messages_folder="MESSAGES") is False  # Windows, renamed
+    assert is_copy_only_backup_path(f"messages/{message}", messages_folder="MESSAGES") is True
+    assert is_copy_only_backup_path(f"messages/{message}", messages_folder=None) is True  # no real folder found
+
+
+MESSAGE_NAME = "20261223-101500-123456-AbC9.json"
+
+
+def _clone(src: Path, staging: Path) -> recovery._Clone:
+    return recovery._clone_tree(src, staging, use_hardlinks=recovery._probe_hardlink_support(src, staging))
+
+
+def test_on_a_case_sensitive_disk_a_messages_folder_in_other_case_is_another_folder_and_is_copied(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Runs where the disk keeps messages/ and MESSAGES/ apart (Linux, a case-sensitive macOS volume)."""
+    _links(monkeypatch, tmp_path)
+    src, staging = tmp_path / "src", tmp_path / "staging"
+    staging.mkdir()
+    (src / "messages").mkdir(parents=True)
+    (src / "messages" / MESSAGE_NAME).write_text("{}", encoding="utf-8")
+    (src / "MESSAGES").mkdir(exist_ok=True)
+    if os.path.samefile(src / "MESSAGES", src / "messages"):
+        pytest.skip("this disk does not tell folder names apart by case")
+    other = src / "MESSAGES" / "20261223-101500-123457-AbC9.json"
+    other.write_bytes(b'{"before": true}')
+
+    clone = _clone(src, staging)
+    _edit_in_place(other, b'{"after": "edited in place"}')
+
+    assert (clone.linked, clone.on_purpose) == (1, 1)
+    assert os.path.samefile(src / "messages" / MESSAGE_NAME, staging / "messages" / MESSAGE_NAME)
+    assert (staging / "MESSAGES" / other.name).read_bytes() == b'{"before": true}'
+
+
+def test_a_messages_folder_in_other_case_that_the_disk_says_is_another_folder_is_copied(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same decision on any disk: MESSAGES/ holds a message-named file, and the disk's answer to "is MESSAGES/ the
+    real messages/ folder?" is no, as a case-sensitive disk answers (os.path.samefile is made to say so for this one
+    pair; on Windows the two names would otherwise reach one folder). The file is copied, so an edit cannot reach the
+    backup."""
+    _links(monkeypatch, tmp_path)
+    src, staging = tmp_path / "src", tmp_path / "staging"
+    staging.mkdir()
+    (src / "MESSAGES").mkdir(parents=True)
+    other = src / "MESSAGES" / MESSAGE_NAME
+    other.write_bytes(b'{"before": true}')
+    real_samefile = os.path.samefile
+
+    def samefile(a, b):
+        names = {Path(a).name, Path(b).name}
+        if names == {"MESSAGES", "messages"}:
+            return False
+        return real_samefile(a, b)
+
+    monkeypatch.setattr(os.path, "samefile", samefile)
+
+    clone = _clone(src, staging)
+    _edit_in_place(other, b'{"after": "edited in place"}')
+
+    assert (clone.linked, clone.on_purpose) == (0, 1)
+    assert (staging / "MESSAGES" / MESSAGE_NAME).read_bytes() == b'{"before": true}'
+
+
+def test_where_the_disk_says_messages_in_other_case_is_the_same_folder_its_messages_are_linked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows (and a case-insensitive macOS volume): the messages folder listed as MESSAGES/ is still linked."""
+    _links(monkeypatch, tmp_path)
+    src, staging = tmp_path / "src", tmp_path / "staging"
+    staging.mkdir()
+    (src / "MESSAGES").mkdir(parents=True)
+    (src / "MESSAGES" / MESSAGE_NAME).write_text("{}", encoding="utf-8")
+    if not (src / "messages").exists():
+        pytest.skip("this disk tells folder names apart by case")
+
+    clone = _clone(src, staging)
+
+    assert (clone.linked, clone.on_purpose) == (1, 0)
+    assert os.path.samefile(src / "MESSAGES" / MESSAGE_NAME, staging / "MESSAGES" / MESSAGE_NAME)
 
 
 def test_the_link_probe_tries_only_a_message_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

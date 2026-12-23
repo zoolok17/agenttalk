@@ -697,11 +697,15 @@ def test_the_link_probe_skips_the_copy_only_folders_in_any_case(
     assert tried == []
 
 
-def test_the_messages_folder_is_linked_in_any_case_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_messages_folder_in_other_case_is_linked_only_where_the_disk_says_it_is_the_same_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Linked on Windows, where MESSAGES/ is the real messages/ folder; copied on a case-sensitive disk (#1243)."""
     _links(monkeypatch, tmp_path)
     src, staging = _plain_dir(tmp_path, ["MESSAGES/20261223-101500-123456-AbC9.json"])
+    same = (src / "messages").exists() and os.path.samefile(src / "messages", src / "MESSAGES")
 
-    assert recovery._clone_tree(src, staging, use_hardlinks=True).linked == 1
+    assert recovery._clone_tree(src, staging, use_hardlinks=True).linked == (1 if same else 0)
 
 
 def test_the_link_probe_still_links_a_message(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

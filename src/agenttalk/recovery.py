@@ -231,13 +231,16 @@ def _probe_hardlink_support(store_dir: Path, staging: Path) -> bool:
     folder only proved the destination could link, then the clone failed when
     the store was on another drive). It picks a file by the same rule as the clone, so only a message file (see
     store.is_copy_only_backup_path); a store with no message yet is copied."""
+    messages_folder = _store_mod.backup_messages_folder_name(store_dir)
     try:
         src = next(
             (
                 p
                 for p in _iter_files(store_dir)
                 if not _is_lock_artifact(p.name)
-                and not _store_mod.is_copy_only_backup_path(p.relative_to(store_dir).as_posix())
+                and not _store_mod.is_copy_only_backup_path(
+                    p.relative_to(store_dir).as_posix(), messages_folder=messages_folder
+                )
             ),
             None,
         )
@@ -273,6 +276,7 @@ def _clone_tree(store_dir: Path, staging: Path, *, use_hardlinks: bool) -> _Clon
     file that vanishes raises _Vanished; any other error, a listing error included, propagates and refuses the backup.
     """
     clone = _Clone()
+    messages_folder = _store_mod.backup_messages_folder_name(store_dir)
     try:
         files = _list_files(store_dir)
     except (FileNotFoundError, NotADirectoryError) as exc:
@@ -284,7 +288,7 @@ def _clone_tree(store_dir: Path, staging: Path, *, use_hardlinks: bool) -> _Clon
         posix = rel.as_posix()
         dst = staging / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
-        copy_only = _store_mod.is_copy_only_backup_path(posix)
+        copy_only = _store_mod.is_copy_only_backup_path(posix, messages_folder=messages_folder)
         link_failed = False
         if use_hardlinks and not copy_only:
             try:
