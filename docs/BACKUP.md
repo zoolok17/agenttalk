@@ -73,17 +73,16 @@ will be able to pick a specific one or default to the latest.
   health and other state, launch requests, lane delivery records) are
   written under their own locks or none, so while the clone runs one of
   them can change, and the snapshot can hold files from slightly different
-  moments within that short time. Each file is whole, though: every file
-  this codebase writes to `.agenttalk/` uses a write-temp-then-`os.replace`
-  pattern, which never mutates the inode a hardlink already points to - so
-  a later write by agenttalk does not change the backup.
-- **An edit in place can change a hardlinked backup.** A person, or a tool,
-  that writes into an existing file such as `supervisor.json` or `config.json`
-  also changes the backup's copy when the two are one file, and the manifest
-  hash no longer matches. Before you edit a file by hand, copy the finished
-  backup to another drive
+  moments within that short time.
+- **A hardlinked backup can change after it is made.** Replacing a file
+  (write a new one, then `os.replace`) leaves its linked backup intact. Writing
+  into the existing file changes both copies. That happens when a person or a
+  tool edits `supervisor.json` or `config.json` in place, and also when
+  agenttalk itself adds a line to one of its logs. The changed file then fails
+  verification against the saved list. Copy the finished backup to another drive
+  and check it before you edit or start anything
   ([#1243](https://github.com/zoolok17/agenttalk/issues/1243)).
-- **Every file's hash in the manifest matches its actual snapshot bytes.**
+- **Every file's hash in the manifest matches its snapshot bytes when it is made.**
   Verified twice: once when the manifest is written, once more as a
   self-check before the backup is published. A hash mismatch raises and
   the backup is discarded (see "Failure behavior" below) rather than

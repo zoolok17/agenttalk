@@ -190,95 +190,125 @@ Changing a variable in your shell does not change an already-running wrapper.
 Your own launch scripts are local operating files, not scripts supplied by this
 repository.
 
-These steps use the supervisor's scheduled task name you chose in "Set up the host".
-In a new shell, set it again:
+Work from top to bottom. Every team does the steps without a label. Do a labelled
+step only if it applies to you:
 
-```powershell
-$SupervisorTask = '<your-task-name>'
-```
+| What you use | Also do these steps |
+| --- | --- |
+| Agents you start yourself, nothing else | none |
+| A supervisor (Windows) | 2, 3, 12, 13 |
+| The web page (`serve`, `dashboard` or `start`) | 4, 18 |
+| Scheduled jobs that run agenttalk | the job parts of 1, 16 and 19 |
+| A paid gateway (Windows or Linux) | 6, 15 |
 
-The supervisor steps are for Windows. On Linux and macOS, skip them and start and
-stop agents the way you normally do.
+Install the new runtime first ("Install a fixed runtime"). Set `$Project`,
+`$ToolPy` (the **old** Python) and `$NewPy` (the new one). With a supervisor, also
+set `$Pwsh`, `$TaskHelper` and, if you installed its scheduled task,
+`$SupervisorTask`, as in "Pause, stop and recover". On Linux and macOS, run the
+same agenttalk commands with `<runtime>/bin/python`; there is no supervisor step.
 
-1. Let active turns finish. Save context for work that must resume. Pause new
-   dispatch, put the supervisor kill switch in place, and stop its host as described
-   in the next section. Stop each affected wrapper by its verified process identity;
-   do not kill every Python process on the machine. Also stop the web page if you
-   run it (`serve`, `dashboard` or `start`, for example with Ctrl+C): it keeps the
-   old version until it is restarted. Ctrl+C on `start` does not stop a supervisor
-   that `start` launched; stop that process too, by the ID `start` printed.
-2. Back up `.agenttalk` and the local launcher/configuration files. Record the old
-   values of `AGENTTALK_PY`, `AGENTTALK_PYTHON` and each configured
-   `launch.windows_file` that selects the wrapper Python. These are distinct:
-   `AGENTTALK_PY` is the model-side bus interpreter; `AGENTTALK_PYTHON` can override
-   the generated command shim. Also record each affected agent's `auto_restart`
-   value in `supervisor.json`. **Before you edit any settings file, copy the
-   finished backup to another drive.** The backup can share a file with the live
-   one, so an edit in place would change the backup too
+**Stop everything**
+
+1. Pause new work. Let active turns finish and save context for work that must
+   resume. Switch off scheduled jobs that run agenttalk.
+2. **Supervisor:** put the kill switch in place ("Pause, stop and recover",
+   step 1).
+3. **Supervisor:** stop its host. Take the one line that is yours:
+   - **Scheduled task:** stop it ("Pause, stop and recover", step 2), then run
+     `Disable-ScheduledTask -TaskName $SupervisorTask`. A stopped task still
+     starts at your next logon.
+   - **Only `start`:** press Ctrl+C in its window. The supervisor that `start`
+     launched keeps running: check that the ID `start` printed still belongs to
+     it, and stop that process.
+   - **Its own window:** stop it there.
+4. **Web page:** stop `serve`, `dashboard` or `start` with Ctrl+C, unless step 3
+   already did. It runs the old version until you restart it.
+5. Stop every wrapper, paid workers included, by its verified process identity. Do
+   not kill every Python process on the machine.
+6. **Paid gateway:** stop it and remove its old registration now. It reads the
+   project the whole time it runs.
+   - **Windows:** do steps 1 to 3 of "Move an existing gateway task to another
+     runtime".
+   - **Linux:** run `gateway stop --timeout 30` with the old Python and check that
+     it reports `stopped: true`. Run `systemctl --user disable <task_name>`,
+     remove `~/.config/systemd/user/<task_name>.service`, then run
+     `systemctl --user daemon-reload`.
+
+**Back up**
+
+7. Back up the stopped project ("Make and keep a backup", steps 1, 2 and 4). This
+   includes your launch files and, with a gateway, its ledger.
+8. Copy the finished backup to another drive and check the copy with the script in
+   "Restore manually", step 2. Do this **before you edit or start anything**: a
+   backup on the same drive can share files with the live project
    ([#1243](https://github.com/zoolok17/agenttalk/issues/1243)).
-3. Point the intended launchers and wrapper entries at the verified new interpreter.
-   Do not replace the real Claude/Codex executable after the wrapper's `--` separator.
-   Retain workspace paths, agent identities and session files. In the same edit,
-   while the kill switch is still in place, set `auto_restart` to `false` on every
-   affected agent's entry except the one you will start first: the supervisor
-   relaunches stopped agents whose `auto_restart` is true, so otherwise step 5
-   would start them all at once on the new, untried runtime. If that first agent's
-   recorded value is false, set it to true for the check and back afterwards, or the
-   supervisor starts nothing. The supervisor never starts a stopped protected agent
-   (the liaison or a lead) on its own, so start first an agent that is not protected.
-   Start each protected agent, and the first one when every affected agent is
-   protected, with the protected restart request in "Pause, stop and recover",
-   step 4, while its `auto_restart` is true.
-4. With the supervisor host still stopped, disable its scheduled task first. Its
-   logon trigger is what matters here: a stopped task still starts at your next
-   logon, and it must not start while the kill switch is gone and the scripts are
-   only partly replaced. (Windows' restart after a failure applies only to a run that
-   ended in failure.) Then remove the kill switch and regenerate scripts using the
-   new interpreter:
+9. Write down the old values of `AGENTTALK_PY`, `AGENTTALK_PYTHON` and each
+   `launch.windows_file` that selects the wrapper Python, and each agent's
+   `auto_restart` in `supervisor.json`. `AGENTTALK_PY` is the model-side bus
+   interpreter; `AGENTTALK_PYTHON` can override the generated command shim.
 
-   ```powershell
-   Disable-ScheduledTask -TaskName $SupervisorTask
-   Remove-Item "$Project\.agenttalk\supervisor.kill"
-   & $NewPy -I -m agenttalk --root $Project supervise --refresh-scripts
-   ```
+**Switch**
 
-   This preserves configuration and runtime state. Inspect the resulting Python
-   pin and source-import behavior. Refresh can refuse a live supervisor. If it was
-   interrupted, keep the host stopped and the task disabled, and repeat it; files are
-   replaced individually, not as one all-or-nothing group. Keep the task disabled
-   until step 5.
+10. From here on, use only the new Python: set `$ToolPy = $NewPy`.
+11. Point the launchers and wrapper entries at the new interpreter. Keep workspace
+    paths, agent identities and session files, and do not replace the real
+    Claude/Codex executable after the wrapper's `--` separator. A Claude agent
+    with strict permissions names the Python path in its allow and deny rules:
+    update those too.
+12. **Supervisor:** in `supervisor.json`, set `auto_restart` to `false` for every
+    affected agent except the one you will start first, and to `true` for that
+    one. Otherwise they all start at once. Start first an agent that is not
+    protected (not the liaison or a lead), if there is one.
+13. **Supervisor:** remove the kill switch and regenerate the scripts. The host
+    stays stopped.
 
-   Then update the skills, the instructions your assistants read. Preview, save
-   the skills you edited yourself, and install, once for every user account that
-   runs agents:
+    ```powershell
+    Remove-Item "$Project\.agenttalk\supervisor.kill"
+    & $ToolPy -I -m agenttalk --root $Project supervise --refresh-scripts
+    ```
 
-   ```powershell
-   & $NewPy -I -m agenttalk install-skills --dry-run --force
-   & $NewPy -I -m agenttalk install-skills --force
-   ```
+    This keeps configuration and runtime state. Check the Python path and source
+    mode in the result. If it is interrupted, repeat it before you go on.
+14. Update the skills, the instructions your assistants read. Preview, save the
+    skills you edited yourself, then install, once for every user account that
+    runs agents:
 
-   For a skills folder that is not the default, add the matching folder option
-   (`install-skills --help` lists them) to both commands. Start open assistant
-   sessions again so they read the new skills.
+    ```powershell
+    & $ToolPy -I -m agenttalk install-skills --dry-run --force
+    & $ToolPy -I -m agenttalk install-skills --force
+    ```
 
-   If the team has a paid gateway, move its task now, with the procedure named
-   below this list. Stop after its status check; the paid workers come back in
-   step 5.
-5. Enable the task again as the last action before the host starts
-   (`Enable-ScheduledTask -TaskName $SupervisorTask`), then start that one agent
-   through its normal host; if the host is the supervisor,
-   then among the affected agents it now launches only the one whose `auto_restart`
-   is true. Check the version and import path in that launch context, `status`,
-   `doctor`, and a fresh wrapper heartbeat. Resume the rest only after the first agent can receive and answer a
-   harmless message: set the next agent's `auto_restart` back to its recorded value,
-   one agent at a time, checking each the same way. Stop at the first failure.
+    For a skills folder that is not the default, add the matching folder option
+    (`install-skills --help` lists them) to both commands.
+15. **Paid gateway:** register and start it with the new Python.
+    - **Windows:** do steps 4 and 5 of "Move an existing gateway task to another
+      runtime". **Skip its step 6**: your workers come back below.
+    - **Linux:** run `gateway task-install`, `gateway start` and `gateway status`.
 
-   Then start the web page again if you stopped it. On Windows, when the
-   supervisor has its own scheduled task, use `start --no-supervisor`: otherwise
-   `start` also launches a supervisor whenever the project has a `supervisor.ps1`.
+    Go on only when `ready` and `worker_spend_ready` are both true.
+16. **Scheduled jobs:** point them at the new Python. Leave them switched off.
 
-The paid gateway's task has its own interpreter pin. Use the separate task-switch
-procedure below; a wrapper switch does not move that task.
+**Bring the team back**
+
+17. Start one agent, in a new session. With a supervisor, start its host in the one
+    way that is yours:
+    - **Scheduled task:** run `Enable-ScheduledTask -TaskName $SupervisorTask`,
+      then start it with the helper's `-Action start` ("Set up the host").
+    - **Only `start`:** run `start` in a separate terminal. It brings back the web
+      page as well.
+    - **Its own window:** run `supervisor.ps1` there.
+
+    The supervisor does not start a protected agent by itself: ask for it as in
+    "Pause, stop and recover", step 4. Check the version and import path in that
+    launch context, `status`, `doctor` and a fresh heartbeat. Ask the agent for a
+    harmless reply. Stop at the first failure.
+18. **Web page:** start it again, unless `start` already brought it back. With a
+    separate supervisor, use `start --no-supervisor`, or `serve` or `dashboard`:
+    plain `start` would launch a second supervisor.
+19. Bring back the other agents one at a time, checking each in the same way. With
+    a supervisor, set the next agent's `auto_restart` back to the value you wrote
+    down; start yourself the agents you run by hand. Also give the first agent its
+    old value back. Then switch the scheduled jobs on.
 
 ### Roll a runtime or release back
 
@@ -292,10 +322,20 @@ $SupervisorTask = '<your-task-name>'
 1. Stop dispatch, put the supervisor kill switch in place (see "Pause, stop and
    recover", step 1) and stop the affected hosts/wrappers. Preserve the failing
    version, logs, current state and a new backup before changing anything else, and
-   record each affected agent's `auto_restart` value in `supervisor.json`.
-2. Check whether the old release can read the current saved formats. A gateway
-   schema migration may deliberately make older code refuse the ledger. Do not
-   bypass that refusal, edit version fields or restore an older spend balance.
+   record each affected agent's `auto_restart` value in `supervisor.json`. Save
+   the backup's details separately, copy the finished backup to another drive and
+   check that copy ("Restore manually", step 2) before you edit or restart
+   anything.
+2. **Never run 0.107.0 on a project that 0.108.0 has opened.** 0.107.0 can deliver
+   work that 0.108.0 cancelled, and accept its answer. You can go on with 0.108.0,
+   or restore the backup made before the upgrade into the stopped project
+   ("Restore manually"). Restoring loses everything written since that backup.
+   Put the old launchers, gateway registration and skills back as well.
+
+   For other releases, check whether the old release can read the current saved
+   formats. A gateway schema migration may deliberately make older code refuse the
+   ledger. Do not bypass that refusal, edit version fields or restore an older
+   spend balance.
 3. If compatible, restore the exact old launcher settings and interpreter. In the
    same edit, while the kill switch is still in place, set `auto_restart` to `false`
    on every affected agent's entry except the one you will verify first: the
@@ -303,12 +343,13 @@ $SupervisorTask = '<your-task-name>'
    step 4 would restart them all at once. If that first agent's recorded value is
    false, set it to true for the check and back afterwards, or the supervisor starts
    nothing. A protected agent (the liaison or a lead) needs the protected restart
-   request instead, as in "Switch the team's tool runtime", step 3. Then, with the
+   request instead, as in "Switch the team's tool runtime", step 17. Then, with the
    host stopped, disable its scheduled task, remove the kill switch and refresh
    supervisor scripts with the old release (refresh is refused while
    `supervisor.kill` exists); the commands are in "Switch the team's tool runtime",
-   step 4. Keep the task disabled until step 4 enables it. If that release cannot
-   read current state, stop for a recovery plan instead.
+   steps 3 and 13, run with the old Python. Keep the task disabled until step 4
+   enables it. If that release cannot read current state, stop for a recovery
+   plan instead.
 4. If the gateway is rolled back too, do that first, while the supervisor's task is
    still disabled: stop and unregister the new gateway task, then reinstall the old
    registration as below. Then enable the supervisor's task as the last action
@@ -997,9 +1038,8 @@ cancelled work then looks valid again. Run these with your usual prefix
 The backup briefly fences participating message writers, clones files with
 hardlinks when its preliminary probe succeeds, then hashes and verifies the clone.
 When that probe fails, it copies bytes while fenced, which can take longer. The
-probe tests the destination directory; it does not prove the source can be linked
-across volumes. A later link failure can fail the backup rather than fall back to
-a copy. Always check the completed result, especially after changing backup drives.
+probe links a real store file into the backup folder. If a later link fails,
+agenttalk tries copying that file instead. Always check the completed result, especially after changing backup drives.
 Lock/guard files are excluded.
 The dead-letter resolution sidecar, refused-reply sidecar and tail-follow cursor
 are advisory and may be stale. Files written by independent tools or in-place
