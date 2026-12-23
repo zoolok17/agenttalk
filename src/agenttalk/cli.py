@@ -22481,13 +22481,12 @@ def build_parser() -> argparse.ArgumentParser:
              "the per-user recovery directory (same base as hmac-init's "
              "keys dir), keyed by project identity - survives `rm -rf "
              ".agenttalk` / `git clean -fdx`. Holds the message publication lock "
-             "while the store is cloned (hard links; launch requests, lane delivery "
-             "records, any file whose link fails and disks without hard links are "
-             "copied byte by byte, which takes longer with more data) and while the "
-             "publication order is read and checked; hashing and the manifest are "
-             "written outside the lock. Launch requests and "
-             "lane delivery records are always copied, not linked, so \"hardlink_used\" "
-             "means every file was linked. If disappearances it detects use up the "
+             "while the store is cloned (the messages are hard-linked; every other "
+             "file, any message whose link fails and every file on a disk without hard "
+             "links is copied byte by byte, which takes longer with more data) and while "
+             "the publication order is read and checked; hashing and the manifest are "
+             "written outside the lock. \"hardlink_used\" means every file was linked, "
+             "so it is practically always false. If disappearances it detects use up the "
              "retry budget, it stops with exit code 2 and no snapshot: run it again.",
     )
     pbk.add_argument("--json", action="store_true", help="Machine-readable output.")
