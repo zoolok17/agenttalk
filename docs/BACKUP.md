@@ -75,28 +75,37 @@ will be able to pick a specific one or default to the latest.
   written under their own locks or none, so while the clone runs one of
   them can change, and the snapshot can hold files from slightly different
   moments within that short time.
-- **After the backup, only a hand edit of a message can change it.** The one
-  place that decides is `store.is_copy_only_backup_path` (#1243). A message
-  (a file directly in `messages/` named `<message id>.json`) is hard-linked:
-  the backup and the store share that one file. That is safe because
+- **After the backup, only a message changed in place, by a person or a tool,
+  can change it.** The one place that decides is
+  `store.is_copy_only_backup_path` (#1243). A message (a file directly in
+  `messages/` named `<message id>.json`) is hard-linked when the folder check
+  below passes and the disk supports hard links: the backup and the store share
+  that one file. Otherwise it is copied too. That is safe because
   agenttalk writes a message once, under the lock the backup holds, by
   renaming a finished file into place, and never changes it afterwards.
   Every other file is copied, including one the backup does not know: some
   of them are changed in place (logs such as
   `knowledge/lesson-exposures.jsonl` are appended to, and a person or a tool
   can edit `config.json` or `supervisor.json`), and a linked one would change
-  inside the backup too. If someone edits a message file in place by hand
-  after a backup, that backup changes with it and its hash no longer matches.
+  inside the backup too. If a person or a tool writes a linked message file in
+  place after a backup, that backup changes with it and its hash no longer
+  matches.
 - **A file that is being written while the backup copies it can be caught
-  half-written.** Most files other than messages are written without the
-  lock the backup holds. A file that agenttalk replaces in one step is whole
-  in the snapshot; a file that is appended to or edited in place at that very
-  moment can be copied with only part of the change.
+  half-written. Stop other writers for a backup in which every file is whole.**
+  Most files other than messages are written without the lock the backup
+  holds. A file that agenttalk replaces in one step is whole in the snapshot;
+  a file that is appended to or edited in place at that very moment can be
+  copied with only part of the change. That includes `config.json` edited by a
+  person or a tool, and any file agenttalk writes on Windows when a sandbox
+  blocks the usual rename: then agenttalk writes the file directly
+  (`_atomic.write_text`), not in one step.
 - **Every file's hash in the manifest matches its snapshot bytes when it is made.**
   Verified twice: once when the manifest is written, once more as a
   self-check before the backup is published. A hash mismatch raises and
   the backup is discarded (see "Failure behavior" below) rather than
-  silently shipping a manifest that lies about its own contents.
+  silently shipping a manifest that lies about its own contents. The hash
+  shows that the snapshot has not changed since; it does not show that a file
+  was whole when it was copied. A half-written copy gets a matching hash.
 - **A killed or crashed backup never leaves something that looks
   complete.** The clone is staged under a temp name and only renamed into
   its final timestamped directory after the manifest is written and
@@ -131,14 +140,17 @@ will be able to pick a specific one or default to the latest.
   mid-way through acting on when the snapshot was taken has no way to
   record "acted on but not yet marked consumed" more precisely than the
   snapshot's own recorded publication sequence.
-- **Three sidecar files are excluded from the atomicity guarantee above**
-  (all self-documented as best-effort/advisory in their own module
-  comments, none of them core durable state): the dead-letter resolution
-  sidecar, the reply-refusal reason sidecar, and the `tail` command's
-  own follow-cursor. A backup taken mid-write to one of these three could
-  contain a stale or missing copy of just that file; it can never contain
-  torn or corrupted message, config, cursor, health, or publication-order
-  state.
+- **Three sidecar files can be stale or missing in a backup** (all
+  self-documented as best-effort/advisory in their own module comments,
+  none of them core durable state): the dead-letter resolution sidecar,
+  the reply-refusal reason sidecar, and the `tail` command's own
+  follow-cursor. A backup taken mid-write to one of these three could
+  contain a stale or missing copy of just that file. agenttalk never leaves
+  a message or the publication order torn in a backup, because it writes them
+  under the lock the backup holds. Config, cursor, health and other state files are not
+  protected that way: while other writers run, one of them can be copied
+  half-written (see "What it guarantees" above). Only with other writers
+  stopped is every file in the backup whole.
 - **Lock/guard marker files are never included in a backup at all** (not
   hardlinked, not copied) - hardlinking one would let a stale backup
   break every future acquisition of that same lock on the LIVE store

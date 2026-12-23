@@ -1048,16 +1048,18 @@ cancelled work then looks valid again. Run these with your usual prefix
    Protect these copies as secrets even though most of the message store is not
    a credential store.
 
-The backup briefly fences participating message writers, clones files with
-hardlinks when its preliminary probe succeeds, then hashes and verifies the clone.
+The backup briefly fences participating message writers, links the messages and
+copies every other file (it links only when its preliminary probe succeeds and the
+messages folder is a plain folder), then hashes and verifies the clone.
 When that probe fails, it copies bytes while fenced, which can take longer. The
 probe links a real store file into the backup folder. If a later link fails,
 agenttalk tries copying that file instead. Always check the completed result, especially after changing backup drives.
 Lock/guard files are excluded.
 The dead-letter resolution sidecar, refused-reply sidecar and tail-follow cursor
 are advisory and may be stale. Files written by independent tools or in-place
-journals are not a whole-machine transaction. For a maintenance recovery point,
-stop their writers too. Do not edit backup files in place: a hardlink backup can
+journals are not a whole-machine transaction: a file written while it is copied can
+be caught half-written, and its hash in the manifest still matches. For a
+maintenance recovery point, stop their writers too. Do not edit backup files in place: a hardlink backup can
 share an inode with its source. A copied, independently stored backup is stronger
 protection against later in-place changes.
 
