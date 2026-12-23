@@ -285,7 +285,8 @@ can do what is cheaper and more honest.
    which can read the key. Because the default key name comes from the
    project's folder path, **moving or copying the project to another
    folder switches signing off without a warning** unless the key is
-   moved too or named by `AGENTTALK_HMAC_KEY_FILE`. HMAC-SHA256 is used
+   moved too or named by `AGENTTALK_HMAC_KEY_FILE`; `doctor` then only
+   reports signing as `disabled`. HMAC-SHA256 is used
    because agenttalk has no runtime dependencies and Python's standard
    library has no ed25519.
 6. **GHA actions hash-pinned + zizmor voting.** All third-party
@@ -305,7 +306,15 @@ can do what is cheaper and more honest.
    started with `--enable-actions` (off by default), only
    `GET`/`HEAD` are dispatched (write methods return 405). With that
    option it also accepts `POST` on `/api/intent` and
-   `/api/lead-chat`. The
+   `/api/lead-chat`.
+   **With `--enable-actions` on, other programs on this computer can give
+   orders as the operator.** A protection code stops other websites from
+   giving orders through your browser. It does not stop another program on
+   the same computer that can reach the page's port, because that program
+   can ask for the code itself. This includes a program run under another
+   user account: the server checks that a request comes from this computer,
+   not who sent it. Messages sent this way arrive as the operator's. Switch
+   the option on only on a computer whose programs and users you trust. The
    per-request loopback-peer check runs before EVERY method, so
    a non-loopback probe cannot distinguish "server present" from
    "you are blocked" via method-skip side channels. Every
