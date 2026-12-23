@@ -4921,6 +4921,34 @@ class DetectionCommitGate:
             self._write(ledger)
         return pre_write
 
+    def release_unused_dispatch(self, permit: DispatchPermit, *, action_attempted: bool) -> bool:
+        """#1258: set a turn that met the provider's usage limit back to its reservation, so the question can wait and
+        the same reservation is used again: the paid count stays, no new reservation is made, the draft is kept. Only an
+        unused turn of this wrapper: the caller saw no answer in the message log, nothing is saved under the operation
+        number (so nothing of the draft was captured), and no recognised send was attempted (Claude's adapter cannot
+        tell, #1267). Work done in the turn before the limit can repeat after the wait."""
+        if action_attempted:
+            return False
+        with self.store._exclusive_lock(self.path.with_suffix(".lock"), timeout=10.0):
+            ledger = self._load()
+            admission = ledger["obligations"].get(permit.key_digest)
+            row = admission.get("reservations", {}).get(permit.nonce) if isinstance(admission, dict) else None
+            if (
+                not isinstance(row, dict)
+                or admission.get("state") != "open"
+                or row.get("state") != "dispatching"
+                or row.get("dispatch_fence") != self.fence
+                or not self._nothing_saved_under(permit.nonce)
+            ):
+                return False
+            row["state"] = "reserved"
+            for name in ("dispatch_started_at", "dispatch_fence", "dispatch_owner_pid", "operation_intent"):
+                row.pop(name, None)
+            self._append(ledger, "DISPATCH_RELEASED_AT_LIMIT", key_digest=permit.key_digest,
+                         data={"nonce": permit.nonce})
+            self._write(ledger)
+        return True
+
     def _nothing_saved_under(self, nonce: str) -> bool:
         """True only if this operation number has no saved operation at all: the store records that marker before it
         publishes anything under the number (Store.send_operation). A marker that is there, damaged or not, or one that

@@ -790,8 +790,10 @@ def _with_and_without(tmp_path, *, gate, scoped, word="usage_limit"):
     return results
 
 
-@pytest.mark.parametrize("word", ["usage_limit", "overloaded", "throttled"])
-@pytest.mark.parametrize("gate,scoped", [(True, False), (True, True), (False, True)])
+@pytest.mark.parametrize("word,gate,scoped", [
+    (word, gate, scoped) for word in ("usage_limit", "overloaded", "throttled")
+    for gate, scoped in ((True, False), (True, True), (False, True))
+    if not (gate and not scoped and word != "overloaded")])          # that site waits since #1258, see below
 def test_the_admitted_path_and_both_one_shot_sites_ignore_the_fact_byte_for_byte(tmp_path, gate, scoped, word):
     with_fact, without = _with_and_without(tmp_path, gate=gate, scoped=scoped, word=word)
     assert with_fact == without
@@ -800,3 +802,13 @@ def test_the_admitted_path_and_both_one_shot_sites_ignore_the_fact_byte_for_byte
     # because this fake drive never captured an operation; the fact changes none of it)
     assert not any("usage-limit-park" in name for name in with_fact["files"])
     assert not any(isinstance(event, tuple) for event in with_fact["events"])   # no park health
+
+
+@pytest.mark.parametrize("word", ["usage_limit", "throttled"])
+def test_the_admitted_path_of_the_long_running_loop_waits_on_a_usage_limit(tmp_path, word):
+    """#1258: a checked question waits on a usage limit or Codex's limit sentence (an overload stays with #1260);
+    the same failure without the fact keeps its handling (tests/test_1258_allowance_stop_waits.py has the rest)."""
+    with_fact, without = _with_and_without(tmp_path, gate=True, scoped=False, word=word)
+    assert without["raised"] is not None
+    assert with_fact["raised"] is None and with_fact["spawns"] == 1
+    assert "health" in with_fact["events"]
