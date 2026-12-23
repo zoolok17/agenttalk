@@ -233,15 +233,14 @@ def test_728_prepared_operations_wait_through_reset(tmp_path, monkeypatch, actio
         reset_result = _728_finish(reset)
         sender_result = _728_finish(sender) if sender else None
     assert reset_result == ("ok", "")
-    if action == "send":
+    if action != "compaction":  # #1184: an error while giving the lock back never replaces the error of the work itself
         assert sender_result == (
             "PreparedMessageRefused",
             "The prepared message is missing or has changed while waiting to be published; "
             "nothing was published. The store was reset; send it again.",
         )
     else:
-        assert "could not release the" in sender_result[1]
-        assert ("wrapper operation publication" if action == "operation" else "compaction batch") in sender_result[1]
+        assert "could not release the compaction batch" in sender_result[1]
     assert not list(s.messages_dir.glob("*.json"))
     assert not list(s.compacted_dir.glob("*.json"))
 
