@@ -64,8 +64,8 @@ will be able to pick a specific one or default to the latest.
 
 ## What it guarantees
 
-- **No file in the snapshot is a torn read, and the messages and their
-  publication order are one point in time.** The backup takes the lock
+- **Messages and their order are captured together. Stop other writers for a
+  consistent backup.** The backup takes the lock
   `send()` uses (the message publication lock) around a hardlink clone of
   the store tree, so messages cannot be published while it runs, and it
   reads the publication order under the same lock. That lock is the only

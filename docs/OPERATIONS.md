@@ -207,10 +207,15 @@ set `$Pwsh`, `$TaskHelper` and, if you installed its scheduled task,
 `$SupervisorTask`, as in "Pause, stop and recover". On Linux and macOS, run the
 same agenttalk commands with `<runtime>/bin/python`; there is no supervisor step.
 
+**Linux with a gateway:** create the new environment with
+`python3 -m venv --copies <runtime>` and, before you stop anything, check that
+`readlink -f <runtime>/bin/python` stays inside `<runtime>`. Otherwise the
+gateway can start with the wrong Python ([#1246](https://github.com/zoolok17/agenttalk/issues/1246)).
+
 **Stop everything**
 
-1. Pause new work. Let active turns finish and save context for work that must
-   resume. Switch off scheduled jobs that run agenttalk.
+1. Pause new work. Let active turns and queued one-off reviews finish and save
+   context for work that must resume. Switch off scheduled jobs that run agenttalk.
 2. **Supervisor:** put the kill switch in place ("Pause, stop and recover",
    step 1).
 3. **Supervisor:** stop its host. Take the one line that is yours:
@@ -229,9 +234,12 @@ same agenttalk commands with `<runtime>/bin/python`; there is no supervisor step
    project the whole time it runs.
    - **Windows:** do steps 1 to 3 of "Move an existing gateway task to another
      runtime".
-   - **Linux:** run `gateway stop --timeout 30` with the old Python and check that
-     it reports `stopped: true`. Run `systemctl --user disable <task_name>`,
-     remove `~/.config/systemd/user/<task_name>.service`, then run
+   - **Linux:** note `task_name` from `gateway status`, run
+     `gateway stop --timeout 30` with the old Python and check that it reports
+     `stopped: true`. Run `systemctl --user disable <task_name>`. Check that
+     `systemctl --user status <task_name>.service` shows it ended, with no
+     processes left. Only then remove
+     `~/.config/systemd/user/<task_name>.service` and run
      `systemctl --user daemon-reload`.
 
 **Back up**
@@ -283,10 +291,15 @@ same agenttalk commands with `<runtime>/bin/python`; there is no supervisor step
 15. **Paid gateway:** register and start it with the new Python.
     - **Windows:** do steps 4 and 5 of "Move an existing gateway task to another
       runtime". **Skip its step 6**: your workers come back below.
-    - **Linux:** run `gateway task-install`, `gateway start` and `gateway status`.
+    - **Linux:** run `gateway task-install`. Check that
+      `systemctl --user show <task_name>.service -p ExecStart` names the new
+      Python and `systemctl --user is-enabled <task_name>.service` says
+      `enabled`; if not, keep it stopped and ask ([#1246](https://github.com/zoolok17/agenttalk/issues/1246)). Then run
+      `gateway start` and `gateway status`.
 
     Go on only when `ready` and `worker_spend_ready` are both true.
-16. **Scheduled jobs:** point them at the new Python. Leave them switched off.
+16. **Scheduled jobs:** point them at the new Python, on Linux too (cron or user
+    timers). Leave them switched off.
 
 **Bring the team back**
 
@@ -307,61 +320,49 @@ same agenttalk commands with `<runtime>/bin/python`; there is no supervisor step
     plain `start` would launch a second supervisor.
 19. Bring back the other agents one at a time, checking each in the same way. With
     a supervisor, set the next agent's `auto_restart` back to the value you wrote
-    down; start yourself the agents you run by hand. Also give the first agent its
-    old value back. Then switch the scheduled jobs on.
+    down; start yourself the agents you run by hand. For each protected agent use
+    the protected restart request while its automatic restart is enabled. Also
+    give the first agent its old value back. Then switch the scheduled jobs on.
+
+**If something fails on the way.** Before step 10, keep everything stopped and go
+back to the old setup; if step 6 removed the gateway registration, register it
+again with the old Python (`gateway task-install`) before you resume. From step 10
+on, repair forward: keep the workers stopped, fix the problem and repeat that
+step. After a partial refresh, run the refresh again. After a timeout, check the
+real registration and status before you try again. If you are unsure, keep
+everything stopped and ask.
 
 ### Roll a runtime or release back
 
-These steps use the supervisor's scheduled task name you chose in "Set up the host".
-In a new shell, set it again:
+Follow this one path to its end. Set `$Project`, `$ToolPy` and, with a
+supervisor, the values named in "Switch the team's tool runtime".
 
-```powershell
-$SupervisorTask = '<your-task-name>'
-```
-
-1. Stop dispatch, put the supervisor kill switch in place (see "Pause, stop and
-   recover", step 1) and stop the affected hosts/wrappers. Preserve the failing
-   version, logs, current state and a new backup before changing anything else, and
-   record each affected agent's `auto_restart` value in `supervisor.json`. Save
-   the backup's details separately, copy the finished backup to another drive and
-   check that copy ("Restore manually", step 2) before you edit or restart
-   anything.
-2. **Never run 0.107.0 on a project that 0.108.0 has opened.** 0.107.0 can deliver
-   work that 0.108.0 cancelled, and accept its answer. You can go on with 0.108.0,
-   or restore the backup made before the upgrade into the stopped project
-   ("Restore manually"). Restoring loses everything written since that backup.
-   Put the old launchers, gateway registration and skills back as well.
-
-   For other releases, check whether the old release can read the current saved
-   formats. A gateway schema migration may deliberately make older code refuse the
-   ledger. Do not bypass that refusal, edit version fields or restore an older
-   spend balance.
-3. If compatible, restore the exact old launcher settings and interpreter. In the
-   same edit, while the kill switch is still in place, set `auto_restart` to `false`
-   on every affected agent's entry except the one you will verify first: the
-   supervisor relaunches stopped agents whose `auto_restart` is true, so otherwise
-   step 4 would restart them all at once. If that first agent's recorded value is
-   false, set it to true for the check and back afterwards, or the supervisor starts
-   nothing. A protected agent (the liaison or a lead) needs the protected restart
-   request instead, as in "Switch the team's tool runtime", step 17. Then, with the
-   host stopped, disable its scheduled task, remove the kill switch and refresh
-   supervisor scripts with the old release (refresh is refused while
-   `supervisor.kill` exists); the commands are in "Switch the team's tool runtime",
-   steps 3 and 13, run with the old Python. Keep the task disabled until step 4
-   enables it. If that release cannot read current state, stop for a recovery
-   plan instead.
-4. If the gateway is rolled back too, do that first, while the supervisor's task is
-   still disabled: stop and unregister the new gateway task, then reinstall the old
-   registration as below. Then enable the supervisor's task as the last action
-   before its host starts (`Enable-ScheduledTask -TaskName $SupervisorTask`), and
-   restart and verify that one agent through its normal host; if the host is the
-   supervisor, then among the affected agents it now launches only the one whose
-   `auto_restart` is true. Then resume the others: set each agent's
-   `auto_restart` back to its recorded value, one agent at a time, verifying each the
-   same way.
-5. If file restoration is necessary, use the manual restore procedure. Reconcile
-   actions performed since the backup before resuming: a rollback cannot undo a
-   sent message, a merged change or a provider charge.
+1. Stop everything: steps 1 to 5 of "Switch the team's tool runtime", and
+   `gateway stop` if a gateway is running. Disable only tasks that exist.
+2. Preserve the failing version, logs, current state and a new backup. Record each
+   agent's `auto_restart`. Save the backup's details separately, copy the finished
+   backup to another drive and check that copy ("Restore manually", step 2) before
+   you edit anything.
+3. Decide now, before anything restarts. **Prefer repairing the new release.**
+   **Never run 0.107.0 on a project that 0.108.0 has opened**: it can deliver work
+   that 0.108.0 cancelled, and accept its answer. To return to 0.107.0, restore the
+   copy made before the upgrade with "Restore manually", **steps 1 to 5 only**;
+   everything written since that backup is lost. For another release, check whether
+   the old one can read the current saved formats, and restore the same way if not.
+   A gateway schema migration may deliberately make older code refuse the ledger:
+   do not bypass that, edit version fields or restore an older spend balance.
+4. With everything still stopped, account for later cancellations, completed work
+   and charges. Keep the current spend ledger.
+5. Put the old setup back: set `$ToolPy` to the old Python, restore launchers,
+   permission rules, skills and scheduled jobs (leave the jobs switched off). With
+   a supervisor, set `auto_restart` as in step 12 of the switch and renew its
+   scripts as in step 13. With a gateway, remove the new registration and register
+   the old Python again with `gateway task-install` (Windows: "Move an existing
+   gateway task to another runtime"; Linux: steps 6 and 15 of the switch).
+6. Check the version and import path of the old setup.
+7. Start once. With a gateway, run `gateway start` first and continue only when
+   `ready` and `worker_spend_ready` are both true. Then do steps 17 to 19 of the
+   switch, using your own host type.
 
 Rolling back a local installation does not require moving or deleting a published
 Git tag. Keep release artifacts immutable. If a bad release needs a public correction,
@@ -1193,7 +1194,7 @@ $GatewayTask = '<task_name-from-gateway-status>'
    set `auto_restart` to `false` on every agent's entry in the restored
    `supervisor.json` except that one (if its restored value is false, set it to true
    for the check and back afterwards; a protected agent needs the protected restart
-   request, as in "Switch the team's tool runtime", step 3), then resume as in step 7
+   request, as in "Pause, stop and recover", step 4), then resume as in step 7
    of "Pause, stop and recover". Then set the others back to their restored values
    one at a time. A file restore does not promise exactly-once execution of external
    work.
