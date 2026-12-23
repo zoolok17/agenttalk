@@ -1,1 +1,0 @@
-- **Checks stop for unreadable or malformed message files (#1155).** A check names these files and explains how to inspect or set them aside. A file rejected only for its team, signature or unknown kind does not stop a check yet (#1156); run `agenttalk doctor`. A broken withdrawal of the first kind cannot make cancelled work appear current while the file remains in the store.

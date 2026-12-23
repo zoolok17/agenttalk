@@ -1,5 +1,0 @@
-- **Agenttalk checks an unfinished answer before offering it again (#1076).** A turn is one run of an agent; a draft is an answer written but not sent. Before, the unfinished answer of a refused turn could be offered again. Now a draft is offered only if its task is still waiting for an answer and agenttalk has proof that a turn which ran alone and ended safely wrote exactly that text.
-
-  While an unproven draft remains, agenttalk alerts the lead with a "stray draft" notice. This includes drafts from before the upgrade. Trying a message again removes its old draft. If the earlier try was recorded as interrupted, agenttalk tries to keep the text as `<id>.interrupted.md`, without suggesting unproven text to the agent.
-
-  A turn still runs if agenttalk cannot record its start. One gap remains: if two programs run the same agent at once and that record is missing, a refused answer can still be offered. Agenttalk warns in the agent's health report if it cannot mark a turn, save proof or set damaged proof aside. The warning clears when another draft is proven or the program running the agent restarts.
