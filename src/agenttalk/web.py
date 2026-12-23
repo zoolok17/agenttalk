@@ -1093,11 +1093,8 @@ def _parse_iso(value: Any) -> datetime | None:
 
 
 def _closed_rids_for(store: Store, agent: str) -> dict[str, str | None]:
-    # Parity with cli._closed_rids (web must not import the CLI layer).
-    return {
-        rid: e.get("closed_through") for rid, e in store.read_threadstate(agent).items()
-        if isinstance(e, dict) and e.get("closed") is True
-    }
+    # The same helper as cli._closed_rids (web must not import the CLI layer).
+    return th.closed_rids(store, agent)
 
 
 def _validated_for_state(store: Store, cfg: dict) -> tuple[list[Message], int]:

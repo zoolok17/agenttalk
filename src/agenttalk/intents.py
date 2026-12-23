@@ -376,8 +376,7 @@ def _resolve_plan_semantics(store: Store, actor: str, record: dict) -> dict:
                 )
         elif payload.get("reply_kind") not in th.RESPONSE_TO_OPENER:
             # Rule 3 (#1145): a plain answer by number goes to the one seat that waits for it, never to a guess
-            closed = {r for r, e in store.read_threadstate(actor).items() if isinstance(e, dict) and e.get("closed")}
-            waiting = th.waiting_answers(store.valid_messages(), actor, rid, closed)
+            waiting = th.waiting_answers(store.valid_messages(), actor, rid, th.closed_rids(store, actor))
             if len(waiting) > 1:
                 raise IntentDenied("reply_several_waiting", (
                     f"{', '.join(map(repr, waiting))} wait for an answer under request_id {rid!r}, so nothing was "

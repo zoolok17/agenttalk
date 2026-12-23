@@ -9,6 +9,7 @@ from pathlib import Path
 import random
 import re
 import shlex
+import shutil
 
 import pytest
 
@@ -90,14 +91,41 @@ def test_a_plain_answer_is_refused_when_the_reviewer_and_an_asker_both_wait(tmp_
 
 
 @pytest.mark.parametrize("alice_first", [False, True], ids=["dave first", "alice first"])
-def test_a_plain_answer_goes_to_the_asker_when_the_task_waits_for_its_worker(tmp_path, capsys, alice_first):
-    """A plain message about a task does not give the move back to Carol: only Alice waits for her."""
+def test_a_plain_answer_is_refused_when_an_asker_waits_and_the_worker_of_a_task_wrote_back(tmp_path, capsys,
+                                                                                          alice_first):
+    """The maintainers' addition (7978331501): only Alice waits in the lists, but Dave, who has Carol's open task, wrote
+    "which one?" and has no reply yet. Master sent it to Dave, the round-17 head to Alice: either is a guess."""
     bus = setup(tmp_path)
     question = ask(bus, "alice") if alice_first else None
     task = bus.send(sender="carol", recipient="dave", kind="task", body="t", meta={"request_id": RID})
     assert run(bus, "reply", "--from", "dave", "--to-id", task.id, "-m", "which?", "--quiet") == 0
+    which = bus.valid_messages()[-1]
     question = question or ask(bus, "alice")
-    assert plain_answer(bus, capsys) == (0, [("alice", question.id)], "")
+    code, sent, said = plain_answer(bus, capsys)
+    assert (code, sent) == (2, []) and "2 agents wait for your answer" in said
+    for message, who in [(question, "alice"), (which, "dave")]:
+        command = f"agenttalk reply --to-id {message.id}   # {who}"
+        assert command in said
+        program, *args = shlex.split(command, comments=True)
+        assert run(bus, *args, "--from", "carol", "-m", "answer", "--quiet") == 0
+        assert (bus.valid_messages()[-1].recipient, bus.valid_messages()[-1].meta["in_reply_to"]) == (who, message.id)
+
+
+def test_a_group_task_with_notes_from_two_members_works_as_on_master(tmp_path, capsys):
+    """Nobody waits for Carol, so the notes of two members of her group task do not make her answer refused."""
+    bus = setup(tmp_path)
+    bus.set_role("carol", "lead")
+    for seat in ["alice", "bob", "dave"]:
+        bus.write_health(seat, {"state": "running", "agenttalk_version": "0.88.0"})
+    assert run(bus, "broadcast", "--from", "carol", "--all", "--kind", "task", "--meta", f"request_id={RID}",
+               "-m", "task", "--quiet") == 0
+    for member in ["alice", "bob"]:
+        copy = next(m for m in bus.valid_messages() if m.kind == "task" and m.recipient == member)
+        assert run(bus, "reply", "--from", member, "--to-id", copy.id, "-m", "note", "--quiet") == 0
+    history = bus.valid_messages()
+    before = threads.reply_anchor(history, "carol", RID)
+    assert threads.waiting_answers(history, "carol", RID) == {}
+    assert plain_answer(bus, capsys)[:2] == (0, [(before.sender, before.id)])
 
 
 @pytest.mark.parametrize("order", [("alice", "bob"), ("bob", "alice")], ids=["alice first", "bob first"])
@@ -239,6 +267,44 @@ def test_an_active_threads_row_opens_the_conversation_of_its_question(tmp_path, 
     assert dashboard_answer(bus, to_id=alice["question_id"])[:2] == ("applied", ["alice"])
 
 
+def closed_then_later_broadcasts(bus, answer_dave):
+    """Alice asks the group and Carol closes the number by hand; then Bob and Dave ask the group under it."""
+    bus.set_role("carol", "lead")
+    for sender in ["alice", "bob", "dave"]:
+        assert run(bus, "broadcast", "--from", sender, "--all", "--kind", "question", "--meta", f"request_id={RID}",
+                   "-m", "q", "--quiet") == 0
+        if sender == "alice":
+            assert run(bus, "ack", "--for", "carol", "--to-request", RID) == 0
+    if answer_dave:
+        dave = next(m for m in bus.valid_messages() if m.sender == "dave" and m.recipient == "carol")
+        assert run(bus, "reply", "--from", "carol", "--to-id", dave.id, "-m", "answer", "--quiet") == 0
+    return next(m for m in bus.valid_messages() if m.sender == "bob" and m.recipient == "carol")
+
+
+@pytest.mark.parametrize("where", ["dashboard", "cli"])
+def test_a_close_by_hand_keeps_its_boundary_and_the_answer_reaches_the_later_asker(tmp_path, capsys, where):
+    """Codex reviewer, round 17: the dashboard read the close as "everything closed" and sent this to Dave, who already
+    had his answer. Bob, who asked after the close, is the only one that waits."""
+    bus = setup(tmp_path)
+    bob = closed_then_later_broadcasts(bus, answer_dave=True)
+    closed = cli._closed_rids(bus, "carol")
+    assert set(threads.waiting_answers(bus.valid_messages(), "carol", RID, closed)) == {"bob"}
+    if where == "dashboard":
+        assert dashboard_answer(bus)[:2] == ("applied", ["bob"])
+    else:
+        assert plain_answer(bus, capsys)[:2] == (0, [("bob", bob.id)])
+
+
+@pytest.mark.parametrize("where", ["dashboard", "cli"])
+def test_a_close_by_hand_then_two_later_askers_is_refused(tmp_path, capsys, where):
+    bus = setup(tmp_path)
+    closed_then_later_broadcasts(bus, answer_dave=False)
+    if where == "dashboard":
+        assert dashboard_answer(bus)[:2] == ("denied", [])
+    else:
+        assert plain_answer(bus, capsys)[:2] == (2, [])
+
+
 def test_every_dashboard_list_that_knows_the_asker_sends_its_question():
     js = (Path(cli.__file__).parent / "web_static" / "console.js").read_text(encoding="utf-8")
     assert js.count("openThread(t.request_id, t.question_id)") == 2  # the active threads and the conversation list
@@ -249,10 +315,14 @@ def test_every_dashboard_list_that_knows_the_asker_sends_its_question():
 
 
 def random_history(bus, rng):
+    """Questions direct and to the group, asked again; work both ways; details and notes back; answers by id; and
+    closes by hand (``ack --to-request``)."""
     others = ["alice", "bob", "dave"]
-    for _ in range(rng.randint(1, 6)):
-        seat, step = rng.choice(others), rng.choice(["ask", "ask", "group", "work", "own work", "details", "answer"])
+    steps = ["ask", "ask", "group", "work", "own review", "own task", "details", "note", "answer", "close"]
+    for _ in range(rng.randint(1, 7)):
+        seat, step = rng.choice(others), rng.choice(steps)
         mine = [m for m in bus.valid_messages() if m.recipient == "carol"]
+        given = [m for m in bus.valid_messages() if m.sender == "carol" and m.kind in ("task", "review-request")]
         if step == "ask":
             ask(bus, seat)
         elif step == "group":
@@ -261,32 +331,46 @@ def random_history(bus, rng):
         elif step == "work":
             bus.send(sender=seat, recipient="carol", kind=rng.choice(["task", "review-request"]), body="w",
                      meta={"request_id": RID})
-        elif step == "own work":
-            bus.send(sender="carol", recipient=seat, kind="review-request", body="w", meta={"request_id": RID})
-        elif step == "details":
-            reviews = [m for m in bus.valid_messages() if m.kind == "review-request" and m.sender == "carol"]
-            if reviews:
-                run(bus, "reply", "--from", reviews[-1].recipient, "--to-id", reviews[-1].id, *NEEDS_INFO,
-                    "-m", "which?", "--quiet")
-        elif mine:
+        elif step in ("own review", "own task"):
+            kind = "task" if step == "own task" else "review-request"
+            bus.send(sender="carol", recipient=seat, kind=kind, body="w", meta={"request_id": RID})
+        elif step == "close":
+            run(bus, "ack", "--for", "carol", "--to-request", RID)
+        elif step in ("details", "note") and given:
+            work = rng.choice(given)
+            typed = NEEDS_INFO if step == "details" and work.kind == "review-request" else []
+            run(bus, "reply", "--from", work.recipient, "--to-id", work.id, *typed, "-m", "which?", "--quiet")
+        elif step == "answer" and mine:
             run(bus, "reply", "--from", "carol", "--to-id", rng.choice(mine).id, "-m", "a", "--quiet")
 
 
-@pytest.mark.parametrize("seed", range(40))
+@pytest.mark.parametrize("seed", range(60))
 def test_random_histories_a_plain_answer_reaches_the_only_agent_that_waits_or_nobody(tmp_path, capsys, seed):
-    bus = setup(tmp_path)
+    """On the command line and on the dashboard (a copy of the same store). ``sync`` is the judge: when it shows one
+    seat waiting, the answer reaches that seat, unless the rule finds a second one (then it says which)."""
+    bus = setup(tmp_path / "cli")
+    bus.set_role("carol", "lead")
     random_history(bus, random.Random(seed))  # noqa: S311 - reproducible test histories
     waiting = owed_peers(bus, capsys)
     history = bus.valid_messages()
+    found = threads.waiting_answers(history, "carol", RID, cli._closed_rids(bus, "carol"))
+    before = threads.reply_anchor(history, "carol", RID)
+    shutil.copytree(tmp_path / "cli", tmp_path / "dash")
     code, sent, _ = plain_answer(bus, capsys)
-    if len(waiting) > 1:
-        assert (code, sent) == (2, []), waiting
-    elif waiting:
-        assert code == 2 and sent == [] or [who for who, _ in sent] == list(waiting), (waiting, sent)
-    found = threads.waiting_answers(history, "carol", RID)
-    assert waiting <= set(found)  # what sync shows waiting is never hidden from the rule
+    state, delivered, _ = dashboard_answer(Store(tmp_path / "dash"))
+    for where, got in [("cli", [who for who, _ in sent]), ("dashboard", delivered)]:
+        assert waiting <= set(found), (where, waiting, found)  # what sync shows waiting is never hidden from the rule
+        if len(found) > 1:
+            assert got == [], (where, found)
+        elif found:
+            assert got == list(found), (where, found)
+        elif before is not None:
+            assert got == [before.sender], (where, before)  # nobody waits: as before
+        if len(waiting) == 1 and got != list(waiting):
+            assert got == [] and len(found) > 1, (where, f"sync shows {waiting}, the rule also finds {found}")
+    assert (code == 0) == bool(sent) and (state == "applied") == bool(delivered)
     if len(found) == 1:
-        assert [who for who, _ in sent] == list(found)
+        assert sent == [(next(iter(found)), next(iter(found.values())).id)]
 
 
 def test_printed_refusal_commands_are_ready_to_run(tmp_path, capsys):

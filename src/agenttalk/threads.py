@@ -834,25 +834,39 @@ def pair_anchor(messages: list[Message], agent: str, request_id: str, other: str
     return reply_anchor([m for m in messages if {m.sender, m.recipient} == {agent, other}], agent, request_id)
 
 
+def closed_rids(store, agent: str) -> dict[str, str | None]:
+    """The request ids ``agent`` closed with ``ack --to-request``, each with its boundary (``closed_through``): a
+    question asked after it opens the thread again. The one reader for the CLI, the dashboard and its intents."""
+    return {rid: e.get("closed_through") for rid, e in store.read_threadstate(agent).items()
+            if isinstance(e, dict) and e.get("closed") is True}
+
+
 def waiting_answers(messages: list[Message], agent: str, request_id: str,
-                    closed_rids: set[str] | dict[str, str | None] | None = None) -> dict[str, Message]:
+                    closed_rids: dict[str, str | None] | None = None) -> dict[str, Message]:
     """Rule 3 (#1145): each seat that waits for a plain answer from ``agent`` under ``request_id``, with the message
     that ``pair_anchor`` names for it. A seat waits when ``sync`` would say that ``agent`` owes it an answer once
     everything is read, in the whole history or in the messages between the two seats alone: a second seat under one
-    number is not hidden behind the first one's line."""
-    def owed(history: list[Message]) -> set[str]:
-        rows = derive_threads(history, agent=agent, cursor="\uffff", closed_rids=closed_rids)  # everything read
-        return {t.peer for t in rows if t.request_id == request_id and t.state == "owed-inbound"}
+    number is not hidden behind the first one's line. While one seat waits, a seat that ``agent`` gave work still open
+    under the number, and that wrote to ``agent`` last, counts too: the answer could be meant for either (7978331501).
+    """
+    def rows(history: list[Message]) -> list[Thread]:
+        return [t for t in derive_threads(history, agent=agent, cursor="\uffff", closed_rids=closed_rids)
+                if t.request_id == request_id]  # everything read
 
-    shown = owed(messages)
-    found = {}
+    shown = {t.peer for t in rows(messages) if t.state == "owed-inbound"}
+    found, wrote = {}, {}
     for other in sorted({m.sender for m in messages if m.recipient == agent and m.sender != agent
                          and (m.meta or {}).get("request_id") == request_id}):
         pair = [m for m in messages if {m.sender, m.recipient} == {agent, other}]
-        anchor = pair_anchor(pair, agent, request_id, other)
-        if anchor is not None and (other in shown or other in owed(pair)):
+        anchor, mine = pair_anchor(pair, agent, request_id, other), rows(pair)
+        if anchor is not None and (other in shown or any(t.state == "owed-inbound" for t in mine)):
             found[other] = anchor
-    return found
+        elif any(t.opener_sender == agent and t.state == "open-outbound" for t in mine):
+            said = [m for m in pair if (m.meta or {}).get("request_id") == request_id
+                    and m.kind not in CONTROL_KINDS and m.kind != "rescind"]
+            if said and said[-1].sender == other:  # it wrote to you last: no reply yet
+                wrote[other] = said[-1]
+    return {**found, **wrote} if found else found
 
 
 def latest_question(messages: list[Message], agent: str, request_id: str, sender: str) -> Message | None:

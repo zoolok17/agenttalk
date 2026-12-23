@@ -1370,10 +1370,7 @@ def _status_supervisor_summaries(store: Store, now_epoch: float,
 
 def _closed_rids(store: Store, agent: str) -> dict[str, str | None]:
     """request_ids ``agent`` has explicitly closed via `ack --to-request`."""
-    return {
-        rid: e.get("closed_through") for rid, e in store.read_threadstate(agent).items()
-        if isinstance(e, dict) and e.get("closed") is True
-    }
+    return th.closed_rids(store, agent)
 
 
 # ----------------------------------------------------- compaction (#2)
