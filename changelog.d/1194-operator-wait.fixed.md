@@ -1,0 +1,1 @@
+- **Operator questions no longer stop a checked agent merely because it is waiting for the operator.** The question is still set aside and stays available for an answer.
