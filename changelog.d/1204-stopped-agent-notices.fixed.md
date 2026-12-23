@@ -1,0 +1,1 @@
+- **Stopped-agent notices:** When the operator's contact stops, a single other lead now receives the warning. If no available lead can be chosen, the warning remains waiting and the hold stays visible.

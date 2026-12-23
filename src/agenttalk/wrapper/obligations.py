@@ -4703,7 +4703,7 @@ class DetectionCommitGate:
             pinned_target = alert.get("recipient")
         candidate = None
         if not isinstance(pinned_target, str) or not pinned_target:
-            candidate = self.store.operator_facing() or self.store.sole_lead()
+            candidate = self.store.stopped_agent_notice_recipient(self.agent)
 
         # Route the outbox row once, before publication. A crash after the bus
         # append must retry the same nonce *and* the same operation identity,
@@ -4723,6 +4723,9 @@ class DetectionCommitGate:
             if not isinstance(target, str) or not target:
                 target = candidate
             if not isinstance(target, str) or not target or target == self.agent:
+                return False
+            target_breaker = ledger["breakers"].get(target)
+            if isinstance(target_breaker, dict) and target_breaker.get("tripped") is True:
                 return False
             digest = operation_payload_digest(
                 operation="terminal",

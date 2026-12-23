@@ -15679,20 +15679,13 @@ def _dead_letter_notifier(store, agent: str):
     def emit(info: dict, *, disposed: bool) -> bool:
         try:
             from agenttalk import attention as A
-            # #311 connector 4174800518, narrowed in round 2 (connector 4175000... shared-
-            # helper-fixes-check-feature-off-siblings): when the PARKED agent is itself the
-            # operator-facing liaison, `operator_facing()` resolves to it and the plain `or`
-            # short-circuits before `sole_lead()` is ever consulted - so a usage-limit notice
-            # went unrouted even when a separate sole lead existed. Excluding the sender from
-            # the liaison before falling back fixes that - but this `emit` is shared by EVERY
-            # wrapper notice kind, and applying the exclusion unconditionally changed the
-            # existing, already-correct routing for config-blocked and dead-letter notices
-            # too (no fallback to sole_lead when the liaison is the sender was the deliberate,
-            # pre-existing behaviour there). Scoped to usage_limit only; every other kind
-            # keeps its original `operator_facing() or sole_lead()`.
+            # Usage-limit and ordinary dead-letter notices retain their existing routing;
+            # config-blocked notices use the stopped-agent fallback.
             if info.get("failure_class") == "usage_limit":
                 liaison = store.operator_facing()
                 target = liaison if liaison and liaison != agent else store.sole_lead()
+            elif info.get("failure_class") == "config_blocked":
+                target = store.stopped_agent_notice_recipient(agent)
             else:
                 target = store.operator_facing() or store.sole_lead()
             if not target or target == agent:
@@ -15814,7 +15807,7 @@ def _launch_config_blocked_notifier(store, agent: str):
     """Operator escalation for a pre-loop wrapper launch preflight failure."""
     def emit(summary: str) -> bool:
         try:
-            target = store.operator_facing() or store.sole_lead()
+            target = store.stopped_agent_notice_recipient(agent)
             if not target or target == agent:
                 return False
             # #508 item 2: request-restart only asks a supervisor to relaunch
