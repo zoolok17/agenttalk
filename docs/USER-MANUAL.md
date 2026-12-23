@@ -1123,6 +1123,15 @@ Publish an uncurated note:
 agenttalk knowledge publish --from codex-dev --domain docs --type gotcha --key docs-help-flags --anchor-kind path --path docs/USER-MANUAL.md -m "Verify every documented flag against agenttalk --help."
 ```
 
+`publish` records the commit that the note was checked against. Without `--verified-against` it asks
+Git for the current commit (`HEAD`). If Git cannot read it, the note is still published, without a base
+commit, and a warning says so; a note with a file or symbol anchor then counts as stale. A short id,
+a branch name or `HEAD` in `--verified-against` also needs Git: if Git cannot look it up, nothing is
+published. The full 40-character commit id in lower case needs no Git. It is stored as given; `publish`
+does not check that the commit exists. Give the id of the commit, not of an annotated tag: a close compares
+the ids directly, so a tag's own id does not match the tagged commit. Such a note counts for that commit
+only if one of its anchors is the commit's own id.
+
 Curate it:
 
 ```powershell
@@ -1148,6 +1157,12 @@ Without `--type`, pull/search/onboard include pointer notes and lessons. `--scop
 or `--tags` implies lesson-only retrieval; combining either with a non-lesson
 `--type` is a usage error. Onboard includes lessons by default; use
 `--exclude-lessons` to omit them (`--include-lessons` is a deprecated no-op).
+
+`pull`, `search` and `onboard` check whether pointer notes are still fresh, and that can start Git.
+Reading only lessons (`--type lesson`, `--scope` or `--tags`) does not. When Git cannot read the
+repository, pointer notes with a base commit, or with a file, symbol or commit anchor, count as stale
+and are left out; add `--include-stale` to see them with the reason.
+
 Mixed `--json` returns `knowledge-view-v1` with separate `notes`, `lessons`,
 pre-limit `totals`, `truncation`, and `problems`. Explicit `--type ... --json`
 keeps its prior shape; `--output-schema legacy --json` emits the old pointer-only

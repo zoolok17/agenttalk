@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -65,6 +66,67 @@ def test_the_page_opens_plainly_and_pins_the_promises_the_design_makes() -> None
     assert "For an existing project the delivered revision is the approved revision" in flat
     assert "does not fall through to the hand-over" in flat
     assert "Java and Python are the languages the map covers" in flat and "one starter in this release" in flat
+
+
+DAY_ONE_READER = ("A first-day draft therefore shows level 1: the heirs are not named yet, and the least experienced "
+                  "plausible reader stays until they are.")
+
+
+def test_the_reader_note_says_why_a_first_day_draft_shows_level_1() -> None:
+    """#1060 gap 4: level 2 waits for named heirs, so a first-day draft shows level 1; the reader note says why."""
+    bullet = re.search(r"(?ms)^- \*\*The reader note\.\*\*(.*?)(?=^- \*\*|^#|\Z)", _text())
+    assert bullet, "the page has no reader-note bullet"
+    assert DAY_ONE_READER in _flat(bullet.group(1))  # in its own bullet
+    assert _flat(_text()).count(DAY_ONE_READER) == 1
+
+
+def _bullet(title: str) -> str:
+    match = re.search(rf"(?ms)^- \*\*{re.escape(title)}\*\*(.*?)(?=^- |^#|^```|\Z)", _text())
+    assert match, f"the page has no bullet {title}"
+    return _flat(match.group(1))
+
+
+def _once_in(title: str, *sentences: str) -> None:
+    bullet, page = _bullet(title), _flat(_text())
+    for sentence in sentences:
+        assert sentence in bullet, sentence  # in its own bullet
+        assert page.count(sentence) == 1, sentence
+
+
+X3_NOTHING_STORED = ('In a project that stores nothing, X3 reads "not applicable: <true reason>; when stored data is '
+                     'added: <default>".')
+X3_ONLY_A_PROPOSAL = "The second part is only a proposal for later; it does not make the row applicable."
+PYTHON_DOTTED = "In Python, modules are dotted names, and so are an area's module patterns (`app.store`, `app.*`)."
+PYTHON_BESIDE = ("A folder beside the package is its own top-level module, dotted too (`checks.*`). A module pattern "
+                 "is never a path.")
+UNDECLARED_USE = ("A module that uses another module without declaring it in its build file is a known violation of "
+                  'the inferred rule "a module declares in its build file every module it uses": importer the using '
+                  "module, imported the used module. The person confirms or drops the row like any row.")
+UNDECLARED_NOT_DEPENDS = "The row says that the module uses the other undeclared, never that it declares it."
+NO_GROUP_OR_VERSION = ("A build-file entry without a group or a version is not checked; it gets one line in the "
+                       'Exceptions section: "not checked: <entry> has no group or version".')
+
+
+def test_x3_in_a_project_that_stores_nothing_is_not_applicable_with_a_proposed_default() -> None:
+    """#1060 gap 1 (maintainers: 1b): the default for later is shown, but only as a proposal."""
+    _once_in("X rows are mandatory.", X3_NOTHING_STORED, X3_ONLY_A_PROPOSAL)
+
+
+def test_python_module_patterns_are_dotted_names_also_for_a_folder_beside_the_package() -> None:
+    """#1060 gap 2 (maintainers: 2a): one pattern form per language; no path patterns."""
+    _once_in("Python module identity.", PYTHON_DOTTED, PYTHON_BESIDE)
+
+
+def test_an_undeclared_use_is_a_known_violation_and_an_entry_without_group_or_version_an_exceptions_line() -> None:
+    """#1060 gap 3 (maintainers: 3 = a + c): no new section, no format change, and no claim of a declared dependency
+    (the java-shop inventory: shop-web must not be said to depend on shop-core directly)."""
+    _once_in("A use the build file does not declare.", UNDECLARED_USE, UNDECLARED_NOT_DEPENDS, NO_GROUP_OR_VERSION)
+    assert "depends" not in _bullet("A use the build file does not declare.")
+    assert re.findall(r"(?m)^## .*$", _block("template-map")) == [
+        "## Areas", "## Where a new thing goes (placement rows)", "## Dependency rows", "## Today's known violations",
+        "## Unused and repeated code", "## Reader note", "## Access, input and stored data (every map has these)",
+        "## Exceptions",
+    ]
 
 
 def test_every_template_is_a_block_and_the_map_template_has_the_x_rows_and_the_998_columns() -> None:
@@ -149,7 +211,8 @@ class World:
         self.git(self.source, "commit", "-q", "-m", message)
         return self.head(self.source)
 
-    def run(self, stop: str = "", stopped: bool = True, **override: str) -> subprocess.CompletedProcess:
+    def run(self, stop: str = "", stopped: bool = True, cwd: Path | None = None,
+            **override: str) -> subprocess.CompletedProcess:
         values = {"Seat": self.seat, "Kind": self.kind, "Source": self.source, "Delivered": self.sha,
                   "Approved": self.sha, "MapBlob": self.map_blob, "Scratch": self.scratch,
                   "Git": shutil.which("git"), "ClaudeMode": self.mode, **override}
@@ -159,7 +222,7 @@ class World:
         if stop:
             argv += ["-StopAfter", stop]
         argv += ["-SeatsStopped"] if stopped else []
-        return subprocess.run(argv, env=self.env, capture_output=True, text=True, timeout=180)
+        return subprocess.run(argv, env=self.env, capture_output=True, text=True, timeout=180, cwd=cwd)
 
     def files(self, folder: Path, skip_git: bool = False) -> dict[str, bytes]:
         found = {}
@@ -376,6 +439,28 @@ def test_a_reserved_name_in_the_delivered_tree_is_refused_at_step_0_with_nothing
 
 
 @needs_pwsh
+def test_a_name_that_differs_from_a_reserved_one_only_by_a_soft_hyphen_is_an_ordinary_project_file(make):
+    """#1061 fold: the reserved-name check is ordinal (case-blind); culture comparison would skip the soft hyphen."""
+    name = "CLAUDE­.local.md"
+    world = make("claude", extra={name: b"the project's own file"})
+    _ok(world.run())
+    seat = world.files(world.seat, skip_git=True)
+    assert seat[name] == b"the project's own file"
+    assert seat[world.team] == world.w8
+
+
+@needs_pwsh
+def test_a_file_that_differs_from_agents_md_only_by_a_soft_hyphen_is_not_added_to_the_team_rules(make):
+    """#1061 fold: the tracked AGENTS.md is found ordinally (case-blind); culture comparison would pick this file."""
+    name = "AGENTS­.md"
+    world = make("codex", extra={name: b"the project's own file"})
+    _ok(world.run())
+    seat = world.files(world.seat, skip_git=True)
+    assert seat[name] == b"the project's own file"
+    assert seat[world.team] == world.w8, "only a tracked AGENTS.md is added to the team's rules"
+
+
+@needs_pwsh
 @pytest.mark.parametrize("kind", ["claude", "codex"])
 def test_an_ignored_name_that_the_checkout_would_overwrite_is_refused_and_kept(make, kind):
     world = make(kind, extra={"notes.txt": b"project notes"}, global_ignore=("notes.txt",))
@@ -393,11 +478,12 @@ def test_an_ignored_name_that_the_checkout_would_overwrite_is_refused_and_kept(m
     assert (world.seat / "notes.txt").read_bytes() == b"the seat's own ignored notes"
 
 
-POINTS = ["backup-claimed", "backup", "journal-part", "journal", "rename", "fetch", "checkout", "exclude", "done"]
+POINTS = ["run-record", "backup-claimed", "backup", "journal-part", "journal", "rename", "fetch", "checkout",
+          "exclude", "done"]
 
 
 def _points(kind: str, tracked: tuple) -> list[str]:
-    return (["init"] if kind == "claude" else []) + POINTS[:5] + ["fetch", "checkout", "exclude"] + (
+    return (["init"] if kind == "claude" else []) + POINTS[:6] + ["fetch", "checkout", "exclude"] + (
         ["compose-claimed", "compose-written", "compose"] if kind == "codex" and tracked else []) + ["done"]
 
 
@@ -572,6 +658,257 @@ def test_a_temporary_file_the_wizard_never_claimed_is_refused_and_one_it_claimed
 
 
 @needs_pwsh
+@pytest.mark.parametrize(("tag", "leftover"), [("journal", "handover-builder-1.json.new"),
+                                               ("done", "handover-builder-1.done.new")], ids=["journal", "done"])
+def test_a_claim_marker_somebody_else_left_is_not_the_wizards_claim_and_their_file_is_kept(make, tag, leftover):
+    """#1059: a bare marker beside someone else's file is not a claim by this run."""
+    world = make("claude")
+    marker = f"claimed {leftover}\n".encode()  # the old marker has no run identifier
+    (world.scratch / f"handover-builder-1.{tag}.claim").write_bytes(marker)
+    (world.scratch / leftover).write_bytes(b"someone else's notes")
+    before = world.snapshot()
+    _refused(world, world.run(), before, leftover)
+    assert (world.scratch / leftover).read_bytes() == b"someone else's notes"
+
+
+@needs_pwsh
+def test_the_wizards_own_claim_marker_still_resumes_its_own_leftover(make):
+    """#1059 control: a run's marker lets it resume after a journal write is cut short."""
+    world = make("claude")
+    _crash(world, "journal-part")  # the wizard claimed the journal name, then stopped mid-write
+    own = (world.scratch / "handover-builder-1.journal.claim").read_bytes()
+    run = (world.scratch / "handover-builder-1.run").read_text(encoding="utf-8").strip()
+    assert own.decode().splitlines() == [run, str(world.scratch / "handover-builder-1.json.new")]
+    _ok(world.run())
+    assert world.files(world.seat, skip_git=True)[world.team] == world.w8
+    assert json.loads((world.scratch / "handover-builder-1.json").read_text(encoding="utf-8"))["steps"]
+
+
+LEFTOVER = "If no hand-over is running for this seat, these files are left over from an earlier run."
+
+
+@needs_pwsh
+@pytest.mark.parametrize("fault", ["other-run", "other-target", "no-run"])
+def test_unverifiable_run_claim_leaves_marker_and_temporary_untouched(make, fault):
+    world = make("claude")
+    _crash(world, "run-record")
+    record = world.scratch / "handover-builder-1.run"
+    run = record.read_text(encoding="utf-8").strip()
+    target = world.scratch / "handover-builder-1.json.new"
+    marker = world.scratch / "handover-builder-1.journal.claim"
+    if fault == "other-run":
+        run = "0" * 32
+    if fault == "no-run":
+        record.unlink()
+    named_target = str(world.scratch / "other.new") if fault == "other-target" else str(target)
+    marker.write_text(f"{run}\n{named_target}\n", encoding="utf-8")
+    target.write_bytes(b"someone else's notes")
+    before = world.snapshot()
+    done = world.run()
+    _refused(world, done, before, "Cannot verify claim marker")
+    assert LEFTOVER in done.stderr, done.stderr  # the person learns these may be an earlier run's files
+
+
+@needs_pwsh
+def test_run_record_without_a_claim_resumes_and_is_removed_on_completion(make):
+    world = make("claude")
+    _crash(world, "run-record")
+    record = world.scratch / "handover-builder-1.run"
+    assert record.is_file() and not list(world.scratch.glob("*.claim"))
+    _ok(world.run())
+    assert not record.exists() and not list(world.scratch.glob("*.claim"))
+    assert world.files(world.seat, skip_git=True)[world.team] == world.w8
+
+
+@needs_pwsh
+def test_finish_after_markers_removed_resumes_and_removes_run_record(make):
+    world = make("claude")
+    _crash(world, "finish-markers")
+    _ok(world.run())
+    assert not (world.scratch / "handover-builder-1.run").exists()
+    assert not list(world.scratch.glob("*.claim"))
+
+
+@needs_pwsh
+@pytest.mark.parametrize("contents", [b"", b"abc123"])
+def test_cut_short_run_record_is_refused_and_kept(make, contents):
+    world = make("claude")
+    (world.scratch / "handover-builder-1.run").write_bytes(contents)
+    before = world.snapshot()
+    _refused(world, world.run(), before, "Cannot verify run record")
+
+
+@needs_pwsh
+def test_empty_claim_marker_is_refused_and_kept(make):
+    world = make("claude")
+    _crash(world, "run-record")
+    (world.scratch / "handover-builder-1.journal.claim").write_bytes(b"")
+    (world.scratch / "handover-builder-1.json.new").write_bytes(b"someone else's notes")
+    before = world.snapshot()
+    _refused(world, world.run(), before, "Cannot verify claim marker")
+
+
+@needs_pwsh
+@pytest.mark.parametrize("contents", [b"", b"not a run id"], ids=["empty", "garbled"])
+def test_a_damaged_run_record_is_refused_by_its_exact_path(make, contents):
+    """#1061: the person is told which file to look at."""
+    world = make("claude")
+    record = world.scratch / "handover-builder-1.run"
+    record.write_bytes(contents)
+    before = world.snapshot()
+    _refused(world, world.run(), before, str(record))
+
+
+def _claim_left_by_a_run(world: World) -> tuple[str, Path, Path]:
+    """A run stopped right after its run record; returns its id, the journal's claim marker and that marker's target."""
+    _crash(world, "run-record")
+    run = (world.scratch / "handover-builder-1.run").read_text(encoding="utf-8").strip()
+    return run, world.scratch / "handover-builder-1.journal.claim", world.scratch / "handover-builder-1.json.new"
+
+
+@needs_pwsh
+@pytest.mark.parametrize("fault", ["other-run", "other-target", "no-run", "empty", "older-marker"])
+def test_an_unverifiable_claim_marker_is_refused_naming_the_marker_and_its_target(make, fault):
+    """#1061: both the marker and the file it would cover are named, so the person knows what to inspect."""
+    world = make("claude")
+    run, marker, target = _claim_left_by_a_run(world)
+    if fault == "no-run":
+        (world.scratch / "handover-builder-1.run").unlink()
+    named = world.scratch / "other.new" if fault == "other-target" else target
+    marker.write_text("" if fault == "empty" else f"claimed {target.name}\n" if fault == "older-marker"
+                      else f"{'0' * 32 if fault == 'other-run' else run}\n{named}\n",
+                      encoding="utf-8")
+    target.write_bytes(b"someone else's notes")
+    before = world.snapshot()
+    done = world.run()
+    _refused(world, done, before, str(marker))
+    assert str(target) in done.stderr, done.stderr
+    assert "only when all seats are stopped and no hand-over is running, move it aside" in done.stderr
+
+
+RESUMING = "Resuming hand-over from run record "
+
+
+def _resume_lines(out: str) -> list[str]:
+    return [line for line in out.splitlines() if line.startswith("Resuming hand-over")]
+
+
+@needs_pwsh
+@pytest.mark.parametrize("point", ["run-record", "exclude"])
+def test_a_run_that_picks_up_an_earlier_run_record_says_so_exactly_once(make, point):
+    """#1061: run-record resumes through both StartRun calls, exclude through the last one only."""
+    world = make("claude")
+    _crash(world, point)
+    record = world.scratch / "handover-builder-1.run"
+    assert record.is_file()
+    assert _resume_lines(_ok(world.run())) == [f"{RESUMING}{record}."]
+    assert world.files(world.seat, skip_git=True)[world.team] == world.w8
+
+
+@needs_pwsh
+@pytest.mark.parametrize("point", ["done", "finish-markers"])
+def test_a_run_that_ends_an_earlier_completed_run_says_it_resumes_exactly_once(make, point):
+    """#1061 fix round: a run stopped after its done record ends through the "nothing to do" return, which never
+    calls StartRun; it still names the run record it picked up, once, and leaves no record or marker behind."""
+    world = make("claude")
+    _crash(world, point)
+    record = world.scratch / "handover-builder-1.run"
+    assert record.is_file()
+    assert _resume_lines(_ok(world.run())) == [f"{RESUMING}{record}."]
+    assert not record.exists() and not list(world.scratch.glob("*.claim"))
+
+
+@needs_pwsh
+def test_a_done_record_that_differs_only_by_a_soft_hyphen_is_redone_never_nothing_to_do(make):
+    """#1061 fix round: the done record is compared ordinally; culture comparison would skip the soft hyphen."""
+    world = make("claude")
+    _ok(world.run())
+    done = world.scratch / "handover-builder-1.done"
+    record = done.read_bytes()
+    assert record.count(b'"builder-1"') == 1
+    done.write_bytes(record.replace(b'"builder-1"', '"builder\u00ad-1"'.encode()))
+    out = _ok(world.run())
+    assert "nothing to do" not in out and "is in place and verified" in out, out
+    assert done.read_bytes() == record  # written again from what the seat holds
+    assert not (world.scratch / "handover-builder-1.run").exists() and not list(world.scratch.glob("*.claim"))
+
+
+@needs_pwsh
+@pytest.mark.parametrize(("kind", "tracked"), [("claude", ()), ("codex", ("AGENTS.md",))], ids=["claude", "codex"])
+def test_a_fresh_run_and_a_rerun_with_nothing_to_do_say_nothing_about_resuming(make, kind, tracked):
+    """#1061 control: a fresh run writes its own run record and calls StartRun twice; nothing is resumed."""
+    world = make(kind, tracked=tracked)
+    assert _resume_lines(_ok(world.run())) == []
+    assert _resume_lines(_ok(world.run())) == []
+
+
+# The same folder written another way, as text: pathlib would drop the `.` segment. The seat's own name keeps its
+# case, because it also names the hand-over's files and records.
+RESPELLED = {("scratch", "case"): ("SCRATCH",), ("scratch", "dot"): (".", "scratch"),
+             ("seat", "case"): ("TEAM", "SEATS", "builder-1"), ("seat", "dot"): ("team", ".", "seats", "builder-1")}
+
+
+@needs_pwsh
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows folder names ignore letter case; elsewhere they do not")
+@pytest.mark.parametrize("spelling", ["case", "dot"])
+@pytest.mark.parametrize("folder", ["scratch", "seat"])
+def test_a_resume_on_windows_accepts_another_spelling_of_the_same_folder(make, folder, spelling):
+    """#1062: the scratch spelling reaches the journal and backup claims, the seat spelling the composition claim."""
+    world = make("codex", tracked=("AGENTS.md",))
+    _crash(world, "compose-written")
+    claims = {p.name for p in world.scratch.glob("*.claim")}
+    assert claims == {f"handover-builder-1.{tag}.claim" for tag in ("journal", "w8", "compose")}, claims
+    _ok(world.run(**{folder.title(): "\\".join((str(world.root), *RESPELLED[folder, spelling]))}))
+    assert world.files(world.seat, skip_git=True)[world.team] == _expected_team_file(world)
+    assert world.head(world.seat) == world.sha
+    assert not list(world.scratch.glob("*.claim")) and not (world.scratch / "handover-builder-1.run").exists()
+
+
+CASE_SENSITIVE_ONLY = pytest.mark.skipif(sys.platform == "win32",
+                                         reason="on Windows a case-only difference names the same folder")
+
+
+@needs_pwsh
+@pytest.mark.parametrize("fault", ["other-file", "other-folder", "other-run", "empty-path", "bad-characters",
+                                   "dotdot-outside", pytest.param("case-only", marks=CASE_SENSITIVE_ONLY)])
+def test_a_marker_for_another_file_folder_or_run_is_still_refused_and_the_files_are_kept(make, fault):
+    """#1061/#1062 controls, green before the fix and after: only the same file of the same run is a claim."""
+    world = make("claude")
+    run, marker, target = _claim_left_by_a_run(world)
+    named = {"other-file": str(world.scratch / "other.new"),
+             "other-folder": str(world.root / "elsewhere" / target.name),
+             "other-run": str(target),
+             "empty-path": "",
+             "bad-characters": str(world.scratch / "bad|<name>?.new"),
+             "dotdot-outside": os.sep.join((str(world.scratch), "..", target.name)),  # the folder above scratch
+             "case-only": str(world.root / "SCRATCH" / target.name)}[fault]
+    marker.write_text(f"{'0' * 32 if fault == 'other-run' else run}\n{named}\n", encoding="utf-8")
+    target.write_bytes(b"someone else's notes")
+    before = world.snapshot()
+    _refused(world, world.run(), before, "Cannot verify")
+    assert target.read_bytes() == b"someone else's notes"
+
+
+@needs_pwsh
+@pytest.mark.parametrize("char", ["\0", "­"], ids=["nul", "soft-hyphen"])
+@pytest.mark.parametrize("part", ["run", "target"])
+def test_a_marker_that_differs_only_by_a_character_culture_comparison_ignores_is_refused(make, part, char):
+    """Found while writing the #1062 controls: PowerShell's -cne compares by culture and skips such characters, so
+    the run id and the target must be compared ordinally, as the plan's "matches exactly" says."""
+    world = make("claude")
+    run, marker, target = _claim_left_by_a_run(world)
+    named = str(target)
+    if part == "run":
+        run = run[:16] + char + run[16:]
+    else:
+        named = named[:-4] + char + named[-4:]  # another file name: ".json<char>.new"
+    marker.write_text(f"{run}\n{named}\n", encoding="utf-8")
+    target.write_bytes(b"someone else's notes")
+    before = world.snapshot()
+    _refused(world, world.run(), before, "Cannot verify")
+
+
+@needs_pwsh
 def test_a_journal_write_cut_short_midway_resumes_with_both_rule_sets_intact(make):
     world = make("claude")
     _crash(world, "journal-part")
@@ -702,3 +1039,16 @@ def test_the_target_rule_commit_runs_none_of_the_projects_hooks(tmp_path):
         path.chmod(0o755)
     assert _record(world, "New services go under app/services.").startswith("T1 blob ")
     assert not seen.exists(), seen.read_text(encoding="utf-8")
+
+
+@needs_pwsh
+def test_a_hand_over_started_with_a_relative_scratch_folder_resumes_from_another_folder(make):
+    """#1232: the run record must name the same files when the resume is started elsewhere with the full path."""
+    world = make("claude")
+    crashed = world.run(stop="backup-claimed", cwd=world.root, Scratch="scratch")
+    assert crashed.returncode == 99, f"exit {crashed.returncode}\n{crashed.stdout}\n{crashed.stderr}"
+    elsewhere = world.root / "elsewhere"
+    elsewhere.mkdir()
+    out = _ok(world.run(cwd=elsewhere))
+    assert "Resuming hand-over from run record" in out
+    assert (world.scratch / "handover-builder-1.w8").read_bytes() == world.w8
