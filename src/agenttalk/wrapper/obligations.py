@@ -4949,6 +4949,12 @@ class DetectionCommitGate:
             self._write(ledger)
         return True
 
+    def nothing_saved(self, permit: DispatchPermit) -> bool:
+        """#1258: True only on proof that nothing is saved under this turn's operation number (its marker is absent),
+        read under the ledger lock. A present, damaged or unreadable marker, also one whose draft is gone, is False."""
+        with self.store._exclusive_lock(self.path.with_suffix(".lock"), timeout=10.0):
+            return self._nothing_saved_under(permit.nonce)
+
     def _nothing_saved_under(self, nonce: str) -> bool:
         """True only if this operation number has no saved operation at all: the store records that marker before it
         publishes anything under the number (Store.send_operation). A marker that is there, damaged or not, or one that

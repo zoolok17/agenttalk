@@ -27,7 +27,8 @@ from agenttalk import cli
 from agenttalk.store import Store
 from agenttalk.wrapper import loop, obligations, run, session
 from agenttalk.wrapper import usage_park as park
-from agenttalk.wrapper.obligations import DETECTION_GRADE, DetectionCommitGate, PolicySnapshot
+from agenttalk.wrapper.obligations import DETECTION_GRADE, DetectionCommitGate, DispatchRefused, PolicySnapshot
+from test_1257_refused_send_checked_seat import _captured
 from test_879_safety import REAL, limit_turn
 from test_usage_park_loop import Clock, Crash, Stream, T0, case1, ok_turn
 
@@ -149,6 +150,16 @@ class Model:
             return Stream(json.dumps(e) for e in self._ended([], limited=True))
         if step == "draft":
             draft.write_text(ANSWER, encoding="utf-8")
+            return Stream(json.dumps(e) for e in self._ended([], limited=True))
+        if step == "torn":  # the reply was saved for sending, but its saved record is damaged
+            draft.write_text(ANSWER, encoding="utf-8")
+            marker = Store(self.root)._operation_intent_path(SEAT, owed["terminal_operation_nonce"])
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text("{ torn", encoding="utf-8")
+            return Stream(json.dumps(e) for e in self._ended([], limited=True))
+        if step == "no-draft":  # the reply was saved for sending, then its text went missing
+            _captured(Store(self.root), owed, ANSWER)
+            draft.unlink()
             return Stream(json.dumps(e) for e in self._ended([], limited=True))
         if step == "other":
             args = ["send", "--from", SEAT, "--to", "alpha", "-m", "working on it"]
@@ -473,6 +484,25 @@ def test_an_answer_or_withdrawal_during_the_wait_leaves_no_wait_and_the_next_mes
     later = store.send(sender="alpha", recipient=SEAT, kind="message", body="a later message")
     serve(store, model, clock, "wrapper-3", polls=6)
     assert model.plain[-1:] == ["a later message"] and store.cursor(SEAT) == later.id
+
+
+@pytest.mark.parametrize("damage", ["torn", "no-draft"])
+@pytest.mark.parametrize("provider", ["codex", "claude"])
+def test_an_uncertain_saved_reply_at_the_limit_stays_held_and_nothing_is_sent(tmp_path, provider, damage):
+    """Something is saved under the turn's operation number, but it cannot be sent as it is (a damaged record, or a
+    record whose text is gone): the limit does not change #1257's handling. The wrapper stops before anything else is
+    sent, the question stays open and unread, no second paid turn is spent, and nothing is marked failed."""
+    store = _store(tmp_path)
+    inbound = _question(store)
+    model = Model(tmp_path, provider, damage, "answer")
+
+    with pytest.raises(DispatchRefused, match="not durably reserved"):
+        serve(store, model, Steps(T0), "wrapper-1", polls=30)
+
+    assert len(model.turns) == 1 and replies(store, inbound.id) == []
+    assert store.cursor(SEAT) == "" and admission(store)["state"] == "open"
+    assert admission(store)["paid_dispatches_total"] == 1
+    assert obligations.delivery_failed_for(store, "q-1", "alpha") is None
 
 
 def test_a_used_last_paid_turn_at_the_limit_ends_with_the_existing_bound_and_does_not_stop_the_wrapper(tmp_path):

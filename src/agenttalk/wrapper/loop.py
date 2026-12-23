@@ -2087,8 +2087,8 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 # #1257: a bus write refused before it saved anything has no operation to retry; it is an ordinary
                 # failed turn, bounded below like any other.
                 retry_capture = action_infra and not pre_write
-                if limit and settled_gate.captured_operation(key) is None:
-                    retry_capture = False           # nothing was captured: there is no operation to retry
+                if limit and settled_gate.captured_operation(key) is None and settled_gate.nothing_saved(permit):
+                    retry_capture = False           # proof that nothing was saved: there is no operation to retry
                     if waits and not settled_gate.dispatch_exhausted(key):
                         _save_limit_wait(record, outcome)    # a used turn counts; the next turn waits
                         continue
