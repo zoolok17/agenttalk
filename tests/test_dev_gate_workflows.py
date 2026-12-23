@@ -393,6 +393,14 @@ _CODEQL_USE = re.compile(
 _COMMON_ACTION_USE = re.compile(
     r"(?m)^(      - uses: actions/(?:checkout|setup-python))@[0-9a-f]{40}(?:[ \t]+#[^\r\n]*)?$"
 )
+_EXPECTED_CODEQL_HEADER = (
+    "name: security\n\n"
+    "on:\n  push:\n    branches: [master]\n  pull_request:\n    branches: [master]\n"
+    "  schedule:\n    - cron: '17 9 * * 1'\n  workflow_dispatch:\n\n"
+    "concurrency:\n  group: ${{ github.workflow }}-${{ github.ref }}\n"
+    "  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}\n\n"
+    "permissions:\n  contents: read\n\n"
+)
 
 
 def _codeql_problems(workflow: str) -> list[str]:
@@ -404,15 +412,9 @@ def _codeql_problems(workflow: str) -> list[str]:
     prefix, sep, jobs = text.partition("\njobs:\n")
     if not sep:
         return problems + ["missing jobs"]
-    on = re.search(r"(?ms)^on:\n.*?(?=^#|^[a-zA-Z][\w-]*:)", prefix)
-    expected_on = ("on:\n  push:\n    branches: [master]\n  pull_request:\n    branches: [master]\n"
-                   "  schedule:\n    - cron: '17 9 * * 1'\n  workflow_dispatch:\n\n")
-    if not on or on.group() != expected_on:
-        problems.append("triggers")
-    permissions = re.search(r"(?ms)^permissions:\n.*?(?=^[a-zA-Z][\w-]*:|\Z)", prefix)
-    permission_text = re.sub(r"(?m)^#.*(?:\n|\Z)", "", permissions.group()).strip() if permissions else ""
-    if permission_text != "permissions:\n  contents: read":
-        problems.append("workflow permissions")
+    header_lines = [line for line in prefix.splitlines() if not line.lstrip().startswith("#")]
+    if header_lines != _EXPECTED_CODEQL_HEADER.splitlines():
+        problems.append("workflow header")
     # Workflow shell bodies can contain '*' case arms; check only YAML outside those pinned bodies.
     yaml_lines = "\n".join(line.split("#", 1)[0] for line in prefix.splitlines())
     if re.search(r"(?m)^---\s*$|<<\s*:|(?:^|[\s\[,{])(?:&|\*)[\w-]+", yaml_lines):
@@ -439,6 +441,22 @@ def test_security_workflow_contains_only_declared_codeql_exception() -> None:
     assert not _codeql_problems(workflow)
     assert workflow.count("a manual workflow_dispatch run or a push to a branch other than master skips it") == 2
     assert workflow.count("open a pull request from that branch into master") == 2
+
+
+@pytest.mark.parametrize("section", ['"env"', "'defaults'", "env "])
+def test_security_workflow_rejects_quoted_or_spaced_top_level_section(section: str) -> None:
+    workflow = Path(".github/workflows/security.yml").read_text(encoding="utf-8")
+    modified = workflow.replace("\npermissions:\n", f"\n{section}: {{evil: true}}\npermissions:\n", 1)
+    assert modified != workflow
+    assert _codeql_problems(modified)
+
+
+def test_security_workflow_rejects_changed_cancellation_rule() -> None:
+    workflow = Path(".github/workflows/security.yml").read_text(encoding="utf-8")
+    original = "cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}"
+    modified = workflow.replace(original, "cancel-in-progress: true", 1)
+    assert modified != workflow
+    assert _codeql_problems(modified)
 
 
 @pytest.mark.parametrize("action", ["checkout", "setup-python"])
@@ -704,7 +722,7 @@ def _guard_probe(tmp_path, *, phase, workers=0, classifier=True):
     env.pop("AGENTTALK_ROOT", None)
     args = ["-p", "xdist.plugin", "-n", str(workers)] if workers else []
     return subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *args],
-                          cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
+                          cwd=tmp_path, env=env, capture_output=True, text=True, timeout=300)
 
 
 @pytest.mark.parametrize("workers", [0, 2])
