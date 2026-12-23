@@ -314,6 +314,29 @@ def test_sync_works_for_a_requester_who_owes_the_next_move(tmp_path, capsys):
     assert owed_hints(bus, capsys) == {"bob": f"agenttalk reply --to-id {result.id}   # you owe a response"}
 
 
+@pytest.mark.parametrize("bob_last", [True, False], ids=["bob answers last", "alice asks last"])
+def test_the_details_for_a_review_go_to_its_reviewer_when_another_seat_carol_asked_answers(
+    tmp_path, capsys, monkeypatch, bob_last
+):
+    """Carol asks Alice for a review and Bob a question under one id; Alice asks for details and Bob answers. The row
+    that Carol owes is Alice's, and so is the message its command names, whoever wrote last (#1145, bot 5026771822)."""
+    monkeypatch.setenv("AGENTTALK_SELF", "carol")
+    bus = setup_bus(tmp_path)
+    review = bus.send(sender="carol", recipient="alice", kind="review-request", body="review", meta={"request_id": RID})
+    question = bus.send(sender="carol", recipient="bob", kind="question", body="question?", meta={"request_id": RID})
+    needs_info = ["--from", "alice", "--to-id", review.id, "--kind", "review-result", "--meta", "status=needs-info",
+                  "--meta", "verdict=HOLD", "-m", "which one?", "--quiet"]
+    bob = ["--from", "bob", "--to-id", question.id, "-m", "bob's answer", "--quiet"]
+    for reply in [needs_info, bob] if bob_last else [bob, needs_info]:
+        assert run(bus, "reply", *reply) == 0
+    details = next(m for m in bus.valid_messages() if m.kind == "review-result")
+    assert run(bus, "ack", "--for", "carol") == 0
+    hints = owed_hints(bus, capsys)  # the JSON and the text output of sync
+    assert hints == {"alice": f"agenttalk reply --to-id {details.id}   # you owe a response"}
+    assert follow(bus, hints["alice"]) == "alice"
+    assert bus.valid_messages()[-1].meta["in_reply_to"] == details.id
+
+
 def turn_prompt(bus, sender, during=lambda: None):
     """The prompt of a real wrapped turn of Carol, for the first question of ``sender``. ``during`` runs when the
     prompt is written and the turn is at work."""

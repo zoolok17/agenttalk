@@ -13378,10 +13378,13 @@ def cmd_sync(args: argparse.Namespace) -> int:
 
     def _reply(t) -> str:
         # a printed command names one message, never the request id alone: a seat that asks under the id later would
-        # take the answer (#1145). On the seat's own row the other seat is the one it asked that wrote last
+        # take the answer (#1145). On the seat's own row the other seat is the row's peer; on its own question to a
+        # group it is the one it asked that wrote last
         group = by_rid[t.request_id]
         other = t.opener_sender
-        if other == agent:
+        if other == agent and not t.is_broadcast:
+            other = t.peer
+        elif other == agent:
             asked = {m.recipient for m in group if m.sender == agent and m.kind in OPENER_KINDS}
             other = next((m.sender for m in reversed(group) if m.recipient == agent and m.sender in asked), None)
         anchor = th.pair_anchor(group, agent, t.request_id, other) if other else None
