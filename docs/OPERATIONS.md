@@ -2,7 +2,7 @@
 
 For the person who installs agenttalk, keeps a team running, pays for model
 service and recovers the machine when something fails. This is a collection of
-operating procedures for agenttalk 0.107.0, primarily on Windows.
+operating procedures for agenttalk 0.108.0, primarily on Windows.
 
 ## In plain words
 
@@ -19,7 +19,7 @@ If agenttalk is already installed, start with this check in your operator shell:
 agenttalk --version
 ```
 
-For this guide's release, the expected output is `agenttalk 0.107.0`. If the command is
+For this guide's release, the expected output is `agenttalk 0.108.0`. If the command is
 missing or reports another version, use the explicit Python path below; do not
 assume the first command found on `PATH` is the team's runtime.
 
@@ -89,7 +89,7 @@ tool interpreter; they are not model-service credentials:
 
 ```powershell
 $Project = '<checkout>'
-$ToolPy = '<runtime-root>\v0.107.0\Scripts\python.exe'
+$ToolPy = '<runtime-root>\v0.108.0\Scripts\python.exe'
 ```
 
 In this guide, the full form of an operating command is:
@@ -120,7 +120,7 @@ Windows check that it supplies both `python.exe` and `pythonw.exe`.
    restrictions. These example values select this guide's release:
 
    ```powershell
-   $Version = '0.107.0'
+   $Version = '0.108.0'
    $Source = '<source-checkout>'
    $BuildTree = '<scratch>\agenttalk-release-source'
    $Builder = '<scratch>\agenttalk-wheel-builder'
@@ -355,11 +355,14 @@ supervisor, the values named in "Switch the team's tool runtime".
    step 13 at the latest: step 1 above put the kill switch back, and the agents do not
    start while it is there. Bring back any stopped gateway and check both readiness
    fields before restarting the team.
-   **Never run 0.107.0 on a project that 0.108.0 has opened**: it can deliver work
-   that 0.108.0 cancelled, and accept its answer. To return to 0.107.0, restore the
-   copy made before the upgrade with "Restore manually", **steps 1 to 5 only**;
-   everything written since that backup is lost. For another release, check whether
-   the old one can read the current saved formats, and restore the same way if not.
+   **Never run an older version on a project that 0.108.0 has opened**: 0.107.0, for
+   example, can deliver work that 0.108.0 cancelled, and accept its answer. Every step
+   from 0.108.0 to an older version needs the copy made before the upgrade; checking the
+   saved formats alone is not enough. Restore it with "Restore manually", **steps 1 to 5
+   only**, into the same folder as before (with message signing on this is a must,
+   [#1249](https://github.com/zoolok17/agenttalk/issues/1249)); everything written since that backup is lost. For a rollback that does
+   not go back past 0.108.0, check whether the old one can read the current saved formats,
+   and restore the same way if not.
    A gateway schema migration may deliberately make older code refuse the ledger:
    do not bypass that, edit version fields or restore an older spend balance.
 4. With everything still stopped, account for later cancellations, completed work
@@ -1179,7 +1182,12 @@ $GatewayTask = '<task_name-from-gateway-status>'
    `.agenttalk/gateway/gateway.kill` too; create any that is missing. Keep
    `supervisor.kill` until you resume at step 6, and `gateway.kill` until you have
    checked the gateway's restored state (`gateway start` removes it).
-4. Prefer the original absolute project path. Project IDs and default signing-key
+4. Restore into the original absolute project path. With message signing on this is a
+   must ([#1249](https://github.com/zoolok17/agenttalk/issues/1249)). In another folder, with the key at its usual place, signing is off
+   without a warning, and the messages stay visible until you switch it on again, which
+   hides them; with the key in a file named by `AGENTTALK_HMAC_KEY_FILE`, signing stays on
+   and the earlier messages are hidden at once. The message files are still there.
+   Without signing, still prefer the original path. Project IDs and default signing-key
    locations depend on that path; a move needs an explicit identity/key migration.
    Restore the original signing key securely where needed. Generating a new key
    makes old signatures unverifiable.

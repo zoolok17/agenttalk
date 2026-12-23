@@ -20,7 +20,6 @@ SOURCES = [
     "src/agenttalk/skills/codex/agenttalk-handoff/SKILL.md",
     "src/agenttalk/wrapper/prompt.py",
     "src/agenttalk/cli.py",
-    "changelog.d/1155-check-refuses-damaged.fixed.md",
 ]
 
 
@@ -47,7 +46,7 @@ def test_wording_scopes_the_limit_and_names_invalid_barriers(source):
     assert "invalid barrier stops" in text
 
 
-@pytest.mark.parametrize("source", SOURCES[:-1])
+@pytest.mark.parametrize("source", SOURCES)
 def test_check_damage_wording_names_unknown_id_precedence(source):
     text = " ".join((ROOT / source).read_text(encoding="utf-8").split())
     assert "even for an unknown request" in text

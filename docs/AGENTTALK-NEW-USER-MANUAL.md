@@ -612,10 +612,10 @@ because they already had a task or a broadcast copy under that id. A plain quest
 review request or proposal is refused in the same way when the member already got a
 request from you under that id and you rescinded it. The kinds may differ: a task is also
 refused when you rescinded, for example, a review request under that id. A new request
-id, another sender, or a member who never got a copy is not refused. One more case is not
-refused: after a cancelled task to one member, a broadcast under the same id is still
-sent to that member, and their answer to it is refused. Use a fresh request id for the
-broadcast too. Any request that was already prepared when the rescind arrived is refused
+id, another sender, or a member who never got a copy is not refused. If you cancel a direct
+task and reuse its number for a group task without work tags, the original recipient can
+receive the task but cannot submit a task answer. A group question or review under that
+number can still get an answer. Use a fresh request id for the broadcast too. Any request that was already prepared when the rescind arrived is refused
 too (exit `3`), but a rescind that arrives before a send has taken its first message
 number does not stop that send, unless another rule here refuses it.
 
