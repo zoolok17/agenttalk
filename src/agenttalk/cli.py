@@ -1566,18 +1566,19 @@ def _compute_keep_floor(store: Store, cfg: dict, *, keep_count: int,
     keep_floor = _min_floor(list(components.values())) or ""
     capped = [k for k, v in components.items() if v is not None and v == keep_floor]
     capped_by = ",".join(capped) if capped else "none"
-    if details is not None:
-        details.update(msgs=msgs, ids=ids, active=active, cursors=dict(zip(active, cursors, strict=False)),
-                       groups=groups, withdrawn=withdrawn, unfinished=unfinished, links=links)
+    if details is not None:  # text only: kept message objects would stay in memory through the move
+        owner = {m.id: m.meta["request_id"] for m in msgs
+                 if isinstance(m.meta.get("request_id"), str) and m.meta["request_id"] in unfinished}
+        owner.update({m.id: rid for rid in withdrawn for m in groups[rid]})
+        newest = {m.recipient: m.id for m in sorted(msgs, key=lambda m: m.id)}
+        details.update(ids=ids, active=active, cursors=dict(zip(active, cursors, strict=False)),
+                       owner=owner, newest=newest, withdrawn=withdrawn, unfinished=unfinished, links=links)
     return keep_floor, capped_by, components
 
 
 def _held_request(floor: str, details: dict) -> dict:
-    """The request whose messages draw the line at ``floor``, and how many other requests hold a line after it."""
-    groups, withdrawn = details["groups"], details["withdrawn"]
-    owner = {m.id: m.meta["request_id"] for m in details["msgs"]
-             if isinstance(m.meta.get("request_id"), str) and m.meta["request_id"] in details["unfinished"]}
-    owner.update({m.id: rid for rid in withdrawn for m in groups[rid]})
+    """Why the request whose messages draw the line at ``floor`` is kept; never whether it must still be done."""
+    owner = details["owner"]
     seen, pending = {floor}, [floor]
     while pending and pending[0] not in owner:  # the line may be a reply that only links to the request
         for other in details["links"].get(pending.pop(0), []):
@@ -1585,21 +1586,10 @@ def _held_request(floor: str, details: dict) -> dict:
                 seen.add(other)
                 pending.append(other)
     rid = owner[pending[0]]
-    others = (set(owner.values()) | withdrawn) - {rid}
-    more = ""
-    if others:
-        gone = len(others & withdrawn)
-        more = (f" {len(others)} more request(s) after it also hold messages "
-                f"({gone} withdrawn, {len(others) - gone} unfinished).")
-    name = pc.meta_text(rid)
-    if rid in withdrawn:
-        rescinded = max(m.id for m in groups[rid] if m.kind == "rescind")
-        if any(m.kind == "task" and m.id > rescinded for m in groups[rid]):
-            return {"kind": "withdrawn_earlier", "request": rid,
-                    "text": f"request {name} has an older withdrawal, so its messages are kept on purpose. The "
-                            f"later task with the same number is not withdrawn; finish it as usual.{more}"}
+    name, more = pc.meta_text(rid), " Later requests may hold messages too."
+    if rid in details["withdrawn"]:
         return {"kind": "withdrawn", "request": rid,
-                "text": f"request {name} has a withdrawal. Kept on purpose: nothing to do.{more}"}
+                "text": f"request {name} has a withdrawal; its messages are kept on purpose.{more}"}
     states = details["unfinished"][rid]
     words = {"owed-inbound": "owes the answer", "reply-waiting": "has a reply it has not read",
              "open-outbound": "is waiting for the answer"}
@@ -1626,7 +1616,7 @@ def _held_line(name: str, floor: str, details: dict) -> dict:
     agents = [a for a in details["active"] if details["cursors"].get(a) == floor]
     if not agents:
         return {"kind": "unknown", "text": "no agent is on the roster, so nothing counts as read."}
-    behind = [a for a in agents if floor and any(m.recipient == a and m.id > floor for m in details["msgs"])]
+    behind = [a for a in agents if floor and details["newest"].get(a, "") > floor]
     one = len(agents) == 1
     who = f"{'agent' if one else 'agents'} {', '.join(pc.meta_text(a) for a in agents)}"
     if not floor:
@@ -1678,6 +1668,7 @@ def _run_compaction(store: Store, cfg: dict, *, keep_count: int,
     def floor_fn() -> str:
         # recomputed inside the publication locks for EVERY batch (Store.archive_messages_batched), so a
         # declaration published between two batches is seen before the next files are moved
+        details.clear()  # a decision that fails early must not leave the numbers of the batch before
         last["floor"], last["capped_by"], last["components"] = _compute_keep_floor(
             store, cfg, keep_count=keep_count, keep_age_days=keep_age_days, now=now, details=details)
         return last["floor"]

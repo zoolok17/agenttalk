@@ -6,6 +6,7 @@ import pytest
 
 from agenttalk import cli
 from agenttalk.store import Store
+from test_1107_cancellation_compact import RID, seed
 
 LIMITS = ("--keep-count", "0", "--keep-age-days", "0")
 
@@ -58,7 +59,7 @@ def test_an_agent_that_never_read_is_named(team, capsys):
     assert (row["kind"], row["agents"], row["messages"]) == ("never_read", ["builder"], 3)
 
 
-def test_a_withdrawn_request_is_named_with_what_it_costs_and_how_many_more_hold(team, capsys):
+def test_a_withdrawn_request_is_named_with_what_it_costs(team, capsys):
     task(team, "first")
     task(team, "gone", answered=False, withdrawn=True)
     task(team, "gone-too", answered=False, withdrawn=True)
@@ -69,8 +70,6 @@ def test_a_withdrawn_request_is_named_with_what_it_costs_and_how_many_more_hold(
     assert (tail["kind"], tail["messages"]) == ("read_position", 1)
     text = compact(team, capsys)
     assert "request gone has a withdrawal" in text
-    assert "Kept on purpose: nothing to do." in text
-    assert "1 more request(s)" in text
     assert "compact: would archive 2 message(s)" in text
 
 
@@ -189,13 +188,52 @@ def test_every_agent_that_holds_at_one_message_is_named(tmp_path, capsys):
     assert "lead, builder, reviewer" in text and "builder has unread messages" in text
 
 
-def test_an_older_withdrawal_does_not_call_a_later_task_withdrawn(team, capsys):
+# Repair round 2: the report says why messages stay, never whether a request must still be done.
+def withdrawn_text(rid):
+    return f"request {rid} has a withdrawal; its messages are kept on purpose. Later requests may hold messages too."
+
+
+@pytest.mark.parametrize("broadcast", [False, True], ids=["direct", "broadcast"])
+def test_a_task_after_an_effective_withdrawal_gets_no_advice(tmp_path, capsys, broadcast):
+    store = Store(tmp_path)
+    store.init(["alice", "bob", "carol"])
+    seed(store, broadcast=broadcast)
+    row = held(store, capsys)[0]
+    assert (row["kind"], row["request"], row["text"]) == ("withdrawn", RID, withdrawn_text(RID))
+
+
+@pytest.mark.parametrize("later", ["open task", "finished task", "question"])
+def test_every_request_with_a_withdrawal_gets_the_same_text(team, capsys, later):
     team.send(sender="lead", recipient="builder", kind="rescind", body="", meta={"request_id": "again"})
-    task(team, "again", answered=False)
+    if later == "question":
+        team.send(sender="lead", recipient="builder", kind="question", body="why", meta={"request_id": "again"})
+    else:
+        task(team, "again", answered=later == "finished task")
     read_all(team, "lead", "builder")
     row = held(team, capsys)[0]
-    assert row["kind"] == "withdrawn_earlier" and "is not withdrawn" in row["text"]
-    assert "nothing to do" not in row["text"].lower()
+    assert (row["kind"], row["text"]) == ("withdrawn", withdrawn_text("again"))
+
+
+def test_a_batch_that_fails_does_not_report_the_numbers_of_the_one_before(team, capsys, monkeypatch):
+    notes(team, 6)
+    read_all(team, "lead", "builder")
+    batched, below = Store.archive_messages_batched, Store.archive_messages_below
+    spoiled = team.messages_dir / f"{team.valid_messages()[-2].id}.json"
+
+    def one_at_a_time(self, floor_fn, *, dry_run=False):
+        return batched(self, floor_fn, dry_run=dry_run, batch_size=1)
+
+    def move_then_spoil(self, *args, **kwargs):
+        moved = below(self, *args, **kwargs)
+        spoiled.write_text("{", encoding="utf-8")
+        return moved
+
+    monkeypatch.setattr(Store, "archive_messages_batched", one_at_a_time)
+    monkeypatch.setattr(Store, "archive_messages_below", move_then_spoil)
+    capsys.readouterr()
+    assert cli.main(["--root", str(team.root), "compact", "--json", "--keep-count", "2", "--keep-age-days", "0"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert (out["archived_count"], out["capped_by"], out["held"]) == (1, "fail-safe", [])
 
 
 def test_a_hand_off_line_says_what_to_do_without_a_result(team, capsys):
