@@ -1,0 +1,1 @@
+- **The operations guide now covers more of an upgrade and a damaged message file (#1243).** Before, its steps for changing the team's version did not mention the web page or the skills, could let you change your own backup by editing a settings file, and said nothing about a damaged message. Now they do. The backup page no longer says that a backed-up file can never change.
