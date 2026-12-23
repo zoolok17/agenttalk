@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from bisect import bisect_left
 import contextlib
 import dataclasses
 import hashlib
@@ -1436,7 +1437,7 @@ def _min_floor(values: list[str | None]) -> str | None:
 
 
 def _compute_keep_floor(store: Store, cfg: dict, *, keep_count: int,
-                        keep_age_days: float, now: datetime | None = None):
+                        keep_age_days: float, now: datetime | None = None, details: dict | None = None):
     """Return ``(keep_floor, capped_by, components)``.
 
     Archive valid messages with ``id < keep_floor``. ``""`` means a fail-safe
@@ -1505,19 +1506,21 @@ def _compute_keep_floor(store: Store, cfg: dict, *, keep_count: int,
         retired = set(store.retired_agents())
         withdrawn = {rid for rid, group in groups.items() if any(m.kind == "rescind" for m in group)}
         protected: set[str] = set()
+        unfinished: dict[str, dict[str, str]] = {}  # request id -> {thread state: one agent that sees it so}
+        links: dict[str, list[str]] = {}
         for a in active:
             for t in th.derive_threads(msgs, agent=a, cursor=store.cursor(a),
                                        now=now, closed_rids=_closed_rids(store, a),
                                        retired=retired):
                 if t.state in _COMPACT_PROTECTED_STATES:
                     protected.add(t.request_id)
+                    unfinished.setdefault(t.request_id, {})[t.state] = a
         floor_ids = {m.id for m in msgs if isinstance(m.meta.get("request_id"), str)
                      and m.meta["request_id"] in protected}
         if withdrawn:
             linked = {m.id for rid in withdrawn for m in groups[rid]}
             known = {m.id for m in parsed}
             # Keep the connected anchor chain, including replies without a request id.
-            links: dict[str, list[str]] = {}
             for m in parsed:
                 anchor = m.meta.get("in_reply_to")
                 if isinstance(anchor, str) and anchor in known:
@@ -1561,7 +1564,97 @@ def _compute_keep_floor(store: Store, cfg: dict, *, keep_count: int,
     keep_floor = _min_floor(list(components.values())) or ""
     capped = [k for k, v in components.items() if v is not None and v == keep_floor]
     capped_by = ",".join(capped) if capped else "none"
+    if details is not None:
+        details.update(msgs=msgs, ids=ids, active=active, groups=groups, withdrawn=withdrawn,
+                       unfinished=unfinished, links=links)
     return keep_floor, capped_by, components
+
+
+def _held_request(floor: str, details: dict) -> dict:
+    """The request whose messages draw the line at ``floor``, and how many other requests hold a line after it."""
+    groups, withdrawn = details["groups"], details["withdrawn"]
+    owner = {m.id: m.meta["request_id"] for m in details["msgs"]
+             if isinstance(m.meta.get("request_id"), str) and m.meta["request_id"] in details["unfinished"]}
+    owner.update({m.id: rid for rid in withdrawn for m in groups[rid]})
+    seen, pending = {floor}, [floor]
+    while pending and pending[0] not in owner:  # the line may be a reply that only links to the request
+        for other in details["links"].get(pending.pop(0), []):
+            if other not in seen:
+                seen.add(other)
+                pending.append(other)
+    rid = owner[pending[0]]
+    others = (set(owner.values()) | withdrawn) - {rid}
+    more = ""
+    if others:
+        gone = len(others & withdrawn)
+        more = (f" {len(others)} more request(s) after it also hold messages "
+                f"({gone} withdrawn, {len(others) - gone} unfinished).")
+    name = pc.meta_text(rid)
+    if rid in withdrawn:
+        return {"kind": "withdrawn", "request": rid,
+                "text": f"request {name} has a withdrawal. Kept on purpose: nothing to do.{more}"}
+    states = details["unfinished"][rid]
+    words = {"owed-inbound": "owes the answer", "reply-waiting": "has a reply it has not read",
+             "open-outbound": "is waiting for the answer"}
+    state = next(state for state in words if state in states)
+    return {"kind": "open", "request": rid,
+            "text": f"request {name} is not finished: {pc.meta_text(states[state])} {words[state]}. "
+                    f"It is released when the request is finished.{more}"}
+
+
+def _held_line(store: Store, name: str, floor: str, details: dict) -> dict:
+    """What one line of the keep floor is, in words a person can act on."""
+    if not floor and name != "cursor":
+        return {"kind": "unknown", "text": "agenttalk could not work out what must be kept, so it keeps "
+                                           "everything. Run agenttalk doctor."}
+    if name == "thread":
+        return _held_request(floor, details)
+    if name == "epoch":
+        return {"kind": "epoch", "text": f"the current barrier (message {floor}) and everything after it are "
+                                         "kept on purpose: nothing to do."}
+    if name == "relay":
+        return {"kind": "handoff", "text": "a hand-off is still owed or unresolved. It is released when the lead "
+                                           "passes the decision on."}
+    agents = [a for a in details["active"] if store.cursor(a) == floor]
+    if not agents:
+        return {"kind": "unknown", "text": "no agent is on the roster, so nothing counts as read."}
+    behind = [a for a in agents if floor and any(m.recipient == a and m.id > floor for m in details["msgs"])]
+    agents = behind or agents
+    one = len(agents) == 1
+    who = f"{'agent' if one else 'agents'} {', '.join(pc.meta_text(a) for a in agents)}"
+    if not floor:
+        return {"kind": "never_read", "agents": agents,
+                "text": f"{who} {'has' if one else 'have'} never read anything (or the saved reading position is "
+                        "damaged). Start the agent once so that it reads its messages. Retiring an agent is "
+                        "permanent: do not retire one just to free space."}
+    if behind:
+        return {"kind": "unread", "agents": agents,
+                "text": f"{who} {'has' if one else 'have'} unread messages after message {floor}. Nothing to do "
+                        "if running; if stopped, start the agent so that it reads them."}
+    return {"kind": "read_position", "agents": agents,
+            "text": f"{who} {'has' if one else 'have'} read everything sent there, and clean-up keeps everything "
+                    f"from the last message read ({floor}) on. Nothing to do: this moves when more is received "
+                    "and read."}
+
+
+def _held_back(store: Store, details: dict, components: dict) -> list[dict]:
+    """The messages past the age and count limits that stay, split by what holds them, oldest line first.
+
+    Each line counts from its own message up to the next line; lines at the same message share that count."""
+    ids = details.get("ids")
+    if ids is None:  # a fail-safe fired before anything could be counted
+        return []
+    end = components.get("keeptail")
+    stop = len(ids) if end is None else bisect_left(ids, end)
+    lines = sorted((floor, name) for name, floor in components.items()
+                   if name in ("cursor", "thread", "relay", "epoch") and floor is not None)
+    rows = []
+    for floor, name in lines:
+        above = next((other for other, _ in lines if other > floor), None)
+        count = (stop if above is None else min(stop, bisect_left(ids, above))) - bisect_left(ids, floor)
+        if count > 0:
+            rows.append({**_held_line(store, name, floor, details), "messages": count})
+    return rows
 
 
 def _run_compaction(store: Store, cfg: dict, *, keep_count: int,
@@ -1570,12 +1663,13 @@ def _run_compaction(store: Store, cfg: dict, *, keep_count: int,
     """Compute the floor and move (or plan) the prefix. Stamps the throttle
     record on a real run."""
     last: dict = {}
+    details: dict = {}
 
     def floor_fn() -> str:
         # recomputed inside the publication locks for EVERY batch (Store.archive_messages_batched), so a
         # declaration published between two batches is seen before the next files are moved
         last["floor"], last["capped_by"], last["components"] = _compute_keep_floor(
-            store, cfg, keep_count=keep_count, keep_age_days=keep_age_days, now=now)
+            store, cfg, keep_count=keep_count, keep_age_days=keep_age_days, now=now, details=details)
         return last["floor"]
 
     _, records = store.archive_messages_batched(floor_fn, dry_run=dry_run)
@@ -1592,7 +1686,8 @@ def _run_compaction(store: Store, cfg: dict, *, keep_count: int,
             "archived": len(records),
         })
     return {"dry_run": dry_run, "keep_floor": keep_floor, "capped_by": capped_by,
-            "components": components, "archived": records, "reason": reason, "files": files}
+            "components": components, "archived": records, "reason": reason, "files": files,
+            "held": _held_back(store, details, components)}
 
 
 def _clear_compact_wait(store: Store) -> None:
@@ -1686,7 +1781,7 @@ def cmd_compact(args: argparse.Namespace) -> int:
             "archived_count": n,
             "archived_ids": [r["id"] for r in res["archived"]],
             "components": res["components"],
-            "reason": res["reason"], "files": res["files"],
+            "reason": res["reason"], "files": res["files"], "held": res["held"],
         }, ensure_ascii=False))
         return 0
     if res["reason"]:
@@ -1696,10 +1791,14 @@ def cmd_compact(args: argparse.Namespace) -> int:
     if not res["keep_floor"] and not n:
         print(f"compact: nothing archived — a keep-everything fail-safe held "
               f"(capped by {res['capped_by']}).")
-        return 0
-    verb = "would archive" if res["dry_run"] else "archived"
-    print(f"compact: {verb} {n} message(s) to archived/compacted/ "
-          f"(keep_floor={res['keep_floor']}, capped by {res['capped_by']}).")
+    else:
+        verb = "would archive" if res["dry_run"] else "archived"
+        print(f"compact: {verb} {n} message(s) to archived/compacted/ "
+              f"(keep_floor={res['keep_floor']}, capped by {res['capped_by']}).")
+    if res["held"]:
+        print("Held back, although past the age and count limits:")
+        for row in res["held"]:
+            print(f"  - {row['messages']} message(s): {row['text']}")
     return 0
 
 
