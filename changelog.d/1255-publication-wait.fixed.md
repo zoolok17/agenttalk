@@ -1,0 +1,1 @@
+- **Know when a message was not sent.** If another program is using the message store, the error now says nothing was sent and you can try again in a minute.

@@ -302,7 +302,7 @@ def test_a_holder_that_only_waited_for_the_next_lock_is_not_a_turn(store, monkey
         yield
 
     monkeypatch.setattr(Store, "_message_publication_lock", busy)
-    with pytest.raises(LockContention, match="^publication busy"):
+    with pytest.raises(LockContention, match=r"^Nothing was sent\..*publication busy"):
         _answer(store, 1)
     assert before and _turn(store) == before
 
@@ -341,7 +341,7 @@ def test_the_wait_for_a_first_number_ends_before_the_limit_of_the_caller(store, 
     with _holder(store, HOLD.format(lock="s._message_publication_lock()")):
         until = time.time() + 1.5
         monkeypatch.setenv(LIMIT, repr(until))
-        with pytest.raises(LockContention, match="stopped at the time limit of its caller; nothing was published"):
+        with pytest.raises(LockContention, match=r"^Nothing was sent\..*stopped at the time limit of its caller"):
             store.send(sender="alpha", recipient="beta", kind="task", body="work", meta={"request_id": "tk-1"})
         assert until - 0.1 <= time.time() < until + 1.5
     assert _bodies(store) == []

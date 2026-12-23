@@ -547,6 +547,10 @@ def _release_file_lock(fd: int) -> None:
 _SEND_LOCK_WINDOWS = 6
 _SEND_LOCK_QUIET_WINDOWS = 2  # A brief disk freeze can stop every sender from completing a turn.
 _RETIREMENT_LOCK_TIMEOUT = 10.0
+_PUBLICATION_WAIT_NOTICE = (
+    "Nothing was sent. Another program, often a backup, is using the message store right now. "
+    "Try again in a minute."
+)
 # Set by a caller that stops this process at a fixed time (seconds since 1970): no wait for a lock goes past it.
 LOCK_WAIT_UNTIL_ENV = "AGENTTALK_LOCK_WAIT_UNTIL"
 _TURN_MARK_OFFSET = 1  # The first byte is locked and cannot be read by another Windows handle.
@@ -2726,10 +2730,13 @@ class Store:
                         elif quiet == _SEND_LOCK_QUIET_WINDOWS:
                             quiet_for = _SEND_LOCK_QUIET_WINDOWS * _RETIREMENT_LOCK_TIMEOUT
                             status += f"; nothing moved for {quiet_for:g} seconds"
+                        publication = guard == self.dir / ".message-publication.generation"
+                        prefix = f"{_PUBLICATION_WAIT_NOTICE} " if publication else ""
+                        ending = "" if publication else "; nothing was published. Send it again."
                         raise LockContention(
-                            f"{exc}; waited {time.monotonic() - began:.1f} seconds in {window} "
+                            f"{prefix}{exc}; waited {time.monotonic() - began:.1f} seconds in {window} "
                             f"{'try' if window == 1 else 'tries'}; "
-                            f"{status}; nothing was published. Send it again.",
+                            f"{status}{ending}",
                             what=exc.what, lock_file=exc.lock_file,
                         ) from None
                     seen = turn or seen
@@ -4574,7 +4581,13 @@ class Store:
         previous_pending = None
         try:
             lock = contextlib.nullcontext() if _config_locked else self._send_lock(single_wait=_single_wait)
-            with lock, self._message_publication_lock():
+            with lock, contextlib.ExitStack() as publication:
+                try:
+                    publication.enter_context(self._message_publication_lock())
+                except LockContention as exc:
+                    raise LockContention(
+                        f"{_PUBLICATION_WAIT_NOTICE} {exc}", what=exc.what, lock_file=exc.lock_file,
+                    ) from None
                 # Durable payload preparation is deliberately OUTSIDE this lock,
                 # so unrelated sends do not serialize their write+fsync cost.
                 # Retirement and dispatch replay share persistent, narrow
