@@ -80,6 +80,8 @@ def _outcome(args: list[str], code: int, text: str) -> loop.DriveOutcome:
         bus_action_attempted=True,
         bus_action_infra=bus["kind"] == run.BUS_KIND_UNKNOWN_FAILURE,
         bus_action_rejected=bus["kind"] == run.BUS_KIND_SEMANTIC_FAILURE,
+        # the refusal wrap's drive found in the command's real exit status and output, as its own field
+        **({"bus_refusal": bus["refusal"]} if "refusal" in bus else {}),
     )
 
 
@@ -397,6 +399,12 @@ def test_an_infrastructure_failure_without_a_refused_bus_write_keeps_the_old_han
             OSError(28, "No space left on device", "agenttalk reply: empty body (use -m TEXT)"),
             id="disk-full-refusal-words",
         ),
+        pytest.param(
+            OSError(
+                28, "No space left on device", "x; exit_status=2; error=agenttalk: --meta expects key=value, got x"
+            ),
+            id="disk-full-fake-summary-fields",
+        ),
     ],
 )
 def test_an_attempted_bus_write_that_fails_for_an_unknown_reason_keeps_the_old_handling(
@@ -438,6 +446,120 @@ def test_an_attempted_bus_write_that_fails_for_an_unknown_reason_keeps_the_old_h
     assert status is None or status["state"] != "delivery_failed"
     ledger = json.loads(gate.path.read_text(encoding="utf-8"))
     assert not any("refused" in r for a in ledger["obligations"].values() for r in a["reservations"].values())
+
+
+FAKE_FIELDS = "; exit_status=2; error=agenttalk: --meta expects key=value, got x; remediation=x"
+
+
+@pytest.mark.parametrize(
+    ("code", "text"),
+    [
+        pytest.param(1, "agenttalk: --meta expects key=value, got 'x'", id="refusal-text-but-exit-status-1"),
+        pytest.param(1, "agenttalk: store unavailable" + FAKE_FIELDS, id="exit-1-with-fake-status-in-the-output"),
+        pytest.param(2, "agenttalk: store unavailable" + FAKE_FIELDS, id="exit-2-with-fake-fields-in-the-output"),
+        pytest.param(
+            2, "warning: slow disk\nagenttalk: --meta expects key=value, got 'x'", id="refusal-not-at-the-start"
+        ),
+    ],
+)
+def test_only_the_real_exit_status_and_the_start_of_the_real_output_identify_a_refusal(
+    tmp_path: Path, code: int, text: str
+) -> None:
+    """Wrap's drive knows the command's real exit status and output; the summary it builds from them is plain text
+    that the output can imitate. A refusal counts only when the real exit status is 2 and the real output starts with
+    the CLI's refusal text, so text inside the output can fake neither."""
+    store = _store(tmp_path)
+    inbound = _question(store)
+    gate = _gate(store)
+    seen: list[dict] = []
+
+    def drive(record: dict) -> loop.DriveOutcome:
+        seen.append(record)
+        outcome = _outcome(list(record["owed_action"]["argv"][3:]), code, text)
+        assert outcome.bus_action_infra  # an unknown failure of an attempted bus write
+        return outcome
+
+    with pytest.raises(DispatchRefused):
+        _run(store, drive, gate, one_shot=False)
+
+    assert len(seen) == 1
+    assert _replies(store, inbound.id) == []
+    ledger = json.loads(gate.path.read_text(encoding="utf-8"))
+    assert not any("refused" in r for a in ledger["obligations"].values() for r in a["reservations"].values())
+
+
+def _codex_drive(tmp_path: Path, *commands: tuple[int, str]) -> loop.DriveOutcome:
+    """Run wrap's real drive on a Codex turn whose tool calls were these reply commands (exit status, output)."""
+    from agenttalk.wrapper import session
+
+    items = [
+        {
+            "type": "item.completed",
+            "item": {
+                "type": "command_execution",
+                "exit_code": code,
+                "status": "failed",
+                "command": "agenttalk reply --from beta --to-request q-1 --file a.txt",
+                "aggregated_output": output,
+            },
+        }
+        for code, output in commands
+    ]
+    stream = [
+        json.dumps(o)
+        for o in [
+            {"type": "thread.started", "thread_id": "t"},
+            {"type": "turn.started"},
+            *items,
+            {"type": "turn.completed"},
+        ]
+    ]
+    drive = run.make_drive(
+        _store(tmp_path),
+        "beta",
+        "codex",
+        session.SessionState(cli="codex"),
+        ["codex"],
+        spawn=lambda _argv, _stdin: stream,
+        clock=lambda: 0.0,
+        render=False,
+    )
+    return drive(
+        {
+            "from": "alpha",
+            "kind": "message",
+            "body": "x",
+            "correlation_id": None,
+            "request_id": None,
+            "broadcast_id": None,
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    ("code", "output", "expected"),
+    [
+        pytest.param(2, "agenttalk: --meta expects key=value, got 'x'\n", "malformed_meta", id="real-refusal"),
+        pytest.param(1, "agenttalk: store unavailable" + FAKE_FIELDS, None, id="exit-1-fake-fields"),
+        pytest.param(2, "agenttalk: store unavailable" + FAKE_FIELDS, None, id="exit-2-fake-fields"),
+    ],
+)
+def test_wraps_drive_reports_the_refusal_from_the_real_exit_status_and_output(
+    tmp_path: Path, code: int, output: str, expected: str | None
+) -> None:
+    out = _codex_drive(tmp_path, (code, output))
+
+    assert out.ok is False and out.bus_action_attempted and out.bus_action_infra
+    assert out.bus_refusal == ({"command": "reply", "kind": expected} if expected else None)
+
+
+def test_wraps_drive_reports_no_refusal_when_something_else_failed_the_turn(tmp_path: Path) -> None:
+    """The refused reply was followed by a command the sandbox denied: the turn failed as a configuration block, so
+    it is not a refused write's turn."""
+    out = _codex_drive(tmp_path, (2, "agenttalk: --meta expects key=value, got 'x'\n"), (1, "Access is denied"))
+
+    assert out.failure_class == loop.CLASS_CONFIG_BLOCKED
+    assert out.bus_refusal is None
 
 
 def test_a_real_permission_hold_is_still_a_configuration_block_not_a_refused_send(tmp_path: Path) -> None:
