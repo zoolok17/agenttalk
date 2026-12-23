@@ -207,8 +207,9 @@ set `$Pwsh`, `$TaskHelper` and, if you installed its scheduled task,
 `$SupervisorTask`, as in "Pause, stop and recover". On Linux and macOS, run the
 same agenttalk commands with `<runtime>/bin/python`; there is no supervisor step.
 
-**Linux with a gateway:** create the new environment with
-`python3 -m venv --copies <runtime>` and, before you stop anything, check that
+**Linux with a gateway:** when you install the new runtime, create its environment
+with `python3 -m venv --copies <runtime>` instead of the command given there. Before
+you stop anything, check that
 `readlink -f <runtime>/bin/python` stays inside `<runtime>`. Otherwise the
 gateway can start with the wrong Python ([#1246](https://github.com/zoolok17/agenttalk/issues/1246)).
 
@@ -238,7 +239,9 @@ gateway can start with the wrong Python ([#1246](https://github.com/zoolok17/age
      `gateway stop --timeout 30` with the old Python and check that it reports
      `stopped: true`. Run `systemctl --user disable <task_name>`. Check that
      `systemctl --user status <task_name>.service` shows it ended, with no
-     processes left. Only then remove
+     processes left. This command then ends with exit code 3. That is expected
+     here, but only if it shows this unit as `inactive (dead)`; if the unit
+     failed, is missing or its state is unclear, stop. Only then remove
      `~/.config/systemd/user/<task_name>.service` and run
      `systemctl --user daemon-reload`.
 
@@ -326,8 +329,9 @@ gateway can start with the wrong Python ([#1246](https://github.com/zoolok17/age
 
 **If something fails on the way.** Before step 10, keep everything stopped and go
 back to the old setup; if step 6 removed the gateway registration, register it
-again with the old Python (`gateway task-install`) before you resume. From step 10
-on, repair forward: keep the workers stopped, fix the problem and repeat that
+again with the old Python (`gateway task-install`), run `gateway start`, and check
+that `ready` and `worker_spend_ready` are both true before the workers come back.
+From step 10 on, repair forward: keep the workers stopped, fix the problem and repeat that
 step. After a partial refresh, run the refresh again. After a timeout, check the
 real registration and status before you try again. If you are unsure, keep
 everything stopped and ask.
@@ -337,13 +341,16 @@ everything stopped and ask.
 Follow this one path to its end. Set `$Project`, `$ToolPy` and, with a
 supervisor, the values named in "Switch the team's tool runtime".
 
-1. Stop everything: steps 1 to 5 of "Switch the team's tool runtime", and
-   `gateway stop` if a gateway is running. Disable only tasks that exist.
+1. Stop everything: steps 1 to 5 of "Switch the team's tool runtime". If there is a
+   gateway, note what `gateway status` shows, then run `gateway stop`. Disable only
+   tasks that exist.
 2. Preserve the failing version, logs, current state and a new backup. Record each
    agent's `auto_restart`. Save the backup's details separately, copy the finished
    backup to another drive and check that copy ("Restore manually", step 2) before
    you edit anything.
-3. Decide now, before anything restarts. **Prefer repairing the new release.**
+3. Decide now, before anything restarts. **Prefer repairing the new release.** If you
+   do that, go back to the step of the switch that failed, and stop following this
+   path.
    **Never run 0.107.0 on a project that 0.108.0 has opened**: it can deliver work
    that 0.108.0 cancelled, and accept its answer. To return to 0.107.0, restore the
    copy made before the upgrade with "Restore manually", **steps 1 to 5 only**;
@@ -356,13 +363,14 @@ supervisor, the values named in "Switch the team's tool runtime".
 5. Put the old setup back: set `$ToolPy` to the old Python, restore launchers,
    permission rules, skills and scheduled jobs (leave the jobs switched off). With
    a supervisor, set `auto_restart` as in step 12 of the switch and renew its
-   scripts as in step 13. With a gateway, remove the new registration and register
-   the old Python again with `gateway task-install` (Windows: "Move an existing
-   gateway task to another runtime"; Linux: steps 6 and 15 of the switch).
+   scripts as in step 13. With a gateway, remove the new registration if there is
+   one, and register the old Python again with `gateway task-install` (Windows: "Move
+   an existing gateway task to another runtime"; Linux: steps 6 and 15 of the switch).
+   Skip every start in those procedures: nothing runs before step 7.
 6. Check the version and import path of the old setup.
-7. Start once. With a gateway, run `gateway start` first and continue only when
-   `ready` and `worker_spend_ready` are both true. Then do steps 17 to 19 of the
-   switch, using your own host type.
+7. Start once. With a gateway, first run `gateway start`, then `gateway status`, and
+   continue only when `ready` and `worker_spend_ready` are both true. Then do steps
+   17 to 19 of the switch, using your own host type.
 
 Rolling back a local installation does not require moving or deleting a published
 Git tag. Keep release artifacts immutable. If a bad release needs a public correction,
@@ -1064,7 +1072,8 @@ $SupervisorTask = '<your-task-name>'
 $GatewayTask = '<task_name-from-gateway-status>'
 ```
 
-1. Pause dispatch. Stop the supervisor, the wrappers and other bus writers. If the
+1. Pause dispatch. Stop the supervisor, the wrappers and other bus writers. Skip the
+   commands for a scheduled task that you never installed. If the
    project has a gateway (a `.agenttalk/gateway` folder), stop it too, even when you
    will not restore its ledger: the snapshot holds that folder and step 3 replaces it,
    while a running gateway reads `gateway.kill` four times a second and writes
