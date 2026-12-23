@@ -31,6 +31,7 @@ unsigned response could falsely close a real open thread even though
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -260,12 +261,12 @@ def _derive_next(t: "Thread", agent: str,
     ``reply`` | ``read-reply`` | ``await-reply`` | ``answer-operator``.
     """
     retired = retired or set()
-    if t.state in ("closed", "closed-superseded"):
-        return None, None
     # An open operator escalation dominates: `agent` must get the operator's
     # answer before the thread can progress.
     if t.needs_operator and t.operator_state == "pending":
         return "answer-operator", agent
+    if t.state in ("closed", "closed-superseded"):
+        return None, None
     if t.state == "owed-inbound":
         return "reply", agent
     if t.state == "reply-waiting":
@@ -344,7 +345,7 @@ class OperatorAnswerResolution:
     recipient: str | None = None
     denial_code: str | None = None
     detail: str = ""
-    opener_id: str | None = None
+    question_id: str | None = None
 
 
 def wrapper_notice_has_canonical_row(store, meta: dict, sender: str) -> bool:
@@ -389,15 +390,16 @@ def _operator_opener_for(messages: list[Message], row: Thread) -> Message | None
 
 
 def resolve_operator_answer_target(store, actor: str,
-                                   request_id: str) -> OperatorAnswerResolution:
+                                   request_id: str, *, legacy: bool = False,
+                                   messages=None) -> OperatorAnswerResolution:
     """Resolve the only valid target for an operator answer.
 
     This is the shared authority boundary used by CLI relay, dashboard drain,
     and read-only action annotations. It deliberately uses validated messages
     only, and each fail-closed predicate returns a distinct denial code.
     """
-    messages = store.valid_messages()
-    rows = derive_threads(messages, agent=actor, cursor="", closed_rids=set())
+    messages = store.valid_messages() if messages is None else messages
+    rows = derive_threads(messages, agent=actor, cursor="", closed_rids=set(), legacy_operator=True)
     row = next((t for t in rows if t.request_id == request_id), None)
     if row is None:
         return OperatorAnswerResolution(
@@ -426,7 +428,9 @@ def resolve_operator_answer_target(store, actor: str,
             False, denial_code="self_answer",
             detail=f"escalation {request_id!r} cannot be answered by its opener",
         )
-    if row.operator_state != "pending":
+    question = opener if legacy else _open_operator_question(
+        [m for m in messages if (m.meta or {}).get("request_id") == request_id], actor)
+    if (row.operator_state != "pending" if legacy else question is None):
         return OperatorAnswerResolution(
             False, denial_code="not_pending",
             detail=f"escalation {request_id!r} is {row.operator_state!r}",
@@ -437,7 +441,34 @@ def resolve_operator_answer_target(store, actor: str,
             detail=(f"escalation {request_id!r} is a redundant wrapper notice; "
                     "answer the canonical attention item instead"),
         )
-    return OperatorAnswerResolution(True, recipient=row.opener_sender, opener_id=opener.id)
+    return OperatorAnswerResolution(True, recipient=row.opener_sender, question_id=question.id)
+
+
+def _open_operator_question(group: list[Message], actor: str) -> Message | None:
+    """Earliest still-owed operator question in one validated request group."""
+    return next(_open_operator_questions(group, actor), None)
+
+
+def _open_operator_questions(group: list[Message], actor: str) -> Iterator[Message]:
+    """All still-owed questions in the same order used by the relay."""
+    group = sorted(group, key=lambda m: m.id)
+    opener = next((m for m in group if m.kind in OPENER_KINDS), None)
+    if (opener is None or opener.kind != "question" or not _needs_operator(opener)
+            or opener.recipient != actor or opener.sender == actor
+            or _find_superseding_rescind(group, opener.sender, opener.id) is not None):
+        return
+    for question in group:
+        if (question.kind != "question" or not _needs_operator(question)
+                or question.sender != opener.sender or question.recipient != actor):
+            continue
+        settled = any(
+            m.id > question.id and m.kind in ("message", "note", "task-response", "review-result", "proposal-response")
+            and _classify_event("question", m, opener.sender, actor, actor) == ("terminal", None)
+            and ((m.meta or {}).get("in_reply_to") in (None, question.id))
+            for m in group
+        )
+        if not settled:
+            yield question
 
 
 def _parse_ts(ts: str) -> datetime | None:
@@ -837,6 +868,7 @@ def derive_threads(
     closed_rids: set[str] | None = None,
     retired: set[str] | None = None,
     grouped: dict[str, list[Message]] | None = None,
+    legacy_operator: bool = False,
 ) -> list[Thread]:
     """Return one :class:`Thread` per correlated request_id involving ``agent``.
 
@@ -986,6 +1018,9 @@ def derive_threads(
                 op_state = "closed"
             else:
                 op_state = "pending"
+            if not legacy_operator and state != "closed-superseded" and rid not in closed_rids:
+                if _open_operator_question(group, responder) is not None:
+                    op_state = "pending"
 
         threads.append(Thread(
             request_id=rid,

@@ -1,0 +1,1 @@
+- **Keep each operator question waiting for its own answer.** Answering a later question no longer hides an earlier one, and accepted operator answers name the question they answer. When an older answer cannot be matched safely, use `relay operator-answer --to-id` with the question message ID.

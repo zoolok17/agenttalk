@@ -1318,6 +1318,23 @@ def classify_setup_execution(
     return None
 
 
+# #1257: the CLI's own refusals of a reply, send or escalate, each made before the command writes anything (cmd_reply,
+# cmd_send and cmd_escalate check these before their first store write; main() writes nothing first). One counts only
+# with the command's real exit status 2 and at the very start of its real output, never in the summary built from them,
+# whose fields the output can imitate. Any other failure, a full disk for example, may be the store's fault.
+_CLI_REFUSALS = (
+    ("unknown_request", re.compile(r"agenttalk reply: --to-request .+?: no validated message addressed to \S+ ")),
+    ("unknown_recipient", re.compile(r"agenttalk: [a-z ]+ agent '[^']*' is not in the project roster \[")),
+    ("empty_body", re.compile(r"agenttalk (?:reply|send|escalate): empty body \(use -m TEXT")),
+    ("malformed_meta", re.compile(r"agenttalk: --meta expects key=value, got ")),
+)
+
+
+def _cli_refusal(verb: str, exit_code: int | None, output: str) -> dict | None:
+    kind = next((kind for kind, known in _CLI_REFUSALS if known.match(output.lstrip())), None)
+    return {"command": verb, "kind": kind} if kind and exit_code == 2 else None
+
+
 def classify_bus_execution(
     command: object,
     output: object,
@@ -1376,16 +1393,19 @@ def classify_bus_execution(
         return _bus_result(BUS_KIND_OK_OR_NO_SIGNAL, "check_non_config", "")
     if verb not in _REQUIRED_BUS_WRITE_VERBS:
         return _bus_result(BUS_KIND_OK_OR_NO_SIGNAL, "out_of_scope", "")
-    return _bus_result(
-        BUS_KIND_UNKNOWN_FAILURE,
-        "required_write_unknown",
-        (
-            f"bus_write_failed_unknown; command={_compact_text(command_text)}; "
-            f"exit_status={exit_code if exit_code is not None else 'failed'}; "
-            f"error={_compact_text(output)}; remediation=inspect the bus command "
-            "output and retry with a corrected durable write"
+    return {
+        **_bus_result(
+            BUS_KIND_UNKNOWN_FAILURE,
+            "required_write_unknown",
+            (
+                f"bus_write_failed_unknown; command={_compact_text(command_text)}; "
+                f"exit_status={exit_code if exit_code is not None else 'failed'}; "
+                f"error={_compact_text(output)}; remediation=inspect the bus command "
+                "output and retry with a corrected durable write"
+            ),
         ),
-    )
+        "refusal": _cli_refusal(verb, exit_code, text),
+    }
 
 
 # Codex's WHOLE final error when a seat is out of allowance: a text that quotes it or adds to it is another error.
@@ -3250,6 +3270,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                             BUS_KIND_UNKNOWN_FAILURE,
                         ):
                             sig["bus_failure"] = bus
+                            sig["bus_refusal"] = bus.get("refusal")
                             if bus["kind"] == BUS_KIND_SEMANTIC_FAILURE:
                                 sig["bus_action_rejected"] = True
                             else:
@@ -3663,6 +3684,9 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                             interrupted=bool(sig.get("watchdog")),
                             interruption_kind=("turn_watchdog"
                                                if sig.get("watchdog") else None),
+                            # #1257: only when this bus failure is what failed the turn
+                            bus_refusal=(sig.get("bus_refusal")
+                                         if summary == (sig.get("bus_failure") or {}).get("summary") else None),
                             **_limit_fields(sig, failure_class))
 
     return drive

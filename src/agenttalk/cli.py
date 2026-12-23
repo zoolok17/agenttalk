@@ -1505,6 +1505,7 @@ def _compute_keep_floor(store: Store, cfg: dict, *, keep_count: int,
         retired = set(store.retired_agents())
         withdrawn = {rid for rid, group in groups.items() if any(m.kind == "rescind" for m in group)}
         protected: set[str] = set()
+        protected.update(t.request_id for t in th.pending_operator_questions(store, msgs, now=now))
         for a in active:
             for t in th.derive_threads(msgs, agent=a, cursor=store.cursor(a),
                                        now=now, closed_rids=_closed_rids(store, a),
@@ -10533,20 +10534,7 @@ def _needs_operator_items(store: Store, for_agent: str, now) -> list[dict]:
     with wrapper dead-letter/config-blocked twins coalesced (reviewer-2 F6). Requires a
     resolved for-agent (the caller guards None)."""
     from agenttalk import attention as A
-    msgs = store.valid_messages()
-    opener_meta: dict[str, dict] = {}
-    opener_sender: dict[str, str] = {}
-    for m in msgs:
-        rid = (m.meta or {}).get("request_id")
-        if rid and (m.meta or {}).get("needs_operator") == "true" and rid not in opener_meta:
-            opener_meta[rid] = m.meta or {}
-            opener_sender[rid] = m.sender
-    rows = th.pending_operator_questions(store, msgs, for_agent=for_agent, now=now)
-    pending = [{"request_id": t.request_id, "subject": t.subject,
-                "original_recipient": t.opener_recipient,
-                "sender": opener_sender.get(t.request_id, ""),
-                "age_seconds": t.age_seconds, "meta": opener_meta.get(t.request_id, {})}
-               for t in rows]
+    pending = A.operator_question_rows(store, store.valid_messages(), for_agent, now)
     return A.needs_operator_items(pending)
 
 
@@ -11034,7 +11022,7 @@ def _relay_operator_answer(store, sender: str, roster: list, args) -> int:
         meta.pop(k, None)                            # SCRUB: handler-authoritative audit meta
     result = store.send_operator_answer_atomic(
         actor=sender, request_id=rid, body=body,
-        subject=args.subject, extra_meta=meta)
+        subject=args.subject, extra_meta=meta, question_id=getattr(args, "to_id", None))
     if not result.ok:
         code = result.denial_code or "denied"
         if code == "not_found":
@@ -11058,6 +11046,8 @@ def _relay_operator_answer(store, sender: str, roster: list, args) -> int:
         elif code == "operator_answer_send_rejected":
             sys.stderr.write(f"agenttalk relay operator-answer: send rejected ({result.detail}); "
                              "no answer was sent.\n")
+        elif code == "operator_question_changed":
+            sys.stderr.write(f"agenttalk relay operator-answer: {result.detail}.\n")
         else:
             sys.stderr.write(f"agenttalk relay operator-answer: escalation {rid!r} is not pending "
                              f"({result.detail}) - nothing pending to answer.\n")
@@ -13391,7 +13381,8 @@ def cmd_sync(args: argparse.Namespace) -> int:
     closed = _closed_rids(store, agent)
     rows = th.derive_threads(msgs, agent=agent, cursor=cursor, closed_rids=closed,
                              retired=set(store.retired_agents()))
-    actionable = [t for t in rows if t.state in th.ACTIONABLE_STATES]
+    actionable = [t for t in rows if t.state in th.ACTIONABLE_STATES
+                  or (t.needs_operator and t.operator_state == "pending" and t.role == "responder")]
 
     # Per-thread last terminal decision (review-result / proposal-response).
     by_rid: dict[str, list] = {}
@@ -13416,9 +13407,14 @@ def cmd_sync(args: argparse.Namespace) -> int:
         opener = next((m for m in by_rid.get(t.request_id, []) if m.kind == t.opener_kind
                        and m.sender == t.opener_sender and m.recipient == agent), None)
         is_notice = opener is not None and str((opener.meta or {}).get("dead_letter", "")).lower() == "true"
-        if t.needs_operator and t.operator_state == "pending" and t.state == "owed-inbound" and not is_notice:
-            return (pc.cmd("agenttalk relay operator-answer --to-request {r} --file <answer-file>", r=t.request_id,
-                           lookup=_THREAD_LOOKUP)
+        if t.needs_operator and t.operator_state == "pending" and t.role == "responder" and not is_notice:
+            question = th._open_operator_question(by_rid[t.request_id], agent)
+            command = (pc.cmd("agenttalk relay operator-answer --to-request {r} --to-id {m} --file <answer-file>",
+                              r=t.request_id, m=question.id, lookup=_THREAD_LOOKUP)
+                       if question else
+                       pc.cmd("agenttalk relay operator-answer --to-request {r} --file <answer-file>",
+                              r=t.request_id, lookup=_THREAD_LOOKUP))
+            return (command
                     + "   # OPERATOR INPUT NEEDED — ask your human, then "
                       "replace <answer-file> with the answer file path")
         if t.state == "reply-waiting":
@@ -13434,7 +13430,8 @@ def cmd_sync(args: argparse.Namespace) -> int:
     thread_payload = []
     for t in actionable:
         d = t.to_dict()
-        d["owe"] = _owe.get(t.state, "-")
+        d["owe"] = ("you" if t.needs_operator and t.operator_state == "pending" and t.role == "responder"
+                    else _owe.get(t.state, "-"))
         d["last_decision"] = _last_decision(t.request_id)
         d["hint"] = _hint(t)
         _inject_next(d, t)  # #19 next-owner / next-action hint (CLI-surfaced)
@@ -20662,6 +20659,7 @@ def build_parser() -> argparse.ArgumentParser:
     roa.add_argument("--from", dest="sender", help="Relaying liaison (default: resolved self).")
     roa.add_argument("--to-request", dest="to_request", required=True,
                      help="The pending escalation request_id to answer.")
+    roa.add_argument("--to-id", dest="to_id", help="The message id of the operator question being answered.")
     roa.add_argument("--subject")
     roa.add_argument("-m", "--message", dest="message", help="The operator's answer text.")
     roa.add_argument("--file", help="Read the answer body from a file (`-` = stdin).")

@@ -662,6 +662,27 @@ def _validate_ledger(raw: object) -> dict:
     return raw
 
 
+# #1257: why a bus write was refused, as one fixed text per known kind. Never the command's own output: it can quote
+# what the agent typed (a malformed --meta value comes back word for word), and this text reaches the next prompt.
+REFUSED_WRITE_REASONS = {
+    "unknown_request": "no message addressed to you carries that request id",
+    "unknown_recipient": "that agent is not in the project roster",
+    "empty_body": "the answer was empty",
+    "malformed_meta": "a --meta value was not key=value",
+}
+_REFUSED_WRITE_COMMANDS = frozenset({"reply", "send", "escalate"})
+
+
+def _refused_write_facts(refused: object) -> dict | None:
+    """The only two facts kept about a refused bus write: its verb and its kind, both from fixed lists."""
+    if not isinstance(refused, dict):
+        return None
+    command, kind = refused.get("command"), refused.get("kind")
+    if command not in _REFUSED_WRITE_COMMANDS or kind not in REFUSED_WRITE_REASONS:
+        return None
+    return {"command": command, "kind": kind}
+
+
 class DetectionCommitGate:
     """One wrapper-process view of the detection-grade commit authority."""
 
@@ -4463,6 +4484,11 @@ class DetectionCommitGate:
                         readiness_generation=str(admission.get("readiness_generation")),
                     ),
                 )
+                refused = [
+                    facts for row in admission.get("reservations", {}).values()
+                    if isinstance(row, dict) and row.get("state") == "uncaptured_infra"
+                    and (facts := _refused_write_facts(row.get("refused"))) is not None
+                ]
                 reservation = admission.get("reservations", {}).get(permit.nonce)
                 if (
                     not isinstance(reservation, dict)
@@ -4595,6 +4621,9 @@ class DetectionCommitGate:
             ],
             "body_transport": "structured-write-then-file",
         }
+        if refused:  # the last refused command of this question, for the agent to correct (#1257)
+            reason = REFUSED_WRITE_REASONS[refused[-1]["kind"]]
+            decorated["owed_action"]["previous_attempt_refused"] = {**refused[-1], "reason": reason}
         return decorated
 
     @staticmethod
@@ -4830,7 +4859,14 @@ class DetectionCommitGate:
         action_attempted: bool,
         action_rejected: bool = False,
         action_infra: bool = False,
-    ) -> None:
+        refused: dict | None = None,
+    ) -> bool:
+        """Record one turn's result. True only for a bus write this turn really attempted and that was refused
+        (``refused``: its verb and kind) with nothing saved under this turn's operation number (#1257): there is no
+        operation to retry and nothing that can have landed under that number, so the turn is an ordinary failed turn,
+        and the verb and kind are kept for the next turn's prompt. Any other infrastructure failure keeps the
+        captured-operation handling."""
+        pre_write = False
         with self.store._exclusive_lock(self.path.with_suffix(".lock"), timeout=10.0):
             ledger = self._load()
             admission = ledger["obligations"].get(permit.key_digest)
@@ -4860,6 +4896,10 @@ class DetectionCommitGate:
                     )
                 else:
                     reservation["state"] = "uncaptured_infra"
+                    facts = _refused_write_facts(refused)
+                    pre_write = facts is not None and self._nothing_saved_under(permit.nonce)
+                    if pre_write:
+                        reservation["refused"] = facts
             elif action_rejected:
                 transition = "ACTION_REJECTED"
                 reservation["state"] = "action_rejected"
@@ -4879,6 +4919,53 @@ class DetectionCommitGate:
                     key,
                 )
             self._write(ledger)
+        return pre_write
+
+    def release_unused_dispatch(self, permit: DispatchPermit, *, action_attempted: bool) -> bool:
+        """#1258: set a turn that met the provider's usage limit back to its reservation, so the question can wait and
+        the same reservation is used again: the paid count stays, no new reservation is made, the draft is kept. Only an
+        unused turn of this wrapper: the caller saw no answer in the message log, nothing is saved under the operation
+        number (so nothing of the draft was captured), and no recognised send was attempted (Claude's adapter cannot
+        tell, #1267). Work done in the turn before the limit can repeat after the wait."""
+        if action_attempted:
+            return False
+        with self.store._exclusive_lock(self.path.with_suffix(".lock"), timeout=10.0):
+            ledger = self._load()
+            admission = ledger["obligations"].get(permit.key_digest)
+            row = admission.get("reservations", {}).get(permit.nonce) if isinstance(admission, dict) else None
+            if (
+                not isinstance(row, dict)
+                or admission.get("state") != "open"
+                or row.get("state") != "dispatching"
+                or row.get("dispatch_fence") != self.fence
+                or not self._nothing_saved_under(permit.nonce)
+            ):
+                return False
+            row["state"] = "reserved"
+            for name in ("dispatch_started_at", "dispatch_fence", "dispatch_owner_pid", "operation_intent"):
+                row.pop(name, None)
+            self._append(ledger, "DISPATCH_RELEASED_AT_LIMIT", key_digest=permit.key_digest,
+                         data={"nonce": permit.nonce})
+            self._write(ledger)
+        return True
+
+    def nothing_saved(self, permit: DispatchPermit) -> bool:
+        """#1258: True only on proof that nothing is saved under this turn's operation number (its marker is absent),
+        read under the ledger lock. A present, damaged or unreadable marker, also one whose draft is gone, is False."""
+        with self.store._exclusive_lock(self.path.with_suffix(".lock"), timeout=10.0):
+            return self._nothing_saved_under(permit.nonce)
+
+    def _nothing_saved_under(self, nonce: str) -> bool:
+        """True only if this operation number has no saved operation at all: the store records that marker before it
+        publishes anything under the number (Store.send_operation). A marker that is there, damaged or not, or one that
+        cannot be checked, is not proof: that turn keeps the captured-operation handling."""
+        try:
+            os.lstat(self.store._operation_intent_path(self.agent, nonce))
+        except FileNotFoundError:
+            return True
+        except (OSError, ValueError):
+            return False
+        return False
 
     def mark_unsatisfied_attempt(self, permit: DispatchPermit, *, reason: str) -> None:
         """Classify an attempted operation that could not legally close this obligation."""
