@@ -450,15 +450,19 @@ def _open_operator_question(group: list[Message], actor: str) -> Message | None:
 
 
 def _open_operator_questions(group: list[Message], actor: str) -> Iterator[Message]:
-    """All still-owed questions in the same order used by the relay."""
+    """All still-owed questions in the same order used by the relay.
+
+    The opener counts whatever its kind, as on master: a proposal or review request marked needs_operator by hand is
+    an operator question too, answered by its own message id. Later messages count only as marked questions."""
     group = sorted(group, key=lambda m: m.id)
     opener = next((m for m in group if m.kind in OPENER_KINDS), None)
-    if (opener is None or opener.kind != "question" or not _needs_operator(opener)
+    if (opener is None or not _needs_operator(opener)
             or opener.recipient != actor or opener.sender == actor
             or _find_superseding_rescind(group, opener.sender, opener.id) is not None):
         return
     for question in group:
-        if (question.kind != "question" or not _needs_operator(question)
+        if question is not opener and (
+                question.kind != "question" or not _needs_operator(question)
                 or question.sender != opener.sender or question.recipient != actor):
             continue
         settled = any(
@@ -1021,6 +1025,10 @@ def derive_threads(
             if not legacy_operator and state != "closed-superseded" and rid not in closed_rids:
                 if _open_operator_question(group, responder) is not None:
                     op_state = "pending"
+                elif op_state == "pending" and opener.kind != "question":
+                    # A marked proposal or review request stays owed under its own kind, but its operator question
+                    # was answered (#1256): the pending count agrees with the cards.
+                    op_state = "answered"
 
         threads.append(Thread(
             request_id=rid,
