@@ -2039,3 +2039,35 @@ def test_a_typed_answer_without_that_kind_of_work_is_refused(tmp_path, capsys, k
     capsys.readouterr()
     assert typed_answer(bus, kind) == (2, [])
     assert f"no {kind} under that request_id was sent to carol" in capsys.readouterr().err
+
+
+# Rule 2 (#1145), each typed answer against each other kind of work: Alice sent Carol only that other work
+OTHER_WORK = [(typed, sent) for typed in WORK for sent in WORK if sent != typed]
+
+
+@pytest.mark.parametrize("typed, sent", OTHER_WORK, ids=[f"{WORK[t][1].split()[1]}-to-{s}" for t, s in OTHER_WORK])
+def test_a_typed_answer_to_another_kind_of_work_is_refused_before_it_is_sent(tmp_path, capsys, typed, sent):
+    """The refusal names the answer that fits the work that was sent (the #1018 guidance)."""
+    bus = setup_bus(tmp_path)
+    send_alices(bus, sent)
+    capsys.readouterr()
+    assert typed_answer(bus, typed) == (2, [])
+    error = capsys.readouterr().err
+    assert f"no {typed} under that request_id was sent to carol" in error
+    assert f"--kind {WORK[sent][1].split()[1]}" in error
+
+
+@pytest.mark.parametrize("sent", ["task", "review-request"])  # the dashboard gives a typed answer only to a proposal
+def test_a_dashboard_proposal_answer_to_another_kind_of_work_is_refused_before_it_is_sent(tmp_path, sent):
+    bus = setup_bus(tmp_path)
+    bus.set_role("carol", "lead")
+    send_alices(bus, sent)
+    before = len(bus.valid_messages())
+    intent = bus.write_intent(
+        "reply", {"to_request": RID, "body": "answer", "reply_kind": "proposal-response", "status": "accepted"}
+    )
+    intents.drain_intents(bus, pid=123, max_per_tick=1)
+    stored = bus.read_intent(intent["intent_id"])
+    assert (stored["state"], stored["code"]) == (Store.INTENT_DENIED, "reply_anchor_not_found")
+    assert f"no proposal under request_id '{RID}' was sent to 'carol'" in stored["error"]
+    assert bus.valid_messages()[before:] == []

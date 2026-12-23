@@ -2520,17 +2520,23 @@ def _validate_response_status_with_guidance(kind, meta, *, messages=None, anchor
                 copies = []
             if any(m.kind == "review-request" and m.recipient == sender and m.sender == requester
                    for m in copies if m is not None):
-                pairs = ", ".join(f"--meta status={s} --meta verdict={v}" for s, v in sorted(work_tags.REVIEW_PAIRS))
-                raise ValueError(
-                    f"{exc}\nThis review request needs --kind review-result with one of these pairs: {pairs}. "
-                    "status=approved also needs the typed evidence fields: risk_class, release_blocker, "
-                    "tests_referenced, tests_executed, residual_risk, and evidence or artifacts."
-                ) from None
+                raise ValueError(f"{exc}\n{_review_request_hint()}") from None
         raise ValueError(
             f"{exc}\nA task reply takes status accepted, declined or done. For a review task, "
             "answer --meta status=done --meta verdict=FIX (or GO or HOLD); "
             "for design, build or fix, verdict=done."
         ) from None
+
+
+def _review_request_hint() -> str:
+    from agenttalk import work_tags
+
+    pairs = ", ".join(f"--meta status={s} --meta verdict={v}" for s, v in sorted(work_tags.REVIEW_PAIRS))
+    return (
+        f"This review request needs --kind review-result with one of these pairs: {pairs}. "
+        "status=approved also needs the typed evidence fields: risk_class, release_blocker, "
+        "tests_referenced, tests_executed, residual_risk, and evidence or artifacts."
+    )
 
 
 def _warn_unrecognized_task_verdict(msg):
@@ -14491,10 +14497,15 @@ def _resolve_reply_anchor(
         if anchor:
             return anchor, None
         if (work := th.RESPONSE_TO_OPENER.get(args.kind)) is not None:
-            # a typed answer goes only to the sender of that kind of work (#1145)
+            # a typed answer goes only to the sender of that kind of work (#1145); name the answer that fits other work
+            kinds = [m.kind for m in inbox if (m.meta or {}).get("request_id") == to_request]
+            sent = next((k for k in reversed(kinds) if k in th.RESPONSE_TO_OPENER.values()), None)
+            fits = next((r for r, o in th.RESPONSE_TO_OPENER.items() if o == sent), None)
+            hint = _review_request_hint() if sent == "review-request" else f"This {sent} needs --kind {fits}."
             return None, (
                 f"--to-request {pc.meta_text(to_request)}: no {work} under that request_id was sent to {sender}, "
                 f"so there is nobody to send a {args.kind} to; to answer a question, leave out --kind."
+                + (f" {hint}" if fits else "")
             )
         return None, (
             f"--to-request {pc.meta_text(to_request)}: no validated message addressed to "

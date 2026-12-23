@@ -792,11 +792,9 @@ def reply_anchor(messages: list[Message], agent: str, request_id: str, *, kind: 
     work_opener = None
     if kind in RESPONSE_TO_OPENER:
         # a typed answer belongs to the latest work of its kind, before any count of askers, or to nobody (#1145).
-        # Withdrawn work is answered by its own message, which the reply then refuses: never by another seat's
+        # Withdrawn work is answered by its own message, which the reply then refuses: never by another seat's, and
+        # never by other work of the same seat, which this kind does not answer
         work = [m for m in matches if m.kind == RESPONSE_TO_OPENER[kind]]
-        if not work and len({m.sender for m in matches}) == 1:
-            # one seat wrote: its other work, so that the reply can say which kind answers it; never a question
-            work = [m for m in matches if m.kind in OPENER_KINDS and m.kind != "question"]
         if not work:
             return None
         # the replay starts at that sender's first copy: a repeat before the answer is chatter
