@@ -65,7 +65,8 @@ will be able to pick a specific one or default to the latest.
 
 ## What it guarantees
 
-- **The messages and their publication order are one point in time.** The
+- **The messages and their publication order are one point in time. Stop other writers for a
+  consistent backup.** The
   backup takes the lock `send()` uses (the message publication lock) while it
   clones the store, so messages cannot be published while it runs, and it
   reads the publication order under the same lock. That lock is the only
@@ -91,7 +92,7 @@ will be able to pick a specific one or default to the latest.
   lock the backup holds. A file that agenttalk replaces in one step is whole
   in the snapshot; a file that is appended to or edited in place at that very
   moment can be copied with only part of the change.
-- **Every file's hash in the manifest matches its actual snapshot bytes.**
+- **Every file's hash in the manifest matches its snapshot bytes when it is made.**
   Verified twice: once when the manifest is written, once more as a
   self-check before the backup is published. A hash mismatch raises and
   the backup is discarded (see "Failure behavior" below) rather than
