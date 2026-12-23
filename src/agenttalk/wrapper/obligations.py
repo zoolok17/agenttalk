@@ -3452,6 +3452,18 @@ class DetectionCommitGate:
             landed_evidence_id=replayed.landed_evidence_id,
         )
 
+    def _breaker_holds_operator_questions(self, ledger: dict) -> bool:
+        """#1194: a stopped seat gets no operator question; an entry that is there but unreadable counts as stopped.
+
+        A missing entry means the breaker never tripped for this seat.
+        """
+        if self.agent not in ledger["breakers"]:
+            return False
+        breaker = ledger["breakers"][self.agent]
+        if not isinstance(breaker, dict):
+            return True
+        return breaker.get("tripped") is True or breaker.get("config_blocked") is True
+
     def admit_or_finalize(self, record: dict) -> Resolution:
         observed_policy = self._current_policy()
         eligibility, detail, rid = self._eligibility(
@@ -3557,6 +3569,14 @@ class DetectionCommitGate:
                     return Resolution(
                         ResolverState.INDETERMINATE,
                         "concurrent admission won before no-admission claim",
+                    )
+                # #1194: checked before any claim is written, so a held question leaves the ledger untouched.
+                if detail == OPERATOR_QUESTION_TRACKED and self._breaker_holds_operator_questions(current):
+                    return Resolution(
+                        ResolverState.BLOCKED_COMPLIANCE,
+                        "compliance breaker tripped",
+                        activation_generation=observed_policy.generation,
+                        readiness_generation=observed_policy.generation,
                     )
                 claim = current["no_admission_claims"].get(inbound.id)
                 if isinstance(claim, dict):
@@ -6058,12 +6078,10 @@ class DetectionCommitGate:
                         )
                     # #1194: an operator question skips admission, but a stopped agent still waits for its
                     # stop to clear before it gets one, as it did when operator questions were admitted.
-                    breaker = ledger["breakers"].get(self.agent, {})
                     if (
                         detail == OPERATOR_QUESTION_TRACKED
                         and current_policy.status == ResolverState.ACTIVE
-                        and isinstance(breaker, dict)
-                        and (breaker.get("tripped") is True or breaker.get("config_blocked") is True)
+                        and self._breaker_holds_operator_questions(ledger)
                     ):
                         return Resolution(ResolverState.BLOCKED_COMPLIANCE, "compliance breaker tripped")
                     if resolution.ledger_revision is None:
