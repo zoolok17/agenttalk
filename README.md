@@ -716,6 +716,8 @@ and give each one only the permissions its work needs.
 
    ```powershell
    Start-Process -FilePath agenttalk -WorkingDirectory '<seat-folder>' -WindowStyle Hidden `
+     -RedirectStandardOutput '<seat-folder>\claude-dev.stdout.log' `
+     -RedirectStandardError '<seat-folder>\claude-dev.stderr.log' `
      -ArgumentList '--root','"<project>"','wrap','--for','claude-dev','--cli','claude','--loop','--','claude','--permission-mode','<mode>'
    ```
 
@@ -726,12 +728,13 @@ and give each one only the permissions its work needs.
    On Linux or macOS (bash):
 
    ```bash
-   (cd '<seat-folder>' && nohup agenttalk --root '<project>' wrap --for codex-rev --cli codex --loop -- codex -a never -s workspace-write -c "sandbox_workspace_write.writable_roots=['<project>/.agenttalk']" > /dev/null 2>&1 &)
+   (cd '<seat-folder>' && nohup agenttalk --root '<project>' wrap --for codex-rev --cli codex --loop -- codex -a never -s workspace-write -c "sandbox_workspace_write.writable_roots=['<project>/.agenttalk']" >> codex-rev.log 2>&1 &)
    ```
 
-   This line sends the wrapper's console output nowhere, as the hidden window does on
-   Windows; if you keep it in a file instead, rotate that file, because it grows without
-   limit. A Codex seat whose bus lies outside its own folder must be allowed to write the
+   On Windows, each start empties these logs, so copy them before you start the seat again.
+
+   These examples keep each seat's output in log files; rotate them because they grow
+   without limit. A Codex seat whose bus lies outside its own folder must be allowed to write the
    bus's `.agenttalk` folder, as `writable_roots` does here; otherwise it receives its
    work but cannot reply. Add any other folder the seat must write to the same list.
 

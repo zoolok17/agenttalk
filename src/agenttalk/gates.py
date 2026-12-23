@@ -107,6 +107,9 @@ def write_gate_state(root: Path, state: dict) -> None:
         "gates": state.get("gates") or {},
     }
     _atomic_write_text(gates_path(root), json.dumps(state, indent=2, ensure_ascii=False))
+    from agenttalk.store import mark_work_saved
+
+    mark_work_saved()  # the gate is saved: a lock that cannot be given back now says do not repeat it (#1184)
 
 
 @_serialized_write

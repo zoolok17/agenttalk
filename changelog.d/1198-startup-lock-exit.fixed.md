@@ -1,0 +1,1 @@
+- **Wrapper startup lock failures are recorded.** A busy startup lock now gives a specific exit reason, and a partially acquired lead-loop lease is released when possible. (#1198)

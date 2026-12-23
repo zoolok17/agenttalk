@@ -43,6 +43,7 @@ from agenttalk.store import (
     LEAD_LOOP_LEASE_ENV,
     LEAD_LOOP_REMINDER_AFTER_DEFAULT,
     OPENER_KINDS,
+    LockReleaseError,
     Message,
     RequeueRefused,
     PreparedMessageRefused,
@@ -3412,7 +3413,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
     try:
         return _cmd_gate(args)
     except TimeoutError as exc:
-        sys.stderr.write(f"agenttalk gate: HOLD - concurrent obligation write conflict: {exc}. Retry.\n")
+        sys.stderr.write(f"agenttalk gate: HOLD - could not take the lock: {exc}. Retry when it is free.\n")
         return 3
 
 
@@ -4539,6 +4540,10 @@ def close_na_error(msg: str):
 
 
 def _close_conflict_result(action: str, error: Exception) -> int:
+    if isinstance(error, TimeoutError):
+        sys.stderr.write(f"agenttalk close {action}: HOLD - could not take the lock: {error}. "
+                         "Reload the close and retry when the lock is free.\n")
+        return 3
     sys.stderr.write(
         f"agenttalk close {action}: HOLD - concurrent close update conflict: {error}. "
         "Reload the close and retry.\n")
@@ -5251,7 +5256,7 @@ def cmd_close(args: argparse.Namespace) -> int:
                             store, transaction, actor=actor)
         except (close_mod.CloseConflict, TimeoutError) as e:
             return _close_conflict_result("publish", e)
-        except close_mod.CloseError as e:
+        except (close_mod.CloseError, LockReleaseError) as e:  # a release error says itself what was saved (#1184)
             sys.stderr.write(f"agenttalk close publish: {e}\n")
             return 2
         except (OSError, ValueError) as e:
@@ -15850,7 +15855,7 @@ def _launch_config_blocked_notifier(store, agent: str):
 
 def _handle_launch_config_blocked(store, agent: str, cli_name: str, *,
                                   mode: str, min_interval: float,
-                                  summary: str) -> int:
+                                  summary: str, lifecycle_log=None) -> int:
     from agenttalk import health as health_model
     from .wrapper import loop as wloop
     from .wrapper.health import WrapperHealthWriter
@@ -15863,7 +15868,14 @@ def _handle_launch_config_blocked(store, agent: str, cli_name: str, *,
     health_writer = WrapperHealthWriter(
         store, agent, cli_name, mode=mode, min_interval=min_interval)
     sig = {"error": summary, "config_blocked": True, "config_blocked_text": summary}
-    store.write_config_blocked_hold(agent, summary=summary)
+    try:
+        store.write_config_blocked_hold(agent, summary=summary)
+    except store_mod.LockContention as exc:
+        # #1198: a busy config lock is a start-up lock problem, not a crash; the next start tries again.
+        sys.stderr.write(f"agenttalk wrap: launch config-blocked: {summary}; {exc}\n")
+        if lifecycle_log is not None:
+            lifecycle_log.wrapper_exited(2, reason="startup_lock_busy")
+        return 2
     health_writer.failure(sig, wloop.CLASS_CONFIG_BLOCKED)
     try:
         store.write_heartbeat(agent)
@@ -16241,10 +16253,31 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
         # Thread the RESOLVED heartbeat window into acquire (WP2 residual #3): a
         # duplicate controller must not steal earlier than the supervisor would call
         # the owner stuck - and the steal threshold must match the visibility paths.
-        lease = store.acquire_lead_loop_lease(
-            agent, owner_pid=os.getpid(), ttl_seconds=ttl,
-            wrapper_generation=wrapper_generation,
-            heartbeat_stale_after=timing["heartbeat_stale_after"])
+        startup_lease_id = uuid.uuid4().hex
+        try:
+            lease = store.acquire_lead_loop_lease(
+                agent, owner_pid=os.getpid(), ttl_seconds=ttl, lease_id=startup_lease_id,
+                wrapper_generation=wrapper_generation,
+                heartbeat_stale_after=timing["heartbeat_stale_after"])
+        except (store_mod.LockContention, store_mod.GuardOpenTimeout) as exc:
+            # The lease may have landed before its waiting mirror became busy.
+            owned = False
+            try:
+                if (store.read_lead_loop_lease(agent) or {}).get("lease_id") == startup_lease_id:
+                    with store._lead_loop_lease_lock(agent):
+                        owned = (store.read_lead_loop_lease(agent) or {}).get("lease_id") == startup_lease_id
+                        if owned:
+                            writer = WrapperHealthWriter(store, agent, cli, mode="lead-loop", min_interval=min_interval)
+                            writer.crashed_or_exited(reason_code="startup_lock_busy")
+            except Exception:  # noqa: S110  # nosec B110 - startup health is best effort
+                pass  # Health is best effort and must not prevent lease cleanup.
+            if owned:
+                try:
+                    store.release_lead_loop_lease(agent, lease_id=startup_lease_id)
+                except Exception:  # noqa: S110  # nosec B110 - preserve the original contention
+                    pass  # A dead owner's lease remains recoverable by the next controller.
+            sys.stderr.write(f"agenttalk wrap: {exc}\n")
+            return _wrapper_exit(2, "startup_lock_busy")
         if lease is None:
             existing = store.read_lead_loop_lease(agent) or {}
             store.write_lead_loop_exit(
@@ -16277,17 +16310,26 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
         def heartbeat() -> None:
             # Combined stamp on BOTH the idle stamp and make_drive streaming (WP2 cond 4):
             # renew the lease (hard-fail on loss) THEN refresh the supervisor heartbeat.
-            _renew_or_lost()
+            try:
+                _renew_or_lost()
+            except store_mod.LockContention:
+                pass  # A busy guard defers this renewal, not the heartbeat.
             store.write_heartbeat(agent)
 
-        # the SAME hard ownership check guards every cursor-advance boundary in the loop
-        # (commit on success/control/invalid + dead-letter dispose), so a lost lease can
-        # never advance the cursor / consume a record unguarded (codex WP2 blocker).
-        pre_commit = _renew_or_lost
+        # The same hard ownership check guards every cursor-advance boundary,
+        # so a lost lease cannot consume a record without ownership.
+        def pre_commit() -> None:
+            # A bounded second attempt never lets a cursor advance without renewal.
+            try:
+                _renew_or_lost()
+            except store_mod.LockContention:
+                time.sleep(0.05)
+                _renew_or_lost()
 
-    def _release() -> None:
+    def _release() -> bool:
         if lease_id is not None:
-            store.release_lead_loop_lease(agent, lease_id=lease_id)
+            return store.release_lead_loop_lease(agent, lease_id=lease_id)
+        return True
 
     state = wsession.load_session(store, agent, cli)
     # v0.75.0 runtime fingerprint: reconcile the EFFECTIVE launch (model, effort)
@@ -16403,7 +16445,23 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
         _model_drive = drive
 
         def _lead_loop_drive(record):
-            _renew_or_lost()
+            contended = False
+            while True:
+                try:
+                    _renew_or_lost()
+                    break
+                except store_mod.LockContention:
+                    contended = True
+                    # #154: a lead waiting for its busy lease lock says so, as the loop's own lock waits do
+                    with contextlib.suppress(Exception):
+                        if wrapper_run.is_active_wrapper(store, agent, wrapper_generation):
+                            health_writer.lock_contention(wloop.LOCK_CONTENTION_PHASE_ADMISSION)
+                    store.write_heartbeat(agent)
+                    time.sleep(0.05)
+            if contended:
+                with contextlib.suppress(Exception):
+                    if wrapper_run.is_active_wrapper(store, agent, wrapper_generation):
+                        health_writer.idle()  # the wait is over: clear the contention state
             return _model_drive(record)
         drive = _lead_loop_drive
     save_and_settle(state)   # persist the (possibly minted) id
@@ -16463,7 +16521,10 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
                 return wloop.CadenceResult(ran=False)
             # DUE. Ownership gate first - a lost-lease controller must not sweep/send; a
             # raise propagates out (run_loop -> _wrap_loop_mode handles lease-loss exit).
-            _renew_or_lost()
+            try:
+                _renew_or_lost()
+            except store_mod.LockContention:
+                return wloop.CadenceResult(ran=False)
 
             def _fail(reason: str = "snapshot/sweep failure") -> "wloop.CadenceResult":
                 new, esc = _cad.apply_tick_failure(
@@ -16569,6 +16630,19 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
             **facts,
         )
 
+    one_shot_busy: list[str] = []
+
+    def _one_shot_contention(exc):
+        one_shot_busy[:] = [f"{exc.what or 'store lock'}: {exc}"] if exc is not None else []
+
+    def _record_exit_and_release() -> None:
+        # Best effort before re-raising: neither step may replace the original exception.
+        with contextlib.suppress(BaseException):
+            if wrapper_run.is_active_wrapper(store, agent, wrapper_generation):
+                health_writer.crashed_or_exited(reason_code="wrapper_exited")
+        with contextlib.suppress(BaseException):
+            _release()
+
     try:
         from .wrapper.obligations import DetectionCommitGate
 
@@ -16628,6 +16702,7 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
             on_proof_warning=health_writer.proof_warning,
             on_health_parked=health_writer.parked,  # #58: config-blocked park is visible, not a frozen 'idle'
             on_health_contention=health_writer.lock_contention,  # #154
+            on_one_shot_contention=_one_shot_contention if one_shot_request_id else None,
             on_contention_persisting=_on_contention_persisting,  # #154
             on_runtime_idle=runtime_writer.idle,
             on_idle_poll=_apply_fresh_when_idle,
@@ -16644,6 +16719,9 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
         # if another owner now holds it). NO exit marker -> the supervisor relaunches and
         # the relaunch re-acquires (or HOLDS if the new owner is live). Clean nonzero exit
         # (not a traceback) - the supervisor recovers via the stale heartbeat, not the code.
+        with contextlib.suppress(Exception):  # #154: never leave a busy-lock health behind
+            if wrapper_run.is_active_wrapper(store, agent, wrapper_generation):
+                health_writer.crashed_or_exited(reason_code="managed_lead_loop_lease_lost")
         _release()
         sys.stderr.write(f"agenttalk wrap --lead-loop: {agent!r} lost the mailbox lease "
                          f"(stolen / torn / force-released); exiting for supervisor recovery.\n")
@@ -16655,7 +16733,7 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
         # CRASH / interruption: best-effort release (fast handoff; a SIGKILL skips this
         # but the owner pid is then CONFIRMED-dead -> immediately stealable, D-12). NO
         # exit marker is written -> the supervisor relaunches + the relaunch re-acquires.
-        _release()
+        _record_exit_and_release()
         raise
     finally:
         if journal is not None:
@@ -16667,19 +16745,44 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
         env = _recv_api.poll(store, agent, scoped_request_id=one_shot_request_id)
         sc = env.get("scoped") or {}
         why = ("thread closed/superseded" if (sc.get("closed") or sc.get("superseded"))
+               else f"a lock stayed busy: {one_shot_busy[-1]}" if one_shot_busy and env.get("record")
                else f"no message on request {one_shot_request_id!r} within the one-shot bound")
         sys.stderr.write(f"agenttalk wrap --one-shot: no turn driven ({why}).\n")
         return _wrapper_exit(1, "one_shot_request_not_driven")
     if lead_loop:
         # A CLEAN return from the unbounded continuous lead-loop == a VALID human
-        # release/end (classify_loop_control "stop"): a DELIBERATE stand-down. Release
-        # the lease + record it so the supervisor does NOT relaunch (the v0.39 stand-down
+        # release/end (classify_loop_control "stop"): a DELIBERATE stand-down. Record it
+        # before releasing the lease so the supervisor does NOT relaunch (the v0.39 stand-down
         # sticks until an operator request-restart re-arms - which overrides the HOLD and
         # clears the marker on the confirmed relaunch).
-        _release()
-        store.write_lead_loop_exit(agent, state=store.LEAD_LOOP_EXIT_STOOD_DOWN,
-                                   owner_pid=os.getpid(),
-                                   reason="valid human release/end (deliberate stand-down)")
+        try:
+            store.write_lead_loop_exit(agent, state=store.LEAD_LOOP_EXIT_STOOD_DOWN,
+                                       owner_pid=os.getpid(),
+                                       reason="valid human release/end (deliberate stand-down)")
+        except BaseException:
+            # #154: no stand-down marker, so this exit is a crash: health must not keep saying idle.
+            _record_exit_and_release()
+            raise
+        # Publish the old owner's stop before releasing the lease to its replacement.
+        with contextlib.suppress(BaseException):
+            if wrapper_run.is_active_wrapper(store, agent, wrapper_generation):
+                health_writer.crashed_or_exited(reason_code="managed_lead_loop_stood_down")
+        try:
+            released = _release()
+        except store_mod.LockContention:
+            with contextlib.suppress(BaseException):
+                if wrapper_run.is_active_wrapper(store, agent, wrapper_generation):
+                    health_writer.crashed_or_exited(reason_code="lead_loop_lease_release_contended")
+            sys.stderr.write(f"agenttalk wrap --lead-loop: {agent!r} stood down, but its lease lock is busy.\n")
+        except Exception:
+            with contextlib.suppress(BaseException):
+                if wrapper_run.is_active_wrapper(store, agent, wrapper_generation):
+                    health_writer.crashed_or_exited(reason_code="lead_loop_lease_release_failed")
+            raise
+        else:
+            with contextlib.suppress(BaseException):
+                if not released and wrapper_run.is_active_wrapper(store, agent, wrapper_generation):
+                    health_writer.crashed_or_exited(reason_code="lead_loop_lease_release_failed")
         return _wrapper_exit(
             _LEAD_LOOP_STOOD_DOWN_EXIT,
             "managed_lead_loop_stood_down",
@@ -17090,8 +17193,7 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
                     args.cli,
                     mode=mode,
                     min_interval=args.min_interval,
-                    summary=summary,
-                )
+                    summary=summary, lifecycle_log=lifecycle_log)
             try:
                 front_token = read_secret_file(default_front_token_path())
             except GatewayConfigError as exc:
@@ -17117,7 +17219,8 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
         mode = ("lead-loop" if lead_loop else "wrapper-one-shot" if args.one_shot else
                 "wrapper-loop" if getattr(args, "loop", False) else "wrapper")
         return _handle_launch_config_blocked(
-            store, agent, args.cli, mode=mode, min_interval=args.min_interval, summary=str(exc))
+            store, agent, args.cli, mode=mode, min_interval=args.min_interval, summary=str(exc),
+            lifecycle_log=lifecycle_log)
     child_env["AGENTTALK_RUNTIME_MODE"] = runtime_mode
     if backend_profile == "ovh-qwen":
         Path(child_env["CLAUDE_CONFIG_DIR"]).mkdir(parents=True, exist_ok=True)
@@ -17132,8 +17235,14 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
         )
         return _handle_launch_config_blocked(
             store, agent, args.cli, mode=mode, min_interval=args.min_interval,
-            summary=launch.blocked)
-    store.clear_config_blocked_hold(agent)
+            summary=launch.blocked, lifecycle_log=lifecycle_log)
+    try:
+        store.clear_config_blocked_hold(agent)
+    except store_mod.LockContention as exc:
+        sys.stderr.write(f"agenttalk wrap: {exc}\n")
+        if lifecycle_log is not None:
+            lifecycle_log.wrapper_exited(2, reason="startup_lock_busy")
+        return 2
     argv = launch.argv
     if launch_cwd != store.root:
         os.chdir(launch_cwd)
@@ -17222,7 +17331,7 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
                 sys.stderr.write(f"agenttalk wrap: {summary}\n")
                 return _handle_launch_config_blocked(
                     store, agent, args.cli, mode=whb_mode,
-                    min_interval=args.min_interval, summary=summary)
+                    min_interval=args.min_interval, summary=summary, lifecycle_log=lifecycle_log)
         # #202 D2: interruption-aware redelivery knobs. A present-but-corrupt value
         # refuses visibly through the launch config-blocked path (never silently
         # clamped) - same discipline as work_heartbeat above.
@@ -17234,7 +17343,7 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
             sys.stderr.write(f"agenttalk wrap: {summary}\n")
             return _handle_launch_config_blocked(
                 store, agent, args.cli, mode=whb_mode,
-                min_interval=args.min_interval, summary=summary)
+                min_interval=args.min_interval, summary=summary, lifecycle_log=lifecycle_log)
         # #202 D2 launch validation (rev 3): the chunked backoff stamps once per
         # heartbeat_interval slice, keeping heartbeat age <= heartbeat_interval no
         # matter how long the total backoff - so the ONE load-bearing invariant is
@@ -17251,7 +17360,7 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
             sys.stderr.write(f"agenttalk wrap: {summary}\n")
             return _handle_launch_config_blocked(
                 store, agent, args.cli, mode=whb_mode,
-                min_interval=args.min_interval, summary=summary)
+                min_interval=args.min_interval, summary=summary, lifecycle_log=lifecycle_log)
         # #wrapper-reply-channels increment B: per-agent -> global -> per-CLI
         # default, same precedence chain as the dead-letter caps above.
         reply_shell = _sup.resolve_reply_shell(sup_cfg, cfg_agent, cli=args.cli)
