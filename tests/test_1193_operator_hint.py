@@ -121,3 +121,59 @@ def test_wrapper_notice_printed_answer_command_works(tmp_path, capsys, notice, s
         m.sender == "lead" and (m.meta or {}).get("request_id") == incoming["request_id"]
         for m in store.messages_for("worker")
     )
+
+
+def two_operator_questions(tmp_path):
+    store = Store(tmp_path)
+    store.init(["worker", "liaison"])
+    store.set_operator_facing("liaison")
+    meta = {"request_id": "esc-two", "needs_operator": "true"}
+    one = store.send(sender="worker", recipient="liaison", kind="question", body="Which colour?", meta=dict(meta))
+    two = store.send(sender="worker", recipient="liaison", kind="question", body="Delete file?", meta=dict(meta))
+    return store, one, two
+
+
+def open_question_ids(store):
+    from agenttalk import threads as th
+
+    messages = th.group_messages_by_request_id(store.valid_messages()).get("esc-two", [])
+    return {q.id for q in th._open_operator_questions(messages, "liaison")}
+
+
+def printed_relay_args(prompt, answer_file):
+    line = next(line for line in prompt.splitlines() if "-m agenttalk relay operator-answer" in line)
+    args = shlex.split(line.split("-m agenttalk ", 1)[1])
+    index = args.index("-m")
+    args[index : index + 2] = ["--file", str(answer_file)]
+    return args
+
+
+@pytest.mark.parametrize("first_answered", [False, True])
+def test_wrapped_prompt_answer_links_to_its_own_question(tmp_path, capsys, first_answered):
+    store, one, two = two_operator_questions(tmp_path)
+    answer_file = tmp_path / "answer.txt"
+    if first_answered:
+        answer_file.write_text("blue", encoding="utf-8")
+        relay = ["relay", "operator-answer", "--from", "liaison", "--to-request", "esc-two", "--to-id", one.id]
+        assert cli.main(["--root", str(tmp_path), *relay, "--file", str(answer_file), "--quiet"]) == 0
+    assert open_question_ids(store) == ({two.id} if first_answered else {one.id, two.id})
+    record = next(r for r in recv_api.records(store, "liaison") if r["id"] == two.id)
+    args = printed_relay_args(assemble_turn_prompt(record, rules="", seat="liaison"), answer_file)
+    answer_file.write_text("yes", encoding="utf-8")
+    assert cli.main(["--root", str(tmp_path), *args, "--quiet"]) == 0
+    capsys.readouterr()
+    answer = store.valid_messages()[-1]
+    assert answer.meta["operator_answer"] == "true"
+    assert answer.meta["in_reply_to"] == two.id
+    assert open_question_ids(store) == (set() if first_answered else {one.id})
+    assert "--to-id" in args and args[args.index("--to-id") + 1] == two.id
+
+
+def test_wrapped_prompt_gives_no_relay_command_for_an_unsafe_question_id(tmp_path):
+    store, _, two = two_operator_questions(tmp_path)
+    record = next(r for r in recv_api.records(store, "liaison") if r["id"] == two.id)
+    record["id"] = "20261223-000000-000000-x; rm -rf ."
+    prompt = assemble_turn_prompt(record, rules="", seat="liaison")
+    assert "== HOW TO ANSWER THIS OPERATOR QUESTION ==" in prompt
+    assert "-m agenttalk relay operator-answer" not in prompt
+    assert "No ready command is shown because the request id, question id or seat is not a plain token." in prompt
