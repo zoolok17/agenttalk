@@ -1179,9 +1179,10 @@ def derive_threads(
         # explicit ack --to-request override, up to its boundary: a question asked after it waits again, as for a
         # group question (#1145)
         border = closed_rids.get(rid) if isinstance(closed_rids, dict) else None
-        if rid in closed_rids and not (isinstance(border, str) and any(
-                m.kind == "question" and m.sender == requester and m.recipient == agent and m.id > border
-                for m in group)):
+        held = rid in closed_rids and not (isinstance(border, str) and any(
+            m.kind == "question" and m.sender == requester and m.recipient == agent and m.id > border
+            for m in group))
+        if held:
             state = "closed"
 
         # Supersession (D2) outranks every DERIVED state above, including
@@ -1191,14 +1192,15 @@ def derive_threads(
         # must not act. A re-ask on a superseded rid does NOT reopen — a
         # fresh exchange needs a new request_id, the same contract as
         # manual ack closure. The one thing it does NOT relabel is an
-        # explicit per-agent ack (`rid in closed_rids`): the agent
+        # explicit per-agent ack that still holds (`held`): the agent
         # already handled the thread and existing closure paths stay
-        # untouched. The barrier is unaffected — `check --to-request`
+        # untouched. A row a later question reopened is judged like any
+        # open row (#1145). The barrier is unaffected — `check --to-request`
         # computes supersession from the log, not from view labels.
         # A task broadcast is rescinded as one request (#1042): anchored to its first copy, as the sender's row and
         # the lead's result are, so a copy delivered later (by --resume) is superseded too.
         superseding = _find_superseding_rescind(group, requester, copies[0].id if copies else opener.id)
-        if superseding is not None and rid not in closed_rids:
+        if superseding is not None and not held:
             state = "closed-superseded"
 
         # A task broadcast member's last activity is its own (#1042): its copy and its exchange with the sender, as

@@ -4,6 +4,8 @@ One seat waits for an answer from you under the number: the answer goes to it. S
 ready ``--to-id`` command is shown for each of them. Nobody waits: as before.
 """
 
+from contextlib import suppress
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import random
@@ -13,8 +15,9 @@ import shutil
 
 import pytest
 
-from agenttalk import cli, intents, threads, web
-from agenttalk.store import CONTROL_KINDS, OPENER_KINDS, Store
+from agenttalk import cli, coordination_stall, deadman, doctor, intents, lead_loop_cadence, threads, web
+from agenttalk.store import CONTROL_KINDS, OPENER_KINDS, RescindedResponseRefused, Store
+from agenttalk.wrapper import recv_api
 
 RID = "q-1145"
 SEATS = ["alice", "bob", "carol", "dave"]
@@ -383,6 +386,79 @@ def master_reply_anchor(messages, agent, request_id):
     return anchor or fallback
 
 
+# Bob asks Carol, Carol closes the number by hand, and Bob withdraws it (``rescind``). On master b69e3f10 (round 20,
+# measured in throwaway stores) none of these shows Bob as waiting or prints a command to answer him, ``check`` says 3
+# (withdrawn), and an answer by number goes to the receiver below. Bob asking again after his withdrawal is refused by
+# the bus (exit 3) on master and head alike.
+RESCIND_CLOSE = {
+    "re-asked after the close, then withdrawn": (["bob", "close", "bob", "rescind"], "bob"),
+    "withdrawn before the close": (["bob", "rescind", "close"], "bob"),
+    "re-asked, withdrawn, re-asked again": (["bob", "close", "bob", "rescind", "bob"], "bob"),
+    "withdrawn after the close, then asked again": (["bob", "close", "rescind", "bob"], "bob"),
+    # Alice's own question after the close waits (round 19); master kept it closed, and sent the answer to her too
+    "Alice asks after Bob withdrew": (["bob", "close", "bob", "rescind", "alice"], "alice"),
+}
+
+
+def withdrawn_story(bus, steps):
+    for step in steps:
+        if step == "close":
+            assert run(bus, "ack", "--for", "carol", "--to-request", RID) == 0
+        elif step == "rescind":
+            assert run(bus, "rescind", "--from", "bob", "--to-request", RID, "-m", "withdrawn") == 0
+        elif step == "bob" and any(m.kind == "rescind" for m in bus.valid_messages()):
+            assert run(bus, "send", "--from", "bob", "--to", "carol", "--kind", "question", "--meta",
+                       f"request_id={RID}", "-m", "?") == 3
+        else:
+            ask(bus, step)
+
+
+@pytest.mark.parametrize("steps, receiver", RESCIND_CLOSE.values(), ids=RESCIND_CLOSE)
+def test_a_withdrawn_request_stays_withdrawn_after_a_close_by_hand(tmp_path, capsys, steps, receiver):
+    """Codex reviewer, round 19: the question after the close reopened Bob's row, and the close then hid his
+    withdrawal, so sync printed a ready answer to a request Bob had withdrawn."""
+    bus = setup(tmp_path)
+    withdrawn_story(bus, steps)
+    assert run(bus, "ack", "--for", "carol") == 0
+    capsys.readouterr()
+    assert run(bus, "sync", "--for", "carol", "--json") == 0
+    rows = [t for t in json.loads(capsys.readouterr().out)["threads"] if t["request_id"] == RID]
+    assert run(bus, "sync", "--for", "carol") == 0
+    text = capsys.readouterr().out
+    bob = [m.id for m in bus.valid_messages() if m.sender == "bob"]
+    assert [(t["peer"], t["state"]) for t in rows] == ([] if receiver == "bob" else [("alice", "owed-inbound")])
+    assert not any(i in (t["hint"] or "") for t in rows for i in bob)
+    assert not any(f"--to-id {i}" in text for i in bob)
+    assert run(bus, "check", "--for", "carol", "--to-request", RID) == 3
+    master = master_reply_anchor(bus.valid_messages(), "carol", RID)
+    assert plain_answer(bus, capsys)[:2] == (0, [(receiver, master.id)])
+
+
+# Each reader builds the close map with its boundary and reads the rows' states. (The doctor's stale-task check reads
+# only tasks the seat gave itself: a question to that seat, which is what reopens a row, never reaches it.)
+CLOSE_READERS = {
+    # an answer owed for over a second is an alarm (a broken setup is an error, never "ok")
+    "deadman": lambda bus, later: deadman.check(bus, threshold_seconds=1, now=later)[1]["status"] != "ok",
+    # a lead without a heartbeat is warned about only while it has open work
+    "doctor": lambda bus, later: doctor._check_lead_unarmed(bus),
+    "lead_loop_cadence": lambda bus, later: lead_loop_cadence.build_cadence_snapshot(
+        bus, "carol", now_epoch=later.timestamp())["threads"],
+    # the wrapper stops waiting on a withdrawn request: (closed, withdrawn)
+    "recv_api": lambda bus, later: recv_api._terminal_state(bus, "carol", RID) != (True, True),
+    "coordination_stall": lambda bus, later: coordination_stall._row_for(
+        coordination_stall._thread_rows(bus, bus.valid_messages(), "carol", later), RID).state != "closed-superseded",
+}
+
+
+@pytest.mark.parametrize("open_work", CLOSE_READERS.values(), ids=CLOSE_READERS)
+def test_the_other_readers_of_closes_do_not_count_a_withdrawn_reopened_request(tmp_path, open_work):
+    bus = setup(tmp_path)
+    bus.set_role("carol", "lead")
+    withdrawn_story(bus, ["bob", "close", "bob", "rescind"])
+    assert run(bus, "ack", "--for", "carol") == 0
+    assert not open_work(bus, datetime.now(timezone.utc) + timedelta(hours=1))
+
+
 def test_every_dashboard_list_that_knows_the_asker_sends_its_question():
     js = (Path(cli.__file__).parent / "web_static" / "console.js").read_text(encoding="utf-8")
     assert js.count("openThread(t.request_id, t.question_id)") == 2  # the active threads and the conversation list
@@ -393,25 +469,31 @@ def test_every_dashboard_list_that_knows_the_asker_sends_its_question():
 
 
 def random_history(bus, rng):
-    """Questions direct and to the group, asked again; work both ways; details and notes back; answers by id; and
-    closes by hand (``ack --to-request``)."""
+    """Questions direct and to the group, asked again; work both ways; details and notes back; answers by id; closes
+    by hand (``ack --to-request``); and requests withdrawn (``rescind``)."""
     others = ["alice", "bob", "dave"]
-    steps = ["ask", "ask", "group", "work", "own review", "own task", "details", "note", "answer", "close"]
+    steps = ["ask", "ask", "group", "work", "own review", "own task", "details", "note", "answer", "close", "withdraw"]
+    refused = suppress(RescindedResponseRefused)  # the bus refuses new work under a number its sender withdrew
     for _ in range(rng.randint(1, 7)):
         seat, step = rng.choice(others), rng.choice(steps)
         mine = [m for m in bus.valid_messages() if m.recipient == "carol"]
         given = [m for m in bus.valid_messages() if m.sender == "carol" and m.kind in ("task", "review-request")]
         if step == "ask":
-            ask(bus, seat)
+            with refused:
+                ask(bus, seat)
+        elif step == "withdraw":
+            run(bus, "rescind", "--from", seat, "--to-request", RID, "-m", "withdrawn")
         elif step == "group":
             run(bus, "broadcast", "--from", seat, "--all", "--kind", "question", "--meta", f"request_id={RID}",
                 "-m", "q", "--quiet")
         elif step == "work":
-            bus.send(sender=seat, recipient="carol", kind=rng.choice(["task", "review-request"]), body="w",
-                     meta={"request_id": RID})
+            with refused:
+                bus.send(sender=seat, recipient="carol", kind=rng.choice(["task", "review-request"]), body="w",
+                         meta={"request_id": RID})
         elif step in ("own review", "own task"):
             kind = "task" if step == "own task" else "review-request"
-            bus.send(sender="carol", recipient=seat, kind=kind, body="w", meta={"request_id": RID})
+            with refused:
+                bus.send(sender="carol", recipient=seat, kind=kind, body="w", meta={"request_id": RID})
         elif step == "close":
             run(bus, "ack", "--for", "carol", "--to-request", RID)
         elif step in ("details", "note") and given:
