@@ -2,7 +2,7 @@
 
 This page lists agenttalk's features in plain words: what it does today (Part 1) and what the team plans to build (Part 2). The [roadmap](https://github.com/zoolok17/agenttalk/blob/master/docs/ROADMAP.md) holds the detail: the order of the work, who builds it, and why.
 
-**Which version this describes.** Everything in Part 1 is in release 0.106.0, from 2026-11-27. Release 0.107.0, from 2026-12-11, also adds a first-team wizard (your assistant sets up a first team with you in one guided conversation), a first project profile with the skills that point to it, a warning for a `waiting_on` value that matches no live request, and a separate thread for each seat that receives a task broadcast, which this page does not describe yet. Release 0.108.0, from 2026-12-24, also adds a project setup wizard (your assistant writes a short map of your project, which you confirm, and for an empty folder it can write a small Java starter), and lets a continuously running Codex assistant that is out of allowance wait instead of losing its tasks (not for a message it is required to answer); this page does not describe those yet either. The [change log](https://github.com/zoolok17/agenttalk/blob/master/CHANGELOG.md) lists every change.
+**Which version this describes.** Part 1 describes release 0.108.0, from 2026-12-24; the [change log](https://github.com/zoolok17/agenttalk/blob/master/CHANGELOG.md) lists every change.
 
 **Words used on this page.**
 - A **seat** is one AI assistant with its own name on the team, for example a Claude Code or a Codex assistant.
@@ -25,23 +25,23 @@ This page lists agenttalk's features in plain words: what it does today (Part 1)
 
 ### Assistants talking to each other
 
-- **Hand work to another assistant and get the answer back.** One assistant sends a message; the other picks it up, does the work and replies on the same thread. This replaces copying text from one chat window into another.
+- **Hand work to another assistant and get the answer back.** One assistant sends a message; the other picks it up, does the work and replies on the same thread. This replaces copying text from one chat window into another. When many assistants send at once, a send waits for its turn, normally for at most about a minute for each busy lock (a marker that makes others wait); if it still gives up, it says so, and you send it again.
   Start with: `agenttalk send` and `agenttalk reply`, or the `/agenttalk.handoff` skill, which waits for the answer.
   Details: [user manual, section 5](https://github.com/zoolok17/agenttalk/blob/master/docs/USER-MANUAL.md#5-bus-basics-send-reply-threads-sync-and-status).
-- **Work orders that must be answered.** The lead can send a work order that the receiving assistant must either do or decline in writing. The order stays open until a reply says it is done or declined. Only the team's lead, or the assistant the operator talks to, may send one. Before it stores an order, `agenttalk task` prints advisory warnings. For a design, build or fix order it warns when no answered challenge was recorded before it and no exemption from the fixed list is named (a listed exemption is fine), or when the order names an exemption outside the list. Separately, for any order that names a work item, it warns when the work has used its agreed time or two fix rounds and this order carries no decision (`narrow`, `stop` or `continue`) with a reason; a decision on an earlier order does not cover the next one. Nothing is refused and delivery does not change.
+- **Work orders that must be answered.** The lead can send a work order that the receiving assistant must either do or decline in writing. The order stays open until a reply says it is done or declined. Give new work a new request number: agenttalk refuses a send that could never be answered, for example one that reuses the number of a request you withdrew. Only the team's lead, or the assistant the operator talks to, may send one. Before it stores an order, `agenttalk task` prints advisory warnings. For a design, build or fix order it warns when no answered challenge was recorded before it and no exemption from the fixed list is named (a listed exemption is fine), or when the order names an exemption outside the list. Separately, for any order that names a work item, it warns when the work has used its agreed time or two fix rounds and this order carries no decision (`narrow`, `stop` or `continue`) with a reason; a decision on an earlier order does not cover the next one. Nothing is refused and delivery does not change.
   Start with: `agenttalk task`.
   Details: [roles, skills and procedures](https://github.com/zoolok17/agenttalk/blob/master/docs/ROLES-SKILLS-PROCEDURES.md).
 - **Proposals and second opinions.** An assistant can propose a concrete plan and get back "accepted", "rejected" or a counter-proposal. It can also ask another assistant to attack its draft answer before it answers you.
   Start with: `agenttalk propose`, or the `/agenttalk.propose` and `/agenttalk.consult` skills.
   Details: [new-user manual, proposals and consults](https://github.com/zoolok17/agenttalk/blob/master/docs/AGENTTALK-NEW-USER-MANUAL.md#proposals-and-consults).
-- **One message to a whole group.** Send the same message to every member of a group or a role, or to everyone. Each member gets its own copy, and a send that stopped halfway can be finished later.
+- **One message to a whole group.** Send the same message to every member of a group or a role, or to everyone. Each member gets its own copy, and a send that stopped halfway can be finished later. A task sent this way gives each member its own thread, which only that member's answer closes, and a replacement for it reaches every member.
   Start with: `agenttalk broadcast`.
   Details: [new-user manual, broadcast](https://github.com/zoolok17/agenttalk/blob/master/docs/AGENTTALK-NEW-USER-MANUAL.md#broadcast).
-- **See who owes whom.** List every open request from one assistant's point of view, with whether the other side has answered yet. After a restart, a short digest shows an assistant what it still owes and what is owed to it.
+- **See who owes whom.** List every open request from one assistant's point of view, with whether the other side has answered yet. After a restart, a short digest shows an assistant what it still owes and what is owed to it. A message can name requests on which its sender expects a later decision (`waiting_on`); if agenttalk cannot find one of them among the open requests, the message is still sent, with a warning.
   Start with: `agenttalk threads` and `agenttalk sync`.
   Details: [user manual, section 5](https://github.com/zoolok17/agenttalk/blob/master/docs/USER-MANUAL.md#5-bus-basics-send-reply-threads-sync-and-status).
-- **Read your messages.** Show the messages waiting for one assistant. By default they stay unread, so you can look again; one option marks them as read up to the last one shown. You can also show only a number of them, or only those after a given message.
-  Start with: `agenttalk recv`.
+- **Read your messages.** Show the messages waiting for one assistant. By default they stay unread, so you can look again; one option marks them as read up to the last one shown. You can also show only a number of them, or only those after a given message. When you mark messages as read and the output goes to a file or another program, agenttalk also says how many it marked, which were the first and last, and how to read them again. Marking one message as read by its ID refuses an ID that does not belong to an unread message to you, instead of losing your place.
+  Start with: `agenttalk recv`; `agenttalk recv --ack` also marks as read.
   Details: [user manual, section 5](https://github.com/zoolok17/agenttalk/blob/master/docs/USER-MANUAL.md#5-bus-basics-send-reply-threads-sync-and-status).
 - **Wait for a reply, with a time limit.** Stop and wait until a message arrives for you, or until the time is up: two minutes unless you say otherwise, or no limit at all. You can wait for the answer to one particular request, or for one kind of message.
   Start with: `agenttalk wait`.
@@ -76,7 +76,7 @@ This page lists agenttalk's features in plain words: what it does today (Part 1)
 - **Ask whether work should be done at all.** Before large work starts, an independent assistant checks whether it is needed and answers with one of: proceed, reshape, probe, replace, defer, stop or unassessed.
   Start with: the `/agenttalk.challenge` skill.
   Details: [roles, skills and procedures](https://github.com/zoolok17/agenttalk/blob/master/docs/ROLES-SKILLS-PROCEDURES.md).
-- **A check before any risky step.** Before merging, releasing or deleting, an assistant asks whether its request is still current. The check says stop when the request was withdrawn, when it was sent before the team's latest reset point (an epoch barrier), when message history is unreadable or invalid, or when a named check (a gate) says HOLD.
+- **A check before any risky step.** Before merging, releasing or deleting, an assistant asks whether its request is still current. The check says stop when the request was withdrawn, when it was sent before the team's latest reset point (an epoch barrier), when message history is unreadable or invalid (it names the damaged file), or when a named check (a gate) says HOLD. A task answer or review result that arrives after its request was withdrawn is refused, and nothing is stored.
   Start with: `agenttalk check --epoch --gates`. To withdraw a request: `agenttalk rescind`. To set a reset point: `agenttalk barrier bump`. To record a check: `agenttalk gate set`.
   Details: [user manual, section 10](https://github.com/zoolok17/agenttalk/blob/master/docs/USER-MANUAL.md#10-assurance-gates-reviews-and-release-use).
 - **One verdict for a release.** Bring the checks, the reviewers' answers and any open objections together into one HOLD or GO for one fixed version, and publish it. The verdict advises; it does not release anything by itself.
@@ -94,24 +94,30 @@ This page lists agenttalk's features in plain words: what it does today (Part 1)
 
 ### Running assistants without a person watching
 
-- **Assistants that work through their messages unattended.** The wrapper hands an assistant (Claude Code or Codex) one incoming message per turn. It keeps the assistant's conversation between turns where it can, and starts a fresh one when it cannot. A Claude assistant in a strict permission mode is told the full path of the program to run, and the wrapper prints the allow rule the team can add, so such an assistant can still reply by command.
+- **Assistants that work through their messages unattended.** The wrapper hands an assistant (Claude Code or Codex) one incoming message per turn. It keeps the assistant's conversation between turns where it can, and starts a fresh one when it cannot. A Claude assistant in a strict permission mode is told the full path of the program to run, and the wrapper prints the allow rule the team can add, so such an assistant can still reply by command. The installed wrapper and supervisor run agenttalk in Python's isolated mode, so a file named `agenttalk` in your project does not take the place of the installed program.
   Start with: `agenttalk wrap --loop`.
   Details: [README, run a team unattended](https://github.com/zoolok17/agenttalk/blob/master/README.md#run-a-team-unattended).
-- **Waiting out a usage limit.** When a Claude assistant has used up its allowance, the wrapper keeps the message at the front of the queue instead of trying again and again and then losing it. It tries again at the reset time Claude gave; when no time is known, it waits until the assistant is restarted.
+- **Waiting out a usage limit.** When a Claude or Codex assistant has used up its allowance, the wrapper keeps the message at the front of the queue instead of trying again and again and then losing it. For Claude it tries again at the reset time Claude gave; when no time is known, it waits until the assistant is restarted. For Codex it tries again after 15 minutes, then after 30, then every 60, and a restart does not make it try sooner. Assistants started for one job only, and messages that the team's rules require an answer to, do not wait this way.
   Start with: nothing to do; it is on by default. `agenttalk status` shows a parked assistant.
-  Details: [README, the usage-limit park](https://github.com/zoolok17/agenttalk/blob/master/README.md#when-a-claude-seat-runs-out-of-its-allowance-the-usage-limit-park).
+  Details: [README, the usage-limit park](https://github.com/zoolok17/agenttalk/blob/master/README.md#when-a-claude-seat-runs-out-of-its-allowance-the-usage-limit-park) and [the cool-down](https://github.com/zoolok17/agenttalk/blob/master/README.md#when-the-ai-provider-is-overloaded-or-throttling-the-cool-down).
 - **Waiting out a busy AI company.** When the AI company answers "too busy" or slows the assistant down, the wrapper keeps the message, tries again after 15 minutes, then after 30, then every 60 minutes, and says so.
   Start with: nothing to do; it is on by default.
   Details: [README, the cool-down](https://github.com/zoolok17/agenttalk/blob/master/README.md#when-the-ai-provider-is-overloaded-or-throttling-the-cool-down).
 - **Messages that keep failing are set aside.** A message that makes the assistant fail again and again is moved out of the way, so it does not block the rest. A person can read it, send it again or mark it handled. A set-aside message can no longer be sent again twice by accident: repeating it is refused unless the person adds `--again` and a reason, which are recorded. A reply that the wrapper refused to publish is kept the same way.
   Start with: `agenttalk dead-letter list` and `agenttalk reply-refusal list`.
   Details: [new-user manual, section 15](https://github.com/zoolok17/agenttalk/blob/master/docs/AGENTTALK-NEW-USER-MANUAL.md#15-recovery-and-troubleshooting).
+- **Unfinished answers are handled with care.** An answer that was written but not sent is offered to the assistant again only if its request still waits for an answer and agenttalk can show that a turn which ended safely wrote exactly that text. Otherwise the lead is told that such a file exists. A finished answer to an older task that was never sent is brought to a continuously running assistant's attention on a later turn.
+  Start with: nothing to do; the wrapper does it.
+  Details: [change log, releases 0.107.0 and 0.108.0](https://github.com/zoolok17/agenttalk/blob/master/CHANGELOG.md#01080---2026-12-24).
 - **Finding its place after a restart.** Save what an assistant was working on (its open threads, the state of its code and how full its conversation was) before its conversation is trimmed, and show it to the assistant again afterwards.
   Start with: `agenttalk checkpoint save` and `agenttalk checkpoint resume`.
   Details: [README, a restarted assistant can carry on](https://github.com/zoolok17/agenttalk/blob/master/README.md#what-it-does-well-that-you-might-not-guess).
 - **A fresh conversation on request.** Ask an assistant's wrapper to start the next turn in a new conversation, for example when the old one has grown so long that every turn is slow or costly. Nothing is stopped.
   Start with: `agenttalk session fresh`.
   Details: [README, command reference](https://github.com/zoolok17/agenttalk/blob/master/README.md#command-reference-by-category).
+- **Stopping one seat through your lead.** You tell the lead to stop a seat and why; the lead passes your decision on, and the seat stops by itself when it reads it. agenttalk cannot yet confirm that the program has ended, so make sure of that before you start the seat again.
+  Start with: ask your lead. The command it uses is `agenttalk release` with `--relay-human` and your reason.
+  Details: [lead setup brief, stopping one seat](https://github.com/zoolok17/agenttalk/blob/master/docs/LEAD-SETUP-BRIEF.md#w11-stopping-one-seat).
 - **Restarts after a crash (Windows only today).** An optional watcher, the supervisor, restarts an assistant after a crash, an outage or a stuck turn, and can restart one on request. It needs Windows and PowerShell 7. If Windows cannot list the running programs, its commands stop and name the failing call instead of carrying on.
   Start with: `agenttalk supervise --init`, and `agenttalk request-restart` to restart one assistant.
   Details: [supervisor tutorial](https://github.com/zoolok17/agenttalk/blob/master/docs/supervisor-tutorial.md).
@@ -130,7 +136,7 @@ This page lists agenttalk's features in plain words: what it does today (Part 1)
 
 ### Separate work folders and cleanup
 
-- **A separate working folder for each piece of work (a lane).** Give one piece of work its own branch and its own folder (a git worktree), limited to the areas of the code it may change. Before delivery, a check says HOLD or GO; delivery records the evidence. A lane held after a change of the code areas or a reset point can have its stamps refreshed with `agenttalk lane restamp`, which keeps its folder and branch and records why; it approves nothing, and the check still decides. On Windows, when a Git write runs out of time, agenttalk tries to stop Git and the programs it started, and says so only once it has confirmed that nothing is left. If it cannot confirm that, it warns that a program may still be running and that you should wait before retrying or cleaning up.
+- **A separate working folder for each piece of work (a lane).** Give one piece of work its own branch and its own folder (a git worktree), limited to the areas of the code it may change. Before delivery, a check says HOLD or GO; delivery records the evidence. The check also refuses a folder in which Git has been told to hide changes. Lane commands stop when a Git setting in the terminal points Git at another repository, as happens inside a Git hook. A lane held after a change of the code areas or a reset point can have its stamps refreshed with `agenttalk lane restamp`, which keeps its folder and branch and records why; it approves nothing, and the check still decides. On Windows, when a Git write runs out of time, agenttalk tries to stop Git and the programs it started, and says so only once it has confirmed that nothing is left. If it cannot confirm that, it warns that a program may still be running and that you should wait before retrying or cleaning up.
   Start with: `agenttalk lane assign`, `agenttalk lane check` and `agenttalk lane deliver`.
   Details: [user manual, section 9](https://github.com/zoolok17/agenttalk/blob/master/docs/USER-MANUAL.md#9-work-lanes-and-isolated-worktrees).
 - **Tidying up finished lanes.** Abandon a lane and remove its folder when it is clean and idle, list the active lanes, and find leftover lane folders.
@@ -142,13 +148,13 @@ This page lists agenttalk's features in plain words: what it does today (Part 1)
 - **A practice store for trying commands.** Make a throwaway store in your scratch folder and point one terminal at it, so experiments never touch the team's real records.
   Start with: `agenttalk scratch store`.
   Details: [new-user manual, trying commands](https://github.com/zoolok17/agenttalk/blob/master/docs/AGENTTALK-NEW-USER-MANUAL.md#trying-commands-without-touching-the-live-store).
-- **Finding and clearing leftovers.** The janitor lists stray temporary folders and old working folders. When you ask it to clean up, it first saves any unfinished work in a working folder as a commit on that folder's own branch, then removes only what its rules allow. It keeps a working folder that an active lane, a launch or a running session still uses, and says why. When Git cannot list the registered working folders, the report says "unknown" instead of zero, and `--apply` then removes nothing.
+- **Finding and clearing leftovers.** The janitor lists stray temporary folders and old working folders. When you ask it to clean up, it first saves any unfinished work in a working folder as a commit on that folder's own branch, then removes only what its rules allow. It keeps a working folder that an active lane, a launch or a running session still uses, and says why. When Git cannot list the registered working folders, the report says "unknown" instead of zero, and `--apply` then removes nothing. When it cannot check whether a folder is in use, it keeps the folder, says "could not check" and ends with an error. It refuses to run when a Git setting points it at another repository, or when the team's folder sits inside another project's repository without one of its own.
   Start with: `agenttalk janitor`, then `agenttalk janitor --apply`.
   Details: [scratch hygiene](https://github.com/zoolok17/agenttalk/blob/master/docs/ops/scratch-hygiene.md).
 
 ### The team's shared lessons
 
-- **Lessons the team has learned.** An assistant writes down a lesson, or a note about a place in the code. A curator accepts it or withdraws it, and anyone on the team can search them.
+- **Lessons the team has learned.** An assistant writes down a lesson, or a note about a place in the code. A curator accepts it or withdraws it, and anyone on the team can search them. A search also says when lessons that nobody has reviewed yet match, without showing their text, and the lead can see how many have waited more than a day.
   Start with: `agenttalk knowledge publish`, `agenttalk knowledge curate verify` and `agenttalk knowledge search`.
   Details: [lessons lookup](https://github.com/zoolok17/agenttalk/blob/master/docs/ops/lessons-lookup.md).
 - **Lessons come back by themselves.** When an assistant run by the wrapper gets a message, up to five accepted lessons that match it are added to its turn as reminders. An assistant run by hand sees them through `agenttalk sync`.
@@ -166,7 +172,7 @@ This page lists agenttalk's features in plain words: what it does today (Part 1)
 - **Where work ran past what was agreed.** A read-only report of design, build and fix orders: how many had an answered challenge, an exemption or nothing, how many hours each work item has run (the time between order and answer, which includes waiting, so it is a sign and not effort) and how many fix rounds it took. It changes nothing.
   Start with: `agenttalk overview --drift`, optionally with `--since` and a time.
   Details: [change log, release 0.106.0](https://github.com/zoolok17/agenttalk/blob/master/CHANGELOG.md#01060---2026-11-27).
-- **The team console in your browser.** A web page on your own computer to watch the team: its messages, its threads and who owes what, for one project or several. It only accepts connections from the same computer.
+- **The team console in your browser.** A web page on your own computer to watch the team: its messages, its threads and who owes what, for one project or several. A team's conversation opens at its newest message. It only accepts connections from the same computer.
   Start with: `agenttalk start`, which opens the console, or `agenttalk serve` and `agenttalk dashboard`.
   Details: [user manual, section 7](https://github.com/zoolok17/agenttalk/blob/master/docs/USER-MANUAL.md#7-dashboard-and-lead-chat).
 - **A work board.** A page in the console's preview (the "v2" page) that shows each piece of work on its own card: where it stands and the facts about reviews and merging. It is built only from the messages the team already sent, so nobody keeps it up to date by hand, and it only reads. After work is merged, a command records the merge so the card can show it.
@@ -175,7 +181,7 @@ This page lists agenttalk's features in plain words: what it does today (Part 1)
 - **An attention list for the operator.** A ranked list of what needs a person: questions waiting for the operator, checks on HOLD, messages that were set aside, and similar. The operator can put items off or dismiss them, except the ones that block work.
   Start with: `agenttalk attention`.
   Details: [new-user manual, section 9](https://github.com/zoolok17/agenttalk/blob/master/docs/AGENTTALK-NEW-USER-MANUAL.md#9-dashboard).
-- **A health check.** Check that the project is set up, the installed skills are current, Codex is set up to call agenttalk and the assistants are alive. Where Git cannot list the working folders, `doctor` says "unknown" instead of zero. By default `agenttalk status` leaves out personal paths, the project ID and account details; `--show-personal` shows them.
+- **A health check.** Check that the project is set up, the installed skills are current, Codex is set up to call agenttalk and the assistants are alive. Where Git cannot list the working folders, `doctor` says "unknown" instead of zero. It names a message that has gone missing from the store and its archives, and reports a damaged generated script instead of stopping. By default `agenttalk status` leaves out personal paths, the project ID and account details; `--show-personal` shows them.
   Start with: `agenttalk doctor` and `agenttalk status`.
   Details: [user manual, section 12](https://github.com/zoolok17/agenttalk/blob/master/docs/USER-MANUAL.md#12-troubleshooting).
 
@@ -199,6 +205,12 @@ This page lists agenttalk's features in plain words: what it does today (Part 1)
 - **Setting up a project.** Create the team's record folder in a project, with its first list of team members.
   Start with: `agenttalk init`.
   Details: [user manual, section 2](https://github.com/zoolok17/agenttalk/blob/master/docs/USER-MANUAL.md#2-install-and-initialize).
+- **A first team in one conversation (Windows).** Your assistant asks ten questions about the team you want, each with a proposed answer, shows every command and file, and changes nothing before you say yes. It builds only in a new or empty team folder. On Linux and macOS, the brief has a manual route instead.
+  Start with: tell Claude Code or Codex that it is the human-facing lead, and ask it to "Run the first-team wizard" from the lead setup brief.
+  Details: [README, get started](https://github.com/zoolok17/agenttalk/blob/master/README.md#get-started) and the [lead setup brief](https://github.com/zoolok17/agenttalk/blob/master/docs/LEAD-SETUP-BRIEF.md#run-the-first-team-wizard).
+- **A map of your project that agents write new code to fit.** For a project you already have, your assistant reads the code without running it, writes a short map of how it is organised, has a second reader check it, and asks you to confirm each row. For an empty folder it asks how you want the code arranged and can then write a small Java starter. The coding and review skills read a project's profile, when it has one, before they add new parts. The AI company behind your assistant reads your code under its own terms.
+  Start with: ask your assistant to run the project-setup wizard.
+  Details: [project-setup wizard](https://github.com/zoolok17/agenttalk/blob/master/docs/PROJECT-SETUP-WIZARD.md).
 - **Installing the skills.** Copy agenttalk's skills for Claude Code and Codex into each assistant's settings, together with a set of working-method skills: for writing code, reviewing, testing and writing for people.
   Start with: `agenttalk install-skills`.
   Details: [new-user manual, section 7](https://github.com/zoolok17/agenttalk/blob/master/docs/AGENTTALK-NEW-USER-MANUAL.md#7-skills).
