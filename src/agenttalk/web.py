@@ -458,6 +458,11 @@ def _intent_public_record(rec: dict, *, now: datetime) -> dict:
             if isinstance(d, dict)
         ],
     }
+    if (rec.get("kind") == "answer_escalation" and state == Store.INTENT_DENIED
+            and rec.get("code") == "question_required"):
+        payload = rec.get("payload") or {}
+        if isinstance(payload, dict) and isinstance(payload.get("body"), str):
+            out["unsent_answer"] = payload["body"]
     if created is not None and state == Store.INTENT_QUEUED:
         out["queued_age_seconds"] = round((now - created).total_seconds(), 3)
         out["queued_stale"] = out["queued_age_seconds"] > _INTENT_STALE_SECONDS
@@ -469,7 +474,7 @@ def _intent_public_record(rec: dict, *, now: datetime) -> dict:
 
 def build_intents(roots: list[RootDescriptor], *, limit: int = 100,
                   root_index: int = 0) -> dict:
-    """Read-only intent status feed. Message bodies are deliberately omitted."""
+    """Read-only statuses; only upgrade-refused answers include their unsent text."""
     now = datetime.now(timezone.utc)
     root = roots[root_index]
     return {
@@ -2980,16 +2985,8 @@ def _web_needs_operator(store: Store, for_agent: str) -> list[dict]:
     now = datetime.now(timezone.utc)
     cfg = store.load_config()
     msgs, _ = _validated_for_state(store, cfg)
-    msgs_sorted = sorted(msgs, key=lambda m: m.id)
-    rows = th.pending_operator_questions(store, msgs_sorted, for_agent=for_agent, now=now)
-    groups = th.group_messages_by_request_id(msgs_sorted)
-    pending = [{"request_id": t.request_id, "question_id": q.id,
-                "subject": q.subject, "original_recipient": q.recipient,
-                "sender": q.sender, "age_seconds": t.age_seconds, "meta": q.meta or {},
-                "prompt_excerpt": _attention_prompt_excerpt(q.body or "")}
-               for t in rows
-               for q in th._open_operator_questions(groups.get(t.request_id, []), t.opener_recipient)]
-    return pending
+    return _attention.operator_question_rows(
+        store, sorted(msgs, key=lambda m: m.id), for_agent, now, prompt=_attention_prompt_excerpt)
 
 
 _HEALTH_REASON_DETAILS = {
@@ -4726,7 +4723,7 @@ def _make_handler(roots: list[RootDescriptor], *, enable_actions: bool = False,
                 not isinstance(intent_payload, dict) or not intent_payload.get("question_id")
             ):
                 self._json_problem(HTTPStatus.BAD_REQUEST, "question_required",
-                                   "Refresh the question card before answering.")
+                                   "Reload the page before answering this question.")
                 return
             from agenttalk import intents as intent_mod
             errors = intent_mod.validate_intent(kind, intent_payload)
@@ -4846,6 +4843,10 @@ def _make_handler(roots: list[RootDescriptor], *, enable_actions: bool = False,
                     "target_root_project_id": target_store.project_id(),
                     "target_root_label": root.label,
                 })
+                return
+            elif keys == {"to_request", "body"}:
+                self._json_problem(HTTPStatus.BAD_REQUEST, "question_required",
+                                   "Reload the page before answering this question.")
                 return
             elif keys == {"to_request", "body", "question_id"}:
                 kind = "answer_escalation"

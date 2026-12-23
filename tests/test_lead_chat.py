@@ -105,6 +105,33 @@ def _post_lead_chat(base: str, token: str, payload: dict) -> dict:
         return json.loads(resp.read())
 
 
+@pytest.mark.parametrize("path,payload", [
+    ("/api/lead-chat", {"to_request": "esc-choice", "body": "keep this draft"}),
+    ("/api/intent", {"kind": "answer_escalation", "payload": {
+        "to_request": "esc-choice", "body": "keep this draft"}}),
+])
+def test_old_page_answer_requests_reload(tmp_path, path, payload):
+    store = _store(tmp_path)
+    _available(store)
+    _lead_question(store)
+    srv, _, base = web.serve_in_thread(store, port=0, enable_actions=True)
+    try:
+        token = _session(base)
+        req = urllib.request.Request(  # noqa: S310
+            base + path, method="POST", data=json.dumps(payload).encode(),
+            headers={"Content-Type": "application/json", "X-CSRF-Token": token, "Origin": base},
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            urllib.request.urlopen(req, timeout=5)  # noqa: S310
+        assert exc.value.code == 400
+        result = json.loads(exc.value.read())
+        assert result["error"] == "question_required"
+        assert "reload" in result["detail"].lower()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def test_operator_identity_has_no_fallback_and_stable_lc_request_id(
     tmp_path: Path,
 ) -> None:

@@ -10534,20 +10534,7 @@ def _needs_operator_items(store: Store, for_agent: str, now) -> list[dict]:
     with wrapper dead-letter/config-blocked twins coalesced (reviewer-2 F6). Requires a
     resolved for-agent (the caller guards None)."""
     from agenttalk import attention as A
-    msgs = store.valid_messages()
-    opener_meta: dict[str, dict] = {}
-    opener_sender: dict[str, str] = {}
-    for m in msgs:
-        rid = (m.meta or {}).get("request_id")
-        if rid and (m.meta or {}).get("needs_operator") == "true" and rid not in opener_meta:
-            opener_meta[rid] = m.meta or {}
-            opener_sender[rid] = m.sender
-    rows = th.pending_operator_questions(store, msgs, for_agent=for_agent, now=now)
-    pending = [{"request_id": t.request_id, "subject": t.subject,
-                "original_recipient": t.opener_recipient,
-                "sender": opener_sender.get(t.request_id, ""),
-                "age_seconds": t.age_seconds, "meta": opener_meta.get(t.request_id, {})}
-               for t in rows]
+    pending = A.operator_question_rows(store, store.valid_messages(), for_agent, now)
     return A.needs_operator_items(pending)
 
 

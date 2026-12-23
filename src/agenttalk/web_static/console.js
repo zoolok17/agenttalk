@@ -2544,6 +2544,13 @@
   }
 
   function answerOrphans(box, items) {
+    ((intentsData && intentsData.items) || []).forEach(function (intent) {
+      if (typeof intent.unsent_answer !== 'string') return;
+      var refused = el('div', 'tc-attn-card');
+      refused.appendChild(el('div', 'tc-attn-title', 'Answer not sent; answer again'));
+      refused.appendChild(el('div', 'tc-attn-detail', intent.unsent_answer));
+      box.appendChild(refused);
+    });
     Object.keys(answerDraftRequests).forEach(function (oldId) {
       var requestId = answerDraftRequests[oldId];
       var visible = items.some(function (item) {
@@ -3407,6 +3414,10 @@
       row.appendChild(el('span', 'tc-intent-id', it.intent_id || ''));
       if (it.queued_stale) row.appendChild(el('span', 'tc-chip status-stuck_suspected', 'stale'));
       if (it.code) row.appendChild(el('span', 'tc-intent-code', it.code));
+      if (typeof it.unsent_answer === 'string') {
+        row.appendChild(el('div', 'tc-attn-detail', 'Answer not sent; answer again:'));
+        row.appendChild(el('div', 'tc-attn-detail', it.unsent_answer));
+      }
       list.appendChild(row);
     }
     card.appendChild(list);
@@ -4634,9 +4645,14 @@
     }).then(function (data) {
       if (intentsPending === requestKey) intentsPending = null;
       if (!data || !rootPayloadMatches(data, projectId, generation)) return;
+      var previousIntents = intentsSignature();
       stampAuxPayload(data);
       intentsData = data;
       refreshIntentsCard();
+      if (state.view === 'attention' && previousIntents !== intentsSignature() &&
+          (data.items || []).some(function (item) { return typeof item.unsent_answer === 'string'; })) {
+        renderActiveViewFromPoll();
+      }
       var deniedAnswer = false;
       Object.keys(queuedAnswers).forEach(function (questionId) {
         if (answerQueueError(questionId)) deniedAnswer = true;

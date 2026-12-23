@@ -114,7 +114,7 @@ def test_sync_hint_names_the_earliest_open_question(bus, capsys):
     assert f"--to-id {second.id}" in hint
 
 
-def test_numbered_relay_accepts_only_current_open_question(bus, capsys):
+def test_numbered_relay_accepts_any_open_question(bus, capsys):
     first = question(bus, "First")
     second = question(bus, "Second")
 
@@ -137,13 +137,12 @@ def test_numbered_relay_accepts_only_current_open_question(bus, capsys):
             ]
         )
 
+    assert relay(second.id) == 0
+    sent = bus.valid_messages()[-1]
+    assert sent.meta["in_reply_to"] == second.id
     assert relay(second.id) == 2
     assert relay(first.id) == 0
-    sent = bus.valid_messages()[-1]
-    assert sent.meta["in_reply_to"] == first.id
-    assert relay(first.id) == 2
-    assert relay(second.id) == 0
-    assert bus.valid_messages()[-1].meta["in_reply_to"] == second.id
+    assert bus.valid_messages()[-1].meta["in_reply_to"] == first.id
 
 
 def test_unlinked_final_answer_closes_all_earlier_questions(bus):
@@ -231,7 +230,7 @@ def test_contact_change_keeps_card_and_old_owner_but_refuses_queued_answer(bus):
     bus.update_intent(queued["intent_id"], lambda row: row.update({"plan": plan}))
     bus.set_operator_facing("other")
     page = web.build_attention(web.RootDescriptor(store=bus, label="trial"), [], actions_enabled=True)
-    card = next(row for row in page["items"] if row["id"] == f"needs_operator:{RID}:{first.id}")
+    card = next(row for row in page["items"] if row["id"] == f"needs_operator:{RID}")
     assert not card.get("answerable")
     assert "answer_escalation" not in card.get("actions", {})
     result = intents.drain_intents(bus, pid=123, max_per_tick=1)

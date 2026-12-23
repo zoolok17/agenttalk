@@ -5164,7 +5164,10 @@ class Store:
                                 False, denial_code="operator_question_changed",
                                 detail=detail,
                             )
-                    elif resolved.ok and question_id != resolved.question_id:
+                    elif resolved.ok and question_id not in {
+                        q.id for q in _threads._open_operator_questions(
+                            _threads.group_messages_by_request_id(messages).get(request_id, []), actor)
+                    }:
                         return OperatorAnswerSendResult(
                             False, denial_code="operator_question_changed",
                             detail="the question changed; answer the current question by its message id",
@@ -5193,7 +5196,7 @@ class Store:
                 meta["request_id"] = request_id
                 meta["operator_answer"] = "true"
                 meta["operator_origin"] = actor
-                meta["in_reply_to"] = resolved.question_id
+                meta["in_reply_to"] = question_id or resolved.question_id
                 try:
                     msg = self.send(
                         sender=actor,

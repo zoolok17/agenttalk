@@ -1,5 +1,6 @@
 """The dashboard must preserve the identity of each operator question."""
 
+import json
 import os
 import shutil
 import subprocess
@@ -7,10 +8,131 @@ from pathlib import Path
 
 import pytest
 
-from agenttalk import intents, web
+from agenttalk import cli, intents, web
 from agenttalk.store import Store
 
 RID = "esc-dashboard-1256"
+
+
+@pytest.mark.parametrize("disposition", ["defer", "answered-elsewhere"])
+def test_later_card_keeps_its_id_after_first_card_is_disposed_and_answered(bus, capsys, disposition):
+    first = ask(bus, "Same subject and text")
+    second = ask(bus, "Same subject and text")
+    old_id = f"needs_operator:{RID}"
+    second_id = f"{old_id}:{second.id}"
+    until = ["--until", "2099-01-01T00:00:00Z"] if disposition == "defer" else []
+    assert (
+        cli.main(
+            [
+                "--root",
+                str(bus.root),
+                "attention",
+                disposition,
+                "--from",
+                "liaison",
+                "--item",
+                old_id,
+                "--reason",
+                "Handled",
+                *until,
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    finish(bus, first)
+    assert cli.main(["--root", str(bus.root), "attention", "--json"]) == 0
+    cli_items = json.loads(capsys.readouterr().out)["items"]
+    assert second_id in [item["item_id"] for item in cli_items]
+    page = web.build_attention(web.RootDescriptor(store=bus, label="trial"), [], actions_enabled=True)
+    cards = [item for item in page["items"] if item.get("answer_escalation")]
+    assert [(card["id"], card["answer_escalation"]["question_id"]) for card in cards] == [(second_id, second.id)]
+
+
+@pytest.mark.parametrize("answered_index", [0, 1], ids=["first-answered", "second-answered"])
+def test_compact_preserves_the_open_question_group_and_both_views(bus, capsys, answered_index):
+    old = bus.send(sender="worker", recipient="liaison", kind="note", body="old unrelated message")
+    first = ask(bus, "First question")
+    second = ask(bus, "Second question")
+    answered = finish(bus, [first, second][answered_index])
+    tail = bus.send(sender="worker", recipient="liaison", kind="note", body="tail")
+    for actor in ("worker", "liaison"):
+        bus.advance_cursor(actor, tail.id)
+    assert cli.main(["--root", str(bus.root), "compact", "--keep-count", "0", "--keep-age-days", "0", "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert not result["reason"]
+    assert result["components"]["thread"] == first.id
+    assert old.id in result["archived_ids"]
+    assert not ({first.id, second.id, answered.id} & set(result["archived_ids"]))
+    assert {first.id, second.id, answered.id} <= {m.id for m in bus.valid_messages()}
+    remaining = [first, second][1 - answered_index]
+    assert cli.main(["--root", str(bus.root), "attention", "--json"]) == 0
+    cli_items = json.loads(capsys.readouterr().out)["items"]
+    assert remaining.id in [item.get("question_id") for item in cli_items]
+    page = web.build_attention(web.RootDescriptor(store=bus, label="trial"), [], actions_enabled=True)
+    assert remaining.id in [
+        item["answer_escalation"]["question_id"] for item in page["items"] if item.get("answer_escalation")
+    ]
+
+
+def test_cli_and_dashboard_share_question_card_ids(bus, capsys):
+    first = ask(bus, "First question")
+    second = ask(bus, "Second question")
+    assert cli.main(["--root", str(bus.root), "attention", "--json"]) == 0
+    rows = json.loads(capsys.readouterr().out)["items"]
+    cli_ids = {item["item_id"] for item in rows if item["source"] == "needs_operator"}
+    page = web.build_attention(web.RootDescriptor(store=bus, label="trial"), [], actions_enabled=True)
+    dashboard = {
+        item["answer_escalation"]["question_id"]: item["id"] for item in page["items"] if item.get("answer_escalation")
+    }
+    assert dashboard == {first.id: f"needs_operator:{RID}", second.id: f"needs_operator:{RID}:{second.id}"}
+    assert cli_ids == set(dashboard.values())
+
+
+def test_second_question_can_be_answered_while_first_is_open(bus):
+    first = ask(bus, "First question")
+    second = ask(bus, "Second question")
+    queued = bus.write_intent("answer_escalation", {"to_request": RID, "question_id": second.id, "body": "no"})
+    plan = intents.build_plan(bus, "liaison", queued)
+    bus.update_intent(queued["intent_id"], lambda row: row.update({"plan": plan}))
+    assert intents.drain_intents(bus, pid=123, max_per_tick=1)["applied"] == 1
+    answer = next(m for m in bus.valid_messages() if (m.meta or {}).get("operator_answer"))
+    assert answer.meta["in_reply_to"] == second.id
+    assert [r["question_id"] for r in web._web_needs_operator(bus, "liaison")] == [first.id]
+
+
+def test_old_refused_answer_is_shown_with_its_text(bus):
+    ask(bus, "Question")
+    rec = bus.write_intent(
+        "answer_escalation", {"to_request": RID, "body": "My old answer"}, origin={"source": "web-console"}
+    )
+    plan = intents.build_plan(bus, "liaison", rec)
+    bus.update_intent(rec["intent_id"], lambda row: row.update({"plan": plan}))
+    assert intents.drain_intents(bus, pid=123, max_per_tick=1)["denied"] == 1
+    page = web.build_intents([web.RootDescriptor(store=bus, label="trial")])
+    row = next(row for row in page["items"] if row["intent_id"] == rec["intent_id"])
+    assert row["code"] == "question_required"
+    assert row["unsent_answer"] == "My old answer"
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is needed to exercise the isolated dashboard rendering")
+    source = (Path(__file__).parents[1] / "src/agenttalk/web_static/console.js").read_text(encoding="utf-8")
+    render = source[source.index("  function answerOrphans(") : source.index("  function answerQueueError(")]
+    script = (
+        """
+var intentsData={items:[{unsent_answer:'My old answer'}]}, answerDraftRequests={};
+function el(tag,cls,text){return {text:text,children:[],appendChild:function(x){this.children.push(x);}};}
+"""
+        + render
+        + """
+var box=el('div'); answerOrphans(box,[]);
+var texts=box.children[0].children.map(x=>x.text);
+if (!texts.includes('My old answer') || !texts.some(x=>x.includes('not sent'))) throw Error('answer hidden');
+"""
+    )
+    env = {"SystemRoot": os.environ.get("SystemRoot", "C:\\Windows")}
+    result = subprocess.run([node, "-e", script], capture_output=True, text=True, env=env, check=False)
+    assert result.returncode == 0, result.stderr
 
 
 @pytest.fixture
@@ -247,6 +369,7 @@ input=find(other,'textarea'); input.value='yes'; input.handlers.input(); reject=
 buttons[buttons.length-1].handlers.click();
 other=attentionAnswerComposer(card('q2'));
 if(!contains(other,'The question changed')) throw Error('refusal not shown on card');
+if(find(other,'textarea').value!=='yes') throw Error('refusal lost the draft');
 if(!contains(other,'Written for an earlier question')) throw Error('old draft not offered');
 var orphans=el('div'); answerOrphans(orphans, []);
 if(!contains(orphans,'yes') || !contains(orphans,'The question changed')) throw Error('lost refused orphan draft');
