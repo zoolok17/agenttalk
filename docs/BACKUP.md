@@ -64,8 +64,8 @@ will be able to pick a specific one or default to the latest.
 
 ## What it guarantees
 
-- **No file in the snapshot is a torn read, and the messages and their
-  publication order are one point in time.** The backup takes the lock
+- **Messages and their order are captured together. Stop other writers for a
+  consistent backup.** The backup takes the lock
   `send()` uses (the message publication lock) around a hardlink clone of
   the store tree, so messages cannot be published while it runs, and it
   reads the publication order under the same lock. That lock is the only
@@ -73,12 +73,16 @@ will be able to pick a specific one or default to the latest.
   health and other state, launch requests, lane delivery records) are
   written under their own locks or none, so while the clone runs one of
   them can change, and the snapshot can hold files from slightly different
-  moments within that short time. Each file is whole, though: every file
-  this codebase writes to `.agenttalk/` uses a write-temp-then-`os.replace`
-  pattern, which never mutates the inode a hardlink already points to - so
-  once cloned, a file is frozen even after the lock is released and live
-  writes resume.
-- **Every file's hash in the manifest matches its actual snapshot bytes.**
+  moments within that short time.
+- **A hardlinked backup can change after it is made.** Replacing a file
+  (write a new one, then `os.replace`) leaves its linked backup intact. Writing
+  into the existing file changes both copies. That happens when a person or a
+  tool edits `supervisor.json` or `config.json` in place, and also when
+  agenttalk itself adds a line to one of its logs. The changed file then fails
+  verification against the saved list. Copy the finished backup to another drive
+  and check it before you edit or start anything
+  ([#1243](https://github.com/zoolok17/agenttalk/issues/1243)).
+- **Every file's hash in the manifest matches its snapshot bytes when it is made.**
   Verified twice: once when the manifest is written, once more as a
   self-check before the backup is published. A hash mismatch raises and
   the backup is discarded (see "Failure behavior" below) rather than
