@@ -6056,6 +6056,16 @@ class DetectionCommitGate:
                             current_policy,
                             reason="no-admission policy changed before legacy drive",
                         )
+                    # #1194: an operator question skips admission, but a stopped agent still waits for its
+                    # stop to clear before it gets one, as it did when operator questions were admitted.
+                    breaker = ledger["breakers"].get(self.agent, {})
+                    if (
+                        detail == OPERATOR_QUESTION_TRACKED
+                        and current_policy.status == ResolverState.ACTIVE
+                        and isinstance(breaker, dict)
+                        and (breaker.get("tripped") is True or breaker.get("config_blocked") is True)
+                    ):
+                        return Resolution(ResolverState.BLOCKED_COMPLIANCE, "compliance breaker tripped")
                     if resolution.ledger_revision is None:
                         policy_block = self._revalidate_admission_policy(
                             current_policy,
