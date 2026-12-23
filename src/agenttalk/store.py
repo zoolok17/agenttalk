@@ -1166,7 +1166,9 @@ def _unread_refusal(what: str, unread: list[str], outcome: str, *, answer: bool 
     return (
         f"Cannot check {what} because these files in {DIRNAME}/messages could not be read: {named}{more}; {outcome}. "
         "Make them readable again (close the program that holds them, or correct their permissions), then try again: "
-        "once they can be read, the same command works, unless the request was cancelled."
+        "once they can be read, the same command works, unless the request was cancelled. "
+        "Only if you are sure a file is not a real message, move it out of the messages folder and try again; "
+        "if you are not sure, ask the sender whether the request was cancelled."
         + ("" if answer else " New work can go out now without a request id of your own: agenttalk makes a new one.")
     )
 
@@ -4146,7 +4148,7 @@ class Store:
             first = min((m for m in group if m.kind == kind and m.sender == sender
                          and m.meta.get("broadcast_id") == bid), key=lambda m: m.id, default=None)
             unread = [p.stem for p, _, reason in history.raw_scan[1]
-                      if reason.startswith("cannot read file:") and _id_datetime(p.stem) is not None]
+                      if reason.startswith("cannot read file:") and _ID_RE.fullmatch(p.stem) is not None]
             rescind = _threads._find_superseding_rescind(group, sender, first.id) if first is not None else None
             if rescind is None and seen is not None and (first is None or first.id > seen.id):
                 raise ValueError("Cannot check whether this broadcast was cancelled; "
@@ -4216,7 +4218,7 @@ class Store:
         can be read proves nothing about two older files. Only an answer to a request that can be read, and a later copy
         of broadcast ``batch``, go by the readable ones: else two files that can never be read would stop them all."""
         unread = [path.stem for path, _, reason in history.raw_scan[1]
-                  if reason.startswith("cannot read file:") and _id_datetime(path.stem) is not None]
+                  if reason.startswith("cannot read file:") and _ID_RE.fullmatch(path.stem) is not None]
         if not rid or not unread:
             return
         requests = [m for m in history if m.kind in OPENER_KINDS and m.sender == requester
@@ -4530,7 +4532,11 @@ class Store:
                     except (ValueError, OverflowError):
                         odd = self.messages_dir / f"{ident}.json"
                         if odd.exists():
-                            logger.warning("Odd ID in %s; move it to a backup outside the messages folder.", odd)
+                            logger.warning(
+                                "Odd ID in %s; only if you are sure it is not a real message, move it to a "
+                                "backup outside the messages folder; if unsure, ask the sender whether the "
+                                "request was cancelled.", odd,
+                            )
                     else:
                         usable_ids.append(ident)
                 latest = max(usable_ids, default="")
@@ -6337,6 +6343,7 @@ class Store:
         self,
         *,
         since_id: str | None = None,
+        paths: list[Path] | None = None,
         collect_problems: bool,
     ) -> tuple[
         list[Message],
@@ -6361,6 +6368,8 @@ class Store:
         ``scan_result``/pre-scanned parameter instead of re-walking the
         message directory (#184: a multi-agent caller like ``status`` was
         paying for this walk 20+ times over).
+
+        ``paths`` limits the walk to these files; the checks stay the same.
 
         ``collect_problems=False`` is the delivery hot path.  In particular, it
         preserves the historical fail-closed early return when no usable roster
@@ -6390,6 +6399,7 @@ class Store:
 
         scanned, scan_failures = self._scan_messages_with_paths(
             since_id=since_id,
+            paths=paths,
         )
         present_stems = {
             path.stem for _, path in scanned
@@ -6635,10 +6645,28 @@ class Store:
         _atomic_write_text(p, msg_id)
 
     def advance_cursor(self, agent: str, msg_id: str) -> None:
-        """Set cursor to msg_id unless it would move backwards."""
+        """Set cursor to msg_id unless it would move backwards. Raises ValueError if it is not a message id."""
+        if not _ID_RE.match(msg_id):
+            raise ValueError(f"not a message id: {msg_id!r}")
         cur = self.cursor(agent)
         if msg_id > cur:
             self.set_cursor(agent, msg_id)
+
+    def can_ack(self, agent: str, msg_id: str) -> bool:
+        """True if ``msg_id`` is at or behind the cursor, or an unread message to ``agent``.
+
+        At or behind the cursor nothing would move, so nothing is looked up. Ahead of it,
+        only the file of that id is read, through the checks every delivered message passes.
+        """
+        if not _ID_RE.match(msg_id):
+            return False
+        if msg_id <= self.cursor(agent):
+            return True
+        valid, *_ = self._validated_message_snapshot(
+            paths=[self.messages_dir / f"{msg_id}.json"],
+            collect_problems=False,
+        )
+        return any(m.recipient == agent for m in valid)
 
     # ----------------------------------------------------------- heartbeats
 

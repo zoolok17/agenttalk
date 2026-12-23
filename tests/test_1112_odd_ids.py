@@ -64,6 +64,8 @@ def test_odd_warning_identifies_real_file_and_sends_after_moving_it(tmp_path, mo
     monkeypatch.setattr(storage, "_new_id", original)
     store.send(sender="lead", recipient="alpha", body="after odd")
     assert odd in caplog.text and "move" in caplog.text.lower()
+    assert "only if you are sure it is not a real message" in caplog.text
+    assert "ask the sender whether the request was cancelled" in caplog.text
     assert not store.list_invalid_messages()
     assert cli.main(["--root", str(tmp_path), "prune", "--invalid", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["moved"] == []

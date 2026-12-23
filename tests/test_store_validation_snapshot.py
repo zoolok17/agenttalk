@@ -130,11 +130,13 @@ def test_snapshot_uses_one_canonical_message_traversal(
     call_count = 0
 
     def counted_scan(
-        *, since_id: str | None = None,
+        *,
+        since_id: str | None = None,
+        paths: list[Path] | None = None,
     ) -> tuple[list[tuple[object, Path]], list[tuple[Path, str, str]]]:
         nonlocal call_count
         call_count += 1
-        return original(since_id=since_id)
+        return original(since_id=since_id, paths=paths)
 
     monkeypatch.setattr(store, "_scan_messages_with_paths", counted_scan)
 
