@@ -351,8 +351,10 @@ supervisor, the values named in "Switch the team's tool runtime".
    you edit anything.
 3. Decide now, before anything restarts. **Prefer repairing the new release.** If you
    do that, leave this rollback procedure here. Fix the problem, then resume the
-   switch at the first step whose result no longer holds. Bring back any stopped
-   gateway and check both readiness fields before restarting the team.
+   switch at the first step whose result no longer holds. With a supervisor that is
+   step 13 at the latest: step 1 above put the kill switch back, and the agents do not
+   start while it is there. Bring back any stopped gateway and check both readiness
+   fields before restarting the team.
    **Never run 0.107.0 on a project that 0.108.0 has opened**: it can deliver work
    that 0.108.0 cancelled, and accept its answer. To return to 0.107.0, restore the
    copy made before the upgrade with "Restore manually", **steps 1 to 5 only**;
