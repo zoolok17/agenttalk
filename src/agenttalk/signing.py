@@ -48,6 +48,8 @@ from pathlib import Path
 
 SIGNATURE_VERSION = "v1"
 SIGNATURE_ALG = "hmac-sha256"
+# The meta fields signing adds. A comparison of what a message says leaves exactly these out.
+SIGNATURE_META = frozenset({"signature_version", "signature_alg", "key_id", "signed_at", "signature"})
 _KEY_BYTES = 32  # 256-bit HMAC key per RFC 2104 recommendation
 _MIN_KEY_BYTES = 16  # RFC 2104 floor: keys shorter than the hash's block
 # minimum are weak. sign/verify/load/inspect ALL enforce this so a
