@@ -366,11 +366,11 @@ def test_after_the_limit_a_free_lock_is_still_taken(store, monkeypatch):
     ("step", "left", "lost", "reason"),
     [
         (0.015625, 0.0074, 2, "in 2 tries; no other sender got through; stopped at the time limit of its caller"),
-        (0.015625, 0.0074, 1, "in 1 try; no other sender got through; stopped at the time limit of its caller"),
+        (0.015625, 0.0, 1, "in 1 try; no other sender got through; stopped at the time limit of its caller"),
         (0.015625, 0.020, 2, "in 2 tries; no other sender got through; nothing moved for 20 seconds"),
         (1e-7, 0.001, 2, "in 2 tries; no other sender got through; nothing moved for 20 seconds"),
     ],
-    ids=["within-one-step", "no-second-try", "more-than-a-step", "fine-clock"],
+    ids=["within-one-step", "limit-reached", "more-than-a-step", "fine-clock"],
 )
 def test_a_wait_that_ends_one_clock_step_early_names_the_limit_of_the_caller(
     store, monkeypatch, step, left, lost, reason
@@ -394,6 +394,15 @@ def test_a_wait_that_ends_one_clock_step_early_names_the_limit_of_the_caller(
     with pytest.raises(LockContention, match=reason), store._patient_lock(take, store.state_dir / "no-turn-yet"):
         pass
     assert ran == ["lost"] * lost
+
+
+def test_with_one_clock_step_left_there_is_still_a_next_try(store, monkeypatch):
+    """#1268: only the reason allows for the step. A lock that is free on the next try still sends the message."""
+    monkeypatch.setattr(store_mod, "_caller_time_left", lambda: 0.0074)
+    monkeypatch.setattr(store_mod.time, "get_clock_info", lambda name: SimpleNamespace(resolution=0.015625))
+    waits = _unlucky(monkeypatch, lost=1, others_move=False)
+    assert _answer(store)[1]
+    assert waits == ["lost", "got"] and _bodies(store) == ["answer 0"]
 
 
 @pytest.mark.parametrize("value", ["", "soon", "nan", "inf"])
