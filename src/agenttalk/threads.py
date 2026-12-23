@@ -770,12 +770,14 @@ def _replay_step(opener: Message, m: Message, requester: str, responder: str, ba
 RESPONSE_TO_OPENER = {"review-result": "review-request", "proposal-response": "proposal", "task-response": "task"}
 
 
-def reply_anchor(messages: list[Message], agent: str, request_id: str, *, kind: str | None = None) -> Message | None:
+def reply_anchor(messages: list[Message], agent: str, request_id: str, *, kind: str | None = None,
+                 latest_asker: bool = True) -> Message | None:
     """Select the received message that most recently handed this seat the move.
 
     When several seats asked questions under the id, an answer goes to the latest asker; but a reply whose ``kind``
     answers work goes to the latest work of that kind sent to this seat (#1122), also when that work was withdrawn,
-    and without such work to nobody (#1145).
+    and without such work to nobody (#1145). ``latest_asker=False`` leaves out the latest asker, as master did: a
+    plain answer by number when nobody waits for it (Rule 3).
 
     The input must be the validated history. Broadcast members answer their newest
     received message from the broadcaster. Superseded requests and threads without
@@ -799,7 +801,7 @@ def reply_anchor(messages: list[Message], agent: str, request_id: str, *, kind: 
             return None
         # the replay starts at that sender's first copy: a repeat before the answer is chatter
         work_opener, fallback = next(m for m in work if m.sender == work[-1].sender), work[-1]
-    elif len(broadcasters) > 1:
+    elif latest_asker and len(broadcasters) > 1:  # off: a plain answer by number that nobody waits for, as on master
         received = [m for m in matches if m.kind == "question" and m.sender in broadcasters]
         if received:
             sender = received[-1].sender
@@ -1174,8 +1176,13 @@ def derive_threads(
             state = "owed-inbound"
         else:
             state = "open-outbound"
-        if rid in closed_rids:
-            state = "closed"  # explicit ack --to-request override
+        # explicit ack --to-request override, up to its boundary: a question asked after it waits again, as for a
+        # group question (#1145)
+        border = closed_rids.get(rid) if isinstance(closed_rids, dict) else None
+        if rid in closed_rids and not (isinstance(border, str) and any(
+                m.kind == "question" and m.sender == requester and m.recipient == agent and m.id > border
+                for m in group)):
+            state = "closed"
 
         # Supersession (D2) outranks every DERIVED state above, including
         # the re-ask reopen: it is a global thread fact every perspective

@@ -14,7 +14,7 @@ import shutil
 import pytest
 
 from agenttalk import cli, intents, threads, web
-from agenttalk.store import Store
+from agenttalk.store import CONTROL_KINDS, OPENER_KINDS, Store
 
 RID = "q-1145"
 SEATS = ["alice", "bob", "carol", "dave"]
@@ -305,6 +305,84 @@ def test_a_close_by_hand_then_two_later_askers_is_refused(tmp_path, capsys, wher
         assert plain_answer(bus, capsys)[:2] == (2, [])
 
 
+# Bob asks Carol directly under one number, Carol closes it by hand (``ack --to-request``), and questions follow.
+# "answer x" is Carol's answer by x's exact message id. The receiver on master b69e3f10 was measured in throwaway
+# stores (round 19, git archive of b69e3f10, command line and dashboard alike): Bob, answering bob1, every time.
+DIRECT_CLOSE = {
+    # the Codex reviewer's story (round 18): the head sent it to Alice, who already had her answer
+    "re-asked after the close, the other asker answered": (["bob1", "close", "bob2", "alice3", "answer alice3"], "bob"),
+    "re-asked before the close, the other answered": (["bob1", "bob2", "close", "alice3", "answer alice3"], "bob"),
+    "re-asked after the close, alone": (["bob1", "close", "bob2"], "bob"),
+    "the other asker before the close, re-asked after it": (["bob1", "alice2", "close", "bob3"], "bob"),
+    "nothing after the close": (["bob1", "alice2", "close"], "bob"),
+    # Bob and Alice both wait after the close: Rule 3 refuses (master: Bob)
+    "two later askers": (["bob1", "close", "bob2", "alice3"], None),
+}
+
+
+@pytest.mark.parametrize("where", ["cli", "dashboard"])
+@pytest.mark.parametrize("steps, receiver", DIRECT_CLOSE.values(), ids=DIRECT_CLOSE)
+def test_a_close_by_hand_of_direct_questions_keeps_its_boundary(tmp_path, capsys, where, steps, receiver):
+    bus = setup(tmp_path)
+    bus.set_role("carol", "lead")
+    asked = {}
+    for step in steps:
+        if step == "close":
+            assert run(bus, "ack", "--for", "carol", "--to-request", RID) == 0
+        elif step.startswith("answer "):
+            assert run(bus, "reply", "--from", "carol", "--to-id", asked[step.split()[1]].id, "-m", "a", "--quiet") == 0
+        else:
+            asked[step] = ask(bus, step.rstrip("0123456789"))
+    if where == "dashboard":
+        assert dashboard_answer(bus)[:2] == (("applied", [receiver]) if receiver else ("denied", []))
+    else:
+        assert plain_answer(bus, capsys)[:2] == ((0, [(receiver, asked["bob1"].id)]) if receiver else (2, []))
+
+
+@pytest.mark.parametrize("after", [[], ["bob"], ["bob", "alice"]], ids=["nothing", "bob asks again", "both ask"])
+def test_sync_shows_a_direct_question_asked_after_a_close_by_hand(tmp_path, capsys, after):
+    """Questions at or before the close stay closed; one asked after it waits again, as a group question does."""
+    bus = setup(tmp_path)
+    ask(bus, "bob")
+    ask(bus, "alice")
+    assert run(bus, "ack", "--for", "carol", "--to-request", RID) == 0
+    for sender in after:
+        ask(bus, sender)
+    assert owed_peers(bus, capsys) == set(after)
+
+
+def master_reply_anchor(messages, agent, request_id):
+    """``threads.reply_anchor`` as it is on master b69e3f10 (threads.py:708), copied for the judge of the random test:
+    the receiver of a plain answer by number when nobody waits must be master's. Its helpers are unchanged there."""
+    group = sorted((m for m in messages if (m.meta or {}).get("request_id") == request_id), key=lambda m: m.id)
+    matches = [m for m in group if m.recipient == agent and m.kind not in CONTROL_KINDS]
+    if not matches:
+        return None
+    fallback = matches[-1]
+    opener = next((m for m in group if m.kind in OPENER_KINDS), None)
+    if opener is None:
+        return fallback
+    if threads._find_superseding_rescind(group, opener.sender, opener.id) is not None:
+        return fallback
+    if any((m.meta or {}).get("supersedes") == request_id and m.kind in OPENER_KINDS for m in messages):
+        return fallback
+    if (opener.meta or {}).get("broadcast_id"):
+        return next((m for m in reversed(matches) if m.sender == opener.sender), fallback)
+    if agent not in (opener.sender, opener.recipient):
+        return fallback
+    requester, responder = opener.sender, opener.recipient
+    anchor = opener if responder == agent else None
+    ball, terminal = responder, False
+    for m in group:
+        if m.id <= opener.id or m.kind in CONTROL_KINDS or m.kind == "rescind":
+            continue
+        old_ball, old_terminal = ball, terminal
+        moved, ball, terminal = threads._replay_step(opener, m, requester, responder, ball, terminal)
+        if moved and m.recipient == agent and ball == agent and (old_terminal or old_ball != agent):
+            anchor = m
+    return anchor or fallback
+
+
 def test_every_dashboard_list_that_knows_the_asker_sends_its_question():
     js = (Path(cli.__file__).parent / "web_static" / "console.js").read_text(encoding="utf-8")
     assert js.count("openThread(t.request_id, t.question_id)") == 2  # the active threads and the conversation list
@@ -354,7 +432,7 @@ def test_random_histories_a_plain_answer_reaches_the_only_agent_that_waits_or_no
     waiting = owed_peers(bus, capsys)
     history = bus.valid_messages()
     found = threads.waiting_answers(history, "carol", RID, cli._closed_rids(bus, "carol"))
-    before = threads.reply_anchor(history, "carol", RID)
+    before = master_reply_anchor(history, "carol", RID)  # nobody waits: as on master, not the head's own choice
     shutil.copytree(tmp_path / "cli", tmp_path / "dash")
     code, sent, _ = plain_answer(bus, capsys)
     state, delivered, _ = dashboard_answer(Store(tmp_path / "dash"))
@@ -365,12 +443,14 @@ def test_random_histories_a_plain_answer_reaches_the_only_agent_that_waits_or_no
         elif found:
             assert got == list(found), (where, found)
         elif before is not None:
-            assert got == [before.sender], (where, before)  # nobody waits: as before
+            assert got == [before.sender], (where, before)  # nobody waits: as on master
         if len(waiting) == 1 and got != list(waiting):
             assert got == [] and len(found) > 1, (where, f"sync shows {waiting}, the rule also finds {found}")
     assert (code == 0) == bool(sent) and (state == "applied") == bool(delivered)
     if len(found) == 1:
         assert sent == [(next(iter(found)), next(iter(found.values())).id)]
+    elif not found and before is not None:
+        assert sent == [(before.sender, before.id)]  # the same message as master
 
 
 def test_printed_refusal_commands_are_ready_to_run(tmp_path, capsys):

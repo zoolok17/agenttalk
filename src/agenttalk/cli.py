@@ -14506,7 +14506,7 @@ def _resolve_reply_anchor(
                 "request_id, so nothing was sent; answer the one you mean:" + "".join(
                     f"\n  {pc.cmd('agenttalk reply --to-id {m}', m=m.id)}   # {pc.line(who)}"
                     for who, m in waiting.items()))
-        anchor = th.reply_anchor(history, sender, to_request, kind=args.kind)
+        anchor = th.reply_anchor(history, sender, to_request, kind=args.kind, latest_asker=False)  # nobody waits
         if anchor:
             return anchor, None
         if (work := th.RESPONSE_TO_OPENER.get(args.kind)) is not None:

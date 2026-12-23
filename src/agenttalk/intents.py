@@ -275,7 +275,7 @@ def _roster(store: Store) -> tuple[list[str], dict, dict]:
 
 def resolve_reply_anchor(store: Store, actor: str, request_id: str, *, kind: str | None = None):
     """Select the current obligation using the same rule as reply --to-request."""
-    return th.reply_anchor(store.valid_messages(), actor, request_id, kind=kind)
+    return th.reply_anchor(store.valid_messages(), actor, request_id, kind=kind, latest_asker=False)
 
 
 def _safe_prefixed_id(value: object, prefix: str) -> bool:
