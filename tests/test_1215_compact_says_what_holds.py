@@ -126,3 +126,81 @@ def test_the_existing_fields_stay_and_a_real_run_reports_too(team, capsys):
     assert cli.main(["--root", str(team.root), "compact", *LIMITS]) == 0
     text = capsys.readouterr().out
     assert "compact: archived 2 message(s)" in text and "request open is not finished" in text
+
+
+# Repair round 1: the report never breaks the command, and it says nothing wrong.
+def test_a_list_of_retired_agents_that_cannot_be_read_keeps_everything_and_still_reports(team, capsys, monkeypatch):
+    task(team, "first")
+    read_all(team, "lead", "builder")
+
+    def unreadable(_self):
+        raise OSError("busy")
+
+    monkeypatch.setattr(Store, "retired_agents", unreadable)
+    out = json.loads(compact(team, capsys, "--json"))
+    assert out["archived_count"] == 0 and isinstance(out["held"], list)
+
+
+@pytest.mark.parametrize("later", ["unreadable", "moved on"])
+def test_the_report_uses_the_reading_positions_that_decided(team, capsys, monkeypatch, later):
+    task(team, "first")
+    notes(team, 2)
+    read_all(team, "lead", "builder")
+    move, position = Store.archive_messages_batched, Store.cursor
+
+    def changed(self, agent):
+        if later == "unreadable":
+            raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+        return "99999999-999999-999999-zzzz"
+
+    def move_then_change(*args, **kwargs):
+        result = move(*args, **kwargs)
+        monkeypatch.setattr(Store, "cursor", changed)
+        return result
+
+    monkeypatch.setattr(Store, "archive_messages_batched", move_then_change)
+    out = json.loads(compact(team, capsys, "--json"))
+    assert Store.cursor is not position
+    assert [(row["kind"], row["agents"]) for row in out["held"]] == [("read_position", ["lead", "builder"])]
+
+
+def test_two_limits_at_one_message_are_marked_as_the_same_messages(team, capsys):
+    team.send(sender="lead", recipient="builder", kind="note", body="first")
+    opener = team.send(sender="lead", recipient="builder", kind="task", body="work", meta={"request_id": "gone"})
+    team.send(sender="lead", recipient="builder", kind="rescind", body="", meta={"request_id": "gone"})
+    notes(team, 2)
+    for agent in ("lead", "builder"):
+        team.advance_cursor(agent, opener.id)
+    rows = held(team, capsys)
+    assert [row["shared"] for row in rows] == [True, True]
+    assert "the same messages as another line" in compact(team, capsys)
+
+
+def test_every_agent_that_holds_at_one_message_is_named(tmp_path, capsys):
+    store = Store(tmp_path)
+    store.init(["lead", "builder", "reviewer"])
+    first = store.send(sender="lead", recipient="builder", kind="note", body="first")
+    notes(store, 2)
+    for agent in ("lead", "builder", "reviewer"):
+        store.advance_cursor(agent, first.id)
+    [row] = held(store, capsys)
+    assert sorted(row["agents"]) == ["builder", "lead", "reviewer"]
+    text = compact(store, capsys)
+    assert "lead, builder, reviewer" in text and "builder has unread messages" in text
+
+
+def test_an_older_withdrawal_does_not_call_a_later_task_withdrawn(team, capsys):
+    team.send(sender="lead", recipient="builder", kind="rescind", body="", meta={"request_id": "again"})
+    task(team, "again", answered=False)
+    read_all(team, "lead", "builder")
+    row = held(team, capsys)[0]
+    assert row["kind"] == "withdrawn_earlier" and "is not withdrawn" in row["text"]
+    assert "nothing to do" not in row["text"].lower()
+
+
+def test_a_hand_off_line_says_what_to_do_without_a_result(team, capsys):
+    team.set_role("lead", "lead")
+    team.send(sender="builder", recipient="lead", kind="message", body="please", meta={"waiting_on": "R"})
+    notes(team, 1)
+    read_all(team, "lead", "builder")
+    assert "record it as unresolved" in compact(team, capsys)

@@ -1453,6 +1453,7 @@ def _compute_keep_floor(store: Store, cfg: dict, *, keep_count: int,
     # whichever single agent it is addressed to. An active agent that never
     # consumed (cursor "") fails safe to "keep everything".
     active = cfg.get("agents") or []
+    cursors: list[str] = []
     if not active:
         components["cursor"] = ""
     else:
@@ -1497,6 +1498,9 @@ def _compute_keep_floor(store: Store, cfg: dict, *, keep_count: int,
 
     components["epoch"] = epoch  # None => no barrier => no restriction
 
+    # What the report reads later; it must use what decided here, also when this part fails.
+    groups, withdrawn, unfinished, links = {}, set(), {}, {}
+
     # thread: keep the WHOLE request group of any protected row. Earliest group
     # id (opener) so opener+replies+rescind provenance all stay live.
     try:
@@ -1506,8 +1510,6 @@ def _compute_keep_floor(store: Store, cfg: dict, *, keep_count: int,
         retired = set(store.retired_agents())
         withdrawn = {rid for rid, group in groups.items() if any(m.kind == "rescind" for m in group)}
         protected: set[str] = set()
-        unfinished: dict[str, dict[str, str]] = {}  # request id -> {thread state: one agent that sees it so}
-        links: dict[str, list[str]] = {}
         for a in active:
             for t in th.derive_threads(msgs, agent=a, cursor=store.cursor(a),
                                        now=now, closed_rids=_closed_rids(store, a),
@@ -1565,8 +1567,8 @@ def _compute_keep_floor(store: Store, cfg: dict, *, keep_count: int,
     capped = [k for k, v in components.items() if v is not None and v == keep_floor]
     capped_by = ",".join(capped) if capped else "none"
     if details is not None:
-        details.update(msgs=msgs, ids=ids, active=active, groups=groups, withdrawn=withdrawn,
-                       unfinished=unfinished, links=links)
+        details.update(msgs=msgs, ids=ids, active=active, cursors=dict(zip(active, cursors, strict=False)),
+                       groups=groups, withdrawn=withdrawn, unfinished=unfinished, links=links)
     return keep_floor, capped_by, components
 
 
@@ -1591,6 +1593,11 @@ def _held_request(floor: str, details: dict) -> dict:
                 f"({gone} withdrawn, {len(others) - gone} unfinished).")
     name = pc.meta_text(rid)
     if rid in withdrawn:
+        rescinded = max(m.id for m in groups[rid] if m.kind == "rescind")
+        if any(m.kind == "task" and m.id > rescinded for m in groups[rid]):
+            return {"kind": "withdrawn_earlier", "request": rid,
+                    "text": f"request {name} has an older withdrawal, so its messages are kept on purpose. The "
+                            f"later task with the same number is not withdrawn; finish it as usual.{more}"}
         return {"kind": "withdrawn", "request": rid,
                 "text": f"request {name} has a withdrawal. Kept on purpose: nothing to do.{more}"}
     states = details["unfinished"][rid]
@@ -1602,7 +1609,7 @@ def _held_request(floor: str, details: dict) -> dict:
                     f"It is released when the request is finished.{more}"}
 
 
-def _held_line(store: Store, name: str, floor: str, details: dict) -> dict:
+def _held_line(name: str, floor: str, details: dict) -> dict:
     """What one line of the keep floor is, in words a person can act on."""
     if not floor and name != "cursor":
         return {"kind": "unknown", "text": "agenttalk could not work out what must be kept, so it keeps "
@@ -1614,12 +1621,12 @@ def _held_line(store: Store, name: str, floor: str, details: dict) -> dict:
                                          "kept on purpose: nothing to do."}
     if name == "relay":
         return {"kind": "handoff", "text": "a hand-off is still owed or unresolved. It is released when the lead "
-                                           "passes the decision on."}
-    agents = [a for a in details["active"] if store.cursor(a) == floor]
+                                           "passes the decision on. Without a result to pass on, the lead can record "
+                                           "it as unresolved (see agenttalk relay result --help)."}
+    agents = [a for a in details["active"] if details["cursors"].get(a) == floor]
     if not agents:
         return {"kind": "unknown", "text": "no agent is on the roster, so nothing counts as read."}
     behind = [a for a in agents if floor and any(m.recipient == a and m.id > floor for m in details["msgs"])]
-    agents = behind or agents
     one = len(agents) == 1
     who = f"{'agent' if one else 'agents'} {', '.join(pc.meta_text(a) for a in agents)}"
     if not floor:
@@ -1628,16 +1635,18 @@ def _held_line(store: Store, name: str, floor: str, details: dict) -> dict:
                         "damaged). Start the agent once so that it reads its messages. Retiring an agent is "
                         "permanent: do not retire one just to free space."}
     if behind:
+        late = ", ".join(pc.meta_text(a) for a in behind)
         return {"kind": "unread", "agents": agents,
-                "text": f"{who} {'has' if one else 'have'} unread messages after message {floor}. Nothing to do "
-                        "if running; if stopped, start the agent so that it reads them."}
+                "text": f"{who} {'has' if one else 'have'} read no further than message {floor}; {late} "
+                        f"{'has' if len(behind) == 1 else 'have'} unread messages after it. Nothing to do if running; "
+                        "if stopped, start the agent so that it reads them."}
     return {"kind": "read_position", "agents": agents,
             "text": f"{who} {'has' if one else 'have'} read everything sent there, and clean-up keeps everything "
                     f"from the last message read ({floor}) on. Nothing to do: this moves when more is received "
                     "and read."}
 
 
-def _held_back(store: Store, details: dict, components: dict) -> list[dict]:
+def _held_back(details: dict, components: dict) -> list[dict]:
     """The messages past the age and count limits that stay, split by what holds them, oldest line first.
 
     Each line counts from its own message up to the next line; lines at the same message share that count."""
@@ -1653,7 +1662,8 @@ def _held_back(store: Store, details: dict, components: dict) -> list[dict]:
         above = next((other for other, _ in lines if other > floor), None)
         count = (stop if above is None else min(stop, bisect_left(ids, above))) - bisect_left(ids, floor)
         if count > 0:
-            rows.append({**_held_line(store, name, floor, details), "messages": count})
+            shared = [other for other, _ in lines].count(floor) > 1  # the count is the same messages
+            rows.append({**_held_line(name, floor, details), "messages": count, "shared": shared})
     return rows
 
 
@@ -1685,9 +1695,12 @@ def _run_compaction(store: Store, cfg: dict, *, keep_count: int,
             "keep_floor": keep_floor, "capped_by": capped_by,
             "archived": len(records),
         })
+    try:
+        held = _held_back(details, components)
+    except Exception:  # noqa: BLE001 — the report never changes what the command did
+        held = []
     return {"dry_run": dry_run, "keep_floor": keep_floor, "capped_by": capped_by,
-            "components": components, "archived": records, "reason": reason, "files": files,
-            "held": _held_back(store, details, components)}
+            "components": components, "archived": records, "reason": reason, "files": files, "held": held}
 
 
 def _clear_compact_wait(store: Store) -> None:
@@ -1798,7 +1811,8 @@ def cmd_compact(args: argparse.Namespace) -> int:
     if res["held"]:
         print("Held back, although past the age and count limits:")
         for row in res["held"]:
-            print(f"  - {row['messages']} message(s): {row['text']}")
+            same = " (the same messages as another line)" if row["shared"] else ""
+            print(f"  - {row['messages']} message(s){same}: {row['text']}")
     return 0
 
 

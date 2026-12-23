@@ -2065,7 +2065,8 @@ deliberate, fail-closed boundary (unknown, never wrong), not silent
 data loss. When messages past the age and count limits stay, `compact`
 (also with `--dry-run`) lists what holds them, such as a withdrawn or
 unfinished request or an agent that has never read anything, with how
-many messages each holds and what you can do.
+many messages each holds and what you can do, if anything. Two limits at the same
+message are marked, because their counts are the same messages.
 
 **What happens if two machines' clocks disagree?**
 Message ids are timestamp-prefixed and delivery order is a lexical
