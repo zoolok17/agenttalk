@@ -1335,6 +1335,13 @@ def _cli_refusal(verb: str, exit_code: int | None, output: str) -> dict | None:
     return {"command": verb, "kind": kind} if kind and exit_code == 2 else None
 
 
+# #1193: the relay's own line when the question it names was already answered (on the page, for example) or withdrawn.
+# It sent nothing and nothing is left to do, so the turn is finished, not failed. Same rule as above: exit status 2 and
+# the very start of the command's real output.
+_RELAY_SETTLED = re.compile(
+    r"agenttalk relay operator-answer: question \S+ was (?:already answered|withdrawn); nothing was sent\.")
+
+
 def classify_bus_execution(
     command: object,
     output: object,
@@ -1353,6 +1360,8 @@ def classify_bus_execution(
     failed = _bus_execution_failed(exit_status, raw_event)
     if not failed:
         return _bus_result(BUS_KIND_OK_OR_NO_SIGNAL, "no_failed_execution_signal", "")
+    if verb == "relay operator-answer" and exit_code == 2 and _RELAY_SETTLED.match(text.lstrip()):
+        return _bus_result(BUS_KIND_OK_OR_NO_SIGNAL, "operator_question_settled", "")
     runtime_blocked = _runtime_config_blocked_summary(text)
     if runtime_blocked:
         return _bus_result(BUS_KIND_CONFIG_BLOCKED, "agenttalk_runtime", runtime_blocked)
@@ -3501,7 +3510,8 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
         prompt = _prompt.assemble_turn_prompt(
             prompt_record, rules=rules, rejoin=rejoin, lessons=lesson_prompt,
             sender_is_lead=sender_is_lead, reply_shell=reply_shell, reply_invocation=reply_invocation, seat=agent,
-            relay_notice=relay_notice, source=source)
+            relay_notice=relay_notice, source=source,
+            operator_question=_prompt.operator_question_state(store, agent, record))  # #1193, advisory
         _apply_fresh_request(store, agent, session_state, persist,
                              _fresh_owner_check(store, agent, wrapper_generation), lifecycle_log)  # #475
         spec = _session.build_turn(session_state, prompt)

@@ -48,20 +48,23 @@ def _store(tmp_path: Path) -> Store:
 
 
 def _operator_question(store: Store, *, sender: str = "worker", rid: str = "esc-1", to: str = "liaison"):
-    return store.send(sender=sender, recipient=to, kind="question", body="Choose",
-                      meta={"request_id": rid, "needs_operator": "true"})
+    return store.send(
+        sender=sender, recipient=to, kind="question", body="Choose", meta={"request_id": rid, "needs_operator": "true"}
+    )
 
 
 def _page_answer(store: Store, question) -> None:
     """The operator answers on the dashboard: the same final send the dashboard drain uses."""
-    result = store.send_operator_answer_atomic(actor=question.recipient, request_id=question.meta["request_id"],
-                                               body="from the page", question_id=question.id)
+    result = store.send_operator_answer_atomic(
+        actor=question.recipient, request_id=question.meta["request_id"], body="from the page", question_id=question.id
+    )
     assert result.ok, result
 
 
 def _gate(store: Store, agent: str) -> DetectionCommitGate:
-    store.write_waiting(agent, {"mode": "wrapper-loop", "wrapper_generation": "g", "wait_token": "g",
-                                "pid": os.getpid()})
+    store.write_waiting(
+        agent, {"mode": "wrapper-loop", "wrapper_generation": "g", "wait_token": "g", "pid": os.getpid()}
+    )
     policy = PolicySnapshot.from_mapping({"schema_version": 1, "agents": {agent: {"grade": DETECTION_GRADE}}}, agent)
     return DetectionCommitGate(store, agent, policy, fence="g")
 
@@ -84,11 +87,22 @@ class Model:
             return list(owed["argv"][3:])
         if self.relay_anyway is not None:
             q = self.relay_anyway
-            return ["relay", "operator-answer", "--from", q.recipient, "--to-request", q.meta["request_id"],
-                    "--to-id", q.id, "-m", "answer"]
+            return [
+                "relay",
+                "operator-answer",
+                "--from",
+                q.recipient,
+                "--to-request",
+                q.meta["request_id"],
+                "--to-id",
+                q.id,
+                "-m",
+                "answer",
+            ]
         shown = [line for line in text.splitlines() if line.startswith("  & ")]
         line = next((x for x in shown if "-m agenttalk relay operator-answer" in x), None) or next(
-            (x for x in shown if "-m agenttalk reply" in x and "your answer here" in x), None)
+            (x for x in shown if "-m agenttalk reply" in x and "your answer here" in x), None
+        )
         if line is None:
             return None
         args = shlex.split(line.split("-m agenttalk ", 1)[1])
@@ -105,19 +119,52 @@ class Model:
         if args is not None:
             code, output = _cli(self.store.root, args)
             self.commands.append((args, code, output))
-            items.append({"type": "item.completed", "item": {
-                "type": "command_execution", "command": "agenttalk " + " ".join(args), "exit_code": code,
-                "status": "failed" if code else "completed", "aggregated_output": output}})
-        events = [{"type": "thread.started", "thread_id": "t"}, {"type": "turn.started"}, *items,
-                  {"type": "turn.completed"}]
+            items.append(
+                {
+                    "type": "item.completed",
+                    "item": {
+                        "type": "command_execution",
+                        "command": "agenttalk " + " ".join(args),
+                        "exit_code": code,
+                        "status": "failed" if code else "completed",
+                        "aggregated_output": output,
+                    },
+                }
+            )
+        events = [
+            {"type": "thread.started", "thread_id": "t"},
+            {"type": "turn.started"},
+            *items,
+            {"type": "turn.completed"},
+        ]
         return [json.dumps(e) for e in events]
 
 
 def _run(store: Store, model: Model, *, agent: str = "liaison", checked: bool = False, polls: int = 8) -> None:
-    drive = run.make_drive(store, agent, "codex", session.SessionState(cli="codex"), ["codex"], spawn=model.spawn,
-                           clock=lambda: 0.0, render=False)
-    loop.run_loop(store, agent, drive, commit_gate=_gate(store, agent) if checked else None, clock=lambda: 0.0,
-                  sleep=lambda _delay: None, max_polls=polls)
+    drive = run.make_drive(
+        store,
+        agent,
+        "codex",
+        session.SessionState(cli="codex"),
+        ["codex"],
+        spawn=model.spawn,
+        clock=lambda: 0.0,
+        render=False,
+    )
+    loop.run_loop(
+        store,
+        agent,
+        drive,
+        commit_gate=_gate(store, agent) if checked else None,
+        clock=lambda: 0.0,
+        sleep=lambda _delay: None,
+        max_polls=polls,
+    )
+
+
+def _turns_for(model: Model, message) -> list[str]:
+    """The turns about this message (a withdrawal reaches the contact too, as a message of its own)."""
+    return [text for text in model.prompts if f'"id": "{message.id}"' in text]
 
 
 def _sent_by(store: Store, agent: str) -> list:
@@ -144,8 +191,23 @@ def test_the_contacts_open_operator_question_gets_the_relay_block_and_is_answere
 
 def _group_question(store: Store):
     store.set_group("pair", ["liaison", "other"])
-    code, output = _cli(store.root, ["broadcast", "--from", "worker", "--to-group", "pair", "--kind", "question",
-                                     "--meta", "needs_operator=true", "-m", "Choose", "--quiet"])
+    code, output = _cli(
+        store.root,
+        [
+            "broadcast",
+            "--from",
+            "worker",
+            "--to-group",
+            "pair",
+            "--kind",
+            "question",
+            "--meta",
+            "needs_operator=true",
+            "-m",
+            "Choose",
+            "--quiet",
+        ],
+    )
     assert code == 0, output
 
 
@@ -198,7 +260,7 @@ def test_the_turn_text_outside_the_relay_block_is_the_ordinary_one(tmp_path: Pat
     del plain["meta"]["needs_operator"]
 
     def after_record(text: str) -> str:  # the record's own JSON differs by the mark; everything after it must not
-        return text.split("== STRUCTURED RECORD (classify by kind + meta) ==", 1)[1].split("```\n", 2)[2]
+        return text.split("== STRUCTURED RECORD (classify by kind + meta) ==", 1)[1].split("\n```\n", 1)[1]
 
     with_mark = prompt.assemble_turn_prompt(record, rules="", seat="other", operator_question=state)
     without = prompt.assemble_turn_prompt(plain, rules="", seat="other")
@@ -207,7 +269,7 @@ def test_the_turn_text_outside_the_relay_block_is_the_ordinary_one(tmp_path: Pat
 
 def test_the_default_rules_name_the_relay_command_among_the_allowed_sends() -> None:
     allowed = next(line for line in prompt._DEFAULT_RULES.splitlines() if line.startswith("You MAY SEND"))
-    assert "`& \"$env:AGENTTALK_PY\" -m agenttalk relay operator-answer`" in allowed
+    assert '`& "$env:AGENTTALK_PY" -m agenttalk relay operator-answer`' in allowed
 
 
 # --- 2: an answer already given or withdrawn ends the turn ---------------------------------------------------------
@@ -232,9 +294,10 @@ def test_a_relay_for_an_answer_given_before_the_turn_ends_the_turn_as_finished(t
     model = Model(store, relay_anyway=question)
     _run(store, model)
     assert len(model.prompts) == 1
-    (_args, code, output), = model.commands
+    ((_args, code, output),) = model.commands
     assert code == 2 and output.startswith(
-        f"agenttalk relay operator-answer: question {question.id} was already answered; nothing was sent.")
+        f"agenttalk relay operator-answer: question {question.id} was already answered; nothing was sent."
+    )
     assert len(_operator_answers(store)) == 1
 
 
@@ -245,7 +308,7 @@ def test_an_answer_given_on_the_page_during_the_turn_ends_the_turn_as_finished(t
     model = Model(store, during=lambda: _operator_answers(store) or _page_answer(store, question))
     _run(store, model)
     assert len(model.prompts) == 1 and BLOCK in model.prompts[0]
-    (_args, code, output), = model.commands
+    ((_args, code, output),) = model.commands
     assert code == 2 and "was already answered; nothing was sent." in output
     assert len(_operator_answers(store)) == 1
 
@@ -257,13 +320,15 @@ def _withdraw(store: Store) -> None:
 
 def test_a_withdrawn_question_is_said_in_the_turn_and_ends_it(tmp_path: Path) -> None:
     store = _store(tmp_path)
-    _operator_question(store)
+    question = _operator_question(store)
     _withdraw(store)
     model = Model(store)
     _run(store, model)
-    assert len(model.prompts) == 1
-    assert SETTLED in model.prompts[0] and "withdrawn" in model.prompts[0]
-    assert model.commands == [] and _sent_by(store, "liaison") == []
+    turns = _turns_for(model, question)
+    assert len(turns) == 1
+    assert SETTLED in turns[0] and "withdrawn" in turns[0]
+    assert all(code == 0 for _args, code, _output in model.commands)
+    assert not any((m.meta or {}).get("operator_answer") for m in _sent_by(store, "liaison"))
 
 
 def test_a_question_withdrawn_during_the_turn_ends_the_turn_as_finished(tmp_path: Path) -> None:
@@ -271,11 +336,17 @@ def test_a_question_withdrawn_during_the_turn_ends_the_turn_as_finished(tmp_path
     question = _operator_question(store)
     model = Model(store, during=lambda: any(m.kind == "rescind" for m in store.valid_messages()) or _withdraw(store))
     _run(store, model)
-    assert len(model.prompts) == 1 and BLOCK in model.prompts[0]
-    (_args, code, output), = model.commands
-    assert code == 2 and output.startswith(
-        f"agenttalk relay operator-answer: question {question.id} was withdrawn; nothing was sent.")
-    assert _sent_by(store, "liaison") == []
+    turns = _turns_for(model, question)
+    assert len(turns) == 1 and BLOCK in turns[0]
+    args, code, output = model.commands[0]
+    assert (
+        "relay" in args
+        and code == 2
+        and output.startswith(
+            f"agenttalk relay operator-answer: question {question.id} was withdrawn; nothing was sent."
+        )
+    )
+    assert not any((m.meta or {}).get("operator_answer") for m in _sent_by(store, "liaison"))
 
 
 @pytest.mark.parametrize("when", ["before", "during"])
@@ -284,8 +355,9 @@ def test_a_checked_contact_is_not_given_the_answered_question_again(tmp_path: Pa
     question = _operator_question(store)
     if when == "before":
         _page_answer(store, question)
-    model = Model(store, during=(lambda: _operator_answers(store) or _page_answer(store, question))
-                  if when == "during" else None)
+    model = Model(
+        store, during=(lambda: _operator_answers(store) or _page_answer(store, question)) if when == "during" else None
+    )
     _run(store, model, checked=True)
     assert len(model.prompts) == (0 if when == "before" else 1)
     assert all(BLOCK not in text for text in model.prompts)
@@ -293,12 +365,13 @@ def test_a_checked_contact_is_not_given_the_answered_question_again(tmp_path: Pa
 
 def test_a_checked_contact_is_given_a_withdrawn_question_at_most_once(tmp_path: Path) -> None:
     store = _store(tmp_path)
-    _operator_question(store)
+    question = _operator_question(store)
     _withdraw(store)
     model = Model(store)
     _run(store, model, checked=True)
-    assert len(model.prompts) <= 1
+    assert len(_turns_for(model, question)) <= 1
     assert all(BLOCK not in text for text in model.prompts)
+    assert not any((m.meta or {}).get("operator_answer") for m in _sent_by(store, "liaison"))
 
 
 # --- the check after the turn, alone --------------------------------------------------------------------------------
@@ -312,19 +385,35 @@ def test_a_relay_that_found_the_question_settled_is_a_finished_command(how: str)
     assert result["kind"] == run.BUS_KIND_OK_OR_NO_SIGNAL and result["subtype"] == "operator_question_settled"
 
 
-@pytest.mark.parametrize(("command", "output", "code"), [
-    pytest.param("agenttalk relay operator-answer --to-request esc-1",
-                 "agenttalk relay operator-answer: escalation 'esc-1' is not pending ('answered') - nothing pending "
-                 "to answer.\n", 2, id="request-only-not-pending"),
-    pytest.param("agenttalk relay operator-answer --to-request esc-1",
-                 "warning\nagenttalk relay operator-answer: question 1 was already answered; nothing was sent.\n", 2,
-                 id="not-at-the-start"),
-    pytest.param("agenttalk relay operator-answer --to-request esc-1",
-                 "agenttalk relay operator-answer: question 1 was already answered; nothing was sent.\n", 1,
-                 id="other-exit-status"),
-    pytest.param("agenttalk reply --to-request esc-1",
-                 "agenttalk relay operator-answer: question 1 was already answered; nothing was sent.\n", 2,
-                 id="another-command"),
-])
+@pytest.mark.parametrize(
+    ("command", "output", "code"),
+    [
+        pytest.param(
+            "agenttalk relay operator-answer --to-request esc-1",
+            "agenttalk relay operator-answer: escalation 'esc-1' is not pending ('answered') - nothing pending "
+            "to answer.\n",
+            2,
+            id="request-only-not-pending",
+        ),
+        pytest.param(
+            "agenttalk relay operator-answer --to-request esc-1",
+            "warning\nagenttalk relay operator-answer: question 1 was already answered; nothing was sent.\n",
+            2,
+            id="not-at-the-start",
+        ),
+        pytest.param(
+            "agenttalk relay operator-answer --to-request esc-1",
+            "agenttalk relay operator-answer: question 1 was already answered; nothing was sent.\n",
+            1,
+            id="other-exit-status",
+        ),
+        pytest.param(
+            "agenttalk reply --to-request esc-1",
+            "agenttalk relay operator-answer: question 1 was already answered; nothing was sent.\n",
+            2,
+            id="another-command",
+        ),
+    ],
+)
 def test_other_failures_keep_failing_the_turn(command: str, output: str, code: int) -> None:
     assert run.classify_bus_execution(command, output, code)["kind"] == run.BUS_KIND_UNKNOWN_FAILURE

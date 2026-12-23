@@ -11025,7 +11025,16 @@ def _relay_operator_answer(store, sender: str, roster: list, args) -> int:
         subject=args.subject, extra_meta=meta, question_id=getattr(args, "to_id", None))
     if not result.ok:
         code = result.denial_code or "denied"
-        if code == "not_found":
+        # A question that was answered (on the page, for example) or withdrawn stays so: say which, so that a
+        # wrapped turn can end as finished. Nothing was sent.
+        settled = None
+        if code in ("not_pending", "operator_question_changed") and pc.is_plain(getattr(args, "to_id", None)):
+            settled = th.operator_question_status(
+                th.group_messages_by_request_id(store.valid_messages()).get(rid, []), sender, args.to_id)
+        if settled in ("answered", "withdrawn"):
+            how = "was already answered" if settled == "answered" else "was withdrawn"
+            sys.stderr.write(f"agenttalk relay operator-answer: question {args.to_id} {how}; nothing was sent.\n")
+        elif code == "not_found":
             sys.stderr.write(f"agenttalk relay operator-answer: no thread {rid!r} involving "
                              f"{sender!r} (unknown id or not your thread).\n")
         elif code == "not_operator":

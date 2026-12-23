@@ -8,7 +8,7 @@ import pytest
 from agenttalk import cli
 from agenttalk.store import Store
 from agenttalk.wrapper import recv_api
-from agenttalk.wrapper.prompt import assemble_turn_prompt
+from agenttalk.wrapper.prompt import assemble_turn_prompt, operator_question_state
 
 
 def escalation(tmp_path, capsys):
@@ -40,12 +40,14 @@ def test_sync_operator_hint_text_and_json(tmp_path, capsys):
 
 
 def test_ungated_operator_prompt_recommends_relay(tmp_path, capsys):
-    _, record = escalation(tmp_path, capsys)
+    store, record = escalation(tmp_path, capsys)
     record["reply_draft"] = {"path": str(tmp_path / "draft.md")}
-    prompt = assemble_turn_prompt(record, rules="", seat="lead")
+    prompt = assemble_turn_prompt(
+        record, rules="", seat="lead", operator_question=operator_question_state(store, "lead", record)
+    )
     assert "relay operator-answer --from lead --to-request " + record["request_id"] in prompt
-    assert "If you are the liaison, contact the operator through your operator channel" in prompt
-    assert "otherwise use escalate to reach the liaison" in prompt
+    assert "You are the operator's contact." in prompt
+    assert "operator channel" not in prompt and "use escalate to reach the liaison" not in prompt
     assert "PREFERRED DRAFT CHANNEL" not in prompt
     assert "agenttalk reply --from lead" not in prompt
 
@@ -160,7 +162,10 @@ def test_wrapped_prompt_answer_links_to_its_own_question(tmp_path, capsys, first
         assert cli.main(["--root", str(tmp_path), *relay, "--file", str(answer_file), "--quiet"]) == 0
     assert open_question_ids(store) == ({two.id} if first_answered else {one.id, two.id})
     record = next(r for r in recv_api.records(store, "liaison") if r["id"] == two.id)
-    args = printed_relay_args(assemble_turn_prompt(record, rules="", seat="liaison"), answer_file)
+    state = operator_question_state(store, "liaison", record)
+    args = printed_relay_args(
+        assemble_turn_prompt(record, rules="", seat="liaison", operator_question=state), answer_file
+    )
     answer_file.write_text("yes", encoding="utf-8")
     assert cli.main(["--root", str(tmp_path), *args, "--quiet"]) == 0
     capsys.readouterr()
@@ -174,8 +179,10 @@ def test_wrapped_prompt_answer_links_to_its_own_question(tmp_path, capsys, first
 def test_wrapped_prompt_gives_no_relay_command_for_an_unsafe_question_id(tmp_path):
     store, _, two = two_operator_questions(tmp_path)
     record = next(r for r in recv_api.records(store, "liaison") if r["id"] == two.id)
+    state = operator_question_state(store, "liaison", record)
+    assert state == "relay"
     record["id"] = "20261223-000000-000000-x; rm -rf ."
-    prompt = assemble_turn_prompt(record, rules="", seat="liaison")
+    prompt = assemble_turn_prompt(record, rules="", seat="liaison", operator_question=state)
     assert "== HOW TO ANSWER THIS OPERATOR QUESTION ==" in prompt
     assert "-m agenttalk relay operator-answer" not in prompt
     assert "No ready command is shown because the request id, question id or seat is not a plain token." in prompt
@@ -197,7 +204,9 @@ def _prompt_args(store, question):
     record = next(r for r in recv_api.records(store, "liaison") if r["id"] == question.id)
     line = next(
         line
-        for line in assemble_turn_prompt(record, rules="", seat="liaison").splitlines()
+        for line in assemble_turn_prompt(
+            record, rules="", seat="liaison", operator_question=operator_question_state(store, "liaison", record)
+        ).splitlines()
         if "-m agenttalk relay operator-answer" in line
     )
     return shlex.split(line.split("-m agenttalk ", 1)[1])

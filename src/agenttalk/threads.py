@@ -471,6 +471,23 @@ def _open_operator_questions(group: list[Message], actor: str) -> Iterator[Messa
             yield question
 
 
+def operator_question_status(group: list[Message], actor: str, question_id: str) -> str | None:
+    """``open``, ``answered`` or ``withdrawn`` for a question the relay could answer for ``actor``, else None.
+
+    None means the relay never takes that question (it is not a marked question from the request's asker to
+    ``actor``, or the request does not open with one); the other three use the relay's own rules."""
+    group = sorted(group, key=lambda m: m.id)
+    opener = next((m for m in group if m.kind in OPENER_KINDS), None)
+    question = next((m for m in group if m.id == question_id), None)
+    if (opener is None or question is None or opener.kind != "question" or not _needs_operator(opener)
+            or opener.recipient != actor or opener.sender == actor or question.kind != "question"
+            or not _needs_operator(question) or question.sender != opener.sender or question.recipient != actor):
+        return None
+    if _find_superseding_rescind(group, opener.sender, opener.id) is not None:
+        return "withdrawn"
+    return "open" if any(q.id == question_id for q in _open_operator_questions(group, actor)) else "answered"
+
+
 def _parse_ts(ts: str) -> datetime | None:
     """Parse a message ``ts`` (ISO-8601, trailing Z) to an aware datetime."""
     if not isinstance(ts, str) or not ts:
