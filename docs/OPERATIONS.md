@@ -329,8 +329,9 @@ gateway can start with the wrong Python ([#1246](https://github.com/zoolok17/age
 
 **If something fails on the way.** Before step 10, keep everything stopped and go
 back to the old setup; if step 6 removed the gateway registration, register it
-again with the old Python (`gateway task-install`), run `gateway start`, and check
-that `ready` and `worker_spend_ready` are both true before the workers come back.
+again with the old Python (`gateway task-install`), run `gateway start`, then
+`gateway status`, and check that `ready` and `worker_spend_ready` are both true
+before the workers come back.
 From step 10 on, repair forward: keep the workers stopped, fix the problem and repeat that
 step. After a partial refresh, run the refresh again. After a timeout, check the
 real registration and status before you try again. If you are unsure, keep
@@ -349,8 +350,9 @@ supervisor, the values named in "Switch the team's tool runtime".
    backup to another drive and check that copy ("Restore manually", step 2) before
    you edit anything.
 3. Decide now, before anything restarts. **Prefer repairing the new release.** If you
-   do that, go back to the step of the switch that failed, and stop following this
-   path.
+   do that, leave this rollback procedure here. Fix the problem, then resume the
+   switch at the first step whose result no longer holds. Bring back any stopped
+   gateway and check both readiness fields before restarting the team.
    **Never run 0.107.0 on a project that 0.108.0 has opened**: it can deliver work
    that 0.108.0 cancelled, and accept its answer. To return to 0.107.0, restore the
    copy made before the upgrade with "Restore manually", **steps 1 to 5 only**;
