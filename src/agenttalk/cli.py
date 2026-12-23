@@ -12603,8 +12603,9 @@ def _consuming_read_receipt(store: Store, agent: str, *, ack: bool, since: str |
                              n=agent, p=before or "0")
             try:
                 sys.stderr.write(f"marked read {len(consumed)}: {consumed[0]}..{consumed[-1]}; re-read: {command}\n")
+                sys.stderr.flush()
             except (AttributeError, OSError, ValueError):
-                pass  # The receipt must not break a completed read.
+                _PUBLISH_WARNING_UNWRITTEN[0] = True  # Drop unwritten bytes at exit, not during an embedded call.
 
 
 def _do_recv(
@@ -22455,7 +22456,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
 
-# Set when knowledge publish could not write its warning (#1192); console_main reads it at exit.
+# Set when a publish warning or consuming-read receipt could not be written; console_main reads it at exit.
 _PUBLISH_WARNING_UNWRITTEN = [False]
 
 
@@ -22480,7 +22481,7 @@ def console_main(argv: list[str] | None = None) -> int:
     and leaves no state behind on working streams. It also handles failed
     standard-stream flushes for wrap before shutdown can replace its exit code.
     """
-    _PUBLISH_WARNING_UNWRITTEN[0] = False  # only this run's own publish counts, not an earlier embedded call
+    _PUBLISH_WARNING_UNWRITTEN[0] = False  # only this run counts, not an earlier embedded call
     try:
         return main(argv)
     except SystemExit:

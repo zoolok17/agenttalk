@@ -4532,7 +4532,11 @@ class Store:
                     except (ValueError, OverflowError):
                         odd = self.messages_dir / f"{ident}.json"
                         if odd.exists():
-                            logger.warning("Odd ID in %s; move it to a backup outside the messages folder.", odd)
+                            logger.warning(
+                                "Odd ID in %s; only if you are sure it is not a real message, move it to a "
+                                "backup outside the messages folder; if unsure, ask the sender whether the "
+                                "request was cancelled.", odd,
+                            )
                     else:
                         usable_ids.append(ident)
                 latest = max(usable_ids, default="")

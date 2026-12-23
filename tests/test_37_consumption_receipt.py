@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -210,6 +211,59 @@ def test_closed_stderr_does_not_break_consuming_read(team):
     assert result.returncode == 0
     assert b"hello" in result.stdout and b"Traceback" not in result.stdout
     assert team.cursor("beta") == message.id
+
+
+@pytest.mark.parametrize("command,json_quiet", [("drain", False), ("recv", False), ("recv", True)])
+@pytest.mark.parametrize("unbuffered", [False, True])
+def test_disconnected_stderr_keeps_successful_read(team, command, json_quiet, unbuffered):
+    first = team.send(sender="alpha", recipient="beta", body="first message")
+    second = team.send(sender="alpha", recipient="beta", body="second message")
+    read_fd, write_fd = os.pipe()
+    os.close(read_fd)
+    args = [
+        sys.executable,
+        *(["-u"] if unbuffered else []),
+        "-m",
+        "agenttalk",
+        "--root",
+        str(team.root),
+        command,
+        "--for",
+        "beta",
+        "--limit",
+        "1",
+    ]
+    if command == "recv":
+        args.append("--ack")
+    if json_quiet:
+        args.extend(["--json", "--quiet"])
+    try:
+        result = subprocess.run(args, stdout=subprocess.PIPE, stderr=write_fd, check=False, timeout=60)
+    finally:
+        os.close(write_fd)
+    assert result.returncode == 0
+    assert first.id.encode() in result.stdout and b"first message" in result.stdout
+    assert team.cursor("beta") == first.id
+    remaining = run(team, ["recv", "--for", "beta", "--limit", "1", "--json"])
+    assert remaining.returncode == 0
+    assert json.loads(remaining.stdout)["id"] == second.id
+
+
+def test_failed_receipt_does_not_close_stderr_for_later_command(team, monkeypatch, capsys):
+    class FailOnce(io.StringIO):
+        def write(self, text):
+            if not getattr(self, "failed", False):
+                self.failed = True
+                raise OSError("disconnected")
+            return super().write(text)
+
+    stream = FailOnce()
+    monkeypatch.setattr(sys, "stderr", stream)
+    team.send(sender="alpha", recipient="beta", body="first")
+    assert cli.main(["--root", str(team.root), "drain", "--for", "beta", "--limit", "1"]) == 0
+    team.send(sender="alpha", recipient="beta", body="second")
+    assert cli.console_main(["--root", str(team.root), "drain", "--for", "beta", "--limit", "1"]) == 0
+    assert not stream.closed and "marked read 1" in stream.getvalue()
 
 
 def test_closed_stderr_does_not_break_peek(team):

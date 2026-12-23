@@ -1,1 +1,1 @@
-- **Redirected consuming reads now report what was marked read (#37).** The receipt appears on standard error, including with `--quiet`, and includes a command to read those messages again.
+- **Redirected consuming reads now report what was marked read (#37).** `drain` and `recv --ack` print a receipt on standard error, including with `--quiet`, with a command to read those messages again; `wait` prints no receipt. The instructions for leads and listening agents have changed.
