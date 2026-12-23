@@ -292,3 +292,30 @@ def test_a_committed_transfer_of_an_operator_question_goes_to_its_destination(tm
     # Committed: the destination owes the answer under the old rule and gets its turn for it.
     assert _gamma_turn(store, destination) == [target.id]
     assert target.id in ledger(destination)["inbound_index"]
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        {"transfer_from_key_digest": "not-a-digest", "transfer_policy_generation": "0" * 64},
+        {"transfer_from_key_digest": "a" * 64},
+        {"transfer_policy_generation": "b" * 64},
+    ],
+    ids=["digest-not-hex", "digest-only", "generation-only"],
+)
+def test_an_operator_question_with_an_invalid_transfer_mark_is_unknown_as_on_master(tmp_path, marker):
+    # A damaged transfer mark is not an operator wait: the gate records it as unknown, as on master.
+    store, gate = setup_team(tmp_path)
+    inbound = question(store, "esc-bad-mark", **marker)
+    calls = []
+
+    def wait(record):
+        calls.append(record["id"])
+        return loop.DriveOutcome(ok=True)
+
+    run_turns(store, gate, wait, max_turns=1)
+
+    steps = [t["transition"] for t in ledger(gate)["transitions"] if t["source_id"] == inbound.id]
+    assert "CLASSIFICATION_UNKNOWN" in steps and "SEMANTICALLY_NOT_OWED" not in steps
+    # Unknown falls back to the old commit on master too: one ordinary turn, then the cursor moves on.
+    assert calls == [inbound.id] and store.cursor("beta") == inbound.id
