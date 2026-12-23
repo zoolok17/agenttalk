@@ -143,11 +143,16 @@ def test_answer_only_updates_the_asked_sender_overview(tmp_path):
     assert bob.state == "reply-waiting" and bob.responded == ["carol"]
 
 
-def test_reply_by_request_id_selects_latest_broadcaster(tmp_path):
+def test_reply_by_request_id_is_refused_while_two_broadcasters_wait(tmp_path):
+    """Rule 3 (#1145): it went to the latest broadcaster; both wait, so the number alone is refused."""
     bus = setup_bus(tmp_path)
     broadcast(bus, "alice")
     broadcast(bus, "bob")
-    assert answer(bus).recipient == "bob"
+    before = len(bus.valid_messages())
+    assert run(bus, "reply", "--from", "carol", "--to-request", RID, "-m", "answer", "--quiet") == 2
+    assert len(bus.valid_messages()) == before
+    to_carol = next(m for m in bus.valid_messages() if m.sender == "bob" and m.recipient == "carol")
+    assert run(bus, "reply", "--from", "carol", "--to-id", to_carol.id, "-m", "a", "--quiet") == 0
     assert next(t for t in rows(bus, "bob") if t.opener_sender == "bob").responded == ["carol"]
     assert next(t for t in rows(bus, "alice") if t.opener_sender == "alice").responded == []
 
@@ -275,12 +280,13 @@ def test_each_owed_row_has_a_hint_that_answers_its_own_sender(tmp_path, capsys, 
 
 
 def test_the_hint_still_names_the_sender_when_the_later_question_is_answered(tmp_path, capsys, monkeypatch):
-    """``reply --to-request`` goes to the latest asker, also when only the older question is still open."""
+    """Bob, who asked later, is answered first: the hint for Alice's older question still names Alice."""
     monkeypatch.setenv("AGENTTALK_SELF", "carol")
     bus = setup_bus(tmp_path)
     broadcast(bus, "alice")
     broadcast(bus, "bob")
-    assert answer(bus).recipient == "bob"
+    to_carol = next(m for m in bus.valid_messages() if m.sender == "bob" and m.recipient == "carol")
+    assert run(bus, "reply", "--from", "carol", "--to-id", to_carol.id, "-m", "a", "--quiet") == 0
     hints = owed_hints(bus, capsys)
     assert list(hints) == ["alice"] and follow(bus, hints["alice"]) == "alice"
     assert owed_hints(bus, capsys) == {}
@@ -1365,10 +1371,13 @@ def test_the_answer_to_work_goes_to_its_sender_when_several_seats_ask_too(tmp_pa
 
 @pytest.mark.parametrize("kind", WORK)
 @pytest.mark.parametrize("history", MIXED.values(), ids=MIXED)
-def test_an_ordinary_answer_beside_work_goes_to_the_latest_asker(tmp_path, kind, history):
+def test_an_ordinary_answer_by_number_beside_work_is_refused_while_several_wait(tmp_path, kind, history):
+    """Rule 3 (#1145): it went to the latest asker; the work's sender and the askers all wait, so nothing is sent."""
     bus = setup_four(tmp_path)
     mixed_history(bus, kind, history)
-    assert answer(bus).recipient == history[-1].split()[0]
+    before = len(bus.valid_messages())
+    assert run(bus, "reply", "--from", "carol", "--to-request", RID, "-m", "answer", "--quiet") == 2
+    assert len(bus.valid_messages()) == before
 
 
 OWN_WORK = {  # Carol's own work to Dave, then other seats ask Carol under the same id (#1145, case B, table line 5)
@@ -1423,11 +1432,13 @@ def test_a_dashboard_answer_to_a_proposal_goes_to_its_sender_when_several_seats_
     bus = setup_four(tmp_path)
     bus.set_role("carol", "lead")
     mixed_history(bus, "proposal", ["alice work", "bob direct", "dave direct"])
-    for extra, receiver in [({"reply_kind": "proposal-response", "status": "accepted"}, "alice"), ({}, "dave")]:
+    # a plain answer by number went to Dave, the latest asker; Bob and Dave both wait, so it is refused (Rule 3)
+    for extra, receiver in [({"reply_kind": "proposal-response", "status": "accepted"}, "alice"), ({}, None)]:
+        before = len(bus.valid_messages())
         intent = bus.write_intent("reply", {"to_request": RID, "body": "answer", **extra})
         intents.drain_intents(bus, pid=123, max_per_tick=1)
-        assert bus.read_intent(intent["intent_id"])["state"] == "applied"
-        assert bus.valid_messages()[-1].recipient == receiver
+        assert bus.read_intent(intent["intent_id"])["state"] == ("applied" if receiver else "denied")
+        assert [m.recipient for m in bus.valid_messages()[before:]] == ([receiver] if receiver else [])
 
 
 def rescind(bus, sender, capsys):

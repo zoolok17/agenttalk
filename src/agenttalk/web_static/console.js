@@ -2317,7 +2317,7 @@
     bot.appendChild(el('span', 'tc-spacer'));
     bot.appendChild(ageEl('tc-thread-age', t));
     row.appendChild(bot);
-    on(row, 'click', function () { openThread(t.request_id); });
+    on(row, 'click', function () { openThread(t.request_id, t.question_id); });  // this row's asker (#1145)
     return row;
   }
   // "a ⇄ b" from the thread's two fixed endpoints. opener_peer may be absent

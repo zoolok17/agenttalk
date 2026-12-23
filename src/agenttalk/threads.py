@@ -834,6 +834,27 @@ def pair_anchor(messages: list[Message], agent: str, request_id: str, other: str
     return reply_anchor([m for m in messages if {m.sender, m.recipient} == {agent, other}], agent, request_id)
 
 
+def waiting_answers(messages: list[Message], agent: str, request_id: str,
+                    closed_rids: set[str] | dict[str, str | None] | None = None) -> dict[str, Message]:
+    """Rule 3 (#1145): each seat that waits for a plain answer from ``agent`` under ``request_id``, with the message
+    that ``pair_anchor`` names for it. A seat waits when ``sync`` would say that ``agent`` owes it an answer once
+    everything is read, in the whole history or in the messages between the two seats alone: a second seat under one
+    number is not hidden behind the first one's line."""
+    def owed(history: list[Message]) -> set[str]:
+        rows = derive_threads(history, agent=agent, cursor="\uffff", closed_rids=closed_rids)  # everything read
+        return {t.peer for t in rows if t.request_id == request_id and t.state == "owed-inbound"}
+
+    shown = owed(messages)
+    found = {}
+    for other in sorted({m.sender for m in messages if m.recipient == agent and m.sender != agent
+                         and (m.meta or {}).get("request_id") == request_id}):
+        pair = [m for m in messages if {m.sender, m.recipient} == {agent, other}]
+        anchor = pair_anchor(pair, agent, request_id, other)
+        if anchor is not None and (other in shown or other in owed(pair)):
+            found[other] = anchor
+    return found
+
+
 def latest_question(messages: list[Message], agent: str, request_id: str, sender: str) -> Message | None:
     """The latest question of ``sender`` to ``agent`` under ``request_id``, directly or to a group; else None.
 

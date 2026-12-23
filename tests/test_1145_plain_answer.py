@@ -1,0 +1,299 @@
+"""Rule 3 of #1145: a plain answer by number never guesses.
+
+One seat waits for an answer from you under the number: the answer goes to it. Several wait: nothing is sent, and one
+ready ``--to-id`` command is shown for each of them. Nobody waits: as before.
+"""
+
+import json
+from pathlib import Path
+import random
+import re
+import shlex
+
+import pytest
+
+from agenttalk import cli, intents, threads, web
+from agenttalk.store import Store
+
+RID = "q-1145"
+SEATS = ["alice", "bob", "carol", "dave"]
+NEEDS_INFO = ["--kind", "review-result", "--meta", "status=needs-info", "--meta", "verdict=HOLD"]
+
+
+def setup(tmp_path):
+    bus = Store(tmp_path)
+    bus.init(SEATS)
+    return bus
+
+
+def run(bus, *args):
+    return cli.main(["--root", str(bus.root), *args])
+
+
+def ask(bus, sender, to="carol"):
+    return bus.send(sender=sender, recipient=to, kind="question", body="?", meta={"request_id": RID})
+
+
+def plain_answer(bus, capsys, *extra):
+    """Carol answers by number alone: the exit code, who got it (and what it answers), and what was said."""
+    before = len(bus.valid_messages())
+    capsys.readouterr()
+    code = run(bus, "reply", "--from", "carol", "--to-request", RID, *extra, "-m", "answer", "--quiet")
+    sent = [(m.recipient, m.meta.get("in_reply_to")) for m in bus.valid_messages()[before:]]
+    return code, sent, capsys.readouterr().err
+
+
+def owed_peers(bus, capsys):
+    """The seats that ``sync`` says Carol owes an answer under the number, once she has read everything."""
+    assert run(bus, "ack", "--for", "carol") == 0
+    capsys.readouterr()
+    assert run(bus, "sync", "--for", "carol", "--json") == 0
+    rows = json.loads(capsys.readouterr().out)["threads"]
+    return {t["peer"] for t in rows if t["request_id"] == RID and t["state"] == "owed-inbound"}
+
+
+# --- story 1: Carol asks Alice for a review and Bob a question; Alice asks for details, Bob answers -------------------
+
+
+@pytest.mark.parametrize("bob_last", [True, False], ids=["bob answers last", "alice asks last"])
+def test_the_details_for_a_review_go_to_the_reviewer_who_asked_for_them(tmp_path, capsys, bob_last):
+    bus = setup(tmp_path)
+    review = bus.send(sender="carol", recipient="alice", kind="review-request", body="r", meta={"request_id": RID})
+    question = ask(bus, "carol", to="bob")
+    replies = [["--from", "alice", "--to-id", review.id, *NEEDS_INFO], ["--from", "bob", "--to-id", question.id]]
+    for reply in replies if bob_last else replies[::-1]:
+        assert run(bus, "reply", *reply, "-m", "text", "--quiet") == 0
+    details = next(m for m in bus.valid_messages() if m.kind == "review-result")
+    assert plain_answer(bus, capsys) == (0, [("alice", details.id)], "")
+
+
+# --- story 3: Carol sends Dave work, Dave asks for details, Alice asks Carol a question ------------------------------
+
+
+@pytest.mark.parametrize("alice_first", [False, True], ids=["dave first", "alice first"])
+def test_a_plain_answer_is_refused_when_the_reviewer_and_an_asker_both_wait(tmp_path, capsys, alice_first):
+    """Master sent it to Dave, the previous head to Alice; both wait for Carol, so it is a guess either way."""
+    bus = setup(tmp_path)
+    question = ask(bus, "alice") if alice_first else None
+    review = bus.send(sender="carol", recipient="dave", kind="review-request", body="r", meta={"request_id": RID})
+    assert run(bus, "reply", "--from", "dave", "--to-id", review.id, *NEEDS_INFO, "-m", "which?", "--quiet") == 0
+    details = bus.valid_messages()[-1]
+    question = question or ask(bus, "alice")
+    code, sent, said = plain_answer(bus, capsys)
+    assert (code, sent) == (2, [])
+    assert "2 agents wait for your answer" in said
+    assert f"agenttalk reply --to-id {question.id}   # alice" in said
+    assert f"agenttalk reply --to-id {details.id}   # dave" in said
+    for command, who in [(f"--to-id {question.id}", "alice"), (f"--to-id {details.id}", "dave")]:
+        assert run(bus, "reply", "--from", "carol", *command.split(), "-m", "answer", "--quiet") == 0
+        assert bus.valid_messages()[-1].recipient == who
+
+
+@pytest.mark.parametrize("alice_first", [False, True], ids=["dave first", "alice first"])
+def test_a_plain_answer_goes_to_the_asker_when_the_task_waits_for_its_worker(tmp_path, capsys, alice_first):
+    """A plain message about a task does not give the move back to Carol: only Alice waits for her."""
+    bus = setup(tmp_path)
+    question = ask(bus, "alice") if alice_first else None
+    task = bus.send(sender="carol", recipient="dave", kind="task", body="t", meta={"request_id": RID})
+    assert run(bus, "reply", "--from", "dave", "--to-id", task.id, "-m", "which?", "--quiet") == 0
+    question = question or ask(bus, "alice")
+    assert plain_answer(bus, capsys) == (0, [("alice", question.id)], "")
+
+
+@pytest.mark.parametrize("order", [("alice", "bob"), ("bob", "alice")], ids=["alice first", "bob first"])
+@pytest.mark.parametrize("group", [False, True], ids=["direct", "to the group"])
+def test_a_plain_answer_is_refused_while_two_askers_wait(tmp_path, capsys, order, group):
+    bus = setup(tmp_path)
+    for sender in order:
+        if group:
+            assert run(bus, "broadcast", "--from", sender, "--all", "--kind", "question",
+                       "--meta", f"request_id={RID}", "-m", "q", "--quiet") == 0
+        else:
+            ask(bus, sender)
+    code, sent, said = plain_answer(bus, capsys)
+    assert (code, sent) == (2, []) and said.count("agenttalk reply --to-id ") == 2
+    first = next(m for m in bus.valid_messages() if m.sender == order[0] and m.recipient == "carol")
+    assert run(bus, "reply", "--from", "carol", "--to-id", first.id, "-m", "answer", "--quiet") == 0
+    last = next(m for m in bus.valid_messages() if m.sender == order[1] and m.recipient == "carol")
+    assert plain_answer(bus, capsys) == (0, [(order[1], last.id)], "")  # now only one waits
+
+
+# --- as before -------------------------------------------------------------------------------------------------------
+
+
+def test_a_group_question_answered_by_several_members_works_as_before(tmp_path, capsys):
+    bus = setup(tmp_path)
+    assert run(bus, "broadcast", "--from", "carol", "--all", "--kind", "question",
+               "--meta", f"request_id={RID}", "-m", "q", "--quiet") == 0
+    for member in ["alice", "bob"]:
+        assert run(bus, "reply", "--from", member, "--to-request", RID, "-m", "a", "--quiet") == 0
+    history = bus.valid_messages()
+    before = threads.reply_anchor(history, "carol", RID)
+    assert plain_answer(bus, capsys)[:2] == (0, [(before.sender, before.id)])  # its unread-reminder is not Rule 3
+    assert threads.waiting_answers(history, "carol", RID) == {}  # nobody waits: as before
+
+
+def test_one_agent_asking_twice_works_as_before(tmp_path, capsys):
+    bus = setup(tmp_path)
+    first = ask(bus, "alice")
+    ask(bus, "alice")
+    assert threads.reply_anchor(bus.valid_messages(), "carol", RID).id == first.id  # the message it answered before
+    assert plain_answer(bus, capsys) == (0, [("alice", first.id)], "")
+
+
+# --- the texts -------------------------------------------------------------------------------------------------------
+
+
+def test_the_typed_answer_refusal_names_the_question_to_answer(tmp_path, capsys):
+    bus = setup(tmp_path)
+    question = ask(bus, "alice")
+    code, sent, said = plain_answer(bus, capsys, "--kind", "task-response", "--meta", "status=done",
+                                    "--meta", "verdict=done")
+    assert (code, sent) == (2, [])
+    assert f"To answer alice, leave out --kind: agenttalk reply --to-id {question.id}." in said
+    program, *args = shlex.split(re.search(r"leave out --kind: (agenttalk reply --to-id \S+)\.", said).group(1))
+    assert program == "agenttalk" and run(bus, *args, "--from", "carol", "-m", "answer", "--quiet") == 0
+    assert (bus.valid_messages()[-1].recipient, bus.valid_messages()[-1].meta["in_reply_to"]) == ("alice", question.id)
+
+
+def test_an_answer_after_only_the_opener_was_archived_by_hand_says_so(tmp_path, capsys):
+    """Normal clean-up never leaves this state; master sent the answer to the later message, now it is refused."""
+    bus = setup(tmp_path)
+    review = bus.send(sender="alice", recipient="carol", kind="review-request", body="r", meta={"request_id": RID})
+    bus.send(sender="alice", recipient="carol", kind="message", body="ping", meta={"request_id": RID})
+    (path,) = Path(bus.messages_dir).rglob(f"{review.id}.json")
+    path.unlink()
+    code, sent, said = plain_answer(bus, capsys, "--kind", "review-result", "--meta", "status=rejected",
+                                    "--meta", "verdict=FIX")
+    assert (code, sent) == (2, [])
+    assert "no matching work in the live history; ask for a new request" in said.lower()
+    assert "leave out --kind" not in said  # a plain answer would not reach the archived work either
+
+
+# --- the dashboard (story 2): Alice and Bob ask Carol, the operator opens Alice's conversation -----------------------
+
+
+def dashboard_answer(bus, **payload):
+    before = len(bus.valid_messages())
+    intent = bus.write_intent("reply", {"to_request": RID, "body": "answer", **payload})
+    intents.drain_intents(bus, pid=123, max_per_tick=1)
+    record = bus.read_intent(intent["intent_id"])
+    return record["state"], [m.recipient for m in bus.valid_messages()[before:]], json.dumps(record)
+
+
+def rows_of(bus):
+    return web._derive_root_thread_sets(bus, bus.valid_messages(), SEATS, None)
+
+
+@pytest.mark.parametrize("order", [("alice", "bob"), ("bob", "alice")], ids=["alice first", "bob first"])
+def test_the_dashboard_refuses_a_plain_answer_by_number_while_two_wait(tmp_path, order):
+    """A list that does not know the asker (the agent page, the learning page, a line with work) sends the number."""
+    bus = setup(tmp_path)
+    bus.set_role("carol", "lead")
+    for sender in order:
+        ask(bus, sender)
+    state, sent, record = dashboard_answer(bus)
+    assert (state, sent) == ("denied", []) and "open the conversation of the agent you mean" in record
+
+
+@pytest.mark.parametrize("order", [("alice", "bob"), ("bob", "alice")], ids=["alice first", "bob first"])
+def test_the_dashboard_line_with_work_is_refused_while_its_sender_and_an_asker_wait(tmp_path, order):
+    bus = setup(tmp_path)
+    bus.set_role("carol", "lead")
+    for sender in order:
+        if sender == "alice":
+            bus.send(sender="alice", recipient="carol", kind="task", body="t", meta={"request_id": RID})
+        else:
+            ask(bus, "bob")
+    work = [r for r in rows_of(bus).active if r["request_id"] == RID and r["opener_kind"] == "task"]
+    assert all("question_id" not in r for r in work)  # a line with work does not know an asker's question
+    assert dashboard_answer(bus)[:2] == ("denied", [])
+
+
+@pytest.mark.parametrize("order", [("alice", "bob"), ("bob", "alice")], ids=["alice first", "bob first"])
+def test_the_dashboard_answer_from_an_active_or_archived_line_goes_to_its_asker(tmp_path, order):
+    """The active list ("Active threads" and the conversation list share its rows) and the archived list."""
+    bus = setup(tmp_path)
+    bus.set_role("carol", "lead")
+    asked = {sender: ask(bus, sender) for sender in order}
+    active = {r["opener"]: r["question_id"] for r in rows_of(bus).active if r["request_id"] == RID}
+    assert active == {"alice": asked["alice"].id, "bob": asked["bob"].id}
+    assert dashboard_answer(bus, to_id=active["alice"])[:2] == ("applied", ["alice"])
+    assert run(bus, "ack", "--for", "alice") == 0  # Alice has read it: her line is archived
+    archived = {r["opener"]: r.get("question_id") for r in rows_of(bus).terminal if r["request_id"] == RID}
+    assert archived == {"alice": asked["alice"].id}  # only Bob waits now
+    assert dashboard_answer(bus, to_id=archived["alice"])[:2] == ("applied", ["alice"])
+    assert dashboard_answer(bus)[:2] == ("applied", ["bob"])  # by number: the only one that waits
+
+
+@pytest.mark.parametrize("order", [("alice", "bob"), ("bob", "alice")], ids=["alice first", "bob first"])
+def test_an_active_threads_row_opens_the_conversation_of_its_question(tmp_path, order):
+    """The rows that "Active threads" lists (``threads`` in the dashboard state) carry the question id that the row
+    passes when it opens the conversation: the answer typed there goes to Alice, not to the latest asker."""
+    bus = setup(tmp_path)
+    bus.set_role("carol", "lead")
+    asked = {sender: ask(bus, sender) for sender in order}
+    listed, _, _ = web._derive_root_threads(bus, bus.valid_messages(), SEATS, None)
+    alice = next(r for r in listed if r["request_id"] == RID and r["opener"] == "alice")
+    assert alice["question_id"] == asked["alice"].id
+    assert dashboard_answer(bus, to_id=alice["question_id"])[:2] == ("applied", ["alice"])
+
+
+def test_every_dashboard_list_that_knows_the_asker_sends_its_question():
+    js = (Path(cli.__file__).parent / "web_static" / "console.js").read_text(encoding="utf-8")
+    assert js.count("openThread(t.request_id, t.question_id)") == 2  # the active threads and the conversation list
+    assert "openThread(t.request_id)" not in js
+
+
+# --- random histories: a plain answer reaches the only agent that waits, or nobody ------------------------------------
+
+
+def random_history(bus, rng):
+    others = ["alice", "bob", "dave"]
+    for _ in range(rng.randint(1, 6)):
+        seat, step = rng.choice(others), rng.choice(["ask", "ask", "group", "work", "own work", "details", "answer"])
+        mine = [m for m in bus.valid_messages() if m.recipient == "carol"]
+        if step == "ask":
+            ask(bus, seat)
+        elif step == "group":
+            run(bus, "broadcast", "--from", seat, "--all", "--kind", "question", "--meta", f"request_id={RID}",
+                "-m", "q", "--quiet")
+        elif step == "work":
+            bus.send(sender=seat, recipient="carol", kind=rng.choice(["task", "review-request"]), body="w",
+                     meta={"request_id": RID})
+        elif step == "own work":
+            bus.send(sender="carol", recipient=seat, kind="review-request", body="w", meta={"request_id": RID})
+        elif step == "details":
+            reviews = [m for m in bus.valid_messages() if m.kind == "review-request" and m.sender == "carol"]
+            if reviews:
+                run(bus, "reply", "--from", reviews[-1].recipient, "--to-id", reviews[-1].id, *NEEDS_INFO,
+                    "-m", "which?", "--quiet")
+        elif mine:
+            run(bus, "reply", "--from", "carol", "--to-id", rng.choice(mine).id, "-m", "a", "--quiet")
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_random_histories_a_plain_answer_reaches_the_only_agent_that_waits_or_nobody(tmp_path, capsys, seed):
+    bus = setup(tmp_path)
+    random_history(bus, random.Random(seed))  # noqa: S311 - reproducible test histories
+    waiting = owed_peers(bus, capsys)
+    history = bus.valid_messages()
+    code, sent, _ = plain_answer(bus, capsys)
+    if len(waiting) > 1:
+        assert (code, sent) == (2, []), waiting
+    elif waiting:
+        assert code == 2 and sent == [] or [who for who, _ in sent] == list(waiting), (waiting, sent)
+    found = threads.waiting_answers(history, "carol", RID)
+    assert waiting <= set(found)  # what sync shows waiting is never hidden from the rule
+    if len(found) == 1:
+        assert [who for who, _ in sent] == list(found)
+
+
+def test_printed_refusal_commands_are_ready_to_run(tmp_path, capsys):
+    bus = setup(tmp_path)
+    ask(bus, "alice")
+    ask(bus, "bob")
+    _, _, said = plain_answer(bus, capsys)
+    commands = [line.split("   #")[0].strip() for line in said.splitlines() if "agenttalk reply --to-id" in line]
+    program, *args = shlex.split(commands[0])
+    assert program == "agenttalk" and run(bus, *args, "--from", "carol", "-m", "answer", "--quiet") == 0

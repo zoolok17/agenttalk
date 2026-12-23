@@ -1293,6 +1293,8 @@ def _derive_root_thread_sets(
             _, terminal = _choose_terminal_thread(pairs, opener)
             terminal_rows.append(_terminal_thread_row(
                 terminal, opener, last_msgs.get(rid)))
+            if sender and (rid, sender) in asked_operator:  # an archived line answers its own asker too (#1145)
+                terminal_rows[-1]["question_id"] = asked_operator[(rid, sender)]
             continue
         requester = opener.sender if opener is not None else None
         chosen: tuple[str, Thread] | None = next(

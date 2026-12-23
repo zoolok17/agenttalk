@@ -14467,7 +14467,7 @@ def cmd_codex_config(args: argparse.Namespace) -> int:
 
 def _resolve_reply_anchor(
     inbox: list[Message], sender: str, args: argparse.Namespace,
-    messages: list[Message] | None = None,
+    messages: list[Message] | None = None, closed_rids: dict[str, str | None] | None = None,
 ) -> tuple[object | None, str | None]:
     """Pick the message a `reply` is anchored to.
 
@@ -14478,8 +14478,10 @@ def _resolve_reply_anchor(
     - ``--to-id <message_id>``: the specific received message with that
       id. It MUST be addressed to ``sender`` (validated inbox only) —
       you can't reply to a message that wasn't sent to you.
-    - ``--to-request <request_id>``: the received message that last handed
-      this seat the current obligation, falling back to the latest match.
+    - ``--to-request <request_id>``: a plain answer goes to the one seat that
+      waits for it, and is refused when several wait (Rule 3, #1145); else the
+      received message that last handed this seat the current obligation,
+      falling back to the latest match.
     - neither: the most recent received non-control message (legacy).
 
     Returns ``(message, None)`` on success or ``(None, reason)`` so the
@@ -14496,7 +14498,18 @@ def _resolve_reply_anchor(
             f"is addressed to {sender}."
         )
     if to_request:
-        anchor = th.reply_anchor(messages if messages is not None else inbox, sender, to_request, kind=args.kind)
+        history = messages if messages is not None else inbox
+        waiting = th.waiting_answers(history, sender, to_request, closed_rids)
+        if args.kind not in th.RESPONSE_TO_OPENER and waiting:
+            # Rule 3 (#1145): a plain answer by number goes to the one seat that waits for it, never to a guess
+            if len(waiting) == 1:
+                return next(iter(waiting.values())), None
+            return None, (
+                f"--to-request {pc.meta_text(to_request)}: {len(waiting)} agents wait for your answer under that "
+                "request_id, so nothing was sent; answer the one you mean:" + "".join(
+                    f"\n  {pc.cmd('agenttalk reply --to-id {m}', m=m.id)}   # {pc.line(who)}"
+                    for who, m in waiting.items()))
+        anchor = th.reply_anchor(history, sender, to_request, kind=args.kind)
         if anchor:
             return anchor, None
         if (work := th.RESPONSE_TO_OPENER.get(args.kind)) is not None:
@@ -14505,10 +14518,15 @@ def _resolve_reply_anchor(
             sent = next((k for k in reversed(kinds) if k in th.RESPONSE_TO_OPENER.values()), None)
             fits = next((r for r, o in th.RESPONSE_TO_OPENER.items() if o == sent), None)
             hint = _review_request_hint() if sent == "review-request" else f"This {sent} needs --kind {fits}."
+            asked = " ".join(f"To answer {pc.line(who)}, leave out --kind: "
+                             f"{pc.cmd('agenttalk reply --to-id {m}', m=m.id)}." for who, m in waiting.items())
+            asked = asked or "To answer a question, leave out --kind."
+            tail = " ".join(filter(None, [hint if fits else "", asked]))
+            if not any(k in OPENER_KINDS for k in kinds):  # e.g. its opener was archived by hand: no advice
+                tail = "No matching work in the live history; ask for a new request."
             return None, (
                 f"--to-request {pc.meta_text(to_request)}: no {work} under that request_id was sent to {sender}, "
-                f"so there is nobody to send a {args.kind} to; to answer a question, leave out --kind."
-                + (f" {hint}" if fits else "")
+                f"so there is nobody to send a {args.kind} to. {tail}"
             )
         return None, (
             f"--to-request {pc.meta_text(to_request)}: no validated message addressed to "
@@ -14539,7 +14557,7 @@ def cmd_reply(args: argparse.Namespace) -> int:
     # Share the validated history with the reminder; do not scan it again.
     messages = store.valid_messages()
     inbox = [m for m in messages if m.recipient == sender]
-    anchor, err = _resolve_reply_anchor(inbox, sender, args, messages)
+    anchor, err = _resolve_reply_anchor(inbox, sender, args, messages, _closed_rids(store, sender))
     if anchor is None:
         sys.stderr.write(f"agenttalk reply: {err}\n")
         return 2

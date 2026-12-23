@@ -374,13 +374,23 @@ def _resolve_plan_semantics(store: Store, actor: str, record: dict) -> dict:
                     "reply_question_mismatch",
                     f"message {to_id!r} is not a question to {actor!r} under request_id {rid!r}",
                 )
+        elif payload.get("reply_kind") not in th.RESPONSE_TO_OPENER:
+            # Rule 3 (#1145): a plain answer by number goes to the one seat that waits for it, never to a guess
+            closed = {r for r, e in store.read_threadstate(actor).items() if isinstance(e, dict) and e.get("closed")}
+            waiting = th.waiting_answers(store.valid_messages(), actor, rid, closed)
+            if len(waiting) > 1:
+                raise IntentDenied("reply_several_waiting", (
+                    f"{', '.join(map(repr, waiting))} wait for an answer under request_id {rid!r}, so nothing was "
+                    "sent; open the conversation of the agent you mean"))
+            anchor = next(iter(waiting.values()), None) or resolve_reply_anchor(store, actor, rid)
         else:
             anchor = resolve_reply_anchor(store, actor, rid, kind=payload.get("reply_kind"))
         if anchor is None:
             work = th.RESPONSE_TO_OPENER.get(payload.get("reply_kind"))  # a typed answer only to that work (#1145)
             raise IntentDenied(
                 "reply_anchor_not_found",
-                f"no {work} under request_id {rid!r} was sent to {actor!r}" if work else
+                f"no {work} under request_id {rid!r} was sent to {actor!r}: no matching work in the live history; ask "
+                "for a new request" if work else
                 f"no validated message addressed to {actor!r} carries "
                 f"request_id {rid!r}")
         bus_kind = payload.get("reply_kind") or "message"
