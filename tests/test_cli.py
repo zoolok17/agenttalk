@@ -5328,6 +5328,21 @@ def test_serve_nonloopback_host_still_exits2(
     assert "agenttalk serve:" in err and "loopback" in err
 
 
+@pytest.mark.parametrize("actions, said", [
+    ([], "agenttalk: serving read-only dashboard at "),
+    (["--enable-actions"], "agenttalk: serving dashboard with actions switched on at "),
+])
+def test_serve_says_when_actions_are_switched_on(
+    store_root: Path, capsys: pytest.CaptureFixture,
+    monkeypatch: pytest.MonkeyPatch, actions: list, said: str,
+) -> None:
+    """#1277: with --enable-actions the page is not read-only, and the line must not say it is."""
+    from agenttalk import web as _web
+    monkeypatch.setattr(_web, "make_server", lambda *a, **k: _FakeServer())
+    assert cli.main(["--root", str(store_root), "serve", "--port", "0", *actions]) == 0
+    assert said + "http://127.0.0.1:" in capsys.readouterr().err
+
+
 def test_dashboard_store_plumbing(
     tmp_path: Path, capsys: pytest.CaptureFixture,
     monkeypatch: pytest.MonkeyPatch,
