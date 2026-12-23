@@ -231,7 +231,7 @@ def test_contact_change_keeps_card_and_old_owner_but_refuses_queued_answer(bus):
     bus.update_intent(queued["intent_id"], lambda row: row.update({"plan": plan}))
     bus.set_operator_facing("other")
     page = web.build_attention(web.RootDescriptor(store=bus, label="trial"), [], actions_enabled=True)
-    card = next(row for row in page["items"] if row["id"] == f"needs_operator:{RID}")
+    card = next(row for row in page["items"] if row["id"] == f"needs_operator:{RID}:{first.id}")
     assert not card.get("answerable")
     assert "answer_escalation" not in card.get("actions", {})
     result = intents.drain_intents(bus, pid=123, max_per_tick=1)

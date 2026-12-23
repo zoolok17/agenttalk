@@ -2247,21 +2247,26 @@ def test_valid_action_post_appends_exactly_one_intent_file(tmp_path: Path) -> No
 def test_valid_answer_escalation_post_appends_payload_only(tmp_path: Path) -> None:
     s = _make_store(tmp_path)
     s.set_operator_facing("beta")
-    s.send(sender="alpha", recipient="beta", kind="question",
+    question = s.send(sender="alpha", recipient="beta", kind="question",
            subject="operator input needed", body="body",
            meta={"request_id": "esc-help", "needs_operator": "true"})
     srv, _t, base = _serve(s, enable_actions=True)
     try:
         token = _session(base)["csrf_token"]
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            _post_intent(base, token, {"kind": "answer_escalation",
+                                      "payload": {"to_request": "esc-help", "body": "old card"}})
+        assert exc.value.code == 400
+        assert not s.list_intents()
         with _post_intent(base, token, {
             "kind": "answer_escalation",
-            "payload": {"to_request": "esc-help", "body": "use option A"},
+            "payload": {"to_request": "esc-help", "question_id": question.id, "body": "use option A"},
         }) as resp:
             assert resp.status == 202
             accepted = json.loads(resp.read())
         rec = s.read_intent(accepted["intent_id"])
         assert rec["kind"] == "answer_escalation"
-        assert rec["payload"] == {"to_request": "esc-help", "body": "use option A"}
+        assert rec["payload"] == {"to_request": "esc-help", "question_id": question.id, "body": "use option A"}
     finally:
         srv.shutdown()
         srv.server_close()
@@ -3326,7 +3331,7 @@ def test_lead_chat_answer_post_maps_scan_busy_to_503_not_disconnect(
     server, thread, base = _serve(store, enable_actions=True)
     try:
         token = _session(base)["csrf_token"]
-        data = json.dumps({"to_request": "esc-choice", "body": "ship"}).encode("utf-8")
+        data = json.dumps({"to_request": "esc-choice", "question_id": "question-id", "body": "ship"}).encode("utf-8")
         req = urllib.request.Request(  # noqa: S310  # nosemgrep
             f"{base}/api/lead-chat", method="POST", data=data,
             headers={
@@ -8301,7 +8306,7 @@ def test_api_attention_actions_on_adds_answer_annotations_for_liaison_only(
     s = _make_store(tmp_path)
     s.set_operator_facing("beta")
     body = "Can I publish v0.72.1 now?\nCI is green but the old sdist was polluted."
-    s.send(sender="alpha", recipient="beta", kind="question",
+    question = s.send(sender="alpha", recipient="beta", kind="question",
            subject="operator input needed", body=body,
            meta={"request_id": "esc-help", "needs_operator": "true",
                  "attention": {"priority": "urgent",
@@ -8315,6 +8320,7 @@ def test_api_attention_actions_on_adds_answer_annotations_for_liaison_only(
         assert item["answerable"] is True
         assert item["answer_escalation"] == {
             "to_request": "esc-help",
+            "question_id": question.id,
             "requester": "alpha",
         }
         assert item["actions"]["answer_escalation"]["kind"] == "answer_escalation"

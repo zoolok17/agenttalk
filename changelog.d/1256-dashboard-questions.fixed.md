@@ -1,0 +1,1 @@
+- **Keep dashboard answers with the question shown.** Each operator question has its own card and draft. If the question changes before an answer is sent, the dashboard refuses it and keeps the draft available to copy or discard.

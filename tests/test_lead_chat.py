@@ -469,6 +469,7 @@ def test_api_lead_chat_get_post_and_pending_decision_shape(
         assert {p["request_id"] for p in payload["pending_decisions"]} == {
             "esc-choice"
         }
+        choice_id = payload["pending_decisions"][0]["question_id"]
 
         before = s.list_intents()
         with pytest.raises(urllib.error.HTTPError) as exc:
@@ -477,8 +478,14 @@ def test_api_lead_chat_get_post_and_pending_decision_shape(
         assert s.list_intents() == before
 
         with pytest.raises(urllib.error.HTTPError) as exc:
+            _post_lead_chat(base, token, {"to_request": "esc-choice", "body": "old card"})
+        assert exc.value.code == 400
+        assert not any((m.meta or {}).get("operator_answer") for m in s.valid_messages())
+
+        with pytest.raises(urllib.error.HTTPError) as exc:
             _post_lead_chat(base, token, {
                 "to_request": "esc-dev",
+                "question_id": choice_id,
                 "body": "ship",
             })
         assert exc.value.code == 409
@@ -508,6 +515,7 @@ def test_api_lead_chat_get_post_and_pending_decision_shape(
 
         answer = _post_lead_chat(base, token, {
             "to_request": "esc-choice",
+            "question_id": choice_id,
             "body": "ship",
         })
         assert answer["kind"] == "answer_escalation"
@@ -551,9 +559,12 @@ def test_api_lead_chat_answer_rejects_non_string_to_request_without_disconnect(
     try:
         token = _session(base)
 
+        question_id = next(m.id for m in s.valid_messages() if m.kind == "question")
+
         with pytest.raises(urllib.error.HTTPError) as exc:
             _post_lead_chat(base, token, {
                 "to_request": bad_to_request,
+                "question_id": question_id,
                 "body": "x",
             })
 

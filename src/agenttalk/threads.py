@@ -31,6 +31,7 @@ unsigned response could falsely close a real open thread even though
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -445,12 +446,17 @@ def resolve_operator_answer_target(store, actor: str,
 
 def _open_operator_question(group: list[Message], actor: str) -> Message | None:
     """Earliest still-owed operator question in one validated request group."""
+    return next(_open_operator_questions(group, actor), None)
+
+
+def _open_operator_questions(group: list[Message], actor: str) -> Iterator[Message]:
+    """All still-owed questions in the same order used by the relay."""
     group = sorted(group, key=lambda m: m.id)
     opener = next((m for m in group if m.kind in OPENER_KINDS), None)
     if (opener is None or opener.kind != "question" or not _needs_operator(opener)
             or opener.recipient != actor or opener.sender == actor
             or _find_superseding_rescind(group, opener.sender, opener.id) is not None):
-        return None
+        return
     for question in group:
         if (question.kind != "question" or not _needs_operator(question)
                 or question.sender != opener.sender or question.recipient != actor):
@@ -462,8 +468,7 @@ def _open_operator_question(group: list[Message], actor: str) -> Message | None:
             for m in group
         )
         if not settled:
-            return question
-    return None
+            yield question
 
 
 def _parse_ts(ts: str) -> datetime | None:
