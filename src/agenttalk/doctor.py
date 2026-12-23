@@ -2251,9 +2251,18 @@ def signed_elsewhere(reasons) -> int:
 
 
 def signed_elsewhere_unchecked(store: Store) -> int:
-    """With signing off here: how many readable messages carry a signature for another project id (#1249)."""
+    """With signing off here: how many readable messages carry a signature for another project id (#1249).
+
+    Only a message with every field signing adds counts: key_id alone is an ordinary metadata field."""
     project_id = store.project_id()
-    return sum(1 for m in store.valid_messages() if (m.meta or {}).get("key_id") not in (None, project_id))
+
+    def signed_elsewhere_meta(meta: dict) -> bool:
+        return (isinstance(meta.get("signature"), str) and isinstance(meta.get("signed_at"), str)
+                and meta.get("signature_version") == _signing.SIGNATURE_VERSION
+                and meta.get("signature_alg") == _signing.SIGNATURE_ALG
+                and isinstance(meta.get("key_id"), str) and meta["key_id"] != project_id)
+
+    return sum(1 for m in store.valid_messages() if signed_elsewhere_meta(m.meta or {}))
 
 
 def _check_store_hygiene(store: Store) -> Check:

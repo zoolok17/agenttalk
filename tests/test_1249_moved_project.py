@@ -53,6 +53,7 @@ def forge(store, key_id="0" * 16):
             "signature_version": signing.SIGNATURE_VERSION,
             "signature_alg": signing.SIGNATURE_ALG,
             "key_id": key_id,
+            "signed_at": "2026-12-01T00:00:00Z",
         }
     )
     (store.messages_dir / f"{record['id']}.json").write_text(json.dumps(record), encoding="utf-8")
@@ -137,6 +138,26 @@ def test_hmac_init_in_a_copy_says_earlier_messages_will_no_longer_be_shown(tmp_p
     store = copied(project(tmp_path / "orig"), tmp_path)
     code, said = say(capsys, store, "hmac-init")
     assert code == 0 and "3 earlier message(s)" in said and "no longer be shown" in said and MOVED in said
+    note = said.split("earlier message(s)")[1]
+    assert "original folder" in note and "delet" not in note.lower()  # deleting the key is no recovery (round 2)
+
+
+def unsigned_with_a_key_id(tmp_path):
+    """A project that never moved and never signed, with one ordinary message that carries a key_id field: no
+    signature at all. key_id is not reserved, so this is no sign of a move (Codex reviewer, round 1)."""
+    store = project(tmp_path / "orig", signed=False)
+    store.send(sender="bob", recipient="alice", kind="message", body="m", meta={"key_id": "0" * 16})
+    return store
+
+
+def test_doctor_does_not_take_a_key_id_alone_for_a_signature(tmp_path):
+    hmac = checks(unsigned_with_a_key_id(tmp_path))["hmac"]
+    assert hmac.status == "ok" and hmac.details.startswith("disabled (no key file at ")
+
+
+def test_hmac_init_does_not_take_a_key_id_alone_for_a_signature(tmp_path, capsys):
+    code, said = say(capsys, unsigned_with_a_key_id(tmp_path), "hmac-init")
+    assert code == 0 and "no longer be shown" not in said and MOVED not in said
 
 
 def test_hmac_init_in_a_project_that_never_signed_says_nothing_more(tmp_path, capsys):

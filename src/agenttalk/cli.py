@@ -13991,8 +13991,8 @@ def cmd_hmac_init(args: argparse.Namespace) -> int:
     if moved:
         print()
         print(f"Note: {moved} earlier message(s) are signed for another folder ({dr.MOVED_HINT}).")
-        print("They will no longer be shown here; the files stay as they are. Deleting the key file shows them")
-        print("again; to keep them signed, use the project from its original folder, with its key.")
+        print("They will no longer be shown here; the files stay as they are. To see them again, use the project")
+        print("from its original folder, with the key it was signed with (for example, restore its backup there).")
     if os.environ.get("AGENTTALK_HMAC_KEY_FILE"):
         print()
         print("Note: AGENTTALK_HMAC_KEY_FILE is set in this env; every command")
