@@ -1,0 +1,1 @@
+- **Doctor names a damaged publication-order file** when its text cannot be decoded or its JSON is nested too deeply. (#1191)

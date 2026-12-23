@@ -1,0 +1,1 @@
+- **Avoid a false damaged-store warning when the message order file is briefly unavailable during a replacement (#1185).** Doctor tries the read once more before reporting the file as unreadable.
