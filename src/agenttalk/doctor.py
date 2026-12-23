@@ -2238,6 +2238,24 @@ def _check_scratch_hygiene(project_root: Path) -> Check | None:
     )
 
 
+# #1249: a project's identity comes from its folder, so after a move or a copy its messages claim another one. The
+# only sign is what the message files say about themselves, and anyone who can write them can fake it: advice only.
+MOVED_HINT = "this project was probably moved or copied"
+MOVED_FIX = ("use the project from its original folder, with its key, to see them again (for example, restore its "
+             "backup there); do not set them aside with `agenttalk prune --invalid`")
+
+
+def signed_elsewhere(reasons) -> int:
+    """How many of these refusal reasons say that a message is signed for another project id (#1249)."""
+    return sum(1 for reason in reasons if reason.startswith(_signing.KEY_ID_MISMATCH))
+
+
+def signed_elsewhere_unchecked(store: Store) -> int:
+    """With signing off here: how many readable messages carry a signature for another project id (#1249)."""
+    project_id = store.project_id()
+    return sum(1 for m in store.valid_messages() if (m.meta or {}).get("key_id") not in (None, project_id))
+
+
 def _check_store_hygiene(store: Store) -> Check:
     """Store debris visibility (0.15.0, #17): invalid + quarantined counts.
 
@@ -2256,13 +2274,17 @@ def _check_store_hygiene(store: Store) -> Check:
         details += ": " + ", ".join(pc.line(path.name) for path, _, _ in invalid_files[:3])
         if quarantined:
             details += f" (+{quarantined} already quarantined)"
+        moved = signed_elsewhere(reason for _, _, reason in invalid_files)
+        if moved:
+            details += f"; {moved} of them were signed for another folder: {MOVED_HINT}"
         return Check(
             name="store_hygiene",
             status="warn",
             details=details,
-            fix=("inspect with `agenttalk prune --invalid --dry-run`, then "
-                 "run it without --dry-run to quarantine (recoverable - "
-                 "restore by moving the file back into messages/)"),
+            fix=MOVED_FIX if moved else (
+                "inspect with `agenttalk prune --invalid --dry-run`, then "
+                "run it without --dry-run to quarantine (recoverable - "
+                "restore by moving the file back into messages/)"),
             data=data,
         )
     if quarantined:
@@ -2651,6 +2673,15 @@ def _check_hmac(store: Store, project_root: Path) -> Check:
     project_id = store.project_id()  # always returns (path-derived)
     health = _signing.inspect_key(project_id, project_root)
     if not health.exists:
+        moved = signed_elsewhere_unchecked(store)
+        if moved:
+            return Check(
+                name="hmac", status="warn",
+                details=(f"disabled here (no key file at {health.path}), but {moved} stored message(s) are signed "
+                         f"for another folder: {MOVED_HINT}"),
+                fix=("use the project from its original folder, with its key; `agenttalk hmac-init` here "
+                     "would hide those messages"),
+            )
         return Check(
             name="hmac", status="ok",
             details=f"disabled (no key file at {health.path}; run `agenttalk hmac-init` to enable)",

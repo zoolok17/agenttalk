@@ -2109,7 +2109,13 @@ def cmd_status(args: argparse.Namespace) -> int:
         if legacy_pid is not None:
             legacy_value = legacy_pid if show_personal else "(hidden; add --show-personal)"
             print(f"            legacy project_id = {legacy_value}")
-    if payload["invalid_messages"]:
+    moved = dr.signed_elsewhere(m["reason"] for m in payload["invalid_messages"])
+    if moved:  # #1249: never advise setting these aside
+        n = len(payload["invalid_messages"])
+        print(f"INVALID:    {n} message{'s' if n != 1 else ''} failed validation; {moved} of them were signed for "
+              f"another folder: {dr.MOVED_HINT}.")
+        print(f"            To see them again, {dr.MOVED_FIX}.")
+    elif payload["invalid_messages"]:
         n = len(payload["invalid_messages"])
         print(f"INVALID:    {n} message{'s' if n != 1 else ''} failed schema/roster validation "
               f"(see `agenttalk status --json` for details under invalid_messages[]; "
@@ -13959,6 +13965,7 @@ def cmd_hmac_init(args: argparse.Namespace) -> int:
     """
     store = _get_store(args)
     project_id = store.project_id()  # always returns a value (path-derived)
+    moved = 0 if store.signing_enforced() else dr.signed_elsewhere_unchecked(store)  # #1249
     try:
         # No --key-file flag: the override path must be set via
         # AGENTTALK_HMAC_KEY_FILE if you need to change locations,
@@ -13981,6 +13988,11 @@ def cmd_hmac_init(args: argparse.Namespace) -> int:
     print("  - Inbound messages without a valid signature are silently skipped")
     print("    (visible in `agenttalk status` and `agenttalk doctor`).")
     print("To disable enforcement, delete the key file at the path above.")
+    if moved:
+        print()
+        print(f"Note: {moved} earlier message(s) are signed for another folder ({dr.MOVED_HINT}).")
+        print("They will no longer be shown here; the files stay as they are. Deleting the key file shows them")
+        print("again; to keep them signed, use the project from its original folder, with its key.")
     if os.environ.get("AGENTTALK_HMAC_KEY_FILE"):
         print()
         print("Note: AGENTTALK_HMAC_KEY_FILE is set in this env; every command")
