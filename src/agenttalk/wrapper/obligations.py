@@ -636,8 +636,6 @@ def _validate_ledger(raw: object) -> dict:
         "cursor_dispositions",
     )):
         raise LedgerUnreadable("obligation ledger maps invalid")
-    if any(not isinstance(entry, dict) for entry in raw["breakers"].values()):
-        raise LedgerUnreadable("obligation ledger breaker entry invalid")
     if not isinstance(raw.get("transitions"), list):
         raise LedgerUnreadable("obligation transitions invalid")
     sequence = raw.get("append_sequence")
@@ -3455,12 +3453,15 @@ class DetectionCommitGate:
         )
 
     def _breaker_holds_operator_questions(self, ledger: dict) -> bool:
-        """#1194: a stopped seat gets no operator question until its stop clears.
+        """#1194: a stopped seat gets no operator question; an entry that is there but unreadable counts as stopped.
 
-        A missing entry means the breaker never tripped for this seat. An entry that is not a dict cannot get
-        here: it makes the whole ledger unreadable (``_validate_ledger``), which restores it from the checkpoint.
+        A missing entry means the breaker never tripped for this seat.
         """
-        breaker = ledger["breakers"].get(self.agent, {})
+        if self.agent not in ledger["breakers"]:
+            return False
+        breaker = ledger["breakers"][self.agent]
+        if not isinstance(breaker, dict):
+            return True
         return breaker.get("tripped") is True or breaker.get("config_blocked") is True
 
     def admit_or_finalize(self, record: dict) -> Resolution:
