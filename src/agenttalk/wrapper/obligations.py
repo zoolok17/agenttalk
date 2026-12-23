@@ -669,7 +669,6 @@ REFUSED_WRITE_REASONS = {
     "unknown_recipient": "that agent is not in the project roster",
     "empty_body": "the answer was empty",
     "malformed_meta": "a --meta value was not key=value",
-    "other": "the command was refused before anything was saved; check its arguments",
 }
 _REFUSED_WRITE_COMMANDS = frozenset({"reply", "send", "escalate"})
 

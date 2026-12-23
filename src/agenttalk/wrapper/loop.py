@@ -805,31 +805,37 @@ def _disposal_report(
 
 
 _REFUSED_WRITE = re.compile(
-    r"\Abus_write_failed_unknown; command=(?P<command>.*?); exit_status=[^;]*; error=(?P<error>.*); remediation="
+    r"\Abus_write_failed_unknown; command=(?P<command>.*); exit_status=2; error=(?P<error>.*); remediation="
 )
 
 
+# The CLI's own refusals when it checks a reply, send or escalate, each before the command writes anything (cli.py:
+# cmd_reply, cmd_send and cmd_escalate check these before their first store write; main() writes nothing first). Only
+# an error that starts with one of these exact texts counts; any other failure, a full disk for example, may be the
+# store's fault, not the agent's.
 _REFUSED_WRITE_KINDS = (
-    ("unknown_request", "carries that request_id"),
-    ("unknown_recipient", "is not in the project roster"),
-    ("empty_body", "empty body ("),
-    ("malformed_meta", "--meta expects key=value"),
+    (
+        "unknown_request",
+        re.compile(r"agenttalk reply: --to-request .+?: no validated message addressed to \S+ carries that request_id"),
+    ),
+    ("unknown_recipient", re.compile(r"agenttalk: [a-z ]+ agent '[^']*' is not in the project roster \[")),
+    ("empty_body", re.compile(r"agenttalk (?:reply|send|escalate): empty body \(use -m TEXT")),
+    ("malformed_meta", re.compile(r"agenttalk: --meta expects key=value, got ")),
 )
 
 
 def _refused_write(outcome: DriveOutcome) -> dict | None:
-    """A bus write this turn really attempted and that wrap's drive classified as refused (#1257), for the next
-    turn's prompt: its verb and a fixed kind, never its arguments or its error text, which can quote the answer."""
+    """A bus write this turn really attempted and that the CLI refused for a known mistake before writing anything
+    (#1257), for the next turn's prompt: its verb and that mistake's kind, never its arguments or its error text,
+    which can quote the answer. Any other failure, also an unknown one of a bus write, gives None."""
     if not (outcome.bus_action_attempted and outcome.bus_action_infra):
         return None
     from .run import _bus_command_verb
 
     match = _REFUSED_WRITE.match(outcome.summary or "")
     verb = _bus_command_verb(match["command"]) if match else None
-    if not verb:
-        return None
-    kind = next((kind for kind, marker in _REFUSED_WRITE_KINDS if marker in match["error"]), "other")
-    return {"command": verb, "kind": kind}
+    kind = next((kind for kind, known in _REFUSED_WRITE_KINDS if known.match(match["error"])), None) if verb else None
+    return {"command": verb, "kind": kind} if kind else None
 
 
 def run_loop(store, agent: str, drive: Callable[[dict], object], *,

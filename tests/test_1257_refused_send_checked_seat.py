@@ -389,6 +389,57 @@ def test_an_infrastructure_failure_without_a_refused_bus_write_keeps_the_old_han
     assert not any("refused" in r for a in ledger["obligations"].values() for r in a["reservations"].values())
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(OSError(28, "No space left on device"), id="disk-full"),
+        pytest.param(
+            OSError(28, "No space left on device", "agenttalk reply: empty body (use -m TEXT)"),
+            id="disk-full-refusal-words",
+        ),
+    ],
+)
+def test_an_attempted_bus_write_that_fails_for_an_unknown_reason_keeps_the_old_handling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: OSError
+) -> None:
+    """The agent ran the right command, but the store could not save it (here: the disk is full, before the operation
+    was recorded). Wrap's drive classifies that as an unknown failure, not as a refused command: nothing proves the
+    agent made a mistake, so the turn keeps master's captured-operation handling, also when the error happens to
+    contain the words of a known refusal."""
+    store = _store(tmp_path)
+    inbound = _question(store)
+    gate = _gate(store)
+    seen: list[dict] = []
+
+    def no_space(*_args, **_kwargs):
+        raise error
+
+    def drive(record: dict) -> loop.DriveOutcome:
+        seen.append(record)
+        owed = record["owed_action"]
+        Path(owed["draft_path"]).write_text(ANSWER, encoding="utf-8")
+        args = list(owed["argv"][3:])
+        with monkeypatch.context() as patched:
+            patched.setattr(Store, "send_operation", no_space)
+            patched.setattr(Store, "send", no_space)
+            code, text = _cli(tmp_path, args)
+        assert code != 0 and "No space left on device" in text
+        assert not store._operation_intent_path("beta", owed["terminal_operation_nonce"]).exists()
+        outcome = _outcome(args, code, text)
+        assert outcome.bus_action_infra  # an unknown failure of an attempted bus write
+        return outcome
+
+    with pytest.raises(DispatchRefused):
+        _run(store, drive, gate, one_shot=False)
+
+    assert len(seen) == 1
+    assert _replies(store, inbound.id) == []
+    status = gate.delivery_status("q-1", "alpha")
+    assert status is None or status["state"] != "delivery_failed"
+    ledger = json.loads(gate.path.read_text(encoding="utf-8"))
+    assert not any("refused" in r for a in ledger["obligations"].values() for r in a["reservations"].values())
+
+
 def test_a_real_permission_hold_is_still_a_configuration_block_not_a_refused_send(tmp_path: Path) -> None:
     command = "agenttalk reply --from beta --to-request q-1 --file a.txt"
     denied = "Permission denied: the sandbox blocked running python"
