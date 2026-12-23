@@ -132,7 +132,10 @@ def test_package_acquisition_site_inventory():
 
         "supervisor.py": 4, "supervisor_lifecycle.py": 14, "work_board_facts.py": 2, "worktree_release.py": 1,
         # Unsent draft state is protected by the rank 95 lock at six sites.
-        "wrapper/obligations.py": 64, "wrapper/turn_watchdog.py": 1, "wrapper/unsent_drafts.py": 6,
+        # wrapper/obligations.py 64 -> 66 (#1258): release_unused_dispatch and nothing_saved each take the owed-action
+        # ledger lock (rank 170) alone; the wrapper loop holds no store lock when it calls them, and inside is only the
+        # ledger read and write and one lstat of the operation marker, which takes no lock.
+        "wrapper/obligations.py": 66, "wrapper/turn_watchdog.py": 1, "wrapper/unsent_drafts.py": 6,
         "wrapper/draft_proof.py": 1,
     }
 

@@ -909,12 +909,14 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
     gets ``{"phase", "lock", "lock_file", "attempts"}`` ONCE per episode that reaches
     LOCK_CONTENTION_DIAGNOSTIC_AFTER_ATTEMPTS (the durable diagnostic).
 
-    ``usage_limit_park`` (CONTINUOUS, legacy path only): stop retrying at a provider usage
-    limit. A turn the drive PROVES ended on a Claude usage limit (``DriveOutcome.limit_fact``)
-    parks its message instead of retrying: no retry, the message kept at the head, the seat
-    alive and saying so. It tries once each time the wrapper is started again and once at
-    the reset time Claude states (plus a margin). None reads ``AGENTTALK_STOP_RETRIES_AT_LIMIT``
-    once (on unless ``0``); False restores the retry behaviour exactly."""
+    ``usage_limit_park`` (CONTINUOUS; the legacy path and, since #1258, a checked question's turn):
+    stop retrying at a provider usage limit. A turn the drive PROVES ended on a Claude usage limit
+    (``DriveOutcome.limit_fact``) parks its message instead of retrying: no retry, the message kept
+    at the head, the seat alive and saying so. It tries once each time the wrapper is started again
+    and once at the reset time Claude states (plus a margin). A checked question's turn that met the
+    limit unused is first set back to its reservation, so the wait spends no paid turn. None reads
+    ``AGENTTALK_STOP_RETRIES_AT_LIMIT`` once (on unless ``0``); False restores the retry behaviour
+    exactly."""
     stamp = heartbeat if heartbeat is not None else (lambda: store.write_heartbeat(agent))
     gate_generation = getattr(commit_gate, "fence", None)
     wait_token = (
@@ -2052,10 +2054,19 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 # interruption accounting deliberately not wired for admitted
                 # dispatches - commit-gate integration is the #201 PR-2 work; see
                 # connector P1 2026-08-25
+                try:
+                    store.record_attempt_start(agent, record, attempt_id=uuid.uuid4().hex[:12], at=now_iso(),
+                                               **({} if usage_probe is None else {"usage_probe": usage_probe}))
+                except OSError:
+                    # #1258: the attempt file is held (a scanner, a backup). No turn was given, so the reservation
+                    # is set back unused and the head waits for a later poll or start; a saved wait stays as it is.
+                    settled_gate.release_unused_dispatch(permit, action_attempted=False)
+                    stamp()
+                    sleep(fail_sleep)
+                    fail_sleep = min(max_idle_interval, fail_sleep * 2.0)
+                    continue
                 if usage_probe is not None:
                     _drop_marker()
-                store.record_attempt_start(agent, record, attempt_id=uuid.uuid4().hex[:12], at=now_iso(),
-                                           **({} if usage_probe is None else {"usage_probe": usage_probe}))
                 outcome = _as_outcome(drive(dispatch_record))
                 action_infra = (
                     outcome.bus_action_infra or outcome.failure_class == CLASS_INFRA
