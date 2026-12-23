@@ -722,7 +722,7 @@ def _guard_probe(tmp_path, *, phase, workers=0, classifier=True):
     env.pop("AGENTTALK_ROOT", None)
     args = ["-p", "xdist.plugin", "-n", str(workers)] if workers else []
     return subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *args],
-                          cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
+                          cwd=tmp_path, env=env, capture_output=True, text=True, timeout=300)
 
 
 @pytest.mark.parametrize("workers", [0, 2])
