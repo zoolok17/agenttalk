@@ -2718,7 +2718,9 @@ class Store:
                     progress = bool(turn and turn != seen)
                     moved = moved or progress
                     quiet = 0 if progress else quiet + 1
-                    stopped = _caller_time_left() <= 0
+                    # The wait ends by the monotonic clock, the limit is in wall time: allow one step between them.
+                    step = max(time.get_clock_info(clock).resolution for clock in ("time", "monotonic"))
+                    stopped = _caller_time_left() <= step
                     if quiet == _SEND_LOCK_QUIET_WINDOWS or window == windows or stopped:
                         status = "other senders got through" if moved else "no other sender got through"
                         if stopped:

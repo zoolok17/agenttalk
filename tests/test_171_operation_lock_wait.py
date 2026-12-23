@@ -362,6 +362,40 @@ def test_after_the_limit_a_free_lock_is_still_taken(store, monkeypatch):
     assert not (store.state_dir / OPERATION).exists()
 
 
+@pytest.mark.parametrize(
+    ("step", "left", "lost", "reason"),
+    [
+        (0.015625, 0.0074, 2, "in 2 tries; no other sender got through; stopped at the time limit of its caller"),
+        (0.015625, 0.0074, 1, "in 1 try; no other sender got through; stopped at the time limit of its caller"),
+        (0.015625, 0.020, 2, "in 2 tries; no other sender got through; nothing moved for 20 seconds"),
+        (1e-7, 0.001, 2, "in 2 tries; no other sender got through; nothing moved for 20 seconds"),
+    ],
+    ids=["within-one-step", "no-second-try", "more-than-a-step", "fine-clock"],
+)
+def test_a_wait_that_ends_one_clock_step_early_names_the_limit_of_the_caller(
+    store, monkeypatch, step, left, lost, reason
+):
+    """#1268: the wait ends by one clock and the limit is read from another, which may not have moved on yet."""
+    wall, ran = [1000.0], []
+    monkeypatch.setattr(store_mod, "time", SimpleNamespace(
+        time=lambda: wall[0],
+        monotonic=lambda: wall[0] - 500,
+        get_clock_info=lambda name: SimpleNamespace(resolution=step),
+    ))  # fmt: skip
+    monkeypatch.setenv(LIMIT, repr(1000.0 + 10 * lost + left))
+
+    @contextlib.contextmanager
+    def take():
+        wall[0] += 10
+        ran.append("lost")
+        raise LockContention("could not acquire the lock", what="wrapper operation publication")
+        yield
+
+    with pytest.raises(LockContention, match=reason), store._patient_lock(take, store.state_dir / "no-turn-yet"):
+        pass
+    assert ran == ["lost"] * lost
+
+
 @pytest.mark.parametrize("value", ["", "soon", "nan", "inf"])
 def test_an_unusable_limit_is_no_limit(store, monkeypatch, value):
     monkeypatch.setenv(LIMIT, value)
