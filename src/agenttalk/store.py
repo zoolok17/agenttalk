@@ -709,19 +709,33 @@ def is_copy_only_backup_path(relative_posix: str, *, messages_folder: str | None
     return not is_message
 
 
+def _is_plain_folder(info: os.stat_result) -> bool:
+    """A folder that is not a link, a junction or another reparse point (the Windows attribute is 0 elsewhere)."""
+    reparse = (getattr(info, "st_file_attributes", 0) or 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    return stat.S_ISDIR(info.st_mode) and not reparse
+
+
 def backup_messages_folder_name(store_dir: Path) -> str | None:
     """The name the disk lists the store's real messages folder under, or None if that cannot be shown.
 
     agenttalk makes the folder as ``messages``. On Windows (and a case-insensitive macOS volume) it can be listed in
     another case, ``MESSAGES`` for example, and it is still the same folder; on a case-sensitive disk such a name is
     another folder. So the disk decides: a folder whose name differs from ``messages`` only in case counts only if it
-    is the very folder that ``messages`` reaches. Anything uncertain (an error, a link instead of a folder, more than
-    one answer) gives None, and then the backup copies every file.
+    is the very folder that ``messages`` reaches. ``messages`` itself must be a real folder, looked at without
+    following links: if it is a symlink or a junction to another folder (``messages -> MESSAGES``), that other folder
+    is not the one agenttalk made, and its files are copied. Anything uncertain (an error, a link or a junction instead
+    of a folder, more than one answer) gives None, and then the backup copies every file.
     """
     real = store_dir / "messages"
     try:
+        if not _is_plain_folder(os.lstat(real)):
+            return None
         with os.scandir(store_dir) as entries:
-            names = [e.name for e in entries if e.name.casefold() == "messages" and e.is_dir(follow_symlinks=False)]
+            names = [
+                e.name
+                for e in entries
+                if e.name.casefold() == "messages" and _is_plain_folder(e.stat(follow_symlinks=False))
+            ]
         found = [name for name in names if os.path.samefile(store_dir / name, real)]
     except OSError:
         return None

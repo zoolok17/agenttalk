@@ -170,8 +170,9 @@ will be able to pick a specific one or default to the latest.
   On Windows and on a case-insensitive Mac volume it may be listed as
   `MESSAGES/`, and it is still linked, because the disk shows that it is the
   same folder. On a case-sensitive disk a `MESSAGES/` next to `messages/` is
-  another, unknown folder, and its files are copied. When the backup cannot
-  tell, it copies. Do not add another linked file to that rule without a test
+  another, unknown folder, and its files are copied. If `messages` is not a
+  real folder but a symlink or a junction to another folder, nothing is
+  linked. When the backup cannot tell, it copies. Do not add another linked file to that rule without a test
   that shows nothing ever changes it in place.
 - **This command does not restore, delete-protect, or detect a vanished
   store.** Those are #156 increments 2-4, designed (see the issue) but

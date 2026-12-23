@@ -10,12 +10,13 @@ from __future__ import annotations
 
 import hashlib
 import os
+import stat
 from pathlib import Path
 
 import pytest
 
 from agenttalk import _jsonl, lesson_context, recovery
-from agenttalk.store import STORE_FENCE_ENV, Store, is_copy_only_backup_path
+from agenttalk.store import STORE_FENCE_ENV, Store, backup_messages_folder_name, is_copy_only_backup_path
 
 
 def _links(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -273,3 +274,77 @@ def test_the_link_probe_tries_only_a_message_file(tmp_path: Path, monkeypatch: p
     (src / "messages" / "20261223-101500-123456-AbC9.json").write_text("{}", encoding="utf-8")
     assert recovery._probe_hardlink_support(src, staging) is True
     assert tried == ["20261223-101500-123456-AbC9.json"]
+
+
+def test_a_messages_symlink_to_a_folder_in_other_case_copies_everything(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Runs where the disk keeps the two names apart and a folder symlink can be made (Linux, a case-sensitive macOS
+    volume). messages -> MESSAGES: the disk says they are one folder, but messages/ is not the real folder agenttalk
+    made, so nothing is linked."""
+    _links(monkeypatch, tmp_path)
+    src, staging = tmp_path / "src", tmp_path / "staging"
+    staging.mkdir()
+    (src / "MESSAGES").mkdir(parents=True)
+    other = src / "MESSAGES" / MESSAGE_NAME
+    other.write_bytes(b'{"before": true}')
+    try:
+        os.symlink(src / "MESSAGES", src / "messages", target_is_directory=True)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"no folder symlink next to MESSAGES/ here: {exc}")
+
+    clone = _clone(src, staging)
+    _edit_in_place(other, b'{"after": "edited in place"}')
+
+    assert clone.linked == 0
+    assert (staging / "MESSAGES" / MESSAGE_NAME).read_bytes() == b'{"before": true}'
+
+
+def _messages_path_lstat_says(monkeypatch: pytest.MonkeyPatch, messages: Path, fake: os.stat_result) -> None:
+    """Make os.lstat give `fake` for exactly the store's messages path; every other path gets the real answer."""
+    real_lstat = os.lstat
+
+    def lstat(path, *a, **kw):
+        if os.fspath(path) == os.fspath(messages):
+            return fake
+        return real_lstat(path, *a, **kw)
+
+    monkeypatch.setattr(os, "lstat", lstat)
+
+
+@pytest.mark.parametrize(
+    "fake",
+    [
+        os.stat_result((stat.S_IFLNK | 0o777, 0, 0, 1, 0, 0, 0, 0, 0, 0)),  # a symlink
+        os.stat_result(
+            (stat.S_IFDIR | 0o755, 0, 0, 1, 0, 0, 0, 0, 0, 0), {"st_file_attributes": 0x400}
+        ),  # a Windows junction: a folder that is a reparse point
+    ],
+    ids=["symlink", "junction"],
+)
+def test_a_messages_path_that_is_not_a_real_folder_copies_everything(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: os.stat_result
+) -> None:
+    """The same decision on any disk: only MESSAGES/ really exists (on Windows messages reaches it), and os.lstat is
+    made to answer for exactly the path <store>/messages that it is a symlink or a junction, as it would on a disk
+    where messages -> MESSAGES. Nothing is linked."""
+    _links(monkeypatch, tmp_path)
+    src, staging = tmp_path / "src", tmp_path / "staging"
+    staging.mkdir()
+    (src / "MESSAGES").mkdir(parents=True)
+    other = src / "MESSAGES" / MESSAGE_NAME
+    other.write_bytes(b'{"before": true}')
+    _messages_path_lstat_says(monkeypatch, src / "messages", fake)
+
+    assert backup_messages_folder_name(src) is None
+    clone = _clone(src, staging)
+    _edit_in_place(other, b'{"after": "edited in place"}')
+
+    assert clone.linked == 0
+    assert (staging / "MESSAGES" / MESSAGE_NAME).read_bytes() == b'{"before": true}'
+
+
+def test_a_real_messages_folder_is_still_found(tmp_path: Path) -> None:
+    (tmp_path / "messages").mkdir()
+    assert backup_messages_folder_name(tmp_path) == "messages"
+    assert backup_messages_folder_name(tmp_path / "nowhere") is None
