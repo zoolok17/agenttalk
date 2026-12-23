@@ -91,21 +91,27 @@ will be able to pick a specific one or default to the latest.
   place after a backup, that backup changes with it and its hash no longer
   matches.
 - **A file that is being written while the backup copies it can be caught
-  half-written. Stop other writers for a backup in which every file is whole.**
-  Most files other than messages are written without the lock the backup
-  holds. A file that agenttalk replaces in one step is whole in the snapshot;
-  a file that is appended to or edited in place at that very moment can be
-  copied with only part of the change. That includes `config.json` edited by a
+  half-written. Stopping all other writers prevents that; it does not repair a
+  file that was already damaged.** Most files other than messages are written
+  without the lock the backup holds. When agenttalk replaces a file in one
+  step, the snapshot holds the old or the new version, never a mix; a file
+  that is appended to or edited in place at that very moment can be copied
+  with only part of the change. That includes `config.json` edited by a
   person or a tool, and any file agenttalk writes on Windows when a sandbox
   blocks the usual rename: then agenttalk writes the file directly
-  (`_atomic.write_text`), not in one step.
+  (`_atomic.write_text`), not in one step. With all writers stopped, no file
+  is torn while the copy runs, but every file is copied as it is. A file left
+  half-written earlier (for example `supervisor.json` after a crash during
+  such a direct write) or damaged before the backup started is copied in that
+  state.
 - **Every file's hash in the manifest matches its snapshot bytes when it is made.**
   Verified twice: once when the manifest is written, once more as a
   self-check before the backup is published. A hash mismatch raises and
   the backup is discarded (see "Failure behavior" below) rather than
-  silently shipping a manifest that lies about its own contents. The hash
-  shows that the snapshot has not changed since; it does not show that a file
-  was whole when it was copied. A half-written copy gets a matching hash.
+  silently shipping a manifest that lies about its own contents. The hashes
+  show that the backup holds exactly the bytes that were copied and that they
+  have not changed since. They do not show that those files are complete or
+  healthy: a half-written or damaged file gets a matching hash.
 - **A killed or crashed backup never leaves something that looks
   complete.** The clone is staged under a temp name and only renamed into
   its final timestamped directory after the manifest is written and
@@ -145,12 +151,15 @@ will be able to pick a specific one or default to the latest.
   none of them core durable state): the dead-letter resolution sidecar,
   the reply-refusal reason sidecar, and the `tail` command's own
   follow-cursor. A backup taken mid-write to one of these three could
-  contain a stale or missing copy of just that file. agenttalk never leaves
-  a message or the publication order torn in a backup, because it writes them
-  under the lock the backup holds. Config, cursor, health and other state files are not
-  protected that way: while other writers run, one of them can be copied
-  half-written (see "What it guarantees" above). Only with other writers
-  stopped is every file in the backup whole.
+  contain a stale or missing copy of just that file. agenttalk does not tear
+  a message or the publication order while the backup runs, because it writes
+  them under the lock the backup holds. That lock does not repair a message
+  file damaged earlier, and it does not stop a person or a tool outside
+  agenttalk from writing one. Config, cursor, health and other state files are
+  not protected by that lock: while other writers run, one of them can be
+  copied half-written (see "What it guarantees" above). Stopping all other
+  writers prevents such a new tear while the copy runs, if the files were
+  whole before; a file that was already damaged is copied as it is.
 - **Lock/guard marker files are never included in a backup at all** (not
   hardlinked, not copied) - hardlinking one would let a stale backup
   break every future acquisition of that same lock on the LIVE store

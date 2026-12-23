@@ -1059,7 +1059,8 @@ The dead-letter resolution sidecar, refused-reply sidecar and tail-follow cursor
 are advisory and may be stale. Files written by independent tools or in-place
 journals are not a whole-machine transaction: a file written while it is copied can
 be caught half-written, and its hash in the manifest still matches. For a
-maintenance recovery point, stop their writers too. Do not edit backup files in place: a hardlink backup can
+maintenance recovery point, stop their writers too. That prevents a new tear while
+the copy runs; a file already damaged before the backup is copied as it is. Do not edit backup files in place: a hardlink backup can
 share an inode with its source. A copied, independently stored backup is stronger
 protection against later in-place changes.
 
