@@ -680,24 +680,28 @@ def is_lock_or_guard_artifact(name: str) -> bool:
 def is_copy_only_backup_path(relative_posix: str) -> bool:
     """True if a backup must COPY the file at ``relative_posix`` (its path under ``.agenttalk/``), never link it.
 
-    `_publish_text_no_replace` checks, right after publishing, that the file has exactly one name; a
-    backup's extra name at that moment would fail the writer and roll its record back. Lock files are
-    skipped entirely (see ``is_lock_or_guard_artifact``); these are the data files the same function
-    publishes: launch requests (``state/launch-requests/<name>``, not its ``archive/``) and the lane
-    delivery records (``lane-deliveries/**``, prepared ones included). Every new non-lock caller of
-    `_publish_text_no_replace` must add its folder here; tests/test_recovery_transient.py scans for one.
+    The one place that decides (#1243). Every file is copied, also one the backup does not know, except a message:
+    a file directly in ``messages/`` named ``<message id>.json``. A link is the same file under a second name, so a
+    linked file that is later changed in place (edited by hand or by a tool, or appended to) changes inside the backup
+    too. A message is safe to link: agenttalk writes it once, under the publication lock the backup holds while it
+    clones, by renaming a finished file into place, and never changes it afterwards. Its temporary files next to it
+    (``.<id>.<hex>.pending``, ``*.requeue-stage``) are written outside that lock and are copied. Do not add another
+    linked file without a test that shows nothing ever changes it in place.
 
-    The folder names are compared without regard to case, on every platform. On Windows (and on a case-insensitive
-    macOS volume) ``STATE/Launch-Requests/x.json`` is the very file the writer made at the lowercase path, so a
-    case-sensitive match would link it. On a case-sensitive disk a folder that differs only in case is another
-    folder, and copying instead of linking is always correct, so over-matching there costs nothing. (The helper-name
-    rule needs no such care: the lock code creates those names itself, in lowercase hexadecimal, and a listing
-    returns a name as it was created.)
+    This also keeps the launch requests and lane delivery records copied: `_publish_text_no_replace` checks, right
+    after publishing, that the file has exactly one name, and a backup's extra name would fail the writer.
+    tests/test_recovery_transient.py scans for a new caller of that writer.
+
+    The folder name is compared without regard to case: on Windows (and a case-insensitive macOS volume)
+    ``MESSAGES/<id>.json`` is the very file the writer made. The file name is not: a writer and a listing spell it
+    as it was created, and copying a file that could have been linked is always correct.
     """
-    parts = relative_posix.casefold().split("/")
-    return parts[0] == "lane-deliveries" or (
-        len(parts) == 3 and parts[0] == "state" and parts[1] == "launch-requests"
+    parts = relative_posix.split("/")
+    name = parts[-1]
+    is_message = (
+        len(parts) == 2 and parts[0].casefold() == "messages" and name.endswith(".json") and _ID_RE.match(name[:-5])
     )
+    return not is_message
 
 
 def _file_revision(info: os.stat_result) -> tuple[int, int, int, int]:

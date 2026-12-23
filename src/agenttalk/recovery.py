@@ -27,46 +27,45 @@ and the reviewer-3 GO-WITH-CHANGES read of the first draft):
   across them would reproduce #154 at snapshot scale. Instead, the lock
   (`Store._message_publication_lock`) is held while the store is cloned and
   while the publication order is read and checked, and NOT for the hashing
-  or the manifest write. The clone is made mostly of HARDLINKS (`os.link` per
+  or the manifest write. The messages are HARDLINKED (`os.link` per
   file - directory-entry creation, not byte copying, so that part depends on
-  the file COUNT, not the aggregate size). Files that are copied byte by byte - launch
-  requests and lane delivery records (always), any file whose link fails,
-  and every file on a disk without hardlinks - take longer the more data
-  there is, and that time is spent inside the lock too. The lock-free
+  the file COUNT, not the aggregate size). Every other file is copied byte by
+  byte (#1243, the rule is ``store.is_copy_only_backup_path``), as is any
+  message whose link fails and every file on a disk without hardlinks; that
+  copying takes longer the more data there is, and it is spent inside the lock
+  too. A link is the same file under a second name: only a file that is never
+  changed in place may be linked, and a message is the one kind agenttalk
+  guarantees that for (written once, under this lock, by renaming a finished
+  file into place). The lock-free
   publication-order sequence is read once, inside the fence, immediately
   after the clone - not a substitute for the fence (the fence is what
-  makes the clone of the messages and their order a real point-in-time view: this codebase's
-  own write-temp-then-``os.replace`` convention, see ``_atomic.py``, never
-  mutates the inode a hardlink already points to, so once cloned a file
-  can't change under us even after the fence is released) - but a cheap,
+  makes the clone of the messages and their order a real point-in-time view) -
+  but a cheap,
   independently-verifiable number stamped into the manifest. Hashing and
-  the manifest write happen AFTER the fence is released, against the now
-  fully static clone.
+  the manifest write happen AFTER the fence is released. A copied file can no
+  longer change in the backup; a linked message could, only if someone edited
+  it by hand in place after the backup (the restore check then reports it).
+  A file that another program is writing while the copy reads it (agenttalk
+  takes no lock on most of them) can be copied half-written.
 - **Fallback**: a filesystem/mount that does not support hardlinks (cross-
   device, some network/container filesystems) falls back to a byte copy
-  for the whole clone (the probe links one real store file into the backup
-  folder; a file whose link still fails later is copied on its own, and the
-  manifest's ``hardlink_used`` is true only if every file was linked) -
+  for the whole clone (the probe links one real message file into the backup
+  folder, and a store with no message yet is copied; a file whose link still
+  fails later is copied on its own, and the manifest's ``hardlink_used`` is
+  true only if every file was linked, which a store practically never is now
+  that only messages are linked) -
   still correct, just slower (and the fence
   duration becomes proportional to the amount of data again in that mode,
   which is the documented, unavoidable tradeoff of no hardlink support; the
   always-copied files and any file whose link fails add their copying time
   to the fence in the same way, even when the rest of the store is linked).
 
-**Writer-atomicity audit** (the caveat reviewer-3 flagged as worth
-verifying before relying on hardlink safety): every write inside
-``store.py`` goes through ``_atomic.write_text``; ``supervisor.py``'s own
-state file uses an equivalent local temp+fsync+``os.replace`` writer
-(``_atomic_write_supervisor_json``). Three exceptions were found, all
-self-documented as best-effort/advisory in their own module comments, none
-of them core durable state: the dead-letter resolution sidecar
-(``cli.py``'s ``cmd_attention_resolve``, "central log already durable +
-authoritative"), the reply-refusal reason sidecar (``reply_transport.
-write_refused_reason``, "never raises... strictly better than nothing"),
-and the ``tail`` command's own follow-cursor (``wrapper_logs.py``,
-re-derived as "start fresh" if stale/torn). A backup taken mid-write to one
-of those three could contain a stale or missing sidecar; it can never
-contain corrupted core message/config/cursor/health state.
+**Why not link more** (#1243): an earlier audit relied on every writer
+replacing a file instead of changing it. That did not hold: logs such as
+``knowledge/lesson-exposures.jsonl`` are appended to in place, and a person or
+a tool can edit ``config.json`` or ``supervisor.json`` in place. A linked copy
+of such a file changed with the live file, and its check code in the manifest
+no longer matched. So the backup copies everything except the messages.
 """
 
 from __future__ import annotations
@@ -159,20 +158,20 @@ class BackupResult:
     manifest_hash: str
     file_count: int
     total_bytes: int
-    hardlink_used: bool  # every included file was hard-linked; copy-only files (below) are always copied
+    hardlink_used: bool  # every included file was hard-linked; only messages are linked, so practically always False
     sequence_at_snapshot: int | None
     fence_seconds: float
     files: dict[str, str] = field(default_factory=dict)
     files_linked: int = 0
     files_copied: int = 0  # eligible for a link but copied without trying: the probe found no hard-link support
     files_link_failed: int = 0  # a link was tried and failed (a store can span mounts); copied instead
-    files_copied_on_purpose: int = 0  # launch requests and lane delivery records: see store.is_copy_only_backup_path
+    files_copied_on_purpose: int = 0  # every file that is not a message: see store.is_copy_only_backup_path
 
 
 def mode_summary(result: BackupResult) -> str:
     """The words for `mode:` in the command's output, true for every mix of linked and copied files."""
     on_purpose = (
-        f"{result.files_copied_on_purpose} launch-request and lane-delivery files are always copied"
+        f"{result.files_copied_on_purpose} files other than messages are always copied"
         if result.files_copied_on_purpose
         else ""
     )
@@ -230,8 +229,8 @@ def _probe_hardlink_support(store_dir: Path, staging: Path) -> bool:
     mount boundary, so the probe has to run between the same two places the
     clone will use (#505: a probe that linked two files inside the backup
     folder only proved the destination could link, then the clone failed when
-    the store was on another drive). A store with no real file yet is copied. It picks a file by the same
-    rules as the clone: never a lock file or helper name, never a copy-only file."""
+    the store was on another drive). It picks a file by the same rule as the clone, so only a message file (see
+    store.is_copy_only_backup_path); a store with no message yet is copied."""
     try:
         src = next(
             (
@@ -270,8 +269,9 @@ def _clone_tree(store_dir: Path, staging: Path, *, use_hardlinks: bool) -> _Clon
 
     A file whose link fails (the probe tried one file, a store can span mounts) is copied instead, so the clone
     completes and the manifest does not claim hard links it did not use. Lock files and their helper names are left
-    out; copy-only files (see store.is_copy_only_backup_path) are copied, never linked. A folder or file that vanishes
-    raises _Vanished; any other error, a listing error included, propagates and refuses the backup."""
+    out; every file that is not a message (see store.is_copy_only_backup_path) is copied, never linked. A folder or
+    file that vanishes raises _Vanished; any other error, a listing error included, propagates and refuses the backup.
+    """
     clone = _Clone()
     try:
         files = _list_files(store_dir)

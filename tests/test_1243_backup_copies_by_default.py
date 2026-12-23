@@ -1,0 +1,189 @@
+"""#1243: a backup links only the message files; every other file is copied.
+
+A hard link is the same file under a second name, so a file that is changed in place after the backup (edited by a
+person or a tool, or appended to) would change inside the backup too, and its check code would no longer match. Only
+a file directly in ``messages/`` named ``<message id>.json`` is linked: agenttalk writes it once, under the lock the
+backup holds, by renaming a finished file into place, and never changes it afterwards.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+from pathlib import Path
+
+import pytest
+
+from agenttalk import _jsonl, lesson_context, recovery
+from agenttalk.store import STORE_FENCE_ENV, Store, is_copy_only_backup_path
+
+
+def _links(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Let the backup really hard-link (the test fence turns that off), or skip if this disk cannot."""
+    monkeypatch.delenv(STORE_FENCE_ENV, raising=False)
+    (tmp_path / "probe").write_bytes(b"x")
+    try:
+        os.link(tmp_path / "probe", tmp_path / "probe.link")
+    except OSError:
+        pytest.skip("this filesystem has no hard links")
+
+
+def _store(root: Path) -> Store:
+    s = Store(root)
+    s.init(["alpha", "beta"])
+    s.send(sender="alpha", recipient="beta", body="hello")
+    return s
+
+
+def _edit_in_place(path: Path, new: bytes) -> None:
+    """Overwrite the same file (same inode), as an editor that saves in place or a tool that rewrites it does."""
+    with open(path, "r+b") as fh:
+        fh.seek(0)
+        fh.write(new)
+        fh.truncate()
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _backup_keeps_old_bytes(result: recovery.BackupResult, rel: str, old: bytes) -> None:
+    kept = (result.destination / rel).read_bytes()
+    assert kept == old, f"{rel}: the backup changed with the live file"
+    assert result.files[rel] == recovery._hash_file(result.destination / rel) == _sha(old)
+
+
+# Every file the list in issue #1243 names (a person or agenttalk changes it where it stands), and one it does not know.
+NAMED_IN_THE_ISSUE = [
+    "supervisor.json",
+    "domains.json",
+    "config.json",
+    "signoffs.json",
+    "dod.json",
+    "assurance.json",
+    "assurance/baseline.json",
+    "state/reply-drafts/alpha/draft.json",
+    "knowledge/notes.jsonl",
+    "knowledge/lesson-exposures.jsonl",
+    "attention/notices.jsonl",
+    "attention/dispositions.jsonl",
+    "onboarding/run-1/events.jsonl",
+    "supervisor-instance-repairs.jsonl",
+    "dead-letter/alpha/20261223-101500-123456-AbC9.resolved.json",
+    "gateway/gateway.kill",
+    "supervisor-snapshot.json",
+    "supervisor-barrier-1.json",
+    "supervisor-prelaunch-1.json",
+    "supervisor-postlaunch-1.json",
+    "supervisor-ephemeral-barrier-1.json",
+    "codex-home/alpha/config.toml",
+    "turn-events/alpha.jsonl",
+    "some-future-folder/notes.txt",
+]
+
+
+@pytest.mark.parametrize("rel", NAMED_IN_THE_ISSUE)
+def test_a_file_edited_in_place_after_the_backup_leaves_the_backup_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rel: str
+) -> None:
+    _links(monkeypatch, tmp_path)
+    s = _store(tmp_path / "project")
+    live = s.dir / rel
+    if not live.exists():  # put one there as a person, a tool or agenttalk would
+        live.parent.mkdir(parents=True, exist_ok=True)
+        live.write_bytes(b'{"before": true}\n')
+    old = live.read_bytes()
+
+    result = recovery.create_backup(s, dest_root=tmp_path / "recovery")
+    _edit_in_place(live, b'{"after": "edited in place"}\n')
+
+    assert live.read_bytes() != old
+    _backup_keeps_old_bytes(result, rel, old)
+
+
+def _lesson_exposure_writer(s: Store, event: dict) -> Path:
+    lesson_context.write_exposure_event_locked(s, event)
+    return lesson_context.exposures_path(s)
+
+
+def _shared_append_writer(s: Store, event: dict) -> Path:  # used for notes, notices, dispositions, onboarding events
+    path = s.dir / "knowledge" / "notes.jsonl"
+    _jsonl.append_record(path, event)
+    return path
+
+
+@pytest.mark.parametrize("append", [_lesson_exposure_writer, _shared_append_writer])
+def test_a_log_appended_by_agenttalk_after_the_backup_leaves_the_backup_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, append
+) -> None:
+    _links(monkeypatch, tmp_path)
+    s = _store(tmp_path / "project")
+    live = append(s, {"event": "first"})
+    rel = live.relative_to(s.dir).as_posix()
+    old = live.read_bytes()
+
+    result = recovery.create_backup(s, dest_root=tmp_path / "recovery")
+    append(s, {"event": "second, after the backup"})
+
+    assert live.read_bytes() != old
+    _backup_keeps_old_bytes(result, rel, old)
+
+
+def test_message_files_are_still_linked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _links(monkeypatch, tmp_path)
+    s = _store(tmp_path / "project")
+    messages = sorted(s.messages_dir.glob("*.json"))
+    assert messages
+
+    result = recovery.create_backup(s, dest_root=tmp_path / "recovery")
+
+    for live in messages:
+        assert os.path.samefile(live, result.destination / "messages" / live.name)
+    assert result.files_linked == len(messages)
+    assert result.files_copied_on_purpose == result.file_count - len(messages)
+    assert not os.path.samefile(s.dir / "config.json", result.destination / "config.json")
+
+
+@pytest.mark.parametrize(
+    ("rel", "copied"),
+    [
+        ("messages/20261223-101500-123456-AbC9.json", False),
+        ("MESSAGES/20261223-101500-123456-AbC9.json", False),  # the same folder on Windows
+        ("messages/.20261223-101500-123456-AbC9.0123456789abcdef0123456789abcdef.pending", True),  # being written
+        ("messages/.0123456789abcdef0123456789abcdef.requeue-stage", True),
+        ("messages/notes.json", True),  # not a message id
+        ("messages/20261223-101500-123456-AbC9.json.bak", True),
+        ("messages/sub/20261223-101500-123456-AbC9.json", True),  # not directly in messages/
+        ("archive/messages/20261223-101500-123456-AbC9.json", True),
+        ("config.json", True),
+        ("supervisor.json", True),
+        ("knowledge/lesson-exposures.jsonl", True),
+        ("state/launch-requests/lr-1.json", True),
+        ("lane-deliveries/l1-abc.json", True),
+        ("anything/new.txt", True),
+    ],
+)
+def test_only_a_message_file_directly_in_messages_may_be_linked(rel: str, copied: bool) -> None:
+    assert is_copy_only_backup_path(rel) is copied
+
+
+def test_the_link_probe_tries_only_a_message_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _links(monkeypatch, tmp_path)
+    src, staging = tmp_path / "src", tmp_path / "staging"
+    staging.mkdir()
+    for rel in ["config.json", "supervisor.json", "knowledge/lesson-exposures.jsonl"]:
+        (src / rel).parent.mkdir(parents=True, exist_ok=True)
+        (src / rel).write_text("x", encoding="utf-8")
+    tried: list[str] = []
+    real_link = os.link
+    monkeypatch.setattr(
+        recovery.os, "link", lambda s, d, *a, **kw: (tried.append(Path(s).name), real_link(s, d, *a, **kw))[1]
+    )
+
+    assert recovery._probe_hardlink_support(src, staging) is False  # no message: nothing to link, so copy
+    assert tried == []
+
+    (src / "messages").mkdir()
+    (src / "messages" / "20261223-101500-123456-AbC9.json").write_text("{}", encoding="utf-8")
+    assert recovery._probe_hardlink_support(src, staging) is True
+    assert tried == ["20261223-101500-123456-AbC9.json"]
