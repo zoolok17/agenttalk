@@ -2544,26 +2544,19 @@
     });
   }
 
-  // #1256: a draft is "earlier" only when its question is open in none of the feeds this page has loaded (the
-  // Attention queue and the Lead chat's decisions), never merely because this view has no card for it: the
-  // question can still be open in the other view, or on a card of its own. With no usable feed nothing is known,
-  // so the draft counts as open and is never offered for discarding.
+  // #1256: a draft is "earlier" only when its question is open in neither feed that can hold it, the Attention queue
+  // and the Lead chat's decisions, and BOTH are complete: loaded, and the Attention queue without errors, the Lead
+  // chat without a failed read (its "lead_unavailable" only says the lead is offline; its decisions were read). A
+  // missing card in this view is no proof. While a feed is unknown the draft counts as open: it is kept on its own
+  // card and never offered for discarding.
   function answerQuestionOpen(questionId) {
-    var known = false, open = false;
-    if (attentionData && isArray(attentionData.items) &&
-        !(isArray(attentionData.errors) && attentionData.errors.length)) {
-      known = true;
-      attentionData.items.forEach(function (item) {
-        if ((item.answer_escalation || {}).question_id === questionId) open = true;
-      });
-    }
-    if (leadChatData && isArray(leadChatData.pending_decisions)) {
-      known = true;
-      leadChatData.pending_decisions.forEach(function (item) {
-        if (item.question_id === questionId) open = true;
-      });
-    }
-    return open || !known;
+    var attention = attentionData && isArray(attentionData.items) &&
+      !(isArray(attentionData.errors) && attentionData.errors.length) ? attentionData.items : null;
+    var decisions = leadChatData && isArray(leadChatData.pending_decisions) &&
+      (!leadChatData.error || leadChatData.error === 'lead_unavailable') ? leadChatData.pending_decisions : null;
+    if (!attention || !decisions) return true;
+    return attention.some(function (item) { return (item.answer_escalation || {}).question_id === questionId; }) ||
+      decisions.some(function (item) { return item.question_id === questionId; });
   }
 
   function answerOrphans(box, items) {

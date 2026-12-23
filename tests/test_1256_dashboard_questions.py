@@ -368,7 +368,7 @@ var buttons=[]; function collect(n){if(n.tag==='button')buttons.push(n); n.child
 if(buttons[buttons.length-1].text==='Queued') throw Error('queue mark crossed questions');
 input=find(other,'textarea'); input.value='yes'; input.handlers.input(); reject=true;
 buttons[buttons.length-1].handlers.click();
-attentionData={items:[card('q2')]};  // q1 was refused and is open nowhere now; q2 is still open
+attentionData={items:[card('q2')]}; leadChatData={pending_decisions:[]};  // q1 refused: open nowhere; q2 open
 other=attentionAnswerComposer(card('q2'));
 if(!contains(other,'The question changed')) throw Error('refusal not shown on card');
 if(find(other,'textarea').value!=='yes') throw Error('refusal lost the draft');
@@ -474,6 +474,60 @@ if('q1' in answerComposerState) throw Error('discard kept the closed draft');
 leadChatData={pending_decisions:[]}; view=el('div'); answerOrphans(view,[]);
 if(!contains(view,EARLIER) || !contains(view,'from the chat')) throw Error('closed draft without a card not offered');
 """
+    )
+    env = {"SystemRoot": os.environ.get("SystemRoot", "C:\\Windows")}
+    result = subprocess.run([node, "-e", script], capture_output=True, text=True, env=env, check=False)
+    assert result.returncode == 0, result.stderr
+
+
+UNKNOWN_FEEDS = {
+    "attention-not-loaded": ("null", "{pending_decisions:[]}"),
+    "attention-error": ("{items:[],errors:[{source:'needs_operator',error:'unreadable'}]}", "{pending_decisions:[]}"),
+    "lead-chat-not-loaded": ("{items:[]}", "null"),
+    "lead-chat-failed": ("{items:[]}", "{pending_decisions:[],error:'lead_chat_unavailable'}"),
+}
+
+
+@pytest.mark.parametrize("feeds", sorted(UNKNOWN_FEEDS))
+def test_a_draft_is_not_offered_while_a_feed_that_could_hold_its_question_is_unknown(feeds):
+    """While one feed is not loaded or failed, the question of a draft may still be open there: the draft is kept and
+    no Discard is offered, neither as a loose card nor on a later card of its request. With both feeds loaded and
+    empty, the draft is offered (the Lead chat also counts as loaded when only the lead itself is offline)."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is needed to exercise the isolated composer")
+    attention, lead_chat = UNKNOWN_FEEDS[feeds]
+    source = (Path(__file__).parents[1] / "src/agenttalk/web_static/console.js").read_text(encoding="utf-8")
+    helpers = source[source.index("  function answerDraftNotice(") : source.index("  function answerQueueError(")]
+    script = (
+        """
+var answerComposerState={q1:'half typed'}, answerDraftRequests={q1:'esc-shared'}, answerErrors={}, answerPrompts={},
+    intentsData=null, attentionData=null, leadChatData=null;
+function el(tag,cls,text){return {tag:tag,text:text,children:[],handlers:{},
+  appendChild:function(x){this.children.push(x);}};}
+function on(node,event,fn){node.handlers[event]=fn;} function isArray(x){return Array.isArray(x);}
+function renderActiveView(){}
+function contains(n,text){return !!(n.text && n.text.includes(text)) ||
+  n.children.some(function(x){return contains(x,text);});}
+"""
+        + helpers
+        + """
+var EARLIER='Written for an earlier question', DISCARD='Discard earlier draft';
+function offered(){
+  var loose=el('div'); answerOrphans(loose,[]);
+  var later=el('div'); answerDraftNotice(later,'esc-shared','q2');
+  return [loose,later].map(function(b){return contains(b,EARLIER) || contains(b,DISCARD);});
+}
+attentionData=ATTENTION; leadChatData=LEAD_CHAT;
+var unknown=offered();
+if(unknown[0]) throw Error('loose card offered while a feed is unknown');
+if(unknown[1]) throw Error('later card offered while a feed is unknown');
+if(answerComposerState.q1!=='half typed') throw Error('draft not kept');
+attentionData={items:[]}; leadChatData={pending_decisions:[]};
+if(!offered().every(Boolean)) throw Error('closed draft not offered with both feeds loaded');
+leadChatData={pending_decisions:[],error:'lead_unavailable'};
+if(!offered().every(Boolean)) throw Error('an offline lead made the lead chat feed unknown');
+""".replace("ATTENTION", attention).replace("LEAD_CHAT", lead_chat)
     )
     env = {"SystemRoot": os.environ.get("SystemRoot", "C:\\Windows")}
     result = subprocess.run([node, "-e", script], capture_output=True, text=True, env=env, check=False)
