@@ -4463,6 +4463,11 @@ class DetectionCommitGate:
                         readiness_generation=str(admission.get("readiness_generation")),
                     ),
                 )
+                refused = [
+                    row["refused"] for row in admission.get("reservations", {}).values()
+                    if isinstance(row, dict) and row.get("state") == "uncaptured_infra"
+                    and isinstance(row.get("refused"), dict)
+                ]
                 reservation = admission.get("reservations", {}).get(permit.nonce)
                 if (
                     not isinstance(reservation, dict)
@@ -4595,6 +4600,8 @@ class DetectionCommitGate:
             ],
             "body_transport": "structured-write-then-file",
         }
+        if refused:  # the last refused command of this question, for the agent to correct (#1257)
+            decorated["owed_action"]["previous_attempt_refused"] = refused[-1]
         return decorated
 
     @staticmethod
@@ -4830,7 +4837,13 @@ class DetectionCommitGate:
         action_attempted: bool,
         action_rejected: bool = False,
         action_infra: bool = False,
-    ) -> None:
+        refused: dict | None = None,
+    ) -> bool:
+        """Record one turn's result. True only for a failed bus write that saved nothing under this turn's operation
+        number (#1257): there is no operation to retry and nothing that can have landed under that number, so the
+        turn is an ordinary failed turn. ``refused`` (the command and the reason, nothing from the message) is kept
+        on it for the next turn's prompt."""
+        pre_write = False
         with self.store._exclusive_lock(self.path.with_suffix(".lock"), timeout=10.0):
             ledger = self._load()
             admission = ledger["obligations"].get(permit.key_digest)
@@ -4860,6 +4873,9 @@ class DetectionCommitGate:
                     )
                 else:
                     reservation["state"] = "uncaptured_infra"
+                    pre_write = self._nothing_saved_under(permit.nonce)
+                    if pre_write and refused is not None:
+                        reservation["refused"] = refused
             elif action_rejected:
                 transition = "ACTION_REJECTED"
                 reservation["state"] = "action_rejected"
@@ -4879,6 +4895,19 @@ class DetectionCommitGate:
                     key,
                 )
             self._write(ledger)
+        return pre_write
+
+    def _nothing_saved_under(self, nonce: str) -> bool:
+        """True only if this operation number has no saved operation at all: the store records that marker before it
+        publishes anything under the number (Store.send_operation). A marker that is there, damaged or not, or one that
+        cannot be checked, is not proof: that turn keeps the captured-operation handling."""
+        try:
+            os.lstat(self.store._operation_intent_path(self.agent, nonce))
+        except FileNotFoundError:
+            return True
+        except (OSError, ValueError):
+            return False
+        return False
 
     def mark_unsatisfied_attempt(self, permit: DispatchPermit, *, reason: str) -> None:
         """Classify an attempted operation that could not legally close this obligation."""

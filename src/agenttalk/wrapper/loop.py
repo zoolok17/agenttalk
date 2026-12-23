@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import secrets
 import sys
 import time
@@ -801,6 +802,21 @@ def _disposal_report(
         return "delivery_failed", facts
     counted = bool(landed) if counted_turn is None else counted_turn
     return ("completed" if counted else "outcome_unknown"), facts
+
+
+_REFUSED_WRITE = re.compile(
+    r"\Abus_write_failed_unknown; command=(?P<command>.*?); exit_status=[^;]*; error=(?P<error>.*); remediation="
+)
+
+
+def _refused_write(summary: str) -> dict | None:
+    """The refused bus command for the next turn's prompt (#1257): its verb only, never its arguments, which can hold
+    the text, and the command's own error message, as the drive's bus summary (run.classify_bus_execution) gives it."""
+    from .run import _bus_command_verb
+
+    match = _REFUSED_WRITE.match(summary or "")
+    verb = _bus_command_verb(match["command"]) if match else None
+    return {"command": verb, "reason": match["error"][:240]} if verb else None
 
 
 def run_loop(store, agent: str, drive: Callable[[dict], object], *,
@@ -1990,15 +2006,20 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                     and outcome.bus_action_attempted
                     and not action_infra
                 )
-                settled_gate.mark_dispatch_result(
+                pre_write = settled_gate.mark_dispatch_result(
                     permit,
                     action_attempted=outcome.bus_action_attempted,
                     action_rejected=action_rejected,
                     action_infra=action_infra,
+                    refused=_refused_write(outcome.summary) if action_infra else None,
                 )
+                # #1257: a bus write refused before it saved anything has no operation to retry; it is an ordinary
+                # failed turn, bounded below like any other.
+                retry_capture = action_infra and not pre_write
                 if post_budget_composing:
                     resolution = settled_gate.resolve(record)
                     action_infra = settled_gate.captured_operation(key) is not None
+                    retry_capture = action_infra
                 if (
                     resolution.state == ResolverState.OWED_UNSATISFIED
                     and outcome.bus_action_attempted
@@ -2039,7 +2060,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                     sleep(fail_sleep)
                     fail_sleep = min(max_idle_interval, fail_sleep * 2.0)
                     continue
-                if action_infra:
+                if retry_capture:
                     may_retry = settled_gate.record_retry_barrier(
                         key,
                         category="operation_infra",
@@ -2137,7 +2158,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                                 finalized=exhausted_after_drive,
                             )
                         continue
-                if settled_gate.dispatch_exhausted(key) and not action_infra:
+                if settled_gate.dispatch_exhausted(key) and not retry_capture:
                     _guard_advance()
                     failed_after_drive = settled_gate.fail_delivery_or_block(
                         record,
@@ -3143,6 +3164,7 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
                     action_attempted=outcome.bus_action_attempted,
                     action_rejected=action_rejected,
                     action_infra=action_infra,
+                    refused=_refused_write(outcome.summary) if action_infra else None,
                 )
                 if post_budget_composing:
                     resolved = commit_gate.resolve(record)
