@@ -151,7 +151,14 @@ Windows check that it supplies both `python.exe` and `pythonw.exe`.
    Expect `agenttalk-$Version-py3-none-any.whl` in `$BuildTree\dist`. Record its
    SHA-256 with `Get-FileHash`. Keep the wheel so recovery need not rebuild it.
 
-4. Create the new runtime and install that wheel, without an editable install:
+4. Create the new runtime and install that wheel, without an editable install.
+
+   **Linux, if this runtime will run a paid gateway:** create the environment with
+   `python3 -m venv --copies <runtime>` in place of the first command below, where
+   `python3` is the Python you chose. `--copies` puts real files in the environment
+   instead of links. Then check that `readlink -f <runtime>/bin/python` prints a
+   path inside `<runtime>`; otherwise the gateway can start with the wrong Python
+   ([#1246](https://github.com/zoolok17/agenttalk/issues/1246)).
 
    ```powershell
    & $BasePy -m venv $Runtime
@@ -1071,13 +1078,19 @@ store or rotate signing keys as a substitute for recovering them.
 
 These steps use the supervisor's scheduled task name you chose in "Set up the host"
 and, if the project has a gateway, the gateway task's name: copy the `task_name` that
-`gateway status` prints, as in "Move an existing gateway task to another runtime". In
-a new shell, set them again:
+`gateway status` prints, as in "Move an existing gateway task to another runtime". They
+also use `$ToolPy`, the full path of the Python that runs your agenttalk. In a new
+shell, set these again:
 
 ```powershell
+$ToolPy = '<runtime-root>\v0.108.0\Scripts\python.exe'
 $SupervisorTask = '<your-task-name>'
 $GatewayTask = '<task_name-from-gateway-status>'
 ```
+
+On macOS and Linux, set `ToolPy='<runtime>/bin/python'` instead, and write
+`"$ToolPy"` where a command below has `& $ToolPy`. The two task names are for
+Windows.
 
 1. Pause dispatch. Stop the supervisor, the wrappers and other bus writers. Skip the
    commands for a scheduled task that you never installed. If the
