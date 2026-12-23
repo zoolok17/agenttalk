@@ -11059,6 +11059,8 @@ def _relay_operator_answer(store, sender: str, roster: list, args) -> int:
         elif code == "operator_answer_send_rejected":
             sys.stderr.write(f"agenttalk relay operator-answer: send rejected ({result.detail}); "
                              "no answer was sent.\n")
+        elif code == "operator_question_changed":
+            sys.stderr.write(f"agenttalk relay operator-answer: {result.detail}.\n")
         else:
             sys.stderr.write(f"agenttalk relay operator-answer: escalation {rid!r} is not pending "
                              f"({result.detail}) - nothing pending to answer.\n")

@@ -239,3 +239,62 @@ def test_contact_change_keeps_card_and_old_owner_but_refuses_queued_answer(bus):
     assert bus.read_intent(queued["intent_id"])["code"] == "actor_changed"
     sent = bus.send_operator_answer_atomic(actor="liaison", request_id=RID, body="answer")
     assert sent.ok and sent.message.meta["in_reply_to"] == first.id
+
+
+def _relay_answer(bus, request_id, actor, question_id=None):
+    args = [
+        "--root",
+        str(bus.root),
+        "relay",
+        "operator-answer",
+        "--from",
+        actor,
+        "--to-request",
+        request_id,
+        "-m",
+        "answer",
+        "--quiet",
+    ]
+    if question_id is not None:
+        args.extend(["--to-id", question_id])
+    return cli.main(args)
+
+
+def test_unnumbered_refusal_points_to_current_question(bus, capsys):
+    first = question(bus, "First")
+    answer(bus, first)
+    second = question(bus, "Second")
+    assert _relay_answer(bus, RID, "liaison") == 2
+    error = capsys.readouterr().err
+    assert f"answer it by its message id: --to-id {second.id}" in error
+    assert "nothing pending" not in error
+
+
+@pytest.mark.parametrize("case", ["not_found", "not_operator", "not_owed", "self_answer"])
+def test_numbered_relay_preserves_original_refusal(bus, capsys, case):
+    if case == "not_operator":
+        message = bus.send(
+            sender="worker", recipient="liaison", kind="question", body="ordinary", meta={"request_id": RID}
+        )
+    elif case == "self_answer":
+        message = bus.send(
+            sender="worker",
+            recipient="worker",
+            kind="question",
+            body="self",
+            meta={"request_id": RID, "needs_operator": "true"},
+        )
+    else:
+        message = question(bus, "Choose")
+    request = "esc-typo" if case == "not_found" else RID
+    actor = "worker" if case in {"not_owed", "self_answer"} else "liaison"
+    expected = {
+        "not_found": "no thread",
+        "not_operator": "not an operator escalation",
+        "not_owed": "only the addressed liaison",
+        "self_answer": "cannot be answered by its opener",
+    }
+    assert _relay_answer(bus, request, actor, message.id) == 2
+    error = capsys.readouterr().err
+    assert expected[case] in error
+    assert "the question changed" not in error

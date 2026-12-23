@@ -5157,11 +5157,14 @@ class Store:
                         old = _threads.resolve_operator_answer_target(
                             self, actor, request_id, legacy=True, messages=messages)
                         if old.question_id != resolved.question_id:
+                            detail = "the question changed; answer it by its message id"
+                            if resolved.question_id:
+                                detail += f": --to-id {resolved.question_id}"
                             return OperatorAnswerSendResult(
                                 False, denial_code="operator_question_changed",
-                                detail="the question changed; answer it by its message id",
+                                detail=detail,
                             )
-                    elif question_id != resolved.question_id:
+                    elif resolved.ok and question_id != resolved.question_id:
                         return OperatorAnswerSendResult(
                             False, denial_code="operator_question_changed",
                             detail="the question changed; answer the current question by its message id",
