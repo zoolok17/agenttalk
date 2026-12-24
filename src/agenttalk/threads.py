@@ -400,6 +400,17 @@ def unread_message_ids(messages: list[Message]) -> list[str]:
             if reason.startswith("cannot read file:") and _ID_RE.match(path.stem)]
 
 
+def read_for_operator_answer(store) -> list[Message]:
+    """The validated history for deciding who gets an operator answer; a file that is in use is tried again, and
+    ``unread_message_ids`` of the result names any file that still could not be read (#1122)."""
+    for wait in (0.05, 0.05, 0):  # a file that is in use can often be read a moment later
+        messages = store.valid_messages()
+        if not unread_message_ids(messages):
+            break
+        time.sleep(wait)
+    return messages
+
+
 def resolve_operator_answer_target(store, actor: str, request_id: str, *, to_id: str | None = None,
                                    asker: str | None = None, legacy: bool = False,
                                    messages=None) -> OperatorAnswerResolution:
@@ -415,14 +426,8 @@ def resolve_operator_answer_target(store, actor: str, request_id: str, *, to_id:
     answer.
     """
     if messages is None:
-        for wait in (0.05, 0.05, 0):  # a file that is in use can often be read a moment later
-            messages = store.valid_messages()
-            unread = unread_message_ids(messages)
-            if not unread:
-                break
-            time.sleep(wait)
-    else:  # the caller's own read (#1256), checked the same way (#1122)
-        unread = unread_message_ids(messages)
+        messages = read_for_operator_answer(store)
+    unread = unread_message_ids(messages)  # also when the caller read the history itself (#1256)
     if unread:
         return OperatorAnswerResolution(False, denial_code="unreadable_history", detail=_unread_refusal(
             "which agents asked the operator", unread, "no answer was sent", answer=True).rstrip("."))

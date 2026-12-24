@@ -5193,7 +5193,7 @@ class Store:
                 from agenttalk import threads as _threads
 
                 try:
-                    messages = self.valid_messages()
+                    messages = _threads.read_for_operator_answer(self)
                     resolved = _threads.resolve_operator_answer_target(
                         self, actor, request_id, to_id=to_id, asker=expected_recipient, messages=messages)
                     if question_id is None:

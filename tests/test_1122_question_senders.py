@@ -1620,7 +1620,7 @@ def fail_the_question_file(monkeypatch, bus, question, times):
 
     def read_text(self, *args, **kwargs):
         caller = sys._getframe(1)
-        while caller and caller.f_code.co_name != "resolve_operator_answer_target":
+        while caller and caller.f_code.co_name not in {"resolve_operator_answer_target", "read_for_operator_answer"}:
             caller = caller.f_back
         if caller and self == path and len(failed) < times:
             failed.append(self)
