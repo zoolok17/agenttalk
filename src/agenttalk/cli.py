@@ -16445,20 +16445,29 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
         _model_drive = drive
 
         def _lead_loop_drive(record):
-            contended = False
+            attempts = 0
+            phase = wloop.LOCK_CONTENTION_PHASE_ADMISSION
             while True:
                 try:
                     _renew_or_lost()
                     break
-                except store_mod.LockContention:
-                    contended = True
+                except store_mod.LockContention as exc:
+                    attempts += 1
                     # #154: a lead waiting for its busy lease lock says so, as the loop's own lock waits do
                     with contextlib.suppress(Exception):
                         if wrapper_run.is_active_wrapper(store, agent, wrapper_generation):
-                            health_writer.lock_contention(wloop.LOCK_CONTENTION_PHASE_ADMISSION)
+                            health_writer.lock_contention(phase)
+                    if attempts == wloop.LOCK_CONTENTION_DIAGNOSTIC_AFTER_ATTEMPTS:
+                        with contextlib.suppress(Exception):
+                            _on_contention_persisting({
+                                "phase": phase,
+                                "lock": exc.what,
+                                "lock_file": exc.lock_file,
+                                "attempts": attempts,
+                            })
                     store.write_heartbeat(agent)
                     time.sleep(0.05)
-            if contended:
+            if attempts:
                 with contextlib.suppress(Exception):
                     if wrapper_run.is_active_wrapper(store, agent, wrapper_generation):
                         health_writer.idle()  # the wait is over: clear the contention state
