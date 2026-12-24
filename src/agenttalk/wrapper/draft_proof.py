@@ -87,7 +87,8 @@ def record(store, agent: str, changed: dict) -> bool | None:
                 proofs = {}
         proofs.update(changed)
         directory = reply_transport.reply_draft_dir(store, agent)
-        live = [n for n in proofs if any(os.path.lexists(directory / f) for f in (n, n[:-3] + ".interrupted.md", n[:-3] + ".earlier.md"))]
+        live = [n for n in proofs
+                if any(os.path.lexists(directory / (n[:-3] + s)) for s in (".md", ".interrupted.md", ".earlier.md"))]
         kept = {n: proofs[n] for n in live}
         path.parent.mkdir(parents=True, exist_ok=True)
         _atomic_write_text(path, json.dumps({"schema_version": 1, "agent": agent, "proofs": kept}, sort_keys=True))
