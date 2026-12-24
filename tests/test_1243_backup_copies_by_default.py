@@ -317,6 +317,23 @@ def _messages_path_lstat_says(monkeypatch: pytest.MonkeyPatch, messages: Path, f
     monkeypatch.setattr(os, "lstat", lstat)
 
 
+def _messages_path_reaches(monkeypatch: pytest.MonkeyPatch, messages: Path, folder: Path) -> None:
+    """Make os.path.samefile say yes for exactly the pair `messages`, `folder` (either order), as it would where
+    messages -> MESSAGES; every other pair gets the real answer.
+
+    Without this, on a case-sensitive disk <store>/messages does not exist, samefile raises, and the backup gives None
+    even when the plain-folder check is gone: the test would pass for the wrong reason."""
+    real_samefile = os.path.samefile
+    pair = {os.fspath(messages), os.fspath(folder)}
+
+    def samefile(a, b):
+        if {os.fspath(a), os.fspath(b)} == pair:
+            return True
+        return real_samefile(a, b)
+
+    monkeypatch.setattr(os.path, "samefile", samefile)
+
+
 @pytest.mark.parametrize(
     "fake",
     [
@@ -328,9 +345,10 @@ def _messages_path_lstat_says(monkeypatch: pytest.MonkeyPatch, messages: Path, f
 def test_a_messages_path_that_is_not_a_real_folder_copies_everything(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: SimpleNamespace
 ) -> None:
-    """The same decision on any disk: only MESSAGES/ really exists (on Windows messages reaches it), and os.lstat is
-    made to answer for exactly the path <store>/messages that it is a symlink or a junction, as it would on a disk
-    where messages -> MESSAGES. Nothing is linked."""
+    """The same decision on any disk: only MESSAGES/ really exists, and the disk is made to answer as it would where
+    messages -> MESSAGES: os.lstat says <store>/messages is a symlink or a junction, and os.path.samefile says it
+    reaches MESSAGES/. So only the plain-folder check stops MESSAGES/ from counting as the messages folder. Nothing
+    is linked."""
     _links(monkeypatch, tmp_path)
     src, staging = tmp_path / "src", tmp_path / "staging"
     staging.mkdir()
@@ -338,6 +356,7 @@ def test_a_messages_path_that_is_not_a_real_folder_copies_everything(
     other = src / "MESSAGES" / MESSAGE_NAME
     other.write_bytes(b'{"before": true}')
     _messages_path_lstat_says(monkeypatch, src / "messages", fake)
+    _messages_path_reaches(monkeypatch, src / "messages", src / "MESSAGES")
 
     assert backup_messages_folder_name(src) is None
     clone = _clone(src, staging)
