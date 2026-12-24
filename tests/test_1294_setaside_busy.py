@@ -135,7 +135,8 @@ def _fault(monkeypatch: pytest.MonkeyPatch, name: str, *, times: int) -> list[in
         return call
 
     if name == "move":                  # the message file is in use
-        monkeypatch.setattr(store_module.shutil, "move", failing(store_module.shutil.move))
+        monkeypatch.setattr(store_module.os, "rename", failing(
+            store_module.os.rename, lambda source, *rest: Path(source).parent.name == "messages"))
     elif name == "sidecar":             # the disk is full when the dead-letter record is written
         monkeypatch.setattr(store_module, "_atomic_write_text", failing(
             store_module._atomic_write_text, lambda path, *rest: str(path).endswith(".deadletter.json")))

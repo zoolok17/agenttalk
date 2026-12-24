@@ -5977,7 +5977,17 @@ class Store:
                 dst = sink / f"{mid}.{suffix}.json"
                 sidecar_dst = sink / f"{mid}.{suffix}.deadletter.json"
             mark.touch()
-            shutil.move(str(src), str(dst))
+            try:
+                os.rename(src, dst)       # never a copy that stays while the message stays in the inbox (#1294)
+            except OSError as exc:
+                if exc.errno != errno.EXDEV:
+                    raise
+                try:                      # two drives: copy, and take that copy back if the original stays
+                    shutil.copy2(src, dst)
+                    os.unlink(src)
+                except OSError:
+                    dst.unlink(missing_ok=True)
+                    raise
         elif not payload.exists():
             # bytes neither in messages/ nor in the sink -> NOT recoverable -> NEVER
             # advance the cursor (fail closed).

@@ -1402,9 +1402,9 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             if record.get("id") not in set_aside_reported:
                 set_aside_reported.add(record.get("id"))
                 try:
-                    sys.stderr.write(f"agenttalk wrap: {agent} could not set aside message "
-                                     f"{pc.meta_text(record.get('id'))} ({pc.meta_text(str(exc))}); "
-                                     "it will keep trying\n")
+                    sys.stderr.write(f"agenttalk wrap: {agent} could not set aside message file {pc.line(str(inbox))}: "
+                                     f"another program holds it, or the disk refuses ({pc.line(str(exc.strerror))}). "
+                                     "Close that program or free space; agenttalk tries again by itself.\n")
                 except (OSError, ValueError, AttributeError):
                     pass
         if not allowed:
@@ -1792,7 +1792,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         if path not in set_aside_reported:
             set_aside_reported.add(path)
             sys.stderr.write(f"agenttalk wrap: {agent} cannot finish with {pc.line(str(path))} "
-                             f"({pc.meta_text(str(exc))}); "
+                             f"({pc.line(str(exc))}); "
                              "a set-aside that was cut short stays there, unfinished\n")
 
     from . import unsent_drafts
