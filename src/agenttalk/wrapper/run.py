@@ -3338,14 +3338,14 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
         # rc/partial-stream signals are downstream noise. Carry it for _classify first.
         sig["watchdog"] = getattr(stream, "watchdog_result", None)
         _finalize_child_output()
-        sig["ok"] = (
+        sig["ended_normally"] = (
             sig["completed"]
             and not sig.get("watchdog")
             and not sig["terminal"]
             and not sig["config_blocked"]
-            and sig["bus_failure"] is None
             and sig["rc"] in (0, None)
         )
+        sig["ok"] = sig["ended_normally"] and sig["bus_failure"] is None
         _finish_runtime()
         return sig
 
@@ -3677,6 +3677,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                             bus_action_attempted=bool(sig.get("bus_action_attempted")),
                             bus_action_infra=bool(sig.get("bus_action_infra")),
                             bus_action_rejected=bool(sig.get("bus_action_rejected")),
+                            turn_broke=not sig.get("ended_normally"),
                             interrupted=bool(sig.get("watchdog")),
                             interruption_kind=("turn_watchdog"
                                                if sig.get("watchdog") else None),

@@ -5,11 +5,13 @@ That step then refused and the loop raised. After a restart the question got its
 it took a second restart to set it aside. When the agent tried to send, the send failed and nothing was saved (no
 captured operation and no operation marker), the turn is now an ordinary failed turn: a second turn, then set aside
 openly. A marker that is there, damaged or not, is no such proof and keeps the old handling. So does a provider failure
-with no failed send: a reply may still be on its way, and a short outage would use up every waiting question.
+with no failed send, and a turn in which a send failed AND the provider broke off: a reply may still be on its way, and
+a short outage would use up every waiting question.
 """
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -225,3 +227,87 @@ def test_a_provider_outage_uses_up_no_question(tmp_path, monkeypatch, failure):
     _run(store, answering, _gate(store, "wrapper-2"), one_shot=False, max_polls=40)
 
     assert [len(_replies(store, q.id)) for q in questions] == [1, 1, 1, 1]
+
+
+def _codex_turns(store, root: Path, gate, *, breaks: bool, send: list[str] | None = None):
+    """Wrap's real Codex drive. The first turn's send fails (``send``, or on a missing file); with
+    ``breaks`` the provider then drops while the fixed reply is still being written. Later turns send the fixed reply.
+    Returns (drive, records seen)."""
+    seen: list[dict] = []
+
+    def spawn(argv, stdin):
+        owed = seen[-1]["owed_action"]
+        draft = Path(owed["draft_path"])
+        events = [{"type": "thread.started", "thread_id": "t"}, {"type": "turn.started"}]
+        if len(seen) == 1:
+            draft.write_text("first answer", encoding="utf-8")
+            args = send or ["send", "--from", "beta", "--to", "lead", "--file", str(root / "no-such-file.txt")]
+        else:
+            draft.write_text(ANSWER, encoding="utf-8")
+            args = list(owed["argv"][3:])
+        code, text = _cli(root, args)
+        events.append({"type": "item.completed", "item": {
+            "type": "command_execution", "command": "agenttalk " + " ".join(args), "exit_code": code,
+            "status": "failed" if code else "completed", "aggregated_output": text}})
+        broke = breaks and len(seen) == 1
+        events.append({"type": "turn.failed", "error": {"message": "connection reset by peer"}} if broke
+                      else {"type": "turn.completed"})
+        return [json.dumps(event) for event in events]
+
+    real = wrap_run.make_drive(store, "beta", "codex", session.SessionState(cli="codex"), ["codex"], spawn=spawn,
+                               clock=lambda: 0.0, render=False, heartbeat=lambda: None)
+
+    def drive(record: dict):
+        if record.get("owed_action") is None:
+            return loop.DriveOutcome(ok=True)
+        seen.append(record)
+        return real(record)
+
+    return drive, seen
+
+
+@pytest.mark.parametrize("one_shot", MODES)
+def test_an_ordinary_failed_send_in_a_real_turn_gets_its_second_turn(tmp_path, one_shot):
+    store, inbound, _ = _asked(tmp_path, "missing_file")
+    gate = _gate(store)
+    drive, seen = _codex_turns(store, tmp_path, gate, breaks=False)
+
+    _run(store, drive, gate, one_shot=one_shot, max_polls=12)
+
+    assert len(seen) == 2 and [m.body for m in _replies(store, inbound.id)] == [ANSWER]
+
+
+@pytest.mark.parametrize("late_reply", ["before-restart", "after-restart"])
+def test_a_failed_send_with_a_provider_break_starts_no_second_turn(tmp_path, monkeypatch, late_reply):
+    store, inbound, _ = _asked(tmp_path, "missing_file")
+    gate = _gate(store, "wrapper-1")
+    drive, seen = _codex_turns(store, tmp_path, gate, breaks=True)
+
+    with pytest.raises(DispatchRefused):
+        _run(store, drive, gate, one_shot=False, max_polls=12)
+    assert len(seen) == 1 and _replies(store, inbound.id) == []
+    late = list(seen[0]["owed_action"]["argv"][3:])  # the reply that was still being written when the turn broke
+
+    if late_reply == "before-restart":
+        assert _cli(tmp_path, late)[0] == 0
+    monkeypatch.setattr(obligations, "_process_liveness", lambda pid: obligations.PROC_DEAD)
+    _run(store, drive, _gate(store, "wrapper-2"), one_shot=False, max_polls=12)
+
+    bodies = [m.body for m in _replies(store, inbound.id)]
+    if late_reply == "before-restart":
+        assert bodies == ["first answer"] and len(seen) == 1
+    else:  # as before #1285, and not repaired here: the restart answers, and the late reply is a second answer
+        assert _cli(tmp_path, late)[0] == 0
+        assert [m.body for m in _replies(store, inbound.id)] == [ANSWER, "first answer"]
+
+
+def test_a_refusal_the_cli_explains_with_a_provider_break_keeps_its_second_turn(tmp_path):
+    """#1257's case, unchanged by #1285: a reply still being written beside it can still become a second answer."""
+    store, inbound, _ = _asked(tmp_path, "missing_file")
+    gate = _gate(store)
+    refused = ["reply", "--from", "beta", "--to-request", "no-such-request", "-m", "x"]
+    drive, seen = _codex_turns(store, tmp_path, gate, breaks=True, send=refused)
+
+    _run(store, drive, gate, one_shot=False, max_polls=12)
+
+    assert len(seen) == 2 and [m.body for m in _replies(store, inbound.id)] == [ANSWER]

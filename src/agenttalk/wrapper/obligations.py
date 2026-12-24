@@ -4863,9 +4863,11 @@ class DetectionCommitGate:
         action_rejected: bool = False,
         action_infra: bool = False,
         refused: dict | None = None,
-    ) -> None:
-        """Record one turn's result. A refused bus write (``refused``: its verb and kind) with nothing saved under this
-        turn's operation number is kept for the next turn's prompt (#1257)."""
+    ) -> bool:
+        """Record one turn's result. True when a refused bus write (``refused``: its verb and kind) saved nothing under
+        this turn's operation number: there is no operation to retry, and the verb and kind are kept for the next
+        turn's prompt (#1257)."""
+        pre_write = False
         with self.store._exclusive_lock(self.path.with_suffix(".lock"), timeout=10.0):
             ledger = self._load()
             admission = ledger["obligations"].get(permit.key_digest)
@@ -4896,7 +4898,8 @@ class DetectionCommitGate:
                 else:
                     reservation["state"] = "uncaptured_infra"
                     facts = _refused_write_facts(refused)
-                    if facts is not None and self._nothing_saved_under(permit.nonce):
+                    pre_write = facts is not None and self._nothing_saved_under(permit.nonce)
+                    if pre_write:
                         reservation["refused"] = facts
             elif action_rejected:
                 transition = "ACTION_REJECTED"
@@ -4917,6 +4920,7 @@ class DetectionCommitGate:
                     key,
                 )
             self._write(ledger)
+        return pre_write
 
     def release_unused_dispatch(self, permit: DispatchPermit, *, action_attempted: bool) -> bool:
         """#1258: set a turn that met the provider's usage limit back to its reservation, so the question can wait and
