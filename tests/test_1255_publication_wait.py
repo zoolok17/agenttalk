@@ -112,7 +112,7 @@ def test_contention_inside_publication_keeps_its_own_text(store, monkeypatch):
     assert raised.value.what == "inner" and raised.value.lock_file == "inner.lock"
 
 
-def test_retirement_lock_timeout_keeps_its_original_ending(store, monkeypatch):
+def test_retirement_lock_timeout_explains_nothing_was_sent(store, monkeypatch):
     @contextlib.contextmanager
     def retirement_busy(self, **kwargs):
         raise LockContention("retirement busy", what="retirement", lock_file=".retirement.generation")
@@ -120,7 +120,8 @@ def test_retirement_lock_timeout_keeps_its_original_ending(store, monkeypatch):
 
     monkeypatch.setattr(Store, "_retirement_lock", retirement_busy)
     monkeypatch.setenv("AGENTTALK_LOCK_WAIT_UNTIL", str(time.time() - 1))
-    with pytest.raises(LockContention, match=r"nothing was published\. Send it again\.$") as raised:
+    with pytest.raises(LockContention) as raised:
         store.send(sender="alpha", recipient="beta", kind="note", body="hello")
     assert raised.value.what == "retirement"
-    assert PLAIN not in str(raised.value)
+    assert str(raised.value).startswith(PLAIN + "\n")
+    assert raised.value.publication_detail and "Send it again" not in raised.value.publication_detail

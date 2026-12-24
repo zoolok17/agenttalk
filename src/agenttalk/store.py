@@ -2731,7 +2731,8 @@ class Store:
                         elif quiet == _SEND_LOCK_QUIET_WINDOWS:
                             quiet_for = _SEND_LOCK_QUIET_WINDOWS * _RETIREMENT_LOCK_TIMEOUT
                             status += f"; nothing moved for {quiet_for:g} seconds"
-                        publication = guard == self.dir / ".message-publication.generation"
+                        publication = guard in (self.dir / ".message-publication.generation",
+                                                self.dir / ".retirement.generation")
                         ending = "" if publication else "; nothing was published. Send it again."
                         detail = (f"{exc}; waited {time.monotonic() - began:.1f} seconds in {window} "
                                   f"{'try' if window == 1 else 'tries'}; {status}{ending}")
