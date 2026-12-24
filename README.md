@@ -1577,8 +1577,10 @@ warning: it always counts as needing attention, is never "All quiet" or "not for
 
 **Limits to know**
 
-- A parked message blocks the messages behind it, including `release` and `end`, exactly as the
-  existing retries and the config-blocked park do. Stop the wrapper or skip the message.
+- A parked message does not block a valid `release` or `end` queued behind it: the wrapper stands
+  down without another turn and leaves the parked message unread for its next start (#488). Other
+  messages behind a parked message wait, exactly as the existing retries and the config-blocked
+  park make them wait. To move on sooner, skip the message.
 - The one-shot reviewer launches do not park and behave as before. A seat under a commit-gate
   policy (the policy that enforces replies) parks too, also for a message that owes an answer. The
   turn that met the limit is set back unused, so it does not count against that question's two

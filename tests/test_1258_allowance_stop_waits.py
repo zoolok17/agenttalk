@@ -621,9 +621,11 @@ def start(store, model, clock, fence, **kw) -> None:
 @pytest.mark.parametrize("how", HOLDS)
 @pytest.mark.parametrize("park_on", [True, False], ids=["waiting-on", "waiting-off"])
 @pytest.mark.parametrize("used", [0, 1], ids=["two-tries-left", "one-try-left"])
-def test_a_held_attempt_file_leaves_the_try_unused_and_a_later_start_answers(tmp_path, monkeypatch, how, park_on, used):
-    """Two starts while the attempt file cannot be written: no turn, no paid try is spent, the question is not
-    failed. The start after the file is free gives the question its paid turn and it is answered once."""
+def test_a_held_attempt_file_at_the_start_does_not_keep_the_question_from_its_turn(
+    tmp_path, monkeypatch, how, park_on, used
+):
+    """The helper file serves the waiting; it never decides whether a question gets its turn. While it cannot be
+    written, the turn starts anyway, as on main, and the question is answered once, also with one paid turn left."""
     store = _store(tmp_path)
     inbound = _question(store)
     clock = Clock(T0)
@@ -633,43 +635,56 @@ def test_a_held_attempt_file_leaves_the_try_unused_and_a_later_start_answers(tmp
         assert len(model.turns) == 1 and admission(store)["paid_dispatches_total"] == 1
 
     with held(store, how, monkeypatch):
-        for fence in ("wrapper-1", "wrapper-2"):
-            start(store, model, clock, fence, park_on=park_on)
-            assert len(model.turns) == used
-            assert admission(store)["state"] == "open"
-            assert admission(store)["paid_dispatches_total"] == used + 1  # counted when reserved, then kept unused
-            assert obligations.delivery_failed_for(store, "q-1", "alpha") is None
-
-    serve(store, model, clock, "wrapper-3", polls=4, park_on=park_on)
-    assert len(model.turns) == used + 1
-    answered_once(store, inbound, paid=used + 1)
+        serve(store, model, clock, "wrapper-1", polls=4, park_on=park_on)
+        assert len(model.turns) == used + 1
+        assert replies(store, inbound.id) == [ANSWER] and store.cursor(SEAT) == inbound.id
+        assert admission(store)["paid_dispatches_total"] == used + 1
+        assert obligations.delivery_failed_for(store, "q-1", "alpha") is None
 
 
 @pytest.mark.parametrize("how", HOLDS)
-def test_a_held_attempt_file_does_not_cut_a_saved_wait_short(tmp_path, monkeypatch, how):
-    """A saved wait stays whole while the file is held: no try before the wake, also after two starts; then the
-    question is answered once with its first reservation."""
+def test_a_held_attempt_file_costs_a_saved_wait_one_early_try_at_most(tmp_path, monkeypatch, how):
+    """While the file is held, the saved wait cannot be read: one try comes early. It meets the limit, the wrapper
+    keeps that wait in memory (no crash, no further try, no paid turn), and after the wait the question is answered
+    once with its first reservation."""
     store = _store(tmp_path)
     inbound = _question(store)
-    clock = Clock(T0)
-    model = Model(tmp_path, "codex", "limit", "answer")
-    serve(store, model, clock, "wrapper-1", polls=2)
+    clock = Steps(T0)
+    model = Model(tmp_path, "codex", "limit", "limit", "answer")
+    serve(store, model, Clock(T0), "wrapper-1", polls=2)
     waiting(store, inbound)
-    wake = store.attempt_record(SEAT, inbound.id)["wake_epoch"]
 
     with held(store, how, monkeypatch):
-        for fence in ("wrapper-2", "wrapper-3"):
-            start(store, model, clock, fence)
-            assert len(model.turns) == 1
-    waiting(store, inbound)
-    assert store.attempt_record(SEAT, inbound.id)["wake_epoch"] == wake
+        serve(store, model, Clock(T0), "wrapper-2", polls=8)  # no time passes: the in-memory wait holds
+        assert len(model.turns) == 2  # the one early try
+        assert replies(store, inbound.id) == [] and admission(store)["paid_dispatches_total"] == 1
 
-    serve(store, model, clock, "wrapper-4", polls=2)
-    assert len(model.turns) == 1  # the wait is not over yet
-    clock.t = wake + 1
-    serve(store, model, clock, "wrapper-5", polls=4)
+    serve(store, model, clock, "wrapper-3", polls=30)
+    assert len(model.turns) == 3
     answered_once(store, inbound, paid=1)
     assert len(set(nonces(model))) == 1
+
+
+@pytest.mark.parametrize("how", HOLDS)
+def test_a_stop_request_is_honoured_during_a_wait_kept_only_in_memory(tmp_path, monkeypatch, how):
+    """The file is held: the one early try meets the limit and its wait is kept in memory. A stop request queued
+    behind the question then stands the seat down at the next poll, without another turn."""
+    store = _store(tmp_path)
+    inbound = _question(store)
+    model = Model(tmp_path, "codex", "limit", "limit", "answer")
+    serve(store, model, Clock(T0), "wrapper-1", polls=2)
+    waiting(store, inbound)
+    rc = cli.main(
+        ["--root", str(tmp_path), "release", "--from", "lead", "--to", SEAT, "--relay-human", "-m", "stop for today"]
+    )
+    assert rc == 0
+
+    with held(store, how, monkeypatch):
+        serve(store, model, Clock(T0), "wrapper-2", polls=8)
+        assert len(model.turns) == 2  # the one early try, then no further turn
+    assert store.stand_down_honoured_ids(SEAT)
+    assert replies(store, inbound.id) == [] and store.cursor(SEAT) == ""
+    assert admission(store)["paid_dispatches_total"] == 1
 
 
 # ------------------------------------------------------------- what this change leaves alone

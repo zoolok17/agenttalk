@@ -1547,24 +1547,36 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         sleep(fail_sleep)
         fail_sleep = min(max_idle_interval, fail_sleep * 2.0)
 
+    # #1258: a wait that could not be saved (the helper file was held, or holds no record of the turn), kept for
+    # this run only. The helper file serves the waiting; it never decides whether a question gets its turn.
+    unsaved_waits: dict[str, dict] = {}
+
     def _save_limit_wait(record: dict, outcome: DriveOutcome) -> None:
         """Save the wait a turn's provider limit starts (no failure counter moves), then hold the head."""
         head_id = record.get("id")
-        if outcome.limit_fact == usage_park.FACT_USAGE_LIMIT:
-            store.record_attempt_result(
-                agent, head_id, failure_class=CLASS_USAGE_LIMIT, summary=outcome.summary,
-                at=now_iso(),
-                usage_limit={"generation": park_generation, "window": outcome.limit_window,
-                             "provider": outcome.limit_provider, "now_epoch": _now_epoch(),
-                             "reset_epoch": usage_park.usable_reset(outcome.limit_reset_epoch,
-                                                                    _now_epoch())})
+        at, now_e = now_iso(), _now_epoch()
+        usage = {"generation": park_generation, "window": str(outcome.limit_window or ""),
+                 "provider": outcome.limit_provider, "now_epoch": now_e,
+                 "reset_epoch": usage_park.usable_reset(outcome.limit_reset_epoch, now_e)}
+        cool = {"generation": park_generation, "kind": outcome.limit_fact, "detail": outcome.limit_detail,
+                "now_epoch": now_e}
+        is_usage = outcome.limit_fact == usage_park.FACT_USAGE_LIMIT
+        try:
+            rec = store.record_attempt_result(
+                agent, head_id, failure_class=CLASS_USAGE_LIMIT if is_usage else outcome.failure_class,
+                summary=outcome.summary, at=at, **({"usage_limit": usage} if is_usage else {"cooldown": cool}))
+        except OSError:
+            rec = None
+        if rec is None:   # the same wait, in memory: a restart then costs one early try at most
+            rec = {}
+            if is_usage:
+                usage_park.apply_limit_result(rec, at=at, **usage)
+            else:
+                usage_park.apply_cooldown_result(rec, at=at, **cool)
+            unsaved_waits[head_id] = rec
         else:
-            store.record_attempt_result(
-                agent, head_id, failure_class=outcome.failure_class, summary=outcome.summary,
-                at=now_iso(),
-                cooldown={"generation": park_generation, "kind": outcome.limit_fact,
-                          "detail": outcome.limit_detail, "now_epoch": _now_epoch()})
-        _park_usage_limit(record, store.attempt_record(agent, head_id) or {}, idle=True)
+            unsaved_waits.pop(head_id, None)
+        _park_usage_limit(record, rec, idle=True)
 
     def _usage_wait(record: dict) -> tuple[bool, dict | None]:
         """The saved wait of this head: (True, None) when it held the head for this poll, else (False, the probe
@@ -1574,8 +1586,10 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         # which also RESETS the consecutive poison run (codex ruling). The write-ahead
         # attempts_started already counted the crashed attempt toward the K_escalate ceiling.
         head_id = record.get("id")
-        store.reconcile_crash_in_progress(agent, head_id, at=now_iso())
-        rec = store.attempt_record(agent, head_id) or {}
+        rec = unsaved_waits.get(head_id)
+        if rec is None:
+            store.reconcile_crash_in_progress(agent, head_id, at=now_iso())
+            rec = store.attempt_record(agent, head_id) or {}
         if rec.get("park_state") in usage_park.PARK_STATES and not usage_limit_park:
             # Stopping retries is switched off but this head carries a park: drive it as
             # before. The park closes, its time is kept out of every disposal decision.
@@ -1599,6 +1613,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 return True, None
             # One probe: the wrapper was started again, or the stated wake time came. One
             # attempt consumes both triggers; it is written ahead with the attempt start.
+            unsaved_waits.pop(head_id, None)
             return False, {"generation": park_generation,
                            "consumed_wake": usage_park.whole_seconds(rec.get("wake_epoch"))
                            if wake_is_due else None}
@@ -1828,7 +1843,8 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         # #488: a release behind a HELD head is looked for here, before the admission gate's early waiting
         # branches (which `continue` before the park decisions below), before any re-probe and before any drive:
         # between turns, and no turn is started after the stand-down is accepted.
-        if (_head_is_held(record, store.attempt_record(agent, record.get("id")) or {})
+        held_rec = unsaved_waits.get(record.get("id")) or store.attempt_record(agent, record.get("id")) or {}
+        if (_head_is_held(record, held_rec)
                 and _stand_down_behind_held_head(record)):
             return turns
 
@@ -2057,14 +2073,8 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 try:
                     store.record_attempt_start(agent, record, attempt_id=uuid.uuid4().hex[:12], at=now_iso(),
                                                **({} if usage_probe is None else {"usage_probe": usage_probe}))
-                except OSError:
-                    # #1258: the attempt file is held (a scanner, a backup). No turn was given, so the reservation
-                    # is set back unused and the head waits for a later poll or start; a saved wait stays as it is.
-                    settled_gate.release_unused_dispatch(permit, action_attempted=False)
-                    stamp()
-                    sleep(fail_sleep)
-                    fail_sleep = min(max_idle_interval, fail_sleep * 2.0)
-                    continue
+                except OSError:  # nosec B110 - #1258: the turn starts anyway, as on main (the file serves the wait)
+                    pass
                 if usage_probe is not None:
                     _drop_marker()
                 outcome = _as_outcome(drive(dispatch_record))
