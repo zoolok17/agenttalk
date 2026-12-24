@@ -1579,8 +1579,12 @@ warning: it always counts as needing attention, is never "All quiet" or "not for
 
 - A parked message blocks the messages behind it, including `release` and `end`, exactly as the
   existing retries and the config-blocked park do. Stop the wrapper or skip the message.
-- Only the standard wrapper path parks. A seat under a commit-gate policy that owes an answer, and
-  the one-shot reviewer launches, behave as before.
+- The one-shot reviewer launches do not park and behave as before. A seat under a commit-gate
+  policy (the policy that enforces replies) parks too, also for a message that owes an answer. The
+  turn that met the limit is set back unused, so it does not count against that question's two
+  paid turns, but only when nothing came of it: the answer is not in the message log, no answer
+  was saved for sending, and no send was seen. A turn that already made a send the wrapper
+  recognised before the limit counts as one of the two paid turns (#1258).
 - Claude only. An overload (HTTP 529), a suspected limit, and a Codex seat that is out of allowance
   cool down instead (see the next section).
 - The notice is not exactly-once: a crash between sending it and recording it can repeat one
@@ -1758,9 +1762,9 @@ Capital letters count; the apostrophe may be straight or curly.
 
 **Limits to know**
 
-- **Two kinds of seat do not wait.** One-time launches (`wrap --one-shot`), and seats under a commit-gate
-  policy (the policy that enforces replies) for a message that owes an answer, behave as before, for Claude
-  and for Codex.
+- **One-time launches do not wait.** `wrap --one-shot` behaves as before, for Claude and for Codex. Seats
+  under a commit-gate policy (the policy that enforces replies) wait too, also for a message that owes an
+  answer (#1258).
 - **For Codex, only the sentences listed above count.** Any other Codex error keeps its earlier behaviour:
   the message is retried quickly and can end up in the dead letters. That includes a limit notice with a
   promotion text that Codex's server puts in, a limit for one model only ("... for <model>. Switch to

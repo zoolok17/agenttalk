@@ -297,3 +297,58 @@ def test_numbered_relay_preserves_original_refusal(bus, capsys, case):
     error = capsys.readouterr().err
     assert expected[case] in error
     assert "the question changed" not in error
+
+
+def _attention(bus, capsys) -> dict:
+    assert cli.main(["--root", str(bus.root), "attention", "--json"]) == 0
+    return json.loads(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("kind", ["proposal", "review-request"])
+@pytest.mark.parametrize("numbered", [False, True], ids=["by-request", "by-message-id"])
+def test_a_marked_opener_of_another_kind_has_a_card_and_takes_its_answer(bus, capsys, kind, numbered):
+    """A proposal or review request marked needs_operator (typed by hand; agenttalk writes questions) is an operator
+    question as on master: it has a card, the answer command takes it and links the answer to that message, and the
+    card and the pending count go away together."""
+    root = str(bus.root)
+    send = ["send", "--from", "worker", "--to", "liaison", "--kind", kind, "--meta", "needs_operator=true", "-m", "Go?"]
+    assert cli.main(["--root", root, *send, "--quiet"]) == 0
+    capsys.readouterr()
+    [opener] = [m for m in bus.valid_messages() if m.kind == kind]
+    rid = opener.meta["request_id"]
+
+    queue = _attention(bus, capsys)
+    assert queue["operator_questions_pending"] == 1
+    assert [r["question_id"] for r in web._web_needs_operator(bus, "liaison")] == [opener.id]
+    [row] = [t for t in pending(bus) if t.request_id == rid]
+    assert row.operator_state == "pending"
+
+    relay = ["relay", "operator-answer", "--from", "liaison", "--to-request", rid]
+    if numbered:
+        relay += ["--to-id", opener.id]
+    assert cli.main(["--root", root, *relay, "-m", "yes", "--quiet"]) == 0, capsys.readouterr().err
+    capsys.readouterr()
+    answer = bus.valid_messages()[-1]
+    assert answer.meta["operator_answer"] == "true" and answer.meta["in_reply_to"] == opener.id
+
+    assert "operator_questions_pending" not in _attention(bus, capsys)
+    assert not pending(bus) and not web._web_needs_operator(bus, "liaison")
+    rows = threads.derive_threads(bus.valid_messages(), agent="liaison", cursor="", closed_rids=set())
+    assert next(t for t in rows if t.request_id == rid).operator_state == "answered"
+    assert cli.main(["--root", root, *relay, "-m", "again", "--quiet"]) == 2  # nothing is left to answer
+    capsys.readouterr()
+
+
+def test_a_later_marked_question_under_a_marked_proposal_is_its_own_card(bus):
+    proposal = bus.send(
+        sender="worker",
+        recipient="liaison",
+        kind="proposal",
+        body="Plan",
+        meta={"request_id": RID, "needs_operator": "true"},
+    )
+    later = question(bus, "And the date?")
+    assert [r["question_id"] for r in web._web_needs_operator(bus, "liaison")] == [proposal.id, later.id]
+    result = bus.send_operator_answer_atomic(actor="liaison", request_id=RID, body="monday", question_id=later.id)
+    assert result.ok and result.message.meta["in_reply_to"] == later.id
+    assert [r["question_id"] for r in web._web_needs_operator(bus, "liaison")] == [proposal.id]

@@ -19,6 +19,8 @@ import copy
 import io
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -172,7 +174,7 @@ class Model:
         return Stream(json.dumps(e) for e in self._ended(self._ran(args, code), limited=step == "answered"))
 
 
-def serve(store: Store, model: Model, clock: Clock, fence: str, *, polls: int, notices=None, **kw) -> int:
+def serve(store: Store, model: Model, clock: Clock, fence: str, *, polls: int, notices=None, park_on=True, **kw) -> int:
     """One wrapper run: the real drive, loop and gate, a new fence and wrapper generation for each start."""
     real = run.make_drive(
         store,
@@ -184,7 +186,7 @@ def serve(store: Store, model: Model, clock: Clock, fence: str, *, polls: int, n
         clock=clock.now,
         render=False,
         heartbeat=lambda: None,
-        usage_limit_park=True,
+        usage_limit_park=park_on,
     )
 
     def drive(record):
@@ -202,7 +204,7 @@ def serve(store: Store, model: Model, clock: Clock, fence: str, *, polls: int, n
         now_iso=clock.iso,
         max_polls=polls,
         wrapper_generation=fence,
-        usage_limit_park=True,
+        usage_limit_park=park_on,
         on_escalate=lambda info: told.append(info) or True,
         **kw,
     )
@@ -520,6 +522,154 @@ def test_a_used_last_paid_turn_at_the_limit_ends_with_the_existing_bound_and_doe
     assert obligations.delivery_failed_for(store, "q-1", "alpha") is not None
     assert admission(store)["paid_dispatches_total"] == 2 and replies(store, inbound.id) == []
     assert store.attempt_record(SEAT, inbound.id) is None
+
+
+# ------------------------------------------------------------- the attempt file cannot be written at the start
+
+HOLDER = """
+import ctypes, sys
+from ctypes import wintypes
+kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+kernel.CreateFileW.restype = wintypes.HANDLE
+kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                               wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+handle = kernel.CreateFileW(sys.argv[1], 0x80000000, 0, None, 4, 0x80, None)  # read, NO sharing, open or create
+if handle in (None, wintypes.HANDLE(-1).value):
+    sys.exit(ctypes.get_last_error() or 1)
+print("held", flush=True)
+sys.stdin.readline()
+kernel.CloseHandle(handle)
+"""
+
+
+@contextlib.contextmanager
+def held(store: Store, how: str, monkeypatch):
+    """The attempt file is held by another program (a virus scanner, a backup) that denies all sharing: on Windows a
+    real handle without sharing, from this process or from another one; elsewhere a stand-in that refuses the write
+    and reads nothing, as such a handle does."""
+    path = store._attempts_path(SEAT)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if how == "stand-in":
+        with monkeypatch.context() as patch:
+
+            def refuse(self, agent, data):
+                raise PermissionError(13, "The process cannot access the file because it is being used", str(path))
+
+            patch.setattr(Store, "_write_attempts", refuse)
+            patch.setattr(
+                Store, "dead_letter_attempts", lambda self, agent: {"schema_version": 1, "agent": agent, "messages": {}}
+            )
+            yield
+        return
+    holder = (
+        subprocess.Popen(
+            [sys.executable, "-I", "-c", HOLDER, str(path)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+        )
+        if how == "another-process"
+        else None
+    )
+    if holder is not None:
+        assert holder.stdout.readline().strip() == "held"
+        try:
+            yield
+        finally:
+            holder.communicate("\n", timeout=30)
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    handle = kernel.CreateFileW(str(path), 0x80000000, 0, None, 4, 0x80, None)
+    assert handle not in (None, wintypes.HANDLE(-1).value), ctypes.get_last_error()
+    try:
+        yield
+    finally:
+        kernel.CloseHandle(handle)
+
+
+HOLDS = [
+    pytest.param("stand-in", id="stand-in"),
+    pytest.param(
+        "this-process",
+        id="this-process",
+        marks=pytest.mark.skipif(sys.platform != "win32", reason="a handle without sharing is Windows only"),
+    ),
+    pytest.param(
+        "another-process",
+        id="another-process",
+        marks=pytest.mark.skipif(sys.platform != "win32", reason="a handle without sharing is Windows only"),
+    ),
+]
+
+
+def start(store, model, clock, fence, **kw) -> None:
+    """One wrapper start; a start that dies with an error is a start that failed (the supervisor starts it again)."""
+    with contextlib.suppress(OSError):
+        serve(store, model, clock, fence, polls=4, **kw)
+
+
+@pytest.mark.parametrize("how", HOLDS)
+@pytest.mark.parametrize("park_on", [True, False], ids=["waiting-on", "waiting-off"])
+@pytest.mark.parametrize("used", [0, 1], ids=["two-tries-left", "one-try-left"])
+def test_a_held_attempt_file_leaves_the_try_unused_and_a_later_start_answers(tmp_path, monkeypatch, how, park_on, used):
+    """Two starts while the attempt file cannot be written: no turn, no paid try is spent, the question is not
+    failed. The start after the file is free gives the question its paid turn and it is answered once."""
+    store = _store(tmp_path)
+    inbound = _question(store)
+    clock = Clock(T0)
+    model = Model(tmp_path, "codex", *(["nothing"] * used), "answer")
+    if used:
+        serve(store, model, clock, "wrapper-0", polls=1, park_on=park_on)
+        assert len(model.turns) == 1 and admission(store)["paid_dispatches_total"] == 1
+
+    with held(store, how, monkeypatch):
+        for fence in ("wrapper-1", "wrapper-2"):
+            start(store, model, clock, fence, park_on=park_on)
+            assert len(model.turns) == used
+            assert admission(store)["state"] == "open"
+            assert admission(store)["paid_dispatches_total"] == used + 1  # counted when reserved, then kept unused
+            assert obligations.delivery_failed_for(store, "q-1", "alpha") is None
+
+    serve(store, model, clock, "wrapper-3", polls=4, park_on=park_on)
+    assert len(model.turns) == used + 1
+    answered_once(store, inbound, paid=used + 1)
+
+
+@pytest.mark.parametrize("how", HOLDS)
+def test_a_held_attempt_file_does_not_cut_a_saved_wait_short(tmp_path, monkeypatch, how):
+    """A saved wait stays whole while the file is held: no try before the wake, also after two starts; then the
+    question is answered once with its first reservation."""
+    store = _store(tmp_path)
+    inbound = _question(store)
+    clock = Clock(T0)
+    model = Model(tmp_path, "codex", "limit", "answer")
+    serve(store, model, clock, "wrapper-1", polls=2)
+    waiting(store, inbound)
+    wake = store.attempt_record(SEAT, inbound.id)["wake_epoch"]
+
+    with held(store, how, monkeypatch):
+        for fence in ("wrapper-2", "wrapper-3"):
+            start(store, model, clock, fence)
+            assert len(model.turns) == 1
+    waiting(store, inbound)
+    assert store.attempt_record(SEAT, inbound.id)["wake_epoch"] == wake
+
+    serve(store, model, clock, "wrapper-4", polls=2)
+    assert len(model.turns) == 1  # the wait is not over yet
+    clock.t = wake + 1
+    serve(store, model, clock, "wrapper-5", polls=4)
+    answered_once(store, inbound, paid=1)
+    assert len(set(nonces(model))) == 1
 
 
 # ------------------------------------------------------------- what this change leaves alone

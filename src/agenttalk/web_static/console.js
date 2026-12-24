@@ -2528,7 +2528,8 @@
 
   function answerDraftNotice(box, requestId, questionId) {
     Object.keys(answerComposerState).forEach(function (oldId) {
-      if (oldId < questionId && answerDraftRequests[oldId] === requestId && answerComposerState[oldId]) {
+      if (oldId < questionId && answerDraftRequests[oldId] === requestId && answerComposerState[oldId] &&
+          !answerQuestionOpen(oldId)) {
         if (answerErrors[oldId]) box.appendChild(el('div', 'tc-attn-detail', answerErrors[oldId]));
         box.appendChild(el('div', 'tc-attn-detail', 'Written for an earlier question (copy or discard): ' + answerComposerState[oldId]));
         var discard = el('button', 'tc-btn', 'Discard earlier draft');
@@ -2541,6 +2542,21 @@
         box.appendChild(discard);
       }
     });
+  }
+
+  // #1256: a draft is "earlier" only when its question is open in neither feed that can hold it, the Attention queue
+  // and the Lead chat's decisions, and BOTH are complete: loaded, and the Attention queue without errors, the Lead
+  // chat without a failed read (its "lead_unavailable" only says the lead is offline; its decisions were read). A
+  // missing card in this view is no proof. While a feed is unknown the draft counts as open: it is kept on its own
+  // card and never offered for discarding.
+  function answerQuestionOpen(questionId) {
+    var attention = attentionData && isArray(attentionData.items) &&
+      !(isArray(attentionData.errors) && attentionData.errors.length) ? attentionData.items : null;
+    var decisions = leadChatData && isArray(leadChatData.pending_decisions) &&
+      (!leadChatData.error || leadChatData.error === 'lead_unavailable') ? leadChatData.pending_decisions : null;
+    if (!attention || !decisions) return true;
+    return attention.some(function (item) { return (item.answer_escalation || {}).question_id === questionId; }) ||
+      decisions.some(function (item) { return item.question_id === questionId; });
   }
 
   function answerOrphans(box, items) {
@@ -2558,7 +2574,7 @@
         var id = action.question_id || '';
         return (action.to_request || action.request_id) === requestId && (id === oldId || id > oldId);
       });
-      if (visible || !answerComposerState[oldId]) return;
+      if (visible || !answerComposerState[oldId] || answerQuestionOpen(oldId)) return;
       var orphan = el('div', 'tc-attn-card');
       orphan.appendChild(el('div', 'tc-attn-title', 'Written for an earlier question'));
       if (answerPrompts[oldId]) orphan.appendChild(el('div', 'tc-attn-question-text', answerPrompts[oldId]));
