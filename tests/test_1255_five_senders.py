@@ -3,7 +3,6 @@
 import os
 import subprocess
 import sys
-import time
 
 from agenttalk.store import Store
 
@@ -27,13 +26,15 @@ def test_five_staggered_senders_behind_publication_lock(tmp_path):
     try:
         assert holder.stdout.readline().strip() == "ready"
         first_code = """
-import contextlib, sys
+import contextlib, os, sys, time
 from agenttalk.store import LockContention, Store
 original = Store._retirement_lock
 @contextlib.contextmanager
 def notify(self, **kwargs):
     with original(self, **kwargs):
         print('first-guard-held', flush=True)
+        sys.stdin.read(1)
+        os.environ['AGENTTALK_LOCK_WAIT_UNTIL'] = str(time.time() + 2)
         yield
 Store._retirement_lock = notify
 try:
@@ -43,45 +44,45 @@ except LockContention as exc:
     sys.exit(2)
 """
         env = dict(os.environ)
-        env["AGENTTALK_LOCK_WAIT_UNTIL"] = str(time.time() + 12)
+        env.pop("AGENTTALK_LOCK_WAIT_UNTIL", None)
         first = subprocess.Popen(  # noqa: S603
             [sys.executable, "-c", first_code, str(tmp_path)],
+            stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
             env=env,
         )
         senders.append(first)
-        assert first.stdout.readline().strip() == "first-guard-held"
+        ready = first.stdout.readline().strip()
+        assert ready == "first-guard-held", first.stderr.read()
+        waiter_code = """
+import os, sys, time
+from agenttalk.cli import main
+print('waiter-ready', flush=True)
+sys.stdin.read(1)
+os.environ['AGENTTALK_LOCK_WAIT_UNTIL'] = str(time.time() + 2)
+sys.exit(main())
+"""
         for _ in range(4):
-            time.sleep(0.5)
-            env = dict(os.environ)
-            env["AGENTTALK_LOCK_WAIT_UNTIL"] = str(time.time() + 2)
-            senders.append(
-                subprocess.Popen(  # noqa: S603
-                    [
-                        sys.executable,
-                        "-m",
-                        "agenttalk",
-                        "--root",
-                        str(tmp_path),
-                        "send",
-                        "--from",
-                        "alpha",
-                        "--to",
-                        "beta",
-                        "--kind",
-                        "note",
-                        "-m",
-                        "hello",
-                    ],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                    env=env,
-                )
+            waiter = subprocess.Popen(  # noqa: S603
+                [sys.executable, "-c", waiter_code, "--root", str(tmp_path), "send", "--from", "alpha",
+                 "--to", "beta", "--kind", "note", "-m", "hello"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                env=env,
             )
-        results = [p.communicate(timeout=20) for p in senders]
+            senders.append(waiter)
+            ready = waiter.stdout.readline().strip()
+            assert ready == "waiter-ready", waiter.stderr.read()
+        for waiter in senders[1:]:
+            waiter.stdin.write("x")
+            waiter.stdin.flush()
+        waiter_results = [waiter.communicate(timeout=20) for waiter in senders[1:]]
+        first_result = first.communicate(input="x", timeout=20)
+        results = [first_result, *waiter_results]
         assert all(p.returncode == 2 for p in senders)
         assert any("retirement/message publication" in err for _out, err in results)
         assert any("for message publication" in err for _out, err in results)
