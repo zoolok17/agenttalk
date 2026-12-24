@@ -50,7 +50,7 @@ REFUSAL = "agenttalk: send agent 'nobody' is not in the project roster [alpha, b
     ("output", "code", "infra", "rejected", "refusal"),
     [
         (REFUSAL, 2, True, False, {"command": "send", "kind": "unknown_recipient"}),
-        ("agenttalk: unknown request id", 2, False, True, None),
+        ("agenttalk reply: --to-id x-1 not found: no validated message", 2, False, True, None),
         ("store busy", 1, True, False, None),
     ],
 )

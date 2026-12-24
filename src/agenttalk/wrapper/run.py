@@ -199,17 +199,15 @@ _AGENTTALK_ARGPARSE_RE = re.compile(
     r"(error:|invalid choice|unrecognized arguments)",
     re.IGNORECASE | re.DOTALL,
 )
-_AGENTTALK_VALIDATION_MARKERS = (
-    "unknown request id",
-    "no validated message carries that request_id",
-    "no validated message carries",
-    "recipient-domain",
-    "recipient domain",
-    "hmac",
-    "signing",
-    "retired-recipient",
-    "retired recipient",
-)
+# #1299: more refusals made before anything is written (the #1257 kinds below are handled there). Matched only as the
+# opening words of the output: exit status 2 and a word somewhere in the text also follow a failure AFTER the write.
+_CLI_REFUSED_BEFORE_WRITE = re.compile(
+    r"agenttalk reply: (?:--to-id \S+ not found: |no messages in |--kind task |--na |request \S+ was rescinded by )"
+    r"|agenttalk (?:reply|send|escalate): refusing - "
+    r"|agenttalk send: (?:--kind \S+ is not allowed |'[^'\n]*' is retired )"
+    r"|agenttalk escalate: (?:--origin-request and |invalid typed attention )"
+    r"|agenttalk: (?:no peer identity: |unknown kind |(?:task|review|proposal)-\w+ status(?: must |=))"
+    r"|usage: agenttalk \[-h\].*?\nagenttalk: error: unrecognized arguments: ", re.DOTALL)
 _AGENTTALK_CHECK_SAFETY_MARKERS = (
     "rescinded",
     "superseded",
@@ -1272,9 +1270,9 @@ def _semantic_bus_failure_subtype(verb: str, output: str, exit_code: int | None)
         return "check_safety_result"
     if verb in _CHECK_BUS_VERBS and any(m in low for m in _AGENTTALK_CHECK_SAFETY_MARKERS):
         return "check_safety_result"
-    if _AGENTTALK_ARGPARSE_RE.search(output):
+    if _AGENTTALK_ARGPARSE_RE.match(output.lstrip()):
         return "argparse"
-    if any(m in low for m in _AGENTTALK_VALIDATION_MARKERS):
+    if exit_code in (2, 3) and _CLI_REFUSED_BEFORE_WRITE.match(output.lstrip()):
         return "agenttalk_validation"
     return None
 
