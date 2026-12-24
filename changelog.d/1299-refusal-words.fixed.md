@@ -1,0 +1,1 @@
+- **A failure after a message was already sent is no longer read as "nothing was sent".** The wrapper now recognises a refused command by the opening words the command itself prints, not by a word anywhere in its output, and knows more of today's refusals. ([#1299](https://github.com/zoolok17/agenttalk/issues/1299))

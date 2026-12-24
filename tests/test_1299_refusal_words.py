@@ -1,0 +1,131 @@
+"""#1299: how the wrapper judges what the REAL commands print when they refuse. A changed sentence fails here."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from agenttalk import cli
+from agenttalk.store import Store
+from agenttalk.wrapper import run
+from test_1257_refused_send_checked_seat import _cli
+
+# What the wrapper may conclude: REFUSED (nothing was written, try again), one of the #1257 kinds (the same, and the
+# next turn is told why), or UNKNOWN (something may have been written).
+REFUSED, UNKNOWN = "refused", "unknown"
+R, S, E = ["reply", "--from", "beta"], ["send", "--from", "beta", "--to", "alpha"], ["escalate", "--from", "beta"]
+
+
+def _project(tmp_path: Path) -> Store:
+    store = Store(tmp_path)
+    store.init(["alpha", "beta", "lead", "gone"])
+    store.set_operator_facing("lead")
+    for kind, number in (("question", "q-1"), ("task", "t-1"), ("review-request", "rv-1"), ("review-request", "rv-2")):
+        store.send(sender="lead", recipient="beta", kind=kind, body="x", meta={"request_id": number})
+    store.send(sender="lead", recipient="beta", kind="rescind", body="no", meta={"request_id": "rv-2"})
+    store.retire_agent("gone")
+    return store
+
+
+def _judged(args: list[str], code: int, text: str) -> str:
+    bus = run.classify_bus_execution(f"agenttalk {args[0]}", text, code)
+    if bus["kind"] == run.BUS_KIND_SEMANTIC_FAILURE:
+        return REFUSED
+    assert bus["kind"] == run.BUS_KIND_UNKNOWN_FAILURE, bus
+    return bus["refusal"]["kind"] if bus["refusal"] else UNKNOWN
+
+
+CASES = {
+    "wrong request number": ([*R, "--to-request", "nope", "-m", "x"], "unknown_request"),
+    "wrong message id": ([*R, "--to-id", "nope", "-m", "x"], REFUSED),
+    "nothing to reply to": (["reply", "--from", "alpha", "-m", "x"], REFUSED),
+    "cancelled number": ([*R, "--to-request", "rv-2", "--kind", "review-result", "--meta", "status=rejected",
+                          "-m", "x"], REFUSED),
+    "reply of kind task": ([*R, "--to-request", "q-1", "--kind", "task", "-m", "x"], REFUSED),
+    "na with a kind": ([*R, "--to-request", "q-1", "--na", "--kind", "message"], REFUSED),
+    "na on a task": ([*R, "--to-request", "t-1", "--na"], REFUSED),
+    "task status word": ([*R, "--to-request", "t-1", "--kind", "task-response", "--meta", "status=bogus", "-m", "x"],
+                         REFUSED),
+    "review status word": ([*R, "--to-request", "rv-1", "--kind", "review-result", "--meta", "status=bogus",
+                            "-m", "x"], REFUSED),
+    "approval without evidence": ([*R, "--to-request", "rv-1", "--kind", "review-result", "--meta",
+                                   "status=approved", "-m", "x"], REFUSED),
+    "empty reply": ([*R, "--to-request", "q-1", "-m", ""], "empty_body"),
+    "bad meta": ([*R, "--to-request", "q-1", "--meta", "oops", "-m", "x"], "malformed_meta"),
+    "bad work tag": ([*R, "--to-request", "q-1", "--meta", "work_round=abc", "-m", "x"], REFUSED),
+    "wrong reply option": ([*R, "--nope"], REFUSED),
+    "option without value": ([*R, "--to-request"], REFUSED),
+    "unknown sender": (["reply", "--from", "zed", "--to-request", "q-1", "-m", "x"], "unknown_recipient"),
+    "unknown recipient": (["send", "--from", "beta", "--to", "zed", "-m", "x"], "unknown_recipient"),
+    "retired recipient": (["send", "--from", "beta", "--to", "gone", "-m", "x"], REFUSED),
+    "retired sender": (["send", "--from", "gone", "--to", "alpha", "-m", "x"], REFUSED),
+    "no recipient": (["send", "--from", "beta", "-m", "x"], REFUSED),
+    "empty send": ([*S, "-m", ""], "empty_body"),
+    "kind not allowed": ([*S, "--kind", "task", "-m", "x"], REFUSED),
+    "unknown kind": ([*S, "--kind", "bogus", "-m", "x"], REFUSED),
+    "bad new number": ([*S, "--kind", "question", "--meta", "request_id=a b", "-m", "x"], REFUSED),
+    "wrong send option": ([*S, "--nope"], REFUSED),
+    "empty escalation": ([*E, "-m", ""], "empty_body"),
+    "half an origin pair": ([*E, "--origin-request", "q-1", "-m", "x"], REFUSED),
+    "wrong escalate option": ([*E, "--nope"], REFUSED),
+    # Left unknown on purpose: the same words can also follow a write.
+    "unreadable file": ([*R, "--to-request", "q-1", "--file", "no-such-file"], UNKNOWN),
+    "conflicting work tags": ([*R, "--to-request", "q-1", "--meta", "work_round=1", "--meta", "work_round=2",
+                               "-m", "x"], UNKNOWN),
+}
+
+
+@pytest.mark.parametrize("case", CASES)
+def test_a_real_refusal_writes_nothing_and_is_judged(tmp_path, monkeypatch, case):
+    monkeypatch.delenv("AGENTTALK_SELF", raising=False)
+    monkeypatch.delenv("AGENTTALK_PEER", raising=False)
+    args, expected = CASES[case]
+    store = _project(tmp_path)
+    before = len(list(store.messages_dir.glob("*.json")))
+
+    code, text = _cli(tmp_path, args)
+
+    assert code in (2, 3) and len(list(store.messages_dir.glob("*.json"))) == before, text
+    assert _judged(args, code, text) == expected, text
+
+
+@pytest.mark.parametrize("words", ["signing", "hmac", "unknown request id", "retired recipient", "recipient domain"])
+@pytest.mark.parametrize("args", [[*R, "--to-request", "q-1", "-m", "x"], [*S, "-m", "x"], [*E, "-m", "x"]],
+                         ids=["reply", "send", "escalate"])
+def test_a_failure_after_the_write_is_never_a_refusal(tmp_path, monkeypatch, args, words):
+    store = _project(tmp_path)
+    before = len(list(store.messages_dir.glob("*.json")))
+
+    def fails(*_args, **_kwargs):
+        raise OSError(f"cannot print ({words})")
+
+    monkeypatch.setattr(cli, "render", fails)
+    code, text = _cli(tmp_path, args)
+
+    assert code == 2 and len(list(store.messages_dir.glob("*.json"))) == before + 1, text
+    assert _judged(args, code, text) == UNKNOWN, text
+
+
+def test_an_unusable_signing_key_is_left_unknown(tmp_path, monkeypatch):
+    store = _project(tmp_path)
+    key = tmp_path / "key"
+    key.write_text("", encoding="utf-8")
+    monkeypatch.setenv("AGENTTALK_HMAC_KEY_FILE", str(key))
+    before = len(list(store.messages_dir.glob("*.json")))
+
+    code, text = _cli(tmp_path, [*S, "-m", "x"])
+
+    assert code == 2 and len(list(store.messages_dir.glob("*.json"))) == before, text
+    assert _judged(S, code, text) == UNKNOWN, text
+
+
+@pytest.mark.parametrize("case", ["wrong message id", "retired recipient", "review status word"])
+def test_exit_status_one_is_not_enough(tmp_path, case):
+    """Codex on Windows reports 1 for every failed command, also for a line of several: that stays unknown here."""
+    args, _ = CASES[case]
+    _project(tmp_path)
+
+    _, text = _cli(tmp_path, args)
+
+    assert _judged(args, 1, text) == UNKNOWN, text
