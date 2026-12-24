@@ -415,3 +415,24 @@ def test_bare_reply_choices_name_waiting_questions(tmp_path, capsys, scenario):
     error = capsys.readouterr().err
     assert code == 2 and len(store.valid_messages()) == before
     assert set(re.findall(r"--to-id ([\w-]+)", error)) == expected
+
+
+def test_bare_reply_lists_marked_followup_after_ordinary_question(tmp_path, capsys):
+    store = Store(tmp_path)
+    store.init(["alice", "bob", "liaison"])
+    store.set_operator_facing("liaison")
+    ordinary = store.send(sender="alice", recipient="liaison", kind="question", body="ordinary",
+                          meta={"request_id": "esc-choice"})
+    assert cli.main(["--root", str(tmp_path), "reply", "--from", "liaison", "--to-id", ordinary.id,
+                     "-m", "answered", "--quiet"]) == 0
+    meta = {"request_id": "esc-choice", "needs_operator": "true"}
+    alice = store.send(sender="alice", recipient="liaison", kind="question", body="marked", meta=dict(meta))
+    bob = store.send(sender="bob", recipient="liaison", kind="question", body="marked", meta=dict(meta))
+    capsys.readouterr()
+    before = len(store.valid_messages())
+    code = cli.main(["--root", str(tmp_path), "reply", "--from", "liaison", "--to-request", "esc-choice",
+                     "-m", "answer", "--quiet"])
+    error = capsys.readouterr().err
+    assert code == 2 and len(store.valid_messages()) == before
+    offered = re.findall(r"--to-id ([\w-]+)", error)
+    assert sorted(offered) == sorted([alice.id, bob.id])

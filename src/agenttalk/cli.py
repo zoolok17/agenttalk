@@ -14787,8 +14787,8 @@ def _resolve_reply_anchor(
             if len(operator_askers) > 1:
                 choices = [(who, q) for who in sorted(operator_askers)
                            for q in th._open_operator_questions(th.asker_part(group, who), sender)]
-                choices.extend((who, m) for who, m in waiting.items()
-                               if not (m.kind in OPENER_KINDS and th._needs_operator(m)))
+                choice_ids = {m.id for _, m in choices}
+                choices.extend((who, m) for who, m in waiting.items() if m.id not in choice_ids)
                 lines = "".join(f"\n  {pc.cmd('agenttalk reply --to-id {m}', m=m.id)}   # {pc.line(who)}"
                                 for who, m in choices)
                 return None, (
