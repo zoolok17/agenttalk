@@ -162,3 +162,81 @@ def test_status_1_outside_powershell_changes_nothing(command):
     assert _classify((command, "failed", 1, ANSWERED[3]))["subtype"] != "operator_question_settled"
     reply = command.replace("relay operator-answer", "reply")
     assert _classify((reply, "failed", 1, UNKNOWN_NUMBER[3])).get("refusal") is None
+
+
+# 32 call shapes seen in our Codex seats' session logs in December 2026, with stand-in values.
+SEEN_FORMS = [
+    '& "$env:AGENTTALK_PY" -m agenttalk reply --from beta --to-request q1 --kind task-response --meta k=v --meta k=v --meta k=v --meta k=v --file "$var"',
+    '& "$env:AGENTTALK_PY" -m agenttalk reply --from beta --to-request q1 --kind task-response --meta k=v --meta k=v --meta \'k=v\' --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta \'k=v\' --meta \'k=v\' --meta "prefix$var" --file "$var"',
+    '& "$env:AGENTTALK_PY" -m agenttalk reply --from beta --to-request q1 --kind task-response --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta \'k=v\' --meta \'k=v\' --meta "prefix$var" --file "$var"',
+    '& "$env:AGENTTALK_PY" -m agenttalk reply --from beta --to-request q1 --kind task-response --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta "prefix$var" --meta k=v --file "$var"',
+    '& "$env:AGENTTALK_PY" -m agenttalk reply --from beta --to-request q1 --kind task-response --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta "prefix$var" --file "$var"',
+    '& "$env:AGENTTALK_PY" -m agenttalk reply --from beta --to-request q1 --kind task-response --meta k=v --meta k=v --meta \'k=v\' --meta \'k=v\' --meta k=v --meta k=v --meta k=v --meta \'k=v\' --meta k=v --meta \'k=v\' --meta \'k=v\' --meta \'prefix$var\' --file \'$var\'',
+    '& "$env:AGENTTALK_PY" -m agenttalk reply --from beta --to-request q1 --kind task-response --meta k=v --meta k=v --meta \'k=v\' --meta \'k=v\' --file "$var"',
+    '& "$env:AGENTTALK_PY" -m agenttalk reply --from beta --to-request q1 --kind task-response --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta "prefix$var" --file "$var"',
+    '& "$env:AGENTTALK_PY" -m agenttalk reply --from beta --to-request q1 --kind task-response --meta k=v --meta k=v --meta \'k=v\' --meta \'k=v\' --meta k=v --meta k=v --meta k=v --meta k=v --meta \'k=v\' --meta \'k=v\' --meta \'k=v\' --meta \'k=v\' --file "$var"',
+    '& "$env:AGENTTALK_PY" -m agenttalk reply --from beta --to-request q1 --kind task-response --meta k=v --meta k=v --meta k=v --meta \'k=v\' --meta k=v --file "$var"',
+    '& "$env:AGENTTALK_PY" -m agenttalk reply --from beta --to-request q1 --kind task-response --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --file "$var"',
+    '& "$env:AGENTTALK_PY" -m agenttalk reply --from beta --to-request q1 --kind task-response --meta k=v --meta k=v --meta k=v --meta \'k=v\' --meta k=v --meta k=v --meta k=v --meta \'k=v\' --meta \'k=v\' --meta \'k=v\' --meta \'k=v\' --meta \'k=v\' --file "$var"',
+    '& "$env:AGENTTALK_PY" -m agenttalk reply --from beta --to-request q1 --kind task-response --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta \'k=v\' --meta \'k=v\' --meta \'k=v\' --file "$var"',
+    '& "$env:AGENTTALK_PY" -m agenttalk reply --from beta --to-request q1 --kind task-response --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --file "$var"',
+    '& "$env:AGENTTALK_PY" -m agenttalk reply --from beta --to-request q1 --kind task-response --meta k=v --meta k=v --meta k=v --meta k=v --meta \'k=v\' --meta k=v --meta k=v --meta k=v --meta k=v --meta \'k=v\' --meta k=v --meta k=v --meta k=v --file \'$var\'',
+    '& "$env:AGENTTALK_PY" -m agenttalk reply --from beta --to-request q1 --kind task-response --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --file \'$var\'',
+    '& "$env:AGENTTALK_PY" -m agenttalk send --from beta --to alpha --kind note --subject \'SAFE\' -m \'SAFE\'',
+    '& "$env:AGENTTALK_PY" -m agenttalk send --from beta --to alpha --kind note --subject \'SAFE\' -m \'prefix$var\'',
+    '& "$env:AGENTTALK_PY" -m agenttalk send --from beta --to alpha --kind question --subject \'SAFE\' -m \'SAFE\'',
+    '& "$env:AGENTTALK_PY" -m agenttalk send --from beta --to alpha --kind note -m "SAFE"',
+    '& "$env:AGENTTALK_PY" -m agenttalk send --from beta --to alpha --kind note -m "prefix$var"',
+    '& "$env:AGENTTALK_PY" -m agenttalk send --from beta --to alpha --kind question --meta k=v -m "SAFE"',
+    '& "$env:AGENTTALK_PY" -m agenttalk send --from beta --to alpha --kind question -m "SAFE" --meta k=v',
+    '& "$env:AGENTTALK_PY" -m agenttalk send --from beta --to alpha --kind question --subject "SAFE" --meta k=v --meta k=v -m "SAFE"',
+    '& "$env:AGENTTALK_PY" -m agenttalk send --from beta --to alpha --kind note --subject "SAFE" --meta k=v -m "SAFE"',
+    '& "$env:AGENTTALK_PY" -m agenttalk send --from beta --to alpha --kind note --subject "SAFE" --meta k=v --meta k=v -m "SAFE"',
+    '& "$env:AGENTTALK_PY" -m agenttalk send --from beta --to alpha --kind note --subject "SAFE" --meta k=v --meta k=v --meta k=v --meta k=v -m "SAFE"',
+    '& "$env:AGENTTALK_PY" -m agenttalk send --from beta --to alpha --kind question --subject "SAFE" --file sample.md',
+    '& "$env:AGENTTALK_PY" -m agenttalk reply --from beta --to-request q1 --kind task-response --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v -m \'SAFE\'',
+    '& "$env:AGENTTALK_PY" -m agenttalk reply --from beta --to-request q1 --kind task-response --meta k=v --meta k=v --meta k=v --meta k=v -m \'SAFE\'',
+    '& "$env:AGENTTALK_PY" -m agenttalk reply --from beta --to-request q1 --kind task-response --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v -m \'SAFE\'',
+    '& "$env:AGENTTALK_PY" -m agenttalk reply --from beta --to-request q1 --kind task-response --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta k=v --meta prefix$var -m \'prefix$var\'',
+]
+CALL = '& "$env:AGENTTALK_PY" -m agenttalk '
+SEND = CALL + "send --from beta --to alpha -m x"
+REPLY = CALL + "reply --from beta --to-request q1 -m x"
+
+
+@pytest.mark.parametrize("script", SEEN_FORMS + [
+    CALL + "send --from beta --to alpha -m @'\nfirst; line | two\n'@",
+    CALL + 'send --from beta --to $target -m $body',
+    CALL + "send --from beta --to alpha --file 'a;b.md'",
+    CALL + "send --from beta --to alpha -m 'a && b || c {d}'",
+])
+def test_one_command(script):
+    assert run._is_one_command(_recorded_form(script)) is True
+
+
+@pytest.mark.parametrize("script", [
+    REPLY + "; " + REPLY,
+    REPLY + "\n" + REPLY,
+    SEND + "; " + CALL + "check --for beta --epoch --gates",
+    SEND + " && " + REPLY,
+    SEND + " || " + REPLY,
+    "foreach ($t in 'alpha','other') { " + SEND + " }",
+    "foreach ($t in 'alpha','other') { agenttalk send --from beta --to $t -m x }",
+    "$body=@'\nx\n'@\n" + CALL + "send --from beta --to alpha -m $body",
+    CALL + "send --from beta --to alpha -m @'\nit's\n'@",
+    CALL + "send --from beta --to alpha -m 'see #1'",
+])
+def test_not_surely_one_command(script):
+    assert run._is_one_command(_recorded_form(script)) is False
+
+
+@pytest.mark.parametrize("command,one", [
+    ("agenttalk send --to alpha -m x", True),
+    ("/bin/bash -lc 'agenttalk send --to alpha -m x'", True),
+    ("/bin/bash -lc 'agenttalk send -m x; agenttalk send -m y'", False),
+    (["agenttalk", "send", "--to", "alpha", "-m", "x"], True),
+    (["agenttalk", "send", "--to", "alpha", "-m", "x;y"], False),
+    (["pwsh", "-Command", SEND + "; " + SEND], False),
+])
+def test_one_command_outside_the_recorded_windows_form(command, one):
+    assert run._is_one_command(command) is one

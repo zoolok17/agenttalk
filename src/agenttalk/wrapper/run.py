@@ -1358,6 +1358,15 @@ _RELAY_SETTLED = re.compile(
 )
 
 
+def _is_one_command(command: object) -> bool:
+    """Whether the line holds one single command, as far as its text shows without a parser. In doubt: no."""
+    script = _powershell_script(command)
+    line = (_command_text(command) if script is None else script).strip().removeprefix("& ")
+    if script is not None:  # curly quotes end a PowerShell string too, and a comment can hold a lone quote
+        line = ";" if re.search("[#\u2018-\u201f]", line) else _QUOTED_TEXT.sub("q", line).replace("{", ";")
+    return not re.search(r"[;|&<>`\r\n]|\$\(", line)
+
+
 def classify_bus_execution(
     command: object,
     output: object,
@@ -1376,15 +1385,9 @@ def classify_bus_execution(
     failed = _bus_execution_failed(exit_status, raw_event)
     if not failed:
         return _bus_result(BUS_KIND_OK_OR_NO_SIGNAL, "no_failed_execution_signal", "")
-    script = _powershell_script(command)
-    single = (command_text if script is None else script).strip()
-    if single.startswith("& "):
-        single = single[2:]
-    if script is not None:  # curly quotes end a PowerShell string too, and a comment can hold a lone quote
-        single = ";" if re.search("[#\u2018-\u201f]", single) else _QUOTED_TEXT.sub("q", single)
-    if (verb == "relay operator-answer" and (exit_code == 2 or (exit_code == 1 and script is not None))
-            and not re.search(r"[;|&<>`\r\n]|\$\(", single)
-            and _RELAY_SETTLED.fullmatch(text.removesuffix("\n"))):
+    if (verb == "relay operator-answer"
+            and (exit_code == 2 or (exit_code == 1 and _powershell_script(command) is not None))
+            and _is_one_command(command) and _RELAY_SETTLED.fullmatch(text.removesuffix("\n"))):
         return _bus_result(BUS_KIND_OK_OR_NO_SIGNAL, "operator_question_settled", "")
     runtime_blocked = _runtime_config_blocked_summary(text)
     if runtime_blocked:
