@@ -1331,9 +1331,11 @@ _CLI_REFUSALS = (
 )
 
 
-# #1288: Codex on Windows records `"...pwsh.exe" -Command '<script>'`, and PowerShell passes on 1 for the CLI's 2.
+# #1288: Codex on Windows records PowerShell with `-Command '<script>'`, and it passes on 1 for the CLI's 2.
 def _powershell_script(command: object) -> str | None:
-    if not isinstance(command, str) or not re.match(r'^"[A-Za-z]:[\\/][^"]*[\\/]pwsh\.exe" -Command ', command, re.I):
+    if not isinstance(command, str) or not re.match(
+        r'^"[A-Za-z]:[\\/][^"\u2018-\u201f]*[\\/](?:pwsh|powershell)\.exe" -Command ', command, re.I
+    ):
         return None
     try:
         argv = shlex.split(str(command))
@@ -1360,7 +1362,8 @@ _RELAY_SETTLED = re.compile(
 
 
 _ONE_PS_CALL = re.compile(  # program, then each argument: word, $variable, quoted text or single-quoted here-string
-    r"""(?:agenttalk|(?:& (?:"\$env:AGENTTALK_PY"|"[A-Za-z]:[^"`$\r\n]*[\\/]python\.exe"|'[A-Za-z]:[^'\r\n]*"""
+    r"""(?:agenttalk|(?:& (?:"\$env:AGENTTALK_PY"|"[A-Za-z]:[^"`$\r\n\u2018-\u201f]*[\\/]python\.exe"|"""
+    r"""'[A-Za-z]:[^'\r\n\u2018-\u201f]*"""
     r"""[\\/]python\.exe')|(?:& )?[A-Za-z]:[\w.:\\/-]*[\\/]python\.exe) (?:-I )?-m agenttalk)(?:[ \t]+(?:"""
     r"""[\w.:=/\\-]+(?:\$\w+)?|\$(?:env:)?\w+|'(?:[^'\u2018-\u201b]|'')*'|"(?:(?!\$\()[^"`\u201c-\u201e])*"|"""
     r"""@'(?:\r\n|\r(?!\n)|\n)(?:(?!['\u2018-\u201b]@)[^\r\n]*(?:\r\n|\r(?!\n)|\n))*'@))+""")
