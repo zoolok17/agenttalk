@@ -8,6 +8,7 @@ and is tried again without another turn. A set-aside that was cut short is finis
 from __future__ import annotations
 
 import errno
+import faulthandler
 import json
 import os
 import subprocess
@@ -38,6 +39,17 @@ with Store(sys.argv[1])._message_publication_lock():
     print("held", flush=True)
     sys.stdin.readline()
 """
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _a_hang_ends_the_run(request: pytest.FixtureRequest):
+    """After 10 minutes for the whole file, print every thread's stack and end the process: a failure, not a stand."""
+    with request.config.pluginmanager.getplugin("capturemanager").global_and_fixture_disabled():
+        console = os.dup(2)                           # the real error output, not pytest's capture
+    faulthandler.dump_traceback_later(600, exit=True, file=console)
+    yield
+    faulthandler.cancel_dump_traceback_later()
+    os.close(console)
 
 
 class _Run:
@@ -196,13 +208,17 @@ def test_a_lasting_file_in_use_neither_ends_the_wrapper_nor_costs_a_turn_and_a_r
 @pytest.mark.parametrize("fault", AFTER_MOVE)
 def test_a_write_error_after_the_move_ends_the_wrapper_and_a_restart_finishes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seat: str, fault: str,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     run = _Run(tmp_path, seat)
     with monkeypatch.context() as broken:
         _fault(broken, fault, times=10_000)
         with pytest.raises(OSError):
             run.wrap()
+        capsys.readouterr()
         run.wrap()                                    # still full at the next start: it goes on
+        moved_to = run.store.dead_letter_dir / "beta" / f"{run.mid}.json"
+        assert f"cannot finish with {moved_to}" in capsys.readouterr().err
         run.wrap()
         assert list((run.store.dead_letter_dir / "beta").glob("*.unfinished"))
 

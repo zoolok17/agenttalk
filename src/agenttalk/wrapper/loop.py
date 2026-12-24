@@ -1383,7 +1383,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 if not moved:
                     raise                     # moved just now: end here, the next start finishes it
                 unfinished = None             # it failed again: go on, never end at every start; the mark stays
-                _cannot_read(inbox, exc)
+                _cannot_read(store.dead_letter_dir / agent / inbox.name, exc)
                 return
             allowed = False
             unfinished = (record, {"failure_class": failure_class, "reason": reason, "summary": summary,
