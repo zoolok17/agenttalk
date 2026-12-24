@@ -14513,6 +14513,8 @@ def _resolve_reply_anchor(
       you can't reply to a message that wasn't sent to you.
     - ``--to-request <request_id>``: the received message that last handed
       this seat the current obligation, falling back to the latest match.
+      Refused while this seat owes two or more operator questions under that
+      number: the reply must then name its question with ``--to-id`` instead.
     - neither: the most recent received non-control message (legacy).
 
     Returns ``(message, None)`` on success or ``(None, reason)`` so the
@@ -14529,7 +14531,17 @@ def _resolve_reply_anchor(
             f"is addressed to {sender}."
         )
     if to_request:
-        anchor = th.reply_anchor(messages if messages is not None else inbox, sender, to_request)
+        history = messages if messages is not None else inbox
+        anchor = th.reply_anchor(history, sender, to_request)
+        # #1256: with two or more operator questions open under this number, any guess could settle the wrong one.
+        owed = [q.id for q in th._open_operator_questions(
+            [m for m in history if (m.meta or {}).get("request_id") == to_request], sender)]
+        if anchor and len(owed) > 1:
+            return None, (
+                f"--to-request {pc.meta_text(to_request)}: {len(owed)} operator questions are open under "
+                "this number, so name the one this reply answers, in place of --to-request: "
+                + " or ".join(f"--to-id {pc.meta_text(q)}" for q in owed) + "."
+            )
         if anchor:
             return anchor, None
         return None, (

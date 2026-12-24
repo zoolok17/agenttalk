@@ -352,3 +352,35 @@ def test_a_later_marked_question_under_a_marked_proposal_is_its_own_card(bus):
     result = bus.send_operator_answer_atomic(actor="liaison", request_id=RID, body="monday", question_id=later.id)
     assert result.ok and result.message.meta["in_reply_to"] == later.id
     assert [r["question_id"] for r in web._web_needs_operator(bus, "liaison")] == [proposal.id]
+
+
+def _reply(bus, *anchor_and_body):
+    return cli.main(["--root", str(bus.root), "reply", "--from", "liaison", *anchor_and_body])
+
+
+def test_a_plain_reply_never_settles_the_wrong_one_of_two_open_questions(bus, capsys):
+    first = question(bus, "Which colour?")
+    second = question(bus, "Delete the folder?")
+    sent = len(bus.valid_messages())
+    assert _reply(bus, "--to-request", RID, "-m", "yes, delete it") == 2  # which question this answers is not known
+    error = capsys.readouterr().err
+    assert f"--to-id {first.id}" in error and f"--to-id {second.id}" in error
+    assert len(bus.valid_messages()) == sent
+    assert [r["question_id"] for r in web._web_needs_operator(bus, "liaison")] == [first.id, second.id]
+
+    assert _reply(bus, "--to-id", second.id, "-m", "yes, delete it") == 0, capsys.readouterr().err
+    assert bus.valid_messages()[-1].meta["in_reply_to"] == second.id
+    assert [r["question_id"] for r in web._web_needs_operator(bus, "liaison")] == [first.id]
+    # The thread-wide state moved, so the existing guard sends an unnumbered answer to the open question's id.
+    assert _relay_answer(bus, RID, "liaison") == 2
+    assert f"--to-id {first.id}" in capsys.readouterr().err
+    assert _relay_answer(bus, RID, "liaison", first.id) == 0, capsys.readouterr().err
+    assert bus.valid_messages()[-1].meta["in_reply_to"] == first.id
+    assert not pending(bus)
+
+
+def test_a_plain_reply_to_one_open_question_works_as_before(bus, capsys):
+    first = question(bus, "Which colour?")
+    assert _reply(bus, "--to-request", RID, "-m", "blue") == 0, capsys.readouterr().err
+    assert bus.valid_messages()[-1].meta["in_reply_to"] == first.id
+    assert not pending(bus)
