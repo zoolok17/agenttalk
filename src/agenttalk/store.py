@@ -5202,8 +5202,10 @@ class Store:
                             messages=messages)
                         if old.question_id != resolved.question_id:
                             detail = "the question changed; answer it by its message id"
-                            if resolved.question_id:
-                                detail += f": --to-id {resolved.question_id}"
+                            if resolved.question_id:  # the complete command, ready to copy (#1122 with #1256)
+                                detail += ": " + pc.cmd(
+                                    "agenttalk relay operator-answer --to-request {r} --to-id {m}",
+                                    r=request_id, m=resolved.question_id)
                             return OperatorAnswerSendResult(
                                 False, denial_code="operator_question_changed",
                                 detail=detail,

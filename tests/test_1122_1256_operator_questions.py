@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 
 import pytest
 
@@ -109,3 +110,78 @@ def test_a_bare_request_id_is_still_refused_while_several_agents_asked(bus, caps
                      "-m", "which one?", "--quiet"])  # fmt: skip
     assert code == 2 and "agents asked the operator" in capsys.readouterr().err
     assert not any((m.meta or {}).get("operator_answer") for m in bus.valid_messages())
+
+
+# The maintainers' second decision: a bare request id after the asker asked again stays refused, with three conditions.
+
+
+def by_bare_number(bus, capsys):
+    """``relay operator-answer`` with the request id alone: the exit code, what it said, and the last message."""
+    capsys.readouterr()
+    code = cli.main(["--root", str(bus.root), "relay", "operator-answer", "--from", "liaison", "--to-request", RID,
+                     "-m", "bare answer", "--quiet"])  # fmt: skip
+    return code, capsys.readouterr().err, bus.valid_messages()[-1]
+
+
+def asked_again(bus, capsys):
+    """Alice's first question answered by the request id alone, then two more questions of hers: both are open."""
+    first = ask(bus, "alice", "question 0")
+    assert by_bare_number(bus, capsys)[0] == 0
+    return first, [ask(bus, "alice", "question 1"), ask(bus, "alice", "question 2")]
+
+
+def test_the_refusal_of_a_bare_number_prints_the_complete_command_and_that_command_works(bus, capsys):
+    _, (later, last) = asked_again(bus, capsys)
+    code, said, newest = by_bare_number(bus, capsys)
+    assert code == 2 and newest.id == last.id  # nothing was sent
+    command = f"agenttalk relay operator-answer --to-request {RID} --to-id {later.id}"
+    assert said == ("agenttalk relay operator-answer: the question changed; answer it by its message id: "
+                    f"{command}.\n")  # fmt: skip
+    copied = shlex.split(said.rsplit(": ", 1)[1].rstrip(".\n"))
+    assert copied[:3] == ["agenttalk", "relay", "operator-answer"]
+    assert cli.main(["--root", str(bus.root), *copied[1:], "--from", "liaison", "-m", "copied", "--quiet"]) == 0
+    answer = bus.valid_messages()[-1]
+    assert (answer.recipient, answer.meta["in_reply_to"], answer.body) == ("alice", later.id, "copied")
+    assert listed(bus) == [last.id]
+
+
+def by_card(bus, item, capsys):
+    """The dashboard answer box of one card: it sends that card's question id."""
+    question = next(m for m in bus.valid_messages() if m.id == item["question_id"])
+    return by_dashboard(bus, question, capsys)
+
+
+def by_chat(bus, item, capsys):
+    """The lead chat's answer to one of its open decisions: it sends that decision's question id."""
+    message, _, problem = web._send_authenticated_lead_chat_answer(
+        bus, request_id=item["request_id"], body="chat answer", question_id=item["question_id"]
+    )
+    return (0, "") if message is not None else (2, json.dumps(problem))
+
+
+@pytest.mark.parametrize("way", ["card", "chat"])
+def test_the_card_and_the_chat_answer_every_question_without_meeting_the_refusal(bus, capsys, monkeypatch, way):
+    """The card and the chat name the question for every question they show, so the bare-number refusal is never
+    met there, also after the asker asked again."""
+    monkeypatch.setattr(bus, "lead_chat_identities", lambda: ("liaison", "alice"))  # the chat shows the lead's asks
+    monkeypatch.setattr(bus, "lead_chat_request_id", lambda **kwargs: "chat-id")
+    monkeypatch.setattr(bus, "lead_chat_liveness", lambda **kwargs: {"available": True})
+    _, open_ = asked_again(bus, capsys)
+    assert by_bare_number(bus, capsys)[0] == 2  # the refusal is there to be met
+    shown = (web._web_needs_operator(bus, "liaison") if way == "card"
+             else web._lead_chat_pending_decisions(bus, "liaison", "alice"))  # fmt: skip
+    assert sorted(item["question_id"] for item in shown) == sorted(q.id for q in open_)
+    for item in shown:
+        code, said = (by_card if way == "card" else by_chat)(bus, item, capsys)
+        assert code == 0, said
+        answer = bus.valid_messages()[-1]
+        assert (answer.recipient, answer.meta["in_reply_to"]) == ("alice", item["question_id"])
+    assert listed(bus) == []
+
+
+def test_a_bare_number_for_the_first_and_only_question_still_works(bus, capsys):
+    first = ask(bus, "alice", "question 0")
+    code, said, answer = by_bare_number(bus, capsys)
+    assert (code, said) == (0, "")
+    assert (answer.recipient, answer.meta["in_reply_to"], answer.body) == ("alice", first.id, "bare answer")
+    assert listed(bus) == [] and hinted(bus, capsys) == []

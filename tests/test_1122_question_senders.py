@@ -1609,14 +1609,25 @@ def test_the_message_id_names_the_question_being_answered(tmp_path, capsys, answ
     assert pending_askers(bus) == others
 
 
-def test_one_asker_who_asks_again_is_answered_by_the_request_id(tmp_path, capsys):
+def test_one_asker_who_asks_again_needs_the_message_id(tmp_path, capsys):
+    """The first and only question takes the request id alone; after the asker asked again the request id alone is
+    refused with the complete command for the new question: whoever types only the number has perhaps read the old
+    question (the maintainers' decision for #1145 with #1256)."""
     bus = setup_four(tmp_path)
     ask(bus, "bob", "direct")  # an ordinary question does not make Bob an asker of the operator
-    for _ in range(2):
-        ask_the_operator(bus, "alice", "carol")
-        assert relay_answer(bus, capsys) == (0, ["alice"], "")
-        code, sent, said = relay_answer(bus, capsys)
-        assert (code, sent) == (2, []) and "is not pending" in said
+    ask_the_operator(bus, "alice", "carol")
+    assert relay_answer(bus, capsys) == (0, ["alice"], "")
+    code, sent, said = relay_answer(bus, capsys)
+    assert (code, sent) == (2, []) and "is not pending" in said
+    ask_the_operator(bus, "alice", "carol")
+    again = newest_question(bus, "alice")
+    assert relay_answer(bus, capsys) == (2, [], (
+        "agenttalk relay operator-answer: the question changed; answer it by its message id: "
+        f"agenttalk relay operator-answer --to-request q-1122 --to-id {again}.\n"))
+    assert pending_askers(bus) == ["alice"]
+    assert relay_answer(bus, capsys, "--to-id", again) == (0, ["alice"], "")
+    code, sent, said = relay_answer(bus, capsys)
+    assert (code, sent) == (2, []) and "is not pending" in said
 
 
 def fail_the_question_file(monkeypatch, bus, question, times):
