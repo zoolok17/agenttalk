@@ -1,1 +1,1 @@
-- **Answers under a shared request number go to the same person as before, or are refused.** When another person is waiting and a recipient has written back, the refusal shows a command for each person.
+- **A plain answer under a shared request number is refused when it could be meant for either of two people:** somebody waits for your answer, and somebody you wrote to has written back. agenttalk then shows a ready command for each. Otherwise it goes to the one person who waits for it.
