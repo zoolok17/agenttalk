@@ -35,7 +35,7 @@ def dashboard(tmp_path):
 
 
 def get_json(base, path):
-    with urllib.request.urlopen(base + path, timeout=5) as response:
+    with urllib.request.urlopen(base + path, timeout=5) as response:  # noqa: S310  # nosemgrep
         assert response.status == 200
         return json.load(response)
 
@@ -49,9 +49,10 @@ def queue(base, question, body):
     token = get_json(base, "/api/session")["csrf_token"]
     data = json.dumps({"kind": "answer_escalation", "payload": {
         "to_request": RID, "question_id": question.id, "body": body}}).encode()
-    request = urllib.request.Request(base + "/api/intent", data=data, method="POST", headers={
+    request = urllib.request.Request(  # noqa: S310  # nosemgrep
+        base + "/api/intent", data=data, method="POST", headers={
         "Content-Type": "application/json", "X-CSRF-Token": token, "Origin": base})
-    with urllib.request.urlopen(request, timeout=5) as response:
+    with urllib.request.urlopen(request, timeout=5) as response:  # noqa: S310  # nosemgrep
         assert response.status == 202
         return json.load(response)["intent_id"]
 
@@ -112,7 +113,8 @@ def test_refused_queued_answer_is_shown_on_its_card(dashboard):
     script = """
 var queuedAnswers={}, answerComposerState={}, answerDraftRequests={}, answerErrors={}, answerPrompts={},
  answerDiscardAsked={}, intentsData=DATA, actionSession={pending:false}, attentionData=null, leadChatData=null;
-function el(tag,cls,text){return {tag:tag,text:text,value:'',children:[],appendChild:function(x){this.children.push(x);}};}
+function el(tag,cls,text){return {tag:tag,text:text,value:'',children:[],
+ appendChild:function(x){this.children.push(x);}};}
 var document={createElement:function(tag){return el(tag);}};
 function on(){} function isArray(x){return Array.isArray(x);} function renderActiveView(){}
 function contains(n,s){return !!(n.text && n.text.includes(s)) || n.children.some(function(x){return contains(x,s);});}
@@ -124,6 +126,8 @@ if(contains(second,ERROR)) throw Error('refusal appeared on other card');
 """.replace("QID", json.dumps(first.id)).replace("IID", json.dumps(intent_id)).replace(
         "FIRST", json.dumps(shown[first.id])).replace("SECOND", json.dumps(shown[second.id])).replace(
         "ERROR", json.dumps(row["error"]))
-    env = {"SystemRoot": "C:\\Windows", "PROBE_SECRET": "made-up-secret"} if os.name == "nt" else {"PROBE_SECRET": "made-up-secret"}
+    env = {"PROBE_SECRET": "made-up-secret"}
+    if os.name == "nt":
+        env["SystemRoot"] = "C:\\Windows"
     proc = subprocess.run([node, "-e", script], capture_output=True, text=True, env=env, check=False)
     assert proc.returncode == 0, proc.stderr
