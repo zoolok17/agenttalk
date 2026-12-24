@@ -314,6 +314,8 @@ def operator_question_state(store, seat: str | None, record: dict) -> str | None
     from agenttalk import threads as th
 
     meta = record.get("meta") if isinstance(record.get("meta"), dict) else {}
+    if meta.get("broadcast_id") or record.get("broadcast_id"):
+        return None
     request_id, question_id = meta.get("request_id"), record.get("id")
     marked = meta.get("needs_operator") is True or str(meta.get("needs_operator", "")).lower() == "true"
     if not (seat and marked and record.get("kind") == "question" and isinstance(request_id, str)
@@ -388,6 +390,8 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
     # value the worker can actually use. (Was: top-level only -> null header -> the
     # worker had no anchor to copy and guessed flags, burning the turn.)
     _meta = record.get("meta") if isinstance(record.get("meta"), dict) else {}
+    if _meta.get("broadcast_id") or record.get("broadcast_id"):
+        operator_question = None
     resolved_request_id = (record.get("request_id")
                            or _meta.get("request_id")
                            or record.get("correlation_id"))

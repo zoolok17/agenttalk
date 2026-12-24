@@ -1361,7 +1361,12 @@ def classify_bus_execution(
     failed = _bus_execution_failed(exit_status, raw_event)
     if not failed:
         return _bus_result(BUS_KIND_OK_OR_NO_SIGNAL, "no_failed_execution_signal", "")
-    if verb == "relay operator-answer" and exit_code == 2 and _RELAY_SETTLED.fullmatch(text.split("\n", 1)[0]):
+    single = command_text.strip()
+    if single.startswith("& "):
+        single = single[2:]
+    if (verb == "relay operator-answer" and exit_code == 2
+            and not re.search(r"[;|&<>`\r\n]|\$\(", single)
+            and _RELAY_SETTLED.fullmatch(text.removesuffix("\n"))):
         return _bus_result(BUS_KIND_OK_OR_NO_SIGNAL, "operator_question_settled", "")
     runtime_blocked = _runtime_config_blocked_summary(text)
     if runtime_blocked:
@@ -3043,6 +3048,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
     active_parent_request_id: str | None = None
     active_message_id: str | None = None
     active_message_at: str | None = None
+    active_checked = False
     if spawn is not None:
         spawner = spawn                     # tests inject their own (argv, stdin) spawner
     else:
@@ -3269,9 +3275,11 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                                 agent, str(ev.text).strip(), logged_codex_errors))
                     elif ev.type == EventType.TOOL_FINISHED:
                         verb = _bus_command_verb(ev.tool)
-                        if verb in _REQUIRED_BUS_WRITE_VERBS:
+                        ignored_relay = active_checked and verb in {"relay operator-answer", "relay operator-command"}
+                        if verb in _REQUIRED_BUS_WRITE_VERBS and not ignored_relay:
                             sig["bus_action_attempted"] = True
-                        bus = classify_bus_execution(ev.tool, ev.text, ev.exit_code, ev.raw)
+                        bus = (_bus_result(BUS_KIND_OK_OR_NO_SIGNAL, "checked_relay", "") if ignored_relay
+                               else classify_bus_execution(ev.tool, ev.text, ev.exit_code, ev.raw))
                         if bus["kind"] == BUS_KIND_CONFIG_BLOCKED:
                             sig["config_blocked"] = True
                             sig["config_blocked_text"] = bus["summary"]
@@ -3442,7 +3450,8 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
             runtime_writer.idle()
 
     def drive(record: dict) -> DriveOutcome:
-        nonlocal active_message_id, active_parent_request_id, active_message_at
+        nonlocal active_message_id, active_parent_request_id, active_message_at, active_checked
+        active_checked = isinstance(record.get("owed_action"), dict)
         meta = record.get("meta") if isinstance(record.get("meta"), dict) else {}
         parent = meta.get("request_id")
         active_parent_request_id = parent if isinstance(parent, str) and parent else None
