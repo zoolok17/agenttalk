@@ -215,6 +215,9 @@ def run(project_root: Path | None = None) -> Report:
         parks = _check_usage_limit_parks(store)
         if parks is not None:  # additive: absent unless a seat is parked on a usage limit
             report.checks.append(parks)
+        lock_waits = _check_lock_waits(store)
+        if lock_waits is not None:  # additive: absent unless a seat reports a long lock wait
+            report.checks.append(lock_waits)
         report.checks.append(_check_detection_commit_gate(store))
         external_gate = _check_external_worker_commit_gate(store)
         if external_gate is not None:
@@ -2742,6 +2745,61 @@ def _check_heartbeats(store: Store) -> list[Check]:
                            f"({verdict_state}); heartbeat: {details}")
         out.append(Check(name=f"heartbeat.{a}", status=status, details=details))
     return out
+
+
+# A shorter wait for a busy store lock is ordinary and clears by itself.
+_LOCK_WAIT_WARN_AFTER_SECONDS = 30
+
+
+def _check_lock_waits(store: Store) -> Check | None:
+    """Warn about each agent whose wrapper has reported a wait for a busy store lock (#1270).
+
+    Reads what ``status`` reads, with the same time bounds. Only the time between the wait's start and the wrapper's
+    last report counts: one report followed by silence never grows into a warning."""
+    from agenttalk.wrapper.loop import LOCK_CONTENTION_REASON
+
+    now = time.time()
+    try:
+        sup_cfg = sup.load_supervisor_config(store.dir / "supervisor.json")
+    except Exception:  # noqa: BLE001 - doctor never crashes; the supervisor checks report a bad file
+        sup_cfg = {}
+    sup_agents = sup_cfg.get("agents") if isinstance(sup_cfg.get("agents"), dict) else {}
+    waits: list[dict] = []
+    lines: list[str] = []
+    for agent in store.load_config().get("agents") or []:
+        try:
+            timing = sup.resolve_health_timing(sup_cfg, sup_agents.get(agent))
+            health = store.read_health(agent, now_epoch=now, heartbeat=store.read_heartbeat(agent), **timing)
+            if (health.get("reason_code") != LOCK_CONTENTION_REASON
+                    or health["state"] != "rate_limited_or_outage"):
+                continue
+            since, reported = (datetime.fromisoformat(health[k].replace("Z", "+00:00"))
+                               for k in ("since", "updated_at"))
+            waited = (reported - since).total_seconds()
+            if waited < _LOCK_WAIT_WARN_AFTER_SECONDS:
+                continue
+            seconds, ago = int(waited), int(health["age_seconds"])
+            lock = health.get("reason_detail") or ""
+            lock = " ".join(lock.replace("_", " ").split()) if any(c.isalnum() for c in lock) else None
+            phase = next((w.removeprefix("lock_contention_") for w in health["warnings"]
+                          if w.startswith("lock_contention_")), None)
+        except Exception:  # noqa: BLE001, S112  # nosec B112 - doctor never crashes on one seat's state files
+            continue
+        where = f"the {lock}" if lock else "a store lock (not named)"
+        lines.append(f"{agent}: reported waiting {seconds} s for {where}" + (f" ({phase} step)" if phase else "")
+                     + f", last report {ago} s ago")
+        waits.append({"agent": agent, "lock": lock, "phase": phase, "seconds": seconds, "last_report_seconds": ago})
+    if not waits:
+        return None
+    return Check(
+        name="lock_wait",
+        status="warn",
+        details="; ".join(lines),
+        fix=("If the wrapper is still running, it tries again by itself and handles no further messages meanwhile. "
+             "If it lasts, look for the program that holds the lock; after six failed tries the agent's wrapper log "
+             "names it."),
+        data={"agents": waits},
+    )
 
 
 def _check_active_waiters(store: Store) -> Check | None:

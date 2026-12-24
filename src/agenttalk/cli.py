@@ -16562,7 +16562,7 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
                     # #154: a lead waiting for its busy lease lock says so, as the loop's own lock waits do
                     with contextlib.suppress(Exception):
                         if wrapper_run.is_active_wrapper(store, agent, wrapper_generation):
-                            health_writer.lock_contention(phase)
+                            health_writer.lock_contention(phase, exc.what)
                     if attempts == wloop.LOCK_CONTENTION_DIAGNOSTIC_AFTER_ATTEMPTS:
                         with contextlib.suppress(Exception):
                             _on_contention_persisting({
