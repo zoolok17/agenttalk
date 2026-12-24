@@ -71,12 +71,14 @@ SOURCE_LEAD_UNARMED = "lead_unarmed"
 SOURCE_CAPACITY = "capacity"
 SOURCE_COORDINATION_STALL = "coordination_stall"
 SOURCE_ERROR = "source_error"
+SOURCE_STUCK_QUESTION = "stuck_question"
 
 # rank weight per source (higher = more urgent to a human)
 _SOURCE_WEIGHT = {
     SOURCE_NEEDS_OPERATOR: 100,
     SOURCE_PROCESS_TREE_HOLD: 95,
     SOURCE_CONFIG_BLOCKED: 90,
+    SOURCE_STUCK_QUESTION: 90,
     SOURCE_COORDINATION_STALL: 85,
     SOURCE_USAGE_LIMIT_PARK: 82,
     SOURCE_DEAD_LETTER: 80,
@@ -761,6 +763,25 @@ def config_blocked_items(holds: list[dict]) -> list[dict]:
                               "priority": "high", "risk_severity": "high"},
                       source_refs=[{"kind": "config_blocked", "agent": ag}])
         it["dedupe_key"] = dedupe_key(SOURCE_CONFIG_BLOCKED, identity=ag)
+        out.append(it)
+    return out
+
+
+def stuck_question_items(rows: list[dict]) -> list[dict]:
+    """#1314: each row: {agent, request_id, requester, reason}. One card per question while it stays blocked."""
+    out = []
+    for row in rows:
+        ag, rid, asker, reason = (str(row.get(k)) for k in ("agent", "request_id", "requester", "reason"))
+        it = _mk_item(SOURCE_STUCK_QUESTION, item_id(SOURCE_STUCK_QUESTION, ag, rid),
+                      title=f"{ag} is stopped at question {rid} from {asker}",
+                      ident_content={"agent": ag, "request_id": rid, "reason": reason},
+                      human_can_unblock_now=True,
+                      fields={"why_it_matters": reason, "priority": "high", "risk_severity": "high",
+                              "age_unknown": True,
+                              "recommendation": f"Reason: {pc.line(reason)}. Put that right and start {ag} "
+                                                f"again, or {asker} withdraws the question."},
+                      source_refs=[{"kind": "stuck_question", "agent": ag, "request_id": rid}])
+        it["dedupe_key"] = dedupe_key(SOURCE_STUCK_QUESTION, identity=f"{ag}:{rid}")
         out.append(it)
     return out
 

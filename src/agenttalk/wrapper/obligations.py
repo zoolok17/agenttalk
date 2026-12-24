@@ -692,6 +692,19 @@ def _refused_write_facts(refused: object) -> dict | None:
     return {"command": command, "kind": kind}
 
 
+def stuck_questions(ledger: dict) -> list[dict]:
+    """#1314: the questions an agent is stopped at: blocked, and never ended."""
+    return [{"agent": row["key"]["responder"], "request_id": row["key"]["correlation_id"],
+             "requester": row["key"]["requester"], "reason": str(row.get("blocked_reason"))}
+            for row in ledger["obligations"].values()
+            if isinstance(row, dict) and row.get("state") == "blocked" and not row.get("terminal_state")]
+
+
+def read_stuck_questions(store) -> list[dict]:
+    """Every agent's stuck questions, from the ledger. Needs no policy and writes nothing."""
+    return stuck_questions(DetectionCommitGate(store, "", None, fence="read-only")._load())
+
+
 class DetectionCommitGate:
     """One wrapper-process view of the detection-grade commit authority."""
 
@@ -8824,6 +8837,7 @@ class DetectionCommitGate:
             result["append_sequence"] = 0
             result["breaker"] = {}
             result["open_obligations"] = 0
+            result["stuck_questions"] = []
             result["legacy_broadcast"] = {
                 "enforcement": "none",
                 "unenforced_total": 0,
@@ -8858,10 +8872,12 @@ class DetectionCommitGate:
             self._reconcile_compliance_breaker_alert()
         elif isinstance(breaker, dict) and breaker.get("config_blocked") is False:
             self._clear_compliance_breaker_hold()
-        result["open_obligations"] = sum(
+        stuck = stuck_questions(ledger)
+        result["open_obligations"] = len(stuck) + sum(
             1 for row in ledger["obligations"].values()
             if isinstance(row, dict) and row.get("state") == "open"
         )
+        result["stuck_questions"] = [row for row in stuck if row["agent"] == self.agent]
         return result
 
 
