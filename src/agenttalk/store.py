@@ -359,19 +359,23 @@ _RESET_ASIDE_RE = re.compile(r"(messages|state|checkpoints|sessions)\.reset-(kee
 
 
 class ResetRefused(OSError):
-    """A file that reset would move is in use (#1312). ``left``: folders that could not be put back, usually none."""
+    """Reset could not move something (#1312). ``left``: folders that could not be put back, usually none."""
 
     def __init__(self, cause: OSError, held: Path, left: list[Path]) -> None:
         super().__init__(cause.errno, cause.strerror, str(held))
         self.left = left
+        winerror = getattr(cause, "winerror", None)    # 32: held open. 5: also what a folder with an open file gives
+        self.in_use = cause.errno == errno.EBUSY or winerror == 32 or (winerror == 5 and held.is_file())
 
     def explain(self) -> str:
-        used = f"This file is in use: {pc.line(str(self.filename))} ({pc.line(str(self.strerror))})."
+        used = "This file is in use" if self.in_use else "The system would not move this"
+        used = f"{used}: {pc.line(str(self.filename))} ({pc.line(str(self.strerror))})."
+        remedy = "Close the program that has it open" if self.in_use else "Put that right"
         if not self.left:
-            return f"nothing was changed. {used} Close the program that has it open, then run the same command again."
+            return f"nothing was changed. {used} {remedy}, then run the same command again."
         aside = ", ".join(pc.line(str(p)) for p in self.left)
         return (f"refused. {used} These folders could not be put back and still lie aside: {aside}. Nothing was "
-                "deleted. Close that program, then start an agent: it finishes the reset and keeps the old session "
+                f"deleted. {remedy}, then start an agent: it finishes the reset and keeps the old session "
                 "under archived/. `agenttalk reset` finishes it too, but also ends the session that runs then.")
 
 
@@ -1914,7 +1918,7 @@ class Store:
         old_session_id = cfg.get("session_id") or _new_session_id()
         validate_session_id(old_session_id)  # it becomes part of folder names: fail closed against traversal
         self._reset_set_aside(old_session_id, keep=archive)    # all of them or none
-        cfg = self._reset_new_session(cfg)                     # from here on the old session is over
+        cfg = self._reset_new_session({**cfg, "session_id": old_session_id})    # from here on it is over
         archive_path = None
         if archive:
             archive_path = self.dir / "archived" / old_session_id
@@ -1955,6 +1959,7 @@ class Store:
             d.mkdir(parents=True, exist_ok=True)
         self.sessions_dir.mkdir(parents=True, exist_ok=True)
 
+        cfg["replaced_session_id"] = cfg.get("session_id")    # saved with the new id: what may now be deleted
         cfg["session_id"] = _new_session_id()
         cfg["created_at"] = _now_iso()
         _atomic_write_text(self.config_path, json.dumps(cfg, indent=2))
@@ -1969,14 +1974,16 @@ class Store:
         current = self.load_config().get("session_id")
         return [path for path, _, _, of in self._reset_asides() if of != current]
 
-    def _reset_dispose(self, *, keep_all: bool = False) -> None:
-        """Archive or delete what was renamed for a session that is over."""
-        current = self.load_config().get("session_id")
+    def _reset_dispose(self, *, keep_all: bool = False) -> list[Path]:
+        """Delete only what the saved session says it replaced; archive everything else. Returns what was archived."""
+        cfg = self.load_config()
+        current, replaced = cfg.get("session_id"), cfg.get("replaced_session_id")
+        kept: list[Path] = []
         for path, folder, tag, of in self._reset_asides():
             if of == current:
                 continue
             try:
-                if tag == "drop" and not keep_all:
+                if tag == "drop" and of == replaced and not keep_all:
                     shutil.rmtree(path)
                     continue
                 target = self.dir / "archived" / of
@@ -1985,9 +1992,11 @@ class Store:
                 if dst.exists():        # never destroy archived data
                     dst = target / f"{folder}.{_now_iso().replace(':', '-')}"
                 os.rename(path, dst)
+                kept.append(dst)
             except OSError as exc:
                 sys.stderr.write(f"agenttalk reset: {pc.line(str(path))} is still there ({pc.line(str(exc))}); "
                                  "starting an agent finishes this.\n")
+        return kept
 
     def finish_stopped_reset(self) -> None:
         """Finish a reset that was cut short, if there is one. Called at a wrapper's start and by the next reset."""
@@ -2013,8 +2022,10 @@ class Store:
                     except OSError as exc:
                         raise self._reset_refused(exc, _held_file(path), session_id) from exc
             self._reset_new_session(cfg)
-            sys.stderr.write("agenttalk: a stopped reset is now finished; the old session is under archived/.\n")
-        self._reset_dispose(keep_all=keep)
+        kept = self._reset_dispose(keep_all=keep)
+        if kept and not self.reset_leftovers():
+            sys.stderr.write("agenttalk: a stopped reset is now finished; kept under: "
+                             f"{', '.join(pc.line(str(p)) for p in kept)}\n")
 
     def load_config(self) -> dict:
         if not self.config_path.exists():

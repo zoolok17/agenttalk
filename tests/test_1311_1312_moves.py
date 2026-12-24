@@ -371,3 +371,106 @@ def test_a_reset_that_cannot_clear_away_everything_says_partly(
     assert "only partly " + ("archived" if mode else "deleted") in said.out and _asides(store)[0] in said.out
     assert _asides(store) == [f"messages.reset-{'keep' if mode else 'drop'}.{old}"]
     assert "starting an agent finishes this" in said.err
+
+
+def _refused_and_not_undone(store: Store, patch: pytest.MonkeyPatch, folder: str, archive: bool) -> bool:
+    """Run a reset in which ``folder`` cannot be renamed and nothing already renamed can go back."""
+    _refuse_renames(patch, lambda source, target: (source.parent == store.dir and source.name == folder)
+                    or (".reset-" in source.name and target.name in store_module._RESET_FOLDERS))
+    try:
+        store.reset(archive=archive)
+    except store_module.ResetRefused:
+        return True
+    return False
+
+
+@pytest.mark.parametrize("then", ["start", "reset", "reset-archive", "init-start"])
+@pytest.mark.parametrize("archive", [False, True], ids=["plain", "archive"])
+@pytest.mark.parametrize("sid", ["present", "missing", "null"])
+def test_only_an_asked_and_saved_reset_deletes(tmp_path: Path, sid: str, archive: bool, then: str) -> None:
+    """One table: every place a reset can stop or be refused, then each way of going on."""
+    stops = [("stopped", step) for step in range(12)] + [
+        ("refused", folder) for folder in store_module._RESET_FOLDERS[:4 if archive else 3]]
+    lost, ran = [], 0
+    for number, (how, where) in enumerate(stops):
+        store, asked = _team(tmp_path / str(number))
+        cfg = store.load_config()
+        if sid != "present":
+            cfg.pop("session_id")
+            if sid == "null":
+                cfg["session_id"] = None
+            store.config_path.write_text(json.dumps(cfg), encoding="utf-8")
+        before = cfg.get("session_id")
+        if how == "stopped":
+            if not _reset_and_die_at(store, where, archive):
+                continue
+        else:
+            with pytest.MonkeyPatch.context() as patch:
+                assert _refused_and_not_undone(store, patch, where, archive)
+        ran += 1
+        saved = store.load_config().get("session_id") != before
+        still_live = (store.messages_dir / f"{asked}.json").exists()      # a new plain reset may delete that one
+        deletion_asked = (not archive and saved) or (then == "reset" and still_live)
+
+        if then == "init-start":
+            assert _run(store.root, "init", "--agents", "alpha,beta,lead", "--force") == 0
+        if then.startswith("reset"):
+            assert _run(store.root, "reset", *(["--archive"] if then == "reset-archive" else [])) == 0
+        else:
+            store.finish_stopped_reset()
+
+        if not deletion_asked and not _copies(store, asked):
+            lost.append((how, where))
+        assert not _asides(store), (how, where)
+    assert ran >= 7 and not lost, lost
+
+
+@pytest.mark.parametrize("error, words", [
+    (OSError(errno.ENOSPC, "No space left on device"), "No space left on device"),
+    (PermissionError(errno.EACCES, "Permission denied"), "Permission denied"),
+    (OSError(errno.EBUSY, "Device or resource busy"), "This file is in use"),
+])
+def test_a_refusal_says_in_use_only_when_it_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], error: OSError, words: str,
+) -> None:
+    store, _ = _team(tmp_path)
+    real = os.rename
+
+    def rename(source, target, *args, **kwargs):
+        if Path(source) == store.state_dir:
+            raise error
+        return real(source, target, *args, **kwargs)
+
+    monkeypatch.setattr(store_module.os, "rename", rename)
+    assert _run(tmp_path, "reset") == 2
+    said = capsys.readouterr().err
+    assert words in said and ("in use" in said) == (error.errno == errno.EBUSY) and "nothing was changed" in said
+
+
+@pytest.mark.parametrize("refused", [False, True], ids=["moved", "not-moved"])
+def test_a_finishing_run_says_kept_only_after_it_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], refused: bool,
+) -> None:
+    store, _ = _team(tmp_path)
+    old = store.load_config()["session_id"]
+    assert _reset_and_die_at(store, 1, True)
+    if refused:
+        _refuse_renames(monkeypatch, lambda source, target: target.parent.name == old)
+
+    store.finish_stopped_reset()
+
+    said = capsys.readouterr().err
+    assert ("is still there" in said) == refused
+    assert ("a stopped reset is now finished" in said) == (not refused)
+    assert bool(_asides(store)) == refused
+
+
+def test_a_plain_reset_without_a_session_id_still_deletes(tmp_path: Path) -> None:
+    store, asked = _team(tmp_path)
+    cfg = store.load_config()
+    cfg.pop("session_id")
+    store.config_path.write_text(json.dumps(cfg), encoding="utf-8")
+
+    store.reset()
+
+    assert _copies(store, asked) == [] and not _asides(store)
