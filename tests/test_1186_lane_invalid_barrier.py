@@ -290,13 +290,13 @@ def test_the_delivery_fingerprint_is_unchanged_without_damage(lane):
 STEPS = [
     "may have been moved or copied",
     "stop here and keep the messages",
-    "close that program and look again",
+    "close that program and look again with agenttalk doctor.",
     "repair",
-    "nothing else is needed",
+    "When agenttalk doctor lists no invalid message file, nothing else is needed.",
     "first set a new reset marker",
     "agenttalk barrier bump",
-    "if that fails, stop",
-    "then agenttalk prune --invalid",
+    "If that fails, stop here.",
+    "If it worked, run agenttalk prune --invalid",
     "review and restamp the lane",
 ]
 
@@ -307,6 +307,7 @@ def assert_steps(text):
     assert -1 not in found and found == sorted(found), (found, text)
     assert [line[:3] for line in text.splitlines() if line[:1].isdigit()] == ["1. ", "2. ", "3. "], text
     assert "newest good reset marker" not in text and "needs no new marker" not in text, text
+    assert not any(old in text for old in ["Then nothing else is needed", "stop here; then", "look again. "]), text
 
 
 def said(lane, command):

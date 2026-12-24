@@ -98,13 +98,13 @@ def test_a_project_that_never_moved_reports_as_before(tmp_path, capsys, signed):
 STEPS = [  # #1271: the same steps, in the same order, as check and the lane commands
     "may have been moved or copied",
     "stop here and keep the messages",
-    "close that program and look again",
+    "close that program and look again with agenttalk doctor.",
     "repair",
-    "nothing else is needed",
+    "When agenttalk doctor lists no invalid message file, nothing else is needed.",
     "first set a new reset marker",
     "agenttalk barrier bump",
-    "if that fails, stop",
-    "then agenttalk prune --invalid",
+    "If that fails, stop here.",
+    "If it worked, run agenttalk prune --invalid",
     "ask again for work that is still wanted",
 ]
 
@@ -113,6 +113,7 @@ def assert_steps(text):
     found = [text.find(step) for step in STEPS]
     assert -1 not in found and found == sorted(found), (found, text)
     assert [line[:3] for line in text.splitlines() if line[:1].isdigit()] == ["1. ", "2. ", "3. "], text  # #1271
+    assert not any(old in text for old in ["Then nothing else is needed", "stop here; then", "look again. "]), text
 
 
 def test_a_broken_message_in_a_project_that_never_moved_gets_the_steps_in_the_safe_order(tmp_path, capsys):

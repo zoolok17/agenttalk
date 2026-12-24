@@ -38,7 +38,7 @@ def test_plain_check_refuses_damaged_history_and_recovers(tmp_path, capsys, dama
         assert damaged.name in output
     assert "agenttalk doctor" in output
     assert "agenttalk prune --invalid" in output
-    assert output.index("agenttalk barrier bump") < output.index("then agenttalk prune --invalid")
+    assert output.index("agenttalk barrier bump") < output.index("run agenttalk prune --invalid")
 
     assert (
         main(["--root", str(tmp_path), "send", "--from", "alice", "--to", "bob", "--kind", "note", "-m", "still works"])
@@ -69,16 +69,19 @@ def test_plain_check_refuses_invalid_file_shapes_even_for_unknown_request(tmp_pa
 STEPS = [
     "may have been moved or copied",
     "stop here and keep the messages",
-    "close that program and look again",
+    "close that program and look again with agenttalk doctor.",
     "repair",
-    "nothing else is needed",
+    "When agenttalk doctor lists no invalid message file, nothing else is needed.",
     "first set a new reset marker",
     "agenttalk barrier bump",
-    "if that fails, stop",
-    "then agenttalk prune --invalid",
+    "If that fails, stop here.",
+    "If it worked, run agenttalk prune --invalid",
     "ask again for work that is still wanted",
 ]
 NO_SKIP = ["newest good reset marker", "needs no new marker"]  # #1271 round 2: never a way around the new marker
+# the maintainers' wording wishes: not "done" after half a repair, the clean-up not read as following the failure,
+# and "look again" says with what
+OLD_WORDING = ["Then nothing else is needed", "stop here; then", "look again. "]
 
 
 def assert_steps(text):
@@ -87,7 +90,7 @@ def assert_steps(text):
     found = [text.find(step) for step in STEPS]
     assert -1 not in found and found == sorted(found), (found, text)
     assert [line[:3] for line in text.splitlines() if line[:1].isdigit()] == ["1. ", "2. ", "3. "], text
-    assert not any(words in text for words in NO_SKIP), text
+    assert not any(words in text for words in NO_SKIP + OLD_WORDING), text
 
 
 def checked(tmp_path, capsys, as_json):
