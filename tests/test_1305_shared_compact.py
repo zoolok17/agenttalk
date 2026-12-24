@@ -62,7 +62,7 @@ def test_same_kind_work_is_released_only_after_both_answers(tmp_path, shape, fin
     _answer(store, work[finished])
     archived = _compact(store)
     assert old.id in archived
-    if shape == "same_pair" and finished == 1:
+    if shape == "same_pair":
         assert {w.id for w in work} <= archived
         return
     assert not {w.id for w in work} & archived

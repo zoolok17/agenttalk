@@ -1548,11 +1548,11 @@ def _compute_keep_floor(store: Store, cfg: dict, *, keep_count: int,
                 parent = (m.meta or {}).get("in_reply_to")
                 owners[m.id] = m.id if m.kind in OPENER_KINDS else owners.get(parent)
             for opener in (openers if len(openers) > 1 else ()):
-                later = {m.id for m in openers if m.id >= opener.id and
-                         (m.kind, m.sender, m.recipient) == (opener.kind, opener.sender, opener.recipient)}
+                copies = {m.id for m in openers if
+                          (m.kind, m.sender, m.recipient) == (opener.kind, opener.sender, opener.recipient)}
                 pair = [m for m in group if {m.sender, m.recipient} == {opener.sender, opener.recipient} and
-                        (m.id == opener.id or (m.kind not in OPENER_KINDS and
-                         (not (m.meta or {}).get("in_reply_to") or owners[m.id] in later)))]
+                        (m.id == opener.id or (m.id > opener.id and m.kind not in OPENER_KINDS and
+                         (not (m.meta or {}).get("in_reply_to") or owners[m.id] in copies)))]
                 for a in dict.fromkeys(a for a in (opener.sender, opener.recipient) if a in active):
                     closed = closed_by_agent[a]
                     boundary = closed.get(rid)
