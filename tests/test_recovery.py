@@ -342,7 +342,11 @@ def test_backup_still_hardlinks_when_the_store_and_the_backup_folder_share_a_fil
 
     result = recovery.create_backup(s, dest_root=tmp_path / "recovery")
 
-    assert result.hardlink_used is True
+    messages = sorted(s.messages_dir.glob("*.json"))
+    assert len(messages) == 2 and result.files_linked == 2 and result.files_link_failed == 0
+    for live in messages:
+        assert os.path.samefile(live, result.destination / "messages" / live.name)
+    assert result.hardlink_used is False  # every other file is copied on purpose (#1243)
 
 
 # ------------------------------------------------ concurrent-send load test (#154)
