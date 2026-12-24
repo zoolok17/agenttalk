@@ -669,6 +669,8 @@ REFUSED_WRITE_REASONS = {
     "unknown_recipient": "that agent is not in the project roster",
     "empty_body": "the answer was empty",
     "malformed_meta": "a --meta value was not key=value",
+    "operator_question_unnamed": ("two or more operator questions are open under that request number: answer this "
+                                  "one with reply --to-id and its message id, in place of --to-request"),
 }
 _REFUSED_WRITE_COMMANDS = frozenset({"reply", "send", "escalate"})
 
