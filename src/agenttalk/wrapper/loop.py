@@ -1771,7 +1771,8 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
     def _cannot_read(path: Path, exc: Exception) -> None:   # also: a write that failed again
         if path not in set_aside_reported:
             set_aside_reported.add(path)
-            sys.stderr.write(f"agenttalk wrap: {agent} cannot finish with {pc.line(str(path))} ({pc.meta_text(str(exc))}); "
+            sys.stderr.write(f"agenttalk wrap: {agent} cannot finish with {pc.line(str(path))} "
+                             f"({pc.meta_text(str(exc))}); "
                              "a set-aside that was cut short stays there, unfinished\n")
 
     from . import unsent_drafts
