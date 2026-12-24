@@ -41,45 +41,92 @@ def _damaged(tmp_path):
     return store, checkout
 
 
-@pytest.mark.parametrize("shape", ["missing", "empty", "null", "nontext", "matching"])
-def test_legacy_or_matching_lane_can_be_mapped_and_launched(tmp_path, shape):
+SHAPES = {"empty": "", "null": None, "nontext": 123, "matching": WANTED}
+
+
+def _one_lane(tmp_path, shape, **extra):
+    """One active lane "wanted"; ``shape`` "missing" leaves the lane_id field out, as in an older record."""
     store = _store(tmp_path)
     checkout = tmp_path / "legacy-checkout"
     checkout.mkdir()
-    row = {"status": lanes.STATUS_ACTIVE, "worktree_path": str(checkout)}
+    row = {"status": lanes.STATUS_ACTIVE, "worktree_path": str(checkout), **extra}
     if shape != "missing":
-        row["lane_id"] = {"empty": "", "null": None, "nontext": 123, "matching": WANTED}[shape]
+        row["lane_id"] = SHAPES[shape]
     lanes.save_lanes(store, {"schema_version": 1, "lanes": {WANTED: row}})
-    before = lanes.lanes_path(store).read_bytes()
+    return store, checkout
 
-    store.write_launch_request(_marker("lr-1206-old", lane_id=WANTED))
-    spec = supervisor.prepare_launch_request(store, {}, _cfg(), "lr-1206-old", now_epoch=NOW)
-    assert spec["workspace_path"] == str(checkout)
+
+def _launch(store, request_id="lr-1206-old"):
+    store.write_launch_request(_marker(request_id, lane_id=WANTED))
+    return supervisor.prepare_launch_request(store, {}, _cfg(), request_id, now_epoch=NOW)
+
+
+@pytest.mark.parametrize("shape", ["missing", "matching"])
+def test_an_old_or_matching_lane_record_can_be_mapped_and_launched(tmp_path, shape):
+    """The maintainers' rule: a record without the field is old, not wrong, and works as in 0.108.0."""
+    store, checkout = _one_lane(tmp_path, shape)
+    before = lanes.lanes_path(store).read_bytes()
+    assert _launch(store)["workspace_path"] == str(checkout)
     assert supervisor.active_ephemeral_lane_workspaces(store)[WANTED] == str(checkout)
     assert lanes.lanes_path(store).read_bytes() == before
 
 
-def test_wrapper_accepts_old_lane_through_both_identity_checks(tmp_path, monkeypatch):
-    store = _store(tmp_path)
-    checkout = tmp_path / "legacy-checkout"
-    checkout.mkdir()
-    lanes.save_lanes(store, {"schema_version": 1, "lanes": {WANTED: {
-        "status": lanes.STATUS_ACTIVE, "worktree_path": str(checkout),
-    }}})
+@pytest.mark.parametrize("shape", ["empty", "null", "nontext"])
+def test_a_present_but_damaged_lane_id_is_refused_by_the_supervisor(tmp_path, shape):
+    """Only an absent field is old: an empty, null or non-text lane id is damaged (#834), as in every lane command."""
+    store, _ = _one_lane(tmp_path, shape)
+    with pytest.raises(ephemeral.EphemeralError, match="lane row wanted holds"):
+        _launch(store)
+    assert WANTED not in supervisor.active_ephemeral_lane_workspaces(store)
+
+
+def _copied(tmp_path, *, same_folder=True, branch=None):
+    """Lane "other" is healthy; the record filed under "wanted" is a copy of it with the lane_id field removed."""
+    store, checkout = _damaged(tmp_path)
+    data = lanes.load_lanes(store)
+    row = data["lanes"][WANTED]
+    del row["lane_id"]
+    if not same_folder:
+        own = tmp_path / "own-checkout"
+        own.mkdir()
+        row.update(worktree_path=str(own), worktree_toplevel_canonical=str(own))
+    row["worktree_branch"] = branch
+    lanes.save_lanes(store, data)
+    return store, checkout
+
+
+@pytest.mark.parametrize("variant", ["other-lane-folder", "other-lane-branch"])
+def test_a_copied_record_without_lane_id_does_not_open_the_other_lane(tmp_path, capsys, variant):
+    """The absent-field allowance never opens a folder or branch that belongs to another lane's key."""
+    if variant == "other-lane-folder":
+        store, checkout = _copied(tmp_path)
+    else:
+        store, checkout = _copied(tmp_path, same_folder=False, branch="lane/" + OTHER)
+    before = lanes.lanes_path(store).read_bytes()
+    with pytest.raises(ephemeral.EphemeralError, match="lane row wanted holds no lane id and"):
+        _launch(store)
+    assert supervisor.active_ephemeral_lane_workspaces(store) == {OTHER: str(checkout)}
+    assert lanes.lanes_path(store).read_bytes() == before
+
+
+def test_an_old_record_with_its_own_folder_and_branch_still_starts(tmp_path):
+    """Control for the copied-record rule: another lane exists, but this record's folder and branch are its own."""
+    store, _ = _copied(tmp_path, same_folder=False, branch="lane/" + WANTED)
+    assert _launch(store)["workspace_path"] == str(tmp_path / "own-checkout")
+
+
+@pytest.mark.parametrize("shape", ["missing", "empty", "null", "nontext"])
+def test_wrap_refuses_a_lane_record_without_a_matching_lane_id_as_in_0_108_0(tmp_path, monkeypatch, capsys, shape):
+    """Standalone wrap stays strict, as in 0.108.0: it refuses before the lane occupancy token is taken."""
+    store, _ = _one_lane(tmp_path, shape)
     reached = []
-
-    class ReachedProof(Exception):
-        pass
-
     monkeypatch.setattr(lane_occupancy, "hold", lambda *args: reached.append("held"))
-    def stop_before_starting_child(*args):
-        raise ReachedProof
-
-    monkeypatch.setattr(lane_occupancy, "require_proof", stop_before_starting_child)
-    with pytest.raises(ReachedProof):
-        cli.main(["--root", str(store.root), "wrap", "--for", "dev", "--cli", "claude",
-                  "--lane-id", WANTED, "--", "test-child"])
-    assert reached == ["held"]
+    code = cli.main(
+        ["--root", str(store.root), "wrap", "--for", "dev", "--cli", "claude", "--lane-id", WANTED, "--", "test-child"]
+    )
+    assert code != 0
+    assert reached == []
+    assert "lane row wanted holds" in capsys.readouterr().err
 
 
 def test_the_workspace_map_leaves_out_a_record_filed_under_another_key(tmp_path, capsys):
