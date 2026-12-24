@@ -5983,7 +5983,7 @@ class Store:
                 if exc.errno != errno.EXDEV:
                     raise
                 try:                      # two drives: copy, and take that copy back if the original stays
-                    shutil.copy2(src, dst)
+                    shutil.copyfile(src, dst)   # content only: a read-only mark would pin the copy
                     os.unlink(src)
                 except OSError:
                     dst.unlink(missing_ok=True)

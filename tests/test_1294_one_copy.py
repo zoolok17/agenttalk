@@ -5,12 +5,14 @@ from __future__ import annotations
 import errno
 import json
 import os
+import stat
 import sys
 from pathlib import Path
 
 import pytest
 
 from agenttalk import store as store_module
+from agenttalk.wrapper import recv_api
 from test_1294_setaside_busy import SEATS, _Run
 
 
@@ -123,3 +125,39 @@ def test_1294_a_store_on_two_drives_still_sets_the_message_aside(
     run.wrap()
 
     _assert_one_dead_letter(run)
+
+
+def test_1294_a_read_only_message_on_another_drive_leaves_no_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = _Run(tmp_path, "gate")
+    source, real_rename, real_unlink = _message(run), os.rename, os.unlink
+    record = recv_api.next_record(run.store, "beta")
+
+    def other_drive(old, new, *args, **kwargs):
+        if Path(old) != source:
+            return real_rename(old, new, *args, **kwargs)
+        raise OSError(errno.EXDEV, "cross-device link")
+
+    def as_on_windows(path, *args, **kwargs):          # a read-only file is not deleted, the copy of one neither
+        if not os.stat(path).st_mode & stat.S_IWRITE:
+            raise PermissionError(errno.EACCES, "Access is denied", str(path))
+        return real_unlink(path, *args, **kwargs)
+
+    def set_aside() -> Path:
+        return run.store.dead_letter("beta", record, reason="r", failure_class="c", at="2026-01-01T00:00:00Z")
+
+    monkeypatch.setattr(store_module.os, "rename", other_drive)
+    monkeypatch.setattr(store_module.os, "unlink", as_on_windows)
+    os.chmod(source, stat.S_IREAD)
+    try:
+        for _ in range(3):
+            with pytest.raises(PermissionError) as refused:
+                set_aside()
+            assert str(refused.value.filename) == str(source) and _sink(run) == []
+    finally:
+        os.chmod(source, stat.S_IREAD | stat.S_IWRITE)
+
+    set_aside()
+
+    assert _sink(run) == [f"{run.mid}.deadletter.json", f"{run.mid}.json"] and not source.exists()
