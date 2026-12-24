@@ -4,7 +4,7 @@ import pytest
 
 from agenttalk import reply_transport
 from agenttalk.store import Store
-from agenttalk.wrapper import loop, prompt
+from agenttalk.wrapper import draft_proof, loop, prompt
 
 OLD = "OLD REPORT\n"
 EARLY = "EARLY REPLY"
@@ -148,28 +148,85 @@ def test_1302_unproven_bytes_are_kept_but_not_named(tmp_path):
     assert "earlier_draft" not in turns[1]
 
 
-def test_1302_a_refused_rename_leaves_the_report_and_still_runs_the_turn(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("delete_refused", [False, True], ids=["delete-allowed", "delete-refused"])
+def test_1302_a_refused_rename_never_costs_the_new_answer(tmp_path, monkeypatch, capsys, delete_refused):
+    """Keeping the old report is a service. When it cannot be renamed, the turn runs as it did before #1302."""
     store, record = _setup(tmp_path)
     live = _draft(store, record)
     turns = []
-    real = type(live).rename
+    rename, unlink = type(live).rename, type(live).unlink
 
-    def refuse(self, target):
+    def refuse_rename(self, target):
         if self == live:
             raise PermissionError("the disk says no")
-        return real(self, target)
+        return rename(self, target)
+
+    def refuse_unlink(self, *args, **kwargs):
+        if self == live and len(turns) == 1:
+            raise PermissionError("the disk says no")
+        return unlink(self, *args, **kwargs)
 
     def drive(turn):
         turns.append(turn)
         if len(turns) == 1:
             live.write_text(OLD, encoding="utf-8")
             return loop.DriveOutcome(ok=False, failure_class=loop.CLASS_INFRA)
+        if "reply_draft" in turn:
+            live.write_text("NEW ANSWER\n", encoding="utf-8")
         return loop.DriveOutcome(ok=True)
 
-    monkeypatch.setattr(type(live), "rename", refuse)
+    monkeypatch.setattr(type(live), "rename", refuse_rename)
+    if delete_refused:
+        monkeypatch.setattr(type(live), "unlink", refuse_unlink)
     _serve(store, drive)
-    assert len(turns) == 2 and store.cursor("beta") >= record.id
-    assert live.read_text(encoding="utf-8") == OLD
-    assert "reply_draft" not in turns[1] and "earlier_draft" not in turns[1]
-    assert not [m for m in store.valid_messages() if m.sender == "beta" and m.body.strip() == OLD.strip()]
-    assert "could not keep the earlier draft" in capsys.readouterr().err
+
+    sent = [m.body.strip() for m in store.valid_messages() if m.sender == "beta"]
+    assert OLD.strip() not in sent and "earlier_draft" not in turns[1]
+    if delete_refused:
+        assert "reply_draft" not in turns[1]                    # as before #1302: the old file is in the way
+    else:
+        assert sent == ["NEW ANSWER"]
+    assert f"could not keep the earlier draft {live}" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("cuts", [1, 2], ids=["one-stop", "two-stops"])
+def test_1302_a_stop_between_the_rename_and_the_turn_does_not_lose_the_notice(tmp_path, monkeypatch, cuts):
+    store, record = _setup(tmp_path)
+    turns, stopped = [], []
+    real = loop._with_reply_draft
+
+    def stop_after_the_rename(*args):
+        decorated = real(*args)
+        if _draft(store, record).with_suffix(".earlier.md").is_file() and len(stopped) < cuts:
+            stopped.append(1)
+            raise KeyboardInterrupt
+        return decorated
+
+    def drive(turn):
+        turns.append(turn)
+        if len(turns) == 1:
+            _draft(store, record).write_text(OLD, encoding="utf-8")
+            return loop.DriveOutcome(ok=False, failure_class=loop.CLASS_INFRA)
+        return loop.DriveOutcome(ok=True)
+
+    monkeypatch.setattr(loop, "_with_reply_draft", stop_after_the_rename)
+    _serve(store, drive)
+
+    assert len(stopped) == cuts and len(turns) == 2
+    assert turns[1].get("earlier_draft") == str(_draft(store, record).with_suffix(".earlier.md"))
+
+
+def test_1302_the_proof_of_a_kept_report_outlives_another_turns_proof(tmp_path):
+    store, record = _setup(tmp_path)
+    live = _draft(store, record)
+    live.parent.mkdir(parents=True, exist_ok=True)
+    live.write_text(OLD, encoding="utf-8")
+    digest = reply_transport._draft_hash(live)
+    draft_proof.record(store, "beta", {live.name: digest})
+    reply_transport.keep_earlier_draft(live)
+
+    other = live.with_name("20260101-000000-000000-AAAA.md")
+    other.write_text("another\n", encoding="utf-8")
+    draft_proof.record(store, "beta", {other.name: reply_transport._draft_hash(other)})
+
+    assert draft_proof.offerable(store, "beta", live, digest)
