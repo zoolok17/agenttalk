@@ -3414,6 +3414,19 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
         return {"limit_fact": _usage_park.FACT_USAGE_LIMIT, "limit_window": fact["window"],
                 "limit_reset_epoch": fact["reset_epoch"], "limit_provider": _usage_park.PROVIDER_CLAUDE}
 
+    def _turn_facts(sig: dict, summary: str) -> dict:
+        """#1285: what EVERY failed turn saw of the bus, and whether something else broke it too."""
+        broke = not sig.get("ended_normally")
+        # #1257: a refusal counts only when it is what failed the turn, and nothing else broke it (a reply may follow)
+        ours = not broke and summary == (sig.get("bus_failure") or {}).get("summary")
+        return {
+            "bus_action_attempted": bool(sig.get("bus_action_attempted")),
+            "bus_action_infra": bool(sig.get("bus_action_infra")),
+            "bus_action_rejected": bool(sig.get("bus_action_rejected")),
+            "bus_refusal": sig.get("bus_refusal") if ours else None,
+            "turn_broke": broke,
+        }
+
     def _finish_watchdog_recovery(sig: dict) -> None:
         if not sig.get("watchdog"):
             return
@@ -3523,17 +3536,6 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
         if not sig["ok"]:  # a compaction in a failed dispatch still ends the old reading
             _session.record_dispatch(session_state, sig["conversation_fold"], finished=False)
         if not sig["ok"] and attempted_resume:
-            def _resume_bus_fields(summary: str) -> dict:
-                if cli != "codex":
-                    return {}
-                return {
-                    "bus_action_attempted": bool(sig.get("bus_action_attempted")),
-                    "bus_action_infra": bool(sig.get("bus_action_infra")),
-                    "bus_action_rejected": bool(sig.get("bus_action_rejected")),
-                    "bus_refusal": (sig.get("bus_refusal") if summary ==
-                                    (sig.get("bus_failure") or {}).get("summary") else None),
-                }
-
             try:
                 resume_failure_class, resume_summary = _classify(sig)
             except Exception:  # noqa: BLE001 - publish unknown before preserving failure
@@ -3561,7 +3563,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                     child_output_tail=sig.get("child_output_tail"),
                     interrupted=bool(sig.get("watchdog")),
                     interruption_kind="turn_watchdog" if sig.get("watchdog") else None,
-                    **_resume_bus_fields(resume_summary),
+                    **_turn_facts(sig, resume_summary),
                 )
             count = _session.record_resume_attempt_result(
                 session_state,
@@ -3596,7 +3598,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                     # interruption fact must ride structurally, never be sniffed.
                     interrupted=bool(sig.get("watchdog")),
                     interruption_kind="turn_watchdog" if sig.get("watchdog") else None,
-                    **_resume_bus_fields("resume_unavailable; next attempt will start a fresh session"),
+                    **_turn_facts(sig, "resume_unavailable; next attempt will start a fresh session"),
                 )
             shown_class = CLASS_AMBIGUOUS if attributable else resume_failure_class
             health_writer.failure(sig, shown_class)
@@ -3609,7 +3611,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                 child_output_tail=sig.get("child_output_tail"),
                 interrupted=bool(sig.get("watchdog")),
                 interruption_kind="turn_watchdog" if sig.get("watchdog") else None,
-                **_resume_bus_fields("" if attributable else resume_summary),
+                **_turn_facts(sig, "" if attributable else resume_summary),
                 **_limit_fields(sig, shown_class),
             )
         if sig["ok"]:
@@ -3688,16 +3690,10 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
         _finish_watchdog_recovery(sig)
         return DriveOutcome(ok=False, failure_class=failure_class, summary=summary,
                             child_output_tail=sig.get("child_output_tail"),
-                            bus_action_attempted=bool(sig.get("bus_action_attempted")),
-                            bus_action_infra=bool(sig.get("bus_action_infra")),
-                            bus_action_rejected=bool(sig.get("bus_action_rejected")),
-                            turn_broke=not sig.get("ended_normally"),
                             interrupted=bool(sig.get("watchdog")),
                             interruption_kind=("turn_watchdog"
                                                if sig.get("watchdog") else None),
-                            # #1257: only when this bus failure is what failed the turn
-                            bus_refusal=(sig.get("bus_refusal")
-                                         if summary == (sig.get("bus_failure") or {}).get("summary") else None),
+                            **_turn_facts(sig, summary),
                             **_limit_fields(sig, failure_class))
 
     return drive

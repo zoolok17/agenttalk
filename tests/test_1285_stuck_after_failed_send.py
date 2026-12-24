@@ -5,8 +5,9 @@ That step then refused and the loop raised. After a restart the question got its
 it took a second restart to set it aside. When the agent tried to send, the send failed and nothing was saved (no
 captured operation and no operation marker), the turn is now an ordinary failed turn: a second turn, then set aside
 openly. A marker that is there, damaged or not, is no such proof and keeps the old handling. So does a provider failure
-with no failed send, and a turn in which a send failed AND the provider broke off: a reply may still be on its way, and
-a short outage would use up every waiting question.
+with no failed send, and a turn in which a send failed or was refused AND the provider broke off: a reply may still be
+on its way, and a short outage would use up every waiting question. That holds for a new and a resumed Codex session; a
+Claude turn reports no sends yet.
 """
 
 from __future__ import annotations
@@ -229,8 +230,9 @@ def test_a_provider_outage_uses_up_no_question(tmp_path, monkeypatch, failure):
     assert [len(_replies(store, q.id)) for q in questions] == [1, 1, 1, 1]
 
 
-def _codex_turns(store, root: Path, gate, *, breaks: bool, send: list[str] | None = None):
-    """Wrap's real Codex drive. The first turn's send fails (``send``, or on a missing file); with
+def _codex_turns(store, root: Path, gate, *, breaks: bool, send: list[str] | None = None, resumed: bool = False):
+    """Wrap's real Codex drive, on a new session or a resumed one. The first turn's send fails
+    (``send``, or on a missing file); with
     ``breaks`` the provider then drops while the fixed reply is still being written. Later turns send the fixed reply.
     Returns (drive, records seen)."""
     seen: list[dict] = []
@@ -238,7 +240,8 @@ def _codex_turns(store, root: Path, gate, *, breaks: bool, send: list[str] | Non
     def spawn(argv, stdin):
         owed = seen[-1]["owed_action"]
         draft = Path(owed["draft_path"])
-        events = [{"type": "thread.started", "thread_id": "t"}, {"type": "turn.started"}]
+        events = [] if resumed else [{"type": "thread.started", "thread_id": "t"}]
+        events.append({"type": "turn.started"})
         if len(seen) == 1:
             draft.write_text("first answer", encoding="utf-8")
             args = send or ["send", "--from", "beta", "--to", "lead", "--file", str(root / "no-such-file.txt")]
@@ -254,8 +257,9 @@ def _codex_turns(store, root: Path, gate, *, breaks: bool, send: list[str] | Non
                       else {"type": "turn.completed"})
         return [json.dumps(event) for event in events]
 
-    real = wrap_run.make_drive(store, "beta", "codex", session.SessionState(cli="codex"), ["codex"], spawn=spawn,
-                               clock=lambda: 0.0, render=False, heartbeat=lambda: None)
+    state = session.SessionState(cli="codex", codex_thread_id="t" if resumed else None)
+    real = wrap_run.make_drive(store, "beta", "codex", state, ["codex"], spawn=spawn, clock=lambda: 0.0, render=False,
+                               heartbeat=lambda: None)
 
     def drive(record: dict):
         if record.get("owed_action") is None:
@@ -277,11 +281,17 @@ def test_an_ordinary_failed_send_in_a_real_turn_gets_its_second_turn(tmp_path, o
     assert len(seen) == 2 and [m.body for m in _replies(store, inbound.id)] == [ANSWER]
 
 
+SESSIONS = pytest.mark.parametrize("resumed", [False, True], ids=["fresh", "resumed"])
+REFUSED = ["reply", "--from", "beta", "--to-request", "no-such-request", "-m", "x"]
+
+
+@SESSIONS
+@pytest.mark.parametrize("send", [None, REFUSED], ids=["failed", "refused"])
 @pytest.mark.parametrize("late_reply", ["before-restart", "after-restart"])
-def test_a_failed_send_with_a_provider_break_starts_no_second_turn(tmp_path, monkeypatch, late_reply):
+def test_a_failed_send_with_a_provider_break_starts_no_second_turn(tmp_path, monkeypatch, late_reply, send, resumed):
     store, inbound, _ = _asked(tmp_path, "missing_file")
     gate = _gate(store, "wrapper-1")
-    drive, seen = _codex_turns(store, tmp_path, gate, breaks=True)
+    drive, seen = _codex_turns(store, tmp_path, gate, breaks=True, send=send, resumed=resumed)
 
     with pytest.raises(DispatchRefused):
         _run(store, drive, gate, one_shot=False, max_polls=12)
@@ -301,13 +311,39 @@ def test_a_failed_send_with_a_provider_break_starts_no_second_turn(tmp_path, mon
         assert [m.body for m in _replies(store, inbound.id)] == [ANSWER, "first answer"]
 
 
-def test_a_refusal_the_cli_explains_with_a_provider_break_keeps_its_second_turn(tmp_path):
-    """#1257's case, unchanged by #1285: a reply still being written beside it can still become a second answer."""
+@pytest.mark.xfail(strict=True, reason="#1285: a Claude turn reports no send facts at all, so nothing holds it")
+def test_a_resumed_claude_turn_with_a_failed_send_and_a_break_starts_no_second_turn(tmp_path):
     store, inbound, _ = _asked(tmp_path, "missing_file")
-    gate = _gate(store)
-    refused = ["reply", "--from", "beta", "--to-request", "no-such-request", "-m", "x"]
-    drive, seen = _codex_turns(store, tmp_path, gate, breaks=True, send=refused)
+    seen: list[dict] = []
+    start = {"type": "stream_event", "event": {"type": "message_start"}}
+    stop = {"type": "stream_event", "event": {"type": "message_stop"}}
 
-    _run(store, drive, gate, one_shot=False, max_polls=12)
+    def spawn(argv, stdin):
+        owed = seen[-1]["owed_action"]
+        Path(owed["draft_path"]).write_text(ANSWER, encoding="utf-8")
+        broke = len(seen) == 1
+        args = (["send", "--from", "beta", "--to", "lead", "--file", str(tmp_path / "no-such-file.txt")] if broke
+                else list(owed["argv"][3:]))
+        code, text = _cli(tmp_path, args)
+        use = {"type": "tool_use", "id": "u", "name": "Bash", "input": {"command": "agenttalk " + " ".join(args)}}
+        result = {"type": "tool_result", "tool_use_id": "u", "is_error": bool(code), "content": text}
+        events = [start, {"type": "assistant", "message": {"content": [use]}}, stop,
+                  {"type": "user", "message": {"content": [result]}}, start]
+        events += ([{"type": "result", "subtype": "error_during_execution", "is_error": True,
+                     "result": "connection reset by peer"}] if broke
+                   else [stop, {"type": "result", "subtype": "success", "is_error": False, "result": "done"}])
+        return [json.dumps(event) for event in events]
 
-    assert len(seen) == 2 and [m.body for m in _replies(store, inbound.id)] == [ANSWER]
+    state = session.SessionState(cli="claude", claude_session_id="s", turns=1)
+    real = wrap_run.make_drive(store, "beta", "claude", state, ["claude"], spawn=spawn, clock=lambda: 0.0,
+                               render=False, heartbeat=lambda: None)
+
+    def drive(record: dict):
+        if record.get("owed_action") is None:
+            return loop.DriveOutcome(ok=True)
+        seen.append(record)
+        return real(record)
+
+    with pytest.raises(DispatchRefused):
+        _run(store, drive, _gate(store), one_shot=False, max_polls=12)
+    assert len(seen) == 1
