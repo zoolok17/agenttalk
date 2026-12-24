@@ -72,6 +72,19 @@ def test_other_contact_still_receives_warning(tmp_path: Path):
     assert [m.recipient for m in _alerts(store)] == ["gamma"]
 
 
+@pytest.mark.parametrize("contact,leads", [("gamma", ("lead",)), (None, ("gamma",))])
+def test_stopped_original_recipient_still_receives_warning(tmp_path: Path, contact, leads):
+    store = _store(tmp_path)
+    _configure(store, contact=contact, leads=leads)
+    contact_gate = _gate(store, agent="gamma")
+    with store._exclusive_lock(contact_gate.path.with_suffix(".lock"), timeout=10.0):
+        ledger = contact_gate._load()
+        contact_gate._breaker_state(ledger)["tripped"] = True
+        contact_gate._write(ledger)
+    _trip(store)
+    assert [m.recipient for m in _alerts(store) if m.sender == "beta"] == ["gamma"]
+
+
 @pytest.mark.parametrize("notice", ["launch", "parked"])
 def test_other_lead_receives_stop_notice(tmp_path: Path, notice):
     store = _store(tmp_path)

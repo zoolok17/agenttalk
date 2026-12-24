@@ -15668,7 +15668,8 @@ def _send_usage_limit_notice(store, agent: str, target: str, info: dict) -> bool
 def _dead_letter_notifier(store, agent: str):
     """Operator escalation for the wrapper dead-letter path: route a notice to the
     operator_facing liaison else the sole lead when a message is dead-lettered or hits the
-    high-attempt backstop. Returns True iff it ROUTED (a target resolved + the send
+    high-attempt backstop. Config-blocked notices use the stopped-agent recipient, which
+    can be another unambiguous lead. Returns True iff it ROUTED (a target resolved + the send
     succeeded) so the loop can record whether the operator was actually signalled; when no
     target resolves it returns False (doctor surfaces the unrouted backstop LOUD).
     The dead-letter/config-blocked notice mints an ``esc-`` request_id + needs_operator=true
