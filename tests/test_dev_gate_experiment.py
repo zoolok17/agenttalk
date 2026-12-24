@@ -18,6 +18,7 @@ import sys
 import subprocess
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import SimpleNamespace
+from unittest.mock import create_autospec
 
 import pytest
 
@@ -305,6 +306,17 @@ def test_06_windows_timeout_is_9000(exp, request_factory, tmp_path):
     req = request_factory()
     paths = {name: tmp_path / name for name in ("source", "imports", "bt", "logs", "records")}
     assert exp.pytest_call(req, "source", Path(sys.executable), paths, {})["timeout_seconds"] == 9000
+
+
+def test_wheel_contract_receives_candidate_binding(exp, request_factory, tmp_path, monkeypatch):
+    req = request_factory()
+    runtime = gate.InterpreterInfo("3.12", Path(sys.executable), "CPython", "3.12.9")
+    contract = create_autospec(gate._wheel_contract, return_value={"status": "pass"})
+    monkeypatch.setattr(gate, "_wheel_contract", contract)
+    monkeypatch.setattr(gate, "_wheel_dependency_check", lambda **kwargs: {"status": "pass"})
+    monkeypatch.setattr(exp, "partition", lambda *args: ["wheel-contract-py312"])
+    exp.PinnedInstaller(runtime).non_pytest_checks(req, tmp_path, runtime, runtime, {}, {})
+    assert contract.call_args.kwargs["binding"] is req.binding
 
 
 def test_07_installed_commit_mismatch_refused(exp, request_factory, monkeypatch):

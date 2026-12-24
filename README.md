@@ -2070,7 +2070,13 @@ trade away is *closed* thread history: once an old, resolved request's
 messages are cold-archived, `check --to-request <that-id>` can return
 unknown (exit 4) rather than reconstructing the old verdict. That's a
 deliberate, fail-closed boundary (unknown, never wrong), not silent
-data loss.
+data loss. When messages past the age and count limits stay, `compact`
+(also with `--dry-run`) lists what holds them, such as a withdrawn or
+unfinished request or an agent that has never read anything, with how
+many messages each holds and what you can do, if anything. Two limits at the same
+message are marked, because their counts are the same messages. Only the first
+protected request gets a line. Each count stops before the next different limit or
+where the messages kept by age or count begin.
 
 **What happens if two machines' clocks disagree?**
 Message ids are timestamp-prefixed and delivery order is a lexical

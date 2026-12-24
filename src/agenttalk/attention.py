@@ -35,6 +35,7 @@ from typing import Any
 from agenttalk._jsonl import append_record, iter_lines
 from agenttalk import ephemeral as eph
 from agenttalk import printed_commands as pc
+from agenttalk.signing import SIGNATURE_META
 from agenttalk.store import validate_agent_name
 
 SCHEMA_VERSION = 1
@@ -418,7 +419,8 @@ def is_recorded_resolve_note(store, agent: str, record: dict) -> bool:
                    and m.meta.get("request_id") == rid and m.meta.get("dl_msg_id") == mid
                    for m in store.valid_messages()):
             return False
-        said = {key: record.get(key) for key in ("subject", "body", "meta")}
+        said = {"subject": record.get("subject"), "body": record.get("body"),
+                "meta": {key: value for key, value in meta.items() if key not in SIGNATURE_META}}
         events, problems = read_dispositions(store)
         return not problems and any(e["action"] == ACTION_RESOLVE_DEAD_LETTER
                                     and e["item_id"] == item_id(SOURCE_DEAD_LETTER, agent, mid)

@@ -15,7 +15,7 @@ import pytest
 
 from agenttalk import cli, reply_transport
 from agenttalk.store import Store
-from agenttalk.wrapper import loop, prompt
+from agenttalk.wrapper import draft_proof, loop, prompt
 
 
 def _store(tmp_path) -> Store:
@@ -524,7 +524,11 @@ def test_one_shot_path_delivers_the_draft(tmp_path) -> None:
     assert (msg.meta or {}).get("request_id") == "q-oneshot"
 
 
-def test_one_shot_interrupted_draft_is_preserved_across_the_in_memory_redrive(tmp_path) -> None:
+@pytest.mark.parametrize("proof_fails", [False, True])
+@pytest.mark.parametrize("first_move_fails", [False, True])
+def test_one_shot_interrupted_draft_is_preserved_across_the_in_memory_redrive(
+    tmp_path, monkeypatch, proof_fails, first_move_fails,
+) -> None:
     # cold-review FIX 5: _run_one_shot has NO attempt ledger, so _with_reply_draft's
     # preservation gate must ALSO trust the in-memory ``interrupted_redelivery``
     # decoration the one-shot loop places on the record - otherwise the ledger read
@@ -534,6 +538,24 @@ def test_one_shot_interrupted_draft_is_preserved_across_the_in_memory_redrive(tm
     q = s.send(sender="alpha", recipient="beta", kind="question", body="scoped q",
                meta={"request_id": "q-oneshot-interrupted"})
     attempts = {"n": 0}
+    live = reply_transport.reply_draft_path(s, "beta", q.id)
+    preserved = live.with_suffix(".interrupted.md")
+    rejoin = cli._interruption_rejoin_for(s, "beta", 3)
+    if proof_fails:
+        def fail_write(*args, **kwargs):
+            raise OSError("cannot save proof")
+
+        monkeypatch.setattr(draft_proof, "record", fail_write)
+    if first_move_fails:
+        rename = Path.rename
+
+        def fail_once(path, target):
+            if path == live and target == preserved:
+                monkeypatch.setattr(Path, "rename", rename)
+                raise OSError("cannot move draft yet")
+            return rename(path, target)
+
+        monkeypatch.setattr(Path, "rename", fail_once)
 
     def drive(rec):
         attempts["n"] += 1
@@ -544,6 +566,11 @@ def test_one_shot_interrupted_draft_is_preserved_across_the_in_memory_redrive(tm
                 ok=False, failure_class=loop.CLASS_AMBIGUOUS,
                 summary="turn watchdog killed hung tool descendant",
                 interrupted=True, interruption_kind="turn_watchdog")
+        warning = rejoin(rec) or ""
+        assert "INTERRUPTED (turn_watchdog)" in warning
+        assert "Verify state before repeating" in warning
+        assert (str(preserved) in warning) == (not proof_fails)
+        assert "scoped partial progress" not in warning
         return True                      # clean retry, no draft written
 
     turns = loop.run_loop(s, "beta", drive, clock=lambda: 0.0, sleep=lambda d: None,
@@ -551,8 +578,6 @@ def test_one_shot_interrupted_draft_is_preserved_across_the_in_memory_redrive(tm
                           only_request_id="q-oneshot-interrupted")
     assert turns == 1
     assert attempts["n"] == 2
-    live = reply_transport.reply_draft_path(s, "beta", q.id)
-    preserved = live.with_suffix(".interrupted.md")
     assert preserved.is_file()
     assert preserved.read_text(encoding="utf-8") == "scoped partial progress"
     assert not live.exists()             # live path clear for the retry

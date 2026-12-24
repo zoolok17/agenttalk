@@ -1,16 +1,20 @@
 """Regression tests for the remaining #154 contention and crash paths."""
 
+import io
+import json
 import os
 import subprocess
 import sys
 import time
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
 from agenttalk import cli
 from agenttalk.store import LockContention, Store
 from agenttalk.wrapper import loop, obligations, run
+from agenttalk.wrapper_logs import WrapperLifecycleLog
 
 
 def _busy():
@@ -496,7 +500,8 @@ def test_release_failure_does_not_replace_original_crash(team, monkeypatch):
     assert store.read_health("beta")["state"] == "crashed_or_exited"
 
 
-def test_a_lead_waiting_for_its_busy_lease_lock_shows_contention_then_idle(team, monkeypatch):
+@pytest.mark.parametrize("busy_attempts", [5, 6, 7])
+def test_a_lead_waiting_for_its_busy_lease_lock_shows_contention_then_idle(team, monkeypatch, busy_attempts, capsys):
     """#154 (second read of PR-B): while a lead waits for its busy lease lock before a turn, its health says so."""
     store, message = team
     store.set_managed_lead_loop("beta")
@@ -506,6 +511,11 @@ def test_a_lead_waiting_for_its_busy_lease_lock_shows_contention_then_idle(team,
         return view["state"], view["reason_code"]
 
     calls, at_turn, while_busy = [], [], []
+    rows = io.StringIO()
+    log = WrapperLifecycleLog("beta", stream=rows)
+    monkeypatch.setattr(WrapperLifecycleLog, "from_environment", lambda *a, **k: log)
+    pauses = []
+    monkeypatch.setattr(cli, "time", Mock(wraps=time, sleep=pauses.append))
 
     def make_drive(*args, **kwargs):
         def drive(record):
@@ -523,9 +533,9 @@ def test_a_lead_waiting_for_its_busy_lease_lock_shows_contention_then_idle(team,
     original = Store.renew_lead_loop_lease
 
     def renew(self, *args, **kwargs):
-        if sys._getframe(2).f_code.co_name == "_lead_loop_drive" and len(while_busy) < 3:
-            while_busy.append(health())  # the lease lock stays busy for three polls
-            raise _busy()
+        if sys._getframe(2).f_code.co_name == "_lead_loop_drive" and len(while_busy) < busy_attempts:
+            while_busy.append(health())
+            raise LockContention("busy", what="lead lease", lock_file="lease.lock")
         return original(self, *args, **kwargs)
 
     monkeypatch.setattr(Store, "renew_lead_loop_lease", renew)
@@ -533,8 +543,14 @@ def test_a_lead_waiting_for_its_busy_lease_lock_shows_contention_then_idle(team,
         ["--root", str(store.root), "wrap", "--for", "beta", "--cli", "codex", "--loop", "--lead-loop", "--", "codex"]
     )
     assert rc == cli._LEAD_LOOP_STOOD_DOWN_EXIT and calls == [message.id]
-    assert while_busy[1:] == [("rate_limited_or_outage", loop.LOCK_CONTENTION_REASON)] * 2
+    assert while_busy[1:] == [("rate_limited_or_outage", loop.LOCK_CONTENTION_REASON)] * (busy_attempts - 1)
     assert at_turn == [("idle_waiting", "idle_waiting")]
+    assert len(pauses) == busy_attempts and all(delay > 0 for delay in pauses)
+    events = [json.loads(line) for line in rows.getvalue().splitlines()]
+    notices = [e for e in events if e["event"] == "wrapper_lock_contention_persisting"]
+    expected = [("admission", "lead lease", "lease.lock", 6)] if busy_attempts >= 6 else []
+    assert [(e["phase"], e["lock"], e["lock_file"], e["attempts"]) for e in notices] == expected
+    assert capsys.readouterr().err.count("store lock contention persists") == len(expected)
 
 
 def test_a_lead_that_loses_its_lease_after_a_busy_wait_does_not_keep_saying_busy(team, monkeypatch):

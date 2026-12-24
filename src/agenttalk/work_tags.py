@@ -3,6 +3,8 @@
 import json
 import re
 
+from agenttalk.signing import SIGNATURE_META
+
 FIELDS = ("work_item", "stage", "work_cycle", "work_round", "work_head", "supersedes", "work_title",
           "external_deliverable")
 # Workflow order (not alphabetical) - also what a refusal lists as "accepted", so it reads as
@@ -194,7 +196,7 @@ def _replacement_copies(meta, sender, kind, recipient, messages, body, subject):
                 or m.recipient == recipient):
             return []
         if body is not None:
-            ignored = COPY_ONLY_META | {"signature_version", "signature_alg", "key_id"}
+            ignored = COPY_ONLY_META | SIGNATURE_META
             if (m.body != body or m.subject != subject or
                     {k: v for k, v in m.meta.items() if k not in ignored} !=
                     {k: v for k, v in meta.items() if k not in ignored}):

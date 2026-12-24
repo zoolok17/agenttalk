@@ -12,6 +12,7 @@ import hashlib
 import os
 import stat
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -300,8 +301,12 @@ def test_a_messages_symlink_to_a_folder_in_other_case_copies_everything(
     assert (staging / "MESSAGES" / MESSAGE_NAME).read_bytes() == b'{"before": true}'
 
 
-def _messages_path_lstat_says(monkeypatch: pytest.MonkeyPatch, messages: Path, fake: os.stat_result) -> None:
-    """Make os.lstat give `fake` for exactly the store's messages path; every other path gets the real answer."""
+def _messages_path_lstat_says(monkeypatch: pytest.MonkeyPatch, messages: Path, fake: SimpleNamespace) -> None:
+    """Make os.lstat give `fake` for exactly the store's messages path; every other path gets the real answer.
+
+    `fake` is a stand-in with only the fields the backup reads from that answer (store._is_plain_folder: st_mode, and
+    st_file_attributes where Windows has it). os.stat_result itself would not do: Linux refuses its
+    st_file_attributes field, and the test file would not even load there."""
     real_lstat = os.lstat
 
     def lstat(path, *a, **kw):
@@ -312,22 +317,38 @@ def _messages_path_lstat_says(monkeypatch: pytest.MonkeyPatch, messages: Path, f
     monkeypatch.setattr(os, "lstat", lstat)
 
 
+def _messages_path_reaches(monkeypatch: pytest.MonkeyPatch, messages: Path, folder: Path) -> None:
+    """Make os.path.samefile say yes for exactly the pair `messages`, `folder` (either order), as it would where
+    messages -> MESSAGES; every other pair gets the real answer.
+
+    Without this, on a case-sensitive disk <store>/messages does not exist, samefile raises, and the backup gives None
+    even when the plain-folder check is gone: the test would pass for the wrong reason."""
+    real_samefile = os.path.samefile
+    pair = {os.fspath(messages), os.fspath(folder)}
+
+    def samefile(a, b):
+        if {os.fspath(a), os.fspath(b)} == pair:
+            return True
+        return real_samefile(a, b)
+
+    monkeypatch.setattr(os.path, "samefile", samefile)
+
+
 @pytest.mark.parametrize(
     "fake",
     [
-        os.stat_result((stat.S_IFLNK | 0o777, 0, 0, 1, 0, 0, 0, 0, 0, 0)),  # a symlink
-        os.stat_result(
-            (stat.S_IFDIR | 0o755, 0, 0, 1, 0, 0, 0, 0, 0, 0), {"st_file_attributes": 0x400}
-        ),  # a Windows junction: a folder that is a reparse point
+        SimpleNamespace(st_mode=stat.S_IFLNK | 0o777),  # a symlink, as POSIX reports it (no st_file_attributes)
+        SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_file_attributes=0x400),  # a junction: a reparse-point folder
     ],
     ids=["symlink", "junction"],
 )
 def test_a_messages_path_that_is_not_a_real_folder_copies_everything(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: os.stat_result
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: SimpleNamespace
 ) -> None:
-    """The same decision on any disk: only MESSAGES/ really exists (on Windows messages reaches it), and os.lstat is
-    made to answer for exactly the path <store>/messages that it is a symlink or a junction, as it would on a disk
-    where messages -> MESSAGES. Nothing is linked."""
+    """The same decision on any disk: only MESSAGES/ really exists, and the disk is made to answer as it would where
+    messages -> MESSAGES: os.lstat says <store>/messages is a symlink or a junction, and os.path.samefile says it
+    reaches MESSAGES/. So only the plain-folder check stops MESSAGES/ from counting as the messages folder. Nothing
+    is linked."""
     _links(monkeypatch, tmp_path)
     src, staging = tmp_path / "src", tmp_path / "staging"
     staging.mkdir()
@@ -335,6 +356,7 @@ def test_a_messages_path_that_is_not_a_real_folder_copies_everything(
     other = src / "MESSAGES" / MESSAGE_NAME
     other.write_bytes(b'{"before": true}')
     _messages_path_lstat_says(monkeypatch, src / "messages", fake)
+    _messages_path_reaches(monkeypatch, src / "messages", src / "MESSAGES")
 
     assert backup_messages_folder_name(src) is None
     clone = _clone(src, staging)

@@ -48,6 +48,8 @@ from pathlib import Path
 
 SIGNATURE_VERSION = "v1"
 SIGNATURE_ALG = "hmac-sha256"
+# The meta fields signing adds. A comparison of what a message says leaves exactly these out.
+SIGNATURE_META = frozenset({"signature_version", "signature_alg", "key_id", "signed_at", "signature"})
 # The start of the reason when a message's signature names another project id: usually signed in another folder (#1249)
 KEY_ID_MISMATCH = "key_id mismatch"
 _KEY_BYTES = 32  # 256-bit HMAC key per RFC 2104 recommendation
