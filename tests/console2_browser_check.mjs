@@ -614,7 +614,13 @@ try {
       return { thread: !!t, width: innerWidth, tab: a && a.getAttribute('data-c2-tab'),
         messages: t ? t.querySelectorAll('.c2-msg').length : 0, hidden: !!t && t.getClientRects().length === 0 }; })()`);
     let before = await readState();
-    for (let tries = 0; tries < 80 && phoneStartProblem(before); tries++) { await sleep(250); before = await readState(); }
+    const phoneDrawDeadline = makeDeadline(FIRST_DRAW_BUDGET_MS);   // the same time as the desktop case (#315)
+    while (phoneStartProblem(before) && !phoneDrawDeadline.expired()) {
+      await sleep(Math.min(250, phoneDrawDeadline.remainingMs()));
+      const exited = checkChildExited();
+      if (exited) throw new FatalExitError('the first draw at 390 pixels', exited);
+      before = await readState();
+    }
     const notReady = phoneStartProblem(before);
     if (notReady) throw new Error(`the 390-pixel case does not start from the mistake it is for: ${notReady}`);
     const at = await evaluate(`(() => { const b = [...document.querySelectorAll('#c2-tabs button')]
