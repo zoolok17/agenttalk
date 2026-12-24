@@ -1555,7 +1555,8 @@ def _compute_keep_floor(store: Store, cfg: dict, *, keep_count: int,
                     # An unanchored answer may belong to another opener under this number.
                     pair = [m for m in pair if m.id == opener.id or
                             (m.kind not in OPENER_KINDS and (owners[m.id] == opener.id or
-                             (not (m.meta or {}).get("in_reply_to") and not earlier_work and opener.id < m.id < next_id)))]
+                             (not (m.meta or {}).get("in_reply_to") and not earlier_work
+                              and opener.id < m.id < next_id)))]
                 for a in dict.fromkeys(a for a in (opener.sender, opener.recipient) if a in active):
                     closed = _closed_rids(store, a)
                     boundary = closed.get(rid)

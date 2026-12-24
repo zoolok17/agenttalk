@@ -23,7 +23,7 @@ def _build(tmp_path, shape, kinds):
              "two_to_one": [("alice", "carol"), ("bob", "carol")],
              "same_pair": [("alice", "bob"), ("alice", "bob")]}[shape]
     work = [store.send(sender=a, recipient=b, kind=kind, body=f"work {index}", meta={"request_id": RID})
-            for index, ((a, b), kind) in enumerate(zip(pairs, kinds))]
+            for index, ((a, b), kind) in enumerate(zip(pairs, kinds, strict=True))]
     return store, old, work
 
 
