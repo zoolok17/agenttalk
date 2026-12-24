@@ -1,0 +1,1 @@
+- **Failed continued Codex turns keep their send details.** When a continued conversation fails, the wrapper remembers whether the agent tried to send a message and what happened, making the failure easier to handle.
