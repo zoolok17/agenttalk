@@ -13,7 +13,6 @@ import os
 import re
 import secrets
 import shlex
-import shutil
 import stat
 import subprocess  # nosec B404
 import sys
@@ -14918,7 +14917,14 @@ def cmd_reset(args: argparse.Namespace) -> int:
                 f"({', '.join(key for key, _ln in active)}); lane "
                 "coordination state does not survive reset (delivery artifacts under "
                 ".agenttalk/lane-deliveries/ are NOT touched).\n")
-        cfg, archive_path = store.reset(archive=args.archive)
+        try:
+            cfg, archive_path = store.reset(archive=args.archive)
+        except store_mod.ResetRefused as exc:
+            sys.stderr.write(
+                f"agenttalk reset: nothing was changed. This file is in use: {pc.line(str(exc.filename))} "
+                f"({pc.line(str(exc.strerror))}). Close the program that has it open, "
+                "then run the same command again.\n")
+            return 2
     if archive_path is not None:
         print(f"archived previous session to: {archive_path}")
     else:
@@ -17093,6 +17099,11 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
         sys.stderr.write(f"{parsed_wrap.message}\n")
         return 2
     argv = list(parsed_wrap.child_argv)
+    try:
+        store.finish_stopped_reset()
+    except OSError as exc:
+        sys.stderr.write(f"agenttalk wrap: a stopped reset cannot be finished yet ({pc.line(str(exc))}).\n")
+        return 2
     lead_loop = parsed_wrap.lead_loop
     # v0.75.0: model/effort injection + fingerprinting live in the --loop path only
     # (D2). Warn (don't fail) so an operator's --model/--effort isn't silently dropped
@@ -17912,7 +17923,7 @@ def _cmd_dead_letter_purge(store: Store, args: argparse.Namespace) -> int:
             dst = dst_dir / src.name
             if dst.exists():
                 dst = dst_dir / f"{src.stem}.{uuid.uuid4().hex[:8]}{src.suffix}"
-            shutil.move(str(src), str(dst))
+            store_mod.move_one_file(src, dst)
             dst_files.append(str(dst))
         moved.append({"agent": agent, "message_id": msg_id, "files": dst_files})
 

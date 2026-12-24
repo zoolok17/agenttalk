@@ -226,6 +226,14 @@ def run(project_root: Path | None = None) -> Report:
         dl_check = _check_dead_letter(store)
         if dl_check is not None:  # additive: absent unless dead-letters exist
             report.checks.append(dl_check)
+        if any(store.dir.glob("*.reset-*")):      # status shows nothing of this by itself (#1312)
+            report.checks.append(Check(
+                name="reset", status="warn",
+                details=f"a reset was cut short; folders it set aside still lie in {store.dir}",
+                fix="Run `agenttalk reset --archive` again, or start an agent: either one finishes it."))
+        ir_check = _check_invalid_requests(store)
+        if ir_check is not None:  # additive: absent unless damaged dashboard requests were put aside
+            report.checks.append(ir_check)
         rr_check = _check_reply_refused(store)
         if rr_check is not None:  # additive: absent unless unresolved reply-refusals exist
             report.checks.append(rr_check)
@@ -1756,6 +1764,20 @@ def _drop_resolved_dead_letters(store, items: list) -> list:
         return items
     return [m for m in items
             if (m.get("agent"), m.get("message_id")) not in resolved]
+
+
+def _check_invalid_requests(store) -> Check | None:
+    """Damaged dashboard requests that were put aside; absent when there are none (#1311)."""
+    folder = store.control_audit_dir / "intents-invalid"
+    try:
+        n = sum(1 for p in folder.glob("*.json") if not p.name.endswith(".meta.json"))
+    except OSError as e:
+        return Check(name="invalid_requests", status="warn", details=f"could not read {folder}: {e}")
+    if not n:
+        return None
+    return Check(name="invalid_requests", status="warn",
+                 details=f"{n} damaged dashboard request file(s) lie in {folder}",
+                 fix="Open them if you want to know what they were, then delete them.")
 
 
 def _check_dead_letter(store) -> Check | None:

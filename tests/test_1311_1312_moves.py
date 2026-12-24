@@ -1,0 +1,274 @@
+"""#1311 and #1312: a move that is refused leaves nothing behind, and `reset` does all of it or nothing."""
+
+from __future__ import annotations
+
+import errno
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+from agenttalk import checkpoint, cli, doctor
+from agenttalk import store as store_module
+from agenttalk.store import Store
+from agenttalk.wrapper import recv_api
+
+HOW = ["imitated", pytest.param("held", marks=pytest.mark.skipif(
+    sys.platform != "win32", reason="only Windows refuses to rename a file that is open"))]
+MODES = [[], ["--archive"]]
+
+
+@pytest.fixture(params=HOW)
+def hold(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
+    """``hold(file)`` keeps the file as another program would; the returned call lets it go again."""
+    def take(file: Path):
+        if request.param == "held":
+            handle = open(file, "rb")
+            request.addfinalizer(handle.close)
+            return handle.close
+        patch = pytest.MonkeyPatch()
+        request.addfinalizer(patch.undo)
+        real_rename, real_unlink = os.rename, os.unlink
+
+        def rename(source, target, *args, **kwargs):     # the file itself, and every folder above it
+            if Path(source) == file or Path(source) in file.parents:
+                raise PermissionError(errno.EACCES, "refused [by the test]", str(source))
+            return real_rename(source, target, *args, **kwargs)
+
+        def unlink(path, *args, **kwargs):
+            if Path(path) == file:
+                raise PermissionError(errno.EACCES, "refused [by the test]", str(path))
+            return real_unlink(path, *args, **kwargs)
+
+        patch.setattr(store_module.os, "rename", rename)
+        patch.setattr(store_module.os, "unlink", unlink)
+        return patch.undo
+
+    return take
+
+
+def _run(root: Path, *argv: str) -> int:
+    try:
+        return cli.main(["--root", str(root), *argv])
+    except SystemExit as exc:
+        return int(exc.code or 0)
+
+
+def _team(root: Path) -> tuple[Store, str]:
+    """A store with an open question in the middle of other messages, and something in every folder reset touches."""
+    store = Store(root)
+    store.init(["alpha", "beta", "lead"])
+    store.set_operator_facing("lead")
+    store.send(sender="alpha", recipient="beta", kind="message", body="one")
+    asked = store.send(sender="alpha", recipient="beta", kind="question", body="open?", meta={"request_id": "q-1"}).id
+    store.send(sender="alpha", recipient="beta", kind="message", body="three")
+    checkpoint.save_checkpoint(store, "alpha", {"agent": "alpha", "session_id": "s"})
+    (store.sessions_dir / "transcript-old.md").write_text("old", encoding="utf-8")
+    return store, asked
+
+
+def _content(store: Store) -> dict[str, bytes]:
+    paths = [*store.messages_dir.glob("*"), *store.state_dir.glob("*.cursor"), *(store.dir / "checkpoints").glob("*"),
+             *store.sessions_dir.glob("*"), store.config_path]
+    return {p.relative_to(store.dir).as_posix(): p.read_bytes() for p in paths if p.is_file()}
+
+
+def _asides(store: Store) -> list[str]:
+    return sorted(p.name for p in store.dir.glob("*.reset-*"))
+
+
+def _copies(store: Store, mid: str) -> list[str]:
+    return [p.relative_to(store.dir).as_posix() for p in store.dir.rglob(f"{mid}.json")]
+
+
+@pytest.mark.parametrize("folder", ["messages", "state", "checkpoints", "sessions"])
+@pytest.mark.parametrize("mode", MODES, ids=["plain", "archive"])
+def test_a_reset_that_is_refused_changes_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], hold, mode: list[str], folder: str,
+) -> None:
+    if folder == "sessions" and not mode:
+        pytest.skip("a plain reset leaves the transcripts alone")
+    store, asked = _team(tmp_path)
+    file = {"messages": store.messages_dir / f"{asked}.json", "state": store.state_dir / "beta.cursor",
+            "checkpoints": store.dir / "checkpoints" / "alpha.json",
+            "sessions": store.sessions_dir / "transcript-old.md"}[folder]
+    before = _content(store)
+    release = hold(file)
+
+    for _ in range(2):
+        assert _run(tmp_path, "reset", *mode) == 2
+        said = capsys.readouterr().err
+        assert "nothing was changed" in said and str(file) in said and "run the same command again" in said
+        assert _content(store) == before and not _asides(store) and not list(store.dir.glob("archived/*/*"))
+
+    release()
+    assert _run(tmp_path, "reset", *mode) == 0
+    assert len(_copies(store, asked)) == (1 if mode else 0) and not _asides(store)
+
+
+class _Killed(BaseException):
+    """The program is gone at this point."""
+
+
+def _reset_and_die_at(store: Store, step: int, archive: bool) -> bool:
+    """Run a reset that stops before its ``step``-th change. False when it has fewer steps than that."""
+    seen = [0]
+
+    def counted(real, matches):
+        def call(*args, **kwargs):
+            if matches(*args):
+                if seen[0] == step:
+                    raise _Killed
+                seen[0] += 1
+            return real(*args, **kwargs)
+        return call
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(store_module.os, "rename", counted(
+            os.rename, lambda source, target: Path(source).parent == store.dir
+            and Path(source).name.split(".reset-")[0] in store_module._RESET_FOLDERS))   # not the lock files
+        patch.setattr(store_module.shutil, "rmtree", counted(store_module.shutil.rmtree, lambda *args: True))
+        patch.setattr(store_module, "_atomic_write_text", counted(
+            store_module._atomic_write_text, lambda path, *args: Path(path) == store.config_path))
+        try:
+            store.reset(archive=archive)
+        except _Killed:
+            return True
+    return False
+
+
+@pytest.mark.parametrize("second", MODES, ids=["then-plain", "then-archive"])
+@pytest.mark.parametrize("first", MODES, ids=["plain", "archive"])
+def test_a_reset_stopped_at_any_step_is_finished_by_the_next_one(
+    tmp_path: Path, first: list[str], second: list[str],
+) -> None:
+    step = 0
+    while True:
+        store, asked = _team(tmp_path / str(step))
+        old = store.load_config()["session_id"]
+        if not _reset_and_die_at(store, step, bool(first)):
+            break
+        if first:
+            assert len(_copies(store, asked)) == 1, step            # somewhere, whatever the step
+        committed = store.load_config()["session_id"] != old
+
+        assert _run(store.root, "reset", *second) == 0
+
+        assert not _asides(store), step
+        assert store.all_messages() == [] and store.load_config()["session_id"] != old
+        archived = [c.split("/")[0] for c in _copies(store, asked)]
+        started = step > 0                                          # at step 0 nothing had happened yet
+        if (first and started) or (second and not committed):      # either reset asked to keep it
+            assert archived == ["archived"], step
+        if first and started:       # asked to keep it: the whole old session is kept, not only what had been moved
+            assert [p.name for p in store.dir.glob("archived/*/checkpoints/alpha.json")], step
+            assert [p.name for p in store.dir.glob("archived/*/sessions/transcript-old.md")], step
+        elif not second:
+            assert archived == [], step
+        step += 1
+    assert step == (9 if first else 7)
+
+
+def test_a_wrapper_start_finishes_a_stopped_reset(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    store, asked = _team(tmp_path)
+    old = store.load_config()["session_id"]
+    assert _reset_and_die_at(store, 1, True) and _asides(store) == [f"messages.reset-keep.{old}"]
+    assert _run(tmp_path, "doctor") == 0 and "a reset was cut short" in capsys.readouterr().out
+    with pytest.raises(ValueError, match="nothing was published"):   # no message can slip into the half-reset store
+        store.send(sender="alpha", recipient="beta", kind="message", body="between")
+
+    store.finish_stopped_reset()
+
+    assert "a reset that had been stopped is now finished" in capsys.readouterr().err
+    assert _copies(store, asked) == [f"archived/{old}/messages/{asked}.json"] and not _asides(store)
+    assert store.load_config()["session_id"] != old
+    store.send(sender="alpha", recipient="beta", kind="message", body="after")
+    assert _run(tmp_path, "doctor") == 0 and "a reset was cut short" not in capsys.readouterr().out
+
+
+def test_wrap_asks_for_the_stopped_reset_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    _team(tmp_path)
+
+    def stuck(self) -> None:
+        raise PermissionError(errno.EACCES, "refused [by the test]")
+
+    monkeypatch.setattr(Store, "finish_stopped_reset", stuck)
+    # Neither a loop nor a real program may start, also when the line under test is gone.
+    monkeypatch.setattr("agenttalk.wrapper.loop.run_loop", lambda *args, **kwargs: 0)
+
+    assert _run(tmp_path, "wrap", "--for", "beta", "--cli", "claude", "--loop", "--", "no-such-program-1312") == 2
+    assert "a stopped reset cannot be finished yet" in capsys.readouterr().err
+
+
+def _damaged_request(store: Store) -> Path:
+    path = store.intents_active_dir / "broken-request.json"
+    path.parent.mkdir(parents=True)
+    path.write_text("{half written", encoding="utf-8")
+    return path
+
+
+def test_a_held_damaged_request_is_not_copied_and_is_named_once(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], hold,
+) -> None:
+    store, _ = _team(tmp_path)
+    request = _damaged_request(store)
+    sink = store.control_audit_dir / "intents-invalid"
+    release = hold(request)
+
+    for _ in range(4):
+        assert _run(tmp_path, "supervise", "--drain-intents") == 0
+    output = capsys.readouterr()
+
+    assert request.exists() and list(sink.iterdir()) == [] and '"quarantined_invalid": 0' in output.out
+    assert output.err.count("cannot move the damaged request file") == 1
+    assert str(request) in output.err and "another program holds it" in output.err
+    assert doctor._check_invalid_requests(store) is None
+
+    release()
+    assert _run(tmp_path, "supervise", "--drain-intents") == 0
+    assert '"quarantined_invalid": 1' in capsys.readouterr().out and not request.exists()
+    assert not list((store.control_audit_dir / "intents-refused").iterdir())
+    check = doctor._check_invalid_requests(store)
+    assert check.status == "warn" and check.details.startswith("1 damaged dashboard request file")
+    assert _run(tmp_path, "doctor") == 0
+    assert "1 damaged dashboard request file" in capsys.readouterr().out
+
+
+def test_prune_leaves_no_copy_of_a_held_file(tmp_path: Path, hold) -> None:
+    store, _ = _team(tmp_path)
+    bad = store.messages_dir / "20260101-000000-000000-bad1.json"
+    bad.write_text("{not json", encoding="utf-8")
+    release = hold(bad)
+
+    for _ in range(3):
+        assert _run(tmp_path, "prune", "--invalid") == 2
+        assert bad.exists() and list(store.quarantine_dir.iterdir()) == []
+
+    release()
+    assert _run(tmp_path, "prune", "--invalid") == 0
+    assert [p.name for p in store.quarantine_dir.iterdir()] == [bad.name] and not bad.exists()
+
+
+def test_dead_letter_purge_leaves_no_copy_of_a_held_file(tmp_path: Path, hold) -> None:
+    store, _ = _team(tmp_path)
+    record = recv_api.next_record(store, "beta")
+    payload = store.dead_letter("beta", record, reason="r", failure_class="c", at="2026-01-01T00:00:00Z")
+    assert _run(tmp_path, "dead-letter", "resolve", "--agent", "beta", "--id", payload.stem,
+                "--reason", "r", "--from", "lead") == 0
+    before = sorted(p.name for p in payload.parent.iterdir())
+    release = hold(payload)
+
+    for _ in range(3):
+        assert _run(tmp_path, "dead-letter", "purge", "--resolved", "--from", "lead") != 0
+        assert sorted(p.name for p in payload.parent.iterdir()) == before
+        assert not [p for p in (store.dir / "dead-letter-archive").rglob("*") if p.is_file()]
+
+    release()
+    assert _run(tmp_path, "dead-letter", "purge", "--resolved", "--from", "lead") == 0
+    archived = [p for p in (store.dir / "dead-letter-archive").rglob("*.json") if p.name == payload.name]
+    assert len(archived) == 1 and not payload.exists()
+    assert json.loads(archived[0].read_text(encoding="utf-8"))["body"] == "one"
