@@ -537,7 +537,7 @@ class _AfterDrive(_Gate):
         pass
 
     def nothing_saved(self, permit):
-        return False  # something may have been saved, so there is an operation to publish again
+        return False  # absence of a saved operation is not proven, so the retry route is taken
 
     def cleanup_permit(self, permit):
         pass

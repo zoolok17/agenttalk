@@ -2095,10 +2095,11 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                     action_infra=action_infra,
                     refused=_refused_write(outcome) if action_infra else None,
                 )
-                # #1257, #1285: proof that nothing was saved means there is no operation to publish again: an ordinary
-                # failed turn, bounded below like any other. A marker that is there or cannot be checked is no proof.
-                unsaved = (action_infra and settled_gate.captured_operation(key) is None
-                           and settled_gate.nothing_saved(permit))
+                # #1257, #1285: a failed send with proof that nothing was saved has no operation to publish again:
+                # an ordinary failed turn, bounded below like any other. A provider failure with no failed send is not
+                # that (a reply may still be on its way, and an outage would use up the queue), except at #1258's limit.
+                unsaved = (action_infra and (limit or outcome.bus_action_infra)
+                           and settled_gate.captured_operation(key) is None and settled_gate.nothing_saved(permit))
                 retry_capture = action_infra and not unsaved
                 if limit and unsaved:
                     if waits and not settled_gate.dispatch_exhausted(key):
@@ -2112,7 +2113,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 if (
                     resolution.state == ResolverState.OWED_UNSATISFIED
                     and outcome.bus_action_attempted
-                    and not action_infra
+                    and not action_infra and not post_budget_composing    # the expiry has already classified it
                 ):
                     settled_gate.mark_unsatisfied_attempt(
                         permit,
@@ -3219,7 +3220,7 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
                 if (
                     resolved.state == ResolverState.OWED_UNSATISFIED
                     and outcome.bus_action_attempted
-                    and not action_infra
+                    and not action_infra and not post_budget_composing    # the expiry has already classified it
                 ):
                     commit_gate.mark_unsatisfied_attempt(
                         permit,

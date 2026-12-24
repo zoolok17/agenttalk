@@ -1,9 +1,11 @@
 """#1285: a failed send with nothing saved must not leave an agent whose answers are checked stuck.
 
 The loop took "publish the saved operation again" for every infrastructure failure, also when nothing had been saved.
-That step then refused, the loop raised, and after a restart the question never got another turn. With proof that
-nothing was saved (no captured operation and no operation marker) the turn is an ordinary failed turn: a second turn,
-then set aside openly. A marker that is there, damaged or not, is no such proof and keeps the old handling.
+That step then refused and the loop raised. After a restart the question got its second turn, and when that failed too
+it took a second restart to set it aside. When the agent tried to send, the send failed and nothing was saved (no
+captured operation and no operation marker), the turn is now an ordinary failed turn: a second turn, then set aside
+openly. A marker that is there, damaged or not, is no such proof and keeps the old handling. So does a provider failure
+with no failed send: a reply may still be on its way, and a short outage would use up every waiting question.
 """
 
 from __future__ import annotations
@@ -13,7 +15,8 @@ from pathlib import Path
 import pytest
 
 from agenttalk.store import Store
-from agenttalk.wrapper import loop, obligations
+from agenttalk.wrapper import loop, obligations, session
+from agenttalk.wrapper import run as wrap_run
 from agenttalk.wrapper.obligations import DispatchRefused
 from test_1257_refused_send_checked_seat import (
     ANSWER,
@@ -26,16 +29,15 @@ from test_1257_refused_send_checked_seat import (
     _run,
     _store,
 )
+from golden_stop_retries_scenarios import MADE_UP_OVERLOAD_529
+from test_usage_park_loop import Spawner, infra_turn
 
 BUSY = "message publication lock busy"
-OUTAGE = loop.DriveOutcome(ok=False, failure_class=loop.CLASS_INFRA, summary="API Error: 529 overloaded")
 
 
 def _failed_send(root: Path, kind: str, draft: Path, owed: dict) -> loop.DriveOutcome:
     """One turn whose send fails for a reason that is not one of #1257's known mistakes."""
     reply = ["reply", "--from", "beta", "--to-request", "q-1", "--file", str(draft)]
-    if kind == "outage":  # the model provider failed; the agent sent nothing
-        return OUTAGE
     if kind == "busy":
         return _outcome(["send", "--from", "beta", "--to", "lead", "-m", "x"], 1, BUSY)
     if kind == "relay":  # the owed escalation itself, pointed at a file that is not there
@@ -94,7 +96,7 @@ def _answers(store, inbound, kind: str) -> list:
     return _replies(store, inbound.id)
 
 
-KINDS = ["busy", "no_to", "bad_kind", "missing_file", "bad_status", "refused_then_busy", "outage", "relay"]
+KINDS = ["busy", "no_to", "bad_kind", "missing_file", "bad_status", "refused_then_busy", "relay"]
 
 
 @pytest.mark.parametrize("draft_written", [False, True], ids=["no-draft", "draft"])
@@ -194,3 +196,32 @@ def test_a_saved_operation_is_published_again_once_without_another_turn(tmp_path
     assert len(seen) == 1 and len(_replies(store, inbound.id)) == 1
     if not one_shot:
         assert store.cursor("beta") >= later.id
+
+
+@pytest.mark.parametrize("failure", [infra_turn(), MADE_UP_OVERLOAD_529], ids=["500", "529"])
+def test_a_provider_outage_uses_up_no_question(tmp_path, monkeypatch, failure):
+    store = _store(tmp_path)
+    questions = [store.send(sender="alpha", recipient="beta", kind="question", body="?", meta={"request_id": f"q-{i}"})
+                 for i in range(1, 5)]
+    provider = Spawner(failure)
+    drive = wrap_run.make_drive(store, "beta", "claude", session.SessionState(cli="claude", claude_session_id="s"),
+                                ["claude"], spawn=provider, clock=lambda: 0.0, render=False, heartbeat=lambda: None,
+                                usage_limit_park=True)
+    gate = _gate(store, "wrapper-1")
+
+    with pytest.raises(DispatchRefused):  # as before #1285: the program ends, the questions wait (until #1260)
+        _run(store, drive, gate, one_shot=False, max_polls=40)
+
+    assert provider.calls == 1 and store.cursor("beta") < questions[0].id
+    assert all(gate.delivery_status(f"q-{i}", "alpha") is None for i in range(1, 5))
+
+    def answering(record: dict) -> loop.DriveOutcome:  # the outage is over and the program was started again
+        owed = record["owed_action"]
+        Path(owed["draft_path"]).write_text(ANSWER, encoding="utf-8")
+        assert _cli(tmp_path, list(owed["argv"][3:]))[0] == 0
+        return loop.DriveOutcome(ok=True, bus_action_attempted=True)
+
+    monkeypatch.setattr(obligations, "_process_liveness", lambda pid: obligations.PROC_DEAD)
+    _run(store, answering, _gate(store, "wrapper-2"), one_shot=False, max_polls=40)
+
+    assert [len(_replies(store, q.id)) for q in questions] == [1, 1, 1, 1]

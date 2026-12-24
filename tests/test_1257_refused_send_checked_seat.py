@@ -4,8 +4,9 @@ The stand-in model runs the real CLI in process, and its turn is classified the 
 command (run.classify_bus_execution). A command refused before anything was saved under this turn's operation number
 is an ordinary failed turn: it is recorded, the agent gets the existing second (recovery) turn, told which command was
 refused and why, and the question stays unread until it is answered or the existing bound gives up on it. A saved
-operation, a damaged one and one that may already have landed keep their existing handling. A turn that failed for
-another reason with nothing saved is an ordinary failed turn too (#1285), only without a refusal to tell of.
+operation, a damaged one and one that may already have landed keep their existing handling. A send that failed for
+another reason with nothing saved is an ordinary failed turn too (#1285), only without a refusal to tell of. A turn
+with no failed send (a model or provider outage) keeps its existing handling.
 
 The agent is told why with a fixed text per known kind of refusal, never the command's own output: that output can quote
 what the agent typed (a malformed --meta value comes back word for word).
@@ -391,11 +392,11 @@ def test_a_send_that_landed_although_the_turn_failed_is_not_sent_again(tmp_path:
         ),
     ],
 )
-def test_an_infrastructure_failure_without_a_refused_bus_write_passes_no_refusal_on(
+def test_an_infrastructure_failure_without_a_refused_bus_write_keeps_the_old_handling(
     tmp_path: Path, summary: str
 ) -> None:
-    """No bus write was made, so nothing was refused and the next turn is told of no refusal. Nothing was saved either,
-    so this is an ordinary failed turn (#1285): a second turn, then the question is set aside openly."""
+    """No bus write was made, so nothing was refused: the turn keeps master's captured-operation handling, which stops
+    on the missing operation instead of spending the second turn and failing the delivery (#1285, until #1260)."""
     store = _store(tmp_path)
     inbound = _question(store)
     gate = _gate(store)
@@ -405,11 +406,14 @@ def test_an_infrastructure_failure_without_a_refused_bus_write_passes_no_refusal
         seen.append(record)
         return loop.DriveOutcome(ok=False, failure_class=loop.CLASS_INFRA, summary=summary, bus_action_attempted=False)
 
-    _run(store, drive, gate, one_shot=False)
+    with pytest.raises(DispatchRefused):
+        _run(store, drive, gate, one_shot=False)
 
-    assert len(seen) == 2 and "previous_attempt_refused" not in seen[1]["owed_action"]
+    assert len(seen) == 1
     assert _replies(store, inbound.id) == []
-    assert gate.delivery_status("q-1", "alpha")["state"] == "delivery_failed"
+    status = gate.delivery_status("q-1", "alpha")
+    assert status is None or status["state"] != "delivery_failed"
+    assert store.cursor("beta") < inbound.id  # the question is still waiting
     ledger = json.loads(gate.path.read_text(encoding="utf-8"))
     assert not any("refused" in r for a in ledger["obligations"].values() for r in a["reservations"].values())
 
@@ -465,6 +469,7 @@ def test_an_attempted_bus_write_that_fails_for_an_unknown_reason_passes_no_refus
     assert len(seen) == 2 and "previous_attempt_refused" not in seen[1]["owed_action"]
     assert _replies(store, inbound.id) == []
     assert gate.delivery_status("q-1", "alpha")["state"] == "delivery_failed"
+    assert store.cursor("beta") >= inbound.id
     ledger = json.loads(gate.path.read_text(encoding="utf-8"))
     assert not any("refused" in r for a in ledger["obligations"].values() for r in a["reservations"].values())
 
@@ -504,6 +509,8 @@ def test_only_the_real_exit_status_and_the_start_of_the_real_output_identify_a_r
 
     assert len(seen) == 2 and "previous_attempt_refused" not in seen[1]["owed_action"]
     assert _replies(store, inbound.id) == []
+    assert gate.delivery_status("q-1", "alpha")["state"] == "delivery_failed"
+    assert store.cursor("beta") >= inbound.id
     ledger = json.loads(gate.path.read_text(encoding="utf-8"))
     assert not any("refused" in r for a in ledger["obligations"].values() for r in a["reservations"].values())
 

@@ -1,1 +1,2 @@
-- **A failed send no longer stops an agent whose answers are checked.** When a reply or message failed and nothing had been saved, for example because the message store was busy or a file name was wrong, the agent's program tried to send a copy that did not exist and stopped with an error. The agent now gets its second turn, and if that fails too, the question is set aside openly and the next message is read. When a copy may have been saved, it is handled as before. ([#1285](https://github.com/zoolok17/agenttalk/issues/1285))
+- **For an agent whose answers are checked: if a reply fails before it is saved, the agent can now try again.** If both
+  tries fail, the person waiting can check that delivery failed. ([#1285](https://github.com/zoolok17/agenttalk/issues/1285))
