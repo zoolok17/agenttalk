@@ -391,6 +391,27 @@ def test_a_limit_after_another_send_does_not_stop_the_wrapper(tmp_path, provider
     assert [m.body for m in store.messages_for("alpha") if m.body == "working on it"] == ["working on it"]
 
 
+@pytest.mark.parametrize("resumable", [False, True], ids=["new-turns", "continued-turns"])
+@pytest.mark.parametrize(("provider", "after"), [("codex", "answer"), ("claude", "answer"), ("codex", "nothing")])
+def test_a_limit_on_the_last_paid_turn_after_a_send_waits_for_one_more_turn(tmp_path, provider, after, resumable):
+    """#1285: the allowance does not fail the question, the used turns stay counted, and if the turn after the wait
+    fails for another reason the question fails as before."""
+    store = _store(tmp_path)
+    inbound = _question(store)
+    clock = Steps(T0, step=3600)
+    model = Model(tmp_path, provider, "nothing", "other", after, resumable=resumable)
+
+    serve(store, model, clock, "wrapper-1", polls=60)
+
+    assert [t["purpose"] for t in model.turns] == ["initial", "recovery", "recovery"]
+    assert len(set(nonces(model)[1:])) == 1
+    if after == "answer":
+        answered_once(store, inbound, paid=2)
+    else:
+        assert replies(store, inbound.id) == [] and admission(store)["paid_dispatches_total"] == 2
+        assert obligations.delivery_failed_for(store, "q-1", "alpha") is not None
+
+
 # ------------------------------------------------------------- crashes, stops and the question ending by itself
 
 
@@ -505,23 +526,6 @@ def test_an_uncertain_saved_reply_at_the_limit_stays_held_and_nothing_is_sent(tm
     assert store.cursor(SEAT) == "" and admission(store)["state"] == "open"
     assert admission(store)["paid_dispatches_total"] == 1
     assert obligations.delivery_failed_for(store, "q-1", "alpha") is None
-
-
-def test_a_used_last_paid_turn_at_the_limit_ends_with_the_existing_bound_and_does_not_stop_the_wrapper(tmp_path):
-    """Both paid turns are used (the second one sent another message, then met the limit): there is no turn left to
-    wait for, so the question fails delivery as it does today for two used turns, and the wrapper goes on. A fresh
-    Codex session: a failed resumed turn's report carries no send (wrap's drive, outside this change), so there only
-    the first two checks decide, as for Claude."""
-    store = _store(tmp_path)
-    inbound = _question(store)
-    model = Model(tmp_path, "codex", "nothing", "other", resumable=False)
-
-    serve(store, model, Steps(T0), "wrapper-1", polls=12)
-
-    assert [t["purpose"] for t in model.turns] == ["initial", "recovery"]
-    assert obligations.delivery_failed_for(store, "q-1", "alpha") is not None
-    assert admission(store)["paid_dispatches_total"] == 2 and replies(store, inbound.id) == []
-    assert store.attempt_record(SEAT, inbound.id) is None
 
 
 # ------------------------------------------------------------- the attempt file cannot be written at the start

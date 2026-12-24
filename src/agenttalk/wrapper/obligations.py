@@ -4927,7 +4927,7 @@ class DetectionCommitGate:
         the same reservation is used again: the paid count stays, no new reservation is made, the draft is kept. Only an
         unused turn of this wrapper: the caller saw no answer in the message log, nothing is saved under the operation
         number (so nothing of the draft was captured), and no recognised send was attempted (Claude's adapter cannot
-        tell, #1267). Work done in the turn before the limit can repeat after the wait."""
+        tell, #1267; for the last paid turn the caller does not count a send, #1285). Work done in the turn before the limit can repeat after the wait."""
         if action_attempted:
             return False
         with self.store._exclusive_lock(self.path.with_suffix(".lock"), timeout=10.0):

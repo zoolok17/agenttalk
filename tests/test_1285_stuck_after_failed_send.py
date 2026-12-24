@@ -12,6 +12,7 @@ Claude turn reports no sends yet.
 
 from __future__ import annotations
 
+import contextlib
 import json
 from pathlib import Path
 
@@ -230,7 +231,8 @@ def test_a_provider_outage_uses_up_no_question(tmp_path, monkeypatch, failure):
     assert [len(_replies(store, q.id)) for q in questions] == [1, 1, 1, 1]
 
 
-def _codex_turns(store, root: Path, gate, *, breaks: bool, send: list[str] | None = None, resumed: bool = False):
+def _codex_turns(store, root: Path, gate, *, breaks: bool, send: list[str] | None = None, resumed: bool = False,
+                 error: str = "connection reset by peer"):
     """Wrap's real Codex drive, on a new session or a resumed one. The first turn's send fails
     (``send``, or on a missing file); with
     ``breaks`` the provider then drops while the fixed reply is still being written. Later turns send the fixed reply.
@@ -253,7 +255,7 @@ def _codex_turns(store, root: Path, gate, *, breaks: bool, send: list[str] | Non
             "type": "command_execution", "command": "agenttalk " + " ".join(args), "exit_code": code,
             "status": "failed" if code else "completed", "aggregated_output": text}})
         broke = breaks and len(seen) == 1
-        events.append({"type": "turn.failed", "error": {"message": "connection reset by peer"}} if broke
+        events.append({"type": "turn.failed", "error": {"message": error}} if broke
                       else {"type": "turn.completed"})
         return [json.dumps(event) for event in events]
 
@@ -268,6 +270,22 @@ def _codex_turns(store, root: Path, gate, *, breaks: bool, send: list[str] | Non
         return real(record)
 
     return drive, seen
+
+
+@pytest.mark.parametrize("error", ["connection reset by peer", "stream disconnected"])
+@pytest.mark.parametrize("resumed", [False, True], ids=["new", "continued"])
+def test_a_refused_reply_in_a_turn_that_also_broke_waits(tmp_path, resumed, error):
+    """No second turn at once, whether or not the break reads as an infrastructure error: the first answer may
+    still be on its way."""
+    store, inbound, _ = _asked(tmp_path, "missing_file")
+    gate = _gate(store)
+    refused = ["reply", "--from", "beta", "--no-such-option"]  # refused as written, not an infrastructure failure
+    drive, seen = _codex_turns(store, tmp_path, gate, breaks=True, send=refused, resumed=resumed, error=error)
+
+    with contextlib.suppress(DispatchRefused):
+        _run(store, drive, gate, one_shot=False, max_polls=12)
+
+    assert len(seen) == 1 and _replies(store, inbound.id) == []
 
 
 @pytest.mark.parametrize("one_shot", MODES)
