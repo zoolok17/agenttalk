@@ -21,6 +21,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 # subprocess spawns ONLY the operator-provided CLI launch command; never shell=True.
 import subprocess  # nosec B404
@@ -1320,8 +1321,8 @@ def classify_setup_execution(
 
 # #1257: the CLI's own refusals of a reply, send or escalate, each made before the command writes anything (cmd_reply,
 # cmd_send and cmd_escalate check these before their first store write; main() writes nothing first). One counts only
-# with the command's real exit status 2 and at the very start of its real output, never in the summary built from them,
-# whose fields the output can imitate. Any other failure, a full disk for example, may be the store's fault.
+# with the command's failed status (below) and at the very start of its real output, never in the summary built from
+# them, whose fields the output can imitate. Any other failure, a full disk for example, may be the store's fault.
 _CLI_REFUSALS = (
     ("unknown_request", re.compile(r"agenttalk reply: --to-request .+?: no validated message addressed to \S+ ")),
     ("unknown_recipient", re.compile(r"agenttalk: [a-z ]+ agent '[^']*' is not in the project roster \[")),
@@ -1330,14 +1331,28 @@ _CLI_REFUSALS = (
 )
 
 
-def _cli_refusal(verb: str, exit_code: int | None, output: str) -> dict | None:
+# #1288: Codex on Windows records `"...pwsh.exe" -Command '<script>'`, and PowerShell passes on 1 for the CLI's 2.
+def _powershell_script(command: object) -> str | None:
+    try:
+        argv = shlex.split(str(command))
+    except ValueError:
+        return None
+    if len(argv) == 3 and argv[1] == "-Command" and _program_basename(argv[0]) in _POWERSHELL_COMMAND_TOKENS:
+        return argv[2]
+    return None
+
+
+def _cli_refusal(verb: str, command: object, exit_code: int | None, output: str) -> dict | None:
+    refused = exit_code == 2 or (exit_code == 1 and _powershell_script(command) is not None)
     kind = next((kind for kind, known in _CLI_REFUSALS if known.match(output.lstrip())), None)
-    return {"command": verb, "kind": kind} if kind and exit_code == 2 else None
+    return {"command": verb, "kind": kind} if kind and refused else None
 
 
 # #1193: the relay's own line when the question it names was already answered (on the page, for example) or withdrawn.
 # It sent nothing and nothing is left to do, so the turn is finished, not failed. Stricter than the rule above: exit
-# status 2, and the whole first line of the real output is exactly this line (nothing before it, nothing after it).
+# status 2 (1 through PowerShell), and the whole real output is exactly this line (nothing before or after it).
+# A sign such as `;` inside quoted answer text does not make a second command in the recorded Windows form.
+_QUOTED_TEXT = re.compile(r"'[^']*'|\"(?:(?!\$\()[^\"`])*\"")
 _RELAY_SETTLED = re.compile(
     r"agenttalk relay operator-answer: question \S+ was (?:already answered|withdrawn); nothing was sent\.\r?"
 )
@@ -1361,10 +1376,13 @@ def classify_bus_execution(
     failed = _bus_execution_failed(exit_status, raw_event)
     if not failed:
         return _bus_result(BUS_KIND_OK_OR_NO_SIGNAL, "no_failed_execution_signal", "")
-    single = command_text.strip()
+    script = _powershell_script(command)
+    single = (command_text if script is None else script).strip()
     if single.startswith("& "):
         single = single[2:]
-    if (verb == "relay operator-answer" and exit_code == 2
+    if script is not None:  # curly quotes end a PowerShell string too, and a comment can hold a lone quote
+        single = ";" if re.search("[#\u2018-\u201f]", single) else _QUOTED_TEXT.sub("q", single)
+    if (verb == "relay operator-answer" and (exit_code == 2 or (exit_code == 1 and script is not None))
             and not re.search(r"[;|&<>`\r\n]|\$\(", single)
             and _RELAY_SETTLED.fullmatch(text.removesuffix("\n"))):
         return _bus_result(BUS_KIND_OK_OR_NO_SIGNAL, "operator_question_settled", "")
@@ -1419,7 +1437,7 @@ def classify_bus_execution(
                 "output and retry with a corrected durable write"
             ),
         ),
-        "refusal": _cli_refusal(verb, exit_code, text),
+        "refusal": _cli_refusal(verb, command, exit_code, text),
     }
 
 

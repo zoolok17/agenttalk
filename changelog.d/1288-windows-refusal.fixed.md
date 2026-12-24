@@ -1,0 +1,1 @@
+- **On Windows, a Codex agent's refused command is recognised again.** An agent whose answers are checked is now told why its command was refused. An agent whose answers are not checked no longer gets an extra turn when the question it relays an answer to was already answered or withdrawn (#1288).

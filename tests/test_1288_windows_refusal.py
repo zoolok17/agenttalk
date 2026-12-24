@@ -1,0 +1,164 @@
+"""#1288: Codex on Windows runs each command through PowerShell, which passes on 1 for agenttalk's status 2.
+
+The events below are recorded ones (codex exec --json, Codex 0.177.4 on Windows): command, status, exit status and
+the first line of the output.
+"""
+# ruff: noqa: E501 - the recorded lines stay whole
+
+import json
+import shlex
+
+import pytest
+
+from agenttalk.store import Store
+from agenttalk.wrapper import loop, run, session
+
+WRONG_OPTION = (
+    '"C:\\\\Program Files\\\\PowerShell\\\\7\\\\pwsh.exe" -Command \'& "$env:AGENTTALK_PY" -m agenttalk send --from worker --to liaison --nope -m x\'',
+    'failed', 1,
+    'usage: agenttalk [-h] [--version] [--root ROOT]\r\n',
+)
+
+UNKNOWN_RECIPIENT = (
+    '"C:\\\\Program Files\\\\PowerShell\\\\7\\\\pwsh.exe" -Command \'& "$env:AGENTTALK_PY" -m agenttalk send --from worker --to nobody -m x\'',
+    'failed', 1,
+    "agenttalk: peer agent 'nobody' is not in the project roster ['liaison', 'other', 'worker'].\r\n",
+)
+
+NO_RECIPIENT = (
+    '"C:\\\\Program Files\\\\PowerShell\\\\7\\\\pwsh.exe" -Command \'& "$env:AGENTTALK_PY" -m agenttalk send --from worker -m x\'',
+    'failed', 1,
+    'agenttalk: no peer identity: pass --to or set AGENTTALK_PEER in this terminal\r\n',
+)
+
+MISSING_FILE = (
+    '"C:\\\\Program Files\\\\PowerShell\\\\7\\\\pwsh.exe" -Command \'& "$env:AGENTTALK_PY" -m agenttalk send --from worker --to liaison --file nofile.md\'',
+    'failed', 1,
+    "agenttalk: [Errno 2] No such file or directory: 'nofile.md'\r\n",
+)
+
+UNKNOWN_NUMBER = (
+    '"C:\\\\Program Files\\\\PowerShell\\\\7\\\\pwsh.exe" -Command \'& "$env:AGENTTALK_PY" -m agenttalk reply --from worker --to-request zz-999 -m x\'',
+    'failed', 1,
+    'agenttalk reply: --to-request zz-999: no validated message addressed to worker carries that request_id.\r\n',
+)
+
+ANSWERED_QUOTED_SIGNS = (
+    '"C:\\\\Program Files\\\\PowerShell\\\\7\\\\pwsh.exe" -Command \'& "$env:AGENTTALK_PY" -m agenttalk relay operator-answer --from liaison --to-request esc-1 --to-id 20261224-035502-773919-pbMF -m \'"\'yes; go | stop\'"',
+    'failed', 1,
+    'agenttalk relay operator-answer: question 20261224-035502-773919-pbMF was already answered; nothing was sent.\r\n',
+)
+
+ANSWERED = (
+    '"C:\\\\Program Files\\\\PowerShell\\\\7\\\\pwsh.exe" -Command \'& "$env:AGENTTALK_PY" -m agenttalk relay operator-answer --from liaison --to-request esc-2 --to-id 20261224-035504-335871-nyBE -m x\'',
+    'failed', 1,
+    'agenttalk relay operator-answer: question 20261224-035504-335871-nyBE was already answered; nothing was sent.\r\n',
+)
+
+BUSY_STORE = (
+    '"C:\\\\Program Files\\\\PowerShell\\\\7\\\\pwsh.exe" -Command \'& "$env:AGENTTALK_PY" -m agenttalk --root busy send --from worker --to liaison -m x\'',
+    'failed', 1,
+    'agenttalk: could not acquire the generation guard for retirement/message publication at D:\\work\\busy\\.agenttalk\\.retirement.generation after waiting 10.0 s; waited 20.0 seconds in 2 tries; no other sender got through; nothing moved for 20 seconds; nothing was published. Send it again.\r\n',
+)
+
+TWO_COMMANDS = (
+    '"C:\\\\Program Files\\\\PowerShell\\\\7\\\\pwsh.exe" -Command \'& "$env:AGENTTALK_PY" -m agenttalk relay operator-answer --from liaison --to-request esc-3 --to-id 20261224-035504-537070-UKiB -m x; & "$env:AGENTTALK_PY" -m agenttalk send --from worker --to liaison -m x\'',
+    'completed', 0,
+    'agenttalk relay operator-answer: question 20261224-035504-537070-UKiB was already answered; nothing was sent.\r\n',
+)
+
+GOOD = (
+    '"C:\\\\Program Files\\\\PowerShell\\\\7\\\\pwsh.exe" -Command \'& "$env:AGENTTALK_PY" -m agenttalk send --from worker --to liaison -m hello\'',
+    'completed', 0,
+    '========================================================================\r\n',
+)
+
+PWSH = ANSWERED[0].split(" -Command ")[0]
+
+
+def _classify(event):
+    command, status, code, output = event
+    return run.classify_bus_execution(command, output, code, {"item": {"status": status, "exit_code": code}})
+
+
+def _recorded_form(script):
+    return f"{PWSH} -Command {shlex.quote(script)}"
+
+
+def _drive(tmp_path, event):
+    command, status, code, output = event
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    item = {"type": "command_execution", "command": command, "exit_code": code, "status": status,
+            "aggregated_output": output}
+    stream = [json.dumps(e) for e in ({"type": "thread.started", "thread_id": "t"}, {"type": "turn.started"},
+                                      {"type": "item.completed", "item": item}, {"type": "turn.completed"})]
+    drive = run.make_drive(store, "beta", "codex", session.SessionState(cli="codex"),
+                           ["codex"], spawn=lambda _a, _i: stream, clock=lambda: 0.0, render=False)
+    return drive({"from": "alpha", "kind": "message", "body": "x",
+                  "correlation_id": None, "request_id": None, "broadcast_id": None})
+
+
+@pytest.mark.parametrize("event,kind", [(UNKNOWN_RECIPIENT, "unknown_recipient"), (UNKNOWN_NUMBER, "unknown_request")])
+def test_recorded_refusal_reaches_the_next_turn(tmp_path, event, kind):
+    result = _drive(tmp_path, event)
+    assert loop._refused_write(result)["kind"] == kind
+
+
+@pytest.mark.parametrize("event", [ANSWERED, ANSWERED_QUOTED_SIGNS])
+def test_recorded_already_answered_ends_the_turn(tmp_path, event):
+    assert _classify(event)["subtype"] == "operator_question_settled"
+    assert _drive(tmp_path, event).ok is True
+
+
+@pytest.mark.parametrize("event", [WRONG_OPTION, NO_RECIPIENT, MISSING_FILE, BUSY_STORE])
+def test_recorded_failure_that_is_no_known_refusal(event):
+    result = _classify(event)
+    assert result["kind"] != run.BUS_KIND_OK_OR_NO_SIGNAL
+    assert result.get("refusal") is None
+
+
+@pytest.mark.parametrize("event", [TWO_COMMANDS, GOOD])
+def test_recorded_successful_line_is_no_failure(event):
+    assert _classify(event)["subtype"] == "no_failed_execution_signal"
+
+
+@pytest.mark.parametrize("output", [
+    "Traceback (most recent call last):\n  File \"x\", line 1\n",
+    "agenttalk: [Errno 28] No space left on device\n",
+    "agenttalk: [WinError 5] Access is denied\n",
+    "C:\\Python\\python.exe: No module named agenttalk\n",
+    "agenttalk: something else: peer agent 'x' is not in the project roster [\n",
+    "",
+])
+def test_other_failures_are_never_a_refusal(output):
+    assert _classify((UNKNOWN_RECIPIENT[0], "failed", 1, output)).get("refusal") is None
+
+
+ANSWER = '& "$env:AGENTTALK_PY" -m agenttalk relay operator-answer --from liaison --to-request esc-1 -m '
+
+
+@pytest.mark.parametrize("script", [
+    ANSWER + "x; exit 1",
+    ANSWER + "x | Out-Null",
+    ANSWER + "'x'; exit 1",
+    ANSWER + '"it\'s"; exit \'1\'',
+    ANSWER + '"$(exit 1)"',
+    ANSWER + "x # it's\nexit 1 # '",
+    ANSWER + "'x\u2019; exit 1 #'",
+    ANSWER + "'x\u2019; exit 1; \u2018'",
+    ANSWER + "x\nexit 1",
+])
+def test_more_than_one_command_does_not_end_the_turn(script):
+    result = _classify((_recorded_form(script), "failed", 1, ANSWERED[3]))
+    assert result["subtype"] != "operator_question_settled"
+
+
+@pytest.mark.parametrize("command", [
+    "agenttalk relay operator-answer --to-request esc-1 -m x",
+    "/bin/bash -lc 'agenttalk relay operator-answer --to-request esc-1 -m x'",
+])
+def test_status_1_outside_powershell_changes_nothing(command):
+    assert _classify((command, "failed", 1, ANSWERED[3]))["subtype"] != "operator_question_settled"
+    reply = command.replace("relay operator-answer", "reply")
+    assert _classify((reply, "failed", 1, UNKNOWN_NUMBER[3])).get("refusal") is None
