@@ -228,6 +228,10 @@ class DriveOutcome:
     # too, with no window and no reset; ``limit_detail`` is the closed detail word health already
     # records for that cause, or None when the closed vocabulary has no fitting one.
     limit_detail: str | None = None
+    # #1257: a reply, send or escalate the CLI refused for a known mistake before writing anything, as wrap's drive
+    # read it from the command's real exit status and output ({"command": verb, "kind": kind}); None for any other
+    # failure. Never parsed back out of ``summary``, whose text the output can imitate.
+    bus_refusal: dict | None = None
 
 
 def _as_outcome(ret: object) -> DriveOutcome:
@@ -803,6 +807,15 @@ def _disposal_report(
     return ("completed" if counted else "outcome_unknown"), facts
 
 
+def _refused_write(outcome: DriveOutcome) -> dict | None:
+    """A bus write this turn really attempted and that the CLI refused for a known mistake before writing anything
+    (#1257), for the next turn's prompt: its verb and that mistake's kind, as wrap's drive found them. Any other
+    failure, also an unknown one of a bus write, gives None."""
+    if not (outcome.bus_action_attempted and outcome.bus_action_infra):
+        return None
+    return outcome.bus_refusal if isinstance(outcome.bus_refusal, dict) else None
+
+
 def run_loop(store, agent: str, drive: Callable[[dict], object], *,
              idle_interval: float = 0.3, max_idle_interval: float = 2.0,
              heartbeat_interval: float = HEARTBEAT_INTERVAL_SECONDS,
@@ -896,12 +909,14 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
     gets ``{"phase", "lock", "lock_file", "attempts"}`` ONCE per episode that reaches
     LOCK_CONTENTION_DIAGNOSTIC_AFTER_ATTEMPTS (the durable diagnostic).
 
-    ``usage_limit_park`` (CONTINUOUS, legacy path only): stop retrying at a provider usage
-    limit. A turn the drive PROVES ended on a Claude usage limit (``DriveOutcome.limit_fact``)
-    parks its message instead of retrying: no retry, the message kept at the head, the seat
-    alive and saying so. It tries once each time the wrapper is started again and once at
-    the reset time Claude states (plus a margin). None reads ``AGENTTALK_STOP_RETRIES_AT_LIMIT``
-    once (on unless ``0``); False restores the retry behaviour exactly."""
+    ``usage_limit_park`` (CONTINUOUS; the legacy path and, since #1258, a checked question's turn):
+    stop retrying at a provider usage limit. A turn the drive PROVES ended on a Claude usage limit
+    (``DriveOutcome.limit_fact``) parks its message instead of retrying: no retry, the message kept
+    at the head, the seat alive and saying so. It tries once each time the wrapper is started again
+    and once at the reset time Claude states (plus a margin). A checked question's turn that met the
+    limit unused is first set back to its reservation, so the wait spends no paid turn. None reads
+    ``AGENTTALK_STOP_RETRIES_AT_LIMIT`` once (on unless ``0``); False restores the retry behaviour
+    exactly."""
     stamp = heartbeat if heartbeat is not None else (lambda: store.write_heartbeat(agent))
     gate_generation = getattr(commit_gate, "fence", None)
     wait_token = (
@@ -1532,6 +1547,78 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         sleep(fail_sleep)
         fail_sleep = min(max_idle_interval, fail_sleep * 2.0)
 
+    # #1258: a wait that could not be saved (the helper file was held, or holds no record of the turn), kept for
+    # this run only. The helper file serves the waiting; it never decides whether a question gets its turn.
+    unsaved_waits: dict[str, dict] = {}
+
+    def _save_limit_wait(record: dict, outcome: DriveOutcome) -> None:
+        """Save the wait a turn's provider limit starts (no failure counter moves), then hold the head."""
+        head_id = record.get("id")
+        at, now_e = now_iso(), _now_epoch()
+        usage = {"generation": park_generation, "window": str(outcome.limit_window or ""),
+                 "provider": outcome.limit_provider, "now_epoch": now_e,
+                 "reset_epoch": usage_park.usable_reset(outcome.limit_reset_epoch, now_e)}
+        cool = {"generation": park_generation, "kind": outcome.limit_fact, "detail": outcome.limit_detail,
+                "now_epoch": now_e}
+        is_usage = outcome.limit_fact == usage_park.FACT_USAGE_LIMIT
+        try:
+            rec = store.record_attempt_result(
+                agent, head_id, failure_class=CLASS_USAGE_LIMIT if is_usage else outcome.failure_class,
+                summary=outcome.summary, at=at, **({"usage_limit": usage} if is_usage else {"cooldown": cool}))
+        except OSError:
+            rec = None
+        if rec is None:   # the same wait, in memory: a restart then costs one early try at most
+            rec = {}
+            if is_usage:
+                usage_park.apply_limit_result(rec, at=at, **usage)
+            else:
+                usage_park.apply_cooldown_result(rec, at=at, **cool)
+            unsaved_waits[head_id] = rec
+        else:
+            unsaved_waits.pop(head_id, None)
+        _park_usage_limit(record, rec, idle=True)
+
+    def _usage_wait(record: dict) -> tuple[bool, dict | None]:
+        """The saved wait of this head: (True, None) when it held the head for this poll, else (False, the probe
+        this attempt is, or None). Used before every turn, also a checked question's (#1258)."""
+        # A stale in_progress on this head means the process crashed mid-turn last run ->
+        # reconcile it as an AMBIGUOUS crash_mid_turn failure (unobserved cause, NOT poison),
+        # which also RESETS the consecutive poison run (codex ruling). The write-ahead
+        # attempts_started already counted the crashed attempt toward the K_escalate ceiling.
+        head_id = record.get("id")
+        rec = unsaved_waits.get(head_id)
+        if rec is None:
+            store.reconcile_crash_in_progress(agent, head_id, at=now_iso())
+            rec = store.attempt_record(agent, head_id) or {}
+        if rec.get("park_state") in usage_park.PARK_STATES and not usage_limit_park:
+            # Stopping retries is switched off but this head carries a park: drive it as
+            # before. The park closes, its time is kept out of every disposal decision.
+            store.close_usage_park(agent, head_id, at=now_iso())
+        elif usage_limit_park and usage_park.is_parked(rec):
+            now_e = _now_epoch()
+            cooling = usage_park.is_cooldown(rec)
+            if cooling:
+                # ONE validated clock for every decision about a cool-down head in this poll: the reading
+                # itself when a wake built from it is displayable, else the real time (the fallback the
+                # arming function uses). A wake armed from the real time is then never compared with
+                # the rejected reading, which would call it overdue at once.
+                now_e = usage_park.cooldown_clock(now_e)
+                # The saved time wins over a restart for a cool-down. A wake that cannot be trusted
+                # (absent, invalid, already used, or beyond any wake the schedule arms) is armed
+                # again here, at its current step, and the head is NOT probed at once.
+                rec = store.rearm_cooldown_wake(agent, head_id, now_epoch=now_e) or rec
+            wake_is_due = usage_park.wake_due(rec, now_e)
+            if (cooling or rec.get("parked_generation") == park_generation) and not wake_is_due:
+                _park_usage_limit(record, rec, idle=False)
+                return True, None
+            # One probe: the wrapper was started again, or the stated wake time came. One
+            # attempt consumes both triggers; it is written ahead with the attempt start.
+            unsaved_waits.pop(head_id, None)
+            return False, {"generation": park_generation,
+                           "consumed_wake": usage_park.whole_seconds(rec.get("wake_epoch"))
+                           if wake_is_due else None}
+        return False, None
+
     _drop_marker()                          # a marker from an earlier run is rewritten if still true
 
     def _park_config_blocked(record: dict, *, reason_code: str = "config_blocked") -> None:
@@ -1756,7 +1843,8 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         # #488: a release behind a HELD head is looked for here, before the admission gate's early waiting
         # branches (which `continue` before the park decisions below), before any re-probe and before any drive:
         # between turns, and no turn is started after the stand-down is accepted.
-        if (_head_is_held(record, store.attempt_record(agent, record.get("id")) or {})
+        held_rec = unsaved_waits.get(record.get("id")) or store.attempt_record(agent, record.get("id")) or {}
+        if (_head_is_held(record, held_rec)
                 and _stand_down_behind_held_head(record)):
             return turns
 
@@ -1930,6 +2018,9 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                         fail_sleep = min(max_idle_interval, fail_sleep * 2.0)
                     continue
 
+                held, usage_probe = _usage_wait(record)    # #1258: the saved wait holds a checked question too
+                if held:
+                    continue
                 purpose = admitted_gate.next_dispatch_purpose(key)
                 if purpose is None:
                     if admitted_gate.dispatch_exhausted(key):
@@ -1979,26 +2070,54 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 # interruption accounting deliberately not wired for admitted
                 # dispatches - commit-gate integration is the #201 PR-2 work; see
                 # connector P1 2026-08-25
+                try:
+                    store.record_attempt_start(agent, record, attempt_id=uuid.uuid4().hex[:12], at=now_iso(),
+                                               **({} if usage_probe is None else {"usage_probe": usage_probe}))
+                except OSError:  # nosec B110 - #1258: the turn starts anyway, as on main (the file serves the wait)
+                    pass
+                if usage_probe is not None:
+                    _drop_marker()
                 outcome = _as_outcome(drive(dispatch_record))
                 action_infra = (
                     outcome.bus_action_infra or outcome.failure_class == CLASS_INFRA
                 )
                 resolution = settled_gate.resolve(record)
                 post_budget_composing = resolution.reason == "post_budget_composing"
+                # #1258: the provider's usage limit or Codex's limit sentence (an overload stays with #1260).
+                limit = (usage_limit_park and outcome.failure_class == CLASS_INFRA and not outcome.interrupted
+                         and outcome.limit_fact in (usage_park.FACT_USAGE_LIMIT, usage_park.FACT_THROTTLED))
+                waits = (limit and resolution.state == ResolverState.OWED_UNSATISFIED
+                         and not post_budget_composing)
+                # An unused turn is set back FIRST, then the wait is saved: a crash between the two costs one early try.
+                attempted = outcome.bus_action_attempted
+                if waits and settled_gate.release_unused_dispatch(permit, action_attempted=attempted):
+                    _save_limit_wait(record, outcome)
+                    continue
                 action_rejected = outcome.bus_action_rejected or (
                     resolution.state == ResolverState.OWED_UNSATISFIED
                     and outcome.bus_action_attempted
                     and not action_infra
                 )
-                settled_gate.mark_dispatch_result(
+                pre_write = settled_gate.mark_dispatch_result(
                     permit,
                     action_attempted=outcome.bus_action_attempted,
                     action_rejected=action_rejected,
                     action_infra=action_infra,
+                    refused=_refused_write(outcome) if action_infra else None,
                 )
+                # #1257: a bus write refused before it saved anything has no operation to retry; it is an ordinary
+                # failed turn, bounded below like any other.
+                retry_capture = action_infra and not pre_write
+                if limit and settled_gate.captured_operation(key) is None and settled_gate.nothing_saved(permit):
+                    retry_capture = False           # proof that nothing was saved: there is no operation to retry
+                    if waits and not settled_gate.dispatch_exhausted(key):
+                        _save_limit_wait(record, outcome)    # a used turn counts; the next turn waits
+                        continue
+                store.clear_attempt(agent, record.get("id"))
                 if post_budget_composing:
                     resolution = settled_gate.resolve(record)
                     action_infra = settled_gate.captured_operation(key) is not None
+                    retry_capture = action_infra
                 if (
                     resolution.state == ResolverState.OWED_UNSATISFIED
                     and outcome.bus_action_attempted
@@ -2039,7 +2158,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                     sleep(fail_sleep)
                     fail_sleep = min(max_idle_interval, fail_sleep * 2.0)
                     continue
-                if action_infra:
+                if retry_capture:
                     may_retry = settled_gate.record_retry_barrier(
                         key,
                         category="operation_infra",
@@ -2137,7 +2256,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                                 finalized=exhausted_after_drive,
                             )
                         continue
-                if settled_gate.dispatch_exhausted(key) and not action_infra:
+                if settled_gate.dispatch_exhausted(key) and not retry_capture:
                     _guard_advance()
                     failed_after_drive = settled_gate.fail_delivery_or_block(
                         record,
@@ -2247,40 +2366,10 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         # re-probe.
         reprobe_generation_consumed: str | None = None
         head_id = record.get("id")
-        # A stale in_progress on this head means the process crashed mid-turn last run ->
-        # reconcile it as an AMBIGUOUS crash_mid_turn failure (unobserved cause, NOT poison),
-        # which also RESETS the consecutive poison run (codex ruling). The write-ahead
-        # attempts_started already counted the crashed attempt toward the K_escalate ceiling.
-        store.reconcile_crash_in_progress(agent, head_id, at=now_iso())
+        held, usage_probe = _usage_wait(record)
+        if held:
+            continue
         rec = store.attempt_record(agent, head_id) or {}
-        usage_probe: dict | None = None
-        if rec.get("park_state") in usage_park.PARK_STATES and not usage_limit_park:
-            # Stopping retries is switched off but this head carries a park: drive it as
-            # before. The park closes, its time is kept out of every disposal decision.
-            store.close_usage_park(agent, head_id, at=now_iso())
-            rec = store.attempt_record(agent, head_id) or {}
-        elif usage_limit_park and usage_park.is_parked(rec):
-            now_e = _now_epoch()
-            cooling = usage_park.is_cooldown(rec)
-            if cooling:
-                # ONE validated clock for every decision about a cool-down head in this poll: the reading
-                # itself when a wake built from it is displayable, else the real time (the fallback the
-                # arming function uses). A wake armed from the real time is then never compared with
-                # the rejected reading, which would call it overdue at once.
-                now_e = usage_park.cooldown_clock(now_e)
-                # The saved time wins over a restart for a cool-down. A wake that cannot be trusted
-                # (absent, invalid, already used, or beyond any wake the schedule arms) is armed
-                # again here, at its current step, and the head is NOT probed at once.
-                rec = store.rearm_cooldown_wake(agent, head_id, now_epoch=now_e) or rec
-            wake_is_due = usage_park.wake_due(rec, now_e)
-            if (cooling or rec.get("parked_generation") == park_generation) and not wake_is_due:
-                _park_usage_limit(record, rec, idle=False)
-                continue
-            # One probe: the wrapper was started again, or the stated wake time came. One
-            # attempt consumes both triggers; it is written ahead with the attempt start.
-            usage_probe = {"generation": park_generation,
-                           "consumed_wake": usage_park.whole_seconds(rec.get("wake_epoch"))
-                           if wake_is_due else None}
         if rec.get("last_failure_class") == CLASS_CONFIG_BLOCKED:
             if isinstance(head_id, str):
                 config_blocked_ids.add(head_id)
@@ -2657,14 +2746,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             # result, in this invocation's own stream). Park the head: record the result
             # (no failure counter moves), then hold it. A stated reset only becomes a wake
             # when it lies in the future and at most 8 days ahead by THIS loop's clock.
-            store.record_attempt_result(
-                agent, head_id, failure_class=CLASS_USAGE_LIMIT, summary=outcome.summary,
-                at=now_iso(),
-                usage_limit={"generation": park_generation, "window": outcome.limit_window,
-                             "provider": outcome.limit_provider, "now_epoch": _now_epoch(),
-                             "reset_epoch": usage_park.usable_reset(outcome.limit_reset_epoch,
-                                                                    _now_epoch())})
-            _park_usage_limit(record, store.attempt_record(agent, head_id) or {}, idle=True)
+            _save_limit_wait(record, outcome)
             continue
         quick_overload = False
         if (usage_limit_park and outcome.limit_fact in usage_park.COOLDOWN_FACTS
@@ -2677,12 +2759,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             quick_overload = (outcome.limit_fact == usage_park.FACT_OVERLOADED and usage_probe is None
                               and usage_park.soft_run(before) + 1 <= usage_park.OVERLOAD_QUICK_RETRIES)
             if not quick_overload:
-                store.record_attempt_result(
-                    agent, head_id, failure_class=outcome.failure_class, summary=outcome.summary,
-                    at=now_iso(),
-                    cooldown={"generation": park_generation, "kind": outcome.limit_fact,
-                              "detail": outcome.limit_detail, "now_epoch": _now_epoch()})
-                _park_usage_limit(record, store.attempt_record(agent, head_id) or {}, idle=True)
+                _save_limit_wait(record, outcome)
                 continue
         # #205: a run of never-started results on the same head is a deterministic
         # launch/config denial, not an ambiguous hiccup - PROVIDED it is actually
@@ -3143,6 +3220,7 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
                     action_attempted=outcome.bus_action_attempted,
                     action_rejected=action_rejected,
                     action_infra=action_infra,
+                    refused=_refused_write(outcome) if action_infra else None,
                 )
                 if post_budget_composing:
                     resolved = commit_gate.resolve(record)

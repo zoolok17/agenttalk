@@ -172,7 +172,7 @@
   var freshFeedIds = {};              // msg id -> true (animate-in one cycle)
   var seenFeedIds = {};               // msg id -> true (to detect fresh)
   var actionSession = { enabled: false, token: null, pending: false, error: '' };
-  var queuedAnswers = {};             // to_request -> true (optimistic queued marker)
+  var queuedAnswers = {};             // question id -> queued intent id
   var composerState = {
     mode: 'send',
     target: '',
@@ -182,7 +182,10 @@
     subject: '',
     body: '',
   };
-  var answerComposerState = {};       // to_request -> body text
+  var answerComposerState = {};       // question id -> body text
+  var answerDraftRequests = {};       // question id -> request id
+  var answerPrompts = {};             // question id -> displayed text
+  var answerErrors = {};              // question id -> refusal text
   var leadChatComposerState = { body: '' };
   var secondaryOpen = {};             // disclosure choices survive data re-renders
   var archivedState = {
@@ -979,6 +982,10 @@
     composerState.subject = '';
     composerState.body = '';
     answerComposerState = {};
+    answerDraftRequests = {};
+    answerPrompts = {};
+    answerErrors = {};
+    answerDiscardAsked = {};
     leadChatComposerState.body = '';
   }
   function applyProjectSelection(projectId, historyMode) {
@@ -2374,6 +2381,7 @@
       for (var i = 0; i < items.length; i++) list.appendChild(attentionCard(items[i]));
       wrap.appendChild(list);
     }
+    answerOrphans(wrap, items);
     main.appendChild(wrap);
   }
 
@@ -2524,9 +2532,103 @@
     return card;
   }
 
+  function answerDraftNotice(box, requestId, questionId) {
+    Object.keys(answerComposerState).forEach(function (oldId) {
+      if (oldId < questionId && answerDraftRequests[oldId] === requestId && answerComposerState[oldId] &&
+          !answerQuestionOpen(oldId)) {
+        if (answerErrors[oldId]) box.appendChild(el('div', 'tc-attn-detail', answerErrors[oldId]));
+        box.appendChild(el('div', 'tc-attn-detail', 'Written for an earlier question (copy or discard): ' + answerComposerState[oldId]));
+        answerDiscardButton(box, oldId);
+      }
+    });
+  }
+
+  // #1256: a draft is "earlier" only when its question is open in neither feed that can hold it, the Attention queue
+  // and the Lead chat's decisions, and BOTH are complete: loaded, and the Attention queue without errors, the Lead
+  // chat without a failed read (its "lead_unavailable" only says the lead is offline; its decisions were read). A
+  // missing card in this view is no proof. While a feed is unknown the draft counts as open: it is kept on its own
+  // card and never offered for discarding.
+  function answerQuestionOpen(questionId) {
+    var attention = attentionData && isArray(attentionData.items) &&
+      !(isArray(attentionData.errors) && attentionData.errors.length) ? attentionData.items : null;
+    var decisions = leadChatData && isArray(leadChatData.pending_decisions) &&
+      (!leadChatData.error || leadChatData.error === 'lead_unavailable') ? leadChatData.pending_decisions : null;
+    if (!attention || !decisions) return true;
+    return attention.some(function (item) { return (item.answer_escalation || {}).question_id === questionId; }) ||
+      decisions.some(function (item) { return item.question_id === questionId; });
+  }
+
+  function answerOrphans(box, items) {
+    ((intentsData && intentsData.items) || []).forEach(function (intent) {
+      if (typeof intent.unsent_answer !== 'string') return;
+      var refused = el('div', 'tc-attn-card');
+      refused.appendChild(el('div', 'tc-attn-title', 'Answer not sent; answer again'));
+      refused.appendChild(el('div', 'tc-attn-detail', intent.unsent_answer));
+      box.appendChild(refused);
+    });
+    Object.keys(answerDraftRequests).forEach(function (oldId) {
+      var requestId = answerDraftRequests[oldId];
+      var visible = items.some(function (item) {
+        var action = item.answer_escalation || item;
+        var id = action.question_id || '';
+        return (action.to_request || action.request_id) === requestId && (id === oldId || id > oldId);
+      });
+      if (visible || !answerComposerState[oldId] || answerQuestionOpen(oldId)) return;
+      var orphan = el('div', 'tc-attn-card');
+      orphan.appendChild(el('div', 'tc-attn-title', 'Written for an earlier question'));
+      if (answerPrompts[oldId]) orphan.appendChild(el('div', 'tc-attn-question-text', answerPrompts[oldId]));
+      orphan.appendChild(el('div', 'tc-attn-detail', answerComposerState[oldId]));
+      if (answerErrors[oldId]) orphan.appendChild(el('div', 'tc-attn-detail', answerErrors[oldId]));
+      answerDiscardButton(orphan, oldId);
+      box.appendChild(orphan);
+    });
+  }
+
+  // #1256: a card missing from both lists is no proof that its question is closed (the card was put off, another
+  // agent became the operator's contact). The text stays shown for copying, and the first Discard only asks again.
+  var answerDiscardAsked = {};        // question id -> the page asked once more
+  function answerDiscardButton(box, oldId) {
+    if (!answerDiscardAsked[oldId]) {
+      var discard = el('button', 'tc-btn', 'Discard earlier draft');
+      on(discard, 'click', function () { answerDiscardAsked[oldId] = true; renderActiveView(); });
+      box.appendChild(discard);
+      return;
+    }
+    box.appendChild(el('div', 'tc-attn-detail', 'This question may still be open. Discard the text?'));
+    var yes = el('button', 'tc-btn', 'Discard the text');
+    on(yes, 'click', function () {
+      delete answerComposerState[oldId]; delete answerDraftRequests[oldId];
+      delete answerPrompts[oldId]; delete answerErrors[oldId]; delete answerDiscardAsked[oldId];
+      renderActiveView();
+    });
+    var keep = el('button', 'tc-btn', 'Keep it');
+    on(keep, 'click', function () { delete answerDiscardAsked[oldId]; renderActiveView(); });
+    box.appendChild(yes);
+    box.appendChild(keep);
+  }
+
+  function answerQueueError(questionId) {
+    var id = queuedAnswers[questionId];
+    var items = (intentsData && intentsData.items) || [];
+    for (var i = 0; i < items.length; i++) {
+      if (id && items[i].intent_id === id && (items[i].state === 'denied' || items[i].state === 'failed')) {
+        delete queuedAnswers[questionId];
+        answerErrors[questionId] = items[i].error || 'This question changed; refresh the card.';
+      } else if (id && items[i].intent_id === id && items[i].state === 'applied') {
+        delete queuedAnswers[questionId];
+        delete answerComposerState[questionId];
+        delete answerDraftRequests[questionId];
+        delete answerPrompts[questionId];
+        delete answerErrors[questionId];
+      }
+    }
+    return answerErrors[questionId] || '';
+  }
+
   function attentionAnswerComposer(item) {
     var action = item.answer_escalation || {};
     var toRequest = action.to_request || '';
+    var questionId = action.question_id || '';
     var box = el('div', 'tc-attn-answer');
     var meta = el('div', 'tc-attn-answer-meta');
     var requester = action.requester || '';
@@ -2549,29 +2651,32 @@
       box.appendChild(optWrap);
     }
     var form = el('div', 'tc-attn-answer-form');
+    answerDraftNotice(form, toRequest, questionId);
+    var error = answerQueueError(questionId);
+    if (error) form.appendChild(el('div', 'tc-attn-detail', error));
     var textarea = document.createElement('textarea');
     textarea.rows = 3;
     textarea.placeholder = 'Write the operator answer';
-    var send = el('button', 'tc-btn tc-btn-primary', queuedAnswers[toRequest] ? 'Queued' : 'Queue answer');
-    if (toRequest && Object.prototype.hasOwnProperty.call(answerComposerState, toRequest)) {
-      textarea.value = answerComposerState[toRequest];
+    var send = el('button', 'tc-btn tc-btn-primary', queuedAnswers[questionId] ? 'Queued' : 'Queue answer');
+    if (questionId && Object.prototype.hasOwnProperty.call(answerComposerState, questionId)) {
+      textarea.value = answerComposerState[questionId];
     }
     function updateAnswerButton() {
-      send.disabled = !toRequest || queuedAnswers[toRequest] || actionSession.pending || !textarea.value.trim();
+      send.disabled = !toRequest || !questionId || !item.prompt_excerpt || queuedAnswers[questionId] || actionSession.pending || !textarea.value.trim();
     }
     on(textarea, 'input', function () {
-      if (toRequest) answerComposerState[toRequest] = textarea.value;
+      if (questionId) { answerComposerState[questionId] = textarea.value; answerDraftRequests[questionId] = toRequest; answerPrompts[questionId] = item.prompt_excerpt; }
       updateAnswerButton();
     });
     on(send, 'click', function () {
       var body = textarea.value.trim();
-      if (!body || !toRequest) return;
-      postIntent({ kind: 'answer_escalation', payload: { to_request: toRequest, body: body } },
-        false, function () {
-          queuedAnswers[toRequest] = true;
-          delete answerComposerState[toRequest];
+      if (!body || !toRequest || !questionId || !item.prompt_excerpt) return;
+      postIntent({ kind: 'answer_escalation', payload: { to_request: toRequest, question_id: questionId, body: body } },
+        false, function (response) {
+          queuedAnswers[questionId] = response && response.intent_id || true;
+          delete answerErrors[questionId];
           fetchAttention();
-        });
+        }, function (message) { answerErrors[questionId] = message; });
       send.disabled = true;
     });
     updateAnswerButton();
@@ -3240,6 +3345,7 @@
       for (var i = 0; i < items.length; i++) list.appendChild(leadChatDecision(items[i]));
       card.appendChild(list);
     }
+    answerOrphans(card, items);
     return card;
   }
 
@@ -3252,6 +3358,7 @@
     top.appendChild(ageEl('tc-attn-age', item, { suffix: ' ago' }));
     box.appendChild(top);
     box.appendChild(el('div', 'tc-attn-title', item.decision || item.subject || 'Decision needed'));
+    if (item.prompt_excerpt) box.appendChild(el('div', 'tc-attn-question-text', item.prompt_excerpt));
     if (item.recommendation) {
       box.appendChild(el('div', 'tc-attn-detail', item.recommendation));
     }
@@ -3261,7 +3368,11 @@
 
   function leadChatDecisionForm(item) {
     var toRequest = item.request_id || '';
+    var questionId = item.question_id || '';
     var form = el('div', 'tc-lead-decision-form');
+    answerDraftNotice(form, toRequest, questionId);
+    var error = answerQueueError(questionId);
+    if (error) form.appendChild(el('div', 'tc-attn-detail', error));
     var opts = isArray(item.options) ? item.options : [];
     if (opts.length) {
       var optWrap = el('div', 'tc-attn-options');
@@ -3269,7 +3380,9 @@
         (function (label) {
           var b = el('button', 'tc-btn', label);
           on(b, 'click', function () {
-            answerComposerState[toRequest] = label;
+            answerComposerState[questionId] = label;
+            answerDraftRequests[questionId] = toRequest;
+            answerPrompts[questionId] = item.prompt_excerpt;
             renderActiveView();
           });
           optWrap.appendChild(b);
@@ -3280,28 +3393,30 @@
     var textarea = document.createElement('textarea');
     textarea.rows = 3;
     textarea.placeholder = 'Answer the lead';
-    if (toRequest && Object.prototype.hasOwnProperty.call(answerComposerState, toRequest)) {
-      textarea.value = answerComposerState[toRequest];
+    if (questionId && Object.prototype.hasOwnProperty.call(answerComposerState, questionId)) {
+      textarea.value = answerComposerState[questionId];
     }
     var send = el('button', 'tc-btn tc-btn-primary',
-      queuedAnswers[toRequest] ? 'Queued' : 'Queue answer');
+      queuedAnswers[questionId] ? 'Queued' : 'Queue answer');
     function updateAnswerButton() {
       send.disabled = !actionSession.enabled || actionSession.pending
-        || queuedAnswers[toRequest] || !toRequest || !textarea.value.trim();
+        || queuedAnswers[questionId] || !toRequest || !questionId || !item.prompt_excerpt || !textarea.value.trim();
     }
     on(textarea, 'input', function () {
-      if (toRequest) answerComposerState[toRequest] = textarea.value;
+      if (questionId) { answerComposerState[questionId] = textarea.value; answerDraftRequests[questionId] = toRequest; answerPrompts[questionId] = item.prompt_excerpt; }
       updateAnswerButton();
     });
     on(send, 'click', function () {
       var body = textarea.value.trim();
-      if (!body || !toRequest) return;
-      postLeadChat({ to_request: toRequest, body: body }, false, function () {
-        queuedAnswers[toRequest] = true;
-        delete answerComposerState[toRequest];
+      if (!body || !toRequest || !questionId || !item.prompt_excerpt) return;
+      postLeadChat({ to_request: toRequest, question_id: questionId, body: body }, false, function () {
+        delete answerComposerState[questionId];
+        delete answerDraftRequests[questionId];
+        delete answerPrompts[questionId];
+        delete answerErrors[questionId];
         fetchLeadChat();
         fetchAttention();
-      });
+      }, function (message) { answerErrors[questionId] = message; });
       send.disabled = true;
     });
     updateAnswerButton();
@@ -3331,6 +3446,10 @@
       row.appendChild(el('span', 'tc-intent-id', it.intent_id || ''));
       if (it.queued_stale) row.appendChild(el('span', 'tc-chip status-stuck_suspected', 'stale'));
       if (it.code) row.appendChild(el('span', 'tc-intent-code', it.code));
+      if (typeof it.unsent_answer === 'string') {
+        row.appendChild(el('div', 'tc-attn-detail', 'Answer not sent; answer again:'));
+        row.appendChild(el('div', 'tc-attn-detail', it.unsent_answer));
+      }
       list.appendChild(row);
     }
     card.appendChild(list);
@@ -4559,9 +4678,19 @@
     }).then(function (data) {
       if (intentsPending === requestKey) intentsPending = null;
       if (!data || !rootPayloadMatches(data, projectId, generation)) return;
+      var previousIntents = intentsSignature();
       stampAuxPayload(data);
       intentsData = data;
       refreshIntentsCard();
+      if (state.view === 'attention' && previousIntents !== intentsSignature() &&
+          (data.items || []).some(function (item) { return typeof item.unsent_answer === 'string'; })) {
+        renderActiveViewFromPoll();
+      }
+      var deniedAnswer = false;
+      Object.keys(queuedAnswers).forEach(function (questionId) {
+        if (answerQueueError(questionId)) deniedAnswer = true;
+      });
+      if (deniedAnswer && (state.view === 'attention' || state.view === 'lead-chat')) renderActiveView();
     }).catch(function () {
       if (intentsPending === requestKey) intentsPending = null;
     });
@@ -4585,7 +4714,7 @@
     old.parentNode.replaceChild(intentSummaryStrip(), old);
   }
 
-  function postIntent(envelope, retried, onQueued) {
+  function postIntent(envelope, retried, onQueued, onRejected) {
     if (!actionSession.enabled || !actionSession.token || actionSession.pending) return;
     var projectId = currentRootId();
     var generation = rootGeneration;
@@ -4606,11 +4735,12 @@
       if (projectId !== currentRootId() || generation !== rootGeneration) return;
       actionSession.pending = false;
       if (res.status === 403 && res.data && res.data.error === 'bad_csrf' && !retried) {
-        fetchSession(function () { postIntent(envelope, true, onQueued); });
+        fetchSession(function () { postIntent(envelope, true, onQueued, onRejected); });
         return;
       }
       if (!res.ok) {
         actionSession.error = (res.data && (res.data.detail || res.data.error)) || 'intent rejected';
+        if (onRejected) onRejected(actionSession.error);
       } else {
         if (!rootPayloadMatches(res.data, projectId, generation)) {
           actionSession.error = 'project response mismatch';
@@ -4633,7 +4763,7 @@
     });
   }
 
-  function postLeadChat(payload, retried, onQueued) {
+  function postLeadChat(payload, retried, onQueued, onRejected) {
     if (!actionSession.enabled || !actionSession.token || actionSession.pending) return;
     var projectId = currentRootId();
     var generation = rootGeneration;
@@ -4654,12 +4784,13 @@
       if (projectId !== currentRootId() || generation !== rootGeneration) return;
       actionSession.pending = false;
       if (res.status === 403 && res.data && res.data.error === 'bad_csrf' && !retried) {
-        fetchSession(function () { postLeadChat(payload, true, onQueued); });
+        fetchSession(function () { postLeadChat(payload, true, onQueued, onRejected); });
         return;
       }
       if (!res.ok) {
         actionSession.error = (res.data && (res.data.detail || res.data.error))
           || 'lead chat rejected';
+        if (onRejected) onRejected(actionSession.error);
       } else {
         if (!rootPayloadMatches(res.data, projectId, generation)) {
           actionSession.error = 'project response mismatch';

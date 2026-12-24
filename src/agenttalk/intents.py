@@ -138,7 +138,7 @@ def validate_intent(kind: object, payload: object) -> list[str]:
     elif kind == "broadcast":
         allowed = {"audience", "subject", "body", "message_kind"}
     elif kind == "answer_escalation":
-        allowed = {"to_request", "body"}
+        allowed = {"to_request", "body", "question_id"}
     else:  # lead_chat_send
         allowed = {"body"}
     for k in payload:
@@ -175,6 +175,8 @@ def validate_intent(kind: object, payload: object) -> list[str]:
             errors.append("field 'status' is only valid with "
                           "reply_kind='proposal-response'")
     if kind == "answer_escalation":
+        if "question_id" in payload:
+            _str_field(payload, "question_id", required=True, max_len=256, errors=errors)
         to_request = _str_field(
             payload, "to_request", required=True, max_len=256, errors=errors)
         if to_request and not _safe_prefixed_id(to_request, "esc-"):
@@ -475,6 +477,7 @@ def _mint_stable_meta(store: Store, semantic: dict) -> dict:
             "request_id": payload.get("to_request") or "",
             "operator_answer": "true",
             "operator_origin": semantic.get("actor") or "",
+            **({"in_reply_to": payload["question_id"]} if payload.get("question_id") else {}),
         }
     if shape == "lead_chat":
         operator = semantic.get("operator_identity") or ""
@@ -533,6 +536,8 @@ def _stable_meta_error(store: Store | None, semantic: dict, meta: object) -> str
         allowed = {"request_id", "status"}
     elif shape == "operator_answer":
         allowed = {"request_id", "operator_answer", "operator_origin"}
+        if payload.get("question_id"):
+            allowed.add("in_reply_to")
     elif shape == "lead_chat":
         allowed = {
             "request_id", "lead_chat", "operator_identity",
@@ -589,6 +594,8 @@ def _stable_meta_error(store: Store | None, semantic: dict, meta: object) -> str
             return "operator_answer must be the string 'true'"
         if meta.get("operator_origin") != semantic.get("actor"):
             return "operator_origin does not match the frozen actor"
+        if meta.get("in_reply_to") != payload.get("question_id"):
+            return "operator-answer question does not match the frozen plan"
         return None
     if shape == "lead_chat":
         if not _safe_prefixed_id(meta.get("request_id"), "lc-"):
@@ -935,6 +942,11 @@ def _drain_answer_escalation(store: Store, rec: dict) -> str:
             f"resolved actor {actor!r} differs from the frozen plan's "
             f"{frozen_actor!r}; requeue a fresh intent",
         )
+    origin = rec.get("origin")
+    if (isinstance(origin, dict) and origin.get("source") in ("web-console", "web-lead-chat")
+            and not (rec.get("payload") or {}).get("question_id")):
+        return _deny_intent(store, iid, "question_required",
+                            "This answer has no question ID; refresh the card and answer again.")
     if lead_chat_origin:
         if current_lead is None:
             return _deny_intent(
@@ -990,6 +1002,7 @@ def _drain_answer_escalation(store: Store, rec: dict) -> str:
     result = store.send_operator_answer_atomic(
         actor=actor,
         request_id=(rec.get("payload") or {}).get("to_request") or "",
+        question_id=(rec.get("payload") or {}).get("question_id"),
         body=delivery.get("body") or "",
         subject=delivery.get("subject") or "",
         extra_meta=meta,

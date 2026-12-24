@@ -1525,6 +1525,7 @@ def _compute_keep_floor(store: Store, cfg: dict, *, keep_count: int,
         retired = set(store.retired_agents())
         withdrawn = {rid for rid, group in groups.items() if any(m.kind == "rescind" for m in group)}
         protected: set[str] = set()
+        protected.update(t.request_id for t in th.pending_operator_questions(store, msgs, now=now))
         for a in active:
             for t in th.derive_threads(msgs, agent=a, cursor=store.cursor(a),
                                        now=now, closed_rids=_closed_rids(store, a),
@@ -10619,18 +10620,7 @@ def _needs_operator_items(store: Store, for_agent: str, now) -> list[dict]:
     with wrapper dead-letter/config-blocked twins coalesced (reviewer-2 F6). Requires a
     resolved for-agent (the caller guards None)."""
     from agenttalk import attention as A
-    msgs = store.valid_messages()
-    opener_meta: dict[tuple[str, str], dict] = {}
-    for m in msgs:
-        rid = (m.meta or {}).get("request_id")
-        if rid and (m.meta or {}).get("needs_operator") == "true" and (rid, m.sender) not in opener_meta:
-            opener_meta[rid, m.sender] = m.meta or {}  # per asker, as the rows are (#1122)
-    rows = th.pending_operator_questions(store, msgs, for_agent=for_agent, now=now)
-    pending = [{"request_id": t.request_id, "subject": t.subject,
-                "original_recipient": t.opener_recipient,
-                "sender": t.opener_sender,
-                "age_seconds": t.age_seconds, "meta": opener_meta.get((t.request_id, t.opener_sender), {})}
-               for t in rows]
+    pending = A.operator_question_rows(store, store.valid_messages(), for_agent, now)
     return A.needs_operator_items(pending)
 
 
@@ -11118,7 +11108,7 @@ def _relay_operator_answer(store, sender: str, roster: list, args) -> int:
         meta.pop(k, None)                            # SCRUB: handler-authoritative audit meta
     result = store.send_operator_answer_atomic(
         actor=sender, request_id=rid, body=body,
-        subject=args.subject, extra_meta=meta, to_id=args.to_id)
+        subject=args.subject, extra_meta=meta, to_id=args.to_id, question_id=args.to_id)
     if not result.ok:
         code = result.denial_code or "denied"
         if code == "not_found":
@@ -11142,6 +11132,8 @@ def _relay_operator_answer(store, sender: str, roster: list, args) -> int:
         elif code == "operator_answer_send_rejected":
             sys.stderr.write(f"agenttalk relay operator-answer: send rejected ({result.detail}); "
                              "no answer was sent.\n")
+        elif code == "operator_question_changed":
+            sys.stderr.write(f"agenttalk relay operator-answer: {result.detail}.\n")
         else:
             sys.stderr.write(f"agenttalk relay operator-answer: escalation {rid!r} is not pending "
                              f"({result.detail}) - nothing pending to answer.\n")
@@ -13476,7 +13468,8 @@ def cmd_sync(args: argparse.Namespace) -> int:
     closed = _closed_rids(store, agent)
     rows = th.derive_threads(msgs, agent=agent, cursor=cursor, closed_rids=closed,
                              retired=set(store.retired_agents()))
-    actionable = [t for t in rows if t.state in th.ACTIONABLE_STATES]
+    actionable = [t for t in rows if t.state in th.ACTIONABLE_STATES
+                  or (t.needs_operator and t.operator_state == "pending" and t.role == "responder")]
 
     # Per-thread last terminal decision (review-result / proposal-response).
     by_rid: dict[str, list] = {}
@@ -13514,8 +13507,12 @@ def cmd_sync(args: argparse.Namespace) -> int:
         return pc.cmd("agenttalk reply --to-id {m}", m=anchor.id, lookup=_THREAD_LOOKUP)
 
     def _hint(t) -> str:
-        if t.needs_operator and t.operator_state == "pending" and t.state == "owed-inbound":
-            return _reply(t) + "   # OPERATOR INPUT NEEDED — ask your human, then relay"
+        if t.needs_operator and t.operator_state == "pending" and t.role == "responder":
+            question = th._open_operator_question(by_rid[t.request_id], agent)
+            command = (pc.cmd("agenttalk reply --to-id {m}", m=question.id, lookup=_THREAD_LOOKUP)
+                       if question else _reply(t))
+            return (command
+                    + "   # OPERATOR INPUT NEEDED — ask your human, then relay")
         if t.state == "reply-waiting":
             return pc.cmd("agenttalk drain --for {n}", n=agent) + "   # a reply landed — read it first"
         if t.state == "owed-inbound":
@@ -13528,7 +13525,8 @@ def cmd_sync(args: argparse.Namespace) -> int:
     thread_payload = []
     for t in actionable:
         d = t.to_dict()
-        d["owe"] = _owe.get(t.state, "-")
+        d["owe"] = ("you" if t.needs_operator and t.operator_state == "pending" and t.role == "responder"
+                    else _owe.get(t.state, "-"))
         d["last_decision"] = _last_decision(t.request_id)
         d["hint"] = _hint(t)
         _inject_next(d, t)  # #19 next-owner / next-action hint (CLI-surfaced)
