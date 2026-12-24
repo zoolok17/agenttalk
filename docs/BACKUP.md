@@ -31,7 +31,7 @@ hash. `--json` emits a machine-readable equivalent (`project_id`,
 
 The `mode:` line says how the files were made. Only the messages are linked; every other
 file is always copied (see below), so a usual store shows something like
-`hardlink (150 files other than messages are always copied)`. `hardlink` alone would mean
+`hardlink (150 other files copied, not linked)`. `hardlink` alone would mean
 every file was linked. `copy (no hardlink support)` is for a disk that cannot link files, and a file whose link
 failed is counted as `copied because a link failed` (if every link failed, the
 line says `copy (every link failed: ...)`, not "no hardlink support"). In `--json`, `hardlink_used` is true
@@ -89,8 +89,21 @@ will be able to pick a specific one or default to the latest.
   can edit `config.json` or `supervisor.json`), and a linked one would change
   inside the backup too. If a person or a tool writes a linked message file in
   place after a backup, that backup changes with it and its hash no longer
-  matches. If the `messages` folder itself is a symbolic link to a folder
-  elsewhere, its messages are not included in the backup (see #1272).
+  matches. If the store's own `messages` or `archived` folder is a symbolic
+  link to a folder elsewhere, the backup copies its contents. A restored store
+  has normal folders in place of those links.
+
+  Any other symbolic link to a folder, anywhere inside the store (also inside
+  `messages` or `archived`), and any broken or looping symbolic link, also one
+  that pointed to a single file, make the backup refuse rather than leave a gap.
+  A backup that previously reported success may therefore be refused after this
+  update. For a link to a folder, replace the link with a normal folder before
+  retrying, or save that folder separately. For a broken link, put back the
+  file or folder it pointed to, or replace the link with a normal copy of it.
+  Links named like excluded lock or guard files are ignored.
+  A Windows junction (the folder link Windows makes without administrator
+  rights) is not refused: the backup follows it and copies what it holds, like
+  a normal folder.
 - **A file that is being written while the backup copies it can be caught
   half-written. Stopping all other writers prevents that; it does not repair a
   file that was already damaged.** Most files other than messages are written
