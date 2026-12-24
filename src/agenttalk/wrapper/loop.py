@@ -1443,6 +1443,29 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
     park_generation = wrapper_generation or uuid.uuid4().hex
     marker_head: str | None = None          # the head the published marker names
     marker_written_at = 0.0
+    outage_memory: dict | None = None
+
+    def _outage_state(change: str = "") -> dict:
+        nonlocal outage_memory
+        data = store.dead_letter_attempts(agent)
+        if outage_memory is None:
+            saved = data.get("provider_outage")
+            outage_memory = dict(saved) if isinstance(saved, dict) else {}
+        if change == "failed":
+            outage_memory["tries"] = _safe_int(outage_memory.get("tries")) + 1
+        elif change in ("routed", "unrouted"):
+            outage_memory["notice_tries"] = _safe_int(outage_memory.get("notice_tries")) + 1
+            outage_memory["notice_routed"] = change == "routed"
+            outage_memory["notice_next_at"] = _now_epoch() + usage_park.NOTICE_RETRY_SECONDS
+        elif change == "clear":
+            outage_memory = {}
+        if change and data["messages"]:
+            data["provider_outage"] = outage_memory
+            try:
+                store._write_attempts(agent, data)
+            except OSError:  # the wait still works in this process if its bookkeeping cannot be saved
+                pass
+        return outage_memory
 
     def _now_epoch() -> float:
         value = _iso_epoch(now_iso())
@@ -1487,6 +1510,15 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         bounded number of times. Never exactly-once: a crash between the send and its
         record can repeat one notice."""
         key = rec.get("notice_key")
+        outage = usage_park.park_kind(rec) == usage_park.KIND_OUTAGE
+        outage_state = _outage_state() if outage else {}
+        if outage and (_safe_int(outage_state.get("tries")) < 3 or outage_state.get("notice_routed")):
+            return
+        if outage and _safe_int(outage_state.get("notice_tries")) >= usage_park.NOTICE_MAX_TRIES:
+            return
+        outage_next = outage_state.get("notice_next_at")
+        if outage and isinstance(outage_next, (int, float)) and _now_epoch() < outage_next:
+            return
         if not key or rec.get("notice_routed") or on_escalate is None:
             return
         if _safe_int(rec.get("notice_tries")) >= usage_park.NOTICE_MAX_TRIES:
@@ -1511,6 +1543,8 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             routed = False
         store.mark_usage_notice(agent, record.get("id"), routed=routed,
                                 next_at_epoch=None if routed else now_e + usage_park.NOTICE_RETRY_SECONDS)
+        if outage:
+            _outage_state("routed" if routed else "unrouted")
 
     def _park_usage_limit(record: dict, rec: dict, *, idle: bool) -> None:
         """Hold a head parked on a usage limit, or cooling down because the provider is overloaded
@@ -1576,6 +1610,8 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             unsaved_waits[head_id] = rec
         else:
             unsaved_waits.pop(head_id, None)
+        if outcome.limit_fact == usage_park.FACT_OUTAGE:
+            _outage_state("failed")
         _park_usage_limit(record, rec, idle=True)
 
     def _usage_wait(record: dict) -> tuple[bool, dict | None]:
@@ -2078,6 +2114,8 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 if usage_probe is not None:
                     _drop_marker()
                 outcome = _as_outcome(drive(dispatch_record))
+                if outcome.limit_fact != usage_park.FACT_OUTAGE and _outage_state():
+                    _outage_state("clear")
                 action_infra = (
                     outcome.bus_action_infra or outcome.failure_class == CLASS_INFRA
                 )
@@ -2085,7 +2123,8 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 post_budget_composing = resolution.reason == "post_budget_composing"
                 # #1258: the provider's usage limit or Codex's limit sentence (an overload stays with #1260).
                 limit = (usage_limit_park and outcome.failure_class == CLASS_INFRA and not outcome.interrupted
-                         and outcome.limit_fact in (usage_park.FACT_USAGE_LIMIT, usage_park.FACT_THROTTLED))
+                         and outcome.limit_fact in (usage_park.FACT_USAGE_LIMIT, usage_park.FACT_THROTTLED,
+                                                    usage_park.FACT_OUTAGE))
                 waits = (limit and resolution.state == ResolverState.OWED_UNSATISFIED
                          and not post_budget_composing)
                 # An unused turn is set back FIRST, then the wait is saved: a crash between the two costs one early try.
@@ -2582,6 +2621,8 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                                    at=now_iso(),
                                    **({} if usage_probe is None else {"usage_probe": usage_probe}))
         outcome = _as_outcome(drive(record))
+        if (outcome.ok or outcome.failure_class != CLASS_INFRA) and _outage_state():
+            _outage_state("clear")
         if offered is not None:
             old_draft, old_digest = offered
             settled = unsent_drafts.finish(store, agent, old_draft, old_digest, attempt_id,

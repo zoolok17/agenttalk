@@ -3240,6 +3240,8 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                     elif ev.type == EventType.TURN_FINISHED:
                         sig["completed"] = True
                     elif ev.type == EventType.ADAPTER_ERROR:
+                        if cli == "claude" and isinstance(raw, dict) and raw.get("type") != "result":
+                            sig["soft_stream"]["provider_outage"] = 0
                         fact = _claude_error_fact(ev) if cli == "claude" else None
                         if fact is not None:
                             sig["structured_errors"].append(fact)
@@ -3400,10 +3402,15 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
     def _classify(sig: dict) -> tuple[str, str]:
         return _classify_drive_failure(sig, backend_profile=backend_profile)
 
-    def _limit_fields(sig: dict, failure_class: str) -> dict:
+    def _limit_fields(sig: dict, failure_class: str, *, checked: bool) -> dict:
         """The usage-limit fact beside the (unchanged) class, or nothing."""
+        from .loop import CLASS_INFRA
+
         fact = _usage_limit_fact(sig, failure_class) if park_on else None
         if fact is None:
+            if (park_on and checked and cli == "claude" and failure_class == CLASS_INFRA and not sig.get("error")
+                    and not _usage_park.local_cause_present(sig) and sig.get("soft_stream", {}).get("provider_outage")):
+                return {"limit_fact": _usage_park.FACT_OUTAGE, "limit_provider": cli}
             soft = _soft_limit_fact(sig, failure_class) if park_on else None
             if soft is None:
                 return {}
@@ -3596,7 +3603,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                 child_output_tail=sig.get("child_output_tail"),
                 interrupted=bool(sig.get("watchdog")),
                 interruption_kind="turn_watchdog" if sig.get("watchdog") else None,
-                **_limit_fields(sig, shown_class),
+                **_limit_fields(sig, shown_class, checked=bool(record.get("owed_action"))),
             )
         if sig["ok"]:
             _session.clear_resume_attempt(session_state)
@@ -3683,7 +3690,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                             # #1257: only when this bus failure is what failed the turn
                             bus_refusal=(sig.get("bus_refusal")
                                          if summary == (sig.get("bus_failure") or {}).get("summary") else None),
-                            **_limit_fields(sig, failure_class))
+                            **_limit_fields(sig, failure_class, checked=bool(record.get("owed_action"))))
 
     return drive
 

@@ -1,0 +1,1 @@
+- **Checked Claude agents wait through provider outages.** Questions stay waiting while the provider recovers, and the lead is told if the outage continues.
