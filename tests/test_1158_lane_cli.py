@@ -11,6 +11,35 @@ from agenttalk import lanes
 from test_lanes import _advisory_delivery_fixture, _leave_rebound_publish_pending, _quarantined, _repo, _run_raw
 
 
+def _deny_final_inspection(final, hits, real_lstat):
+    def deny(path, *args, **kwargs):
+        frame = inspect.currentframe()
+        caller = frame.f_back if frame else None
+        if (isinstance(path, (str, os.PathLike)) and Path(path) == final and not hits
+                and caller is not None and caller.f_code is lanes.existing_committed_delivery_artifact.__code__):
+            hits.append(True)
+            raise PermissionError(errno.EACCES, "injected inspection error", str(path))
+        return real_lstat(path, *args, **kwargs)
+    return deny
+
+
+def test_stat_fault_waits_for_the_final_inspection_after_an_earlier_lookup(tmp_path, monkeypatch):
+    final = tmp_path / "committed.json"
+    final.write_text("evidence", encoding="utf-8")
+    hits = []
+
+    def resolve_after_lookup(*_args):
+        os.lstat(final)  # A platform's path resolution may inspect this name first.
+        return final
+
+    monkeypatch.setattr(lanes, "delivery_transaction_final_path", resolve_after_lookup)
+    monkeypatch.setattr(os, "lstat", _deny_final_inspection(final, hits, os.lstat))
+    with pytest.raises(lanes.ArtifactUnavailable, match="could not inspect delivery artifact"):
+        lanes.existing_committed_delivery_artifact(None, {})
+    assert hits == [True]
+    assert final.read_text(encoding="utf-8") == "evidence"
+
+
 @pytest.mark.parametrize("fault", ["stat", "read", "dependency"])
 def test_recover_keeps_a_committed_final_when_inspection_is_temporarily_unavailable(
     tmp_path,
@@ -29,44 +58,8 @@ def test_recover_keeps_a_committed_final_when_inspection_is_temporarily_unavaila
     before_row = lanes.lanes_path(store).read_bytes()
     before_final, before_prepared = final.read_bytes(), prepared.read_bytes()
     before_quarantine = _quarantined(store)
-    read, exists, stat, os_stat, lstat = Path.read_text, Path.exists, Path.stat, os.stat, os.lstat
+    read, lstat = Path.read_text, os.lstat
     hits = []
-
-    def is_initial_inspection():
-        return any(frame.function == "existing_committed_delivery_artifact" for frame in inspect.stack())
-
-    def should_deny_stat(path):
-        return (
-            fault == "stat"
-            and isinstance(path, (str, os.PathLike))
-            and Path(path) == final
-            and not hits
-            and is_initial_inspection()
-        )
-
-    def denied_exists(path, *args, **kwargs):
-        if fault == "stat" and path == final and not hits and is_initial_inspection():
-            hits.append(True)
-            return False
-        return exists(path, *args, **kwargs)
-
-    def deny_stat(path, *args, **kwargs):
-        if should_deny_stat(path):
-            hits.append(True)
-            raise PermissionError(errno.EACCES, "injected inspection error", str(path))
-        return stat(path, *args, **kwargs)
-
-    def deny_lstat(path, *args, **kwargs):
-        if should_deny_stat(path):
-            hits.append(True)
-            raise PermissionError(errno.EACCES, "injected inspection error", str(path))
-        return lstat(path, *args, **kwargs)
-
-    def deny_os_stat(path, *args, **kwargs):
-        if should_deny_stat(path):
-            hits.append(True)
-            raise PermissionError(errno.EACCES, "injected inspection error", str(path))
-        return os_stat(path, *args, **kwargs)
 
     def deny_read(path, *args, **kwargs):
         target = dependency if fault == "dependency" else final
@@ -77,10 +70,8 @@ def test_recover_keeps_a_committed_final_when_inspection_is_temporarily_unavaila
 
     capsys.readouterr()
     with monkeypatch.context() as patch:
-        patch.setattr(Path, "exists", denied_exists)
-        patch.setattr(Path, "stat", deny_stat)
-        patch.setattr(os, "stat", deny_os_stat)
-        patch.setattr(os, "lstat", deny_lstat)
+        if fault == "stat":
+            patch.setattr(os, "lstat", _deny_final_inspection(final, hits, lstat))
         patch.setattr(Path, "read_text", deny_read)
         result = _run_raw(["lane", "recover", "--id", "l1", "--reason", "test"], root)
         assert hits == [True]
