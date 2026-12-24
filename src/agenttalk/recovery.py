@@ -171,7 +171,7 @@ class BackupResult:
 def mode_summary(result: BackupResult) -> str:
     """The words for `mode:` in the command's output, true for every mix of linked and copied files."""
     on_purpose = (
-        f"{result.files_copied_on_purpose} files other than messages are always copied"
+        f"{result.files_copied_on_purpose} files copied, not linked"
         if result.files_copied_on_purpose
         else ""
     )
@@ -190,6 +190,10 @@ def mode_summary(result: BackupResult) -> str:
 class BackupStoreChanged(ValueError):
     """Paths the backup had listed kept disappearing while it copied, until the retry budget was used up. A ValueError,
     which `agenttalk backup` and `main()` already turn into a message and exit code 2."""
+
+
+class BackupLinkRefused(ValueError):
+    """A link cannot be included safely in the backup."""
 
 
 class _Vanished(Exception):
@@ -213,7 +217,32 @@ def _iter_files(root: Path):
     while pending:
         with os.scandir(pending.pop()) as entries:
             for entry in entries:
-                if entry.is_dir(follow_symlinks=False):
+                if entry.is_symlink():
+                    if _is_lock_artifact(entry.name):
+                        continue
+                    path = Path(entry.path)
+                    try:
+                        if entry.is_file():
+                            yield path
+                            continue
+                        if path.parent == root and entry.is_dir() and any(
+                            entry.name == name or (
+                                entry.name.casefold() == name
+                                and os.path.samestat(os.lstat(path), os.lstat(root / name))
+                            ) for name in ("messages", "archived")
+                        ):
+                            pending.append(path)
+                            continue
+                    except OSError as exc:
+                        raise BackupLinkRefused(
+                            f"Cannot inspect link {path.relative_to(root)}: {exc}. "
+                            "Put a normal folder in its place, or save that folder yourself."
+                        ) from exc
+                    raise BackupLinkRefused(
+                        f"Cannot back up link {path.relative_to(root)}: it points to a folder or nowhere. "
+                        "Put a normal folder in its place, or save that folder yourself."
+                    )
+                elif entry.is_dir(follow_symlinks=False):
                     pending.append(Path(entry.path))
                 elif entry.is_file():
                     yield Path(entry.path)
@@ -281,6 +310,10 @@ def _clone_tree(store_dir: Path, staging: Path, *, use_hardlinks: bool) -> _Clon
         files = _list_files(store_dir)
     except (FileNotFoundError, NotADirectoryError) as exc:
         raise _Vanished(str(exc)) from exc
+    for folder in ("messages", "archived"):
+        source = store_dir / folder
+        if os.path.islink(source) and source.is_dir():
+            (staging / folder).mkdir(exist_ok=True)
     for src in files:
         if _is_lock_artifact(src.name):
             continue

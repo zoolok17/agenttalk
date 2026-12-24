@@ -1,0 +1,1 @@
+- **Backups now include linked message and archive folders.** The saved copy has normal folders where those links were. A backup that used to report success may now be refused if another folder link is present or a link is broken; replace the link with a normal folder or save that folder yourself. (#1272)
