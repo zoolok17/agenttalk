@@ -1302,7 +1302,9 @@ def test_a_review_result_follows_the_replies_back_to_its_review_when_two_reviews
                                 *(typed if asks and work != "task" else []))
     if bob_asks:
         ask(bus, "bob", "direct")
-    bus.advance_cursor("carol", max([m.id for m in bus.valid_messages() if m.id < at[turn].id], default=""))
+    earlier = [m.id for m in bus.valid_messages() if m.id < at[turn].id]
+    if earlier:  # the turn's message can be the very first: then the read position stays at the start (#1199)
+        bus.advance_cursor("carol", max(earlier))
     prompt = turn_prompt(bus, "alice")
     assert f"agenttalk reply --from carol --to-id {at[turn].id} " in prompt
     anchor = answer_anchor(prompt, "review-request")
