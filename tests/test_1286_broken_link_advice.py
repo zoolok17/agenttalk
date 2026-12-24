@@ -5,6 +5,7 @@ disk that is not plugged in, or that loops, used to end with "the store kept cha
 raw Windows error, without naming the link. A broken symbolic link to a single file was told to use a normal folder.
 """
 
+import errno
 import os
 import stat
 import types
@@ -16,8 +17,9 @@ from agenttalk import cli, recovery
 from test_1272_backup_links import _model_links
 from test_recovery import _store
 
-FOLDER_ADVICE = "Put a normal folder in its place, or save that folder yourself."
+FOLDER_ADVICE = "Replace the link with a normal folder before retrying, or save that folder separately."
 BROKEN_ADVICE = "Put back the file or folder it pointed to, or replace the link with a normal copy of it."
+ACCESS_ADVICE = "Check that you may read the link and what it points to, then run the backup again."
 
 
 def _refused(tmp_path, monkeypatch, capsys, store, relative) -> str:
@@ -68,18 +70,29 @@ def test_a_working_junction_is_still_followed_and_copied(tmp_path):
     assert (result.destination / "knowledge" / "note.md").read_text(encoding="utf-8") == "kept"
 
 
+WINDOWS_ONLY = pytest.mark.skipif(os.name != "nt", reason="a Windows error number exists only on Windows")
+
+
 @pytest.mark.parametrize(
-    "error",
+    ("error", "advice"),
     [
-        FileNotFoundError(2, "The system cannot find the file specified"),
-        OSError(22, "The name of the file cannot be resolved by the system"),  # a junction that loops (WinError 1921)
+        pytest.param(FileNotFoundError(2, "The system cannot find the file specified"), BROKEN_ADVICE, id="broken"),
+        pytest.param(OSError(errno.ELOOP, "Too many levels of symbolic links"), BROKEN_ADVICE, id="loop"),
+        pytest.param(  # how Windows reports a junction that loops (WinError 1921)
+            OSError(22, "The name of the file cannot be resolved by the system", None, 1921),
+            BROKEN_ADVICE,
+            id="windows-loop",
+            marks=WINDOWS_ONLY,
+        ),
+        pytest.param(PermissionError(errno.EACCES, "Permission denied"), ACCESS_ADVICE, id="no-access"),
+        pytest.param(OSError(errno.EIO, "Input/output error"), ACCESS_ADVICE, id="other-error"),
     ],
-    ids=["broken", "loop"],
 )
-def test_a_faked_broken_or_looping_junction_is_named_and_told_to_put_back_what_it_pointed_to(
-    tmp_path, monkeypatch, capsys, error
+def test_a_faked_junction_that_cannot_be_followed_is_named_with_advice_for_the_real_failure(
+    tmp_path, monkeypatch, capsys, error, advice
 ):
-    """The same on any system: the folder answers as a junction (its own mark) whose target cannot be reached."""
+    """The same on any system: the folder answers as a junction (its own mark) whose target cannot be reached. Only a
+    target that is missing or loops is told to put it back; one that cannot be read is told to check the rights."""
     store = _store(tmp_path / "project", n_seed_messages=2)
     link = store.dir / "knowledge"
     link.mkdir(exist_ok=True)
@@ -100,7 +113,48 @@ def test_a_faked_broken_or_looping_junction_is_named_and_told_to_put_back_what_i
     monkeypatch.setattr(os, "lstat", fake_lstat)
     monkeypatch.setattr(os, "stat", fake_stat)
     err = _refused(tmp_path, monkeypatch, capsys, store, "knowledge")
-    assert BROKEN_ADVICE in err and FOLDER_ADVICE not in err
+    assert advice in err and FOLDER_ADVICE not in err
+    assert (BROKEN_ADVICE in err) == (advice == BROKEN_ADVICE)
+
+
+def test_a_symbolic_link_that_cannot_be_read_is_told_to_check_the_rights_not_to_put_it_back(
+    tmp_path, monkeypatch, capsys
+):
+    """Modelled: a working link whose target this user may not read (Linux: Permission denied)."""
+    store = _store(tmp_path / "project", n_seed_messages=2)
+    link = store.dir / "knowledge"
+    link.mkdir(exist_ok=True)
+    _model_links(monkeypatch, {link: "denied"})
+    err = _refused(tmp_path, monkeypatch, capsys, store, "knowledge")
+    assert ACCESS_ADVICE in err and "Permission denied" in err
+    assert BROKEN_ADVICE not in err and FOLDER_ADVICE not in err
+
+
+def test_a_working_mixed_case_messages_link_without_a_lowercase_folder_gets_the_folder_advice(tmp_path, monkeypatch):
+    """A case-sensitive disk (Linux): a link spelled Messages that works, and no real messages folder. It is not the
+    store's own messages folder, so it is an ordinary folder link, not a broken one. Simulated where the disk ignores
+    case: the lowercase spelling is answered as missing."""
+    store = _store(tmp_path / "project", n_seed_messages=2)
+    mixed = store.dir / "Messages"
+    store.messages_dir.rename(store.dir / "moving")
+    (store.dir / "moving").rename(mixed)
+    lowercase = os.path.join(str(store.dir), "messages")
+    lstat, lexists = os.lstat, os.path.lexists
+
+    def case_sensitive_lstat(path, *args, **kwargs):
+        if os.fspath(path) == lowercase:
+            raise FileNotFoundError(errno.ENOENT, "No such file or directory", lowercase)
+        return lstat(path, *args, **kwargs)
+
+    _model_links(monkeypatch, {mixed: "directory"})
+    monkeypatch.setattr(os, "lstat", case_sensitive_lstat)
+    # Windows answers lexists without os.lstat, so the case-sensitive answer is given there too.
+    monkeypatch.setattr(os.path, "lexists", lambda path: os.fspath(path) != lowercase and lexists(path))
+    monkeypatch.setattr(recovery._store_mod, "backup_messages_folder_name", lambda _root: None)
+    with pytest.raises(recovery.BackupLinkRefused) as refused:
+        recovery.create_backup(store, dest_root=tmp_path / "backups")
+    assert "link Messages:" in str(refused.value)
+    assert FOLDER_ADVICE in str(refused.value) and BROKEN_ADVICE not in str(refused.value)
 
 
 def test_a_broken_link_to_a_single_file_is_told_to_put_the_file_back_not_to_use_a_folder(tmp_path, monkeypatch, capsys):

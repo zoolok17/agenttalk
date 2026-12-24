@@ -100,6 +100,9 @@ will be able to pick a specific one or default to the latest.
   update. For a link to a folder, replace the link with a normal folder before
   retrying, or save that folder separately. For a broken link, put back the
   file or folder it pointed to, or replace the link with a normal copy of it.
+  A link that cannot be read, for example because you may not read what it
+  points to, is refused and named too: check that you may read the link and
+  what it points to, then run the backup again.
   Links named like excluded lock or guard files are ignored.
   A Windows junction (the folder link Windows makes without administrator
   rights) is not refused: the backup follows it and copies what it holds, like

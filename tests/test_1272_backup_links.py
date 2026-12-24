@@ -30,6 +30,8 @@ def _model_links(monkeypatch, mapping):
             return follow_symlinks and self.kind == "directory"
 
         def is_file(self, *, follow_symlinks=True):
+            if follow_symlinks and self.kind == "denied":
+                raise PermissionError(errno.EACCES, "Permission denied")
             return follow_symlinks and self.kind == "file"
 
     class Scan:

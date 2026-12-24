@@ -70,6 +70,7 @@ no longer matched. So the backup copies everything except the messages.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -197,8 +198,18 @@ class BackupLinkRefused(ValueError):
     """A link cannot be included safely in the backup."""
 
 
-_FOLDER_LINK = "Put a normal folder in its place, or save that folder yourself."
+_FOLDER_LINK = "Replace the link with a normal folder before retrying, or save that folder separately."
 _BROKEN_LINK = "Put back the file or folder it pointed to, or replace the link with a normal copy of it."
+
+
+def _unfollowable_link(rel: Path, exc: OSError) -> str:
+    """Name the link with advice for why it cannot be followed: gone or looping (WinError 1921), or not readable."""
+    if isinstance(exc, FileNotFoundError) or exc.errno == errno.ELOOP or getattr(exc, "winerror", None) == 1921:
+        return f"Cannot back up link {rel}: it points nowhere. {_BROKEN_LINK}"
+    return (
+        f"Cannot back up link {rel}: it cannot be read ({exc.strerror or exc}). "
+        "Check that you may read the link and what it points to, then run the backup again."
+    )
 
 
 class _Vanished(Exception):
@@ -233,16 +244,14 @@ def _iter_files(root: Path):
                         is_dir = entry.is_dir()
                         if path.parent == root and is_dir and any(
                             entry.name == name or (
-                                entry.name.casefold() == name
+                                entry.name.casefold() == name and os.path.lexists(root / name)  # case-sensitive disk
                                 and os.path.samestat(os.lstat(path), os.lstat(root / name))
                             ) for name in ("messages", "archived")
                         ):
                             pending.append(path)
                             continue
                     except OSError as exc:
-                        raise BackupLinkRefused(
-                            f"Cannot inspect link {path.relative_to(root)}: {exc}. {_BROKEN_LINK}"
-                        ) from exc
+                        raise BackupLinkRefused(_unfollowable_link(path.relative_to(root), exc)) from exc
                     raise BackupLinkRefused(
                         f"Cannot back up link {path.relative_to(root)}: "
                         + ("it points to a folder. " + _FOLDER_LINK if is_dir else "it points nowhere. " + _BROKEN_LINK)
@@ -255,9 +264,7 @@ def _iter_files(root: Path):
                         try:
                             os.stat(path)
                         except OSError as exc:
-                            raise BackupLinkRefused(
-                                f"Cannot back up link {path.relative_to(root)}: it points nowhere. {_BROKEN_LINK}"
-                            ) from exc
+                            raise BackupLinkRefused(_unfollowable_link(path.relative_to(root), exc)) from exc
                     pending.append(path)
                 elif entry.is_file():
                     yield Path(entry.path)
