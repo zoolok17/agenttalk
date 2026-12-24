@@ -97,8 +97,10 @@ will be able to pick a specific one or default to the latest.
   `messages` or `archived`), and any broken or looping symbolic link, also one
   that pointed to a single file, make the backup refuse rather than leave a gap.
   A backup that previously reported success may therefore be refused after this
-  update. Replace the link with a normal folder before retrying, or save that
-  folder separately. Links named like excluded lock or guard files are ignored.
+  update. For a link to a folder, replace the link with a normal folder before
+  retrying, or save that folder separately. For a broken link, put back the
+  file or folder it pointed to, or replace the link with a normal copy of it.
+  Links named like excluded lock or guard files are ignored.
   A Windows junction (the folder link Windows makes without administrator
   rights) is not refused: the backup follows it and copies what it holds, like
   a normal folder.
