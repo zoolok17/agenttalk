@@ -575,7 +575,7 @@ the typed relay path:
 agenttalk relay operator-answer --to-request esc-... -m "No. Leave them."
 ```
 
-With one asker, `--to-request` alone answers the current question under that request number. A saved command can apply an old answer to a newer question. For saved commands and automation, add `--to-id <message id>` to `--to-request`; it names the question being answered: any open question, and the answer is linked to it. When several agents asked under that number, `--to-id` is required. `agenttalk sync --for <liaison>` shows the question's message id.
+With one asker, `--to-request` alone answers that asker's first question under that request number. Once it is answered and the asker asks again, `--to-request` alone is refused, and the refusal prints the complete command with `--to-id`, so a saved command cannot apply an old answer to a newer question. For saved commands and automation, add `--to-id <message id>` to `--to-request`; it names the question being answered: any open question, and the answer is linked to it. When several agents asked under that number, `--to-id` is required. `agenttalk sync --for <liaison>` shows the question's message id.
 
 ### Broadcast
 

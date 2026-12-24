@@ -247,7 +247,7 @@ for those.
   guard. Do NOT hand-roll `reply --meta operator_answer=true`; that path
   bypasses the audit guard. Aggregate rather than forward noise; never
   leave an escalation pending silently.
-  With one asker, `--to-request` alone answers the current question under that request number. A saved command can apply an old answer to a newer question. For saved commands and automation, add `--to-id <message id>` to `--to-request`; it names the question being answered: any open question, and the answer is linked to it. When several agents asked under that number, `--to-id` is required. `sync --for $SELF` shows the question's message id.
+  With one asker, `--to-request` alone answers that asker's first question under that request number. Once it is answered and the asker asks again, `--to-request` alone is refused, and the refusal prints the complete command with `--to-id`, so a saved command cannot apply an old answer to a newer question. For saved commands and automation, add `--to-id <message id>` to `--to-request`; it names the question being answered: any open question, and the answer is linked to it. When several agents asked under that number, `--to-id` is required. `sync --for $SELF` shows the question's message id.
 - **Rescind, don't retract in prose (0.14.0).** To cancel a tracked
   request you opened (question / review-request / proposal), use
   `python -I -m agenttalk rescind --from $SELF --to-request <RID> -m "<why>"`. A prose
@@ -409,7 +409,7 @@ the agents you plan.
   the reply correlates). Both are typed wrappers over send/reply that stamp reserved audit
   metadata through the 0.42.0 audit guard; never hand-roll that metadata. The lead-loop to
   operator direction stays `python -I -m agenttalk escalate`.
-  With one asker, `--to-request` alone answers the current question under that request number. A saved command can apply an old answer to a newer question. For saved commands and automation, add `--to-id <message id>` to `--to-request`; it names the question being answered: any open question, and the answer is linked to it. When several agents asked under that number, `--to-id` is required. `sync --for $SELF` shows the question's message id.
+  With one asker, `--to-request` alone answers that asker's first question under that request number. Once it is answered and the asker asks again, `--to-request` alone is refused, and the refusal prints the complete command with `--to-id`, so a saved command cannot apply an old answer to a newer question. For saved commands and automation, add `--to-id <message id>` to `--to-request`; it names the question being answered: any open question, and the answer is linked to it. When several agents asked under that number, `--to-id` is required. `sync --for $SELF` shows the question's message id.
 - **Challenge an operator idea before it becomes work.** When operator input is
   an idea or wish rather than an order whose why is settled, run
   `$agenttalk-challenge` before turning it into work orders, and bring a
