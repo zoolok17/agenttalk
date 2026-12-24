@@ -1540,8 +1540,43 @@ def _compute_keep_floor(store: Store, cfg: dict, *, keep_count: int,
                 if t.state in _COMPACT_PROTECTED_STATES:
                     protected.add(t.request_id)
                     unfinished.setdefault(t.request_id, {})[t.state] = a
+        for rid, group in th.group_messages_by_request_id(msgs).items():
+            openers = [m for m in group if m.kind in OPENER_KINDS]
+            owners = {}
+            for m in group:
+                parent = (m.meta or {}).get("in_reply_to")
+                owners[m.id] = m.id if m.kind in OPENER_KINDS else owners.get(parent)
+            for opener in (openers if len(openers) > 1 else ()):
+                pair = [m for m in group if {m.sender, m.recipient} == {opener.sender, opener.recipient} and
+                        (m.kind in OPENER_KINDS or not (m.meta or {}).get("in_reply_to") or owners[m.id] == opener.id)]
+                if sum(m.kind in OPENER_KINDS for m in pair) > 1:
+                    earlier_work = any(m.kind in OPENER_KINDS and m.id < opener.id for m in pair)
+                    next_id = min((m.id for m in pair if m.kind in OPENER_KINDS and m.id > opener.id), default="\uffff")
+                    # An unanchored answer may belong to another opener under this number.
+                    pair = [m for m in pair if m.id == opener.id or
+                            (m.kind not in OPENER_KINDS and (owners[m.id] == opener.id or
+                             (not (m.meta or {}).get("in_reply_to") and not earlier_work and opener.id < m.id < next_id)))]
+                for a in dict.fromkeys(a for a in (opener.sender, opener.recipient) if a in active):
+                    closed = _closed_rids(store, a)
+                    boundary = closed.get(rid)
+                    closed = {} if isinstance(boundary, str) and opener.id > boundary else closed
+                    for t in th.derive_threads(pair, agent=a, cursor=store.cursor(a), now=now,
+                                               closed_rids=closed, retired=retired):
+                        if t.state in _COMPACT_PROTECTED_STATES:
+                            protected.add(rid)
+                            unfinished.setdefault(rid, {})[t.state] = a
         floor_ids = {m.id for m in msgs if isinstance(m.meta.get("request_id"), str)
                      and m.meta["request_id"] in protected}
+        by_id = {m.id: m for m in parsed}
+        pending = list(floor_ids)
+        while pending:
+            child = pending.pop()
+            anchor = (by_id[child].meta or {}).get("in_reply_to")
+            if isinstance(anchor, str) and anchor in by_id and anchor not in floor_ids:
+                links.setdefault(child, []).append(anchor)
+                links.setdefault(anchor, []).append(child)
+                floor_ids.add(anchor)
+                pending.append(anchor)
         if withdrawn:
             linked = {m.id for rid in withdrawn for m in groups[rid]}
             known = {m.id for m in parsed}
