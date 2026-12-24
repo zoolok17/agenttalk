@@ -311,13 +311,14 @@ def test_a_blocked_question_is_released_when_the_answer_arrives(seat):
     assert len(seat.answers()) == 1
 
 
-def test_a_hand_written_reply_does_not_release_a_blocked_question(seat):
+def test_a_hand_written_reply_does_not_count_as_the_answer(seat):
     block(seat)
 
     run_cli(seat.root, ["reply", "--from", "beta", "--to-id", seat.question.id, "-m", "by hand"])
     seat.start()
 
-    assert_stays_blocked(seat)
+    # the seat's own answer was never sent: the next start says so, and does not call the question answered
+    assert seat.admission()["state"] == "delivery_failed"
 
 
 @pytest.mark.parametrize("where", ["messages", *MOVED])
@@ -363,7 +364,107 @@ def test_the_retry_does_not_send_when_it_cannot_look(seat, what, caplog):
     named = {"folder": "quarantine", "file": "compacted", "live file": "messages"}[what]
     assert named in seat.admission()["blocked_reason"]
     assert named in caplog.text
+    assert len(searches) <= obligations.MAX_OPERATION_INFRA_ATTEMPTS + 1 + 2    # per try, at the end, at the new start
     used = len(searches)
-    assert used <= obligations.MAX_OPERATION_INFRA_ATTEMPTS + 1    # one per try and one at the end
     seat.start()
-    assert len(searches) == used    # a blocked question is not searched for again
+    assert len(searches) == used + 2    # once more at each start (was it sent, was it never sent), then not again
+
+
+def used_up(seat: Seat) -> None:
+    """Blocked at the used-up retries because a folder could not be listed."""
+    seat.patch.setattr(obligations, "MAX_OPERATION_INFRA_ATTEMPTS", 2)
+
+
+def start_again(seat: Seat) -> None:
+    """The obstacle is gone, the real retry is back: a new program start, on which nothing may be sent."""
+    seat.patch.undo()
+    seat.patch.setattr(obligations, "_process_liveness", lambda pid: obligations.PROC_DEAD)
+    seat.patch.setattr(obligations, "MAX_OPERATION_INFRA_ATTEMPTS", 2)
+    seat.patch.setattr(obligations.subprocess, "run", lambda *a, **k: pytest.fail("an answer was about to be sent"))
+    seat.start(lambda seat: pytest.fail("the model was called"))
+
+
+def block_for_good(seat: Seat, setup=half_saved, *, unlistable: bool = True) -> None:
+    used_up(seat)
+
+    def first(seat):
+        setup(seat)
+        if unlistable:
+            refuse_listing(seat, seat.store.dir / "quarantine")
+
+    seat.start(first)
+    assert_stays_blocked(seat)
+
+
+def test_a_start_after_the_obstacle_is_gone_reports_a_never_sent_answer(seat):
+    block_for_good(seat)
+    report = seat.report
+
+    start_again(seat)
+
+    notice = obligations.delivery_failed_for(seat.store, "q-1", "alpha")
+    assert notice["reason"] == "the answer was saved and never sent"
+    assert notice["kept_reports"] == [str(report)]
+    assert seat.later == 1
+    assert seat.answers() == []
+    ledger = (seat.store.state_dir / "owed-action" / "ledger.json").read_bytes()
+
+    start_again(seat)
+
+    assert (seat.store.state_dir / "owed-action" / "ledger.json").read_bytes() == ledger
+
+
+def test_a_start_after_the_obstacle_is_gone_counts_a_sent_answer_as_answered(seat):
+    block_for_good(seat, lambda seat: sent_then(seat, "archived/compacted", noted=False))
+
+    start_again(seat)
+
+    assert seat.admission()["terminal_state"] == "satisfied"
+    assert obligations.delivery_failed_for(seat.store, "q-1", "alpha") is None
+    assert seat.later == 1
+    assert len(seat.answers()) == 1
+
+
+def test_a_start_while_the_obstacle_is_there_says_so_once_and_changes_nothing_else(seat, caplog):
+    block_for_good(seat)
+    messages = len(seat.store.valid_messages())
+    seat.patch.setattr(obligations.subprocess, "run", lambda *a, **k: pytest.fail("an answer was about to be sent"))
+    for _ in range(2):
+        caplog.clear()
+        seat.start(lambda seat: pytest.fail("the model was called"))
+
+        (line,) = [r.getMessage() for r in caplog.records if r.name == obligations.__name__]
+        assert "next start looks again" in line and "quarantine" in line
+        assert_stays_blocked(seat)
+    assert len(seat.store.valid_messages()) == messages
+
+
+def test_a_question_blocked_with_retries_left_is_not_reopened(seat):
+    block_for_good(seat)
+    seat.patch.undo()
+    seat.patch.setattr(obligations, "_process_liveness", lambda pid: obligations.PROC_DEAD)
+    seat.patch.setattr(obligations, "MAX_OPERATION_INFRA_ATTEMPTS", 99)    # a reopened one would be sent again
+
+    seat.start()
+
+    assert_stays_blocked(seat)
+
+
+@pytest.mark.parametrize("change", [
+    {"terminal_state": "satisfied"},    # it had ended once; blocked later for another step
+    {"blocked_reason": "failed-delivery transaction is structurally torn"},
+], ids=["ended", "other-reason"])
+def test_a_start_leaves_other_blocked_questions_alone(seat, change):
+    block_for_good(seat)
+    path = seat.store.state_dir / "owed-action" / "ledger.json"
+    ledger = json.loads(path.read_text(encoding="utf-8"))
+    next(iter(ledger["obligations"].values())).update(change)
+    path.write_text(json.dumps(ledger), encoding="utf-8")
+
+    seat.patch.undo()
+    seat.patch.setattr(obligations, "_process_liveness", lambda pid: obligations.PROC_DEAD)
+    seat.patch.setattr(obligations, "MAX_OPERATION_INFRA_ATTEMPTS", 2)
+    seat.start()
+
+    assert seat.admission()["state"] == "blocked"
+    assert obligations.delivery_failed_for(seat.store, "q-1", "alpha") is None
