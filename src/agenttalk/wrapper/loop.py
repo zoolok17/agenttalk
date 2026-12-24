@@ -2148,9 +2148,8 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 if usage_probe is not None:
                     _drop_marker()
                 outcome = _as_outcome(drive(dispatch_record))
-                action_infra = (     # #1285: a send in a turn that also broke may still be followed by a second reply
+                action_infra = (
                     outcome.bus_action_infra or outcome.failure_class == CLASS_INFRA
-                    or (outcome.turn_broke and outcome.bus_action_attempted)
                 )
                 resolution = settled_gate.resolve(record)
                 post_budget_composing = resolution.reason == "post_budget_composing"
@@ -2160,10 +2159,8 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 waits = (limit and resolution.state == ResolverState.OWED_UNSATISFIED
                          and not post_budget_composing)
                 # An unused turn is set back FIRST, then the wait is saved: a crash between the two costs one early try.
-                # #1285: the last paid turn is set back even after a send (that message may go out twice), so a
-                # recognised limit never fails a question. An earlier turn that sent something stays counted.
-                attempted = outcome.bus_action_attempted and not (waits and settled_gate.dispatch_exhausted(key))
-                if waits and settled_gate.release_unused_dispatch(permit, action_attempted=attempted):
+                sent = outcome.bus_action_attempted
+                if waits and settled_gate.release_unused_dispatch(permit, action_attempted=sent):
                     _save_limit_wait(record, outcome)
                     continue
                 action_rejected = outcome.bus_action_rejected or (

@@ -392,6 +392,22 @@ def test_a_limit_after_another_send_does_not_stop_the_wrapper(tmp_path, provider
 
 
 @pytest.mark.parametrize("resumable", [False, True], ids=["new-turns", "continued-turns"])
+def test_the_extra_turn_after_a_send_is_given_once(tmp_path, resumable):
+    """#1285: the turn after the wait sends and meets the limit again: no third wait, the question fails as before."""
+    store = _store(tmp_path)
+    inbound = _question(store)
+    model = Model(tmp_path, "codex", "nothing", "other", resumable=resumable)
+
+    for start in (1, 2, 3):
+        serve(store, model, Steps(T0 + start * 10**6, step=3600), f"wrapper-{start}", polls=60)
+
+    assert [t["purpose"] for t in model.turns] == ["initial", "recovery", "recovery"]
+    assert obligations.delivery_failed_for(store, "q-1", "alpha") is not None
+    assert admission(store)["paid_dispatches_total"] == 2 and replies(store, inbound.id) == []
+    assert [m.body for m in store.messages_for("alpha") if m.body == "working on it"] == ["working on it"] * 2
+
+
+@pytest.mark.parametrize("resumable", [False, True], ids=["new-turns", "continued-turns"])
 @pytest.mark.parametrize(("provider", "after"), [("codex", "answer"), ("claude", "answer"), ("codex", "nothing")])
 def test_a_limit_on_the_last_paid_turn_after_a_send_waits_for_one_more_turn(tmp_path, provider, after, resumable):
     """#1285: the allowance does not fail the question, the used turns stay counted, and if the turn after the wait

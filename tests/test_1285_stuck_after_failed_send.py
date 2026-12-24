@@ -12,7 +12,6 @@ Claude turn reports no sends yet.
 
 from __future__ import annotations
 
-import contextlib
 import json
 from pathlib import Path
 
@@ -274,18 +273,16 @@ def _codex_turns(store, root: Path, gate, *, breaks: bool, send: list[str] | Non
 
 @pytest.mark.parametrize("error", ["connection reset by peer", "stream disconnected"])
 @pytest.mark.parametrize("resumed", [False, True], ids=["new", "continued"])
-def test_a_refused_reply_in_a_turn_that_also_broke_waits(tmp_path, resumed, error):
-    """No second turn at once, whether or not the break reads as an infrastructure error: the first answer may
-    still be on its way."""
+def test_a_sent_note_then_a_broken_turn_gets_its_second_turn(tmp_path, resumed, error):
+    """Nothing is saved, so there is nothing to send again: an ordinary failed turn, and the program goes on."""
     store, inbound, _ = _asked(tmp_path, "missing_file")
     gate = _gate(store)
-    refused = ["reply", "--from", "beta", "--no-such-option"]  # refused as written, not an infrastructure failure
-    drive, seen = _codex_turns(store, tmp_path, gate, breaks=True, send=refused, resumed=resumed, error=error)
+    note = ["send", "--from", "beta", "--to", "lead", "-m", "working on it"]
+    drive, seen = _codex_turns(store, tmp_path, gate, breaks=True, send=note, resumed=resumed, error=error)
 
-    with contextlib.suppress(DispatchRefused):
-        _run(store, drive, gate, one_shot=False, max_polls=12)
+    _run(store, drive, gate, one_shot=False, max_polls=12)
 
-    assert len(seen) == 1 and _replies(store, inbound.id) == []
+    assert len(seen) == 2 and [m.body for m in _replies(store, inbound.id)] == [ANSWER]
 
 
 @pytest.mark.parametrize("one_shot", MODES)

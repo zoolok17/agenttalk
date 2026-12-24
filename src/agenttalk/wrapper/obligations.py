@@ -4927,10 +4927,9 @@ class DetectionCommitGate:
         the same reservation is used again: the paid count stays, no new reservation is made, the draft is kept. Only an
         unused turn of this wrapper: the caller saw no answer in the message log, nothing is saved under the operation
         number (so nothing of the draft was captured), and no recognised send was attempted (Claude's adapter cannot
-        tell, #1267; for the last paid turn the caller does not count a send, #1285). Work done in the turn before the
-        limit can repeat after the wait."""
-        if action_attempted:
-            return False
+        tell, #1267). #1285: a last paid turn that did send is set back too, ONCE per question, so the allowance does
+        not fail it at once; that message may then go out again. Work done in the turn before the limit can repeat after
+        the wait."""
         with self.store._exclusive_lock(self.path.with_suffix(".lock"), timeout=10.0):
             ledger = self._load()
             admission = ledger["obligations"].get(permit.key_digest)
@@ -4943,6 +4942,11 @@ class DetectionCommitGate:
                 or not self._nothing_saved_under(permit.nonce)
             ):
                 return False
+            if action_attempted:
+                if (int(admission.get("paid_dispatches_total", 0)) < MAX_PAID_DISPATCHES_TOTAL
+                        or admission.get("extra_turn_after_send")):
+                    return False
+                admission["extra_turn_after_send"] = True
             row["state"] = "reserved"
             for name in ("dispatch_started_at", "dispatch_fence", "dispatch_owner_pid", "operation_intent"):
                 row.pop(name, None)
