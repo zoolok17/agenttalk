@@ -1361,7 +1361,8 @@ _RELAY_SETTLED = re.compile(
 
 
 _ONE_PS_CALL = re.compile(  # program, then each argument: word, $variable, quoted text or single-quoted here-string
-    r"""(?:agenttalk|(?:& (?:"\$env:AGENTTALK_PY"|"[A-Za-z]:[^"`$\r\n\u2018-\u201f]*[\\/]python\.exe"|"""
+    r"""(?:agenttalk|(?:& (?:"\$env:AGENTTALK_PY"|\$env:AGENTTALK_PY|\$\{env:AGENTTALK_PY\}|"""
+    r""""[A-Za-z]:[^"`$\r\n\u2018-\u201f]*[\\/]python\.exe"|"""
     r"""'[A-Za-z]:[^'\r\n\u2018-\u201f]*"""
     r"""[\\/]python\.exe')|(?:& )?[A-Za-z]:[\w.:\\/-]*[\\/]python\.exe) (?:-I )?-m agenttalk)(?:[ \t]+(?:"""
     r"""[\w.:=/\\-]+(?:\$\w+)?|\$(?:env:)?\w+|'(?:[^'\u2018-\u201b]|'')*'|"(?:(?!\$\()[^"`\u201c-\u201e])*"|"""

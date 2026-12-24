@@ -180,3 +180,29 @@ def test_one_trailing_output_join_is_still_one_command(case, wrapper):
     assert (bus["kind"] == run.BUS_KIND_SEMANTIC_FAILURE) is one, bus
     if wrapper == WINDOWS:   # the one function the launcher uses as well
         assert run._is_one_agenttalk_call(wrapper + "'" + script + "'") is one
+
+
+PLAIN = ["& $env:AGENTTALK_PY", "& ${env:AGENTTALK_PY}"]
+GLUED = ["& $env:AGENTTALK_PY.exe", "& $env:AGENTTALK_PYX", "& ${env:AGENTTALK_PY}.exe", "& ${env:AGENTTALK_PYX}",
+         "& ${env:AGENTTALK_PY}X", "$env:AGENTTALK_PY", "${env:AGENTTALK_PY}", "& $env:PYTHON", "& $AGENTTALK_PY",
+         "& $($env:AGENTTALK_PY)"]
+
+
+@pytest.mark.parametrize("program", PLAIN)
+@pytest.mark.parametrize("isolated", ["", "-I "], ids=["plain", "isolated"])
+@pytest.mark.parametrize("join", ["", " 2>&1"], ids=["bare", "joined"])
+def test_the_plain_interpreter_variable_is_one_command(program, isolated, join):
+    call = program + " " + isolated + "-m agenttalk send --from beta --to lead -m hi"
+    seconds = [call + "; whoami", call + " | head", call + "\nwhoami", "$(" + call + ")", call + " -m $(whoami)",
+               call + ' -m "$(whoami)"']
+
+    assert run._is_one_agenttalk_call(WINDOWS + "'" + call + join + "'") is True
+    for script in seconds:
+        assert run._is_one_agenttalk_call(WINDOWS + "'" + script + join + "'") is False, script
+
+
+@pytest.mark.parametrize("program", GLUED)
+def test_only_the_exact_variable_with_the_call_sign_is_the_program(program):
+    script = program + " -m agenttalk send --from beta --to lead -m hi"
+
+    assert run._is_one_agenttalk_call(WINDOWS + "'" + script + "'") is False
