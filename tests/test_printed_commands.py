@@ -217,11 +217,13 @@ def _prompt(record: dict, shell: str = "powershell", seat: str | None = "claude-
     "shell,prefix",
     [("powershell", '& "$env:AGENTTALK_PY" -I -m agenttalk'), ("bash", '"$AGENTTALK_PY" -I -m agenttalk')],
 )
-def test_site_prompt_ordinary_reply_line_is_unchanged_in_both_shells(shell: str, prefix: str) -> None:
+def test_site_prompt_task_reply_names_the_message_in_both_shells(shell: str, prefix: str) -> None:
     text = _prompt({"correlation_id": "tk-1", "meta": {"request_id": "tk-1"}}, shell)
 
-    anchor = "--to-id 20261111-143102-123456-AbCd"  # the task itself (#1122)
-    assert f"{prefix} reply --from claude-dev {anchor} --kind task-response -m 'your answer here'" in text
+    assert (
+        f"{prefix} reply --from claude-dev --to-id 20261111-143102-123456-AbCd "
+        "--kind task-response --meta status=done -m 'your answer here'"
+    ) in text
 
 
 @pytest.mark.parametrize("shell", ["powershell", "bash"])
@@ -272,7 +274,9 @@ def test_site_prompt_with_no_plain_anchor_prints_no_reply_command_at_all(
     # (the closing line of the section names the flag shape `--to-id <message-id>`: it is a description, not a command)
     own = [ln for ln in section.splitlines() if "The ONLY valid flags are" not in ln]
     assert not [ln for ln in own if "--to-id <" in ln or "--to-request <" in ln], own
-    assert "No ready reply command is shown" in section and "agenttalk threads --json" in section
+    assert "No ready reply command is shown" in section
+    if kind == "message":
+        assert "agenttalk threads --json" in section
     assert "The ONLY valid flags are" in section  # the rest of the section is kept
     if kind == "task":
         assert "--kind task-response" in section
@@ -325,7 +329,8 @@ def test_site_prompt_the_direct_python_reply_line_reaches_the_program_with_exact
     assert done.returncode == 0, done.stderr
     anchor = ["--to-id", "20261111-143102-123456-AbCd"]
     assert _calls(argv_file) == [
-        ["reply", "--from", "claude-dev", *anchor, "--kind", "task-response", "-m", "your answer here"]
+        ["reply", "--from", "claude-dev", *anchor, "--kind", "task-response", "--meta", "status=done",
+         "-m", "your answer here"]
     ], (done.stdout, done.stderr)
     assert SENTINEL not in done.stdout
 

@@ -393,7 +393,7 @@ def test_task_kind_cli_reply_wins_draft_left_in_place_with_superseded_sidecar(
     def drive(rec):
         s.send(sender="beta", recipient="alpha", kind="task-response",
                body="cli answer",
-               meta={"in_reply_to": rec["id"], "request_id": "tk-2"})
+               meta={"in_reply_to": rec["id"], "request_id": "tk-2", "status": "done"})
         Path(rec["reply_draft"]["path"]).write_text(
             "draft answer", encoding="utf-8")
         return True
@@ -1122,7 +1122,7 @@ def test_stray_scan_skips_superseded_task_draft_end_to_end(tmp_path) -> None:
     def drive(rec):
         s.send(sender="beta", recipient="alpha", kind="task-response",
                body="cli answer",
-               meta={"in_reply_to": rec["id"], "request_id": "tk-258"})
+               meta={"in_reply_to": rec["id"], "request_id": "tk-258", "status": "done"})
         Path(rec["reply_draft"]["path"]).write_text(
             "draft answer", encoding="utf-8")
         return True
@@ -1140,3 +1140,121 @@ def test_stray_scan_skips_superseded_task_draft_end_to_end(tmp_path) -> None:
     stray_notices = [m for m in _reply_inbox(s, "alpha")
                      if (m.meta or {}).get("stray_reply_draft") == "true"]
     assert stray_notices == []
+
+
+# ------------------- #1280: only a real answer stops the final report
+
+def _run_turn(s: Store, record, during) -> Path:
+    """One wrapped turn: ``during`` talks on the bus, then the report is written as the draft."""
+    def drive(rec):
+        during(rec)
+        Path(rec["reply_draft"]["path"]).write_text("final report", encoding="utf-8")
+        return True
+
+    loop.run_loop(s, "beta", drive, clock=lambda: 0.0, sleep=lambda d: None, max_turns=1)
+    return reply_transport.reply_draft_path(s, "beta", record.id)
+
+
+def _asked(tmp_path, kind):
+    s = _store(tmp_path)
+    s.set_role("alpha", "lead")
+    return s, s.send(sender="alpha", recipient="beta", kind=kind, body="do X", meta={"request_id": "r-1280"})
+
+
+@pytest.mark.parametrize("mid", ["question", "note", "message", "progress", "composing"])
+@pytest.mark.parametrize("kind", ["task", "question"])
+def test_news_sent_during_the_turn_does_not_stop_the_report(tmp_path, kind, mid) -> None:
+    s, asked = _asked(tmp_path, kind)
+    draft = _run_turn(s, asked, lambda rec: s.send(
+        sender="beta", recipient="alpha", kind=mid, body="news", meta={"request_id": "r-1280"}))
+    answer = "task-response" if kind == "task" else "message"
+    assert [(m.kind, m.body) for m in _reply_inbox(s, "alpha")] == [(mid, "news"), (answer, "final report")]
+    assert not draft.exists() and not reply_transport.superseded_sidecar_path(draft).exists()
+
+
+def test_a_task_that_was_only_accepted_still_gets_its_report(tmp_path) -> None:
+    s, asked = _asked(tmp_path, "task")
+    draft = _run_turn(s, asked, lambda rec: s.send(
+        sender="beta", recipient="alpha", kind="task-response", body="on it",
+        meta={"request_id": "r-1280", "in_reply_to": rec["id"], "status": "accepted"}))
+    assert [(m.body, m.meta["status"]) for m in _reply_inbox(s, "alpha")] == [
+        ("on it", "accepted"), ("final report", "done")]
+    assert not draft.exists()
+
+
+@pytest.mark.parametrize("kind, command", [
+    ("question", ["reply"]),
+    ("question", ["reply", "--to-request", "r-1280"]),
+    ("task", ["reply", "--to-request", "r-1280", "--kind", "task-response", "--meta", "status=done"]),
+    ("task", ["send", "--to", "alpha", "--kind", "task-response", "--meta", "request_id=r-1280",
+              "--meta", "status=done"]),
+    ("task", ["send", "--to", "alpha", "--kind", "task-response", "--meta", "request_id=r-1280",
+              "--meta", "status=declined", "--meta", "reason=no"]),
+])
+def test_an_answer_by_command_is_still_the_only_answer(tmp_path, kind, command) -> None:
+    s, asked = _asked(tmp_path, kind)
+
+    def answer(rec):
+        assert cli.main(["--root", str(s.root), command[0], "--from", "beta", *command[1:], "-m", "by hand"]) == 0
+
+    _run_turn(s, asked, answer)
+    assert [m.body for m in _reply_inbox(s, "alpha")] == ["by hand"]
+
+
+def test_an_answer_to_a_later_nudge_is_still_the_only_answer(tmp_path) -> None:
+    s, asked = _asked(tmp_path, "question")
+
+    def answer(rec):
+        s.send(sender="alpha", recipient="beta", kind="message", body="well?", meta={"request_id": "r-1280"})
+        assert cli.main(["--root", str(s.root), "reply", "--from", "beta", "-m", "by hand"]) == 0
+
+    _run_turn(s, asked, answer)
+    assert [m.body for m in _reply_inbox(s, "alpha")] == ["by hand"]
+
+
+@pytest.mark.parametrize("opener, kind, status", [
+    ("review-request", "review-result", "approved"),
+    ("review-request", "review-result", "needs-info"),
+    ("proposal", "proposal-response", "countered"),
+])
+def test_a_typed_answer_counts(tmp_path, opener, kind, status) -> None:
+    s, asked = _asked(tmp_path, opener)
+    s.send(sender="beta", recipient="alpha", kind=kind, body="verdict",
+           meta={"request_id": "r-1280", "status": status})
+    record = {"id": asked.id, "from": "alpha", "kind": opener, "meta": asked.meta}
+    assert reply_transport.landed_reply_exists(s, agent="beta", record=record)
+
+
+@pytest.mark.parametrize("kind", ["task", "question"])
+def test_the_report_of_a_second_request_under_the_same_number_is_not_lost(tmp_path, kind) -> None:
+    s, first = _asked(tmp_path, kind)
+    drafts = []
+
+    def drive(rec):
+        if rec["id"] == first.id:  # a note, then the same person asks again before this turn has finished
+            s.send(sender="beta", recipient="alpha", kind="note", body="news", meta={"request_id": "r-1280"})
+            s.send(sender="alpha", recipient="beta", kind=kind, body="do Y", meta={"request_id": "r-1280"})
+        drafts.append(Path(rec["reply_draft"]["path"]))
+        drafts[-1].write_text("report %d" % len(drafts), encoding="utf-8")
+        return True
+
+    loop.run_loop(s, "beta", drive, clock=lambda: 0.0, sleep=lambda d: None, max_turns=2)
+    assert [m.body for m in _reply_inbox(s, "alpha")] == ["news", "report 1", "report 2"]
+    assert not any(d.exists() for d in drafts)
+
+
+@pytest.mark.parametrize("meta, stops", [({}, False), ({"verdict": "GO"}, True)], ids=["bare", "verdict-only"])
+def test_a_task_response_counts_only_when_it_ends_the_task(tmp_path, meta, stops) -> None:
+    s, asked = _asked(tmp_path, "task")
+    _run_turn(s, asked, lambda rec: s.send(
+        sender="beta", recipient="alpha", kind="task-response", body="so far",
+        meta={"request_id": "r-1280", "in_reply_to": rec["id"], **meta}))
+    assert [m.body for m in _reply_inbox(s, "alpha")] == ["so far"] + ([] if stops else ["final report"])
+
+
+@pytest.mark.parametrize("kind", ["task", "question", "message"])
+def test_only_the_task_draft_says_that_it_marks_the_task_done(kind) -> None:
+    record = {"id": "20260101-000000-000000-aaaa", "from": "alpha", "to": "beta", "kind": kind, "body": "do X",
+              "meta": {"request_id": "r-1280"}, "reply_draft": {"path": "draft.md"}}
+    text = prompt.assemble_turn_prompt(record, seat="beta")
+    assert ("A task draft marks the task done. Write it only when you are finished." in text) == (kind == "task")

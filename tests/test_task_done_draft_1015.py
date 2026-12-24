@@ -1655,7 +1655,7 @@ def test_ignored_notice_failure_retries_on_restart(tmp_path, monkeypatch):
     assert draft.exists()
 
 
-def test_same_turn_accepted_and_draft_remains_a_superseded_trace(tmp_path):
+def test_same_turn_accepted_and_draft_publishes_the_draft_as_done(tmp_path):
     store = Store(tmp_path)
     store.init(["lead", "builder"])
     store.set_role("lead", "lead")
@@ -1675,8 +1675,9 @@ def test_same_turn_accepted_and_draft_remains_a_superseded_trace(tmp_path):
 
     loop.run_loop(store, "builder", drive, max_turns=1, clock=lambda: 0.0, sleep=lambda _: None)
     draft = reply_transport.reply_draft_path(store, "builder", task.id)
-    assert draft.exists() and reply_transport.superseded_sidecar_path(draft).exists()
-    assert draft not in reply_transport.stray_reply_drafts(store, "builder")
+    assert not draft.exists() and not reply_transport.superseded_sidecar_path(draft).exists()
+    assert [(m.body, m.meta.get("status")) for m in store.messages_for("lead") if m.kind == "task-response"] == [
+        ("accepted", "accepted"), ("draft", "done")]
     assert not [m for m in store.messages_for("lead") if m.meta.get("stray_reply_draft") == "true"]
 
 

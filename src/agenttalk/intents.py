@@ -38,7 +38,7 @@ import time
 from typing import Callable
 
 from agenttalk import threads as th
-from agenttalk.store import Store, _new_id, fresh_request_id
+from agenttalk.store import LockContention, Store, _new_id, fresh_request_id
 
 EXECUTOR_MARKER = "dashboard_intent_v2"
 
@@ -1095,6 +1095,7 @@ def _drain_one(store: Store, rec: dict) -> str:
     states = list(rec.get("deliveries") or [])
     while len(states) < len(deliveries):
         states.append({})
+    delivered_any = any(isinstance(st, dict) and st.get("state") == "delivered" for st in states)
     for i, d in enumerate(deliveries):
         st = states[i] if isinstance(states[i], dict) else {}
         if st.get("state") == "delivered":
@@ -1113,6 +1114,7 @@ def _drain_one(store: Store, rec: dict) -> str:
                 _record_delivery(store, iid, i, state="delivered",
                                  message_id=done, fingerprint=fp,
                                  attempt_floor=prior_floor)
+                delivered_any = True
                 continue
         # Durable pre-send reservation: floor minted NOW by THIS process's
         # monotonic generator, recorded BEFORE the send (P0 dedup).
@@ -1132,12 +1134,17 @@ def _drain_one(store: Store, rec: dict) -> str:
             msg = store.send(sender=actor, recipient=d["recipient"],
                              body=d.get("body") or "", kind=d["bus_kind"],
                              subject=d.get("subject") or "", meta=meta)
+        except LockContention as e:
+            if delivered_any and e.publication_detail is not None:
+                raise LockContention(e.publication_detail, what=e.what, lock_file=e.lock_file) from None
+            raise
         except ValueError as e:
             store.mark_intent_terminal(iid, state=Store.INTENT_FAILED,
                                        code="send_rejected", error=str(e)[:500])
             return Store.INTENT_FAILED
         _record_delivery(store, iid, i, state="delivered", message_id=msg.id,
                          fingerprint=fp, attempt_floor=floor)
+        delivered_any = True
     store.mark_intent_terminal(iid, state=Store.INTENT_APPLIED)
     return Store.INTENT_APPLIED
 

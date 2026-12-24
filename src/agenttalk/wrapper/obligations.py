@@ -669,6 +669,8 @@ REFUSED_WRITE_REASONS = {
     "unknown_recipient": "that agent is not in the project roster",
     "empty_body": "the answer was empty",
     "malformed_meta": "a --meta value was not key=value",
+    "operator_question_unnamed": ("two or more operator questions are open under that request number: answer this "
+                                  "one with reply --to-id and its message id, in place of --to-request"),
 }
 _REFUSED_WRITE_COMMANDS = frozenset({"reply", "send", "escalate"})
 
@@ -4706,7 +4708,8 @@ class DetectionCommitGate:
             pinned_target = alert.get("recipient")
         candidate = None
         if not isinstance(pinned_target, str) or not pinned_target:
-            candidate = self.store.operator_facing() or self.store.sole_lead()
+            candidate = self.store.stopped_agent_notice_recipient(self.agent)
+        original_target = self.store.operator_facing() or self.store.sole_lead()
 
         # Route the outbox row once, before publication. A crash after the bus
         # append must retry the same nonce *and* the same operation identity,
@@ -4726,6 +4729,9 @@ class DetectionCommitGate:
             if not isinstance(target, str) or not target:
                 target = candidate
             if not isinstance(target, str) or not target or target == self.agent:
+                return False
+            target_breaker = ledger["breakers"].get(target)
+            if target != original_target and isinstance(target_breaker, dict) and target_breaker.get("tripped") is True:
                 return False
             digest = operation_payload_digest(
                 operation="terminal",
@@ -7579,6 +7585,8 @@ class DetectionCommitGate:
         if record.get("id") != key.inbound_id:
             raise GateError("delivery failure does not match the exact inbound")
         liaison = self.store.load_config().get("operator_facing")
+        meta = record.get("meta") if isinstance(record.get("meta"), dict) else {}
+        operator_snapshot = self._operator_wait_snapshot(record) if self._operator_wait_candidate(meta) else None
         terminal: Resolution | None = None
         blocked: Resolution | None = None
         breaker_tripped = False
@@ -7587,8 +7595,14 @@ class DetectionCommitGate:
         failure_sequence: int | None = None
         pre_read = self._pre_read_replay()
         with ExitStack() as locks:
+            if operator_snapshot is not None:
+                try:
+                    locks.enter_context(self.store._config_lock())
+                except OSError:
+                    operator_snapshot = None
             locks.enter_context(self.store._message_publication_lock())
             messages, _ = self._validated_messages(pre_read)
+            operator_question = self._is_pending_operator_question(record, messages, operator_snapshot)
             locks.enter_context(
                 self.store._exclusive_lock(
                     self.path.with_suffix(".lock"), timeout=10.0,
@@ -7726,7 +7740,19 @@ class DetectionCommitGate:
                     "state": "delivery_failed",
                     "at": self.now(),
                 }
-                self._apply_delivery_exhaustion(ledger, key, admission, event)
+                if (operator_question and admission.get("last_exhaustion_class") == "compliance"
+                        and operator_snapshot == self._operator_wait_snapshot(record)):
+                    canonical_reason = "waiting for the operator"
+                    admission["delivery_failure_reason"] = canonical_reason
+                    incident["data"]["reason"] = canonical_reason
+                    event["data"]["reason"] = canonical_reason
+                    ledger["delivery_index"][key.correlation_id][-1]["reason"] = canonical_reason
+                    self._append(
+                        ledger, "OPERATOR_WAIT_EXHAUSTION_NOT_COUNTED", key_digest=key.digest,
+                        data={"delivery_sequence": event.get("sequence")},
+                    )
+                else:
+                    self._apply_delivery_exhaustion(ledger, key, admission, event)
                 self._write(ledger)
             breaker = ledger["breakers"].get(self.agent, {})
             breaker_tripped = isinstance(breaker, dict) and breaker.get("tripped") is True
@@ -7759,6 +7785,62 @@ class DetectionCommitGate:
             ),
             expected_revision=scoped_revision,
         )
+
+    @staticmethod
+    def _operator_wait_candidate(meta: dict) -> bool:
+        mark = meta.get("needs_operator")
+        return (
+            (mark is True or (isinstance(mark, str) and mark.lower() == "true"))
+            and all(_true(meta, flag) is False for flag in ("dead_letter", "escalation_required", "consult"))
+            and all(meta.get(field) is None for field in
+                    ("transfer_from_key_digest", "transfer_policy_generation", "broadcast_id"))
+        )
+
+    def _operator_wait_snapshot(self, record: dict) -> tuple | None:
+        """Read the mutable inputs strictly: damage must never waive a failure."""
+        try:
+            contact = self.store.operator_facing() or self.store.sole_lead()
+            if contact != self.agent:
+                return None
+            path = self.store.state_dir / f"{self.agent}.threadstate.json"
+            try:
+                state = json.loads(path.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                state = {}
+            if not isinstance(state, dict) or any(
+                not isinstance(entry, dict)
+                or ("closed" in entry and not isinstance(entry["closed"], bool))
+                for entry in state.values()
+            ):
+                return None
+            rid = (record.get("meta") or {}).get("request_id")
+            if state.get(rid, {}).get("closed") is True:
+                return None
+            return contact, state
+        except (OSError, ValueError, TypeError, RuntimeError):
+            return None
+
+    def _is_pending_operator_question(self, record: dict, messages: list[Message], snapshot: tuple | None) -> bool:
+        if snapshot is None:
+            return False
+        meta = record.get("meta") if isinstance(record.get("meta"), dict) else {}
+        if not self._operator_wait_candidate(meta):
+            return False
+        try:
+            ordered = sorted(messages, key=lambda message: message.id)
+            rid = meta.get("request_id")
+            rows = threads.pending_operator_questions(self.store, ordered, for_agent=self.agent)
+            row = next((row for row in rows if row.request_id == rid and row.opener_recipient == self.agent), None)
+            if row is None:
+                return False
+            opener = threads._operator_opener_for(ordered, row)
+            target = threads.resolve_operator_answer_target(self.store, self.agent, rid, messages=ordered)
+            return (
+                opener is not None and opener.id == record.get("id")
+                and target.ok and target.question_id == opener.id
+            )
+        except (OSError, ValueError, TypeError, RuntimeError, RecursionError):
+            return False
 
     def _apply_delivery_exhaustion(
         self,
