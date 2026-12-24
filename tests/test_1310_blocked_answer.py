@@ -318,3 +318,52 @@ def test_a_hand_written_reply_does_not_release_a_blocked_question(seat):
     seat.start()
 
     assert_stays_blocked(seat)
+
+
+@pytest.mark.parametrize("where", ["messages", *MOVED])
+def test_the_retry_does_not_send_a_sent_answer_again(seat, where):
+    seat.start(lambda seat: sent_then(seat, where))
+    seat.start()
+
+    assert len(seat.answers()) == 1
+    assert seat.admission()["terminal_state"] == "satisfied"
+    assert seat.later == 1
+
+
+def test_the_retry_does_not_send_again_when_the_mark_says_sent_and_the_file_is_gone(seat):
+    def sent_and_deleted(seat):
+        run_cli(seat.root, seat.argv)
+        seat.answers()[0].unlink()
+
+    seat.start(sent_and_deleted)
+    seat.start()
+
+    assert seat.answers() == []
+    assert seat.admission()["terminal_state"] == "satisfied"
+
+
+@pytest.mark.parametrize("what", ["folder", "file", "live file"])
+def test_the_retry_does_not_send_when_it_cannot_look(seat, what, caplog):
+    searches = []
+    real = Store.find_operation_copy
+    seat.patch.setattr(Store, "find_operation_copy", lambda *args: searches.append(1) or real(*args))
+
+    def cannot_look(seat):
+        moved = sent_then(seat, "messages" if what == "live file" else "archived/compacted")
+        if what == "folder":
+            refuse_listing(seat, seat.store.dir / "quarantine")
+        else:
+            refuse_reading(seat, moved)
+
+    seat.start(cannot_look)
+    seat.start()
+
+    assert len(seat.answers()) == 1
+    assert_stays_blocked(seat)
+    named = {"folder": "quarantine", "file": "compacted", "live file": "messages"}[what]
+    assert named in seat.admission()["blocked_reason"]
+    assert named in caplog.text
+    used = len(searches)
+    assert used <= obligations.MAX_OPERATION_INFRA_ATTEMPTS + 1    # one per try and one at the end
+    seat.start()
+    assert len(searches) == used    # a blocked question is not searched for again

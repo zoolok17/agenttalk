@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import logging
 import math
 import os
 # Dispatch argv uses a pinned interpreter and never invokes a shell.
@@ -37,6 +38,8 @@ from agenttalk.store import (
     _process_liveness,
 )
 from agenttalk.wrapper import recv_api
+
+logger = logging.getLogger(__name__)
 
 POLICY_ENV = "AGENTTALK_COMMIT_GATE_POLICY"
 POLICY_SCHEMA_VERSION = 1
@@ -2752,6 +2755,11 @@ class DetectionCommitGate:
                     compliance_success=True,
                     landed_evidence_id=message.id,
                 )
+        sent = next((row["sent_copy"] for row in (admission or {}).get("reservations", {}).values()
+                     if isinstance(row, dict) and row.get("sent_copy")), None)
+        if sent:    # #1313: found sent, then moved out of messages/: the question is answered
+            return Resolution(ResolverState.SATISFIED, "the sent answer was found", key, sent, scope_revision,
+                              compliance_success=True)
         # A canonical terminal published for the exact assignment must never be
         # masked by a locally synthesized BLOCKED transition.  Internal BLOCKED
         # remains authoritative only when replay found no qualifying terminal.
@@ -5105,6 +5113,20 @@ class DetectionCommitGate:
         except (OSError, UnicodeError, ValueError):
             return False
         if self._captured_payload_digest(row, permit.nonce) != expected_payload_digest:
+            return False
+        # #1313: the command below looks only in messages/, so a sent answer that was moved would be sent again
+        try:
+            marker = self.store.read_operation_intent(self.agent, permit.nonce) or {}
+            sent = (marker.get("message_id") if marker.get("state") == "published"
+                    else self.store.find_operation_copy(self.agent, permit.nonce))
+            if sent is not None:
+                with self.store._exclusive_lock(self.path.with_suffix(".lock"), timeout=10.0):
+                    ledger = self._load()
+                    ledger["obligations"][permit.key_digest]["reservations"][permit.nonce]["sent_copy"] = sent
+                    self._write(ledger)
+                return True
+        except OSError as exc:
+            logger.warning("The answer is not sent again, because it cannot be checked whether it was sent: %s", exc)
             return False
         executable = self._pinned_executable()
         if obligation_class == "human_escalation":
