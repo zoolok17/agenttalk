@@ -2796,8 +2796,8 @@ def _check_lock_waits(store: Store) -> Check | None:
         status="warn",
         details="; ".join(lines),
         fix=("If the wrapper is still running, it tries again by itself and handles no further messages meanwhile. "
-             "If it lasts, look for the program that holds the lock; after six failed tries the agent's wrapper log "
-             "names it."),
+             "After six failed tries, check the agent's wrapper log for the blocked step and any lock name. Look for "
+             "the program holding that lock."),
         data={"agents": waits},
     )
 
