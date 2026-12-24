@@ -1351,22 +1351,25 @@ def _cli_refusal(verb: str, command: object, exit_code: int | None, output: str)
 # #1193: the relay's own line when the question it names was already answered (on the page, for example) or withdrawn.
 # It sent nothing and nothing is left to do, so the turn is finished, not failed. Stricter than the rule above: exit
 # status 2 (1 through PowerShell), and the whole real output is exactly this line (nothing before or after it).
-# A sign such as `;` inside quoted answer text does not make a second command in the recorded Windows form.
-_QUOTED_TEXT = re.compile(r"'[^']*'|\"(?:(?!\$\()[^\"`])*\"")
 _RELAY_SETTLED = re.compile(
     r"agenttalk relay operator-answer: question \S+ was (?:already answered|withdrawn); nothing was sent\.\r?"
 )
 
 
-def _is_one_command(command: object) -> bool:
-    """Whether the line holds one single command, as far as its text shows without a parser. In doubt: no."""
+_ONE_PS_CALL = re.compile(  # program, then each argument: word, $variable, quoted text or single-quoted here-string
+    r"""(?:agenttalk|(?:& (?:"\$env:AGENTTALK_PY"|"[A-Za-z]:[^"`$\r\n]*[\\/]python\.exe"|'[A-Za-z]:[^'\r\n]*"""
+    r"""[\\/]python\.exe')|(?:& )?[A-Za-z]:[\w.:\\/-]*[\\/]python\.exe) (?:-I )?-m agenttalk)(?:[ \t]+(?:"""
+    r"""[\w.:=/\\-]+(?:\$\w+)?|\$(?:env:)?\w+|'(?:[^'\u2018-\u201b]|'')*'|"(?:(?!\$\()[^"`\u201c-\u201e])*"|"""
+    r"""@'(?:\r\n|\r(?!\n)|\n)(?:(?!['\u2018-\u201b]@)[^\r\n]*(?:\r\n|\r(?!\n)|\n))*'@))+""")
+
+
+def _is_one_agenttalk_call(command: object) -> bool:
+    """Whether the line is one agenttalk call, judged from its text. In doubt, and in other Windows shapes: no."""
     script = _powershell_script(command)
-    line = (_command_text(command) if script is None else script).strip().removeprefix("& ")
-    if script is not None:  # curly quotes end a PowerShell string too; after --% PowerShell reads no quotes
-        blanked = _QUOTED_TEXT.sub("q", line)  # a quote or a comment sign left over: not read as PowerShell reads it
-        doubt = re.search("[\u2018-\u201f]|--%", line) or re.search("[{#\"']", blanked)
-        line = ";" if doubt else blanked
-    return not re.search(r"[;|&<>`\r\n]|\$\(", line)
+    if script is not None:
+        return _ONE_PS_CALL.fullmatch(script.strip()) is not None
+    line = _command_text(command).strip().removeprefix("& ")
+    return _bus_command_verb(command) is not None and not re.search(r"[;|&<>`\r\n]|\$\(", line)
 
 
 def classify_bus_execution(
@@ -1389,7 +1392,7 @@ def classify_bus_execution(
         return _bus_result(BUS_KIND_OK_OR_NO_SIGNAL, "no_failed_execution_signal", "")
     if (verb == "relay operator-answer"
             and (exit_code == 2 or (exit_code == 1 and _powershell_script(command) is not None))
-            and _is_one_command(command) and _RELAY_SETTLED.fullmatch(text.removesuffix("\n"))):
+            and _is_one_agenttalk_call(command) and _RELAY_SETTLED.fullmatch(text.removesuffix("\n"))):
         return _bus_result(BUS_KIND_OK_OR_NO_SIGNAL, "operator_question_settled", "")
     runtime_blocked = _runtime_config_blocked_summary(text)
     if runtime_blocked:

@@ -210,9 +210,10 @@ REPLY = CALL + "reply --from beta --to-request q1 -m x"
     CALL + "send --from beta --to alpha --file 'a;b.md'",
     CALL + "send --from beta --to alpha -m 'a && b || c {d}'",
     CALL + "send --from beta --to alpha -m 'see #1'",
+    CALL + "send --from beta --to alpha -m @'\nit's\n'@",
 ])
 def test_one_command(script):
-    assert run._is_one_command(_recorded_form(script)) is True
+    assert run._is_one_agenttalk_call(_recorded_form(script)) is True
 
 
 @pytest.mark.parametrize("script", [
@@ -224,10 +225,9 @@ def test_one_command(script):
     "foreach ($t in 'alpha','other') { " + SEND + " }",
     "foreach ($t in 'alpha','other') { agenttalk send --from beta --to $t -m x }",
     "$body=@'\nx\n'@\n" + CALL + "send --from beta --to alpha -m $body",
-    CALL + "send --from beta --to alpha -m @'\nit's\n'@",
 ])
 def test_not_surely_one_command(script):
-    assert run._is_one_command(_recorded_form(script)) is False
+    assert run._is_one_agenttalk_call(_recorded_form(script)) is False
 
 
 @pytest.mark.parametrize("command,one", [
@@ -239,14 +239,14 @@ def test_not_surely_one_command(script):
     (["pwsh", "-Command", SEND + "; " + SEND], False),
 ])
 def test_one_command_outside_the_recorded_windows_form(command, one):
-    assert run._is_one_command(command) is one
+    assert run._is_one_agenttalk_call(command) is one
 
 
 SIGN = CALL + "reply --from beta --to-request q1 -m "
 
 
 @pytest.mark.parametrize("script,one", [
-    ("& $env:PY -m agenttalk reply --subject 'fix for #1282' --file a.md", True),
+    (CALL + "reply --subject 'fix for #1282' --file a.md", True),
     ("agenttalk reply -m 'a' # don't; agenttalk reply -m 'b'", False),
     ("agenttalk reply -m 'a' # x\nagenttalk reply -m 'b'", False),
     ("agenttalk reply -m \"#1 it's; ok\" --to-id 5", True),
@@ -257,7 +257,7 @@ SIGN = CALL + "reply --from beta --to-request q1 -m "
     (SIGN + '"a `" #1"', False),
 ])
 def test_number_sign_inside_and_outside_quoted_text(script, one):
-    assert run._is_one_command(_recorded_form(script)) is one
+    assert run._is_one_agenttalk_call(_recorded_form(script)) is one
 
 
 # Each of these runs two commands in PowerShell 7, checked once with a stand-in program.
@@ -268,4 +268,45 @@ def test_number_sign_inside_and_outside_quoted_text(script, one):
     SIGN + "x --% '\n" + SEND + " --% '",
 ])
 def test_two_commands_hidden_from_the_quoted_text(script):
-    assert run._is_one_command(_recorded_form(script)) is False
+    assert run._is_one_agenttalk_call(_recorded_form(script)) is False
+
+
+PYTHON = r"C:\Program Files\Python314\python.exe"
+SHORT = r"C:\Python314\python.exe"
+
+
+@pytest.mark.parametrize("script", [
+    "agenttalk send --to alpha -m x",
+    "agenttalk --root D:\\work send --to alpha -m x",
+    '& "$env:AGENTTALK_PY" -I -m agenttalk reply --to-request q1 -m x',
+    f'& "{PYTHON}" -m agenttalk send --to alpha -m x',
+    f"& '{PYTHON}' -I -m agenttalk --root 'D:\\a b' send --to alpha -m x",
+    f"{SHORT} -m agenttalk send --to alpha -m x",
+    f"& {SHORT} -m agenttalk send --to alpha -m x",
+    CALL + "send --to alpha --subject 'fix for #1282' -m 'a; b'",
+    CALL + "send --to alpha -m @'\nfirst; line\n'@ --meta k=v",
+])
+def test_known_safe_shape(script):
+    assert run._is_one_agenttalk_call(_recorded_form(script)) is True
+
+
+@pytest.mark.parametrize("script", [
+    SEND + " (. $env:AGENTTALK_PY y)",
+    SEND + " @(agenttalk send y)",
+    "iex 'agenttalk send a; agenttalk send b'",
+    "pwsh -c 'agenttalk send a; agenttalk send b'",
+    "cmd /c 'agenttalk send a & agenttalk send b'",
+    SEND + " --% x",
+    SEND + "\n" + SEND,
+    CALL + "send -m @'\nx\r'@; agenttalk send y\n'@",
+    CALL + "send -m @'\nx\n\u2019@; agenttalk send y\n'@",
+    CALL + 'send -m @"\nx\n"@',
+    "python -m agenttalk send --to alpha -m x",
+    "ls",
+])
+def test_any_other_shape_is_not_one_call(script):
+    assert run._is_one_agenttalk_call(_recorded_form(script)) is False
+
+
+def test_a_line_that_is_no_agenttalk_call_outside_the_windows_form():
+    assert run._is_one_agenttalk_call("ls -l") is False
