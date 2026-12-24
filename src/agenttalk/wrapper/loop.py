@@ -1414,7 +1414,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             sleep(fail_sleep)
             fail_sleep = min(max_idle_interval, fail_sleep * 2.0)
             return
-        unfinished = True if recovery else None   # after a recovery, look for the next one
+        unfinished = True                     # look again: it may not have been the only one
         if resolve_note:
             try:
                 sys.stderr.write(f"agenttalk wrap: {agent} could not read the note that dead letter "

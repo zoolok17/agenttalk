@@ -490,3 +490,15 @@ def test_what_cannot_be_read_is_never_taken_as_nothing_left(
     assert run.store.cursor("beta") < run.mid < later
     run.wrap()
     assert run.notices[0] == run.mid
+
+
+@pytest.mark.parametrize("seat", SEATS)
+def test_an_unfinished_set_aside_behind_the_message_in_line_is_not_forgotten(tmp_path: Path, seat: str) -> None:
+    run = _Run(tmp_path, seat)
+    newer = run.store.send(sender="alpha", recipient="beta", kind="message", body="more").id
+    _cut_short(run, newer)
+
+    run.wrap()
+
+    assert run.notices == [run.mid, newer]
+    assert (run.store.dead_letter_dir / "beta" / f"{newer}.deadletter.json").is_file()
