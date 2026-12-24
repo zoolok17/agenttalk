@@ -20,7 +20,6 @@ SOURCES = [
     "src/agenttalk/skills/codex/agenttalk-handoff/SKILL.md",
     "src/agenttalk/wrapper/prompt.py",
     "src/agenttalk/cli.py",
-    "changelog.d/1155-check-refuses-damaged.fixed.md",
 ]
 
 
@@ -40,7 +39,7 @@ def test_validation_limit_names_the_follow_up(source):
     assert all("#1156" in text[m.end() : m.end() + 100] for m in matches)
 
 
-@pytest.mark.parametrize("source", SOURCES[:-1])
+@pytest.mark.parametrize("source", SOURCES)
 def test_check_damage_wording_names_unknown_id_precedence(source):
     text = " ".join((ROOT / source).read_text(encoding="utf-8").split())
     assert "even for an unknown request" in text
