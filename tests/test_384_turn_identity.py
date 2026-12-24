@@ -57,7 +57,9 @@ def parser():
 
 
 @pytest.mark.parametrize("path,flag,acting", _commands())
-@pytest.mark.parametrize("context", ["wrapped_own", "wrapped_other", "unwrapped_own", "unwrapped_other", "same_own", "same_other"])
+@pytest.mark.parametrize(
+    "context", ["wrapped_own", "wrapped_other", "unwrapped_own", "unwrapped_other", "same_own", "same_other"]
+)
 def test_every_identity_option_at_dispatch(parser, monkeypatch, tmp_path, capsys, path, flag, acting, context):
     own = tmp_path / "own"
     other = tmp_path / "other"
