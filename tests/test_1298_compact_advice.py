@@ -118,9 +118,13 @@ def test_a_project_with_good_markers_still_hears_that_nothing_needs_doing(tmp_pa
     assert f"the current barrier (message {mark}) and everything after it are kept on purpose: nothing to do." in out
 
 
-def test_a_look_that_fails_is_not_taken_as_nothing_damaged(tmp_path, capsys, monkeypatch):
+@pytest.mark.parametrize("torn", [False, True], ids=["markers_only", "and_a_torn_message"])
+def test_a_look_that_fails_is_not_taken_as_nothing_damaged(tmp_path, capsys, monkeypatch, torn):
     """A good older marker, a newer one from a removed sender, and the store changing while compact looks."""
     store = project(tmp_path, capsys, "refused_marker")
+    if torn:
+        damaged = store.send(sender="alice", recipient="bob", kind="message", body="x").id + ".json"
+        (store.messages_dir / damaged).write_bytes(b"{")
     args = ("compact", "--keep-count", "0", "--keep-age-days", "0", "--dry-run", "--json")
     usual = json.loads(run(capsys, store, *args)[1])
     with monkeypatch.context() as changing:
@@ -142,5 +146,7 @@ def test_a_look_that_fails_is_not_taken_as_nothing_damaged(tmp_path, capsys, mon
     for said in (payload["reason"], text, warning):
         assert "the reset markers could not be checked; run agenttalk doctor." in said
         assert "nothing to do" not in said.lower()
+        if torn:                                         # both happened: the known file and its steps come first
+            assert said.index(damaged) < said.index("agenttalk barrier bump") < said.index("could not be checked")
     assert len(warning.splitlines()) == 1
     assert run(capsys, store, "check", "--epoch", "--for", "bob", "--to-request", "q")[0] == 3
