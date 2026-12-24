@@ -40,6 +40,13 @@ def test_validation_limit_names_the_follow_up(source):
 
 
 @pytest.mark.parametrize("source", SOURCES)
+def test_wording_scopes_the_limit_and_names_invalid_barriers(source):
+    text = " ".join((ROOT / source).read_text(encoding="utf-8").lower().split())
+    assert "non-barrier file" in text
+    assert "invalid barrier stops" in text
+
+
+@pytest.mark.parametrize("source", SOURCES)
 def test_check_damage_wording_names_unknown_id_precedence(source):
     text = " ".join((ROOT / source).read_text(encoding="utf-8").split())
     assert "even for an unknown request" in text

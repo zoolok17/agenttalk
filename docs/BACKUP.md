@@ -29,13 +29,14 @@ hash. `--json` emits a machine-readable equivalent (`project_id`,
 `destination`, `manifest_path`, `manifest_hash`, `file_count`,
 `total_bytes`, `hardlink_used`, `sequence_at_snapshot`, `fence_seconds`).
 
-The `mode:` line says how the files were made. `hardlink` means every file was linked.
-Launch requests and lane delivery records are always copied (see below), so a store that
-has any shows `hardlink (2 launch-request and lane-delivery files are always copied)`.
-`copy (no hardlink support)` is for a disk that cannot link files, and a file whose link
+The `mode:` line says how the files were made. Only the messages are linked; every other
+file is always copied (see below), so a usual store shows something like
+`hardlink (150 files other than messages are always copied)`. `hardlink` alone would mean
+every file was linked. `copy (no hardlink support)` is for a disk that cannot link files, and a file whose link
 failed is counted as `copied because a link failed` (if every link failed, the
 line says `copy (every link failed: ...)`, not "no hardlink support"). In `--json`, `hardlink_used` is true
-only when every file in the snapshot was linked; copying some files on purpose makes it false.
+only when every file in the snapshot was linked; copying the other files on purpose makes it
+false, so in practice it is false.
 
 ## Where backups live
 
@@ -64,39 +65,64 @@ will be able to pick a specific one or default to the latest.
 
 ## What it guarantees
 
-- **Messages and their order are captured together. Stop other writers for a
-  consistent backup.** The backup takes the lock
-  `send()` uses (the message publication lock) around a hardlink clone of
-  the store tree, so messages cannot be published while it runs, and it
+- **The messages and their publication order are one point in time. Stop other writers for a
+  consistent backup.** The
+  backup takes the lock `send()` uses (the message publication lock) while it
+  clones the store, so messages cannot be published while it runs, and it
   reads the publication order under the same lock. That lock is the only
   thing the backup shares with the writers: other files (cursors, config,
-  health and other state, launch requests, lane delivery records) are
+  health and other state, logs, launch requests, lane delivery records) are
   written under their own locks or none, so while the clone runs one of
   them can change, and the snapshot can hold files from slightly different
   moments within that short time.
-- **A hardlinked backup can change after it is made.** Replacing a file
-  (write a new one, then `os.replace`) leaves its linked backup intact. Writing
-  into the existing file changes both copies. That happens when a person or a
-  tool edits `supervisor.json` or `config.json` in place, and also when
-  agenttalk itself adds a line to one of its logs. The changed file then fails
-  verification against the saved list. Copy the finished backup to another drive
-  and check it before you edit or start anything
-  ([#1243](https://github.com/zoolok17/agenttalk/issues/1243)).
+- **After the backup, only a message changed in place, by a person or a tool,
+  can change it.** The one place that decides is
+  `store.is_copy_only_backup_path` (#1243). A message (a file directly in
+  `messages/` named `<message id>.json`) is hard-linked when the folder check
+  below passes and the disk supports hard links: the backup and the store share
+  that one file. Otherwise it is copied too. That is safe because
+  agenttalk writes a message once, under the lock the backup holds, by
+  renaming a finished file into place, and never changes it afterwards.
+  Every other file is copied, including one the backup does not know: some
+  of them are changed in place (logs such as
+  `knowledge/lesson-exposures.jsonl` are appended to, and a person or a tool
+  can edit `config.json` or `supervisor.json`), and a linked one would change
+  inside the backup too. If a person or a tool writes a linked message file in
+  place after a backup, that backup changes with it and its hash no longer
+  matches. If the `messages` folder itself is a symbolic link to a folder
+  elsewhere, its messages are not included in the backup (see #1272).
+- **A file that is being written while the backup copies it can be caught
+  half-written. Stopping all other writers prevents that; it does not repair a
+  file that was already damaged.** Most files other than messages are written
+  without the lock the backup holds. When agenttalk replaces a file in one
+  step, the snapshot holds the old or the new version, never a mix; a file
+  that is appended to or edited in place at that very moment can be copied
+  with only part of the change. That includes `config.json` edited by a
+  person or a tool, and any file agenttalk writes on Windows when a sandbox
+  blocks the usual rename: then agenttalk writes the file directly
+  (`_atomic.write_text`), not in one step. With all writers stopped, no file
+  is torn while the copy runs, but every file is copied as it is. A file left
+  half-written earlier (for example `supervisor.json` after a crash during
+  such a direct write) or damaged before the backup started is copied in that
+  state.
 - **Every file's hash in the manifest matches its snapshot bytes when it is made.**
   Verified twice: once when the manifest is written, once more as a
   self-check before the backup is published. A hash mismatch raises and
   the backup is discarded (see "Failure behavior" below) rather than
-  silently shipping a manifest that lies about its own contents.
+  silently shipping a manifest that lies about its own contents. The hashes
+  show that the backup holds exactly the bytes that were copied and that they
+  have not changed since. They do not show that those files are complete or
+  healthy: a half-written or damaged file gets a matching hash.
 - **A killed or crashed backup never leaves something that looks
   complete.** The clone is staged under a temp name and only renamed into
   its final timestamped directory after the manifest is written and
   self-verified.
 - **A `send()` during a backup waits for the lock and can give up.** The backup holds the lock while it clones the store
-  (making hard links; the launch requests and lane delivery records, any file
-  whose link fails, and a disk without hard links are copied byte by byte
-  instead, which takes longer the more data there is) and while it reads and
-  checks the publication order. Only creating hard links that succeed takes
-  time that depends on the number of files and not on their size. The lock is
+  (linking the messages, and copying every other file byte by byte, as well
+  as any message whose link fails and every file on a disk without hard links,
+  which takes longer the more data there is) and while it reads and checks the
+  publication order. Only creating hard links that succeed takes time that
+  depends on the number of files and not on their size. The lock is
   not held for the hashing or the manifest write. A send that has to wait gets
   the lock when the backup lets go. A send normally gives up after two quiet
   10-second waits, or may wait up to 60 seconds while other turns finish; a send
@@ -121,14 +147,20 @@ will be able to pick a specific one or default to the latest.
   mid-way through acting on when the snapshot was taken has no way to
   record "acted on but not yet marked consumed" more precisely than the
   snapshot's own recorded publication sequence.
-- **Three sidecar files are excluded from the atomicity guarantee above**
-  (all self-documented as best-effort/advisory in their own module
-  comments, none of them core durable state): the dead-letter resolution
-  sidecar, the reply-refusal reason sidecar, and the `tail` command's
-  own follow-cursor. A backup taken mid-write to one of these three could
-  contain a stale or missing copy of just that file; it can never contain
-  torn or corrupted message, config, cursor, health, or publication-order
-  state.
+- **Three sidecar files can be stale or missing in a backup** (all
+  self-documented as best-effort/advisory in their own module comments,
+  none of them core durable state): the dead-letter resolution sidecar,
+  the reply-refusal reason sidecar, and the `tail` command's own
+  follow-cursor. A backup taken mid-write to one of these three could
+  contain a stale or missing copy of just that file. agenttalk does not tear
+  a message or the publication order while the backup runs, because it writes
+  them under the lock the backup holds. That lock does not repair a message
+  file damaged earlier, and it does not stop a person or a tool outside
+  agenttalk from writing one. Config, cursor, health and other state files are
+  not protected by that lock: while other writers run, one of them can be
+  copied half-written (see "What it guarantees" above). Stopping all other
+  writers prevents such a new tear while the copy runs, if the files were
+  whole before; a file that was already damaged is copied as it is.
 - **Lock/guard marker files are never included in a backup at all** (not
   hardlinked, not copied) - hardlinking one would let a stale backup
   break every future acquisition of that same lock on the LIVE store
@@ -147,8 +179,9 @@ will be able to pick a specific one or default to the latest.
   a stray file in the snapshot. A private `.unlink` leftover that a crash
   kept is left out of the snapshot too and is not deleted. A restored store
   creates fresh lock files on first use; it never needs the old ones.
-- **Launch requests and lane delivery records are copied, never linked.**
-  These files (`state/launch-requests/<name>` and everything under
+- **Launch requests and lane delivery records must be copied, never linked.**
+  The copy-by-default rule above already covers them; this is why they could
+  never be linked, even before it. These files (`state/launch-requests/<name>` and everything under
   `lane-deliveries/`, the `.prepared` folder included) are written under
   their own locks (a launch request under the config and retirement locks, a
   committed delivery under its lane's transaction lock), not under the
@@ -156,12 +189,14 @@ will be able to pick a specific one or default to the latest.
   written. The writer checks right after writing that the file has exactly
   one name. A link made by a backup in that moment would add a second name
   and make the writer fail, so the backup copies them (`store.
-  is_copy_only_backup_path`). The folder names are matched without regard to
-  case: on Windows and on a case-insensitive Mac volume `STATE/Launch-Requests`
-  is the same folder, and on a case-sensitive disk a folder that only differs
-  in case is another folder, which is merely copied instead of linked. The
-  `archive/` folder of launch requests is ordinary and is linked. Anyone
-  adding another file written the same way must add its folder to that rule.
+  is_copy_only_backup_path`). Only the store's real messages folder counts.
+  On Windows and on a case-insensitive Mac volume it may be listed as
+  `MESSAGES/`, and it is still linked, because the disk shows that it is the
+  same folder. On a case-sensitive disk a `MESSAGES/` next to `messages/` is
+  another, unknown folder, and its files are copied. If `messages` is not a
+  real folder but a symlink or a junction to another folder, nothing is
+  linked. When the backup cannot tell, it copies. Do not add another linked file to that rule without a test
+  that shows nothing ever changes it in place.
 - **This command does not restore, delete-protect, or detect a vanished
   store.** Those are #156 increments 2-4, designed (see the issue) but
   deferred to a later release. Today, `agenttalk backup` only writes the
@@ -173,10 +208,13 @@ will be able to pick a specific one or default to the latest.
   at all - `agenttalk backup` falls back to a byte copy automatically
   (`hardlink_used: false` in `--json` output). Still correct, just
   slower, and the lock is held for as long as the copying takes, which grows
-  with the amount of data - the same tradeoff #154 already describes. Files
-  that are always copied (launch requests and lane delivery records) and any
-  file whose link fails add their copying time to the lock in the same way,
-  even when the rest of the store is linked.
+  with the amount of data - the same tradeoff #154 already describes. The
+  files other than messages are always copied, and any file whose link fails
+  is copied too; they add their copying time to the lock in the same way,
+  even when the messages are linked. Measured for #1243 on a store with
+  20,000 messages (79.9 MB) and 3,000 other files (140.0 MB): the lock was
+  held about 2 seconds longer than when those files were linked (median of
+  5 runs, 29.96 s instead of 27.94 s).
 
 ## When the store changes while it is copied
 

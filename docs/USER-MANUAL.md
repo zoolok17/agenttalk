@@ -938,6 +938,10 @@ Approvals already given under the current stamps remain valid. Path, overlap, ga
 merge and shared-path checks still apply. Same-domain disjointness is checked during
 restamping; containment in domain globs is checked per changed path by check/deliver.
 
+`epoch_unreadable` means that a barrier may be missing: a message file is damaged, or the
+files cannot be checked. Restamping does not help. The message names the file and the way to
+repair or replace it. `lane status` marks the active lanes with `HOLD[epoch_unreadable]`.
+
 Choosing the old lane tip as a new lane's base hides earlier changes from the diff,
 including changes outside its folder. Abandoning while keeping the original base
 does not hide them. Use restamp to keep the original evidence and existing checkout.
@@ -1054,7 +1058,7 @@ agenttalk check --for claude-lead --to-request <request-id> --epoch --gates
 
 Exit `3` means stop: the request was withdrawn, it was sent before the latest
 epoch barrier, message history is unreadable or invalid, or a gate says HOLD.
-A message file anywhere that cannot be read or is not a well-formed message stops `check` with exit 3, even for an unknown request ID and without `--epoch`. A file rejected only for its team, signature or unknown kind does not stop `check` yet (#1156); run `agenttalk doctor`.
+A message file anywhere that cannot be read or is not a well-formed message stops `check` with exit 3, even for an unknown request ID and without `--epoch`. A non-barrier file rejected only for its team, signature or unknown kind does not stop `check` (#1156); run `agenttalk doctor`. An invalid barrier stops `check --epoch`.
 
 Close records aggregate gates and review evidence for a frozen revision:
 

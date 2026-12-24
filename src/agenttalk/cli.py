@@ -2229,7 +2229,13 @@ def cmd_status(args: argparse.Namespace) -> int:
         if legacy_pid is not None:
             legacy_value = legacy_pid if show_personal else "(hidden; add --show-personal)"
             print(f"            legacy project_id = {legacy_value}")
-    if payload["invalid_messages"]:
+    moved = dr.signed_elsewhere(m["reason"] for m in payload["invalid_messages"])
+    if moved:  # #1249: never advise setting these aside
+        n = len(payload["invalid_messages"])
+        print(f"INVALID:    {n} message{'s' if n != 1 else ''} failed validation; {moved} of them were signed for "
+              f"another folder: {dr.MOVED_HINT}.")
+        print(f"            To see them again, {dr.MOVED_FIX}.")
+    elif payload["invalid_messages"]:
         n = len(payload["invalid_messages"])
         print(f"INVALID:    {n} message{'s' if n != 1 else ''} failed schema/roster validation "
               f"(see `agenttalk status --json` for details under invalid_messages[]; "
@@ -3034,24 +3040,38 @@ def cmd_check(args: argparse.Namespace) -> int:
     a rescind). Exit codes: 0 current, 3 stop or unreadable history, 4 unknown rid.
     """
     store = _get_store(args)
-    agent = _resolve_self(args.agent, roster=store.load_config().get("agents") or [])
     rid = args.to_request
     advice = ("Run agenttalk doctor and agenttalk prune --invalid --dry-run. "
               "Repair the file or restore it to messages/ from quarantine; no new barrier is needed. "
               "If it cannot be repaired, run agenttalk barrier bump --from <agent>, then agenttalk prune --invalid "
               "before acting; re-ask old requests under the new barrier. "
               "If another program holds the file open, close it before pruning.")
+    failure_advice = "Check the reported error and, if needed, the config or signing key file; run agenttalk doctor."
     try:
-        messages = store._epoch_history() if getattr(args, "epoch", False) else store.valid_messages()
-    except OSError as error:
+        config = store.load_config()
+    except Exception as error:  # noqa: BLE001 - an unknown epoch history must not authorize action
+        if not getattr(args, "epoch", False):
+            raise
+        if isinstance(error, (json.JSONDecodeError, UnicodeDecodeError)):
+            error = f"{store.config_path}: {error}"
+        print(json.dumps({"request_id": rid, "state": "unreadable", "rescind": None, "error": str(error),
+                          "advice": failure_advice}) if args.json else
+              f"unreadable history: {pc.line(str(error))}\n{failure_advice}")
+        return 3
+    agent = _resolve_self(args.agent, roster=config.get("agents") or [])
+    try:
+        messages, invalid_barriers = (
+            store._epoch_history_and_invalid_barriers() if getattr(args, "epoch", False)
+            else (store.valid_messages(), []))
+    except Exception as error:  # noqa: BLE001 - an unknown epoch history must not authorize action
         if not getattr(args, "epoch", False):
             raise
         print(json.dumps({"request_id": rid, "state": "unreadable", "rescind": None, "error": str(error),
-                          "advice": advice}) if args.json else
-              f"unreadable history: {pc.line(str(error))}\n{advice}")
+                          "advice": failure_advice}) if args.json else
+              f"unreadable history: {pc.line(str(error))}\n{failure_advice}")
         return 3
     failures = getattr(messages, "raw_scan", ((), ()))[1]
-    unreadable = [str(path) for path, _, _ in failures]
+    unreadable = [str(path) for path, _, _ in failures] + invalid_barriers
     if unreadable:
         print(json.dumps({"request_id": rid, "state": "unreadable", "rescind": None, "files": unreadable,
                           "advice": advice}) if args.json else
@@ -7091,12 +7111,12 @@ def _lane_eval(store, lane: dict, other_active: list[tuple[str, dict]], head: st
     classifications = {p: _classify(p) for p in touched}
     scope = gate_scope or f"lane:{lane.get('lane_id')}"
     gate_check = gate_mod.check_gates(store.root, scope=scope)
-    current_epoch = store.current_epoch()
+    current_epoch, epoch_problem = lane_mod.epoch_state(store)
     verdict = lane_mod.compute_verdict(
         lane, changed=changed, classifications=classifications,
         active_lanes=other_active, current_epoch=current_epoch,
         current_registry_hash=reg.registry_hash, merge=merge, gate_check=gate_check,
-        casefold=cfg_casefold)
+        casefold=cfg_casefold, epoch_problem=epoch_problem)
     ctx = {"changed": changed, "merge": merge, "gate_check": gate_check, "head": head,
            "target_head_now": target_head_now,
            "target_moved": target_head_now != lane.get("target_head_at_assign"),
@@ -7104,6 +7124,11 @@ def _lane_eval(store, lane: dict, other_active: list[tuple[str, dict]], head: st
            "current_registry_hash": reg.registry_hash, "gate_scope": scope,
            "config_snapshot": cfg}
     return verdict, ctx
+
+
+def _lane_deliver_epoch_hold(problem: lane_mod.EpochUnreadable) -> int:
+    sys.stderr.write(f"agenttalk lane deliver: HOLD - lane stays active; NO evidence committed. {problem}\n")
+    return 3
 
 
 def _print_lane_verdict(lane_id: str, verdict: dict, ctx: dict) -> None:
@@ -8421,7 +8446,10 @@ def _cmd_lane(args: argparse.Namespace) -> int:
             )
             return 3
 
-        cooperating_before = lane_mod.cooperating_input_fingerprint(store)
+        try:
+            cooperating_before = lane_mod.cooperating_input_fingerprint(store)
+        except lane_mod.EpochUnreadable as exc:
+            return _lane_deliver_epoch_hold(exc)
         try:
             head, provenance = _lane_candidate(
                 store, current, getattr(args, "head", None), lane_id=args.id, delivery=True,
@@ -8476,7 +8504,10 @@ def _cmd_lane(args: argparse.Namespace) -> int:
             )
             return 3
         provenance = final_provenance
-        cooperating_after = lane_mod.cooperating_input_fingerprint(store)
+        try:
+            cooperating_after = lane_mod.cooperating_input_fingerprint(store)
+        except lane_mod.EpochUnreadable as exc:
+            return _lane_deliver_epoch_hold(exc)
         if cooperating_before != cooperating_after:
             sys.stderr.write(
                 "agenttalk lane deliver: cooperating config/domain/gate/epoch inputs "
@@ -8509,7 +8540,11 @@ def _cmd_lane(args: argparse.Namespace) -> int:
         pending["lane_snapshot"] = dict(current)
         pending["active_lane_fingerprints"] = expected_active
         pending["terminal_rebound"] = False
-        cas_input = lane_mod.cooperating_input_fingerprint(store)
+        try:
+            cas_input = lane_mod.cooperating_input_fingerprint(store)
+        except lane_mod.EpochUnreadable as exc:
+            _lane_remove_prepared(store, pending)
+            return _lane_deliver_epoch_hold(exc)
 
         cas_error = None
         competing_delivery = False
@@ -9270,15 +9305,19 @@ def _cmd_lane(args: argparse.Namespace) -> int:
         if active:
             # Only the active lanes' STALE tags need these, so they are read here and nowhere else.
             reg = _load_domain_registry(store)
-            cur_epoch = store.current_epoch()
+            cur_epoch, epoch_problem = lane_mod.epoch_state(store)
+            if epoch_problem:
+                print(f"every active lane is on hold: {epoch_problem}")
             print(f"active lanes ({len(active)}):")
             for key, lane in active_items:
                 stale = []
-                if lane.get("epoch_at_assign") != cur_epoch:
+                if not epoch_problem and lane.get("epoch_at_assign") != cur_epoch:
                     stale.append("epoch")
                 if lane.get("registry_hash_at_assign") != reg.registry_hash:
                     stale.append("registry")
                 tag = f" STALE[{','.join(stale)}]" if stale else ""
+                if epoch_problem:
+                    tag += f" HOLD[{lane_mod.HOLD_EPOCH_UNREADABLE}]"
                 if lane.get("worktree_path"):
                     wt = f" worktree={lane.get('worktree_state') or lane_mod.STATUS_ACTIVE}"
                 elif lane.get("worktree_waived"):
@@ -14046,6 +14085,7 @@ def cmd_hmac_init(args: argparse.Namespace) -> int:
     """
     store = _get_store(args)
     project_id = store.project_id()  # always returns a value (path-derived)
+    moved = 0 if store.signing_enforced() else dr.signed_elsewhere_unchecked(store)  # #1249
     try:
         # No --key-file flag: the override path must be set via
         # AGENTTALK_HMAC_KEY_FILE if you need to change locations,
@@ -14067,7 +14107,13 @@ def cmd_hmac_init(args: argparse.Namespace) -> int:
     print("  - Outbound messages from `agenttalk send` are signed automatically.")
     print("  - Inbound messages without a valid signature are silently skipped")
     print("    (visible in `agenttalk status` and `agenttalk doctor`).")
-    print("To disable enforcement, delete the key file at the path above.")
+    if not moved:
+        print("To disable enforcement, delete the key file at the path above.")
+    if moved:
+        print()
+        print(f"Note: {moved} earlier message(s) are signed for another folder ({dr.MOVED_HINT}).")
+        print("They will no longer be shown here; the files stay as they are. To see them again, use the project")
+        print("from its original folder, with the key it was signed with (for example, restore its backup there).")
     if os.environ.get("AGENTTALK_HMAC_KEY_FILE"):
         print()
         print("Note: AGENTTALK_HMAC_KEY_FILE is set in this env; every command")
@@ -20215,8 +20261,8 @@ def build_parser() -> argparse.ArgumentParser:
              "Prints current|superseded|unknown|unreadable; exit 0/3/4. Run it "
              "immediately before any irreversible action tied to a request "
              "— exit 3 is a hard stop when a message file cannot be read or is not well-formed, "
-             "even for an unknown request. A file rejected only for its team, signature or unknown kind "
-             "does not stop check yet (#1156); run doctor. "
+             "even for an unknown request. A non-barrier file rejected only for its team, signature or unknown kind "
+             "does not stop check (#1156); run doctor. An invalid barrier stops check --epoch. "
              "Read-only; a local ack never masks "
              "a rescind.",
     )
@@ -22566,13 +22612,12 @@ def build_parser() -> argparse.ArgumentParser:
              "the per-user recovery directory (same base as hmac-init's "
              "keys dir), keyed by project identity - survives `rm -rf "
              ".agenttalk` / `git clean -fdx`. Holds the message publication lock "
-             "while the store is cloned (hard links; launch requests, lane delivery "
-             "records, any file whose link fails and disks without hard links are "
-             "copied byte by byte, which takes longer with more data) and while the "
-             "publication order is read and checked; hashing and the manifest are "
-             "written outside the lock. Launch requests and "
-             "lane delivery records are always copied, not linked, so \"hardlink_used\" "
-             "means every file was linked. If disappearances it detects use up the "
+             "while the store is cloned (the messages are hard-linked; every other "
+             "file, any message whose link fails and every file on a disk without hard "
+             "links is copied byte by byte, which takes longer with more data) and while "
+             "the publication order is read and checked; hashing and the manifest are "
+             "written outside the lock. \"hardlink_used\" means every file was linked, "
+             "so it is practically always false. If disappearances it detects use up the "
              "retry budget, it stops with exit code 2 and no snapshot: run it again.",
     )
     pbk.add_argument("--json", action="store_true", help="Machine-readable output.")
