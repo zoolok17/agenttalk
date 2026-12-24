@@ -671,6 +671,12 @@ REFUSED_WRITE_REASONS = {
     "malformed_meta": "a --meta value was not key=value",
     "operator_question_unnamed": ("two or more operator questions are open under that request number: answer this "
                                   "one with reply --to-id and its message id, in place of --to-request"),
+    "several_waiting": ("more than one agent waits for your answer under that request number: use reply --to-id "
+                        "and the message id, in place of --to-request"),
+    "several_askers": ("more than one agent asked the operator under that request number: use reply --to-id and the "
+                       "message id, in place of --to-request"),
+    "no_typed_work": ("that request number has no request of the kind your answer type belongs to: leave out --kind "
+                      "and use reply --to-id and the message id"),
 }
 _REFUSED_WRITE_COMMANDS = frozenset({"reply", "send", "escalate"})
 
