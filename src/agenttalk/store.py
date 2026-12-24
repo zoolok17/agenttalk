@@ -348,6 +348,8 @@ def move_one_file(src: Path, dst: Path) -> None:
             raise
         try:                      # two drives: copy, and take that copy back if the original stays
             shutil.copyfile(src, dst)   # content only: a read-only mark would pin the copy
+            if dst.read_bytes() != src.read_bytes():
+                raise OSError(errno.EIO, "the copy does not read back equal", str(src)) from None
             os.unlink(src)
         except OSError:
             dst.unlink(missing_ok=True)
@@ -1714,8 +1716,9 @@ class _MessageReadSnapshot(list[Message]):
 class CompactMoveError(OSError):
     """A failed archive move, with the moves already completed in this run."""
 
-    def __init__(self, source: Path, error: OSError, records: list[dict]):
-        super().__init__(str(error))
+    def __init__(self, source: Path, error: OSError, records: list[dict], step: str):
+        detail = error.strerror or str(error) or type(error).__name__
+        super().__init__(f"could not archive {pc.line(source.name)}: {step} failed: {pc.line(detail)}.")
         self.source = source
         self.error = error
         self.records = records
@@ -8461,9 +8464,10 @@ class Store:
           validity alone is NOT enough — a roster/HMAC-invalid file parses
           cleanly but must remain reportable as tamper.)
         - ``keep_floor`` falsy ("") is a no-op (a fail-safe fired upstream).
-        - Per-file ``shutil.move`` (atomic rename); a collision in the cold
-          dir is timestamp-suffixed, never overwritten (the quarantine /
-          session-archive precedent). Partial progress is safe and the
+        - Per-file ``move_one_file``; a collision in the cold dir is
+          timestamp-suffixed, never overwritten, unless a file of that name
+          already holds the same bytes: then only the original is removed
+          (#1290). Partial progress is safe and the
           caller recomputes ``keep_floor`` each run, so a crashed run is
           simply re-runnable — never cumulatively wrong.
         """
@@ -8485,17 +8489,27 @@ class Store:
             dst = self.compacted_dir / src.name
             record = {"id": m.id, "from": str(src), "to": str(dst)}
             if not dry_run:
+                step = "preparing the archive"
                 try:
                     if not made_dir:
                         self.compacted_dir.mkdir(parents=True, exist_ok=True)
                         made_dir = True
-                    if dst.exists():
-                        dst = self.compacted_dir / (
-                            f"{src.name}.{_now_iso().replace(':', '-')}")
+                    held = None
+                    if dst.exists():      # a stopped clean-up may have left this very message here
+                        step = "reading the archive"
+                        content = src.read_bytes()
+                        held = next((p for p in (dst, *self.compacted_dir.glob(f"{src.name}.*"))
+                                     if p.is_file() and not p.samefile(src) and p.read_bytes() == content), None)
+                        dst = held or self.compacted_dir / f"{src.name}.{_now_iso().replace(':', '-')}"
                         record["to"] = str(dst)
-                    shutil.move(str(src), str(dst))
+                    if held:
+                        step = "removing the original (the archive already holds it)"
+                        os.unlink(src)
+                    else:
+                        step = "moving it to the archive"
+                        move_one_file(src, dst)
                 except OSError as exc:
-                    raise CompactMoveError(src, exc, records) from exc
+                    raise CompactMoveError(src, exc, records, step) from exc
             records.append(record)
         return records
 
