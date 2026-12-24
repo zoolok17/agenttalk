@@ -458,7 +458,7 @@ def test_a_wrapper_whose_seat_was_taken_does_not_finish_at_its_start(
 def _cut_short(run: _Run, mid: str) -> None:
     sink = run.store.dead_letter_dir / "beta"
     sink.mkdir(parents=True, exist_ok=True)
-    (sink / f"{mid}.unfinished").touch()
+    (sink / f"{mid}.unfinished").write_text(f"{mid}.json", encoding="utf-8")
     os.replace(run.store.messages_dir / f"{mid}.json", sink / f"{mid}.json")
 
 

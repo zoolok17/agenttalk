@@ -5910,6 +5910,16 @@ class Store:
                 data["messages"].pop(mid, None)
             self._write_attempts(agent, data)
 
+    def marked_dead_letter(self, agent: str, mid: str) -> Path:
+        """The file a set-aside mark names. An older copy can lie beside it, so the id alone does not say which (#1294).
+        The name is data: only this id's ``<id>.json`` or ``<id>.<time>.json``, else OSError."""
+        sink = self.dead_letter_dir / validate_agent_name(agent)
+        mark = sink / f"{mid}.unfinished"
+        name = mark.read_bytes().decode("utf-8", "replace")
+        if not re.fullmatch(re.escape(mid) + r"(\.\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d\.\d{6}Z)?\.json", name):
+            raise OSError(errno.EINVAL, "the mark does not name a set-aside file of this message", str(mark))
+        return sink / name
+
     def unfinished_dead_letter(self, agent: str, unreadable: Callable[[Path, Exception], None]) -> Message | None:
         """The oldest set-aside that was cut short, known by the mark it left (#1294). Nothing else counts: not an
         older dead letter, whatever a reset or a restored backup did to the reading position. What cannot be read is
@@ -5923,10 +5933,11 @@ class Store:
             unreadable(sink, exc)
             return None
         for mid in (n.removesuffix(".unfinished") for n in names if n.endswith(".unfinished")):
-            payload = sink / f"{mid}.json"
-            if not _ID_RE.match(mid) or (self.messages_dir / payload.name).exists():
+            if not _ID_RE.match(mid) or (self.messages_dir / f"{mid}.json").exists():
                 continue                      # still in the inbox: the ordinary step takes it
+            payload = sink / f"{mid}.unfinished"
             try:
+                payload = self.marked_dead_letter(agent, mid)
                 return Message.from_raw(json.loads(payload.read_bytes()))
             except FileNotFoundError:
                 continue                      # purged since: nothing left to finish
@@ -5956,7 +5967,6 @@ class Store:
             raise ValueError(f"dead_letter: record id {mid!r} is not a valid message id")
         sink = self.dead_letter_dir / validate_agent_name(agent)
         payload = sink / f"{mid}.json"
-        sidecar = sink / f"{mid}.deadletter.json"
         src = self.messages_dir / f"{mid}.json"
         sink.mkdir(parents=True, exist_ok=True)
         mark = sink / f"{mid}.unfinished"     # there from before the move until the position is saved (#1294)
@@ -5967,16 +5977,14 @@ class Store:
             # before the cursor can ever advance.
             body = src.read_bytes()
             dst = payload
-            sidecar_dst = sidecar
-            if dst.exists():   # never overwrite a prior payload OR its sidecar (collision-safe)
+            if dst.exists() or (sink / f"{mid}.deadletter.json").exists():   # never overwrite either one
                 # Name the collision sibling <mid>.<iso>.json (+ .<iso>.deadletter.json) so the
                 # endswith('.json') readers (count / list / read_payload) still SURFACE it
                 # (lead C1); the file STEM <mid>.<iso> becomes its unique recovery id. The old
                 # <mid>.json.<iso> scheme was invisible to those filters = unrecoverable.
                 suffix = _now_iso().replace(":", "-")
                 dst = sink / f"{mid}.{suffix}.json"
-                sidecar_dst = sink / f"{mid}.{suffix}.deadletter.json"
-            mark.touch()
+            mark.write_text(dst.name, encoding="utf-8")   # before the move: a disk that refuses this has moved nothing
             try:
                 os.rename(src, dst)       # never a copy that stays while the message stays in the inbox (#1294)
             except OSError as exc:
@@ -5988,14 +5996,20 @@ class Store:
                 except OSError:
                     dst.unlink(missing_ok=True)
                     raise
-        elif not payload.exists():
-            # bytes neither in messages/ nor in the sink -> NOT recoverable -> NEVER
-            # advance the cursor (fail closed).
-            raise FileNotFoundError(
-                f"dead_letter: message {mid} is neither in messages/ nor the sink")
-        else:  # replay of a cut-short disposition: the bytes are already in the sink (#1294)
-            dst, sidecar_dst = payload, sidecar
-            body = None if sidecar.exists() else payload.read_bytes()
+        else:                  # replay of a cut-short disposition: the mark says which file holds the bytes (#1294)
+            try:
+                dst = self.marked_dead_letter(agent, mid)
+            except FileNotFoundError:
+                dst = None     # no mark: nothing says that any file here is this message
+            if dst is None or not dst.exists():
+                # bytes neither in messages/ nor in the sink -> NOT recoverable -> NEVER
+                # advance the cursor (fail closed).
+                raise FileNotFoundError(
+                    f"dead_letter: message {mid} is neither in messages/ nor the sink")
+            body = None
+        sidecar_dst = sink / f"{dst.stem}.deadletter.json"
+        if body is None and not sidecar_dst.exists():
+            body = dst.read_bytes()
         if body is not None:  # written by the first pass, or by the replay that finds it missing
             meta = {
                 "schema_version": 1, "message_id": mid, "agent": agent,
@@ -6018,7 +6032,7 @@ class Store:
         self.advance_cursor(agent, mid)   # LAST; only reached once bytes are recoverable
         mark.unlink(missing_ok=True)
         self.gc_attempts_below(agent, mid)
-        return payload
+        return dst
 
     # A requeue leaves one small record per dead letter, ``<sink>/<seat>/<id>.requeue-state`` (not ``.json``: an older
     # reader counts any other ``.json`` there as a dead letter). It is claimed under the publication lock right before
