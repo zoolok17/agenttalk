@@ -8,6 +8,7 @@ head unless replay proves its delivery assignment terminal.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
@@ -5051,7 +5052,10 @@ class DetectionCommitGate:
         """#1307: the report file goes only when the answer went out. Without proof of that, it stays."""
         try:
             admission = self._load(create=False)["obligations"].get(permit.key_digest)
-            if isinstance(admission, dict) and admission.get("terminal_state") == ResolverState.SATISFIED.value:
+            state = admission.get("terminal_state") if isinstance(admission, dict) else None
+            late = state == ResolverState.BROADCAST_POLICY_SATISFIED.value and (    # a group member's late answer
+                self.store.read_operation_intent(self.agent, permit.nonce) or {}).get("state") == "published"
+            if state == ResolverState.SATISFIED.value or late:
                 permit.draft_path.unlink(missing_ok=True)
         except (LedgerUnreadable, OSError):
             pass
@@ -8015,12 +8019,12 @@ class DetectionCommitGate:
         if not failures:
             return None
         # #1307: name the report files of every try that are still there and not empty, never their text.
-        kept = [
-            str(tried["draft_path"])
-            for row in failures
-            for tried in ledger["obligations"].get(row.get("key_digest"), {}).get("reservations", {}).values()
-            if os.path.isfile(tried.get("draft_path", "")) and os.path.getsize(tried["draft_path"])
-        ]
+        kept: list[str] = []
+        for row in failures:
+            for tried in ledger["obligations"].get(row.get("key_digest"), {}).get("reservations", {}).values():
+                with contextlib.suppress(OSError):    # gone, also while we look: not named, and `wait` goes on
+                    if os.stat(tried.get("draft_path", "")).st_size:
+                        kept.append(str(tried["draft_path"]))
         failures = [dict(row, kept_reports=kept) if row.get("state") == "delivery_failed" else row for row in failures]
         admissions: list[tuple[ObligationKey, dict]] = []
         for admission in ledger["obligations"].values():
