@@ -335,6 +335,26 @@ def operator_question_state(store, seat: str | None, record: dict) -> str | None
     return None
 
 
+def reply_needs_message_id(store, seat: str | None, record: dict) -> bool:
+    """#1256: True when ``record`` is an operator question still open for ``seat`` that a reply by request number would
+    not reach: two or more are open under that number (such a reply is refused), or the number's reply goes to another
+    message (an earlier question, already answered). The turn then names this message's own id. False with one
+    question under the number, as before, and on any doubt."""
+    from agenttalk import threads as th
+
+    request_id = (record.get("meta") if isinstance(record.get("meta"), dict) else {}).get("request_id")
+    if not (seat and isinstance(request_id, str)):
+        return False
+    try:
+        messages = store.valid_messages()
+        owed = [q.id for q in th._open_operator_questions(
+            th.group_messages_by_request_id(messages).get(request_id, []), seat)]
+        anchor = th.reply_anchor(messages, seat, request_id)
+    except Exception:  # noqa: BLE001 - advisory: any doubt keeps the reply by request number
+        return False
+    return record.get("id") in owed and (len(owed) > 1 or anchor is None or anchor.id != record.get("id"))
+
+
 def assemble_turn_prompt(record: dict, *, rules: str | None = None,
                          rejoin: str | None = None,
                          lessons: str | None = None,
@@ -344,8 +364,11 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
                          source: bool = False,
                          seat: str | None = None,
                          relay_notice: str | None = None,
-                         operator_question: str | None = None) -> str:
+                         operator_question: str | None = None,
+                         reply_by_id: bool = False) -> str:
     """Render one inbound recv_api record into the per-turn prompt string.
+
+    ``reply_by_id`` (#1256) is :func:`reply_needs_message_id`: the reply command then names this message's own id.
 
     ``operator_question`` (#1193) is :func:`operator_question_state`, computed by the caller from the store. Only
     ``relay`` shows the operator-relay block; ``answered`` and ``withdrawn`` say the question is settled; None keeps
@@ -491,7 +514,7 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
         # message id (made by the code, so plain). With neither, NO reply command is printed: a placeholder inside a
         # command line is not safe to run (a shell reads `<...>` as a redirection and `;` as the end of the command),
         # so that section is words only (see below).
-        if pc.is_plain(resolved_request_id):
+        if pc.is_plain(resolved_request_id) and not (reply_by_id and pc.is_plain(_msg_id)):
             anchor: str | None = f"--to-request {resolved_request_id}"
         elif pc.is_plain(_msg_id):
             anchor = f"--to-id {_msg_id}"
