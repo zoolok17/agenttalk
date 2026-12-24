@@ -6,6 +6,8 @@ import shlex
 import pytest
 
 from test_1256_reply_anchor_turns import CHECKED, RID, Model, _answers, _cli, _run, _shown, _store
+from agenttalk import reply_transport, threads
+from agenttalk.wrapper import loop
 from agenttalk.wrapper.prompt import assemble_turn_prompt
 
 
@@ -84,16 +86,71 @@ def test_message_in_thread_keeps_number_reply():
     assert f"agenttalk reply --from liaison --to-request {RID}" in text
 
 
-def test_printed_task_reply_reaches_its_requester(tmp_path: Path):
+def _printed(record: dict, shell: str, form: str) -> list[str]:
+    """The task command exactly as this turn's text shows it, as the arguments it would run with."""
+    text = assemble_turn_prompt(record, rules="", seat="liaison", reply_shell=shell)
+    mark = "your answer here" if form == "message" else "--file <path-you-just-wrote>"
+    lines = [ln for ln in text.splitlines() if "-m agenttalk reply" in ln and mark in ln]
+    assert len(lines) == 1 and lines[0].startswith("  "), lines
+    return shlex.split(lines[0].split("-m agenttalk ", 1)[1])
+
+
+@pytest.mark.parametrize("restart", [False, True], ids=["one_turn", "stopped_between"])
+@pytest.mark.parametrize("draft", ["same", "other", "none"])
+@pytest.mark.parametrize("status", ["as_printed", "left_out"])
+@pytest.mark.parametrize("form", ["message", "file"])
+@pytest.mark.parametrize("shell", ["bash", "powershell"], ids=["claude", "codex"])
+def test_the_printed_task_reply_and_a_draft_deliver_each_report_once(
+    tmp_path: Path, shell: str, form: str, status: str, draft: str, restart: bool
+):
     store = _store(tmp_path)
     task = store.send(sender="worker", recipient="liaison", kind="task", body="Do work", meta={"request_id": RID})
-    text = assemble_turn_prompt({"kind": "task", "id": task.id, "meta": task.meta}, rules="", seat="liaison")
-    line = next(line for line in text.splitlines() if line.startswith("  & ") and "your answer here" in line)
-    args = shlex.split(line.split("-m agenttalk ", 1)[1])
-    assert f"--to-id {task.id}" in line
-    args[args.index("-m") + 1] = "finished"
-    args.extend(["--meta", "status=done"])
-    code, output = _cli(tmp_path, args)
-    assert code == 0, output
-    answer = next(m for m in store.valid_messages() if m.sender == "liaison" and m.body == "finished")
-    assert (answer.recipient, answer.meta["request_id"], answer.meta["in_reply_to"]) == ("worker", RID, task.id)
+    report, other = "finished: the report", "a different report"
+    commanded: list[bool] = []
+
+    def drive(record: dict) -> loop.DriveOutcome:
+        if not commanded:
+            args = _printed(record, shell, form)
+            assert f"--to-id {task.id}" in " ".join(args)
+            if form == "message":
+                args[args.index("-m") + 1] = report
+            else:
+                (tmp_path / "report.md").write_text(report + "\n", encoding="utf-8")
+                args[args.index("--file") + 1] = str(tmp_path / "report.md")
+            if status == "left_out" and "status=done" in args:
+                del args[args.index("status=done") - 1 : args.index("status=done") + 1]
+            code, output = _cli(tmp_path, args)
+            assert code == 0, output
+            commanded.append(True)
+            if restart:
+                raise KeyboardInterrupt  # the wrapper is stopped before the turn ends
+        if draft != "none":
+            Path(record["reply_draft"]["path"]).write_text(
+                (report if draft == "same" else other) + "\n", encoding="utf-8"
+            )
+        return loop.DriveOutcome(ok=True)
+
+    def wrap() -> None:
+        loop.run_loop(
+            store, "liaison", drive, clock=lambda: 0.0, sleep=lambda _: None, max_polls=4,
+            interruption_redrive_seconds=0.0,
+        )
+
+    if restart:
+        with pytest.raises(KeyboardInterrupt):
+            wrap()
+    wrap()
+
+    arrived = [m.body.strip() for m in store.valid_messages() if m.sender == "liaison" and m.kind == "task-response"]
+    task_thread = next(t for t in threads.derive_threads(store.valid_messages(), agent="liaison", cursor="")
+                       if t.request_id == RID)
+    assert task_thread.state == ("owed-inbound" if status == "left_out" and draft == "none" else "closed")
+    expected = [report]
+    if status == "left_out" and draft != "none":
+        expected.append(report if draft == "same" else other)
+    assert arrived == expected
+    draft_path = reply_transport.reply_draft_path(store, "liaison", task.id)
+    if status == "as_printed" and draft == "other":
+        assert draft_path.read_text(encoding="utf-8").strip() == other
+        assert reply_transport.superseded_sidecar_path(draft_path).exists()
+    assert store.cursor("liaison") >= task.id

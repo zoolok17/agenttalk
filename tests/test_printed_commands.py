@@ -212,7 +212,7 @@ def test_site_prompt_task_reply_names_the_message_in_both_shells(shell: str, pre
 
     assert (
         f"{prefix} reply --from claude-dev --to-id 20261111-143102-123456-AbCd "
-        "--kind task-response -m 'your answer here'"
+        "--kind task-response --meta status=done -m 'your answer here'"
     ) in text
 
 
@@ -320,7 +320,8 @@ def test_site_prompt_the_direct_python_reply_line_reaches_the_program_with_exact
     assert done.returncode == 0, done.stderr
     anchor = ["--to-id", "20261111-143102-123456-AbCd"]
     assert _calls(argv_file) == [
-        ["reply", "--from", "claude-dev", *anchor, "--kind", "task-response", "-m", "your answer here"]
+        ["reply", "--from", "claude-dev", *anchor, "--kind", "task-response", "--meta", "status=done",
+         "-m", "your answer here"]
     ], (done.stdout, done.stderr)
     assert SENTINEL not in done.stdout
 
