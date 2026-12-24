@@ -220,8 +220,8 @@ def test_a_batch_that_fails_does_not_report_the_numbers_of_the_one_before(team, 
     batched, below = Store.archive_messages_batched, Store.archive_messages_below
     spoiled = team.messages_dir / f"{team.valid_messages()[-2].id}.json"
 
-    def one_at_a_time(self, floor_fn, *, dry_run=False):
-        return batched(self, floor_fn, dry_run=dry_run, batch_size=1)
+    def one_at_a_time(self, floor_fn, **kwargs):
+        return batched(self, floor_fn, batch_size=1, **kwargs)
 
     def move_then_spoil(self, *args, **kwargs):
         moved = below(self, *args, **kwargs)

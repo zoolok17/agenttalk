@@ -101,7 +101,7 @@ def test_partial_run_reports_actual_archived_count(history, capsys, monkeypatch)
 
     monkeypatch.setattr(store, "archive_messages_below", corrupt_after_first)
     monkeypatch.setattr(
-        store, "archive_messages_batched", lambda f, dry_run: original(f, dry_run=dry_run, batch_size=2)
+        store, "archive_messages_batched", lambda f, **kw: original(f, batch_size=2, **kw)
     )
     monkeypatch.setattr(cli, "_get_store", lambda args: store)
     assert compact(store) == 0
