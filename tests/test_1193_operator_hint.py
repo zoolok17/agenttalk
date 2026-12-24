@@ -39,6 +39,28 @@ def test_sync_operator_hint_text_and_json(tmp_path, capsys):
     assert expected in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("contact", ["lead", None])
+def test_sync_hints_relay_to_asked_agent_without_contact(tmp_path, capsys, contact):
+    store = Store(tmp_path)
+    store.init(["lead", "worker", "asked"])
+    if contact:
+        store.set_operator_facing(contact)
+    question = store.send(sender="worker", recipient="asked", kind="question", body="Choose",
+                          meta={"request_id": "esc-other", "needs_operator": "true"})
+    assert cli.main(["--root", str(tmp_path), "sync", "--for", "asked", "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    hint = next(row["hint"] for row in result["threads"] if row["request_id"] == "esc-other")
+    args = shlex.split(hint.split("   #")[0].removeprefix("agenttalk "))
+    assert args[:2] == ["relay", "operator-answer"]
+    assert args[args.index("--to-id") + 1] == question.id
+    args[2:2] = ["--from", "asked"]
+    answer = tmp_path / "answer.txt"
+    answer.write_text("yes", encoding="utf-8")
+    args[-1] = str(answer)
+    assert cli.main(["--root", str(tmp_path), *args, "--quiet"]) == 0
+    assert store.valid_messages()[-1].meta["in_reply_to"] == question.id
+
+
 def test_ungated_operator_prompt_recommends_relay(tmp_path, capsys):
     store, record = escalation(tmp_path, capsys)
     record["reply_draft"] = {"path": str(tmp_path / "draft.md")}
@@ -129,7 +151,7 @@ def test_wrapper_notice_printed_answer_command_works(tmp_path, capsys, notice, s
 
 def two_operator_questions(tmp_path):
     store = Store(tmp_path)
-    store.init(["worker", "liaison"])
+    store.init(["worker", "worker2", "liaison"])
     store.set_operator_facing("liaison")
     meta = {"request_id": "esc-two", "needs_operator": "true"}
     one = store.send(sender="worker", recipient="liaison", kind="question", body="Which colour?", meta=dict(meta))
@@ -212,11 +234,38 @@ def _prompt_args(store, question):
     return shlex.split(line.split("-m agenttalk ", 1)[1])
 
 
+def _changed_question_args(store, capsys, one, two):
+    root = str(store.root)
+    assert cli.main(["--root", root, "relay", "operator-answer", "--from", "liaison",
+                     "--to-request", "esc-two", "-m", "blue", "--quiet"]) == 0
+    store.send(sender="worker", recipient="liaison", kind="question", body="Third?",
+               meta={"request_id": "esc-two", "needs_operator": "true"})
+    capsys.readouterr()
+    assert cli.main(["--root", root, "relay", "operator-answer", "--from", "liaison",
+                     "--to-request", "esc-two", "-m", "yes", "--quiet"]) == 2
+    error = capsys.readouterr().err
+    command = error.rsplit(": ", 1)[1].rstrip(".\n")
+    return shlex.split(command.removeprefix("agenttalk ")) + ["-m", "yes"], two
+
+
+def _several_askers_args(store, capsys, one, two):
+    store.send(sender="worker2", recipient="liaison", kind="question", body="Other?",
+               meta={"request_id": "esc-two", "needs_operator": "true"})
+    capsys.readouterr()
+    assert cli.main(["--root", str(store.root), "relay", "operator-answer", "--from", "liaison",
+                     "--to-request", "esc-two", "-m", "yes", "--quiet"]) == 2
+    error = capsys.readouterr().err
+    command = error.rsplit(": ", 1)[1].rstrip(".\n").replace("<message id>", one.id)
+    return shlex.split(command.removeprefix("agenttalk ")) + ["-m", "yes"], one
+
+
 # Every place that prints a relay operator-answer command for a seat, and the question that place is about.
 # The sync hint (JSON thread row, JSON escalation row and text) is about the request's earliest open question;
 # a wrapped turn is about its own question. The dead-letter and parked notices reach the lead as a question and
 # are printed by these same places (test_wrapper_notice_printed_answer_command_works).
 RELAY_COMMAND_PLACES = {
+    "changed-question-refusal": _changed_question_args,
+    "several-askers-refusal": _several_askers_args,
     "sync-json-thread": lambda store, capsys, one, two: (
         _sync_hint_args(store.root, capsys, lambda result: result["threads"]),
         one,
@@ -242,13 +291,14 @@ def test_relay_command_places_are_all_listed():
     )
     # One sync hint with a question, one without (no open question: nothing to name), one wrapped-turn command.
     # A new printer must be added to RELAY_COMMAND_PLACES above.
-    assert printers == ["cli.py", "cli.py", "wrapper/prompt.py"]
+    assert printers == ["cli.py", "cli.py", "store.py", "threads.py", "wrapper/prompt.py"]
 
 
 @pytest.mark.parametrize("place", sorted(RELAY_COMMAND_PLACES))
 def test_every_printed_relay_command_answers_the_question_it_is_about(tmp_path, capsys, place):
     store, one, two = two_operator_questions(tmp_path)
     args, question = RELAY_COMMAND_PLACES[place](store, capsys, one, two)
+    open_before = open_question_ids(store)
     assert "--to-id" in args and args[args.index("--to-id") + 1] == question.id
     if "--from" not in args:
         args[2:2] = ["--from", "liaison"]
@@ -262,4 +312,73 @@ def test_every_printed_relay_command_answers_the_question_it_is_about(tmp_path, 
     answer = store.valid_messages()[-1]
     assert answer.meta["operator_answer"] == "true"
     assert answer.meta["in_reply_to"] == question.id
-    assert open_question_ids(store) == {one.id, two.id} - {question.id}
+    assert open_question_ids(store) == open_before - {question.id}
+
+
+@pytest.mark.parametrize("history", ["second-answered", "last-relayed", "contact-asked", "closed"])
+def test_bare_reply_refuses_multiple_operator_questions_without_plain_waiter(tmp_path, capsys, history):
+    store = Store(tmp_path)
+    store.init(["worker", "liaison"])
+    store.set_operator_facing("liaison")
+    meta = {"request_id": "esc-many", "needs_operator": "true"}
+    questions = [store.send(sender="worker", recipient="liaison", kind="question", body=str(i), meta=dict(meta))
+                 for i in range(3)]
+    if history == "second-answered":
+        args = ["reply", "--from", "liaison", "--to-id", questions[1].id, "-m", "answer"]
+        assert cli.main(["--root", str(tmp_path), *args, "--quiet"]) == 0
+    elif history == "last-relayed":
+        args = ["relay", "operator-answer", "--from", "liaison", "--to-request", "esc-many",
+                "--to-id", questions[2].id, "-m", "answer"]
+        assert cli.main(["--root", str(tmp_path), *args, "--quiet"]) == 0
+    elif history == "contact-asked":
+        store.send(sender="liaison", recipient="worker", kind="question", body="clarify?",
+                   meta={"request_id": "esc-many"})
+    else:
+        store._write_threadstate("liaison", {"esc-many": {"closed": True, "seen_msg_id": questions[-1].id}})
+    from agenttalk import threads as th
+    history_messages = store.valid_messages()
+    assert not th.waiting_answers(history_messages, "liaison", "esc-many", cli._closed_rids(store, "liaison"))
+    group = th.group_messages_by_request_id(history_messages)["esc-many"]
+    owed = [q.id for q in th._open_operator_questions(group, "liaison")]
+    assert len(owed) >= 2
+    before = len(history_messages)
+    capsys.readouterr()
+    code = cli.main(["--root", str(tmp_path), "reply", "--from", "liaison", "--to-request", "esc-many",
+                     "-m", "answer", "--quiet"])
+    error = capsys.readouterr().err
+    assert code == 2 and len(store.valid_messages()) == before
+    assert "operator questions are open" in error
+    assert all(f"--to-id {q}" in error for q in owed)
+
+
+@pytest.mark.parametrize("order", [("worker", "other"), ("other", "worker")])
+@pytest.mark.parametrize("selected", ["worker", "other"])
+@pytest.mark.parametrize("state", ["open", "answered", "withdrawn", "asked-again"])
+def test_bare_reply_refuses_two_operator_askers_even_if_one_settled(tmp_path, capsys, order, selected, state):
+    store = Store(tmp_path)
+    store.init(["worker", "other", "liaison"])
+    store.set_operator_facing("liaison")
+    meta = {"request_id": "esc-shared", "needs_operator": "true"}
+    questions = {who: store.send(sender=who, recipient="liaison", kind="question", body=who, meta=dict(meta))
+                 for who in order}
+    q = questions[selected]
+    if state in ("answered", "asked-again"):
+        assert cli.main(["--root", str(tmp_path), "relay", "operator-answer", "--from", "liaison",
+                         "--to-request", "esc-shared", "--to-id", q.id, "-m", "yes", "--quiet"]) == 0
+    elif state == "withdrawn":
+        assert cli.main(["--root", str(tmp_path), "rescind", "--from", selected, "--to-request", "esc-shared",
+                         "-m", "cancel", "--quiet"]) == 0
+    if state == "asked-again":
+        questions[selected] = store.send(sender=selected, recipient="liaison", kind="question", body="again",
+                                          meta=dict(meta))
+    from agenttalk import threads as th
+    group = th.group_messages_by_request_id(store.valid_messages())["esc-shared"]
+    open_askers = [who for who in order if list(th._open_operator_questions(th.asker_part(group, who), "liaison"))]
+    assert len(open_askers) == (1 if state in ("answered", "withdrawn") else 2)
+    before = len(store.valid_messages())
+    capsys.readouterr()
+    code = cli.main(["--root", str(tmp_path), "reply", "--from", "liaison", "--to-request", "esc-shared",
+                     "-m", "answer", "--quiet"])
+    error = capsys.readouterr().err
+    assert code == 2 and len(store.valid_messages()) == before
+    assert all(f"--to-id {message.id}" in error for message in questions.values())

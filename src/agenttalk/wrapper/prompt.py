@@ -329,7 +329,7 @@ def operator_question_state(store, seat: str | None, record: dict) -> str | None
         messages = store.valid_messages()
         status = th.operator_question_status(
             th.group_messages_by_request_id(messages).get(request_id, []), seat, question_id)
-        resolved = th.resolve_operator_answer_target(store, seat, request_id, messages=messages)
+        resolved = th.resolve_operator_answer_target(store, seat, request_id, to_id=question_id, messages=messages)
     except Exception:  # noqa: BLE001 - advisory: any doubt keeps the ordinary reply instruction
         return None
     if status == "open" and resolved.ok:
@@ -389,7 +389,7 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
     ``answer_id`` (#1122) is the message to answer in a turn for a follow-up (``threads.question_turn_answer``):
     ``--to-request`` would answer the latest asker, and another one may ask during the turn. A question, task, review
     request or proposal itself does not need it: its command always names it. Otherwise None names this message
-    itself (#1145); ``--to-request`` only when no id is a plain token.
+    itself (#1145); ``--to-request`` only for non-openers when no id is a plain token.
     A typed review result is told to use ``review_answer_id`` instead, when given.
 
     ``seat`` (#354) is the wrapped seat this turn is for. When given, every rendered
@@ -535,8 +535,10 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
         if record.get("kind") in OPENER_KINDS and pc.is_plain(_msg_id):
             answer_id = _msg_id
         # #1145: a printed command names one message; the request id alone only when no message id is plain
-        if pc.is_plain(answer_id):
-            anchor: str | None = f"--to-id {answer_id}"
+        if prefer_message_id and not pc.is_plain(_msg_id):
+            anchor: str | None = None
+        elif pc.is_plain(answer_id):
+            anchor = f"--to-id {answer_id}"
         elif pc.is_plain(_msg_id):
             anchor = f"--to-id {_msg_id}"
         elif pc.is_plain(resolved_request_id):

@@ -13658,20 +13658,14 @@ def cmd_sync(args: argparse.Namespace) -> int:
         is_notice = opener is not None and str((opener.meta or {}).get("dead_letter", "")).lower() == "true"
         if t.needs_operator and t.operator_state == "pending" and t.role == "responder" and not is_notice:
             question = th._open_operator_question(th.asker_part(by_rid[t.request_id], t.opener_sender), agent)
-            if store.operator_facing() == agent:
-                command = (pc.cmd("agenttalk relay operator-answer --to-request {r} --to-id {m} --file <answer-file>",
-                                  r=t.request_id, m=question.id, lookup=_THREAD_LOOKUP)
-                           if question else
-                           pc.cmd("agenttalk relay operator-answer --to-request {r} --file <answer-file>",
-                                  r=t.request_id, lookup=_THREAD_LOOKUP))
-            else:
-                command = (pc.cmd("agenttalk reply --to-id {m}", m=question.id, lookup=_THREAD_LOOKUP)
-                           if question else _reply(t))
-            if store.operator_facing() == agent:
-                return (command
-                        + "   # OPERATOR INPUT NEEDED — ask your human, then "
-                          "replace <answer-file> with the answer file path")
-            return command + "   # OPERATOR INPUT NEEDED — ask your human, then relay"
+            command = (pc.cmd("agenttalk relay operator-answer --to-request {r} --to-id {m} --file <answer-file>",
+                              r=t.request_id, m=question.id, lookup=_THREAD_LOOKUP)
+                       if question else
+                       pc.cmd("agenttalk relay operator-answer --to-request {r} --file <answer-file>",
+                              r=t.request_id, lookup=_THREAD_LOOKUP))
+            return (command
+                    + "   # OPERATOR INPUT NEEDED — ask your human, then "
+                      "replace <answer-file> with the answer file path")
         if t.state == "reply-waiting":
             return pc.cmd("agenttalk drain --for {n}", n=agent) + "   # a reply landed — read it first"
         if t.state == "owed-inbound":
@@ -14750,10 +14744,6 @@ def cmd_codex_config(args: argparse.Namespace) -> int:
     return 0
 
 
-# The answer that settles a marked request of each kind (#1256); a marked question has no such typed answer.
-_OWN_ANSWER_KIND = {"task": "task-response", "proposal": "proposal-response", "review-request": "review-result"}
-
-
 def _resolve_reply_anchor(
     inbox: list[Message], sender: str, args: argparse.Namespace,
     messages: list[Message] | None = None, closed_rids: dict[str, str | None] | None = None,
@@ -14790,24 +14780,34 @@ def _resolve_reply_anchor(
         history = messages if messages is not None else inbox
         waiting = th.waiting_answers(history, sender, to_request, closed_rids)
         anchor = th.reply_anchor(history, sender, to_request, kind=args.kind, latest_asker=False)
-        if args.kind not in th.RESPONSE_TO_OPENER and waiting:
+        if args.kind not in th.RESPONSE_TO_OPENER:
             if len(waiting) > 1:
                 return None, (
                     f"--to-request {pc.meta_text(to_request)}: {len(waiting)} agents wait for your answer under that "
                     "request_id, so nothing was sent; answer the one you mean:" + "".join(
                         f"\n  {pc.cmd('agenttalk reply --to-id {m}', m=m.id)}   # {pc.line(who)}"
                         for who, m in waiting.items()))
-            candidate = next(iter(waiting.values()))
-            group = [m for m in history if (m.meta or {}).get("request_id") == to_request]
-            owed = [q.id for q in th._open_operator_questions(th.asker_part(group, candidate.sender), sender)]
-            if len(owed) > 1 and candidate.id in owed:
+            operator_askers = {m.sender: m for m in history
+                               if (m.meta or {}).get("request_id") == to_request and m.recipient == sender
+                               and m.kind in OPENER_KINDS and th._needs_operator(m)}
+            if len(operator_askers) > 1:
                 return None, (
-                    f"--to-request {pc.meta_text(to_request)}: {len(owed)} operator questions are open under "
-                    "this number, so name the one this reply answers, in place of --to-request: "
-                    + " or ".join(f"--to-id {pc.meta_text(q)}" for q in owed) + "."
-                )
-            return candidate, None
+                    f"--to-request {pc.meta_text(to_request)}: {len(operator_askers)} agents asked the operator "
+                    "under this request_id, so nothing was sent; choose the question you mean:" + "".join(
+                        f"\n  {pc.cmd('agenttalk reply --to-id {m}', m=m.id)}   # {pc.line(who)}"
+                        for who, m in sorted(operator_askers.items())))
+            if waiting:
+                anchor = next(iter(waiting.values()))
         if anchor:
+            if args.kind not in th.RESPONSE_TO_OPENER:
+                group = [m for m in history if (m.meta or {}).get("request_id") == to_request]
+                owed = [q.id for q in th._open_operator_questions(th.asker_part(group, anchor.sender), sender)]
+                if len(owed) > 1 and anchor.id in owed:
+                    return None, (
+                        f"--to-request {pc.meta_text(to_request)}: {len(owed)} operator questions are open under "
+                        "this number, so name the one this reply answers, in place of --to-request: "
+                        + " or ".join(f"--to-id {pc.meta_text(q)}" for q in owed) + "."
+                    )
             return anchor, None
         if (work := th.RESPONSE_TO_OPENER.get(args.kind)) is not None:
             # a typed answer goes only to the sender of that kind of work (#1145); name the answer that fits other work

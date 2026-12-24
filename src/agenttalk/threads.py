@@ -546,8 +546,9 @@ def operator_question_status(group: list[Message], actor: str, question_id: str)
     None means the relay never takes that question (it is not a marked question from the request's asker to
     ``actor``, or the request does not open with one); the other three use the relay's own rules."""
     group = sorted(group, key=lambda m: m.id)
-    opener = next((m for m in group if m.kind in OPENER_KINDS), None)
     question = next((m for m in group if m.id == question_id), None)
+    group = asker_part(group, question.sender) if question is not None else []
+    opener = next((m for m in group if m.kind in OPENER_KINDS), None)
     if (opener is None or question is None or (opener.meta or {}).get("broadcast_id")
             or opener.kind != "question" or not _needs_operator(opener)
             or opener.recipient != actor or opener.sender == actor or question.kind != "question"

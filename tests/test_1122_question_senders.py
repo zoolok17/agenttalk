@@ -263,7 +263,13 @@ def owed_hints(bus, capsys):
 def follow(bus, hint):
     """Run the printed command as Carol, and return who got the answer."""
     program, *command = shlex.split(hint, comments=True)
-    assert program == "agenttalk" and run(bus, *command, "-m", "answer", "--quiet") == 0
+    if "--file" in command:
+        answer_file = bus.root / "answer.txt"
+        answer_file.write_text("answer", encoding="utf-8")
+        command[command.index("--file") + 1] = str(answer_file)
+    else:
+        command += ["-m", "answer"]
+    assert program == "agenttalk" and run(bus, *command, "--quiet") == 0
     return bus.valid_messages()[-1].recipient
 
 
@@ -823,7 +829,10 @@ def test_the_operator_line_for_a_direct_question_names_the_question(tmp_path, ca
     ask(bus, "bob", "direct")
     assert follow(bus, hints["alice"]) == "alice"
     assert list(owed_hints(bus, capsys)) == ["bob"]
-    assert hints == {"alice": f"agenttalk reply --to-id {question.id}   # OPERATOR INPUT NEEDED — ask your human, then relay"}  # noqa: E501
+    assert hints == {"alice": (
+        f"agenttalk relay operator-answer --to-request {RID} --to-id {question.id} --file <answer-file>"
+        "   # OPERATOR INPUT NEEDED — ask your human, then replace <answer-file> with the answer file path"
+    )}
 
 
 def test_a_message_without_a_question_is_answered_to_its_sender(tmp_path, capsys):
@@ -1561,7 +1570,8 @@ def test_with_two_operator_questions_the_operator_chooses_one_by_its_message_id(
     assert pending_askers(bus) == [other]
     code, sent, said = relay_answer(bus, capsys, "--to-id", ids[chosen])  # a repeat must not reach the other asker
     # batch 4 (#1193): a question already answered is refused with its own line, "nothing was sent"
-    assert (code, sent) == (2, []) and ("is not pending" in said or "already answered; nothing was sent" in said)
+    assert (code, sent, said) == (2, [], (
+        f"agenttalk relay operator-answer: question {ids[chosen]} was already answered; nothing was sent.\n"))
     assert relay_answer(bus, capsys) == several(**{chosen: "nothing pending", other: ids[other]})
     assert relay_answer(bus, capsys, "--to-id", ids[other]) == (0, [other], "")
 

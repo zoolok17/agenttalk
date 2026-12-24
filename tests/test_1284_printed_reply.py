@@ -79,11 +79,18 @@ def test_question_and_task_with_unsafe_id_do_not_offer_number_reply(kind):
     assert "agenttalk reply --from liaison --to-request" not in text
 
 
+def test_unsafe_ordinary_message_needing_message_anchor_offers_no_reply():
+    record = {"kind": "message", "id": "bad id", "meta": {"request_id": RID}}
+    text = assemble_turn_prompt(record, rules="", seat="liaison", reply_by_id=True)
+    assert "No ready reply command is shown" in text
+    assert "agenttalk reply --from liaison --to-request" not in text
+
+
 def test_message_in_thread_keeps_number_reply():
     text = assemble_turn_prompt(
         {"kind": "message", "id": "note-1", "meta": {"request_id": RID}}, rules="", seat="liaison"
     )
-    assert f"agenttalk reply --from liaison --to-request {RID}" in text
+    assert "agenttalk reply --from liaison --to-id note-1" in text
 
 
 def _printed(record: dict, shell: str, form: str) -> list[str]:

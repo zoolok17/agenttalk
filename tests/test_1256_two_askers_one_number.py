@@ -93,6 +93,7 @@ def test_other_card_still_works_after_first_answer(dashboard):
     assert [(m.recipient, m.body) for m in answers(store)] == [("alice", "blue"), ("bob", "no")]
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is required to check the visible card")
 def test_refused_queued_answer_is_shown_on_its_card(dashboard):
     store, questions, base = dashboard
     first, second = questions["alice"], questions["bob"]

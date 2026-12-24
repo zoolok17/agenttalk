@@ -221,12 +221,12 @@ def _second_agent(store: Store):
     _operator_question(store, sender="other")
 
 
-SHAPES = {"group": _group_question, "later-under-ordinary": _later_under_ordinary, "second-agent": _second_agent}
+SHAPES = {"group": _group_question, "later-under-ordinary": _later_under_ordinary}
 
 
 @pytest.mark.parametrize("shape", sorted(SHAPES))
 def test_a_question_the_relay_refuses_keeps_the_ordinary_reply_and_is_handled_once(tmp_path: Path, shape) -> None:
-    """On e02e511a these turns showed a relay command that is always refused: the same message came on every check."""
+    """Keep ordinary replies when a group or an ordinary opener cannot be relayed."""
     store = _store(tmp_path)
     SHAPES[shape](store)
     messages = len(recv_api.records(store, "liaison"))
@@ -237,6 +237,45 @@ def test_a_question_the_relay_refuses_keeps_the_ordinary_reply_and_is_handled_on
     last = model.prompts[-1]
     assert BLOCK not in last and "relay operator-answer --from" not in last
     assert "Answer on THIS thread with ONE command." in last
+
+
+def test_two_askers_get_relay_blocks_and_answers_in_their_wrapped_turns(tmp_path):
+    store = _store(tmp_path)
+    _second_agent(store)
+    questions = [m for m in store.valid_messages() if m.kind == "question"]
+    model = Model(store)
+    _run(store, model)
+    assert len(model.prompts) == 2
+    assert all(BLOCK in text for text in model.prompts)
+    assert [code for _, code, _ in model.commands] == [0, 0]
+    assert {m.meta["in_reply_to"] for m in _operator_answers(store)} == {q.id for q in questions}
+
+
+@pytest.mark.parametrize("first", ["worker", "other"])
+@pytest.mark.parametrize("prior", ["none", "ordinary", "group"])
+def test_each_asker_gets_a_relay_turn_even_with_other_questions(tmp_path, first, prior):
+    store = _store(tmp_path)
+    store.add_agent("third")
+    if prior == "ordinary":
+        store.send(sender="third", recipient="liaison", kind="question", body="ordinary",
+                   meta={"request_id": "esc-1"})
+    elif prior == "group":
+        store.set_group("pair", ["liaison", "worker"])
+        code, out = _cli(tmp_path, ["broadcast", "--from", "third", "--to-group", "pair", "--kind", "question",
+                                    "--meta", "request_id=esc-1", "-m", "ordinary", "--quiet"])
+        assert code == 0, out
+    second = "other" if first == "worker" else "worker"
+    questions = [_operator_question(store, sender=who) for who in (first, second)]
+    for question in questions:
+        record = next(r for r in recv_api.records(store, "liaison") if r["id"] == question.id)
+        state = prompt.operator_question_state(store, "liaison", record)
+        text = prompt.assemble_turn_prompt(record, rules="", seat="liaison", operator_question=state)
+        assert BLOCK in text and f"--to-id {question.id}" in text
+        args = shlex.split(next(line for line in text.splitlines() if "-m agenttalk relay operator-answer" in line)
+                           .split("-m agenttalk ", 1)[1])
+        code, out = _cli(tmp_path, args)
+        assert code == 0, out
+        assert _operator_answers(store)[-1].meta["in_reply_to"] == question.id
 
 
 def test_an_operator_question_to_a_seat_that_is_not_the_contact_keeps_the_ordinary_reply(tmp_path: Path) -> None:
