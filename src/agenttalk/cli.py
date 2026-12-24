@@ -14533,10 +14533,11 @@ def _resolve_reply_anchor(
     if to_request:
         history = messages if messages is not None else inbox
         anchor = th.reply_anchor(history, sender, to_request)
-        # #1256: with two or more operator questions open under this number, any guess could settle the wrong one.
+        # #1256: with two or more operator questions open under this number, a reply that the number sends to one of
+        # them could settle the wrong one. A reply the number sends to any other message goes out as before.
         owed = [q.id for q in th._open_operator_questions(
             [m for m in history if (m.meta or {}).get("request_id") == to_request], sender)]
-        if anchor and len(owed) > 1:
+        if anchor and len(owed) > 1 and anchor.id in owed:
             return None, (
                 f"--to-request {pc.meta_text(to_request)}: {len(owed)} operator questions are open under "
                 "this number, so name the one this reply answers, in place of --to-request: "

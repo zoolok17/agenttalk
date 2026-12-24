@@ -384,3 +384,48 @@ def test_a_plain_reply_to_one_open_question_works_as_before(bus, capsys):
     assert _reply(bus, "--to-request", RID, "-m", "blue") == 0, capsys.readouterr().err
     assert bus.valid_messages()[-1].meta["in_reply_to"] == first.id
     assert not pending(bus)
+
+
+def test_a_reply_by_number_to_an_ordinary_question_goes_out_while_two_operator_questions_wait(bus, capsys):
+    """The number picks an ordinary question that came after an answered operator question; the two operator questions
+    that followed it are open, but the reply does not answer either of them, so it is not refused."""
+    first = question(bus, "Which colour?")
+    answer(bus, first)
+    ordinary = bus.send(
+        sender="worker", recipient="liaison", kind="question", body="Lunch at noon?", meta={"request_id": RID}
+    )
+    later = [question(bus, "Delete the folder?"), question(bus, "Which day?")]
+    assert _reply(bus, "--to-request", RID, "-m", "yes, noon") == 0, capsys.readouterr().err
+    assert bus.valid_messages()[-1].meta["in_reply_to"] == ordinary.id
+    assert [r["question_id"] for r in web._web_needs_operator(bus, "liaison")] == [q.id for q in later]
+
+
+def test_a_review_result_by_number_after_the_needs_info_reply_goes_out(bus, capsys):
+    """A marked review request: the reviewer asked for more information and got the reply. The number picks that
+    reply, which is not an operator question, so the review result goes out although two operator questions wait."""
+    review = bus.send(
+        sender="worker",
+        recipient="liaison",
+        kind="review-request",
+        body="Please review",
+        meta={"request_id": RID, "needs_operator": "true"},
+    )
+    question(bus, "And the date?")
+    needs_info = bus.send(
+        sender="liaison",
+        recipient="worker",
+        kind="review-result",
+        body="I need more information",
+        meta={"request_id": RID, "status": "needs-info", "in_reply_to": review.id},
+    )
+    more = bus.send(
+        sender="worker",
+        recipient="liaison",
+        kind="message",
+        body="Here it is",
+        meta={"request_id": RID, "in_reply_to": needs_info.id},
+    )
+    sent = _reply(bus, "--to-request", RID, "--kind", "review-result", "--meta", "status=rejected", "-m", "Not yet")
+    assert sent == 0, capsys.readouterr().err
+    assert bus.valid_messages()[-1].kind == "review-result"
+    assert bus.valid_messages()[-1].meta["in_reply_to"] == more.id
