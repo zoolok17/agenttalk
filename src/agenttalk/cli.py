@@ -292,6 +292,13 @@ def _raw_meta_values(items: list[str] | None, key: str) -> list[str]:
     return [v for k, _eq, v in (item.partition("=") for item in items or []) if _eq and k.strip() == key]
 
 
+def _partial_send_failure(exc: Exception) -> str:
+    """Keep a single-copy retry notice out of a report after earlier copies landed."""
+    if isinstance(exc, store_mod.LockContention) and exc.publication_detail is not None:
+        return exc.publication_detail
+    return str(exc)
+
+
 def _refuse_bad_new_request_id(
     command: str, kind: str, meta: dict, raw_items: list[str] | None = None
 ) -> int | None:
@@ -2836,15 +2843,25 @@ def cmd_rescind(args: argparse.Namespace) -> int:
     # one opener copy per member; the rescind mirrors that so every
     # waiter wakes). NOT a broadcast itself — no broadcast_id.
     recipients = list(dict.fromkeys(m.recipient for m in openers))
-    for r in recipients:
-        msg = store.send(
-            sender=sender,
-            recipient=r,
-            body=reason,
-            kind="rescind",
-            subject=args.subject or f"rescind: {rid}",
-            meta=dict(meta),
-        )
+    for index, r in enumerate(recipients):
+        try:
+            msg = store.send(
+                sender=sender,
+                recipient=r,
+                body=reason,
+                kind="rescind",
+                subject=args.subject or f"rescind: {rid}",
+                meta=dict(meta),
+            )
+        except store_mod.LockContention as exc:
+            if not index:
+                raise
+            sys.stderr.write(
+                f"agenttalk rescind: partial — copy for {r!r} failed: {_partial_send_failure(exc)}\n"
+                f"  delivered=[{', '.join(recipients[:index])}]\n"
+                f"  missed=[{', '.join(recipients[index:])}]\n"
+                "  Please run the same rescind again.\n")
+            return 2
         if not args.quiet:
             print(render(msg, header=f"AGENTTALK :: RESCIND  {sender} -> {r}"))
     if already:
@@ -11025,7 +11042,16 @@ def _relay_operator_answer(store, sender: str, roster: list, args) -> int:
         subject=args.subject, extra_meta=meta, question_id=getattr(args, "to_id", None))
     if not result.ok:
         code = result.denial_code or "denied"
-        if code == "not_found":
+        # A question that was answered (on the page, for example) or withdrawn stays so: say which, so that a
+        # wrapped turn can end as finished. Nothing was sent.
+        settled = None
+        if code in ("not_pending", "operator_question_changed") and pc.is_plain(getattr(args, "to_id", None)):
+            settled = th.operator_question_status(
+                th.group_messages_by_request_id(store.valid_messages()).get(rid, []), sender, args.to_id)
+        if settled in ("answered", "withdrawn"):
+            how = "was already answered" if settled == "answered" else "was withdrawn"
+            sys.stderr.write(f"agenttalk relay operator-answer: question {args.to_id} {how}; nothing was sent.\n")
+        elif code == "not_found":
             sys.stderr.write(f"agenttalk relay operator-answer: no thread {rid!r} involving "
                              f"{sender!r} (unknown id or not your thread).\n")
         elif code == "not_operator":
@@ -11774,7 +11800,7 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
                 return 3
             sys.stderr.write(
                 f"agenttalk broadcast: resume of {resume} STILL partial - "
-                f"copy for {still_missed[0]!r} failed: {failure}\n")
+                f"copy for {still_missed[0]!r} failed: {_partial_send_failure(failure)}\n")
             return 5
         # Success: all active copies sent. Build ONE manifest; --json emits
         # only parseable JSON, otherwise the friendly summary (respecting
@@ -11979,7 +12005,7 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
         if delivered:
             sys.stderr.write(
                 f"agenttalk broadcast: PARTIAL fan-out — copy for "
-                f"{missed[0]!r} failed: {failure}\n"
+                f"{missed[0]!r} failed: {_partial_send_failure(failure)}\n"
                 f"  Recover with `{pc.cmd('agenttalk broadcast --from {n} --resume {r}', n=sender, r=bid)}` "
                 "(re-sends the missing frozen copies), or "
                 f"rescind the thread (`{pc.cmd('agenttalk rescind --to-request {r}', r=bid)}`).\n"
@@ -13404,13 +13430,19 @@ def cmd_sync(args: argparse.Namespace) -> int:
     _owe = {"owed-inbound": "you", "reply-waiting": "read", "open-outbound": "peer"}
 
     def _hint(t) -> str:
-        if t.needs_operator and t.operator_state == "pending" and t.role == "responder":
+        opener = next((m for m in by_rid.get(t.request_id, []) if m.kind == t.opener_kind
+                       and m.sender == t.opener_sender and m.recipient == agent), None)
+        is_notice = opener is not None and str((opener.meta or {}).get("dead_letter", "")).lower() == "true"
+        if t.needs_operator and t.operator_state == "pending" and t.role == "responder" and not is_notice:
             question = th._open_operator_question(by_rid[t.request_id], agent)
-            command = (pc.cmd("agenttalk reply --to-id {m}", m=question.id, lookup=_THREAD_LOOKUP)
-                       if question else pc.cmd("agenttalk reply --to-request {r}", r=t.request_id,
-                                               lookup=_THREAD_LOOKUP))
+            command = (pc.cmd("agenttalk relay operator-answer --to-request {r} --to-id {m} --file <answer-file>",
+                              r=t.request_id, m=question.id, lookup=_THREAD_LOOKUP)
+                       if question else
+                       pc.cmd("agenttalk relay operator-answer --to-request {r} --file <answer-file>",
+                              r=t.request_id, lookup=_THREAD_LOOKUP))
             return (command
-                    + "   # OPERATOR INPUT NEEDED — ask your human, then relay")
+                    + "   # OPERATOR INPUT NEEDED — ask your human, then "
+                      "replace <answer-file> with the answer file path")
         if t.state == "reply-waiting":
             return pc.cmd("agenttalk drain --for {n}", n=agent) + "   # a reply landed — read it first"
         if t.state == "owed-inbound":
@@ -14483,6 +14515,10 @@ def cmd_codex_config(args: argparse.Namespace) -> int:
     return 0
 
 
+# The answer that settles a marked request of each kind (#1256); a marked question has no such typed answer.
+_OWN_ANSWER_KIND = {"task": "task-response", "proposal": "proposal-response", "review-request": "review-result"}
+
+
 def _resolve_reply_anchor(
     inbox: list[Message], sender: str, args: argparse.Namespace,
     messages: list[Message] | None = None,
@@ -14498,6 +14534,8 @@ def _resolve_reply_anchor(
       you can't reply to a message that wasn't sent to you.
     - ``--to-request <request_id>``: the received message that last handed
       this seat the current obligation, falling back to the latest match.
+      Refused while this seat owes two or more operator questions under that
+      number: the reply must then name its question with ``--to-id`` instead.
     - neither: the most recent received non-control message (legacy).
 
     Returns ``(message, None)`` on success or ``(None, reason)`` so the
@@ -14514,7 +14552,21 @@ def _resolve_reply_anchor(
             f"is addressed to {sender}."
         )
     if to_request:
-        anchor = th.reply_anchor(messages if messages is not None else inbox, sender, to_request)
+        history = messages if messages is not None else inbox
+        anchor = th.reply_anchor(history, sender, to_request)
+        # #1256: with two or more operator questions open under this number, a reply that the number sends to one of
+        # them could settle the wrong one. A reply the number sends to any other message goes out as before, and so
+        # does a marked task, proposal or review request's own kind of answer: it answers that request, nothing else.
+        owed = [q.id for q in th._open_operator_questions(
+            [m for m in history if (m.meta or {}).get("request_id") == to_request], sender)]
+        own_kind = _OWN_ANSWER_KIND.get(anchor.kind) if anchor is not None else None
+        own_answer = own_kind is not None and getattr(args, "kind", None) == own_kind
+        if anchor and len(owed) > 1 and anchor.id in owed and not own_answer:
+            return None, (
+                f"--to-request {pc.meta_text(to_request)}: {len(owed)} operator questions are open under "
+                "this number, so name the one this reply answers, in place of --to-request: "
+                + " or ".join(f"--to-id {pc.meta_text(q)}" for q in owed) + "."
+            )
         if anchor:
             return anchor, None
         return None, (
@@ -15135,9 +15187,19 @@ def cmd_release(args: argparse.Namespace) -> int:
         if not args.quiet:
             print(f"delivered=[{', '.join(delivered)}]")
             print(f"missed=[{', '.join(missed)}]")
+        elif delivered:
+            sys.stderr.write(f"delivered=[{', '.join(delivered)}]\nmissed=[{', '.join(missed)}]\n")
+        detail = _partial_send_failure(failure) if delivered else str(failure)
+        action = "Re-run to retry the missed recipients."
+        if delivered:
+            mode = "relay-human" if relay_human else "emergency"
+            commands = "\n".join(f"  agenttalk release --from {sender} --to {r} --{mode} -m REASON" for r in missed)
+            action = ("For each missed recipient, run the command below, "
+                      "replacing REASON with the quoted original reason:\n"
+                      f"{commands}")
         sys.stderr.write(
             f"agenttalk release: partial — copy for {missed[0]!r} failed: "
-            f"{failure}. Re-run to retry the missed recipients.\n")
+            f"{detail.rstrip('.')}. {action}\n")
         return 5
     if not args.quiet:
         n = len(sent)
@@ -15662,7 +15724,8 @@ def _send_usage_limit_notice(store, agent: str, target: str, info: dict) -> bool
 def _dead_letter_notifier(store, agent: str):
     """Operator escalation for the wrapper dead-letter path: route a notice to the
     operator_facing liaison else the sole lead when a message is dead-lettered or hits the
-    high-attempt backstop. Returns True iff it ROUTED (a target resolved + the send
+    high-attempt backstop. Config-blocked notices use the stopped-agent recipient, which
+    can be another unambiguous lead. Returns True iff it ROUTED (a target resolved + the send
     succeeded) so the loop can record whether the operator was actually signalled; when no
     target resolves it returns False (doctor surfaces the unrouted backstop LOUD).
     The dead-letter/config-blocked notice mints an ``esc-`` request_id + needs_operator=true
@@ -15673,20 +15736,13 @@ def _dead_letter_notifier(store, agent: str):
     def emit(info: dict, *, disposed: bool) -> bool:
         try:
             from agenttalk import attention as A
-            # #311 connector 4174800518, narrowed in round 2 (connector 4175000... shared-
-            # helper-fixes-check-feature-off-siblings): when the PARKED agent is itself the
-            # operator-facing liaison, `operator_facing()` resolves to it and the plain `or`
-            # short-circuits before `sole_lead()` is ever consulted - so a usage-limit notice
-            # went unrouted even when a separate sole lead existed. Excluding the sender from
-            # the liaison before falling back fixes that - but this `emit` is shared by EVERY
-            # wrapper notice kind, and applying the exclusion unconditionally changed the
-            # existing, already-correct routing for config-blocked and dead-letter notices
-            # too (no fallback to sole_lead when the liaison is the sender was the deliberate,
-            # pre-existing behaviour there). Scoped to usage_limit only; every other kind
-            # keeps its original `operator_facing() or sole_lead()`.
+            # Usage-limit and ordinary dead-letter notices retain their existing routing;
+            # config-blocked notices use the stopped-agent fallback.
             if info.get("failure_class") == "usage_limit":
                 liaison = store.operator_facing()
                 target = liaison if liaison and liaison != agent else store.sole_lead()
+            elif info.get("failure_class") == "config_blocked":
+                target = store.stopped_agent_notice_recipient(agent)
             else:
                 target = store.operator_facing() or store.sole_lead()
             if not target or target == agent:
@@ -15808,7 +15864,7 @@ def _launch_config_blocked_notifier(store, agent: str):
     """Operator escalation for a pre-loop wrapper launch preflight failure."""
     def emit(summary: str) -> bool:
         try:
-            target = store.operator_facing() or store.sole_lead()
+            target = store.stopped_agent_notice_recipient(agent)
             if not target or target == agent:
                 return False
             # #508 item 2: request-restart only asks a supervisor to relaunch
@@ -19543,13 +19599,23 @@ def cmd_end(args: argparse.Namespace) -> int:
         sys.stderr.write("agenttalk end: no other agents registered\n")
         return 2
     body = args.reason or "session ended"
-    for other in others:
-        store.send(
-            sender=sender,
-            recipient=other,
-            body=body,
-            kind="end",
-        )
+    for index, other in enumerate(others):
+        try:
+            store.send(
+                sender=sender,
+                recipient=other,
+                body=body,
+                kind="end",
+            )
+        except store_mod.LockContention as exc:
+            if not index:
+                raise
+            sys.stderr.write(
+                f"agenttalk end: partial — copy for {other!r} failed: {_partial_send_failure(exc)}\n"
+                f"  delivered=[{', '.join(others[:index])}]\n"
+                f"  missed=[{', '.join(others[index:])}]\n"
+                "  The transcript has not been saved; run end again to send the missing copies and save it.\n")
+            return 2
     out = tx.export(store, fmt="md")
     print(f"agenttalk: ended session, transcript at {out}")
     return 0

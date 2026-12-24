@@ -21,6 +21,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 # subprocess spawns ONLY the operator-provided CLI launch command; never shell=True.
 import subprocess  # nosec B404
@@ -170,7 +171,7 @@ _PYTHON_VERSIONED_BASENAME_RE = re.compile(
 _POWERSHELL_COMMAND_TOKENS = frozenset({"pwsh", "pwsh.exe", "powershell", "powershell.exe"})
 _CMD_COMMAND_TOKENS = frozenset({"cmd", "cmd.exe"})
 _POSIX_SHELL_COMMAND_TOKENS = frozenset({"sh", "sh.exe", "bash", "bash.exe"})
-_REQUIRED_BUS_WRITE_VERBS = frozenset({"reply", "send", "escalate"})
+_REQUIRED_BUS_WRITE_VERBS = frozenset({"reply", "send", "escalate", "relay operator-answer", "relay operator-command"})
 _BEST_EFFORT_BUS_VERBS = frozenset({"composing"})
 _CHECK_BUS_VERBS = frozenset({"check"})
 _CLASSIFIED_BUS_VERBS = _REQUIRED_BUS_WRITE_VERBS | _BEST_EFFORT_BUS_VERBS | _CHECK_BUS_VERBS
@@ -396,6 +397,10 @@ def _bus_command_verb_after_agenttalk(args: list[str]) -> str | None:
             # argparse treats either token as the help action even when it
             # follows a write-shaped subcommand. Help never attempts a write.
             return None
+        if low == "relay" and idx + 1 < len(args):
+            subcommand = _clean_argument_token(args[idx + 1]).casefold()
+            if subcommand in {"operator-answer", "operator-command"}:
+                return f"relay {subcommand}"
         return low
     return None
 
@@ -1314,19 +1319,64 @@ def classify_setup_execution(
 
 # #1257: the CLI's own refusals of a reply, send or escalate, each made before the command writes anything (cmd_reply,
 # cmd_send and cmd_escalate check these before their first store write; main() writes nothing first). One counts only
-# with the command's real exit status 2 and at the very start of its real output, never in the summary built from them,
-# whose fields the output can imitate. Any other failure, a full disk for example, may be the store's fault.
+# with the command's failed status (below) and at the very start of its real output, never in the summary built from
+# them, whose fields the output can imitate. Any other failure, a full disk for example, may be the store's fault.
 _CLI_REFUSALS = (
     ("unknown_request", re.compile(r"agenttalk reply: --to-request .+?: no validated message addressed to \S+ ")),
     ("unknown_recipient", re.compile(r"agenttalk: [a-z ]+ agent '[^']*' is not in the project roster \[")),
     ("empty_body", re.compile(r"agenttalk (?:reply|send|escalate): empty body \(use -m TEXT")),
     ("malformed_meta", re.compile(r"agenttalk: --meta expects key=value, got ")),
+    ("operator_question_unnamed", re.compile(
+        r"agenttalk reply: --to-request .+?: \d+ operator questions are open under this number, so name the one ")),
 )
 
 
-def _cli_refusal(verb: str, exit_code: int | None, output: str) -> dict | None:
+# #1288: Codex on Windows records PowerShell with `-Command '<script>'`, and it passes on 1 for the CLI's 2.
+def _powershell_script(command: object) -> str | None:
+    if not isinstance(command, str) or not re.match(
+        r'^"[A-Za-z]:[\\/][^"\u2018-\u201f]*[\\/](?:pwsh|powershell)\.exe" -Command ', command, re.I
+    ):
+        return None
+    try:
+        argv = shlex.split(str(command))
+    except ValueError:
+        return None
+    if len(argv) == 3 and argv[1] == "-Command" and _program_basename(argv[0]) in _POWERSHELL_COMMAND_TOKENS:
+        return argv[2]
+    return None
+
+
+def _cli_refusal(verb: str, command: object, exit_code: int | None, output: str, event: object = None) -> dict | None:
+    one = _is_one_agenttalk_call(command, event)
+    refused = (exit_code == 2 and one is not False) or (exit_code == 1 and one is True)
     kind = next((kind for kind, known in _CLI_REFUSALS if known.match(output.lstrip())), None)
-    return {"command": verb, "kind": kind} if kind and exit_code == 2 else None
+    return {"command": verb, "kind": kind} if kind and refused else None
+
+
+# #1193: the relay's own line when the question it names was already answered (on the page, for example) or withdrawn.
+# It sent nothing and nothing is left to do, so the turn is finished, not failed. Stricter than the rule above: exit
+# status 2 (1 through PowerShell), and the whole real output is exactly this line (nothing before or after it).
+_RELAY_SETTLED = re.compile(
+    r"agenttalk relay operator-answer: question \S+ was (?:already answered|withdrawn); nothing was sent\.\r?"
+)
+
+
+_ONE_PS_CALL = re.compile(  # program, then each argument: word, $variable, quoted text or single-quoted here-string
+    r"""(?:agenttalk|(?:& (?:"\$env:AGENTTALK_PY"|"[A-Za-z]:[^"`$\r\n\u2018-\u201f]*[\\/]python\.exe"|"""
+    r"""'[A-Za-z]:[^'\r\n\u2018-\u201f]*"""
+    r"""[\\/]python\.exe')|(?:& )?[A-Za-z]:[\w.:\\/-]*[\\/]python\.exe) (?:-I )?-m agenttalk)(?:[ \t]+(?:"""
+    r"""[\w.:=/\\-]+(?:\$\w+)?|\$(?:env:)?\w+|'(?:[^'\u2018-\u201b]|'')*'|"(?:(?!\$\()[^"`\u201c-\u201e])*"|"""
+    r"""@'(?:\r\n|\r(?!\n)|\n)(?:(?!['\u2018-\u201b]@)[^\r\n]*(?:\r\n|\r(?!\n)|\n))*'@))+""")
+
+
+def _is_one_agenttalk_call(command: object, raw_event: object = None) -> bool | None:
+    """Decide for the recorded Codex Windows form; other forms are unknown."""
+    if isinstance(raw_event, dict) and raw_event.get("type") in ("user", "assistant", "stream_event"):
+        return None
+    script = _powershell_script(command)
+    if script is not None:
+        return _ONE_PS_CALL.fullmatch(script.strip()) is not None
+    return None
 
 
 def classify_bus_execution(
@@ -1347,6 +1397,13 @@ def classify_bus_execution(
     failed = _bus_execution_failed(exit_status, raw_event)
     if not failed:
         return _bus_result(BUS_KIND_OK_OR_NO_SIGNAL, "no_failed_execution_signal", "")
+    one = _is_one_agenttalk_call(command, raw_event)
+    single = command_text.strip().removeprefix("& ")
+    if (verb == "relay operator-answer"
+            and ((one is True and exit_code in (1, 2)) or (one is None and exit_code == 2
+                 and not re.search(r"[;|&<>`\r\n]|\$\(", single)))
+            and _RELAY_SETTLED.fullmatch(text.removesuffix("\n"))):
+        return _bus_result(BUS_KIND_OK_OR_NO_SIGNAL, "operator_question_settled", "")
     runtime_blocked = _runtime_config_blocked_summary(text)
     if runtime_blocked:
         return _bus_result(BUS_KIND_CONFIG_BLOCKED, "agenttalk_runtime", runtime_blocked)
@@ -1398,7 +1455,7 @@ def classify_bus_execution(
                 "output and retry with a corrected durable write"
             ),
         ),
-        "refusal": _cli_refusal(verb, exit_code, text),
+        "refusal": _cli_refusal(verb, command, exit_code, text, raw_event),
     }
 
 
@@ -3027,6 +3084,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
     active_parent_request_id: str | None = None
     active_message_id: str | None = None
     active_message_at: str | None = None
+    active_checked = False
     if spawn is not None:
         spawner = spawn                     # tests inject their own (argv, stdin) spawner
     else:
@@ -3253,9 +3311,11 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                                 agent, str(ev.text).strip(), logged_codex_errors))
                     elif ev.type == EventType.TOOL_FINISHED:
                         verb = _bus_command_verb(ev.tool)
-                        if verb in _REQUIRED_BUS_WRITE_VERBS:
+                        ignored_relay = active_checked and verb in {"relay operator-answer", "relay operator-command"}
+                        if verb in _REQUIRED_BUS_WRITE_VERBS and not ignored_relay:
                             sig["bus_action_attempted"] = True
-                        bus = classify_bus_execution(ev.tool, ev.text, ev.exit_code, ev.raw)
+                        bus = (_bus_result(BUS_KIND_OK_OR_NO_SIGNAL, "checked_relay", "") if ignored_relay
+                               else classify_bus_execution(ev.tool, ev.text, ev.exit_code, ev.raw))
                         if bus["kind"] == BUS_KIND_CONFIG_BLOCKED:
                             sig["config_blocked"] = True
                             sig["config_blocked_text"] = bus["summary"]
@@ -3439,7 +3499,8 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
             runtime_writer.idle()
 
     def drive(record: dict) -> DriveOutcome:
-        nonlocal active_message_id, active_parent_request_id, active_message_at
+        nonlocal active_message_id, active_parent_request_id, active_message_at, active_checked
+        active_checked = isinstance(record.get("owed_action"), dict)
         meta = record.get("meta") if isinstance(record.get("meta"), dict) else {}
         parent = meta.get("request_id")
         active_parent_request_id = parent if isinstance(parent, str) and parent else None
@@ -3508,7 +3569,9 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
         prompt = _prompt.assemble_turn_prompt(
             prompt_record, rules=rules, rejoin=rejoin, lessons=lesson_prompt,
             sender_is_lead=sender_is_lead, reply_shell=reply_shell, reply_invocation=reply_invocation, seat=agent,
-            relay_notice=relay_notice, source=source)
+            relay_notice=relay_notice, source=source,
+            operator_question=_prompt.operator_question_state(store, agent, record),  # #1193, advisory
+            reply_by_id=_prompt.reply_needs_message_id(store, agent, record))  # #1256, advisory
         _apply_fresh_request(store, agent, session_state, persist,
                              _fresh_owner_check(store, agent, wrapper_generation), lifecycle_log)  # #475
         spec = _session.build_turn(session_state, prompt)

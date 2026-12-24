@@ -131,13 +131,13 @@ def test_task_kind_prompt_states_task_response_kind_explicitly() -> None:
 def test_prompt_gives_exact_reply_invocation_for_ordinary_thread() -> None:
     # A wrapped model fumbled `agenttalk reply` flags (--to / --request-id / --body)
     # and inline multi-line -m bodies, burning a turn without a reply. The prompt must
-    # hand it the EXACT invocation, pre-filled with this message's request_id.
-    rec = {"from": "lead", "to": "qwen-dev-1", "kind": "question", "subject": "clamp",
+    # hand it the EXACT invocation, pre-filled with this message's id.
+    rec = {"id": "message-1", "from": "lead", "to": "qwen-dev-1", "kind": "question", "subject": "clamp",
            "body": "write clamp", "correlation_id": "qwen-auto-clamp-3",
            "request_id": "qwen-auto-clamp-3", "broadcast_id": None}
     p = prompt.assemble_turn_prompt(rec)
     assert "HOW TO REPLY TO THIS MESSAGE" in p
-    assert "--to-request qwen-auto-clamp-3" in p          # concrete anchor, not a placeholder
+    assert "--to-id message-1" in p                        # concrete anchor, not a placeholder
     assert "--file <path-you-just-wrote>" in p            # steer code/multi-line to a file
     assert "There is NO --to, --request-id, or --body" in p
     assert "Send the reply ONCE; do not retry variants." in p
@@ -154,7 +154,7 @@ def test_prompt_reply_anchor_resolves_request_id_from_meta() -> None:
            "correlation_id": None, "request_id": None, "broadcast_id": None,
            "meta": {"request_id": "qwen-auto-clamp-3"}}
     p = prompt.assemble_turn_prompt(rec)
-    assert "--to-request qwen-auto-clamp-3" in p            # concrete anchor from meta
+    assert "--to-id 20260721-165700-178595-iVUi" in p      # concrete message anchor
     assert "request_id=qwen-auto-clamp-3" in p              # header echoes the resolved id
     assert "<request_id from the header above>" not in p    # never a placeholder here
 

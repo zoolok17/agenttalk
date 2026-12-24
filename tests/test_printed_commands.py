@@ -207,10 +207,13 @@ def _prompt(record: dict, shell: str = "powershell", seat: str | None = "claude-
     "shell,prefix",
     [("powershell", '& "$env:AGENTTALK_PY" -I -m agenttalk'), ("bash", '"$AGENTTALK_PY" -I -m agenttalk')],
 )
-def test_site_prompt_ordinary_reply_line_is_unchanged_in_both_shells(shell: str, prefix: str) -> None:
+def test_site_prompt_task_reply_names_the_message_in_both_shells(shell: str, prefix: str) -> None:
     text = _prompt({"correlation_id": "tk-1", "meta": {"request_id": "tk-1"}}, shell)
 
-    assert f"{prefix} reply --from claude-dev --to-request tk-1 --kind task-response -m 'your answer here'" in text
+    assert (
+        f"{prefix} reply --from claude-dev --to-id 20261111-143102-123456-AbCd "
+        "--kind task-response --meta status=done -m 'your answer here'"
+    ) in text
 
 
 @pytest.mark.parametrize("shell", ["powershell", "bash"])
@@ -261,7 +264,9 @@ def test_site_prompt_with_no_plain_anchor_prints_no_reply_command_at_all(
     # (the closing line of the section names the flag shape `--to-id <message-id>`: it is a description, not a command)
     own = [ln for ln in section.splitlines() if "The ONLY valid flags are" not in ln]
     assert not [ln for ln in own if "--to-id <" in ln or "--to-request <" in ln], own
-    assert "No ready reply command is shown" in section and "agenttalk threads --json" in section
+    assert "No ready reply command is shown" in section
+    if kind == "message":
+        assert "agenttalk threads --json" in section
     assert "The ONLY valid flags are" in section  # the rest of the section is kept
     if kind == "task":
         assert "--kind task-response" in section
@@ -282,7 +287,9 @@ def test_site_prompt_every_reply_line_of_the_final_prompt_carries_a_plain_anchor
 
     section = text.split("== HOW TO REPLY TO THIS MESSAGE (exact form) ==", 1)[1].split("== HOW TO HANDLE ==", 1)[0]
     lines = [ln.strip() for ln in section.splitlines() if " -m agenttalk reply " in ln]
-    anchor = "--to-request tk-1" if request_id == "tk-1" else "--to-id 20261111-143102-123456-AbCd"
+    anchor = (
+        "--to-request tk-1" if kind == "message" and request_id == "tk-1" else "--to-id 20261111-143102-123456-AbCd"
+    )
     prefix = '"$AGENTTALK_PY"' if shell == "bash" else '& "$env:AGENTTALK_PY"'
     assert len(lines) == (2 if kind in ("message", "task") else 1), lines
     assert all(anchor in ln and ln.startswith(prefix) and "--from claude-dev" in ln for ln in lines)
@@ -311,9 +318,10 @@ def test_site_prompt_the_direct_python_reply_line_reaches_the_program_with_exact
     done = _run_line(exe, line, env, tmp_path)
 
     assert done.returncode == 0, done.stderr
-    anchor = ["--to-request", "tk-1"] if request_id == "tk-1" else ["--to-id", "20261111-143102-123456-AbCd"]
+    anchor = ["--to-id", "20261111-143102-123456-AbCd"]
     assert _calls(argv_file) == [
-        ["reply", "--from", "claude-dev", *anchor, "--kind", "task-response", "-m", "your answer here"]
+        ["reply", "--from", "claude-dev", *anchor, "--kind", "task-response", "--meta", "status=done",
+         "-m", "your answer here"]
     ], (done.stdout, done.stderr)
     assert SENTINEL not in done.stdout
 
