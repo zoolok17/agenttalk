@@ -539,7 +539,7 @@ def _deliver_reply_draft(store, agent: str, record: dict, *,
                 except OSError:
                     pass
             return
-        if reply_transport.landed_reply_exists(store, agent=agent, record=record):
+        if reply_transport.landed_reply_exists(store, agent=agent, record=record, draft=draft):
             if record.get("kind") == "task":
                 # #wrapper-reply-channels increment A: a task-response draft
                 # racing an already-landed CLI reply on the same thread must

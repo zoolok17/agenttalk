@@ -560,7 +560,8 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
         if anchor is None and prefer_message_id:
             out.append("No ready reply command is shown: this message's id is not a plain token.")
             if is_task:
-                out.append("This is a task thread: your reply MUST be a typed reply with --kind task-response.")
+                out.append("This is a task thread: "
+                           "your reply MUST be a typed reply with --kind task-response --meta status=done.")
         elif anchor is None:
             out += [
                 "No ready reply command is shown: neither this message's request id nor its own id is a plain "
@@ -570,7 +571,8 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
                 "--to-request and that request id, --file and your file.",
             ]
             if is_task:
-                out.append("This is a task thread: your reply MUST be a typed reply with --kind task-response.")
+                out.append("This is a task thread: "
+                           "your reply MUST be a typed reply with --kind task-response --meta status=done.")
             elif reply_transport.is_challenge_question(record):
                 out.append(
                     "This is a CHALLENGE question: your reply MUST be ONE typed verdict (--kind message with the "
@@ -583,13 +585,14 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
                 "publishes as task-response on its own - only the CLI form below needs "
                 "the flag spelled out).",
                 f"  & \"$env:AGENTTALK_PY\" -m agenttalk reply{from_flag} {anchor} --kind task-response "
-                "-m 'your answer here'",
+                "--meta status=done -m 'your answer here'",
                 "Multi-line answer: FIRST write it to a file with your Write tool, then "
                 "send that file (inline multi-line text in -m is corrupted by shell quoting):",
                 f"  & \"$env:AGENTTALK_PY\" -m agenttalk reply{from_flag} {anchor} --kind task-response "
-                "--file <path-you-just-wrote>",
+                "--meta status=done --file <path-you-just-wrote>",
                 "Declining the work still needs a typed response, never a bare refusal or "
-                "--na: add --meta status=declined --meta reason=<why>.",
+                "--na: put --meta status=declined --meta reason=<why> in place of status=done. "
+                "Not finished yet: put status=accepted there.",
             ]
         elif reply_transport.is_challenge_question(record):
             out += [

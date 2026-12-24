@@ -196,7 +196,7 @@ def stray_draft_notified_path(draft_path: Path) -> Path:
     return draft_path.with_suffix(".stray-notified.txt")
 
 
-def landed_reply_exists(store: "Store", *, agent: str, record: dict) -> bool:
+def landed_reply_exists(store: "Store", *, agent: str, record: dict, draft: Path | None = None) -> bool:
     """True when a validated reply from `agent` to this record already landed.
 
     The dedupe guard for the two freeform channels: a capable child that ran
@@ -209,9 +209,10 @@ def landed_reply_exists(store: "Store", *, agent: str, record: dict) -> bool:
     answer to an EARLIER question on the same thread never suppresses this
     one's draft. Only an answer counts: a typed response, unless it only says
     accepted, or a message sent as a reply. For a task only a task-response that
-    ends it counts. Questions, notes and progress sent during the turn leave the
-    draft to be published (#1280). For a task or question, an answer that names
-    an older message answers that one, also under the same request number.
+    ends it counts, or one without a status that says what ``draft`` says.
+    Questions, notes and progress sent during the turn leave the draft to be
+    published (#1280). For a task or question, an answer that names an older
+    message answers that one, also under the same request number.
     """
     requester = record.get("from")
     inbound_id = record.get("id")
@@ -226,10 +227,13 @@ def landed_reply_exists(store: "Store", *, agent: str, record: dict) -> bool:
         # open failure risks at worst a duplicate the requester can correlate
         # by in_reply_to. Prefer not losing work.
         return False
+    words = read_reply_draft(draft) if draft else None
     for msg in inbox:
         meta = msg.meta or {}
         if record.get("kind") == "task":
-            answer = msg.kind == "task-response" and gate_mod.task_response_is_terminal(meta)
+            # Without a status, the same text as the draft is still that report: not sent twice (#1280).
+            answer = msg.kind == "task-response" and (gate_mod.task_response_is_terminal(meta) or (
+                "status" not in meta and words is not None and msg.body.strip() == words.strip()))
         elif msg.kind in gate_mod.TERMINAL_RESPONSE_STATUSES:  # accepted: the move stays with the agent
             answer = (msg.kind, meta.get("status")) != ("task-response", "accepted")
         else:  # `send` sets no in_reply_to; rather a second copy than a lost report
