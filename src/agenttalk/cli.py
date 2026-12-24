@@ -1703,7 +1703,7 @@ def _run_compaction(store: Store, cfg: dict, *, keep_count: int,
     unchecked = "the reset markers could not be checked; run agenttalk doctor." if stops is None else ""
     reason = (f"{len(files)} unreadable or invalid message file(s): "
               f"{', '.join(pc.line(name) for name in files[:5])}.\n"
-              f"{barrier_advice.damaged_barrier_steps()}") if files else unchecked  # #1298: the one text
+              f"{barrier_advice.damaged_barrier_steps()}\n{unchecked}").rstrip() if files else unchecked  # #1298: the one text
     if deferred:
         noun = "conversation" if len(deferred) == 1 else "conversations"
         reason = (f"kept {len(deferred)} {noun} because agenttalk could not read every message. "
