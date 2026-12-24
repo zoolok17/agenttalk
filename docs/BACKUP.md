@@ -103,7 +103,10 @@ will be able to pick a specific one or default to the latest.
   Links named like excluded lock or guard files are ignored.
   A Windows junction (the folder link Windows makes without administrator
   rights) is not refused: the backup follows it and copies what it holds, like
-  a normal folder.
+  a normal folder. A junction whose folder is gone, for example on a disk that
+  is not plugged in, or one that loops, is refused like a broken link: the
+  message names it, and you connect the disk, put back the folder it pointed
+  to, or replace the junction with a normal copy of it.
 - **A file that is being written while the backup copies it can be caught
   half-written. Stopping all other writers prevents that; it does not repair a
   file that was already damaged.** Most files other than messages are written

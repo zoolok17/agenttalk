@@ -90,7 +90,10 @@ def test_unsupported_link_refuses_cli_and_publishes_nothing(tmp_path, monkeypatc
     assert cli.main(["--root", str(store.root), "backup"]) == 2
     out = capsys.readouterr()
     assert relative.replace("/", os.sep) in out.err or relative in out.err
-    assert "normal folder" in out.err and "save" in out.err
+    if kind == "directory":
+        assert "normal folder" in out.err and "save" in out.err
+    else:  # #1286: a broken or looping link is told to put back what it pointed to, not to use a folder
+        assert "Put back the file or folder it pointed to" in out.err and "normal folder" not in out.err
     assert not list(destination.rglob("manifest.json"))
     assert not list(destination.rglob(".tmp-*"))
     assert not list((destination / store.project_id()).iterdir())

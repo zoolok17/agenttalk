@@ -74,6 +74,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -196,6 +197,10 @@ class BackupLinkRefused(ValueError):
     """A link cannot be included safely in the backup."""
 
 
+_FOLDER_LINK = "Put a normal folder in its place, or save that folder yourself."
+_BROKEN_LINK = "Put back the file or folder it pointed to, or replace the link with a normal copy of it."
+
+
 class _Vanished(Exception):
     """A folder or file listed for this pass was gone when it was reached: the pass is thrown away."""
 
@@ -225,7 +230,8 @@ def _iter_files(root: Path):
                         if entry.is_file():
                             yield path
                             continue
-                        if path.parent == root and entry.is_dir() and any(
+                        is_dir = entry.is_dir()
+                        if path.parent == root and is_dir and any(
                             entry.name == name or (
                                 entry.name.casefold() == name
                                 and os.path.samestat(os.lstat(path), os.lstat(root / name))
@@ -235,15 +241,24 @@ def _iter_files(root: Path):
                             continue
                     except OSError as exc:
                         raise BackupLinkRefused(
-                            f"Cannot inspect link {path.relative_to(root)}: {exc}. "
-                            "Put a normal folder in its place, or save that folder yourself."
+                            f"Cannot inspect link {path.relative_to(root)}: {exc}. {_BROKEN_LINK}"
                         ) from exc
                     raise BackupLinkRefused(
-                        f"Cannot back up link {path.relative_to(root)}: it points to a folder or nowhere. "
-                        "Put a normal folder in its place, or save that folder yourself."
+                        f"Cannot back up link {path.relative_to(root)}: "
+                        + ("it points to a folder. " + _FOLDER_LINK if is_dir else "it points nowhere. " + _BROKEN_LINK)
                     )
                 elif entry.is_dir(follow_symlinks=False):
-                    pending.append(Path(entry.path))
+                    path = Path(entry.path)
+                    # #1286: a Windows junction is followed; one whose target is gone (a disk not plugged in) or
+                    # that loops is named, instead of looking like a store that kept changing.
+                    if getattr(os.lstat(path), "st_reparse_tag", 0) == stat.IO_REPARSE_TAG_MOUNT_POINT:
+                        try:
+                            os.stat(path)
+                        except OSError as exc:
+                            raise BackupLinkRefused(
+                                f"Cannot back up link {path.relative_to(root)}: it points nowhere. {_BROKEN_LINK}"
+                            ) from exc
+                    pending.append(path)
                 elif entry.is_file():
                     yield Path(entry.path)
 
