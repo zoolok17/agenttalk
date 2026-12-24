@@ -60,7 +60,7 @@ def owed_peers(bus, capsys):
 
 
 @pytest.mark.parametrize("bob_last", [True, False], ids=["bob answers last", "alice asks last"])
-def test_the_details_for_a_review_go_to_the_reviewer_who_asked_for_them(tmp_path, capsys, bob_last):
+def test_review_details_are_refused_when_another_recipient_also_wrote_back(tmp_path, capsys, bob_last):
     bus = setup(tmp_path)
     review = bus.send(sender="carol", recipient="alice", kind="review-request", body="r", meta={"request_id": RID})
     question = ask(bus, "carol", to="bob")
@@ -68,7 +68,13 @@ def test_the_details_for_a_review_go_to_the_reviewer_who_asked_for_them(tmp_path
     for reply in replies if bob_last else replies[::-1]:
         assert run(bus, "reply", *reply, "-m", "text", "--quiet") == 0
     details = next(m for m in bus.valid_messages() if m.kind == "review-result")
-    assert plain_answer(bus, capsys) == (0, [("alice", details.id)], "")
+    bob = next(m for m in bus.valid_messages() if m.sender == "bob" and m.recipient == "carol")
+    code, sent, said = plain_answer(bus, capsys)
+    assert (code, sent) == (2, [])
+    assert f"agenttalk reply --to-id {details.id}   # alice" in said
+    assert f"agenttalk reply --to-id {bob.id}   # bob" in said
+    assert run(bus, "reply", "--from", "carol", "--to-id", details.id, "-m", "answer", "--quiet") == 0
+    assert bus.valid_messages()[-1].recipient == "alice"
 
 
 # --- story 3: Carol sends Dave work, Dave asks for details, Alice asks Carol a question ------------------------------

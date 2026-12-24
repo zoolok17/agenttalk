@@ -904,7 +904,7 @@ def waiting_answers(messages: list[Message], agent: str, request_id: str,
     """Rule 3 (#1145): each seat that waits for a plain answer from ``agent`` under ``request_id``, with the message
     that ``pair_anchor`` names for it. A seat waits when ``sync`` would say that ``agent`` owes it an answer once
     everything is read, in the whole history or in the messages between the two seats alone: a second seat under one
-    number is not hidden behind the first one's line. While one seat waits, a seat that ``agent`` gave work still open
+    number is not hidden behind the first one's line. While one seat waits, a seat that ``agent`` sent something
     under the number, and that wrote to ``agent`` last, counts too: the answer could be meant for either (7978331501).
     """
     def rows(history: list[Message]) -> list[Thread]:
@@ -919,10 +919,12 @@ def waiting_answers(messages: list[Message], agent: str, request_id: str,
         anchor, mine = pair_anchor(pair, agent, request_id, other), rows(pair)
         if anchor is not None and (other in shown or any(t.state == "owed-inbound" for t in mine)):
             found[other] = anchor
-        elif any(t.opener_sender == agent and t.state == "open-outbound" for t in mine):
+        else:
+            boundary = (closed_rids or {}).get(request_id)
             said = [m for m in pair if (m.meta or {}).get("request_id") == request_id
-                    and m.kind not in CONTROL_KINDS and m.kind != "rescind"]
-            if said and said[-1].sender == other:  # it wrote to you last: no reply yet
+                    and m.kind not in CONTROL_KINDS and m.kind != "rescind"
+                    and (request_id not in (closed_rids or {}) or (isinstance(boundary, str) and m.id > boundary))]
+            if said and said[-1].sender == other and any(m.sender == agent for m in said):
                 wrote[other] = said[-1]
     return {**found, **wrote} if found else found
 

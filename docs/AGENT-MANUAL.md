@@ -140,7 +140,7 @@ Use the scratch-store line only for trying commands; run the project's tests
 in a separate shell without it, as CONTRIBUTING.md describes.
 
 ### Store hygiene
-`prune --invalid` quarantines invalid message files into `.agenttalk/quarantine/` (recoverable, never deletes valid files); use `--dry-run` first. `compact` archives a safe prefix of old messages; `doctor` runs health checks (init state, skill freshness, codex-config, heartbeats, knowledge/dead-letter integrity).
+`prune --invalid` quarantines invalid message files into `.agenttalk/quarantine/` (recoverable, never deletes valid files); use `--dry-run` first. `compact` archives a safe prefix of old messages and says what holds back the messages that stay; `doctor` runs health checks (init state, skill freshness, codex-config, heartbeats, knowledge/dead-letter integrity).
 
 Cursor and threadstate file writes are atomic, but their read-modify-write
 sequences are not cross-process serialized. Run one consumer per agent:
