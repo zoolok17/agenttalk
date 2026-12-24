@@ -108,6 +108,35 @@ def _get_store(args: argparse.Namespace, *, must_exist: bool = True) -> Store:
     return store
 
 
+def _guard_turn_identity(args: argparse.Namespace) -> None:
+    """Catch a mistaken acting name in the store that started this turn."""
+    turn_store = os.environ.get("AGENTTALK_TURN_STORE")
+    self_name = os.environ.get("AGENTTALK_SELF")
+    if not turn_store or not self_name:
+        return
+    cmd = getattr(args, "cmd", None)
+    if not isinstance(cmd, str):
+        cmd = None
+    read_only_relay = cmd == "relay" and getattr(args, "relay_cmd", None) == "waiting"
+    acting_for = (cmd in {"recv", "drain", "wait", "ack", "heartbeat"}
+                  or (cmd == "lead-routine" and getattr(args, "lr_cmd", None) == "complete")
+                  or (cmd == "checkpoint" and getattr(args, "checkpoint_mode", None) == "save"))
+    if acting_for:
+        flag, name = "--for", getattr(args, "agent", None)
+    elif not read_only_relay:
+        flag = "--from"
+        name = next((getattr(args, key, None) for key in ("sender", "actor", "from_agent")
+                     if getattr(args, key, None) is not None), None)
+    else:
+        return
+    if not name or name == self_name:
+        return
+    root = Path(args.root).resolve() if getattr(args, "root", None) else find_root()
+    if (root / store_mod.DIRNAME).resolve() == Path(turn_store).resolve():
+        raise ValueError(f"{flag} names {name!r}, but this turn is running as {self_name!r}; "
+                         f"use {flag} {self_name} instead")
+
+
 def _inherited_root(args: argparse.Namespace) -> Path | None:
     """The root this command takes from the inherited AGENTTALK_ROOT, or None when a flag
     names it, the current folder supplies it, or a store fence confines this shell (a
@@ -22609,6 +22638,7 @@ def main(argv: list[str] | None = None) -> int:
                     pass
         parser = build_parser()
         args = parser.parse_args(argv)
+        _guard_turn_identity(args)
         # Handle --here on init
         if getattr(args, "cmd", None) == "init" and getattr(args, "here", False) and not args.path:
             args.path = str(Path.cwd())

@@ -668,6 +668,7 @@ def _child_env(
     env["AGENTTALK_ROOT"] = str(workspace)
     if isinstance(agent, str) and agent:
         env["AGENTTALK_SELF"] = agent
+        env["AGENTTALK_TURN_STORE"] = str((workspace / ".agenttalk").resolve())
     if isinstance(wrapper_generation, str) and wrapper_generation:
         env[WRAPPER_GENERATION_ENV] = wrapper_generation
     if isinstance(inbound_request_id, str) and inbound_request_id:
@@ -1849,7 +1850,7 @@ def run_wrapper(
     # Strip the lead-loop owner-bypass token from the child env here too (parity with
     # _ProcStream), so "the model child never sees the token" holds on EVERY spawn path,
     # not only the loop path (defense-in-depth + comment accuracy).
-    child_env = _child_env(agent=agent)
+    child_env = _child_env(store.root if store is not None else None, agent=agent)
     lane_occupancy.guard_spawn(argv)
     proc = subprocess.Popen(  # noqa: S603  # nosec B603
         argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -3831,7 +3832,7 @@ def make_cadence_drive(store, agent: str, cli: str, session_state, base_argv: li
 
         def spawner(argv, stdin_text):
             return _ProcStream(argv, stdin_text,
-                               child_env=_child_env(agent=agent),
+                               child_env=_child_env(store.root, agent=agent),
                                work_heartbeat=work_heartbeat,
                                work_heartbeat_stamp=_whb_stamp,
                                work_heartbeat_status=_whb_status,

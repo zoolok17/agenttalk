@@ -1,0 +1,1 @@
+- **Fewer wrong-name messages:** When an agent is working in a turn started by agenttalk, it is now stopped from sending messages or handling a mailbox under another agent's name in its own team's store. The message says which name to use; work in a separate test store still works as before.
