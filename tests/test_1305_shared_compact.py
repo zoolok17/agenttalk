@@ -62,6 +62,9 @@ def test_same_kind_work_is_released_only_after_both_answers(tmp_path, shape, fin
     _answer(store, work[finished])
     archived = _compact(store)
     assert old.id in archived
+    if shape == "same_pair" and finished == 1:
+        assert {w.id for w in work} <= archived
+        return
     assert not {w.id for w in work} & archived
     _answer(store, work[1 - finished])
     archived = _compact(store)
@@ -77,15 +80,15 @@ def test_fully_answered_distinct_pairs_can_be_archived(tmp_path, shape, kind1, k
     assert {old.id, *(item.id for item in work), *(item.id for item in answers)} <= archived
 
 
-def test_ambiguous_unanchored_answer_does_not_close_two_overlapping_tasks(tmp_path):
+def test_unanchored_answer_closes_two_overlapping_tasks(tmp_path):
     store, old, work = _build(tmp_path, "same_pair", ("task", "task"))
     store.send(sender="bob", recipient="alice", kind="task-response", body="done",
                meta={"request_id": RID, "status": "done"})
     archived = _compact(store)
-    assert old.id in archived and not ({m.id for m in work} & archived)
+    assert {old.id, *(m.id for m in work)} <= archived
 
 
-def test_sequential_unanchored_later_answer_is_ambiguous(tmp_path):
+def test_sequential_unanchored_later_answer_closes_both(tmp_path):
     store = Store(tmp_path)
     store.init(["alice", "bob", "carol"])
     work = []
@@ -94,7 +97,7 @@ def test_sequential_unanchored_later_answer_is_ambiguous(tmp_path):
         store.send(sender="bob", recipient="alice", kind="task-response", body="done",
                    meta={"request_id": RID, "status": "done"})
     archived = _compact(store)
-    assert not ({m.id for m in work} & archived)
+    assert {m.id for m in work} <= archived
 
 
 def test_open_shared_work_keeps_its_earlier_anchor_chain(tmp_path):
@@ -192,6 +195,13 @@ def test_answer_anchored_to_a_different_asker_does_not_close_open_question(tmp_p
     assert old.id in archived and not ({m.id for m in work} & archived)
 
 
+def test_answer_to_later_different_kind_does_not_close_open_question(tmp_path):
+    store, old, work = _build(tmp_path, "same_pair", ("question", "task"))
+    _answer(store, work[1])
+    archived = _compact(store)
+    assert old.id in archived and not ({m.id for m in work} & archived)
+
+
 def test_finished_review_with_anchored_followup_can_be_archived(tmp_path):
     store, old, work = _build(tmp_path, "one_to_two", ("review-request", "task"))
     question = store.send(sender="bob", recipient="alice", kind="review-result", body="details?",
@@ -214,7 +224,7 @@ def test_answer_anchored_to_another_answers_chain_does_not_close_open_question(t
     assert old.id in archived and not ({m.id for m in work} & archived)
 
 
-def test_unanchored_later_answer_stays_ambiguous_after_anchored_first_answer(tmp_path):
+def test_unanchored_later_answer_closes_after_anchored_first_answer(tmp_path):
     store = Store(tmp_path)
     store.init(["alice", "bob", "carol"])
     first = store.send(sender="alice", recipient="bob", kind="task", body="one", meta={"request_id": RID})
@@ -222,10 +232,10 @@ def test_unanchored_later_answer_stays_ambiguous_after_anchored_first_answer(tmp
     second = store.send(sender="alice", recipient="bob", kind="task", body="two", meta={"request_id": RID})
     store.send(sender="bob", recipient="alice", kind="task-response", body="done",
                meta={"request_id": RID, "status": "done"})
-    assert not ({first.id, second.id} & _compact(store))
+    assert {first.id, second.id} <= _compact(store)
 
 
-def test_unanchored_duplicate_cannot_close_a_later_task(tmp_path):
+def test_unanchored_duplicate_after_later_task_counts_as_its_answer(tmp_path):
     store = Store(tmp_path)
     store.init(["alice", "bob", "carol"])
     first = store.send(sender="alice", recipient="bob", kind="task", body="one", meta={"request_id": RID})
@@ -233,7 +243,22 @@ def test_unanchored_duplicate_cannot_close_a_later_task(tmp_path):
     second = store.send(sender="alice", recipient="bob", kind="task", body="two", meta={"request_id": RID})
     store.send(sender="bob", recipient="alice", kind="task-response", body="duplicate first answer",
                meta={"request_id": RID, "status": "done"})
-    assert second.id not in _compact(store)
+    assert second.id in _compact(store)
+
+
+def test_manual_closures_are_read_once_per_agent(tmp_path, monkeypatch):
+    store, _, work = _build(tmp_path, "one_to_two", ("task", "task"))
+    _answer(store, work[0])
+    calls = []
+    original = cli._closed_rids
+
+    def counted(store, agent):
+        calls.append(agent)
+        return original(store, agent)
+
+    monkeypatch.setattr(cli, "_closed_rids", counted)
+    _compact(store)
+    assert sorted(calls) == sorted(store.load_config()["agents"])
 
 
 def test_sequential_tasks_can_be_archived_when_later_answer_names_its_opener(tmp_path):

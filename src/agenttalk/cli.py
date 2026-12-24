@@ -1533,9 +1533,10 @@ def _compute_keep_floor(store: Store, cfg: dict, *, keep_count: int,
         retired = set(store.retired_agents())
         withdrawn = {rid for rid, group in groups.items() if any(m.kind == "rescind" for m in group)}
         protected: set[str] = set()
+        closed_by_agent = {a: _closed_rids(store, a) for a in active}
         for a in active:
             for t in th.derive_threads(msgs, agent=a, cursor=store.cursor(a),
-                                       now=now, closed_rids=_closed_rids(store, a),
+                                       now=now, closed_rids=closed_by_agent[a],
                                        retired=retired):
                 if t.state in _COMPACT_PROTECTED_STATES:
                     protected.add(t.request_id)
@@ -1547,18 +1548,13 @@ def _compute_keep_floor(store: Store, cfg: dict, *, keep_count: int,
                 parent = (m.meta or {}).get("in_reply_to")
                 owners[m.id] = m.id if m.kind in OPENER_KINDS else owners.get(parent)
             for opener in (openers if len(openers) > 1 else ()):
+                later = {m.id for m in openers if m.id >= opener.id and
+                         (m.kind, m.sender, m.recipient) == (opener.kind, opener.sender, opener.recipient)}
                 pair = [m for m in group if {m.sender, m.recipient} == {opener.sender, opener.recipient} and
-                        (m.kind in OPENER_KINDS or not (m.meta or {}).get("in_reply_to") or owners[m.id] == opener.id)]
-                if sum(m.kind in OPENER_KINDS for m in pair) > 1:
-                    earlier_work = any(m.kind in OPENER_KINDS and m.id < opener.id for m in pair)
-                    next_id = min((m.id for m in pair if m.kind in OPENER_KINDS and m.id > opener.id), default="\uffff")
-                    # An unanchored answer may belong to another opener under this number.
-                    pair = [m for m in pair if m.id == opener.id or
-                            (m.kind not in OPENER_KINDS and (owners[m.id] == opener.id or
-                             (not (m.meta or {}).get("in_reply_to") and not earlier_work
-                              and opener.id < m.id < next_id)))]
+                        (m.id == opener.id or (m.kind not in OPENER_KINDS and
+                         (not (m.meta or {}).get("in_reply_to") or owners[m.id] in later)))]
                 for a in dict.fromkeys(a for a in (opener.sender, opener.recipient) if a in active):
-                    closed = _closed_rids(store, a)
+                    closed = closed_by_agent[a]
                     boundary = closed.get(rid)
                     closed = {} if isinstance(boundary, str) and opener.id > boundary else closed
                     for t in th.derive_threads(pair, agent=a, cursor=store.cursor(a), now=now,
