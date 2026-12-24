@@ -429,3 +429,48 @@ def test_a_review_result_by_number_after_the_needs_info_reply_goes_out(bus, caps
     assert sent == 0, capsys.readouterr().err
     assert bus.valid_messages()[-1].kind == "review-result"
     assert bus.valid_messages()[-1].meta["in_reply_to"] == more.id
+
+
+TYPED_ANSWERS = [
+    pytest.param("task", "task-response", "done", id="task"),
+    pytest.param("proposal", "proposal-response", "accepted", id="proposal"),
+    pytest.param("review-request", "review-result", "rejected", id="review-request"),
+]
+
+
+def _marked_request_and_a_later_question(bus, opener_kind):
+    opener = bus.send(
+        sender="worker",
+        recipient="liaison",
+        kind=opener_kind,
+        body="Decide",
+        meta={"request_id": RID, "needs_operator": "true"},
+    )
+    return opener, question(bus, "And the date?")
+
+
+@pytest.mark.parametrize(("opener_kind", "response_kind", "status"), TYPED_ANSWERS)
+def test_a_typed_answer_by_number_to_a_marked_request_goes_out_while_a_later_question_waits(
+    bus, capsys, opener_kind, response_kind, status
+):
+    """The number picks the marked request, and its own kind's answer answers that request, not the later question:
+    it is not refused as an ambiguous answer. The later question still waits for its own answer."""
+    opener, later = _marked_request_and_a_later_question(bus, opener_kind)
+    sent = _reply(bus, "--to-request", RID, "--kind", response_kind, "--meta", f"status={status}", "-m", "Decided")
+    assert sent == 0, capsys.readouterr().err
+    reply = bus.valid_messages()[-1]
+    assert reply.kind == response_kind and reply.meta["in_reply_to"] == opener.id
+    assert [r["question_id"] for r in web._web_needs_operator(bus, "liaison")] == [later.id]
+
+
+@pytest.mark.parametrize(("opener_kind", "response_kind", "status"), TYPED_ANSWERS)
+def test_a_plain_answer_by_number_between_a_marked_request_and_a_later_question_is_still_refused(
+    bus, capsys, opener_kind, response_kind, status
+):
+    """The same two open items, but a plain answer: which of them it answers is not known, so it is refused."""
+    opener, later = _marked_request_and_a_later_question(bus, opener_kind)
+    sent = len(bus.valid_messages())
+    assert _reply(bus, "--to-request", RID, "-m", "yes") == 2
+    error = capsys.readouterr().err
+    assert f"--to-id {opener.id}" in error and f"--to-id {later.id}" in error
+    assert len(bus.valid_messages()) == sent
