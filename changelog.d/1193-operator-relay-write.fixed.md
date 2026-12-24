@@ -1,0 +1,1 @@
+- **Codex agents whose answers are not checked retry a failed operator relay.** When the single `relay operator-answer` command printed in the turn reports that the question was already answered or withdrawn, the turn finishes. Checked agents continue to answer through their fixed reply. (#1193)

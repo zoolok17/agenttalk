@@ -11025,7 +11025,16 @@ def _relay_operator_answer(store, sender: str, roster: list, args) -> int:
         subject=args.subject, extra_meta=meta, question_id=getattr(args, "to_id", None))
     if not result.ok:
         code = result.denial_code or "denied"
-        if code == "not_found":
+        # A question that was answered (on the page, for example) or withdrawn stays so: say which, so that a
+        # wrapped turn can end as finished. Nothing was sent.
+        settled = None
+        if code in ("not_pending", "operator_question_changed") and pc.is_plain(getattr(args, "to_id", None)):
+            settled = th.operator_question_status(
+                th.group_messages_by_request_id(store.valid_messages()).get(rid, []), sender, args.to_id)
+        if settled in ("answered", "withdrawn"):
+            how = "was already answered" if settled == "answered" else "was withdrawn"
+            sys.stderr.write(f"agenttalk relay operator-answer: question {args.to_id} {how}; nothing was sent.\n")
+        elif code == "not_found":
             sys.stderr.write(f"agenttalk relay operator-answer: no thread {rid!r} involving "
                              f"{sender!r} (unknown id or not your thread).\n")
         elif code == "not_operator":
@@ -13404,13 +13413,19 @@ def cmd_sync(args: argparse.Namespace) -> int:
     _owe = {"owed-inbound": "you", "reply-waiting": "read", "open-outbound": "peer"}
 
     def _hint(t) -> str:
-        if t.needs_operator and t.operator_state == "pending" and t.role == "responder":
+        opener = next((m for m in by_rid.get(t.request_id, []) if m.kind == t.opener_kind
+                       and m.sender == t.opener_sender and m.recipient == agent), None)
+        is_notice = opener is not None and str((opener.meta or {}).get("dead_letter", "")).lower() == "true"
+        if t.needs_operator and t.operator_state == "pending" and t.role == "responder" and not is_notice:
             question = th._open_operator_question(by_rid[t.request_id], agent)
-            command = (pc.cmd("agenttalk reply --to-id {m}", m=question.id, lookup=_THREAD_LOOKUP)
-                       if question else pc.cmd("agenttalk reply --to-request {r}", r=t.request_id,
-                                               lookup=_THREAD_LOOKUP))
+            command = (pc.cmd("agenttalk relay operator-answer --to-request {r} --to-id {m} --file <answer-file>",
+                              r=t.request_id, m=question.id, lookup=_THREAD_LOOKUP)
+                       if question else
+                       pc.cmd("agenttalk relay operator-answer --to-request {r} --file <answer-file>",
+                              r=t.request_id, lookup=_THREAD_LOOKUP))
             return (command
-                    + "   # OPERATOR INPUT NEEDED — ask your human, then relay")
+                    + "   # OPERATOR INPUT NEEDED — ask your human, then "
+                      "replace <answer-file> with the answer file path")
         if t.state == "reply-waiting":
             return pc.cmd("agenttalk drain --for {n}", n=agent) + "   # a reply landed — read it first"
         if t.state == "owed-inbound":

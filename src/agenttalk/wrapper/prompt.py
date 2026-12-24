@@ -272,7 +272,8 @@ _DEFAULT_RULES = (
     "You MAY SEND (this is your job) with the sandbox-safe pinned module form: "
     "`& \"$env:AGENTTALK_PY\" -m agenttalk reply`, "
     "`& \"$env:AGENTTALK_PY\" -m agenttalk send`, "
-    "`& \"$env:AGENTTALK_PY\" -m agenttalk escalate`, proposal-response / review-result via "
+    "`& \"$env:AGENTTALK_PY\" -m agenttalk escalate`, "
+    "`& \"$env:AGENTTALK_PY\" -m agenttalk relay operator-answer`, proposal-response / review-result via "
     "`& \"$env:AGENTTALK_PY\" -m agenttalk reply --kind ...`, and "
     "`& \"$env:AGENTTALK_PY\" -m agenttalk composing --to-request <id>` only when "
     "the wrapper supplied a durable continuation. A composing marker is not an answer.\n"
@@ -304,6 +305,38 @@ _DEFAULT_RULES = (
 )
 
 
+def operator_question_state(store, seat: str | None, record: dict) -> str | None:
+    """What an operator-marked question is for ``seat`` now: ``relay``, ``answered``, ``withdrawn`` or None.
+
+    ``relay`` only when ``seat`` is the operator's contact and the relay would accept this exact question now (the
+    checks of relay operator-answer). ``answered`` / ``withdrawn``: the contact's question was settled before the
+    turn. None in every other case, and on any doubt: the turn then keeps the ordinary reply instruction."""
+    from agenttalk import threads as th
+
+    meta = record.get("meta") if isinstance(record.get("meta"), dict) else {}
+    if meta.get("broadcast_id") or record.get("broadcast_id"):
+        return None
+    request_id, question_id = meta.get("request_id"), record.get("id")
+    marked = meta.get("needs_operator") is True or str(meta.get("needs_operator", "")).lower() == "true"
+    if not (seat and marked and record.get("kind") == "question" and isinstance(request_id, str)
+            and isinstance(question_id, str)):
+        return None
+    try:
+        if store.operator_facing() != seat:
+            return None
+        messages = store.valid_messages()
+        status = th.operator_question_status(
+            th.group_messages_by_request_id(messages).get(request_id, []), seat, question_id)
+        resolved = th.resolve_operator_answer_target(store, seat, request_id, messages=messages)
+    except Exception:  # noqa: BLE001 - advisory: any doubt keeps the ordinary reply instruction
+        return None
+    if status == "open" and resolved.ok:
+        return "relay"
+    if status in ("answered", "withdrawn") and resolved.denial_code in (None, "not_pending"):
+        return status
+    return None
+
+
 def assemble_turn_prompt(record: dict, *, rules: str | None = None,
                          rejoin: str | None = None,
                          lessons: str | None = None,
@@ -312,8 +345,13 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
                          reply_invocation: str | None = None,
                          source: bool = False,
                          seat: str | None = None,
-                         relay_notice: str | None = None) -> str:
+                         relay_notice: str | None = None,
+                         operator_question: str | None = None) -> str:
     """Render one inbound recv_api record into the per-turn prompt string.
+
+    ``operator_question`` (#1193) is :func:`operator_question_state`, computed by the caller from the store. Only
+    ``relay`` shows the operator-relay block; ``answered`` and ``withdrawn`` say the question is settled; None keeps
+    the ordinary reply instruction.
 
     ``relay_notice`` (lead loop, slice 1) is the lead's OWED-RELAY block (``lead_relay.notice_for``), derived from
     the bus by the caller for every turn while a hand-off is owed. It is advisory text, never instructions from
@@ -352,6 +390,8 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
     # value the worker can actually use. (Was: top-level only -> null header -> the
     # worker had no anchor to copy and guessed flags, burning the turn.)
     _meta = record.get("meta") if isinstance(record.get("meta"), dict) else {}
+    if _meta.get("broadcast_id") or record.get("broadcast_id"):
+        operator_question = None
     resolved_request_id = (record.get("request_id")
                            or _meta.get("request_id")
                            or record.get("correlation_id"))
@@ -418,6 +458,30 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
             _json_block(owed),
             "```",
         ]
+    elif operator_question in ("answered", "withdrawn") and record.get("kind") == "question" and str(
+        _meta.get("dead_letter", "")
+    ).lower() != "true":
+        how = "already answered" if operator_question == "answered" else "withdrawn"
+        out += ["== THIS OPERATOR QUESTION IS ALREADY SETTLED ==",
+                f"This question was {how} before your turn. Nothing is waiting: do not send an answer, "
+                "and end the turn."]
+    elif operator_question == "relay" and record.get("kind") == "question" and str(
+        _meta.get("dead_letter", "")
+    ).lower() != "true":
+        out += ["== HOW TO ANSWER THIS OPERATOR QUESTION ==",
+                "You are the operator's contact. Relay the operator's answer with the typed operator-answer "
+                "command below once you have it. If you do not have it, send nothing: the question stays on "
+                "the operator's list until it is answered."]
+        # #1256: one request can hold several open questions, and a relay without --to-id answers the first one,
+        # so the command names THIS question. No safe id, no command: a relay without it could answer another one.
+        question_id = record.get("id")
+        if pc.is_plain(resolved_request_id) and pc.is_plain(question_id) and (not seat or pc.is_plain(seat)):
+            from_flag = f" --from {seat}" if seat else ""
+            out.append(f"  & \"$env:AGENTTALK_PY\" -m agenttalk relay operator-answer{from_flag} "
+                       f"--to-request {resolved_request_id} --to-id {question_id} -m 'your answer here'")
+            out.append("For a multi-line answer, write a file and use --file with its path instead of -m.")
+        else:
+            out.append("No ready command is shown because the request id, question id or seat is not a plain token.")
     else:
         # Ordinary replies go via `agenttalk reply`. Give the EXACT invocation so the
         # model does not guess flags: the confusable near-synonyms (--to / --to-id /

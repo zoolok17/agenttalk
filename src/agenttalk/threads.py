@@ -406,6 +406,9 @@ def resolve_operator_answer_target(store, actor: str,
             False, denial_code="not_found",
             detail=f"no validated thread {request_id!r} involving {actor!r}",
         )
+    if row.is_broadcast:
+        return OperatorAnswerResolution(False, denial_code="not_operator",
+                                        detail="broadcast is not an operator question")
     opener = _operator_opener_for(messages, row)
     if opener is None:
         return OperatorAnswerResolution(
@@ -456,7 +459,7 @@ def _open_operator_questions(group: list[Message], actor: str) -> Iterator[Messa
     an operator question too, answered by its own message id. Later messages count only as marked questions."""
     group = sorted(group, key=lambda m: m.id)
     opener = next((m for m in group if m.kind in OPENER_KINDS), None)
-    if (opener is None or not _needs_operator(opener)
+    if (opener is None or (opener.meta or {}).get("broadcast_id") or not _needs_operator(opener)
             or opener.recipient != actor or opener.sender == actor
             or _find_superseding_rescind(group, opener.sender, opener.id) is not None):
         return
@@ -473,6 +476,24 @@ def _open_operator_questions(group: list[Message], actor: str) -> Iterator[Messa
         )
         if not settled:
             yield question
+
+
+def operator_question_status(group: list[Message], actor: str, question_id: str) -> str | None:
+    """``open``, ``answered`` or ``withdrawn`` for a question the relay could answer for ``actor``, else None.
+
+    None means the relay never takes that question (it is not a marked question from the request's asker to
+    ``actor``, or the request does not open with one); the other three use the relay's own rules."""
+    group = sorted(group, key=lambda m: m.id)
+    opener = next((m for m in group if m.kind in OPENER_KINDS), None)
+    question = next((m for m in group if m.id == question_id), None)
+    if (opener is None or question is None or (opener.meta or {}).get("broadcast_id")
+            or opener.kind != "question" or not _needs_operator(opener)
+            or opener.recipient != actor or opener.sender == actor or question.kind != "question"
+            or not _needs_operator(question) or question.sender != opener.sender or question.recipient != actor):
+        return None
+    if _find_superseding_rescind(group, opener.sender, opener.id) is not None:
+        return "withdrawn"
+    return "open" if any(q.id == question_id for q in _open_operator_questions(group, actor)) else "answered"
 
 
 def _parse_ts(ts: str) -> datetime | None:
@@ -1091,7 +1112,7 @@ def pending_operator_questions(store: Store, messages: list[Message], *,
     grouped = group_messages_by_request_id(messages)
     openers = {rid: m for rid, group in grouped.items()
                if (m := next((m for m in group if m.kind in OPENER_KINDS), None)) is not None
-               and _needs_operator(m)}
+               and not (m.meta or {}).get("broadcast_id") and _needs_operator(m)}
     recipients = {m.recipient for m in openers.values()}
     if for_agent and for_agent != (store.operator_facing() or store.sole_lead()):
         recipients &= {for_agent}
