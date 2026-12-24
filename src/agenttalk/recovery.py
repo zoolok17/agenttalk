@@ -70,10 +70,12 @@ no longer matched. So the backup copies everything except the messages.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
 import shutil
+import stat
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -196,6 +198,27 @@ class BackupLinkRefused(ValueError):
     """A link cannot be included safely in the backup."""
 
 
+_FOLDER_LINK = "Replace the link with a normal folder before retrying, or save that folder separately."
+_BROKEN_LINK = (
+    "Put back the file or folder it pointed to, replace the link with a normal copy of it, or remove the link if "
+    "nothing is left to copy."
+)
+# Only Windows has this name; elsewhere no folder is a junction, and the stand-in matches no real tag.
+_JUNCTION_TAG = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", -1)
+
+
+def _unfollowable_link(rel: Path, exc: OSError) -> str:
+    """Name the link with advice for why it cannot be followed: gone or looping (WinError 1921), or not readable."""
+    if isinstance(exc, FileNotFoundError):
+        return f"Cannot back up link {rel}: it points nowhere. {_BROKEN_LINK}"
+    if exc.errno == errno.ELOOP or getattr(exc, "winerror", None) == 1921:
+        return f"Cannot back up link {rel}: it loops back on itself. {_BROKEN_LINK}"
+    return (
+        f"Cannot back up link {rel}: it cannot be read ({exc.strerror or exc}). "
+        "Check that you may read the link and what it points to, then run the backup again."
+    )
+
+
 class _Vanished(Exception):
     """A folder or file listed for this pass was gone when it was reached: the pass is thrown away."""
 
@@ -225,25 +248,31 @@ def _iter_files(root: Path):
                         if entry.is_file():
                             yield path
                             continue
-                        if path.parent == root and entry.is_dir() and any(
+                        is_dir = entry.is_dir()
+                        if path.parent == root and is_dir and any(
                             entry.name == name or (
-                                entry.name.casefold() == name
+                                entry.name.casefold() == name and os.path.lexists(root / name)  # case-sensitive disk
                                 and os.path.samestat(os.lstat(path), os.lstat(root / name))
                             ) for name in ("messages", "archived")
                         ):
                             pending.append(path)
                             continue
                     except OSError as exc:
-                        raise BackupLinkRefused(
-                            f"Cannot inspect link {path.relative_to(root)}: {exc}. "
-                            "Put a normal folder in its place, or save that folder yourself."
-                        ) from exc
+                        raise BackupLinkRefused(_unfollowable_link(path.relative_to(root), exc)) from exc
                     raise BackupLinkRefused(
-                        f"Cannot back up link {path.relative_to(root)}: it points to a folder or nowhere. "
-                        "Put a normal folder in its place, or save that folder yourself."
+                        f"Cannot back up link {path.relative_to(root)}: "
+                        + ("it points to a folder. " + _FOLDER_LINK if is_dir else "it points nowhere. " + _BROKEN_LINK)
                     )
                 elif entry.is_dir(follow_symlinks=False):
-                    pending.append(Path(entry.path))
+                    path = Path(entry.path)
+                    # #1286: a Windows junction is followed; one whose target is gone (a disk not plugged in) or
+                    # that loops is named, instead of looking like a store that kept changing.
+                    if getattr(os.lstat(path), "st_reparse_tag", 0) == _JUNCTION_TAG:
+                        try:
+                            os.stat(path)
+                        except OSError as exc:
+                            raise BackupLinkRefused(_unfollowable_link(path.relative_to(root), exc)) from exc
+                    pending.append(path)
                 elif entry.is_file():
                     yield Path(entry.path)
 
