@@ -1361,7 +1361,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
 
             def _put_aside_if_owned() -> None:     # under the publication lock, on either path
                 if later and wrapper_generation and store.wrapper_wait_generation(agent) != wrapper_generation:
-                    raise RuntimeError(f"another program owns the seat {agent} now; this one stops (#1294)")
+                    raise RuntimeError(f"this program could not confirm that it still owns the seat {agent}; it stops")
                 _put_aside()
 
             _guard_advance()                  # dead-letter ADVANCES the cursor - verify
@@ -1378,7 +1378,11 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             allowed = _await_lock(LOCK_CONTENTION_PHASE_FINALIZATION, _step)
         except OSError as exc:                # file in use, disk full: it stays put and is tried again (#1294)
             if not inbox.is_file():
-                raise                         # moved already: end here, the next start finishes it
+                if not moved:
+                    raise                     # moved just now: end here, the next start finishes it
+                unfinished = None             # it failed again: go on, never end at every start; the mark stays
+                _cannot_read(store.dead_letter_dir / agent / inbox.name, exc)
+                return
             allowed = False
             unfinished = (record, {"failure_class": failure_class, "reason": reason, "summary": summary,
                                    "infra_exhausted": infra_exhausted, "child_output_tail": child_output_tail,
@@ -1777,6 +1781,13 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         except Exception:  # noqa: BLE001 - a doubt never stands the wrapper down
             return False
 
+    def _cannot_read(path: Path, exc: Exception) -> None:   # also: a write that failed again
+        if path not in set_aside_reported:
+            set_aside_reported.add(path)
+            sys.stderr.write(f"agenttalk wrap: {agent} cannot finish with {pc.line(str(path))} "
+                             f"({pc.meta_text(str(exc))}); "
+                             "a set-aside that was cut short stays there, unfinished\n")
+
     from . import unsent_drafts
 
     reminder_scan = unsent_drafts.ReminderScan(store, agent)
@@ -1808,7 +1819,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         now = clock()
         if unfinished:                        # a set-aside that failed, or (at start) may have been cut short
             failed, again = unfinished if unfinished is not True else (None, None)
-            cut = None if again else store.unfinished_dead_letter(agent)    # raises if it cannot tell
+            cut = None if again else store.unfinished_dead_letter(agent, _cannot_read)
             stuck = None
             if cut is not None and (record is None or record["id"] > cut.id):
                 stuck = recv_api.to_record(cut, mode=recv_api.GLOBAL, cursor_before=store.cursor(agent),
