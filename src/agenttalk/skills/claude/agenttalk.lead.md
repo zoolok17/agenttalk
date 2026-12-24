@@ -281,10 +281,10 @@ for those.
   `agenttalk status` for `incomplete fan-out` warnings after any
   broadcast.
 - **Store hygiene (0.15.0).** When `status`/`doctor` report INVALID
-  messages: `agenttalk prune --invalid --dry-run` to inspect, then run
-  it without `--dry-run` to quarantine. Quarantine is RECOVERABLE
-  (restore = move the file back into messages/); never hand-delete
-  message files. First follow the steps `agenttalk doctor` shows: a damaged reset marker set aside too early brings old work back.
+  messages: `agenttalk prune --invalid --dry-run` lists them.
+  Run `agenttalk prune --invalid` only when the steps that `agenttalk doctor` shows tell you to; a damaged reset marker set aside too early brings old work back.
+  Quarantine is RECOVERABLE (restore = move the file back into messages/);
+  never hand-delete message files.
 
 ## Independence - decide and act within your mandate
 

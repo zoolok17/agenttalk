@@ -608,10 +608,10 @@ single-voice rule above instead of the generic question flow.
   placeholder-ack, never go silent. (Refused on review-request/proposal
   threads — those need their typed responses.)
 - **Store hygiene (0.15.0).** When `status`/`doctor` report INVALID
-  messages: `python -I -m agenttalk prune --invalid --dry-run` to inspect, then run
-  it without `--dry-run` to quarantine. Quarantine is RECOVERABLE
-  (restore = move the file back into messages/); never hand-delete
-  message files. First follow the steps `python -I -m agenttalk doctor` shows: a damaged reset marker set aside too early brings old work back.
+  messages: `python -I -m agenttalk prune --invalid --dry-run` lists them.
+  Run `python -I -m agenttalk prune --invalid` only when the steps that `python -I -m agenttalk doctor` shows tell you to; a damaged reset marker set aside too early brings old work back.
+  Quarantine is RECOVERABLE (restore = move the file back into messages/);
+  never hand-delete message files.
 
 ## Thread hygiene
 

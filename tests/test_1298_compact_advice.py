@@ -6,10 +6,11 @@ compact, does what its advice says, and asks whether the order counts as current
 
 import json
 import shutil
+import time
 
 import pytest
 
-from agenttalk import signing
+from agenttalk import cli, signing
 from agenttalk.cli import main
 from agenttalk.store import Store
 
@@ -115,3 +116,31 @@ def test_a_project_with_good_markers_still_hears_that_nothing_needs_doing(tmp_pa
 
     assert code == 0 and "barrier bump" not in out, out
     assert f"the current barrier (message {mark}) and everything after it are kept on purpose: nothing to do." in out
+
+
+def test_a_look_that_fails_is_not_taken_as_nothing_damaged(tmp_path, capsys, monkeypatch):
+    """A good older marker, a newer one from a removed sender, and the store changing while compact looks."""
+    store = project(tmp_path, capsys, "refused_marker")
+    args = ("compact", "--keep-count", "0", "--keep-age-days", "0", "--dry-run", "--json")
+    usual = json.loads(run(capsys, store, *args)[1])
+    with monkeypatch.context() as changing:
+        changing.setattr(Store, "_invalid_file_entries", lambda self, **kwargs: [])   # disagrees with the history read
+        with pytest.raises(ValueError, match="changed during inspection"):
+            store._epoch_history_and_invalid_barriers()
+        code, out = run(capsys, store, *args)
+        payload = json.loads(out)
+        text_code, text = run(capsys, store, *args[:-1])
+        config = json.loads(store.config_path.read_text(encoding="utf-8"))
+        config["compact"] = {"enabled": True, "trigger_threshold": 1, "keep_count": 0, "keep_age_days": 0}
+        store.config_path.write_text(json.dumps(config), encoding="utf-8")
+        capsys.readouterr()
+        cli._maybe_auto_compact(store, now_epoch=time.time())
+        warning = capsys.readouterr().err
+
+    assert code == 0 and text_code == 0 and payload["held"] == []
+    assert payload["archived_ids"] == usual["archived_ids"]
+    for said in (payload["reason"], text, warning):
+        assert "the reset markers could not be checked; run agenttalk doctor." in said
+        assert "nothing to do" not in said.lower()
+    assert len(warning.splitlines()) == 1
+    assert run(capsys, store, "check", "--epoch", "--for", "bob", "--to-request", "q")[0] == 3

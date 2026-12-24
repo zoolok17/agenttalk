@@ -1662,12 +1662,12 @@ def _held_back(details: dict, components: dict) -> list[dict]:
     return rows
 
 
-def _files_that_stop_an_epoch_check(store: Store) -> list[str]:
-    """Unreadable files and refused reset markers: what makes `check --epoch` stop (#1298)."""
+def _files_that_stop_an_epoch_check(store: Store) -> list[str] | None:
+    """Unreadable files and refused reset markers: what makes `check --epoch` stop (#1298). None: could not look."""
     try:
         history, markers = store._epoch_history_and_invalid_barriers()
     except Exception:  # noqa: BLE001 — the report never changes what the command does
-        return []
+        return None
     return [Path(path).name for path in [*(failure[0] for failure in history.raw_scan[1]), *markers]]
 
 
@@ -1698,10 +1698,12 @@ def _run_compaction(store: Store, cfg: dict, *, keep_count: int,
     _, records = store.archive_messages_batched(floor_fn, dry_run=dry_run, exclude=exclude_unreadable)
     keep_floor, capped_by, components = last["floor"], last["capped_by"], last["components"]
     files = components.pop("_failed_files", [])
-    files = sorted(set(files) | set(_files_that_stop_an_epoch_check(store)))
+    stops = _files_that_stop_an_epoch_check(store)
+    files = sorted(set(files) | set(stops or []))
+    unchecked = "the reset markers could not be checked; run agenttalk doctor." if stops is None else ""
     reason = (f"{len(files)} unreadable or invalid message file(s): "
               f"{', '.join(pc.line(name) for name in files[:5])}.\n"
-              f"{barrier_advice.damaged_barrier_steps()}") if files else ""  # #1298: the one text for this
+              f"{barrier_advice.damaged_barrier_steps()}") if files else unchecked  # #1298: the one text
     if deferred:
         noun = "conversation" if len(deferred) == 1 else "conversations"
         reason = (f"kept {len(deferred)} {noun} because agenttalk could not read every message. "
@@ -1714,7 +1716,7 @@ def _run_compaction(store: Store, cfg: dict, *, keep_count: int,
             "archived": len(records),
         })
     try:
-        held = [] if files else _held_back(details, components)  # #1298: its lines say "nothing to do"
+        held = [] if files or unchecked else _held_back(details, components)  # #1298: its lines say "nothing to do"
     except Exception:  # noqa: BLE001 — the report never changes what the command did
         held = []
     return {"dry_run": dry_run, "keep_floor": keep_floor, "capped_by": capped_by,
