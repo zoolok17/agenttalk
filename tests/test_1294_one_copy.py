@@ -1,4 +1,4 @@
-"""#1294: while a failed message cannot be moved, the set-aside folder holds no copy of it, however often it is tried."""
+"""#1294: while a failed message cannot be moved, the set-aside folder holds no copy of it, however often."""
 
 from __future__ import annotations
 
