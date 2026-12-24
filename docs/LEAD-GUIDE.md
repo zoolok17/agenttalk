@@ -260,7 +260,7 @@ Go deeper: the `agenttalk.lead` skill (your operational checklist).
 | You went unreachable | You stopped listening while idle. Re-arm a background `wait`; catch up with `sync` + `threads` (nothing was lost). |
 | `wait` exits 6 | Another live process holds your mailbox — one live consumer per mailbox. Stop the duplicate, then re-arm. |
 | A worker restart-loops | `agenttalk dead-letter list` — inspect the quarantined poison message. |
-| `status`/`doctor` report INVALID messages | `agenttalk prune --invalid --dry-run` lists them; repair or restore the file if possible. Otherwise follow the steps that `agenttalk doctor` shows: the lead runs `agenttalk barrier bump --from <agent>` first, then `agenttalk prune --invalid`. The damaged file may be a reset marker or a cancellation: a damaged reset marker set aside too early brings old work back, and the barrier keeps cancelled work from looking current again when checked with `--epoch`. Re-ask old requests under the new barrier. Quarantine is recoverable; never hand-delete. |
+| `status`/`doctor` report INVALID messages | `agenttalk prune --invalid --dry-run` lists them; repair or restore the file if possible. Otherwise follow the steps that `agenttalk doctor` shows: the lead runs `agenttalk barrier bump --from <lead>` first, then `agenttalk prune --invalid`. The damaged file may be a reset marker or a cancellation: a damaged reset marker set aside too early brings old work back, and the barrier keeps cancelled work from looking current again when checked with `--epoch --gates`. Re-ask old requests under the new barrier. Quarantine is recoverable; never hand-delete. |
 
 ---
 

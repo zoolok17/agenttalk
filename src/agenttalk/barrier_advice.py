@@ -25,6 +25,6 @@ def damaged_barrier_steps(ask_again: str = ASK_AGAIN) -> str:
         "When agenttalk doctor lists no invalid message file, nothing else is needed.\n"
         "3. If that is not possible: first set a new reset marker with agenttalk barrier bump --from <agent>, always "
         "(a damaged file may have been one, or a cancellation: the new marker keeps cancelled work from looking "
-        "current again when checked with --epoch). If that fails, stop here. If it worked, run agenttalk "
+        "current again when checked with --epoch --gates). If that fails, stop here. If it worked, run agenttalk "
         f"prune --invalid to set the damaged files aside, then {ask_again}."
     )

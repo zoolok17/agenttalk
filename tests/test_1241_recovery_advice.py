@@ -21,6 +21,8 @@ def test_damaged_message_advice_and_recovery_keep_old_work_blocked(tmp_path, cap
     check = ["--root", str(tmp_path), "check", "--for", "bob", "--to-request", "q", "--epoch"]
     assert cli.main([*check, "--json"]) == 3
     advice = json.loads(capsys.readouterr().out)["advice"]
+    assert cli.main(check) == 3
+    assert advice in capsys.readouterr().out
     assert advice.index("agenttalk barrier bump") < advice.index("run agenttalk prune --invalid")
     assert "cancel" in advice.lower()
     assert "--epoch" in advice
@@ -46,6 +48,23 @@ def test_damaged_message_advice_and_recovery_keep_old_work_blocked(tmp_path, cap
         assert row.index("barrier bump") < row.index("then `agenttalk prune --invalid`")
         assert "cancel" in row.lower()
         assert "--epoch" in row
+
+    for name in (
+        "src/agenttalk/skills/claude/agenttalk.lead.md",
+        "src/agenttalk/skills/codex/agenttalk-lead/SKILL.md",
+        "src/agenttalk/skills/claude/agenttalk.listen.md",
+        "src/agenttalk/skills/codex/agenttalk-listen/SKILL.md",
+        "docs/USER-MANUAL.md",
+        "docs/LEAD-SETUP-BRIEF.md",
+    ):
+        text = (root / name).read_text(encoding="utf-8")
+        start = text.index("prune --invalid --dry-run")
+        passage = text[start : start + 700].lower()
+        assert passage.index("repair") < passage.index("barrier bump") < passage.index("prune --invalid`", 25), name
+        assert "re-ask" in passage.lower(), name
+
+    assert "barrier bump --from <agent>" in advice  # the package prints <agent> (#1271 runs it)
+    assert "--epoch --gates" in advice
 
     assert cli.main(["--root", str(tmp_path), "barrier", "bump", "--from", "alice"]) == 0
     assert cli.main(["--root", str(tmp_path), "prune", "--invalid"]) == 0
