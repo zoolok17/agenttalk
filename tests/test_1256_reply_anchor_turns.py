@@ -11,7 +11,9 @@ known refusal with a fixed reason: a checked seat gets its second turn, not a st
 
 from __future__ import annotations
 
+import ast
 import contextlib
+import inspect
 import io
 import json
 import os
@@ -238,3 +240,72 @@ def test_a_plain_reply_sent_anyway_is_a_known_refusal_and_the_seat_is_not_stoppe
         assert "--to-id" in told["reason"]
     assert _answers(store) == {q2.id: ["yes"]}
     assert _open(store) == [q1.id]
+
+
+class SendsOnce(Model):
+    """The first turn sends `extra` with a reply by request number; later turns do what the turn shows."""
+
+    def __init__(self, store: Store, *extra: str):
+        super().__init__(store, plain=1)
+        self.extra = list(extra)
+
+    def _args(self, text: str) -> list[str] | None:
+        args = super()._args(text)
+        return args + self.extra if len(self.prompts) == 1 else args
+
+
+def _two_waiting(store: Store) -> None:
+    for sender, body in (("worker", "Which colour?"), ("lead", "Delete the folder?")):
+        store.send(sender=sender, recipient="liaison", kind="question", body=body, meta={"request_id": RID})
+
+
+def _two_operator_askers(store: Store) -> None:
+    for sender, body in (("worker", "Which colour?"), ("lead", "Delete the folder?")):
+        store.send(sender=sender, recipient="liaison", kind="question", body=body,
+                   meta={"request_id": RID, "needs_operator": "true"})
+
+
+def _one_question(store: Store) -> None:
+    store.send(sender="worker", recipient="liaison", kind="question", body="Which colour?", meta={"request_id": RID})
+
+
+@pytest.mark.parametrize("ask,extra,kind", [
+    pytest.param(_two_waiting, (), "several_waiting", id="several-waiting"),
+    pytest.param(_two_operator_askers, (), "several_askers", id="several-askers"),
+    pytest.param(_one_question, ("--kind", "task-response", "--meta", "status=done"), "no_typed_work", id="no-work"),
+])
+def test_a_checked_seat_is_not_stopped_by_a_refused_reply_by_number(tmp_path: Path, ask, extra, kind) -> None:
+    store = _store(tmp_path)
+    ask(store)
+    asked = len(store.valid_messages())
+    model = SendsOnce(store, *extra)
+
+    _run(store, model, checked=True)
+
+    args, code, out = model.commands[0]
+    assert code == 2 and "--to-request" in args, out
+    assert run.classify_bus_execution("agenttalk " + " ".join(args), out, code)["refusal"]["kind"] == kind
+    assert [c for _args, c, _out in model.commands[1:]] == [0] * asked  # every question was answered after all
+    assert len(_answers(store)) == asked
+
+
+def test_the_wrapper_knows_every_refusal_of_a_reply_by_number() -> None:
+    """A new `--to-request` refusal without a `_CLI_REFUSALS` entry would stop a checked seat."""
+
+    def text(node: ast.expr) -> str:
+        if isinstance(node, ast.Constant):
+            return str(node.value)
+        if isinstance(node, ast.JoinedStr):
+            return "".join(text(part) if isinstance(part, ast.Constant) else "2" for part in node.values)
+        if isinstance(node, ast.BinOp):
+            return text(node.left) + text(node.right)
+        return "2"
+
+    function = ast.parse(inspect.getsource(cli._resolve_reply_anchor))
+    reasons = [text(node.value.elts[1]) for node in ast.walk(function)
+               if isinstance(node, ast.Return) and isinstance(node.value, ast.Tuple)]
+    refusals = [r for r in reasons if r.startswith("--to-request")]
+    assert len(refusals) >= 5  # the walk still finds them
+    unknown = [r for r in refusals
+               if not any(known.match(f"agenttalk reply: {r}") for _kind, known in run._CLI_REFUSALS)]
+    assert not unknown
