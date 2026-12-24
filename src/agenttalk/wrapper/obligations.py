@@ -5057,7 +5057,7 @@ class DetectionCommitGate:
                 self.store.read_operation_intent(self.agent, permit.nonce) or {}).get("state") == "published"
             if state == ResolverState.SATISFIED.value or late:
                 permit.draft_path.unlink(missing_ok=True)
-        except (LedgerUnreadable, OSError):
+        except Exception:  # noqa: BLE001, S110 - a damaged record keeps the file; tidying never stops a turn  # nosec B110
             pass
 
     def retry_captured_operation(self, permit: DispatchPermit, record: dict) -> bool:
@@ -8021,10 +8021,12 @@ class DetectionCommitGate:
         # #1307: name the report files of every try that are still there and not empty, never their text.
         kept: list[str] = []
         for row in failures:
-            for tried in ledger["obligations"].get(row.get("key_digest"), {}).get("reservations", {}).values():
-                with contextlib.suppress(OSError):    # gone, also while we look: not named, and `wait` goes on
-                    if os.stat(tried.get("draft_path", "")).st_size:
-                        kept.append(str(tried["draft_path"]))
+            with contextlib.suppress(Exception):    # a damaged record is not named, and `wait` goes on
+                for tried in ledger["obligations"][row.get("key_digest")]["reservations"].values():
+                    with contextlib.suppress(Exception):    # the same for one try, also a file gone while we look
+                        path = tried["draft_path"]
+                        if isinstance(path, str) and os.path.isfile(path) and os.stat(path).st_size:
+                            kept.append(path)    # a number would be read as an open file, not as a path
         failures = [dict(row, kept_reports=kept) if row.get("state") == "delivery_failed" else row for row in failures]
         admissions: list[tuple[ObligationKey, dict]] = []
         for admission in ledger["obligations"].values():
