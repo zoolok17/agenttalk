@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -195,6 +197,51 @@ def test_a_file_that_goes_while_the_notice_is_made_does_not_stop_the_wait(tmp_pa
     code, notice = _wait(tmp_path)
 
     assert code == 4 and str(first) not in notice and f"Kept report: {second}\n" in notice
+
+
+@pytest.mark.parametrize("damage", ["embedded null", "null", "number", "not an entry", "tries are not a map"])
+def test_a_damaged_stored_entry_is_not_named_and_the_wait_still_reports(tmp_path, monkeypatch, damage):
+    store = _asked(tmp_path)
+    store.send(sender="alpha", recipient="beta", kind="question", body="Another?", meta={"request_id": "q-2"})
+    drafts = _given_up(store, monkeypatch)
+    first, second = drafts[:2]
+    path = store.state_dir / "owed-action" / "ledger.json"
+    ledger = json.loads(path.read_text(encoding="utf-8"))
+    admission = next(a for a in ledger["obligations"].values() if a["correlation_id"] == "q-1")
+    nonce = next(n for n, tried in admission["reservations"].items() if tried["draft_path"] == str(first))
+    with second.open(encoding="utf-8") as opened:  # a number would be read as an open file: give it a real one
+        if damage == "not an entry":
+            admission["reservations"][nonce] = "junk"
+        elif damage == "tries are not a map":  # a second record of the same question, so one good report stays
+            row = dict(ledger["delivery_index"]["q-1"][0], key_digest="damaged")
+            ledger["delivery_index"]["q-1"].insert(0, row)
+            ledger["obligations"]["damaged"] = {"reservations": ["junk"]}
+        else:
+            value = {"embedded null": f"{first}\0x", "null": None, "number": opened.fileno()}[damage]
+            admission["reservations"][nonce]["draft_path"] = value
+        path.write_text(json.dumps(ledger), encoding="utf-8")
+
+        code, notice = _wait(tmp_path)
+
+    kept = [line for line in notice.splitlines() if line.startswith("Kept report: ")]
+    assert code == 4 and "AGENTTALK :: DELIVERY FAILED" in notice
+    both = damage == "tries are not a map"
+    assert kept == [f"Kept report: {draft}" for draft in ((first, second) if both else (second,))]
+
+
+def test_tidying_never_raises_on_a_damaged_path(tmp_path, monkeypatch):
+    store = _asked(tmp_path)
+    permits: list[obligations.DispatchPermit] = []
+    real = obligations.DetectionCommitGate.cleanup_permit
+
+    def keep(gate, permit):
+        permits.append(permit)
+        real(gate, permit)
+
+    monkeypatch.setattr(obligations.DetectionCommitGate, "cleanup_permit", keep)
+    _given_up(store, monkeypatch, plan=("answer",))
+
+    real(_gate(store, "reader"), replace(permits[0], draft_path=Path(f"{permits[0].draft_path}\0x")))
 
 
 @pytest.mark.parametrize("damage", ["gone", "empty"])
