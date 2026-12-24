@@ -1585,8 +1585,9 @@ def test_a_repeated_answer_does_not_go_to_a_seat_that_asked_the_operator_later(t
 
 @pytest.mark.parametrize("answered", [True, False], ids=["answered", "still open"])
 @pytest.mark.parametrize("others", [[], ["bob"]], ids=["one asker", "two askers"])
-def test_the_message_id_must_be_the_askers_latest_question(tmp_path, capsys, answered, others):
-    """An answer to Alice's first question must not close the one she asked after it."""
+def test_the_message_id_names_the_question_being_answered(tmp_path, capsys, answered, others):
+    """--to-id names the question being answered: an open one is accepted and the answer is linked to it, an answered
+    one is refused, and an answer to Alice's first question does not close the one she asked after it (#1256)."""
     bus = setup_four(tmp_path)
     ask_the_operator(bus, "alice", "carol")
     old = newest_question(bus, "alice")
@@ -1595,11 +1596,16 @@ def test_the_message_id_must_be_the_askers_latest_question(tmp_path, capsys, ans
     for sender in ["alice", *others]:
         ask_the_operator(bus, sender, "carol")
     new = newest_question(bus, "alice")
-    assert relay_answer(bus, capsys, "--to-id", old) == (2, [], (
-        f"agenttalk relay operator-answer: message '{old}' is not the latest question of 'alice' under request id "
-        f"'q-1122'; to answer the latest one: agenttalk relay operator-answer --to-request q-1122 --to-id {new}.\n"))
+    if answered:
+        assert relay_answer(bus, capsys, "--to-id", old) == (2, [], (
+            "agenttalk relay operator-answer: the question changed; answer the current question by its message "
+            "id.\n"))
+    else:
+        assert relay_answer(bus, capsys, "--to-id", old) == (0, ["alice"], "")
+        assert bus.valid_messages()[-1].meta["in_reply_to"] == old
     assert pending_askers(bus) == ["alice", *others]
     assert relay_answer(bus, capsys, "--to-id", new) == (0, ["alice"], "")
+    assert bus.valid_messages()[-1].meta["in_reply_to"] == new
     assert pending_askers(bus) == others
 
 

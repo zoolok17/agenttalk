@@ -11121,7 +11121,7 @@ def _relay_operator_answer(store, sender: str, roster: list, args) -> int:
         elif code == "not_owed":
             sys.stderr.write(f"agenttalk relay operator-answer: {result.detail} - only the "
                              "addressed liaison relays its answer.\n")
-        elif code in ("self_answer", "several_askers", "unknown_message", "not_latest_question", "unreadable_history"):
+        elif code in ("self_answer", "several_askers", "unknown_message", "unreadable_history"):
             sys.stderr.write(f"agenttalk relay operator-answer: {result.detail}.\n")
         elif code == "operator_answer_lock_unavailable":
             sys.stderr.write("agenttalk relay operator-answer: could not acquire the operator "
