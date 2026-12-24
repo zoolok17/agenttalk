@@ -99,6 +99,10 @@ class LaneError(ValueError):
     """Invalid lane input / state (CLI maps to a usage exit)."""
 
 
+class ArtifactUnavailable(LaneError):
+    """Delivery evidence or a validation dependency could not be inspected."""
+
+
 _UNSTORABLE = (
     "contains a character that cannot be written to lanes.json "
     "(an unpaired surrogate; the file is saved as strict UTF-8)"
@@ -1087,7 +1091,7 @@ def _integrity_secret_path(store):
     return deliveries_dir(store) / INTEGRITY_KEY_FILENAME
 
 
-def _integrity_secret(store) -> bytes:
+def _integrity_secret(store, *, create: bool = True) -> bytes:
     from agenttalk import _atomic
 
     path = _integrity_secret_path(store)
@@ -1097,15 +1101,17 @@ def _integrity_secret(store) -> bytes:
             raw = path.read_text(encoding="utf-8").strip()
         except FileNotFoundError:
             return None
-        except OSError as exc:
-            raise LaneError(f"could not read lane integrity secret: {exc}") from exc
+        except (OSError, UnicodeError) as exc:
+            raise ArtifactUnavailable(f"could not read lane integrity secret {pc.line(str(path))}: {exc}") from exc
         if len(raw) < 32 or not re.fullmatch(r"[0-9a-f]+", raw):
-            raise LaneError("lane integrity secret is malformed; refusing to rotate it")
+            raise ArtifactUnavailable(f"lane integrity secret {pc.line(str(path))} is malformed")
         return raw.encode("ascii")
 
     existing = read_existing()
     if existing is not None:
         return existing
+    if not create:
+        raise ArtifactUnavailable(f"lane integrity secret {pc.line(str(path))} is missing")
     path.parent.mkdir(parents=True, exist_ok=True)
     lock = path.with_name(f"{path.name}.lock")
     with store._exclusive_lock(lock, what="lane integrity-secret lock", short_prepare_name=True):
@@ -1154,12 +1160,12 @@ def _integrity_payload(artifact: dict) -> dict[str, Any]:
     return {k: artifact.get(k) for k in fields if k in artifact}
 
 
-def compute_integrity_token(store, artifact: dict) -> str:
+def compute_integrity_token(store, artifact: dict, *, create_secret: bool = True) -> str:
     payload = json.dumps(
         _integrity_payload(artifact), ensure_ascii=True, sort_keys=True,
         separators=(",", ":"),
     ).encode("utf-8")
-    return hmac.new(_integrity_secret(store), payload, hashlib.sha256).hexdigest()
+    return hmac.new(_integrity_secret(store, create=create_secret), payload, hashlib.sha256).hexdigest()
 
 
 def verify_integrity_token(store, artifact: dict) -> bool:
@@ -1167,9 +1173,10 @@ def verify_integrity_token(store, artifact: dict) -> bool:
     if not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{64}", token):
         return False
     try:
-        expected = compute_integrity_token(store, artifact)
-    except OSError:
-        return False
+        expected = compute_integrity_token(store, artifact, create_secret=False)
+    except OSError as exc:
+        path = _integrity_secret_path(store)
+        raise ArtifactUnavailable(f"could not read lane integrity secret {pc.line(str(path))}: {exc}") from exc
     return hmac.compare_digest(token, expected)
 
 
@@ -1675,7 +1682,9 @@ def write_prepared_delivery_artifact(store, *, lane: dict, head_sha: str,
 def _read_artifact(path) -> dict:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
+    except OSError as exc:
+        raise ArtifactUnavailable(f"could not read delivery artifact {pc.line(str(path))}: {exc}") from exc
+    except ValueError as exc:
         raise LaneError(f"delivery artifact readback failed ({exc})") from exc
     if not isinstance(data, dict):
         raise LaneError("delivery artifact is not a JSON object")
@@ -1747,10 +1756,14 @@ def validate_committed_transaction_artifact(path, *, store, pending: dict) -> di
 
 def existing_committed_delivery_artifact(store, pending: dict):
     final = delivery_transaction_final_path(store, pending)
-    if final.exists():
-        validate_committed_transaction_artifact(final, store=store, pending=pending)
-        return final
-    return None
+    try:
+        os.lstat(final)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except (OSError, ValueError) as exc:
+        raise ArtifactUnavailable(f"could not inspect delivery artifact {pc.line(str(final))}: {exc}") from exc
+    validate_committed_transaction_artifact(final, store=store, pending=pending)
+    return final
 
 
 def delivery_transaction_final_path(store, pending: dict):

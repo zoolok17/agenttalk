@@ -5251,6 +5251,209 @@ def test_corrupt_marker_recovery_quarantines_an_existing_final(
         )
 
 
+def _rejected_final_in_recovery(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, overlap: bool = False) -> tuple[Path, Store, Path]:
+    """Lane "l1" with an interrupted delivery whose committed final is damaged; optionally a lane on the same path."""
+    root, base = _repo(tmp_path)
+    head = _advisory_delivery_fixture(root, base, "l1")
+    store, row = _leave_rebound_publish_pending(
+        root, ["lane", "deliver", "--id", "l1", "--from", "dev", "--head", head], "l1", monkeypatch,
+    )
+    final = Path(row["publish_pending"]["committed_artifact"])
+    final.write_text("rejected final\n", encoding="utf-8")
+    if overlap:
+        data = lanes.load_lanes(store)
+        data["lanes"]["l2"] = {**row["publish_pending"]["lane_snapshot"], "lane_id": "l2"}
+        lanes.save_lanes(store, data)
+    return root, store, final
+
+
+_RECOVER_L1 = ["lane", "recover", "--id", "l1", "--reason", "set the rejected final aside"]
+
+
+def _quarantined(store: Store) -> list[Path]:
+    return sorted((store.dir / "lane-deliveries" / ".recovery-quarantine").glob("*"))
+
+
+@pytest.mark.parametrize("outcome", ["restored", "held"])
+@pytest.mark.parametrize("disk_fills", ["before-the-move", "after-the-move"])
+def test_1111_failed_save_in_recovery_never_loses_the_place_of_the_rejected_final(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+        disk_fills: str, outcome: str) -> None:
+    root, store, final = _rejected_final_in_recovery(tmp_path, monkeypatch, overlap=outcome == "held")
+    rejected = final.read_bytes()
+    real_save, refused = lanes.save_lanes, []
+
+    def save(target_store: Store, data: dict) -> None:
+        if disk_fills == "before-the-move" or not final.exists():
+            refused.append(True)
+            raise OSError(errno.ENOSPC, "No space left on device")
+        real_save(target_store, data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(lanes, "save_lanes", save)
+        capsys.readouterr()
+        assert _run_raw(_RECOVER_L1, root) == 2
+    assert refused and "No space left on device" in capsys.readouterr().err
+
+    row = lanes.load_lanes(store)["lanes"]["l1"]
+    assert row["status"] == lanes.STATUS_DELIVERED
+    if disk_fills == "before-the-move":
+        assert final.read_bytes() == rejected
+        assert _quarantined(store) == []
+    else:
+        assert not final.exists()
+        assert _quarantined(store) == [Path(row["recovery_quarantined_final"])]
+
+    assert _run_raw(_RECOVER_L1, root) == (0 if outcome == "restored" else 3)
+    row = lanes.load_lanes(store)["lanes"]["l1"]
+    if outcome == "restored":
+        assert row["status"] == lanes.STATUS_ACTIVE
+        assert "recovery_quarantined_final" not in row
+        recorded = row["delivery_recovery"]["quarantined_final"]
+    else:
+        assert row["terminal_hold"]["conflicting_lane_ids"] == ["l2"]
+        recorded = row["recovery_quarantined_final"]
+    assert _quarantined(store) == [Path(recorded)]
+    assert Path(recorded).read_bytes() == rejected
+
+
+def _fail_the_move(monkeypatch: pytest.MonkeyPatch, root: Path, final: Path) -> None:
+    """One recovery that saves the planned place and then cannot move the file."""
+    real_replace = os.replace
+
+    def replace(src, dst, **kwargs):  # noqa: ANN001, ANN003
+        if Path(src) == final:
+            raise PermissionError(errno.EACCES, "the file is in use", str(src))
+        return real_replace(src, dst, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", replace)
+        assert _run_raw(_RECOVER_L1, root) == 2
+
+
+def test_1111_failed_move_leaves_the_rejected_final_and_a_retry_records_its_new_place(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The planned place is saved before the move; when the move itself fails, the next try plans a new one."""
+    root, store, final = _rejected_final_in_recovery(tmp_path, monkeypatch)
+    rejected = final.read_bytes()
+    _fail_the_move(monkeypatch, root, final)
+    assert final.read_bytes() == rejected
+    assert _quarantined(store) == []
+
+    assert _run_raw(_RECOVER_L1, root) == 0
+    row = lanes.load_lanes(store)["lanes"]["l1"]
+    [quarantined] = _quarantined(store)
+    assert Path(row["delivery_recovery"]["quarantined_final"]) == quarantined
+    assert quarantined.read_bytes() == rejected
+
+
+@pytest.mark.parametrize("held_first", [False, True], ids=["restored", "held-then-restored"])
+def test_1111_a_planned_place_without_the_file_is_reported_and_never_recorded(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+        held_first: bool) -> None:
+    """The move fails, then somebody moves the file elsewhere: the planned place stays empty."""
+    root, store, final = _rejected_final_in_recovery(tmp_path, monkeypatch, overlap=held_first)
+    _fail_the_move(monkeypatch, root, final)
+    planned = lanes.load_lanes(store)["lanes"]["l1"]["recovery_quarantined_final"]
+    final.replace(tmp_path / "moved-by-hand.json")
+
+    for expected in ([3, 0] if held_first else [0]):
+        capsys.readouterr()
+        assert _run_raw(_RECOVER_L1, root) == expected
+        out, err = capsys.readouterr()
+        assert "was not found" in err and str(final) in err and planned in err
+        assert "for fresh evaluation; " not in out  # the words of a clean restore
+        if expected == 3:
+            data = lanes.load_lanes(store)
+            del data["lanes"]["l2"]
+            lanes.save_lanes(store, data)
+
+    row = lanes.load_lanes(store)["lanes"]["l1"]
+    assert row["status"] == lanes.STATUS_ACTIVE
+    assert "quarantined_final" not in row["delivery_recovery"]
+    assert planned not in json.dumps(row) and _quarantined(store) == []
+
+
+def test_1111_a_place_that_cannot_be_checked_is_not_called_missing(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    root, store, final = _rejected_final_in_recovery(tmp_path, monkeypatch)
+    real_lstat = os.lstat
+
+    def lstat(path, **kwargs):  # noqa: ANN001, ANN003
+        if str(path).endswith(".rejected"):
+            raise PermissionError(errno.EACCES, "access denied", str(path))
+        return real_lstat(path, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "lstat", lstat)
+        capsys.readouterr()
+        assert _run_raw(_RECOVER_L1, root) == 2
+    err = capsys.readouterr().err
+    assert "access denied" in err and "was not found" not in err
+    assert lanes.load_lanes(store)["lanes"]["l1"]["status"] == lanes.STATUS_DELIVERED
+
+    assert _run_raw(_RECOVER_L1, root) == 0
+    [quarantined] = _quarantined(store)
+    recorded = lanes.load_lanes(store)["lanes"]["l1"]["delivery_recovery"]["quarantined_final"]
+    assert Path(recorded) == quarantined
+
+
+@pytest.mark.parametrize("move_failed_first", [True, False], ids=["after-a-failed-move", "first-try"])
+def test_1111_an_old_place_that_cannot_be_checked_is_not_called_empty(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+        move_failed_first: bool) -> None:
+    """The rejected file may still be at its old place: the lane stays as it is, with its planned place."""
+    root, store, final = _rejected_final_in_recovery(tmp_path, monkeypatch)
+    rejected = final.read_bytes()
+    if move_failed_first:
+        _fail_the_move(monkeypatch, root, final)
+    before = lanes.load_lanes(store)["lanes"]["l1"]
+    assert ("recovery_quarantined_final" in before) is move_failed_first
+    real_lstat, real_exists, denied = os.lstat, Path.exists, []
+
+    def lstat(path, **kwargs):  # noqa: ANN001, ANN003
+        # Only the command's own look is denied: the test fence looks at every file of the store too.
+        if str(path) == str(final) and sys._getframe(1).f_globals["__name__"] == cli.__name__:
+            denied.append(path)
+            raise PermissionError(errno.EACCES, "access denied", str(path))
+        return real_lstat(path, **kwargs)
+
+    def exists(path: Path, **kwargs) -> bool:  # noqa: ANN003
+        return str(path) != str(final) and real_exists(path, **kwargs)  # Python 3.14: access denied is False
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "lstat", lstat)
+        patch.setattr(Path, "exists", exists)
+        capsys.readouterr()
+        assert _run_raw(_RECOVER_L1, root) == 2
+    err = capsys.readouterr().err
+    assert denied and "access denied" in err and "was not found" not in err
+    assert lanes.load_lanes(store)["lanes"]["l1"] == before
+    assert final.read_bytes() == rejected and _quarantined(store) == []
+
+    assert _run_raw(_RECOVER_L1, root) == 0
+    [quarantined] = _quarantined(store)
+    recorded = lanes.load_lanes(store)["lanes"]["l1"]["delivery_recovery"]["quarantined_final"]
+    assert Path(recorded) == quarantined and quarantined.read_bytes() == rejected
+
+
+def test_1111_a_damaged_old_place_that_no_file_can_have_is_refused_in_words(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    root, store, final = _rejected_final_in_recovery(tmp_path, monkeypatch)
+    data = lanes.load_lanes(store)
+    row = data["lanes"]["l1"]
+    for key in ("publish_pending", "delivery_transaction_id"):
+        del row[key]
+    row["delivery_artifact"] = str(final.with_name("l1\0.json"))
+    lanes.save_lanes(store, data)
+
+    capsys.readouterr()
+    assert _run_raw(_RECOVER_L1, root) == 2
+    assert "agenttalk lane recover: " in capsys.readouterr().err
+    assert lanes.load_lanes(store)["lanes"]["l1"] == row
+
+
 def _deep_lane_repo(tmp_path: Path, final_length: int, lane_id: str) -> tuple[Path, str]:
     """A repo in a folder deep enough that lane_id's delivery records have final_length characters."""
     record_name_length = len(lane_id) + 51
