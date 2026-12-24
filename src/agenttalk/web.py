@@ -1092,12 +1092,9 @@ def _parse_iso(value: Any) -> datetime | None:
     return dt
 
 
-def _closed_rids_for(store: Store, agent: str) -> set[str]:
-    # Parity with cli._closed_rids (web must not import the CLI layer).
-    return {
-        rid for rid, e in store.read_threadstate(agent).items()
-        if isinstance(e, dict) and e.get("closed") is True
-    }
+def _closed_rids_for(store: Store, agent: str) -> dict[str, str | None]:
+    # The same helper as cli._closed_rids (web must not import the CLI layer).
+    return th.closed_rids(store, agent)
 
 
 def _validated_for_state(store: Store, cfg: dict) -> tuple[list[Message], int]:
@@ -1251,41 +1248,51 @@ def _derive_root_thread_sets(
     """
     msgs_sorted = sorted(msgs, key=lambda m: m.id)
     openers: dict[str, Message] = {}
+    question_openers: dict[tuple[str, str], Message] = {}  # (rid, sender) -> its first question (#1122)
     last_msgs: dict[str, Message] = {}
     verdicts: dict[str, str] = {}  # rid -> latest decision (0.58.0, §3b)
+    operator = store.operator_facing() or store.sole_lead()  # the dashboard answers as this seat
+    asked_operator: dict[tuple[str, str], str] = {}  # (rid, sender) -> its latest question to the operator (#1145)
     for m in msgs_sorted:
         rid = (m.meta or {}).get("request_id")
         if not (isinstance(rid, str) and rid):
             continue
         if rid not in openers:
             openers[rid] = m
+        if m.kind == "question":
+            question_openers.setdefault((rid, m.sender), m)
+            if m.recipient == operator:
+                asked_operator[(rid, m.sender)] = m.id
         last_msgs[rid] = m
         v = _thread_verdict(m)
         if v is not None:
             verdicts[rid] = v  # msgs_sorted is ascending → last write is newest
 
     retired = set(store.retired_agents())  # 0.18.0: tombstones aren't owed moves
-    views: dict[str, list[tuple[str, Thread]]] = {}
+    views: dict[tuple[str, str | None], list[tuple[str, Thread]]] = {}
     for a in roster:
         derived = derive_threads(
             msgs_sorted, agent=a, cursor=store.cursor(a) or "",
             closed_rids=_closed_rids_for(store, a), retired=retired,
         )
         for t in derived:
-            views.setdefault(t.request_id, []).append((a, t))
+            sender = t.opener_sender if t.opener_kind == "question" else None
+            views.setdefault((t.request_id, sender), []).append((a, t))
 
     rows: list[dict] = []
     terminal_rows: list[dict] = []
     broadcasts: list[dict] = []
-    for rid, pairs in views.items():
+    for (rid, sender), pairs in views.items():
+        opener = question_openers.get((rid, sender)) if sender else openers.get(rid)
         open_pairs = [(a, t) for a, t in pairs
                       if t.state not in _TERMINAL_STATES]
         if not open_pairs:
-            _, terminal = _choose_terminal_thread(pairs, openers.get(rid))
+            _, terminal = _choose_terminal_thread(pairs, opener)
             terminal_rows.append(_terminal_thread_row(
-                terminal, openers.get(rid), last_msgs.get(rid)))
+                terminal, opener, last_msgs.get(rid)))
+            if sender and (rid, sender) in asked_operator:  # an archived line answers its own asker too (#1145)
+                terminal_rows[-1]["question_id"] = asked_operator[(rid, sender)]
             continue
-        opener = openers.get(rid)
         requester = opener.sender if opener is not None else None
         chosen: tuple[str, Thread] | None = next(
             ((a, t) for a, t in open_pairs if a == requester and t.is_broadcast and t.opener_kind == "task"), None,
@@ -1311,7 +1318,6 @@ def _derive_root_thread_sets(
         # invariant two functions away.
         d.pop("rescind", None)
         _inject_next(d, t)
-        opener = openers.get(rid)
         ometa = (opener.meta or {}) if opener is not None else {}
         if opener is not None and th.wrapper_notice_has_canonical_row(
             store, ometa, opener.sender
@@ -1338,6 +1344,9 @@ def _derive_root_thread_sets(
         # meta.status only — never body. Omitted when the thread has no verdict.
         if rid in verdicts:
             d["verdict"] = verdicts[rid]
+        if sender and (rid, sender) in asked_operator:
+            # the composer sends it back, so the answer reaches this row's asker (#1145)
+            d["question_id"] = asked_operator[(rid, sender)]
         # active_review: emit ONLY when true (absent-not-null) — a non-terminal
         # review-request/proposal thread drives the dashed/animated graph edge.
         if d.get("opener_kind") in ("review-request", "proposal"):
@@ -2025,8 +2034,12 @@ def build_threads_index(desc: RootDescriptor, *, state: str = "closed",
         if cursor:
             rows = [r for r in rows if (r.get("last_msg_id") or "") < cursor]
         page = rows[:limit]
+        # Rows of one request id can share their last message (one row per sender who asked, #1146). The cursor
+        # cannot point between them, so a page ends after the whole tie and can hold a few rows more than limit.
+        while page and len(page) < len(rows) and rows[len(page)].get("last_msg_id") == page[-1].get("last_msg_id"):
+            page = rows[:len(page) + 1]
         payload["items"] = page
-        if len(rows) > limit and page:
+        if len(rows) > len(page) and page:
             payload["next_cursor"] = page[-1].get("last_msg_id")
         return payload
     except Exception as e:  # noqa: BLE001
@@ -2981,21 +2994,19 @@ def _web_needs_operator(store: Store, for_agent: str) -> list[dict]:
     cfg = store.load_config()
     msgs, _ = _validated_for_state(store, cfg)
     msgs_sorted = sorted(msgs, key=lambda m: m.id)
-    opener_meta: dict[str, dict] = {}
-    opener_sender: dict[str, str] = {}
-    opener_prompt: dict[str, str] = {}
+    opener_meta: dict[tuple[str, str], dict] = {}
+    opener_prompt: dict[tuple[str, str], str] = {}
     for m in msgs_sorted:
         rid = (m.meta or {}).get("request_id")
-        if rid and (m.meta or {}).get("needs_operator") == "true" and rid not in opener_meta:
-            opener_meta[rid] = m.meta or {}
-            opener_sender[rid] = m.sender
-            opener_prompt[rid] = _attention_prompt_excerpt(m.body or "")
+        if rid and (m.meta or {}).get("needs_operator") == "true" and (rid, m.sender) not in opener_meta:
+            opener_meta[rid, m.sender] = m.meta or {}  # per asker, as the rows are (#1122)
+            opener_prompt[rid, m.sender] = _attention_prompt_excerpt(m.body or "")
     rows = th.pending_operator_questions(store, msgs_sorted, for_agent=for_agent, now=now)
     pending = [{"request_id": t.request_id, "subject": t.subject,
                 "original_recipient": t.opener_recipient,
-                "sender": opener_sender.get(t.request_id, ""),
-                "age_seconds": t.age_seconds, "meta": opener_meta.get(t.request_id, {}),
-                "prompt_excerpt": opener_prompt.get(t.request_id, "")}
+                "sender": t.opener_sender,
+                "age_seconds": t.age_seconds, "meta": opener_meta.get((t.request_id, t.opener_sender), {}),
+                "prompt_excerpt": opener_prompt.get((t.request_id, t.opener_sender), "")}
                for t in rows]
     return pending
 

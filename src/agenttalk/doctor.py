@@ -1441,7 +1441,7 @@ def _check_lead_unarmed(store) -> Check | None:
 
     def _open_work(a: str) -> int:
         try:
-            closed = {rid for rid, e in store.read_threadstate(a).items()
+            closed = {rid: e.get("closed_through") for rid, e in store.read_threadstate(a).items()
                       if isinstance(e, dict) and e.get("closed") is True}
             ths = _th.derive_threads(store.valid_messages(), agent=a,
                                      cursor=store.cursor(a) or "",
@@ -1560,7 +1560,7 @@ def _check_declined_lead_tasks(store: Store) -> Check | None:
     seen_rids: set[str] = set()
     for a in roster:
         try:
-            closed = {rid for rid, e in store.read_threadstate(a).items()
+            closed = {rid: e.get("closed_through") for rid, e in store.read_threadstate(a).items()
                      if isinstance(e, dict) and e.get("closed") is True}
             ths = _th.derive_threads(
                 messages, agent=a, cursor=store.cursor(a) or "",

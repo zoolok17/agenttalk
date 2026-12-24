@@ -145,7 +145,7 @@ def build_cadence_snapshot(store, agent: str, *, now_epoch: float,
     try:
         now_dt = datetime.fromtimestamp(now_epoch, tz=timezone.utc)
         cursor = store.cursor(agent) or ""
-        closed = {rid for rid, e in store.read_threadstate(agent).items()
+        closed = {rid: e.get("closed_through") for rid, e in store.read_threadstate(agent).items()
                   if isinstance(e, dict) and e.get("closed") is True}
         retired = set(store.retired_agents())
         rows = _threads.derive_threads(

@@ -132,7 +132,7 @@ def validate_intent(kind: object, payload: object) -> list[str]:
     if kind == "send":
         allowed = {"target", "subject", "body", "message_kind"}
     elif kind == "reply":
-        allowed = {"to_request", "body", "reply_kind", "status"}
+        allowed = {"to_request", "to_id", "body", "reply_kind", "status"}
     elif kind == "propose":
         allowed = {"target", "subject", "body"}
     elif kind == "broadcast":
@@ -161,6 +161,11 @@ def validate_intent(kind: object, payload: object) -> list[str]:
         if rk not in _REPLY_KINDS:
             errors.append(f"reply_kind {rk!r} not allowed "
                           f"(allowed: {sorted(_REPLY_KINDS)})")
+        to_id = payload.get("to_id")
+        if to_id is not None and not (isinstance(to_id, str) and _SAFE_BUS_ID_RE.fullmatch(to_id)):
+            errors.append("field 'to_id' must be a safe bus message id")
+        elif to_id is not None and rk != "message":
+            errors.append("field 'to_id' is only valid with reply_kind='message'")
         status = payload.get("status")
         if rk == "proposal-response":
             if status not in _PROPOSAL_STATUSES:
@@ -268,9 +273,9 @@ def _roster(store: Store) -> tuple[list[str], dict, dict]:
             cfg.get("groups") or {})
 
 
-def resolve_reply_anchor(store: Store, actor: str, request_id: str):
+def resolve_reply_anchor(store: Store, actor: str, request_id: str, *, kind: str | None = None):
     """Select the current obligation using the same rule as reply --to-request."""
-    return th.reply_anchor(store.valid_messages(), actor, request_id)
+    return th.reply_anchor(store.valid_messages(), actor, request_id, kind=kind, latest_asker=False)
 
 
 def _safe_prefixed_id(value: object, prefix: str) -> bool:
@@ -356,10 +361,35 @@ def _resolve_plan_semantics(store: Store, actor: str, record: dict) -> dict:
         recipients = [target]
     elif kind == "reply":
         rid = payload.get("to_request") or ""
-        anchor = resolve_reply_anchor(store, actor, rid)
+        to_id = payload.get("to_id")
+        if to_id:  # the dashboard row names its asker's question: the answer goes to that asker (#1145)
+            anchor = next((m for m in store.valid_messages() if m.id == to_id), None)
+            if (
+                anchor is None
+                or anchor.kind != "question"
+                or anchor.recipient != actor
+                or (anchor.meta or {}).get("request_id") != rid
+            ):
+                raise IntentDenied(
+                    "reply_question_mismatch",
+                    f"message {to_id!r} is not a question to {actor!r} under request_id {rid!r}",
+                )
+        elif payload.get("reply_kind") not in th.RESPONSE_TO_OPENER:
+            # Rule 3 (#1145): a plain answer by number goes to the one seat that waits for it, never to a guess
+            waiting = th.waiting_answers(store.valid_messages(), actor, rid, th.closed_rids(store, actor))
+            if len(waiting) > 1:
+                raise IntentDenied("reply_several_waiting", (
+                    f"{', '.join(map(repr, waiting))} wait for an answer under request_id {rid!r}, so nothing was "
+                    "sent; open the conversation of the agent you mean"))
+            anchor = next(iter(waiting.values()), None) or resolve_reply_anchor(store, actor, rid)
+        else:
+            anchor = resolve_reply_anchor(store, actor, rid, kind=payload.get("reply_kind"))
         if anchor is None:
+            work = th.RESPONSE_TO_OPENER.get(payload.get("reply_kind"))  # a typed answer only to that work (#1145)
             raise IntentDenied(
                 "reply_anchor_not_found",
+                f"no {work} under request_id {rid!r} was sent to {actor!r}: no matching work in the live history; ask "
+                "for a new request" if work else
                 f"no validated message addressed to {actor!r} carries "
                 f"request_id {rid!r}")
         bus_kind = payload.get("reply_kind") or "message"
@@ -807,7 +837,7 @@ def _resolve_answer_actor(store: Store, request_id: str) -> str | None:
         operator = None
     if operator:
         resolved = th.resolve_operator_answer_target(store, operator, request_id)
-        if resolved.ok or resolved.denial_code != "not_found":
+        if resolved.ok or resolved.denial_code not in ("not_found", "unreadable_history"):
             return operator
     return resolve_web_actor(store)
 

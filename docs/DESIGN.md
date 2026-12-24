@@ -979,6 +979,18 @@ Append new decisions here (dated). Keep each short: decision, why, alternatives.
   live host to the canonical `-File supervisor.ps1` launch plus generated-shim
   shape and artifact generation, and preserves the same-user trust ceiling.
 
+- **D-30 A saved operator answer names the question by its message id (2026-12-21, #1122,
+  #1174).** Questions are owed per sender: when different agents each open a question under
+  the same request number, each agent's question is a separate obligation, and answering one
+  does not answer another (direct questions and broadcast copies alike). A question asked
+  back to an original asker within that conversation is not a new asker. With one asker,
+  `relay operator-answer --to-request <rid>` alone answers the
+  current question under that request number. *Why:* a saved command can apply an old answer
+  to a newer question. *Decision:* for saved commands and automation, add
+  `--to-id <message id>` to `--to-request`; an older question is refused. When several agents
+  asked under that number, `--to-id` is required. `agenttalk sync --for <liaison>` shows the
+  question's message id. This adds to D-15, which describes the relay as first built.
+
 ## 6. How we work (process)
 
 **Out of date (noted 2026-10-28).** The first three points below describe the process as it was in July 2026: two reviewers, a local lead gate on Python 3.10 and 3.14, fast-forward merges and an assurance ledger entry for every release. They no longer apply. The rules in force are [the pull-request checklist](../CONTRIBUTING.md#the-pull-request-checklist) and [the review cycle, merge gate and release ritual](ROLES-SKILLS-PROCEDURES.md#42-the-review-cycle) (sections 4.2 to 4.4); section 1 of [ASSURANCE.md](ASSURANCE.md) sums them up.

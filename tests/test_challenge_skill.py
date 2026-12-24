@@ -282,7 +282,7 @@ def test_wrapped_prompt_routes_the_challenger_to_the_typed_cli_verdict() -> None
     p = prompt.assemble_turn_prompt(rec)
     assert "PREFERRED DRAFT CHANNEL" not in p
     assert "This is a CHALLENGE question" in p
-    assert "--to-request ch-1 --kind message --meta challenge=true" in p
+    assert "--to-id m-1 --kind message --meta challenge=true" in p  # a question's command names it (#1122)
     for key in VERDICT_META:
         assert f"--meta {key}=" in p
     assert "question with meta.challenge=true: you are the CHALLENGER" in p

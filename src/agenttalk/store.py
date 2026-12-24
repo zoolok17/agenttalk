@@ -4053,7 +4053,7 @@ class Store:
         """
         from agenttalk import threads as _threads  # lazy: avoid import cycle
         ts = self.read_threadstate(name)
-        closed = {rid for rid, e in ts.items()
+        closed = {rid: e.get("closed_through") for rid, e in ts.items()
                   if isinstance(e, dict) and e.get("closed") is True}
         rows = _threads.derive_threads(
             self.valid_messages(), agent=name,
@@ -4074,7 +4074,7 @@ class Store:
         on a genuinely *owed/open* obligation (lazy threads import — cycle)."""
         from agenttalk import threads as _threads
         ts = self.read_threadstate(agent)
-        closed = {rid for rid, e in ts.items()
+        closed = {rid: e.get("closed_through") for rid, e in ts.items()
                   if isinstance(e, dict) and e.get("closed") is True}
         rows = _threads.derive_threads(
             self.valid_messages(), agent=agent,
@@ -5179,6 +5179,7 @@ class Store:
         subject: str | None = None,
         extra_meta: dict | None = None,
         expected_recipient: str | None = None,
+        to_id: str | None = None,
         lock_timeout: float = 10.0,
     ) -> OperatorAnswerSendResult:
         """Atomically re-check and emit a final operator answer.
@@ -5195,7 +5196,7 @@ class Store:
 
                 try:
                     resolved = _threads.resolve_operator_answer_target(
-                        self, actor, request_id)
+                        self, actor, request_id, to_id=to_id, asker=expected_recipient)
                 except Exception as e:
                     return OperatorAnswerSendResult(
                         False,
@@ -9749,6 +9750,11 @@ class Store:
             cur = entry.get("seen_msg_id")
             if not isinstance(cur, str) or seen_msg_id > cur:
                 entry["seen_msg_id"] = seen_msg_id
+        entry["closed_through"] = max(
+            (m.id for m in self.valid_messages() if (agent in (m.sender, m.recipient)
+                                                    and (m.meta or {}).get("request_id") == request_id)),
+            default="",
+        )
         entry["closed"] = True
         entry["closed_at"] = _now_iso()
         entry["closed_reason"] = reason
@@ -9757,7 +9763,7 @@ class Store:
         try:
             from agenttalk.wrapper.obligations import note_manual_close
 
-            note_manual_close(self, agent, request_id)
+            note_manual_close(self, agent, request_id, closed_through=entry["closed_through"])
         except (OSError, ValueError, RuntimeError):
             pass
 
@@ -10388,15 +10394,17 @@ def validate_rescind(
 ) -> list[Message]:
     """Validate a rescind attempt; return the thread's opener copies.
 
-    Rules (research.md D2): only the thread's **requester** — the sender
-    of its opener(s) — may rescind it, and the thread must be visible in
+    Rules (research.md D2): only a **requester** may rescind, and only its own
+    request: the sender of the thread's first opener, or a seat whose question
+    under the same id has its own row (#1122). The thread must be visible in
     ``valid_messages()`` (visibility matches derivation, so you cannot
     rescind what derivation cannot see). ``target_msg_id``, when given,
     must be a message in the thread.
 
     Returns the opener copies in id order: one for a pairwise thread,
-    one per recipient for a broadcast fan-out (all sharing the same
-    sender). The caller addresses one rescind message to each distinct
+    one per recipient for a broadcast fan-out, and only ``sender``'s own
+    when another seat asked somebody else under the same id (a question asked
+    back to ``sender`` is not that). The caller addresses one rescind message to each distinct
     opener recipient. Raises ``ValueError`` with an actionable message
     otherwise.
     """
@@ -10413,14 +10421,19 @@ def validate_rescind(
             f"thread {request_id!r} has no visible opener (review-request/"
             f"question/proposal) — nothing to rescind"
         )
-    requester = openers[0].sender  # fan-out copies share one sender
-    if sender != requester:
+    from agenttalk import threads as _threads  # lazy: avoid import cycle
+
+    requesters = [s for s in dict.fromkeys(m.sender for m in openers) if s == openers[0].sender or any(
+        t.opener_sender == s for t in _threads.derive_threads(thread, agent=s, cursor=""))]
+    if sender not in requesters:
         raise ValueError(
-            f"only the requester ({requester!r}) may rescind thread "
+            f"only the requester ({' or '.join(map(repr, requesters))}) may rescind thread "
             f"{request_id!r}; {sender!r} did not open it"
         )
     if target_msg_id is not None and not any(m.id == target_msg_id for m in thread):
         raise ValueError(
             f"--to-id {target_msg_id!r} is not a message in thread {request_id!r}"
         )
+    if any(sender not in (m.sender, m.recipient) for m in openers):
+        return [m for m in openers if m.sender == sender]
     return openers

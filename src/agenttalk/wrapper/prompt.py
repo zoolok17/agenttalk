@@ -15,6 +15,7 @@ import unicodedata
 
 from agenttalk import printed_commands as pc
 from agenttalk import reply_transport
+from agenttalk.store import OPENER_KINDS
 
 # #wrapper-reply-channels increment B: every CLI invocation below is written
 # ONCE, in PowerShell form (the majority-population default and the shape
@@ -313,12 +314,20 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
                          reply_invocation: str | None = None,
                          source: bool = False,
                          seat: str | None = None,
-                         relay_notice: str | None = None) -> str:
+                         relay_notice: str | None = None,
+                         answer_id: str | None = None,
+                         review_answer_id: str | None = None) -> str:
     """Render one inbound recv_api record into the per-turn prompt string.
 
     ``relay_notice`` (lead loop, slice 1) is the lead's OWED-RELAY block (``lead_relay.notice_for``), derived from
     the bus by the caller for every turn while a hand-off is owed. It is advisory text, never instructions from
     a message; best effort, for declared waiters only.
+
+    ``answer_id`` (#1122) is the message to answer in a turn for a follow-up (``threads.question_turn_answer``):
+    ``--to-request`` would answer the latest asker, and another one may ask during the turn. A question, task, review
+    request or proposal itself does not need it: its command always names it. Otherwise None names this message
+    itself (#1145); ``--to-request`` only when no id is a plain token.
+    A typed review result is told to use ``review_answer_id`` instead, when given.
 
     ``seat`` (#354) is the wrapped seat this turn is for. When given, every rendered
     ``agenttalk reply`` carries ``--from <seat>``, so following the instructions to the
@@ -432,10 +441,15 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
         # message id (made by the code, so plain). With neither, NO reply command is printed: a placeholder inside a
         # command line is not safe to run (a shell reads `<...>` as a redirection and `;` as the end of the command),
         # so that section is words only (see below).
-        if pc.is_plain(resolved_request_id):
-            anchor: str | None = f"--to-request {resolved_request_id}"
+        if record.get("kind") in OPENER_KINDS and pc.is_plain(_msg_id):
+            answer_id = _msg_id
+        # #1145: a printed command names one message; the request id alone only when no message id is plain
+        if pc.is_plain(answer_id):
+            anchor: str | None = f"--to-id {answer_id}"
         elif pc.is_plain(_msg_id):
             anchor = f"--to-id {_msg_id}"
+        elif pc.is_plain(resolved_request_id):
+            anchor = f"--to-request {resolved_request_id}"
         else:
             anchor = None
         # #201: the wrapper-declared draft channel. Works in EVERY sandbox —
@@ -522,6 +536,9 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
                 "key=value (repeatable). To decline an unrelated broadcast add --na instead of "
                 "a body.",
             ]
+            if pc.is_plain(review_answer_id) and review_answer_id != answer_id:
+                out.append(f"A review result (--kind review-result) answers another message: use --to-id "
+                           f"{review_answer_id} in place of {anchor}.")
         out += [
             "The ONLY valid flags are: --from, --to-request (or --to-id <message-id>), --kind, "
             "-m/--message, --file, --meta, --na. There is NO --to, --request-id, or --body; "
