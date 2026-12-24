@@ -1,5 +1,6 @@
 """Regressions for the wrapped-name safeguard's recovery and supervisor hooks."""
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -61,25 +62,34 @@ def test_hooks_do_not_refuse_another_agent(tmp_path, monkeypatch, capsys, comman
         assert store.read_heartbeat("beta") is not None
 
 
+_PWSH = Path(r"C:\Program Files\PowerShell\7\pwsh.exe")
+
+
+@pytest.mark.skipif(os.name != "nt" or not _PWSH.exists(), reason="the supervisor startup runs in PowerShell 7")
 def test_supervisor_startup_can_notify_as_configured_sender(tmp_path, monkeypatch):
     store = Store(tmp_path)
     store.init(["alpha", "beta"])
     prefix = supervisor.PS_TEMPLATE.split("__AGENTTALK_RUNTIME_GUARD__", 1)[1].split("# -Quiet", 1)[0]
-    script = prefix + "\nif ($env:AGENTTALK_TURN_STORE) { 'retained' } elseif ($env:AGENTTALK_SELF -ne 'alpha') { 'self changed' } else { 'cleared' }\n"
+    script = prefix + (
+        "\nif ($env:AGENTTALK_TURN_STORE) { 'retained' }"
+        " elseif ($env:AGENTTALK_SELF -ne 'alpha') { 'self changed' } else { 'cleared' }\n"
+    )
     env = {"SYSTEMROOT": r"C:\Windows", "WINDIR": r"C:\Windows", "PATH": r"C:\Windows\System32;C:\Windows",
            "TEMP": str(tmp_path), "TMP": str(tmp_path), "AGENTTALK_SELF": "alpha",
            "AGENTTALK_TURN_STORE": str(store.dir)}
-    result = subprocess.run([r"C:\Program Files\PowerShell\7\pwsh.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+    result = subprocess.run([str(_PWSH), "-NoProfile", "-NonInteractive", "-Command", script],
                             capture_output=True, text=True, env=env, cwd=tmp_path)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "cleared"
     monkeypatch.setenv("AGENTTALK_SELF", "alpha")
     monkeypatch.delenv("AGENTTALK_TURN_STORE", raising=False)
-    assert cli.main(["--root", str(tmp_path), "send", "--from", "beta", "--to", "alpha", "-m", "notice", "--quiet"]) == 0
+    argv = ["--root", str(tmp_path), "send", "--from", "beta", "--to", "alpha", "-m", "notice", "--quiet"]
+    assert cli.main(argv) == 0
     assert [m.body for m in store.valid_messages()] == ["notice"]
 
+
 @pytest.mark.parametrize("command", ["wrap", "supervise"])
-def test_starting_another_agent_remains_allowed(parser, monkeypatch, tmp_path, command):
+def test_starting_another_agent_remains_allowed(parser, monkeypatch, tmp_path, command):  # noqa: F811 - the fixture
     monkeypatch.setattr(cli, "build_parser", lambda: parser)
     monkeypatch.setenv("AGENTTALK_SELF", "alpha")
     monkeypatch.setenv("AGENTTALK_TURN_STORE", str(tmp_path / ".agenttalk"))
