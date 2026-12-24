@@ -1066,7 +1066,7 @@ Status: **SHIPPED as v0.41.0**. 2/2 reviewer-approved on the frozen SHA + lead-g
 - **A saved `relay operator-answer` command can answer a newer question (#1122, #1174).** With one asker,
   `--to-request` alone answers the current question under that request number, so running a saved command
   again can apply an old answer to a newer question. For saved commands and automation, add
-  `--to-id <message id>` to `--to-request`; an older question is refused. When several agents asked under
+  `--to-id <message id>` to `--to-request`; it names the question being answered: any open question, and the answer is linked to it. When several agents asked under
   that number, `--to-id` is required. `agenttalk sync --for <liaison>` shows the question's message id.
 - **Poison-message head-of-line blocking** — fixed for the supervised wrapper loop
   in v0.41.0 (dead-letter). Manual `listen` and one-shot turns remain out of v1

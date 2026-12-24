@@ -987,7 +987,7 @@ Append new decisions here (dated). Keep each short: decision, why, alternatives.
   `relay operator-answer --to-request <rid>` alone answers the
   current question under that request number. *Why:* a saved command can apply an old answer
   to a newer question. *Decision:* for saved commands and automation, add
-  `--to-id <message id>` to `--to-request`; an older question is refused. When several agents
+  `--to-id <message id>` to `--to-request`; it names the question being answered: any open question, and the answer is linked to it. When several agents
   asked under that number, `--to-id` is required. `agenttalk sync --for <liaison>` shows the
   question's message id. This adds to D-15, which describes the relay as first built.
 
