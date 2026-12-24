@@ -11,7 +11,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from agenttalk import reply_transport
+import pytest
+
+from agenttalk import cli, reply_transport
 from agenttalk.store import Store
 from agenttalk.wrapper import loop, prompt
 
@@ -1113,3 +1115,86 @@ def test_stray_scan_skips_superseded_task_draft_end_to_end(tmp_path) -> None:
     stray_notices = [m for m in _reply_inbox(s, "alpha")
                      if (m.meta or {}).get("stray_reply_draft") == "true"]
     assert stray_notices == []
+
+
+# ------------------- #1280: only a real answer stops the final report
+
+def _run_turn(s: Store, record, during) -> Path:
+    """One wrapped turn: ``during`` talks on the bus, then the report is written as the draft."""
+    def drive(rec):
+        during(rec)
+        Path(rec["reply_draft"]["path"]).write_text("final report", encoding="utf-8")
+        return True
+
+    loop.run_loop(s, "beta", drive, clock=lambda: 0.0, sleep=lambda d: None, max_turns=1)
+    return reply_transport.reply_draft_path(s, "beta", record.id)
+
+
+def _asked(tmp_path, kind):
+    s = _store(tmp_path)
+    s.set_role("alpha", "lead")
+    return s, s.send(sender="alpha", recipient="beta", kind=kind, body="do X", meta={"request_id": "r-1280"})
+
+
+@pytest.mark.parametrize("mid", ["question", "note", "message", "progress", "composing"])
+@pytest.mark.parametrize("kind", ["task", "question"])
+def test_news_sent_during_the_turn_does_not_stop_the_report(tmp_path, kind, mid) -> None:
+    s, asked = _asked(tmp_path, kind)
+    draft = _run_turn(s, asked, lambda rec: s.send(
+        sender="beta", recipient="alpha", kind=mid, body="news", meta={"request_id": "r-1280"}))
+    answer = "task-response" if kind == "task" else "message"
+    assert [(m.kind, m.body) for m in _reply_inbox(s, "alpha")] == [(mid, "news"), (answer, "final report")]
+    assert not draft.exists() and not reply_transport.superseded_sidecar_path(draft).exists()
+
+
+def test_a_task_that_was_only_accepted_still_gets_its_report(tmp_path) -> None:
+    s, asked = _asked(tmp_path, "task")
+    draft = _run_turn(s, asked, lambda rec: s.send(
+        sender="beta", recipient="alpha", kind="task-response", body="on it",
+        meta={"request_id": "r-1280", "in_reply_to": rec["id"], "status": "accepted"}))
+    assert [(m.body, m.meta["status"]) for m in _reply_inbox(s, "alpha")] == [
+        ("on it", "accepted"), ("final report", "done")]
+    assert not draft.exists()
+
+
+@pytest.mark.parametrize("kind, command", [
+    ("question", ["reply"]),
+    ("question", ["reply", "--to-request", "r-1280"]),
+    ("task", ["reply", "--to-request", "r-1280", "--kind", "task-response", "--meta", "status=done"]),
+    ("task", ["send", "--to", "alpha", "--kind", "task-response", "--meta", "request_id=r-1280",
+              "--meta", "status=done"]),
+    ("task", ["send", "--to", "alpha", "--kind", "task-response", "--meta", "request_id=r-1280",
+              "--meta", "status=declined", "--meta", "reason=no"]),
+])
+def test_an_answer_by_command_is_still_the_only_answer(tmp_path, kind, command) -> None:
+    s, asked = _asked(tmp_path, kind)
+
+    def answer(rec):
+        assert cli.main(["--root", str(s.root), command[0], "--from", "beta", *command[1:], "-m", "by hand"]) == 0
+
+    _run_turn(s, asked, answer)
+    assert [m.body for m in _reply_inbox(s, "alpha")] == ["by hand"]
+
+
+def test_an_answer_to_a_later_nudge_is_still_the_only_answer(tmp_path) -> None:
+    s, asked = _asked(tmp_path, "question")
+
+    def answer(rec):
+        s.send(sender="alpha", recipient="beta", kind="message", body="well?", meta={"request_id": "r-1280"})
+        assert cli.main(["--root", str(s.root), "reply", "--from", "beta", "-m", "by hand"]) == 0
+
+    _run_turn(s, asked, answer)
+    assert [m.body for m in _reply_inbox(s, "alpha")] == ["by hand"]
+
+
+@pytest.mark.parametrize("opener, kind, status", [
+    ("review-request", "review-result", "approved"),
+    ("review-request", "review-result", "needs-info"),
+    ("proposal", "proposal-response", "countered"),
+])
+def test_a_typed_answer_counts(tmp_path, opener, kind, status) -> None:
+    s, asked = _asked(tmp_path, opener)
+    s.send(sender="beta", recipient="alpha", kind=kind, body="verdict",
+           meta={"request_id": "r-1280", "status": status})
+    record = {"id": asked.id, "from": "alpha", "kind": opener, "meta": asked.meta}
+    assert reply_transport.landed_reply_exists(s, agent="beta", record=record)

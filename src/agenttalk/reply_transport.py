@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING
 
 from agenttalk import gates as gate_mod
 from agenttalk.store import LockContention
+from agenttalk.threads import _classify_event
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from agenttalk.store import Message, Store
@@ -207,7 +208,9 @@ def landed_reply_exists(store: "Store", *, agent: str, record: dict) -> bool:
     which must also count. Both
     matches are bounded to messages AFTER this inbound (``since_id``), so an
     answer to an EARLIER question on the same thread never suppresses this
-    one's draft. ``composing`` pings never close a thread and are excluded.
+    one's draft. Only an answer counts: a typed response, unless it only says
+    accepted, or a message sent as a reply (never for a task). Questions, notes
+    and progress sent during the turn leave the draft to be published (#1280).
     """
     requester = record.get("from")
     inbound_id = record.get("id")
@@ -223,9 +226,13 @@ def landed_reply_exists(store: "Store", *, agent: str, record: dict) -> bool:
         # by in_reply_to. Prefer not losing work.
         return False
     for msg in inbox:
-        if msg.sender != agent or msg.kind == "composing":
-            continue
         meta = msg.meta or {}
+        if msg.kind in gate_mod.TERMINAL_RESPONSE_STATUSES:  # accepted: the move stays with the agent
+            answer = _classify_event("task", msg, requester, agent, agent) != ("ball", agent)
+        else:  # `send` sets no in_reply_to; rather a second copy than a lost report
+            answer = msg.kind == "message" and record.get("kind") != "task" and "in_reply_to" in meta
+        if msg.sender != agent or not answer:
+            continue
         if meta.get("in_reply_to") == inbound_id:
             return True
         if thread_rid and meta.get("request_id") == thread_rid:
