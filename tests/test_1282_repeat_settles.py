@@ -7,6 +7,11 @@ success counts; the turn still records that a send was tried; a checked agent's 
 the command text is held only during the turn, never saved or shown. The rule covers only the sending verbs the
 wrapper checks (send, reply, escalate): a failed check stays failed even when the same check later passes, and a
 sending line held for setup (for example the agenttalk module missing) stays held.
+
+Only a line that #1288's helper calls one single agenttalk command settles (#1282 point 1). PowerShell reports only
+how the last command of a line ended, so a line with two commands that works on the second try can still hide a
+refused first command. A line the helper cannot judge (another shell, a command given as a list of parts, a Claude
+event) never settles either.
 """
 
 from __future__ import annotations
@@ -23,10 +28,28 @@ from agenttalk import cli
 from agenttalk.store import Store
 from agenttalk.wrapper import loop, run, session
 from agenttalk.wrapper.obligations import DETECTION_GRADE, DetectionCommitGate, PolicySnapshot
+from test_1288_windows_refusal import CALL, SEEN_FORMS, _recorded_form
 
-VARIABLE = '& $env:AGENTTALK_PY -m agenttalk send --from beta --to alpha -m "hello 1282-marker"'
-FILE = '"$AGENTTALK_PY" -m agenttalk reply --from beta --to-request q-1 --file C:/scratch/1282-marker/answer.md'
-OTHER = '"$AGENTTALK_PY" -m agenttalk send --from beta --to alpha --file C:/scratch/1282-marker/other.md'
+# Lines as Codex on Windows records them: PowerShell with -Command and one script.
+VARIABLE = _recorded_form(CALL + 'send --from beta --to alpha -m "hello 1282-marker $var"')
+FILE = _recorded_form(CALL + "reply --from beta --to-request q-1 --file C:/scratch/1282-marker/answer.md")
+OTHER = _recorded_form(CALL + "send --from beta --to alpha --file C:/scratch/1282-marker/other.md")
+# Two commands in one line (#1282 point 1): PowerShell reports only how the second one ended.
+TWO_REPLIES = _recorded_form(
+    CALL
+    + "reply --from beta --to-request q-1 -m 'to alpha'; "
+    + CALL
+    + "reply --from beta --to-request q-2 -m 'to gamma'"
+)
+NOTE_AND_CHECK = _recorded_form(
+    CALL
+    + "send --from beta --to alpha --kind note -m 'done'; "
+    + CALL
+    + "check --for beta --to-request q-1 --epoch --gates"
+)
+# Lines the helper cannot judge: not the recorded Windows form.
+BARE = "agenttalk send --from beta --to alpha -m 'hello 1282-marker'"
+BASH = "/bin/bash -lc 'agenttalk send --from beta --to alpha -m hello'"
 
 
 def _command(line, output, code):
@@ -36,13 +59,16 @@ def _command(line, output, code):
     return {"type": "item.completed", "item": item}
 
 
-FAIL = ("agenttalk: could not acquire the generation guard for message publication", 2)
+FAIL = ("agenttalk: could not acquire the generation guard for message publication", 1)  # PowerShell passes on 1
+REFUSED = ("agenttalk reply: --to-request q-1: no validated message addressed to beta carries that request_id.", 1)
 OK = ("sent", 0)
 CHECK = '"$AGENTTALK_PY" -m agenttalk check --for beta --to-request q-1 --epoch --gates'
 HOLD = ("HOLD: a gate is closed", 3)
+HOLD_IN_LINE = ("HOLD: a gate is closed", 1)  # the check's stop, as PowerShell reports it
 GO = ("GO", 0)
 MISSING = ("ModuleNotFoundError: No module named 'agenttalk'", 1)  # a setup hold, not a busy store
-# A command recorded as a list of parts (#1282 round 3): joined with spaces, these two would read the same.
+# A command recorded as a list of parts (#1282 round 3): joined with spaces, these two would read the same. The
+# helper cannot judge a list, so neither settles (point 1); the parts are still never joined.
 PARTS = ["agenttalk", "send", "--from", "beta", "--to", "alpha", "--file", "C:/scratch/1282-marker/a.md --to other"]
 OTHER_PARTS = ["agenttalk", "send", "--from", "beta", "--to", "alpha", "--file", "C:/scratch/1282-marker/a.md", "--to",
                "other"]  # fmt: skip
@@ -132,13 +158,60 @@ def test_a_sending_line_held_for_setup_stays_held_when_it_later_works(tmp_path, 
 @pytest.mark.parametrize(
     ("steps", "clean"),
     [
-        pytest.param([(PARTS, FAIL), (PARTS, OK)], True, id="same-parts"),
+        pytest.param([(PARTS, FAIL), (PARTS, OK)], False, id="same-parts"),
         pytest.param([(PARTS, FAIL), (OTHER_PARTS, OK)], False, id="parts-that-only-read-the-same-joined"),
     ],
 )
-def test_a_command_given_as_parts_is_compared_part_by_part(tmp_path, resumed, steps, clean):
+def test_a_command_given_as_parts_never_settles(tmp_path, resumed, steps, clean):
     _store, result = _turn(tmp_path, steps, resumed=resumed)
     assert result.ok is clean and result.bus_action_attempted
+
+
+# --- #1282 point 1: only one single command settles ------------------------------------------------------------------
+
+
+@RESUMED
+@pytest.mark.parametrize(
+    "steps",
+    [
+        pytest.param([(TWO_REPLIES, REFUSED), (TWO_REPLIES, OK)], id="two-replies-first-refused"),
+        pytest.param([(NOTE_AND_CHECK, HOLD_IN_LINE), (NOTE_AND_CHECK, OK)], id="note-and-check-that-said-stop"),
+        pytest.param([(BARE, FAIL), (BARE, OK)], id="cannot-tell-bare"),
+        pytest.param([(BASH, FAIL), (BASH, OK)], id="cannot-tell-bash"),
+    ],
+)
+def test_a_line_that_is_not_surely_one_command_never_settles(tmp_path, resumed, steps):
+    _store, result = _turn(tmp_path, steps, resumed=resumed)
+    assert not result.ok and result.bus_action_attempted and result.bus_action_infra
+
+
+@pytest.mark.parametrize("script", SEEN_FORMS)
+def test_every_single_command_seen_in_real_logs_still_settles(tmp_path, script):
+    line = _recorded_form(script)
+    assert run._is_one_agenttalk_call(line) is True
+    _store, result = _turn(tmp_path, [(line, FAIL), (line, OK)], resumed=False)
+    assert result.ok
+
+
+def test_two_replies_in_one_line_leave_the_question_open(tmp_path):
+    """As on main: the failed turn is not taken as an answer, so the loop gives the same question again."""
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    store.send(sender="alpha", recipient="beta", kind="question", body="19 * 21?", meta={"request_id": "q-1"})
+    stream = [json.dumps(e) for e in [{"type": "turn.started"}, _command(TWO_REPLIES, *REFUSED),
+                                      _command(TWO_REPLIES, *OK), {"type": "turn.completed"}]]  # fmt: skip
+    real = run.make_drive(
+        store, "beta", "codex", session.SessionState(cli="codex", codex_thread_id="old"), ["codex"],
+        spawn=lambda _argv, _stdin: list(stream), clock=lambda: 0.0, render=False,
+    )  # fmt: skip
+    seen: list[str] = []
+
+    def drive(record: dict) -> loop.DriveOutcome:
+        seen.append(record["id"])
+        return real(record)
+
+    turns = loop.run_loop(store, "beta", drive, clock=lambda: 0.0, sleep=lambda _d: None, max_polls=3)
+    assert turns == 0 and len(seen) >= 2 and len(set(seen)) == 1
 
 
 # --- a checked agent: its message log decides first, as before ---------------------------------------------------
@@ -181,7 +254,7 @@ def _checked(tmp_path: Path, *, lands: bool):
         draft.write_text(ANSWER, encoding="utf-8")
         fallback = ["reply", "--from", "beta", "--to-request", "q-1", "--file", str(draft)]
         args = list(owed["argv"][3:]) if owed else fallback
-        line = "agenttalk " + " ".join(args)
+        line = _recorded_form(CALL + " ".join("'" + arg.replace("'", "''") + "'" for arg in args))
         if lands:
             assert _cli(tmp_path, args) == 0
         events = [_command(line, *FAIL), _command(line, *OK)]
@@ -215,8 +288,15 @@ def test_a_checked_agent_whose_settled_line_left_nothing_in_the_log_is_not_count
         pytest.param([(VARIABLE, OK), (VARIABLE, FAIL)], False, id="failure-after-success"),
         pytest.param([(CHECK, HOLD), (CHECK, GO)], False, id="check-stays-failed"),
         pytest.param([(VARIABLE, MISSING), (VARIABLE, OK)], False, id="setup-hold-stays"),
-        pytest.param([(PARTS, FAIL), (PARTS, OK)], True, id="same-parts"),
+        pytest.param([(PARTS, FAIL), (PARTS, OK)], False, id="same-parts"),
         pytest.param([(PARTS, FAIL), (OTHER_PARTS, OK)], False, id="parts-that-only-read-the-same-joined"),
+        pytest.param([(TWO_REPLIES, REFUSED), (TWO_REPLIES, OK)], False, id="two-replies-first-refused"),
+        pytest.param([(NOTE_AND_CHECK, HOLD_IN_LINE), (NOTE_AND_CHECK, OK)], False, id="note-and-check"),
+        pytest.param([(BARE, FAIL), (BARE, OK)], False, id="cannot-tell-bare"),
+        pytest.param([(SEEN_FORMS[0], FAIL), (SEEN_FORMS[0], OK)], False, id="unwrapped-real-form"),
+        pytest.param(
+            [(_recorded_form(SEEN_FORMS[0]), FAIL), (_recorded_form(SEEN_FORMS[0]), OK)], True, id="real-form-recorded"
+        ),
     ],
 )
 def test_a_cadence_turn_settles_the_same_way(tmp_path, steps, clean):

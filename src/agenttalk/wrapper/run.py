@@ -1459,18 +1459,24 @@ def classify_bus_execution(
     }
 
 
-def _note_bus_failure(failed: list, tool: object, bus: dict, exit_code: int | None) -> dict | None:
+def _note_bus_failure(failed: list, tool: object, bus: dict, exit_code: int | None, raw: object) -> dict | None:
     """#1282: keep this turn's failed bus command lines and return the latest one still unsettled, or None.
 
     The same sending line (send, reply, escalate), letter by letter, run again later in the turn with exit status 0
     settles its earlier failures, whatever it holds (a variable, a file). A failed check is a safety answer and is never
-    settled; a setup hold (config_blocked) never comes here. A command given as a list of parts is compared part by
-    part: joined, a file named "a --to other" would read like another command. The list lives only as long as the
-    caller's turn: never saved or shown."""
+    settled; a setup hold (config_blocked) never comes here. Only a line that _is_one_agenttalk_call says is one single
+    command settles: PowerShell reports only how the last command of a line ended, so a refused first command could
+    hide behind a second one that worked, and a line it cannot judge (None) is treated the same way. A command given as
+    a list of parts is kept part by part: joined, a file named "a --to other" would read like another command. The list
+    lives only as long as the caller's turn: never saved or shown."""
     line = tuple(str(part) for part in tool) if isinstance(tool, (list, tuple)) else _command_text(tool)
     if bus["kind"] in (BUS_KIND_SEMANTIC_FAILURE, BUS_KIND_UNKNOWN_FAILURE):
         failed.append((line, bus))
-    elif exit_code == 0 and _bus_command_verb(tool) in _REQUIRED_BUS_WRITE_VERBS:
+    elif (
+        exit_code == 0
+        and _bus_command_verb(tool) in _REQUIRED_BUS_WRITE_VERBS
+        and _is_one_agenttalk_call(tool, raw) is True
+    ):
         failed[:] = [(seen, failure) for seen, failure in failed if seen != line]
     return failed[-1][1] if failed else None
 
@@ -3338,7 +3344,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                             sig["config_blocked_text"] = bus["summary"]
                         else:
                             sig["bus_failure"] = _note_bus_failure(
-                                failed_lines, ev.tool, bus, _bus_exit_code(ev.exit_code, ev.raw))
+                                failed_lines, ev.tool, bus, _bus_exit_code(ev.exit_code, ev.raw), ev.raw)
                             sig["bus_refusal"] = (sig["bus_failure"] or {}).get("refusal")
                             kinds = {failure["kind"] for _, failure in failed_lines}
                             sig["bus_action_rejected"] = BUS_KIND_SEMANTIC_FAILURE in kinds
@@ -3956,7 +3962,7 @@ def make_cadence_drive(store, agent: str, cli: str, session_state, base_argv: li
                             sig["config_blocked_text"] = bus["summary"]
                         else:
                             sig["bus_failure"] = _note_bus_failure(
-                                failed_lines, ev.tool, bus, _bus_exit_code(ev.exit_code, ev.raw))
+                                failed_lines, ev.tool, bus, _bus_exit_code(ev.exit_code, ev.raw), ev.raw)
                         setup_failure = classify_setup_execution(
                             ev.tool, ev.text, ev.exit_code, ev.raw)
                         if setup_failure is not None:
