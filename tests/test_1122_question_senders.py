@@ -1560,7 +1560,8 @@ def test_with_two_operator_questions_the_operator_chooses_one_by_its_message_id(
     assert relay_answer(bus, capsys, "--to-id", ids[chosen]) == (0, [chosen], "")
     assert pending_askers(bus) == [other]
     code, sent, said = relay_answer(bus, capsys, "--to-id", ids[chosen])  # a repeat must not reach the other asker
-    assert (code, sent) == (2, []) and "is not pending" in said
+    # batch 4 (#1193): a question already answered is refused with its own line, "nothing was sent"
+    assert (code, sent) == (2, []) and ("is not pending" in said or "already answered; nothing was sent" in said)
     assert relay_answer(bus, capsys) == several(**{chosen: "nothing pending", other: ids[other]})
     assert relay_answer(bus, capsys, "--to-id", ids[other]) == (0, [other], "")
 
@@ -1597,9 +1598,8 @@ def test_the_message_id_names_the_question_being_answered(tmp_path, capsys, answ
         ask_the_operator(bus, sender, "carol")
     new = newest_question(bus, "alice")
     if answered:
-        assert relay_answer(bus, capsys, "--to-id", old) == (2, [], (
-            "agenttalk relay operator-answer: the question changed; answer the current question by its message "
-            "id.\n"))
+        assert relay_answer(bus, capsys, "--to-id", old) == (2, [], (  # batch 4 (#1193): its own line
+            f"agenttalk relay operator-answer: question {old} was already answered; nothing was sent.\n"))
     else:
         assert relay_answer(bus, capsys, "--to-id", old) == (0, ["alice"], "")
         assert bus.valid_messages()[-1].meta["in_reply_to"] == old
