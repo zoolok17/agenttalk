@@ -473,7 +473,7 @@ def _operator_question_answered(group: list[Message], question: Message, asker: 
     """A final answer from ``actor`` to ``asker`` after ``question``, linked to it or to no message."""
     return any(
         m.id > question.id and m.kind in ("message", "note", "task-response", "review-result", "proposal-response")
-        and _classify_event("question", m, asker, actor, actor) == ("terminal", None)
+        and _classify_event(question.kind, m, asker, actor, actor) == ("terminal", None)
         and ((m.meta or {}).get("in_reply_to") in (None, question.id))
         for m in group
     )
