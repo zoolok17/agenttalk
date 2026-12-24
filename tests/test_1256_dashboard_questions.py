@@ -470,6 +470,8 @@ attentionData={items:[att('q2')]};
 second=el('div'); answerDraftNotice(second,'esc-shared','q2');
 if(!contains(second,EARLIER) || !contains(second,'half typed')) throw Error('closed draft not offered');
 find(second,'Discard earlier draft').handlers.click();
+second=el('div'); answerDraftNotice(second,'esc-shared','q2');
+find(second,'Discard the text').handlers.click();
 if('q1' in answerComposerState) throw Error('discard kept the closed draft');
 leadChatData={pending_decisions:[]}; view=el('div'); answerOrphans(view,[]);
 if(!contains(view,EARLIER) || !contains(view,'from the chat')) throw Error('closed draft without a card not offered');
@@ -528,6 +530,53 @@ if(!offered().every(Boolean)) throw Error('closed draft not offered with both fe
 leadChatData={pending_decisions:[],error:'lead_unavailable'};
 if(!offered().every(Boolean)) throw Error('an offline lead made the lead chat feed unknown');
 """.replace("ATTENTION", attention).replace("LEAD_CHAT", lead_chat)
+    )
+    env = {"SystemRoot": os.environ.get("SystemRoot", "C:\\Windows")}
+    result = subprocess.run([node, "-e", script], capture_output=True, text=True, env=env, check=False)
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("where", ["later-card", "loose-card"])
+def test_a_draft_missing_from_both_lists_is_shown_and_discarding_it_is_asked_once_more(where):
+    """A card missing from both lists is no proof that its question is closed (the card was put off, another agent
+    became the operator's contact). The text stays shown for copying; the first Discard only asks again, Keep it
+    keeps the text, and only the second answer discards it."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is needed to exercise the isolated composer")
+    source = (Path(__file__).parents[1] / "src/agenttalk/web_static/console.js").read_text(encoding="utf-8")
+    helpers = source[source.index("  function answerDraftNotice(") : source.index("  function answerQueueError(")]
+    script = (
+        """
+var answerComposerState={q1:'half typed'}, answerDraftRequests={q1:'esc-shared'}, answerErrors={}, answerPrompts={},
+    intentsData=null, attentionData={items:[]}, leadChatData={pending_decisions:[]};
+function el(tag,cls,text){return {tag:tag,text:text,children:[],handlers:{},
+  appendChild:function(x){this.children.push(x);}};}
+function on(node,event,fn){node.handlers[event]=fn;} function isArray(x){return Array.isArray(x);}
+function renderActiveView(){}
+function contains(n,text){return !!(n.text && n.text.includes(text)) ||
+  n.children.some(function(x){return contains(x,text);});}
+function find(n,text){if(n.tag==='button' && n.text===text)return n;
+  for(var x of n.children){var y=find(x,text); if(y)return y;} return null;}
+"""
+        + helpers
+        + """
+function shown(){var b=el('div'); if(WHERE==='later-card') answerDraftNotice(b,'esc-shared','q2');
+  else answerOrphans(b,[]); return b;}
+var box=shown();
+if(!contains(box,'half typed')) throw Error('text not shown for copying');
+find(box,'Discard earlier draft').handlers.click();
+if(answerComposerState.q1!=='half typed') throw Error('one click discarded the text');
+box=shown();
+if(!contains(box,'This question may still be open. Discard the text?')) throw Error('not asked once more');
+if(!contains(box,'half typed')) throw Error('text hidden while asking');
+find(box,'Keep it').handlers.click();
+box=shown();
+if(answerComposerState.q1!=='half typed' || contains(box,'Discard the text?')) throw Error('keep did not keep');
+find(box,'Discard earlier draft').handlers.click();
+find(shown(),'Discard the text').handlers.click();
+if('q1' in answerComposerState || 'q1' in answerDraftRequests) throw Error('second answer kept the text');
+""".replace("WHERE", repr(where))
     )
     env = {"SystemRoot": os.environ.get("SystemRoot", "C:\\Windows")}
     result = subprocess.run([node, "-e", script], capture_output=True, text=True, env=env, check=False)

@@ -308,8 +308,7 @@ def _attention(bus, capsys) -> dict:
 @pytest.mark.parametrize("numbered", [False, True], ids=["by-request", "by-message-id"])
 def test_a_marked_opener_of_another_kind_has_a_card_and_takes_its_answer(bus, capsys, kind, numbered):
     """A proposal or review request marked needs_operator (typed by hand; agenttalk writes questions) is an operator
-    question as on master: it has a card, the answer command takes it and links the answer to that message, and the
-    card and the pending count go away together."""
+    question as on master: it has a card, and a plain relay answer leaves it open until its typed answer arrives."""
     root = str(bus.root)
     send = ["send", "--from", "worker", "--to", "liaison", "--kind", kind, "--meta", "needs_operator=true", "-m", "Go?"]
     assert cli.main(["--root", root, *send, "--quiet"]) == 0
@@ -331,6 +330,17 @@ def test_a_marked_opener_of_another_kind_has_a_card_and_takes_its_answer(bus, ca
     answer = bus.valid_messages()[-1]
     assert answer.meta["operator_answer"] == "true" and answer.meta["in_reply_to"] == opener.id
 
+    assert _attention(bus, capsys)["operator_questions_pending"] == 1
+    assert [r["question_id"] for r in web._web_needs_operator(bus, "liaison")] == [opener.id]
+    response_kind = "proposal-response" if kind == "proposal" else "review-result"
+    response_status = "accepted" if kind == "proposal" else "approved"
+    bus.send(
+        sender="liaison",
+        recipient="worker",
+        kind=response_kind,
+        body="yes",
+        meta={"request_id": rid, "in_reply_to": opener.id, "status": response_status},
+    )
     assert "operator_questions_pending" not in _attention(bus, capsys)
     assert not pending(bus) and not web._web_needs_operator(bus, "liaison")
     rows = threads.derive_threads(bus.valid_messages(), agent="liaison", cursor="", closed_rids=set())
@@ -429,3 +439,77 @@ def test_a_review_result_by_number_after_the_needs_info_reply_goes_out(bus, caps
     assert sent == 0, capsys.readouterr().err
     assert bus.valid_messages()[-1].kind == "review-result"
     assert bus.valid_messages()[-1].meta["in_reply_to"] == more.id
+
+
+def _op_state(store, agent, rid):
+    rows = threads.derive_threads(store.valid_messages(), agent=agent, cursor="", closed_rids=set())
+    return next(t for t in rows if t.request_id == rid).operator_state
+
+
+@pytest.mark.parametrize("first_answered", [False, True], ids=["nobody-answered", "first-answered"])
+def test_a_marked_task_to_two_people_is_answered_only_for_the_one_who_answered_their_own_copy(tmp_path, first_answered):
+    store = Store(tmp_path)
+    store.init(["lead", "a", "b"])
+    copies = {
+        who: store.send(
+            sender="lead",
+            recipient=who,
+            kind="task",
+            body="Decide",
+            meta={"request_id": "t-1", "broadcast_id": "bc-1", "needs_operator": "true"},
+        )
+        for who in ("a", "b")
+    }
+    if first_answered:
+        store.send(
+            sender="a",
+            recipient="lead",
+            kind="task-response",
+            body="done",
+            meta={"request_id": "t-1", "status": "done", "in_reply_to": copies["a"].id},
+        )
+    assert _op_state(store, "a", "t-1") == ("answered" if first_answered else "pending")
+    assert _op_state(store, "b", "t-1") == "pending"  # as on main: nobody answered b's own copy
+
+
+@pytest.mark.parametrize(
+    ("link", "expected"),
+    [("later-question", "pending"), ("own-copy", "answered"), ("no-link", "answered")],
+)
+def test_a_final_answer_linked_to_a_later_question_does_not_answer_this_persons_task_copy(tmp_path, link, expected):
+    """The final task answer closes the task, but it answers the operator question it names: an answer linked to a
+    later marked question leaves this person's own marked task copy waiting, as for a single recipient on main."""
+    store = Store(tmp_path)
+    store.init(["lead", "a", "b"])
+    copies = {
+        who: store.send(
+            sender="lead",
+            recipient=who,
+            kind="task",
+            body="Decide",
+            meta={"request_id": "t-1", "broadcast_id": "bc-1", "needs_operator": "true"},
+        )
+        for who in ("a", "b")
+    }
+    later = store.send(
+        sender="lead",
+        recipient="b",
+        kind="question",
+        body="And this?",
+        meta={"request_id": "t-1", "needs_operator": "true"},
+    )
+    meta = {"request_id": "t-1", "status": "done"}
+    if link != "no-link":
+        meta["in_reply_to"] = later.id if link == "later-question" else copies["b"].id
+    store.send(sender="b", recipient="lead", kind="task-response", body="done", meta=meta)
+    assert _op_state(store, "b", "t-1") == expected
+    assert _op_state(store, "a", "t-1") == "pending"  # nobody answered a's own copy
+
+
+def test_a_marked_proposal_sent_to_oneself_waits_as_on_main(tmp_path):
+    store = Store(tmp_path)
+    store.init(["lead", "a"])
+    store.send(
+        sender="a", recipient="a", kind="proposal", body="Plan", meta={"request_id": "p-1", "needs_operator": "true"}
+    )
+    assert _op_state(store, "a", "p-1") == "pending"

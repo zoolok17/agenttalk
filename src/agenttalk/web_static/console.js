@@ -983,6 +983,7 @@
     answerDraftRequests = {};
     answerPrompts = {};
     answerErrors = {};
+    answerDiscardAsked = {};
     leadChatComposerState.body = '';
   }
   function applyProjectSelection(projectId, historyMode) {
@@ -2532,14 +2533,7 @@
           !answerQuestionOpen(oldId)) {
         if (answerErrors[oldId]) box.appendChild(el('div', 'tc-attn-detail', answerErrors[oldId]));
         box.appendChild(el('div', 'tc-attn-detail', 'Written for an earlier question (copy or discard): ' + answerComposerState[oldId]));
-        var discard = el('button', 'tc-btn', 'Discard earlier draft');
-        on(discard, 'click', function () {
-          delete answerComposerState[oldId];
-          delete answerDraftRequests[oldId];
-          delete answerPrompts[oldId];
-          renderActiveView();
-        });
-        box.appendChild(discard);
+        answerDiscardButton(box, oldId);
       }
     });
   }
@@ -2580,15 +2574,32 @@
       if (answerPrompts[oldId]) orphan.appendChild(el('div', 'tc-attn-question-text', answerPrompts[oldId]));
       orphan.appendChild(el('div', 'tc-attn-detail', answerComposerState[oldId]));
       if (answerErrors[oldId]) orphan.appendChild(el('div', 'tc-attn-detail', answerErrors[oldId]));
-      var discard = el('button', 'tc-btn', 'Discard earlier draft');
-      on(discard, 'click', function () {
-        delete answerComposerState[oldId]; delete answerDraftRequests[oldId];
-        delete answerPrompts[oldId]; delete answerErrors[oldId];
-        renderActiveView();
-      });
-      orphan.appendChild(discard);
+      answerDiscardButton(orphan, oldId);
       box.appendChild(orphan);
     });
+  }
+
+  // #1256: a card missing from both lists is no proof that its question is closed (the card was put off, another
+  // agent became the operator's contact). The text stays shown for copying, and the first Discard only asks again.
+  var answerDiscardAsked = {};        // question id -> the page asked once more
+  function answerDiscardButton(box, oldId) {
+    if (!answerDiscardAsked[oldId]) {
+      var discard = el('button', 'tc-btn', 'Discard earlier draft');
+      on(discard, 'click', function () { answerDiscardAsked[oldId] = true; renderActiveView(); });
+      box.appendChild(discard);
+      return;
+    }
+    box.appendChild(el('div', 'tc-attn-detail', 'This question may still be open. Discard the text?'));
+    var yes = el('button', 'tc-btn', 'Discard the text');
+    on(yes, 'click', function () {
+      delete answerComposerState[oldId]; delete answerDraftRequests[oldId];
+      delete answerPrompts[oldId]; delete answerErrors[oldId]; delete answerDiscardAsked[oldId];
+      renderActiveView();
+    });
+    var keep = el('button', 'tc-btn', 'Keep it');
+    on(keep, 'click', function () { delete answerDiscardAsked[oldId]; renderActiveView(); });
+    box.appendChild(yes);
+    box.appendChild(keep);
   }
 
   function answerQueueError(questionId) {

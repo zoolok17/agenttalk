@@ -1577,14 +1577,18 @@ warning: it always counts as needing attention, is never "All quiet" or "not for
 
 **Limits to know**
 
-- A parked message blocks the messages behind it, including `release` and `end`, exactly as the
-  existing retries and the config-blocked park do. Stop the wrapper or skip the message.
+- A parked message does not block a valid `release` or `end` queued behind it: the wrapper stands
+  down without another turn and leaves the parked message unread for its next start (#488). Other
+  messages behind a parked message wait, exactly as the existing retries and the config-blocked
+  park make them wait. To move on sooner, skip the message.
 - The one-shot reviewer launches do not park and behave as before. A seat under a commit-gate
   policy (the policy that enforces replies) parks too, also for a message that owes an answer. The
   turn that met the limit is set back unused, so it does not count against that question's two
   paid turns, but only when nothing came of it: the answer is not in the message log, no answer
   was saved for sending, and no send was seen. A turn that already made a send the wrapper
-  recognised before the limit counts as one of the two paid turns (#1258).
+  recognised before the limit counts as one of the two paid turns (#1258). While another program
+  holds the file that keeps the paid-turn counts, a turn that met the limit cannot be set back and
+  stays counted, as before.
 - Claude only. An overload (HTTP 529), a suspected limit, and a Codex seat that is out of allowance
   cool down instead (see the next section).
 - The notice is not exactly-once: a crash between sending it and recording it can repeat one
