@@ -1662,6 +1662,15 @@ def _held_back(details: dict, components: dict) -> list[dict]:
     return rows
 
 
+def _files_that_stop_an_epoch_check(store: Store) -> list[str]:
+    """Unreadable files and refused reset markers: what makes `check --epoch` stop (#1298)."""
+    try:
+        history, markers = store._epoch_history_and_invalid_barriers()
+    except Exception:  # noqa: BLE001 — the report never changes what the command does
+        return []
+    return [Path(path).name for path in [*(failure[0] for failure in history.raw_scan[1]), *markers]]
+
+
 def _run_compaction(store: Store, cfg: dict, *, keep_count: int,
                     keep_age_days: float, dry_run: bool,
                     now: datetime | None = None) -> dict:
@@ -1689,9 +1698,10 @@ def _run_compaction(store: Store, cfg: dict, *, keep_count: int,
     _, records = store.archive_messages_batched(floor_fn, dry_run=dry_run, exclude=exclude_unreadable)
     keep_floor, capped_by, components = last["floor"], last["capped_by"], last["components"]
     files = components.pop("_failed_files", [])
+    files = sorted(set(files) | set(_files_that_stop_an_epoch_check(store)))
     reason = (f"{len(files)} unreadable or invalid message file(s): "
-              f"{', '.join(pc.line(name) for name in files[:5])}. Run agenttalk doctor, then "
-              "agenttalk prune --invalid --dry-run, then agenttalk prune --invalid.") if files else ""
+              f"{', '.join(pc.line(name) for name in files[:5])}.\n"
+              f"{barrier_advice.damaged_barrier_steps()}") if files else ""  # #1298: the one text for this
     if deferred:
         noun = "conversation" if len(deferred) == 1 else "conversations"
         reason = (f"kept {len(deferred)} {noun} because agenttalk could not read every message. "
@@ -1704,7 +1714,7 @@ def _run_compaction(store: Store, cfg: dict, *, keep_count: int,
             "archived": len(records),
         })
     try:
-        held = _held_back(details, components)
+        held = [] if files else _held_back(details, components)  # #1298: its lines say "nothing to do"
     except Exception:  # noqa: BLE001 — the report never changes what the command did
         held = []
     return {"dry_run": dry_run, "keep_floor": keep_floor, "capped_by": capped_by,
@@ -1755,7 +1765,8 @@ def _maybe_auto_compact(store: Store, *, now_epoch: float) -> None:
                 os.utime(stamp_path)
             except OSError:
                 sys.stderr.write("agenttalk: could not set the automatic cleanup wait; it may retry immediately.\n")
-            sys.stderr.write(f"agenttalk: auto-compacted {len(res['archived'])} message(s); {res['reason']}\n")
+            why = res['reason'].replace("\n", " ")  # an automatic warning is one line
+            sys.stderr.write(f"agenttalk: auto-compacted {len(res['archived'])} message(s); {why}\n")
         elif res["archived"]:
             sys.stderr.write(
                 f"agenttalk: auto-compacted {len(res['archived'])} message(s) "

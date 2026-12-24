@@ -283,7 +283,7 @@ for those.
   messages: `python -I -m agenttalk prune --invalid --dry-run` to inspect, then run
   it without `--dry-run` to quarantine. Quarantine is RECOVERABLE
   (restore = move the file back into messages/); never hand-delete
-  message files.
+  message files. First follow the steps `python -I -m agenttalk doctor` shows: a damaged reset marker set aside too early brings old work back.
 
 ## Independence - decide and act within your mandate
 

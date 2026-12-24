@@ -1399,7 +1399,7 @@ Common cases:
   subcommand. Check that Codex has the project sandbox block if it must call
   agenttalk from inside its sandbox.
 - Corrupt or invalid messages. Run `agenttalk prune --invalid --dry-run`, then
-  `agenttalk prune --invalid` if the selection is correct.
+  `agenttalk prune --invalid` if the selection is correct. Before that, follow the steps `agenttalk doctor` shows: a damaged reset marker set aside too early brings old work back.
 - Supervisor disabled. Remove `.agenttalk/supervisor.kill` after you are ready
   for automation to mutate state again.
 

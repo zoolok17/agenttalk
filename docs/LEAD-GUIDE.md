@@ -260,7 +260,7 @@ Go deeper: the `agenttalk.lead` skill (your operational checklist).
 | You went unreachable | You stopped listening while idle. Re-arm a background `wait`; catch up with `sync` + `threads` (nothing was lost). |
 | `wait` exits 6 | Another live process holds your mailbox — one live consumer per mailbox. Stop the duplicate, then re-arm. |
 | A worker restart-loops | `agenttalk dead-letter list` — inspect the quarantined poison message. |
-| `status`/`doctor` report INVALID messages | `agenttalk prune --invalid --dry-run` to inspect, then without `--dry-run` to quarantine (recoverable; never hand-delete). |
+| `status`/`doctor` report INVALID messages | First follow the steps `agenttalk doctor` shows: a damaged reset marker set aside too early brings old work back. Then `agenttalk prune --invalid --dry-run` to inspect, then without `--dry-run` to quarantine (recoverable; never hand-delete). |
 
 ---
 
