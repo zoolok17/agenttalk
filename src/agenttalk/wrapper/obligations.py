@@ -5047,11 +5047,13 @@ class DetectionCommitGate:
             self._append(ledger, "CAPTURED_OPERATION_LANDED", key_digest=permit.key_digest)
             self._write(ledger)
 
-    @staticmethod
-    def cleanup_permit(permit: DispatchPermit) -> None:
+    def cleanup_permit(self, permit: DispatchPermit) -> None:
+        """#1307: the report file goes only when the answer went out. Without proof of that, it stays."""
         try:
-            permit.draft_path.unlink(missing_ok=True)
-        except OSError:
+            admission = self._load(create=False)["obligations"].get(permit.key_digest)
+            if isinstance(admission, dict) and admission.get("terminal_state") == ResolverState.SATISFIED.value:
+                permit.draft_path.unlink(missing_ok=True)
+        except (LedgerUnreadable, OSError):
             pass
 
     def retry_captured_operation(self, permit: DispatchPermit, record: dict) -> bool:
@@ -8012,6 +8014,14 @@ class DetectionCommitGate:
         failures = current_failures
         if not failures:
             return None
+        # #1307: name the report files of every try that are still there and not empty, never their text.
+        kept = [
+            str(tried["draft_path"])
+            for row in failures
+            for tried in ledger["obligations"].get(row.get("key_digest"), {}).get("reservations", {}).values()
+            if os.path.isfile(tried.get("draft_path", "")) and os.path.getsize(tried["draft_path"])
+        ]
+        failures = [dict(row, kept_reports=kept) if row.get("state") == "delivery_failed" else row for row in failures]
         admissions: list[tuple[ObligationKey, dict]] = []
         for admission in ledger["obligations"].values():
             if not isinstance(admission, dict):
