@@ -12774,6 +12774,7 @@ __AGENTTALK_PREAMBLE__
 param([switch]$Once, [switch]$DryRun, [switch]$Quiet)
 __AGENTTALK_RUNTIME_GUARD__
 $ErrorActionPreference = 'Stop'
+Remove-Item Env:AGENTTALK_TURN_STORE -ErrorAction SilentlyContinue
 # -Quiet => silence EVERY Write-Warning in this run, including the ones inside the
 # helper functions (Seed-CodexHome / Preflight / Launch) on the relaunch path.
 # PowerShell preference variables are inherited by called functions, so setting it

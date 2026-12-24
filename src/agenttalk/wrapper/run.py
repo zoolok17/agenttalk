@@ -1325,6 +1325,8 @@ def classify_setup_execution(
 # with the command's failed status (below) and at the very start of its real output, never in the summary built from
 # them, whose fields the output can imitate. Any other failure, a full disk for example, may be the store's fault.
 _CLI_REFUSALS = (
+    ("wrong_acting_name", re.compile(
+        r"agenttalk: --from names .+, but this turn is running as .+; use --from .+ instead")),
     ("unknown_request", re.compile(r"agenttalk reply: --to-request .+?: no validated message addressed to \S+ ")),
     ("unknown_recipient", re.compile(r"agenttalk: [a-z ]+ agent '[^']*' is not in the project roster \[")),
     ("empty_body", re.compile(r"agenttalk (?:reply|send|escalate): empty body \(use -m TEXT")),

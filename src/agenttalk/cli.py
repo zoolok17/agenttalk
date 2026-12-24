@@ -117,6 +117,9 @@ def _guard_turn_identity(args: argparse.Namespace) -> None:
     cmd = getattr(args, "cmd", None)
     if not isinstance(cmd, str):
         cmd = None
+    if getattr(args, "hook", False) and (cmd == "heartbeat" or
+            (cmd == "checkpoint" and getattr(args, "checkpoint_mode", None) == "save")):
+        return
     read_only_relay = cmd == "relay" and getattr(args, "relay_cmd", None) == "waiting"
     acting_for = (cmd in {"recv", "drain", "wait", "ack", "heartbeat"}
                   or (cmd == "lead-routine" and getattr(args, "lr_cmd", None) == "complete")
