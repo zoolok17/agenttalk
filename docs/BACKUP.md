@@ -105,7 +105,8 @@ will be able to pick a specific one or default to the latest.
   A link that cannot be read, for example because you may not read what it
   points to, is refused and named too: check that you may read the link and
   what it points to, then run the backup again.
-  Links named like excluded lock or guard files are ignored.
+  Symbolic links named like excluded lock or guard files are ignored; a broken
+  junction named like one, for example `x.lock`, is still refused.
   A Windows junction (the folder link Windows makes without administrator
   rights) is not refused: the backup follows it and copies what it holds, like
   a normal folder. A junction whose folder is gone, for example on a disk that
