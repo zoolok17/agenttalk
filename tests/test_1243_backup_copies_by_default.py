@@ -12,6 +12,7 @@ import hashlib
 import os
 import stat
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -300,8 +301,12 @@ def test_a_messages_symlink_to_a_folder_in_other_case_copies_everything(
     assert (staging / "MESSAGES" / MESSAGE_NAME).read_bytes() == b'{"before": true}'
 
 
-def _messages_path_lstat_says(monkeypatch: pytest.MonkeyPatch, messages: Path, fake: os.stat_result) -> None:
-    """Make os.lstat give `fake` for exactly the store's messages path; every other path gets the real answer."""
+def _messages_path_lstat_says(monkeypatch: pytest.MonkeyPatch, messages: Path, fake: SimpleNamespace) -> None:
+    """Make os.lstat give `fake` for exactly the store's messages path; every other path gets the real answer.
+
+    `fake` is a stand-in with only the fields the backup reads from that answer (store._is_plain_folder: st_mode, and
+    st_file_attributes where Windows has it). os.stat_result itself would not do: Linux refuses its
+    st_file_attributes field, and the test file would not even load there."""
     real_lstat = os.lstat
 
     def lstat(path, *a, **kw):
@@ -315,15 +320,13 @@ def _messages_path_lstat_says(monkeypatch: pytest.MonkeyPatch, messages: Path, f
 @pytest.mark.parametrize(
     "fake",
     [
-        os.stat_result((stat.S_IFLNK | 0o777, 0, 0, 1, 0, 0, 0, 0, 0, 0)),  # a symlink
-        os.stat_result(
-            (stat.S_IFDIR | 0o755, 0, 0, 1, 0, 0, 0, 0, 0, 0), {"st_file_attributes": 0x400}
-        ),  # a Windows junction: a folder that is a reparse point
+        SimpleNamespace(st_mode=stat.S_IFLNK | 0o777),  # a symlink, as POSIX reports it (no st_file_attributes)
+        SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_file_attributes=0x400),  # a junction: a reparse-point folder
     ],
     ids=["symlink", "junction"],
 )
 def test_a_messages_path_that_is_not_a_real_folder_copies_everything(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: os.stat_result
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: SimpleNamespace
 ) -> None:
     """The same decision on any disk: only MESSAGES/ really exists (on Windows messages reaches it), and os.lstat is
     made to answer for exactly the path <store>/messages that it is a symlink or a junction, as it would on a disk
