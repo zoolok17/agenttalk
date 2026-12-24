@@ -6,6 +6,7 @@ import shlex
 import pytest
 
 from test_1256_reply_anchor_turns import CHECKED, RID, Model, _answers, _cli, _run, _shown, _store
+from agenttalk import reply_transport, threads
 from agenttalk.wrapper import loop
 from agenttalk.wrapper.prompt import assemble_turn_prompt
 
@@ -121,6 +122,15 @@ def test_the_printed_task_reply_and_a_draft_deliver_each_report_once(
     wrap()
 
     arrived = [m.body.strip() for m in store.valid_messages() if m.sender == "liaison" and m.kind == "task-response"]
-    # A report sent without a status leaves the task open, so a draft that says something else is still a report.
-    assert arrived == ([report, other] if status == "left_out" and draft == "other" else [report])
+    task_thread = next(t for t in threads.derive_threads(store.valid_messages(), agent="liaison", cursor="")
+                       if t.request_id == RID)
+    assert task_thread.state == ("owed-inbound" if status == "left_out" and draft == "none" else "closed")
+    expected = [report]
+    if status == "left_out" and draft != "none":
+        expected.append(report if draft == "same" else other)
+    assert arrived == expected
+    draft_path = reply_transport.reply_draft_path(store, "liaison", task.id)
+    if status == "as_printed" and draft == "other":
+        assert draft_path.read_text(encoding="utf-8").strip() == other
+        assert reply_transport.superseded_sidecar_path(draft_path).exists()
     assert store.cursor("liaison") >= task.id
