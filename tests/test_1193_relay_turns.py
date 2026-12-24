@@ -241,12 +241,12 @@ def test_a_question_the_relay_refuses_keeps_the_ordinary_reply_and_is_handled_on
 
 def test_an_operator_question_to_a_seat_that_is_not_the_contact_keeps_the_ordinary_reply(tmp_path: Path) -> None:
     store = _store(tmp_path)
-    _operator_question(store, to="other")
+    question = _operator_question(store, to="other")
     model = Model(store)
     _run(store, model, agent="other")
     assert len(model.prompts) == 1
     assert BLOCK not in model.prompts[0] and SETTLED not in model.prompts[0]
-    assert "agenttalk reply --from other --to-request esc-1 -m 'your answer here'" in model.prompts[0]
+    assert f"agenttalk reply --from other --to-id {question.id} -m 'your answer here'" in model.prompts[0]
 
 
 def test_the_turn_text_outside_the_relay_block_is_the_ordinary_one(tmp_path: Path) -> None:

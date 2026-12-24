@@ -198,14 +198,14 @@ def test_each_turn_answers_its_own_question_when_both_arrive(tmp_path: Path, che
     assert _open(store) == []
 
 
-def test_one_question_keeps_the_reply_by_request_number(tmp_path: Path) -> None:
+def test_one_question_uses_its_message_id(tmp_path: Path) -> None:
     store = _store(tmp_path)
     q1 = _ask(store, "Which colour?")
     model = Model(store)
 
     _run(store, model, checked=False)
 
-    assert f"--to-request {RID}" in _shown(model.prompts[0])
+    assert f"--to-id {q1.id}" in _shown(model.prompts[0])
     assert _answers(store) == {q1.id: ["blue"]} and _open(store) == []
 
 
