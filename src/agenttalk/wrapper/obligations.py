@@ -7796,7 +7796,7 @@ class DetectionCommitGate:
         """Read the mutable inputs strictly: damage must never waive a failure."""
         try:
             contact = self.store.operator_facing() or self.store.sole_lead()
-            if contact is None:
+            if contact != self.agent:
                 return None
             path = self.store.state_dir / f"{self.agent}.threadstate.json"
             try:

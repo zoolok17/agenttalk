@@ -6,7 +6,13 @@ import pytest
 
 from agenttalk.wrapper import loop
 from agenttalk.wrapper.obligations import ResolverState
-from test_owed_action_detection import _gate, _ledger, _question, _record, _store
+from test_owed_action_detection import _gate, _ledger, _question, _record, _store as _raw_store
+
+
+def _store(tmp_path):
+    store = _raw_store(tmp_path)
+    store.set_operator_facing("beta")
+    return store
 
 
 def _failed(store, gate, rid):
@@ -36,7 +42,7 @@ def test_operator_question_is_set_aside_without_increasing_breaker(tmp_path):
 
 @pytest.mark.parametrize("meta", [{}, {"dead_letter": "true"}, {"escalation_required": "true"}])
 def test_non_operator_or_mandatory_escalation_still_counts(tmp_path, meta):
-    store = _store(tmp_path)
+    store = _raw_store(tmp_path)
     _question(store, needs_operator="true", **meta) if meta else _question(store)
     gate = _gate(store)
     _failed(store, gate, "q-1")
@@ -87,6 +93,7 @@ def test_closed_state_damaged_after_early_read_counts_at_commit(tmp_path, monkey
 
     def changed(*args):
         pending = original(*args)
+        assert pending
         (store.state_dir / "beta.threadstate.json").write_text("{", encoding="utf-8")
         return pending
 
@@ -104,6 +111,7 @@ def test_contact_changed_after_early_read_counts_at_commit(tmp_path, monkeypatch
 
     def changed(*args):
         pending = original(*args)
+        assert pending
         config = store.load_config()
         config["operator_facing"] = "gamma"
         store._write_config(config)
@@ -126,6 +134,7 @@ def test_contact_unreadable_after_early_read_counts_at_commit(tmp_path, monkeypa
 
     def changed(*args):
         pending = original(*args)
+        assert pending
         monkeypatch.setattr(store, "operator_facing", unreadable)
         return pending
 
@@ -168,7 +177,7 @@ def test_contact_lock_unavailable_counts_as_on_master(tmp_path, monkeypatch):
     ],
 )
 def test_ordinary_question_does_not_take_operator_config_lock(tmp_path, monkeypatch, meta):
-    store = _store(tmp_path)
+    store = _raw_store(tmp_path)
     _question(store, **meta)
     gate = _gate(store)
     record = _record(store)
@@ -198,6 +207,7 @@ def test_manual_close_written_after_early_read_counts_if_not_finalized(tmp_path,
 
     def changed(*args):
         pending = original(*args)
+        assert pending
         store._write_threadstate("beta", {"q-1": {"closed": True}})
         return pending
 
@@ -290,8 +300,28 @@ def test_three_operator_waits_do_not_trip_and_later_answer_arrives(tmp_path):
     assert answer.ok
 
 
+@pytest.mark.parametrize("contact_moved", [False, True], ids=["non-contact", "contact-moved"])
+def test_operator_questions_at_non_contact_still_trip_and_warn(tmp_path, contact_moved):
+    store = _raw_store(tmp_path)
+    if contact_moved:
+        store.set_operator_facing("beta")
+    for index in range(3):
+        _question(store, f"q-{index}", needs_operator="true")
+    if contact_moved:
+        store.set_operator_facing("lead")
+    gate = _gate(store)
+    for index in range(3):
+        result, _ = _failed(store, gate, f"q-{index}")
+        assert result.reason == "no answer"
+    breaker = _ledger(gate)["breakers"]["beta"]
+    assert breaker["owed_action_cap_exhaustions_consecutive"] == 3
+    assert breaker["tripped"] is True
+    warning = _record(store, agent="lead")
+    assert warning["meta"]["compliance_breaker_agent"] == "beta"
+
+
 def test_breaker_alert_waits_without_stopping_receiving_seat(tmp_path):
-    store = _store(tmp_path)
+    store = _raw_store(tmp_path)
     for index in range(3):
         _question(store, f"q-{index}")
     beta = _gate(store)
