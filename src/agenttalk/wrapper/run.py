@@ -1362,8 +1362,10 @@ def _is_one_command(command: object) -> bool:
     """Whether the line holds one single command, as far as its text shows without a parser. In doubt: no."""
     script = _powershell_script(command)
     line = (_command_text(command) if script is None else script).strip().removeprefix("& ")
-    if script is not None:  # curly quotes end a PowerShell string too, and a comment can hold a lone quote
-        line = ";" if re.search("[#\u2018-\u201f]", line) else _QUOTED_TEXT.sub("q", line).replace("{", ";")
+    if script is not None:  # curly quotes end a PowerShell string too; after --% PowerShell reads no quotes
+        blanked = _QUOTED_TEXT.sub("q", line)  # a quote or a comment sign left over: not read as PowerShell reads it
+        doubt = re.search("[\u2018-\u201f]|--%", line) or re.search("[{#\"']", blanked)
+        line = ";" if doubt else blanked
     return not re.search(r"[;|&<>`\r\n]|\$\(", line)
 
 

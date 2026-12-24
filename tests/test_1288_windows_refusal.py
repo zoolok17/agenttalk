@@ -209,6 +209,7 @@ REPLY = CALL + "reply --from beta --to-request q1 -m x"
     CALL + 'send --from beta --to $target -m $body',
     CALL + "send --from beta --to alpha --file 'a;b.md'",
     CALL + "send --from beta --to alpha -m 'a && b || c {d}'",
+    CALL + "send --from beta --to alpha -m 'see #1'",
 ])
 def test_one_command(script):
     assert run._is_one_command(_recorded_form(script)) is True
@@ -224,7 +225,6 @@ def test_one_command(script):
     "foreach ($t in 'alpha','other') { agenttalk send --from beta --to $t -m x }",
     "$body=@'\nx\n'@\n" + CALL + "send --from beta --to alpha -m $body",
     CALL + "send --from beta --to alpha -m @'\nit's\n'@",
-    CALL + "send --from beta --to alpha -m 'see #1'",
 ])
 def test_not_surely_one_command(script):
     assert run._is_one_command(_recorded_form(script)) is False
@@ -240,3 +240,32 @@ def test_not_surely_one_command(script):
 ])
 def test_one_command_outside_the_recorded_windows_form(command, one):
     assert run._is_one_command(command) is one
+
+
+SIGN = CALL + "reply --from beta --to-request q1 -m "
+
+
+@pytest.mark.parametrize("script,one", [
+    ("& $env:PY -m agenttalk reply --subject 'fix for #1282' --file a.md", True),
+    ("agenttalk reply -m 'a' # don't; agenttalk reply -m 'b'", False),
+    ("agenttalk reply -m 'a' # x\nagenttalk reply -m 'b'", False),
+    ("agenttalk reply -m \"#1 it's; ok\" --to-id 5", True),
+    ("agenttalk reply -m 'it''s #1' --to-id 5", True),
+    ("agenttalk reply -m \"a `\" # b\" ; agenttalk reply -m 'c'", False),
+    (SIGN + "'x' # it's", False),
+    (SIGN + "'x' # ; " + SEND, False),
+    (SIGN + '"a `" #1"', False),
+])
+def test_number_sign_inside_and_outside_quoted_text(script, one):
+    assert run._is_one_command(_recorded_form(script)) is one
+
+
+# Each of these runs two commands in PowerShell 7, checked once with a stand-in program.
+@pytest.mark.parametrize("script", [
+    SIGN + '"\'`n"; ' + SEND.replace("-m x", "-m 'y'"),
+    SIGN + '"\'$(1)"; ' + SEND.replace("-m x", "-m 'y'"),
+    SIGN + "x --% '\n" + SEND.replace("-m x", "-m 'y'"),
+    SIGN + "x --% '\n" + SEND + " --% '",
+])
+def test_two_commands_hidden_from_the_quoted_text(script):
+    assert run._is_one_command(_recorded_form(script)) is False
