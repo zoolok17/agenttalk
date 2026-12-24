@@ -419,7 +419,8 @@ def _resolve_plan_semantics(store: Store, actor: str, record: dict) -> dict:
         meta_shape = "broadcast_question" if bus_kind == "question" else "broadcast"
     elif kind == "answer_escalation":
         rid = payload.get("to_request") or ""
-        resolved = th.resolve_operator_answer_target(store, actor, rid)
+        # the card's question names its asker too, when several agents asked under one number (#1122 with #1256)
+        resolved = th.resolve_operator_answer_target(store, actor, rid, to_id=payload.get("question_id"))
         if not resolved.ok:
             raise IntentDenied(
                 resolved.denial_code or "operator_answer_denied",

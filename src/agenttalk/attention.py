@@ -700,8 +700,9 @@ def operator_question_rows(store, messages, for_agent, now, *, prompt=None):
              "subject": q.subject, "original_recipient": q.recipient,
              "sender": q.sender, "age_seconds": t.age_seconds, "meta": q.meta or {},
              **({"prompt_excerpt": prompt(q.body or "")} if prompt else {})}
-            for t in rows
-            for q in th._open_operator_questions(groups.get(t.request_id, []), t.opener_recipient)]
+            for t in rows  # each asker row lists its own questions (#1122)
+            for q in th._open_operator_questions(th.asker_part(groups.get(t.request_id, []), t.opener_sender),
+                                                 t.opener_recipient)]
 
 
 def needs_operator_items(pending: list[dict]) -> list[dict]:

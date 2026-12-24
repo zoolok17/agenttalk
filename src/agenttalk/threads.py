@@ -411,7 +411,8 @@ def resolve_operator_answer_target(store, actor: str, request_id: str, *, to_id:
 
     Several seats may ask under one request_id (#1122). Once a second seat has asked the operator, the request id
     alone is refused, also when one question is left: a repeated command would give that seat the first one's answer.
-    ``to_id`` (the asker's latest question) or ``asker`` names whom to answer.
+    ``to_id`` (one of the asker's open questions, which the answer is linked to, #1256) or ``asker`` names whom to
+    answer.
     """
     if messages is None:
         for wait in (0.05, 0.05, 0):  # a file that is in use can often be read a moment later
@@ -440,17 +441,13 @@ def resolve_operator_answer_target(store, actor: str, request_id: str, *, to_id:
                 f"message {to_id!r} is not from an asker of request id {request_id!r}"))
     results = [(t, _operator_answer_for_row(store, actor, messages, t, legacy=legacy)) for t in rows]
     pending = {t.opener_sender: r for t, r in results if r.ok}
-    latest = {t.opener_sender: _operator_opener_for(messages[::-1], t).id for t, r in results if r.ok}
+    # each asker's earliest open question, the one its hint names: --to-id may name any open one (#1256)
+    earliest_open = {t.opener_sender: r.question_id for t, r in results if r.ok}
     command = "agenttalk relay operator-answer --to-request {r} --to-id "
-    if to_id is not None and latest and to_id not in latest.values():
-        (sender, current), = latest.items()
-        return OperatorAnswerResolution(False, denial_code="not_latest_question", detail=(
-            f"message {to_id!r} is not the latest question of {sender!r} under request id {request_id!r}; to answer "
-            f"the latest one: {pc.cmd(command + '{m}', r=request_id, m=current)}"))
     askers = {m.sender for m in messages if (m.meta or {}).get("request_id") == request_id
               and m.recipient == actor and m.kind in OPENER_KINDS and _needs_operator(m)}
     if pending and len(askers) > 1 and to_id is None and asker is None:
-        named = ", ".join(f"{sender!r} ({latest.get(sender, 'nothing pending')})" for sender in sorted(askers))
+        named = ", ".join(f"{sender!r} ({earliest_open.get(sender, 'nothing pending')})" for sender in sorted(askers))
         return OperatorAnswerResolution(False, denial_code="several_askers", detail=(
             f"{len(askers)} agents asked the operator under request id {request_id!r}: {named}; answer one with: "
             f"{pc.cmd(command + '<message id>', r=request_id)}"))
@@ -485,7 +482,7 @@ def _operator_answer_for_row(store, actor: str, messages: list[Message], row: Th
             detail=f"escalation {request_id!r} cannot be answered by its opener",
         )
     question = opener if legacy else _open_operator_question(
-        [m for m in messages if (m.meta or {}).get("request_id") == request_id], actor)
+        asker_part([m for m in messages if (m.meta or {}).get("request_id") == request_id], row.opener_sender), actor)
     if (row.operator_state != "pending" if legacy else question is None):
         return OperatorAnswerResolution(
             False, denial_code="not_pending",
@@ -498,6 +495,16 @@ def _operator_answer_for_row(store, actor: str, messages: list[Message], row: Th
                     "answer the canonical attention item instead"),
         )
     return OperatorAnswerResolution(True, recipient=row.opener_sender, question_id=question.id)
+
+
+def asker_part(group: list[Message], asker: str) -> list[Message]:
+    """The messages of one request group that belong to ``asker``'s operator questions (#1122 with #1256): its part when
+    the request is split per asker, and within it only its own messages and the replies to it while other agents asked
+    the operator too. The questions of one asker are then never read as another asker's."""
+    part = _split_by_asker(group).get(asker, group)
+    if len({m.sender for m in part if m.kind in OPENER_KINDS and _needs_operator(m)}) > 1:
+        part = _question_events(part, asker)
+    return part
 
 
 def _open_operator_question(group: list[Message], actor: str) -> Message | None:

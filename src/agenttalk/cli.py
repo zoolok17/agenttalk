@@ -13508,7 +13508,7 @@ def cmd_sync(args: argparse.Namespace) -> int:
 
     def _hint(t) -> str:
         if t.needs_operator and t.operator_state == "pending" and t.role == "responder":
-            question = th._open_operator_question(by_rid[t.request_id], agent)
+            question = th._open_operator_question(th.asker_part(by_rid[t.request_id], t.opener_sender), agent)
             command = (pc.cmd("agenttalk reply --to-id {m}", m=question.id, lookup=_THREAD_LOOKUP)
                        if question else _reply(t))
             return (command
@@ -20793,8 +20793,8 @@ def build_parser() -> argparse.ArgumentParser:
                           "can apply an old answer to a newer question; for saved commands and automation, "
                           "also use --to-id with the question's message id.")
     roa.add_argument("--to-id", dest="to_id",
-                     help="Message id of the question to answer. Required when several agents asked under "
-                          "this request number; an older question is refused. "
+                     help="Message id of the operator question being answered: any open question, and the "
+                          "answer is linked to it. Required when several agents asked under this request number. "
                           "agenttalk sync --for <liaison> shows the message id.")
     roa.add_argument("--subject")
     roa.add_argument("-m", "--message", dest="message", help="The operator's answer text.")
