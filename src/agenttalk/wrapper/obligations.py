@@ -5587,9 +5587,17 @@ class DetectionCommitGate:
                     "head-local durable operation proofs disagree",
                 )
             if not artifact_disagrees:
-                return block_locked(
-                    "head-local artifact corruption is not proven",
-                )
+                # #1310: a fine report. Failed delivery if the mark, the index and the folders all say never sent.
+                noted = any(seen.get("operation_nonce") == permit.nonce for seen in ledger["messages"].values())
+                try:
+                    elsewhere, unreadable = self.store.find_operation_copy(self.agent, permit.nonce) is not None, ""
+                except OSError as exc:
+                    elsewhere, unreadable = True, f": {exc}"
+                if marker.get("state") != "prepared" or noted or elsewhere:
+                    return block_locked(
+                        f"head-local artifact corruption is not proven{unreadable}",
+                    )
+                reason = "the answer was saved and never sent"
             proof = {
                 "kind": "HEAD_LOCAL_PROOF_FAILURE",
                 "inbound_id": key.inbound_id,

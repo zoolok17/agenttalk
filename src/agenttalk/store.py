@@ -6102,6 +6102,39 @@ class Store:
             )
         return state
 
+    def find_operation_copy(self, sender: str, operation_nonce: str) -> str | None:
+        """#1310: the id of this operation's message, wherever it was moved since; None = there is none. A read that
+        fails, or a damaged file holding the number, raises OSError naming the path: proof of neither."""
+        def refuse(error: OSError) -> None:
+            if not isinstance(error, FileNotFoundError):
+                raise error
+
+        needle = operation_nonce.encode("ascii")
+        # Older files than the "on its way" mark are not opened. messages/ first: moves go into a later folder.
+        started = (self.read_operation_intent(sender, operation_nonce) or {}).get("prepared_at")
+        since = datetime.fromisoformat(started.replace("Z", "+00:00")).timestamp() - 3600 if started else 0
+        for name in ("messages", "quarantine", "dead-letter", "archived", "dead-letter-archive"):
+            for folder, _, files in os.walk(self.dir / name, onerror=refuse):
+                for file in files:
+                    path = Path(folder, file)
+                    try:
+                        if file.endswith(".pending") or path.stat().st_mtime < since:    # pending: never delivered
+                            continue
+                        raw = path.read_bytes()
+                    except FileNotFoundError:
+                        continue
+                    if needle not in raw:
+                        continue
+                    try:
+                        data = json.loads(raw)
+                        if data["from"] == sender and data["meta"]["operation_nonce"] == operation_nonce:
+                            return data["id"]
+                    except (KeyError, TypeError):
+                        pass    # another record that only quotes the number
+                    except (ValueError, RecursionError) as exc:
+                        raise OSError(errno.EIO, "damaged file holds this answer's number", str(path)) from exc
+        return None
+
     def _find_message(self, agent: str, msg_id: str) -> str | None:
         """Where a message is now, looking in the order messages move so one mid-move is still found; None = nowhere.
 

@@ -1,0 +1,281 @@
+"""#1310 / #1313: a half-saved or moved answer. Real wrapper loop and real commands; only the model and the faults
+are stand-ins. A second answer to the same question must never appear."""
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from agenttalk import cli
+from agenttalk.store import Store
+from agenttalk.wrapper import loop, obligations
+
+MOVED = [
+    "archived/compacted",
+    "quarantine",
+    "dead-letter/alpha",
+    "dead-letter-archive/20260101T000000Z/alpha",
+    "archived/20260101T000000Z-aaaa/messages",
+]
+
+
+def run_cli(root: Path, args: list[str]) -> int:
+    with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+        try:
+            return cli.main(["--root", str(root), *args])
+        except SystemExit as exc:
+            return exc.code
+
+
+class Seat:
+    """One checked seat with a question at its head and a second message behind it."""
+
+    def __init__(self, root: Path, monkeypatch) -> None:
+        self.root, self.patch = root, monkeypatch
+        self.store = store = Store(root)
+        store.init(["alpha", "beta", "lead"])
+        store.set_operator_facing("lead")
+        self.question = store.send(sender="alpha", recipient="beta", kind="question", body="Report?",
+                                   meta={"request_id": "q-1"})
+        store.send(sender="lead", recipient="beta", kind="message", body="a later message")
+        self.later, self.starts, self.argv, self.report = 0, 0, None, None
+        monkeypatch.setattr(obligations, "_process_liveness", lambda pid: obligations.PROC_DEAD)
+
+    def start(self, first_turn=lambda seat: None) -> None:
+        """One start of the wrapper. ``first_turn`` is what goes wrong while the answer is being sent."""
+
+        def drive(record):
+            owed = record.get("owed_action")
+            if owed is None:
+                self.later += 1
+                return loop.DriveOutcome(ok=True)
+            self.report, self.argv = Path(owed["draft_path"]), list(owed["argv"][3:])
+            self.report.write_bytes(b"the report\n")
+            first_turn(self)
+            return loop.DriveOutcome(ok=False, failure_class=loop.CLASS_AMBIGUOUS, summary="x",
+                                     bus_action_attempted=True, bus_action_infra=True)
+
+        self.starts += 1
+        fence = f"w{self.starts}"
+        self.store.write_waiting("beta", {"mode": "wrapper-loop", "wrapper_generation": fence, "wait_token": fence,
+                                          "pid": os.getpid()})
+        policy = obligations.PolicySnapshot.from_mapping(
+            {"schema_version": 1, "agents": {"beta": {"grade": obligations.DETECTION_GRADE}}}, "beta")
+        gate = obligations.DetectionCommitGate(self.store, "beta", policy, fence=fence)
+        loop.run_loop(self.store, "beta", drive, commit_gate=gate, clock=lambda: 0.0, sleep=lambda _d: None,
+                      max_polls=20)
+
+    def admission(self) -> dict:
+        ledger = json.loads((self.store.state_dir / "owed-action" / "ledger.json").read_text(encoding="utf-8"))
+        (admission,) = ledger["obligations"].values()
+        return admission
+
+    def answers(self) -> list[Path]:
+        """Every file under the store that is a sent answer of beta."""
+        found = []
+        for path in self.store.dir.rglob("*"):
+            if not path.is_file() or "state" in path.relative_to(self.store.dir).parts:
+                continue
+            try:
+                with open(path, encoding="utf-8") as handle:    # not through Path: a test makes that fail
+                    data = json.load(handle)
+            except ValueError:
+                continue    # a lock or an index, not a message
+            meta = data.get("meta") or {} if isinstance(data, dict) else {}
+            if meta.get("operation_nonce") and data.get("from") == "beta":
+                found.append(path)
+        return found
+
+    def no_retry(self) -> None:
+        self.patch.setattr(obligations.DetectionCommitGate, "retry_captured_operation", lambda *a, **k: False)
+
+
+def half_saved(seat: Seat) -> None:
+    """The "on its way" mark is saved, then the write fails; nothing is published, and no later try works."""
+    real = Store._record_operation_intent_locked
+
+    def save_then_fail(*args, **kwargs):
+        real(*args, **kwargs)
+        raise OSError("disk write failed")
+
+    with seat.patch.context() as patched:
+        patched.setattr(Store, "_record_operation_intent_locked", save_then_fail)
+        run_cli(seat.root, seat.argv)
+    seat.no_retry()
+
+
+def sent_then(seat: Seat, where: str | None, *, noted: bool = True) -> Path | None:
+    """The answer is published but the mark stays "on its way"; then its file is moved (None: deleted)."""
+    from agenttalk import store as store_module
+
+    real = store_module._atomic_write_text
+
+    def fail_sent_mark(path, text, **kwargs):
+        if "operation-intents" in str(path) and '"published"' in text:
+            raise OSError("disk full")
+        return real(path, text, **kwargs)
+
+    def not_noted(*args, **kwargs):
+        raise OSError("stopped before the message was noted")
+
+    with seat.patch.context() as patched:
+        patched.setattr(store_module, "_atomic_write_text", fail_sent_mark)
+        if not noted:
+            patched.setattr(obligations, "note_bus_message", not_noted)
+        run_cli(seat.root, seat.argv)
+    (source,) = seat.answers()
+    if where is None:
+        source.unlink()
+        return None
+    target = seat.store.dir / where / source.name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    os.rename(source, target)
+    return target
+
+
+def refuse_listing(seat: Seat, folder: Path) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    real = os.scandir
+
+    def scandir(path="."):
+        if str(path) == str(folder):
+            raise PermissionError(13, "denied", str(path))
+        return real(path)
+
+    seat.patch.setattr(os, "scandir", scandir)
+
+
+def refuse_reading(seat: Seat, file: Path) -> None:
+    real = Path.read_bytes
+
+    def read_bytes(self):
+        if self == file:
+            raise PermissionError(13, "denied", str(self))
+        return real(self)
+
+    seat.patch.setattr(Path, "read_bytes", read_bytes)
+    real_text = Path.read_text
+
+    def read_text(self, *args, **kwargs):
+        if self == file:
+            raise PermissionError(13, "denied", str(self))
+        return real_text(self, *args, **kwargs)
+
+    seat.patch.setattr(Path, "read_text", read_text)
+
+
+@pytest.fixture
+def seat(tmp_path, monkeypatch) -> Seat:
+    return Seat(tmp_path, monkeypatch)
+
+
+def assert_stays_blocked(seat: Seat) -> None:
+    assert seat.admission()["state"] == "blocked"
+    assert "not proven" in seat.admission()["blocked_reason"]
+    assert obligations.delivery_failed_for(seat.store, "q-1", "alpha") is None
+    assert not seat.later
+
+
+def test_half_saved_answer_is_reported_as_not_delivered_and_the_seat_goes_on(seat):
+    seat.start(half_saved)
+
+    notice = obligations.delivery_failed_for(seat.store, "q-1", "alpha")
+    assert notice["reason"] == "the answer was saved and never sent"
+    assert notice["kept_reports"] == [str(seat.report)]
+    assert seat.later == 1
+    assert seat.answers() == []
+
+
+def test_a_message_that_only_quotes_the_send_number_is_not_a_copy(seat):
+    def quoted(seat):
+        half_saved(seat)
+        number = seat.argv[seat.argv.index("--operation-nonce") + 1]
+        seat.store.send(sender="beta", recipient="alpha", kind="note", body=f"seen {number}")
+
+    seat.start(quoted)
+
+    assert seat.admission()["state"] == "delivery_failed"
+
+
+def test_an_unfinished_file_of_a_killed_send_does_not_count(seat):
+    def killed_before_the_rename(seat):
+        target = sent_then(seat, "messages", noted=False)
+        target.rename(target.with_name(f".{target.stem}.0.pending"))
+        seat.no_retry()
+
+    seat.start(killed_before_the_rename)
+
+    assert seat.admission()["state"] == "delivery_failed"
+
+
+def test_files_older_than_the_send_are_not_opened(seat):
+    def with_an_old_file(seat):
+        half_saved(seat)
+        old = seat.store.compacted_dir / "old.json"
+        old.parent.mkdir(parents=True)
+        old.write_text("{}", encoding="utf-8")
+        os.utime(old, (0, 0))
+        refuse_reading(seat, old)
+
+    seat.start(with_an_old_file)
+
+    assert seat.admission()["state"] == "delivery_failed"
+
+
+@pytest.mark.parametrize("where", MOVED)
+def test_a_moved_answer_stays_blocked_when_the_retries_are_used_up(seat, where):
+    def moved(seat):
+        sent_then(seat, where, noted=False)
+        seat.no_retry()
+
+    seat.start(moved)
+
+    assert_stays_blocked(seat)
+
+
+def test_an_answer_agenttalk_noted_and_that_was_then_deleted_stays_blocked(seat):
+    def deleted(seat):
+        sent_then(seat, None)
+        seat.no_retry()
+
+    seat.start(deleted)
+
+    assert_stays_blocked(seat)
+
+
+def test_a_mark_that_says_sent_stays_blocked_although_no_copy_is_left(seat):
+    def sent_and_deleted(seat):
+        with seat.patch.context() as patched:
+            patched.setattr(obligations, "note_bus_message", lambda *args, **kwargs: None)
+            run_cli(seat.root, seat.argv)
+        seat.answers()[0].unlink()
+        seat.no_retry()
+
+    seat.start(sent_and_deleted)
+
+    assert_stays_blocked(seat)
+
+
+@pytest.mark.parametrize("what", ["folder", "file", "damaged"])
+def test_what_cannot_be_read_is_not_proof_and_is_named(seat, what):
+    def unreadable(seat):
+        half_saved(seat)
+        folder = seat.store.dir / "quarantine"
+        if what == "folder":
+            refuse_listing(seat, folder)
+            return
+        folder.mkdir()
+        other = folder / "other.json"
+        number = seat.argv[seat.argv.index("--operation-nonce") + 1]
+        other.write_text(f'{{"cut off after {number}', encoding="utf-8")
+        if what == "file":
+            refuse_reading(seat, other)
+
+    seat.start(unreadable)
+
+    assert_stays_blocked(seat)
+    assert "quarantine" in seat.admission()["blocked_reason"]
