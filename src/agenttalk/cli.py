@@ -14781,21 +14781,27 @@ def _resolve_reply_anchor(
         waiting = th.waiting_answers(history, sender, to_request, closed_rids)
         anchor = th.reply_anchor(history, sender, to_request, kind=args.kind, latest_asker=False)
         if args.kind not in th.RESPONSE_TO_OPENER:
+            group = [m for m in history if (m.meta or {}).get("request_id") == to_request]
+            operator_askers = {m.sender for m in group if m.recipient == sender
+                               and m.kind in OPENER_KINDS and th._needs_operator(m)}
+            if len(operator_askers) > 1:
+                choices = [(who, q) for who in sorted(operator_askers)
+                           for q in th._open_operator_questions(th.asker_part(group, who), sender)]
+                choices.extend((who, m) for who, m in waiting.items()
+                               if not (m.kind in OPENER_KINDS and th._needs_operator(m)))
+                lines = "".join(f"\n  {pc.cmd('agenttalk reply --to-id {m}', m=m.id)}   # {pc.line(who)}"
+                                for who, m in choices)
+                return None, (
+                    f"--to-request {pc.meta_text(to_request)}: {len(operator_askers)} agents asked the operator "
+                    "under this request_id, so nothing was sent; "
+                    + ("choose the question you mean:" + lines if choices else "no questions are pending.")
+                )
             if len(waiting) > 1:
                 return None, (
                     f"--to-request {pc.meta_text(to_request)}: {len(waiting)} agents wait for your answer under that "
                     "request_id, so nothing was sent; answer the one you mean:" + "".join(
                         f"\n  {pc.cmd('agenttalk reply --to-id {m}', m=m.id)}   # {pc.line(who)}"
                         for who, m in waiting.items()))
-            operator_askers = {m.sender: m for m in history
-                               if (m.meta or {}).get("request_id") == to_request and m.recipient == sender
-                               and m.kind in OPENER_KINDS and th._needs_operator(m)}
-            if len(operator_askers) > 1:
-                return None, (
-                    f"--to-request {pc.meta_text(to_request)}: {len(operator_askers)} agents asked the operator "
-                    "under this request_id, so nothing was sent; choose the question you mean:" + "".join(
-                        f"\n  {pc.cmd('agenttalk reply --to-id {m}', m=m.id)}   # {pc.line(who)}"
-                        for who, m in sorted(operator_askers.items())))
             if waiting:
                 anchor = next(iter(waiting.values()))
         if anchor:

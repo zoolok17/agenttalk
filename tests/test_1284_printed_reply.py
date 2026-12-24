@@ -86,7 +86,7 @@ def test_unsafe_ordinary_message_needing_message_anchor_offers_no_reply():
     assert "agenttalk reply --from liaison --to-request" not in text
 
 
-def test_message_in_thread_keeps_number_reply():
+def test_message_in_thread_uses_message_id_reply():
     text = assemble_turn_prompt(
         {"kind": "message", "id": "note-1", "meta": {"request_id": RID}}, rules="", seat="liaison"
     )

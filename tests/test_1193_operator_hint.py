@@ -381,4 +381,37 @@ def test_bare_reply_refuses_two_operator_askers_even_if_one_settled(tmp_path, ca
                      "-m", "answer", "--quiet"])
     error = capsys.readouterr().err
     assert code == 2 and len(store.valid_messages()) == before
-    assert all(f"--to-id {message.id}" in error for message in questions.values())
+    expected = {questions[who].id for who in open_askers}
+    offered = set(re.findall(r"--to-id ([\w-]+)", error))
+    assert offered == expected
+
+
+@pytest.mark.parametrize("scenario", ["ordinary-after-settled", "earlier-open"])
+def test_bare_reply_choices_name_waiting_questions(tmp_path, capsys, scenario):
+    store = Store(tmp_path)
+    store.init(["alice", "bob", "liaison"])
+    store.set_operator_facing("liaison")
+    meta = {"request_id": "esc-choice", "needs_operator": "true"}
+    a1 = store.send(sender="alice", recipient="liaison", kind="question", body="a1", meta=dict(meta))
+    b1 = store.send(sender="bob", recipient="liaison", kind="question", body="b1", meta=dict(meta))
+    if scenario == "ordinary-after-settled":
+        settled = [a1, b1]
+    else:
+        a2 = store.send(sender="alice", recipient="liaison", kind="question", body="a2", meta=dict(meta))
+        settled = [a2]
+    for question in settled:
+        assert cli.main(["--root", str(tmp_path), "relay", "operator-answer", "--from", "liaison",
+                         "--to-request", "esc-choice", "--to-id", question.id, "-m", "yes", "--quiet"]) == 0
+    if scenario == "ordinary-after-settled":
+        ordinary = store.send(sender="alice", recipient="liaison", kind="question", body="ordinary",
+                              meta={"request_id": "esc-choice"})
+        expected = {ordinary.id}
+    else:
+        expected = {a1.id, b1.id}
+    capsys.readouterr()
+    before = len(store.valid_messages())
+    code = cli.main(["--root", str(tmp_path), "reply", "--from", "liaison", "--to-request", "esc-choice",
+                     "-m", "answer", "--quiet"])
+    error = capsys.readouterr().err
+    assert code == 2 and len(store.valid_messages()) == before
+    assert set(re.findall(r"--to-id ([\w-]+)", error)) == expected
