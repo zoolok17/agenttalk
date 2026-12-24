@@ -1,7 +1,9 @@
 """An unreadable message during the move must keep its whole conversation live."""
 
+import errno
 import json
 import os
+import shutil
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -138,6 +140,62 @@ def test_refused_rename_never_leaves_two_copies(team):
     check_files(team, [second, tail], [first])
     compact(team)
     check_files(team, [tail], [first, second])
+
+
+@pytest.fixture
+def cross_disk_message(team, monkeypatch):
+    message = team.send(sender="lead", recipient="alice", kind="note", body="archive me")
+    tail = finish(team)
+    source = team.messages_dir / f"{message.id}.json"
+    rename = Path.rename
+
+    def across_disks(src, dst):
+        if src == source:
+            raise OSError(errno.EXDEV, "different disks", src)
+        return rename(src, dst)
+
+    monkeypatch.setattr(Path, "rename", across_disks)
+    return source, tail
+
+
+def test_cross_disk_archive_preserves_message_and_time(team, cross_disk_message):
+    source, tail = cross_disk_message
+    contents = source.read_bytes()
+    os.utime(source, (1000000000, 1000000000))
+    compact(team)
+    check_files(team, [tail], [source.stem])
+    archived = team.compacted_dir / source.name
+    assert archived.read_bytes() == contents
+    assert archived.stat().st_mtime == 1000000000
+
+
+@pytest.mark.parametrize("failure", ["delete", "copy"])
+def test_cross_disk_failure_keeps_only_original_and_retries(team, cross_disk_message, monkeypatch, capsys, failure):
+    source, tail = cross_disk_message
+    contents = source.read_bytes()
+    unlink = Path.unlink
+
+    def refuse_delete(path, **kwargs):
+        if path == source:
+            raise PermissionError(errno.EACCES, "delete refused", path)
+        return unlink(path, **kwargs)
+
+    def partial_copy(src, dst):
+        dst.write_bytes(contents[:10])
+        raise OSError(errno.ENOSPC, "copy refused", dst)
+
+    with monkeypatch.context() as fault:
+        if failure == "delete":
+            fault.setattr(Path, "unlink", refuse_delete)
+        else:
+            fault.setattr(shutil, "copy2", partial_copy)
+        assert cli.main(["--root", str(team.root), "compact", "--keep-count", "0", "--keep-age-days", "0"]) == 2
+    err = capsys.readouterr().err
+    assert source.name in err and f"{failure} refused" in err
+    check_files(team, [source.stem, tail], [])
+    assert source.read_bytes() == contents
+    compact(team)
+    check_files(team, [tail], [source.stem])
 
 
 def test_count_is_per_conversation_for_the_whole_run(team, monkeypatch, capsys):

@@ -8271,11 +8271,8 @@ class Store:
           validity alone is NOT enough — a roster/HMAC-invalid file parses
           cleanly but must remain reportable as tamper.)
         - ``keep_floor`` falsy ("") is a no-op (a fail-safe fired upstream).
-        - Per-file atomic rename (a copy followed by a failed delete would leave duplicates). A collision in the cold
-          dir is timestamp-suffixed, never overwritten (the quarantine /
-          ``_archive_session`` precedent). Partial progress is safe and the
-          caller recomputes ``keep_floor`` each run, so a crashed run is
-          simply re-runnable — never cumulatively wrong.
+        - Rename atomically on one disk. Across disks, undo the copy on error.
+          Name collisions get a timestamp suffix. Each retry recomputes ``keep_floor``.
         """
         if not keep_floor:
             return []
@@ -8304,7 +8301,18 @@ class Store:
                         dst = self.compacted_dir / (
                             f"{src.name}.{_now_iso().replace(':', '-')}")
                         record["to"] = str(dst)
-                    src.rename(dst)
+                    try:
+                        src.rename(dst)
+                    except OSError as exc:
+                        if exc.errno != errno.EXDEV:
+                            raise
+                        # shutil.move can leave two copies if deleting the original fails (#1164).
+                        try:
+                            shutil.copy2(src, dst)
+                            src.unlink()
+                        except OSError:
+                            dst.unlink(missing_ok=True)
+                            raise
                 except OSError as exc:
                     raise CompactMoveError(src, exc, records) from exc
             records.append(record)
