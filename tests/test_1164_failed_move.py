@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from agenttalk import cli, store as store_mod
+from agenttalk import cli
 from agenttalk.store import Store
 
 
@@ -37,7 +37,7 @@ def test_failed_move_warns_once_keeps_partial_progress_and_retries(ready_store, 
     store.write_compact_stamp(previous)
     os.utime(store.state_dir / "compact.json", (1, 1))
     failed = store.messages_dir / f"{messages[failed_index].id}.json"
-    original_move = store_mod.shutil.move
+    original_move = Path.rename
     original_batch = Store.archive_messages_batched
     attempts = []
     blocked = [True]
@@ -48,10 +48,10 @@ def test_failed_move_warns_once_keeps_partial_progress_and_retries(ready_store, 
             raise PermissionError(13, "move refused", src)
         return original_move(src, dst)
 
-    def small_batches(self, floor_fn, *, dry_run=False, batch_size=200):
-        return original_batch(self, floor_fn, dry_run=dry_run, batch_size=2)
+    def small_batches(self, floor_fn, **kwargs):
+        return original_batch(self, floor_fn, batch_size=2, **kwargs)
 
-    monkeypatch.setattr(store_mod.shutil, "move", move)
+    monkeypatch.setattr(Path, "rename", move)
     monkeypatch.setattr(Store, "archive_messages_batched", small_batches)
     for _ in range(3):
         cli.main(["--root", str(store.root), "wait", "--for", "bob", "--timeout", "0.01", "--grace", "0", "--quiet"])
@@ -76,7 +76,7 @@ def test_manual_compact_still_reports_original_move_error(ready_store, monkeypat
     def fail(src, dst):
         raise PermissionError(13, "move refused", src)
 
-    monkeypatch.setattr(store_mod.shutil, "move", fail)
+    monkeypatch.setattr(Path, "rename", fail)
     assert cli.main(["--root", str(store.root), "compact"]) == 2
     assert "move refused" in capsys.readouterr().err
     assert store.read_compact_stamp() is None
@@ -94,7 +94,7 @@ def test_failed_cooldown_write_is_reported(ready_store, monkeypatch, capsys):
             raise PermissionError(13, "stamp refused")
         return original_utime(path, *args, **kwargs)
 
-    monkeypatch.setattr(store_mod.shutil, "move", fail_move)
+    monkeypatch.setattr(Path, "rename", fail_move)
 
     class CliOS:
         utime = staticmethod(fail_stamp)
@@ -114,7 +114,7 @@ def test_unexpected_move_exception_is_not_silent(ready_store, monkeypatch, capsy
     def fail(src, dst):
         raise RuntimeError("unexpected test error")
 
-    monkeypatch.setattr(store_mod.shutil, "move", fail)
+    monkeypatch.setattr(Path, "rename", fail)
     cli._maybe_auto_compact(store, now_epoch=time.time())
     assert "RuntimeError" in capsys.readouterr().err
     assert store.read_compact_stamp() is None
@@ -130,7 +130,7 @@ def test_unavailable_stderr_does_not_break_wait(ready_store, monkeypatch):
         def write(self, text):
             raise OSError("stderr unavailable")
 
-    monkeypatch.setattr(store_mod.shutil, "move", fail)
+    monkeypatch.setattr(Path, "rename", fail)
     with monkeypatch.context() as fault:
         fault.setattr(cli.sys, "stderr", BrokenStderr())
         cli._maybe_auto_compact(store, now_epoch=time.time())
