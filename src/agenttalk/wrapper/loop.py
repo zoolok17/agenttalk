@@ -332,13 +332,9 @@ def _with_reply_draft(store, agent: str, record: dict) -> dict:
         prev = store.attempt_record(agent, inbound_id) or {}
         previously_interrupted = bool(prev.get("last_interrupted")) or isinstance(
             record.get("interrupted_redelivery"), dict)
-        if path.is_file():
-            digest = reply_transport._draft_hash(path)
-            if digest is None or not draft_proof.offerable(store, agent, path, digest):
-                # Unproven bytes are not interrupted progress for this attempt.
-                record = {k: v for k, v in record.items() if k != "interrupted_redelivery"}
-            if previously_interrupted:
-                reply_transport.preserve_interrupted_draft(path)
+        if previously_interrupted and path.is_file():
+            # Keep the interruption warning. The rejoin checks proof before naming the saved draft.
+            reply_transport.preserve_interrupted_draft(path)
         path.unlink(missing_ok=True)
     except OSError:
         return record

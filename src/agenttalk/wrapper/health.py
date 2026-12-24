@@ -276,16 +276,22 @@ class WrapperHealthWriter:
             msg_id=msg_id if isinstance(msg_id, str) else None,
         )
 
-    def lock_contention(self, phase: str) -> None:
+    def lock_contention(self, phase: str, lock: str | None = None) -> None:
         """#154: the loop is retrying one store step IN PLACE under store lock
         contention - an outage-like, self-healing wait, so the existing
         rate_limited_or_outage state with a specific reason (and the phase as a
-        warning label), not idle and not an error. Not forced: the first attempt
-        is a state change (written at once) and repeats throttle."""
+        warning label), not idle and not an error. The first attempt is written
+        at once and repeats throttle. ``lock`` names the busy
+        lock for ``doctor`` (#1270), as one safe word."""
+        starting = self._reason != LOCK_CONTENTION_REASON
+        if starting:  # time the wait from its own start, not from an earlier reason with the same state
+            self._since = None
         self._write(
             health_model.STATE_RATE_LIMITED_OR_OUTAGE,
             reason_code=LOCK_CONTENTION_REASON,
+            reason_detail=re.sub(r"[^A-Za-z0-9.-]+", "_", lock)[:96] if lock else None,
             warnings=[f"lock_contention_{phase}"],
+            force=starting,
         )
 
     def event(self, event: Event) -> None:
