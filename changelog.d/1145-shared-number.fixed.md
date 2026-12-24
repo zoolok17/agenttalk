@@ -1,0 +1,1 @@
+- **Answers under a shared request number go to the same person as before, or are refused.** When another person is waiting and a recipient has written back, the refusal shows a command for each person.
