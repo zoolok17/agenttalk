@@ -512,16 +512,18 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
         # model does not guess flags: the confusable near-synonyms (--to / --to-id /
         # --request-id / --body) and inline multi-line -m bodies caused repeated failed
         # reply attempts that burned the whole turn without a reply landing.
-        # Prefer the resolved request_id (thread anchor); if the message carries no
-        # correlation id at all, anchor to THIS message's own id via --to-id, which is
-        # always present. Never emit a placeholder the worker has to fill in itself.
+        # Questions and tasks name this message; other kinds prefer the thread number.
+        # Never emit a placeholder the worker has to fill in itself.
         _msg_id = record.get("id")
         # #727: a ready command only when every value is a plain token. An awkward request id gives way to the
         # message id (made by the code, so plain). With neither, NO reply command is printed: a placeholder inside a
         # command line is not safe to run (a shell reads `<...>` as a redirection and `;` as the end of the command),
         # so that section is words only (see below).
-        if pc.is_plain(resolved_request_id) and not (reply_by_id and pc.is_plain(_msg_id)):
-            anchor: str | None = f"--to-request {resolved_request_id}"
+        prefer_message_id = record.get("kind") in ("question", "task") or reply_by_id
+        if prefer_message_id:
+            anchor: str | None = f"--to-id {_msg_id}" if pc.is_plain(_msg_id) else None
+        elif pc.is_plain(resolved_request_id):
+            anchor = f"--to-request {resolved_request_id}"
         elif pc.is_plain(_msg_id):
             anchor = f"--to-id {_msg_id}"
         else:
@@ -555,7 +557,11 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
                 "is a separate obligation.",
             ]
         out += ["== HOW TO REPLY TO THIS MESSAGE" + (" ==" if anchor is None else " (exact form) ==")]
-        if anchor is None:
+        if anchor is None and prefer_message_id:
+            out.append("No ready reply command is shown: this message's id is not a plain token.")
+            if is_task:
+                out.append("This is a task thread: your reply MUST be a typed reply with --kind task-response.")
+        elif anchor is None:
             out += [
                 "No ready reply command is shown: neither this message's request id nor its own id is a plain "
                 "token, which is not safe to paste into a command (the header above shows the request id "

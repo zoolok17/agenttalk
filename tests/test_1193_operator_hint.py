@@ -67,7 +67,7 @@ def test_ordinary_question_keeps_reply_hint(tmp_path, capsys):
     store.send(sender="worker", recipient="lead", kind="question", body="ordinary", meta={"request_id": "q-1193"})
     record = recv_api.records(store, "lead")[0]
     prompt = assemble_turn_prompt(record, rules="", seat="lead")
-    assert "agenttalk reply --from lead --to-request q-1193" in prompt
+    assert f"agenttalk reply --from lead --to-id {record['id']}" in prompt
     assert "relay operator-answer" not in prompt
 
 

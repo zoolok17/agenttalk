@@ -46,8 +46,8 @@ def _turn(tmp_path, monkeypatch, cli_name: str, kind: str = "task") -> dict:
     # covers runtime preflight; this test records the child identity.
     drive = run.make_drive(store, SEAT, cli_name, state, [cli_name], render=False,
                            agenttalk_preflight=lambda: None)
-    drive({"id": "m-1", "from": "alpha", "to": SEAT, "kind": kind, "body": "do work",
-           "meta": {"request_id": "tk-1"}})
+    inbound = store.send(sender="alpha", recipient=SEAT, kind=kind, body="do work", meta={"request_id": "tk-1"})
+    drive(inbound.to_dict())
     assert _Capture.started, "the wrapper started no child"
     return _Capture.started[0]
 
@@ -76,7 +76,6 @@ def test_the_printed_reply_works_with_no_identity_anywhere_in_the_environment(tm
     command = next(c for c in _reply_commands(section) if "'your answer here'" in c)
     argv = shlex.split(command.split("-m agenttalk ", 1)[1])
     assert argv[0] == "reply"
-    Store(tmp_path).send(sender="alpha", recipient=SEAT, kind="task", body="x", meta={"request_id": "tk-1"})
     assert cli.main(["--root", str(tmp_path), *argv]) == 0
     answers = [m for m in Store(tmp_path).messages_for("alpha") if m.sender == SEAT]
     assert len(answers) == 1 and answers[0].body == "your answer here"
