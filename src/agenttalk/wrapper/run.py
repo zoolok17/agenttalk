@@ -1327,6 +1327,8 @@ _CLI_REFUSALS = (
     ("unknown_recipient", re.compile(r"agenttalk: [a-z ]+ agent '[^']*' is not in the project roster \[")),
     ("empty_body", re.compile(r"agenttalk (?:reply|send|escalate): empty body \(use -m TEXT")),
     ("malformed_meta", re.compile(r"agenttalk: --meta expects key=value, got ")),
+    ("operator_question_unnamed", re.compile(
+        r"agenttalk reply: --to-request .+?: \d+ operator questions are open under this number, so name the one ")),
 )
 
 
@@ -3521,7 +3523,8 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
             prompt_record, rules=rules, rejoin=rejoin, lessons=lesson_prompt,
             sender_is_lead=sender_is_lead, reply_shell=reply_shell, reply_invocation=reply_invocation, seat=agent,
             relay_notice=relay_notice, source=source,
-            operator_question=_prompt.operator_question_state(store, agent, record))  # #1193, advisory
+            operator_question=_prompt.operator_question_state(store, agent, record),  # #1193, advisory
+            reply_by_id=_prompt.reply_needs_message_id(store, agent, record))  # #1256, advisory
         _apply_fresh_request(store, agent, session_state, persist,
                              _fresh_owner_check(store, agent, wrapper_generation), lifecycle_log)  # #475
         spec = _session.build_turn(session_state, prompt)
