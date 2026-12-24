@@ -2088,18 +2088,19 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                     and outcome.bus_action_attempted
                     and not action_infra
                 )
-                pre_write = settled_gate.mark_dispatch_result(
+                settled_gate.mark_dispatch_result(
                     permit,
                     action_attempted=outcome.bus_action_attempted,
                     action_rejected=action_rejected,
                     action_infra=action_infra,
                     refused=_refused_write(outcome) if action_infra else None,
                 )
-                # #1257: a bus write refused before it saved anything has no operation to retry; it is an ordinary
-                # failed turn, bounded below like any other.
-                retry_capture = action_infra and not pre_write
-                if limit and settled_gate.captured_operation(key) is None and settled_gate.nothing_saved(permit):
-                    retry_capture = False           # proof that nothing was saved: there is no operation to retry
+                # #1257, #1285: proof that nothing was saved means there is no operation to publish again: an ordinary
+                # failed turn, bounded below like any other. A marker that is there or cannot be checked is no proof.
+                unsaved = (action_infra and settled_gate.captured_operation(key) is None
+                           and settled_gate.nothing_saved(permit))
+                retry_capture = action_infra and not unsaved
+                if limit and unsaved:
                     if waits and not settled_gate.dispatch_exhausted(key):
                         _save_limit_wait(record, outcome)    # a used turn counts; the next turn waits
                         continue

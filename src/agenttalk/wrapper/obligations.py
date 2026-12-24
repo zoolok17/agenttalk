@@ -4863,13 +4863,9 @@ class DetectionCommitGate:
         action_rejected: bool = False,
         action_infra: bool = False,
         refused: dict | None = None,
-    ) -> bool:
-        """Record one turn's result. True only for a bus write this turn really attempted and that was refused
-        (``refused``: its verb and kind) with nothing saved under this turn's operation number (#1257): there is no
-        operation to retry and nothing that can have landed under that number, so the turn is an ordinary failed turn,
-        and the verb and kind are kept for the next turn's prompt. Any other infrastructure failure keeps the
-        captured-operation handling."""
-        pre_write = False
+    ) -> None:
+        """Record one turn's result. A refused bus write (``refused``: its verb and kind) with nothing saved under this
+        turn's operation number is kept for the next turn's prompt (#1257)."""
         with self.store._exclusive_lock(self.path.with_suffix(".lock"), timeout=10.0):
             ledger = self._load()
             admission = ledger["obligations"].get(permit.key_digest)
@@ -4900,8 +4896,7 @@ class DetectionCommitGate:
                 else:
                     reservation["state"] = "uncaptured_infra"
                     facts = _refused_write_facts(refused)
-                    pre_write = facts is not None and self._nothing_saved_under(permit.nonce)
-                    if pre_write:
+                    if facts is not None and self._nothing_saved_under(permit.nonce):
                         reservation["refused"] = facts
             elif action_rejected:
                 transition = "ACTION_REJECTED"
@@ -4922,7 +4917,6 @@ class DetectionCommitGate:
                     key,
                 )
             self._write(ledger)
-        return pre_write
 
     def release_unused_dispatch(self, permit: DispatchPermit, *, action_attempted: bool) -> bool:
         """#1258: set a turn that met the provider's usage limit back to its reservation, so the question can wait and

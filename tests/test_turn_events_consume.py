@@ -536,6 +536,9 @@ class _AfterDrive(_Gate):
     def mark_dispatch_result(self, permit, **kw):
         pass
 
+    def nothing_saved(self, permit):
+        return False  # something may have been saved, so there is an operation to publish again
+
     def cleanup_permit(self, permit):
         pass
 
