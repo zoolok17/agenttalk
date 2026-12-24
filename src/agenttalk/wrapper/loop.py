@@ -1323,7 +1323,8 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                  infra_exhausted: bool = False,
                  child_output_tail: dict | None = None,
                  summary: str | None = None,
-                 preserve_interrupted_draft: bool = False) -> None:
+                 preserve_interrupted_draft: bool = False,
+                 moved: bool = False) -> None:
         """Dead-letter the head record (store advances the cursor past it), then stamp
         progress: DL is PROGRESS, not a failed turn, so the heartbeat goes FRESH and
         the failure backoff resets - the supervisor sees progress + never restarts.
@@ -1341,7 +1342,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         budget - GC'ing it here (as every other dispose does) destroys it exactly
         when the operator most needs it to inspect/requeue with context. The remedy
         (built by the caller) already names its path."""
-        nonlocal last_hb, fail_sleep
+        nonlocal last_hb, fail_sleep, unfinished
         rec = store.attempt_record(agent, record.get("id")) or {}
         resolve_note = attention.is_recorded_resolve_note(store, agent, record)
 
@@ -1353,30 +1354,53 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 store.dead_letter(agent, record, reason=reason, failure_class=failure_class,
                                   at=now_iso(), child_output_tail=child_output_tail)
 
-        _guard_advance()                      # dead-letter ADVANCES the cursor - verify
-        #                                       lease ownership first (lead-loop), else a
-        #                                       lost-lease controller could dispose unguarded
-        if commit_gate is not None and legacy_gate_resolution is not None:
-            authority = commit_gate.validate_no_admission_authority(
-                record,
-                legacy_gate_resolution,
-                side_effect=_put_aside,
-            )
-            if not authority.allows_legacy_commit:
+        def _step() -> bool:
+            _guard_advance()                  # dead-letter ADVANCES the cursor - verify
+            #                                   lease ownership first (lead-loop), also on every retry
+            if commit_gate is None or moved or legacy_gate_resolution is None:   # moved: no inbound to check
+                _put_aside()
+                return True
+            return _gate_step(commit_gate.validate_no_admission_authority)(
+                record, legacy_gate_resolution, side_effect=_put_aside).allows_legacy_commit
+
+        unfinished = True                     # until it is through, a restart or the next poll finishes it
+        try:
+            allowed = _await_lock(LOCK_CONTENTION_PHASE_FINALIZATION, _step)
+        except OSError as exc:                # file in use, disk full: it stays put and is tried again (#1294)
+            allowed = False
+            unfinished = (record, {"failure_class": failure_class, "reason": reason, "summary": summary,
+                                   "infra_exhausted": infra_exhausted, "child_output_tail": child_output_tail,
+                                   "preserve_interrupted_draft": preserve_interrupted_draft})
+            if on_health_parked is not None:
+                try:
+                    on_health_parked(record, "dead_letter_write_failed")
+                except Exception:  # noqa: BLE001, S110 - advisory health  # nosec B110
+                    pass
+            if record.get("id") not in set_aside_reported:
+                set_aside_reported.add(record.get("id"))
+                try:
+                    sys.stderr.write(f"agenttalk wrap: {agent} could not set aside message "
+                                     f"{pc.meta_text(record.get('id'))} ({pc.meta_text(str(exc))}); "
+                                     "it will keep trying\n")
+                except (OSError, ValueError, AttributeError):
+                    pass
+        if not allowed:
+            try:
                 stamp()
-                if on_health_idle is not None:
+                if on_health_idle is not None and record.get("id") not in set_aside_reported:
                     on_health_idle()
-                last_hb = clock()
-                sleep(fail_sleep)
-                fail_sleep = min(max_idle_interval, fail_sleep * 2.0)
-                return
-        else:
-            _put_aside()
+            except OSError:                   # a full disk can refuse the heartbeat too
+                pass
+            last_hb = clock()
+            sleep(fail_sleep)
+            fail_sleep = min(max_idle_interval, fail_sleep * 2.0)
+            return
         if not recv_api.consume_boundary_complete(store, agent, record):
             stamp()
             sleep(fail_sleep)
             fail_sleep = min(max_idle_interval, fail_sleep * 2.0)
             return
+        unfinished = None
         if resolve_note:
             try:
                 sys.stderr.write(f"agenttalk wrap: {agent} could not read the note that dead letter "
@@ -1435,9 +1459,14 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 if on_escalate is not None else False
         except Exception:  # noqa: BLE001 - a notification must never crash the loop
             routed = False                            # unrouted -> retried + doctor LOUD
-        store.mark_attempt_escalated(agent, record.get("id"), routed=routed)
+        try:
+            store.mark_attempt_escalated(agent, record.get("id"), routed=routed)
+        except OSError:                  # full disk: not noted; the set-aside step comes next and waits (#1294)
+            pass
 
     config_blocked_ids: set[str] = set()
+    set_aside_reported: set[str] = set()
+    unfinished: tuple | bool | None = True    # True: look for a set-aside cut short; a tuple: one to retry
     gateway_held_escalated: set[str] = set()
 
     # ---- the usage-limit park (usage_park). The attempt record is the truth; the small
@@ -1765,6 +1794,31 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         record = _await_lock(
             LOCK_CONTENTION_PHASE_ADMISSION, recv_api.next_record, store, agent)
         now = clock()
+        if unfinished:                        # a set-aside that failed, or (at start) may have been cut short
+            failed, again = unfinished if unfinished is not True else (None, None)
+            cut = store.unfinished_dead_letter(agent)
+            stuck = None
+            if cut is not None and (record is None or record["id"] > cut.id):
+                stuck = recv_api.to_record(cut, mode=recv_api.GLOBAL, cursor_before=store.cursor(agent),
+                                           cursor_after=cut.id)
+            elif again and record is not None and record["id"] == failed["id"]:
+                stuck, cut = failed, None
+            if stuck is None:
+                unfinished = None
+                try:
+                    store.gc_attempts_below(agent, store.cursor(agent))
+                except OSError:
+                    pass
+            elif again and _stand_down_behind_held_head(stuck):
+                return turns                  # a release behind a message that cannot be set aside
+            else:  # retried here, ahead of the gate's admission: that writes too, and a full disk would end us
+                last = store.attempt_record(agent, stuck["id"]) or {}
+                again = again or {"failure_class": last.get("last_failure_class") or CLASS_AMBIGUOUS,
+                                  "reason": last.get("last_failure_summary"), "preserve_interrupted_draft": True}
+                if last.get("escalated"):     # an undelivered warning keeps its retry
+                    _escalate_once(stuck, again["failure_class"], summary=again.get("summary"))
+                _dispose(stuck, moved=cut is not None, **again)
+                continue
         if not reminder_started:
             current = record.get("id") if isinstance(record, dict) else None
             if reply_transport.stray_reply_drafts(store, agent, exclude_id=current):
