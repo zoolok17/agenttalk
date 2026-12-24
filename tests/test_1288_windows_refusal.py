@@ -230,16 +230,16 @@ def test_not_surely_one_command(script):
     assert run._is_one_agenttalk_call(_recorded_form(script)) is False
 
 
-@pytest.mark.parametrize("command,one", [
-    ("agenttalk send --to alpha -m x", True),
-    ("/bin/bash -lc 'agenttalk send --to alpha -m x'", True),
-    ("/bin/bash -lc 'agenttalk send -m x; agenttalk send -m y'", False),
-    (["agenttalk", "send", "--to", "alpha", "-m", "x"], True),
-    (["agenttalk", "send", "--to", "alpha", "-m", "x;y"], False),
-    (["pwsh", "-Command", SEND + "; " + SEND], False),
+@pytest.mark.parametrize("command", [
+    "agenttalk send --to alpha -m x",
+    "/bin/bash -lc 'agenttalk send --to alpha -m x'",
+    "/bin/bash -lc 'agenttalk send -m x; agenttalk send -m y'",
+    ["agenttalk", "send", "--to", "alpha", "-m", "x"],
+    ["agenttalk", "send", "--to", "alpha", "-m", "x;y"],
+    ["pwsh", "-Command", SEND + "; " + SEND],
 ])
-def test_one_command_outside_the_recorded_windows_form(command, one):
-    assert run._is_one_agenttalk_call(command) is one
+def test_one_command_outside_the_recorded_windows_form(command):
+    assert run._is_one_agenttalk_call(command) is None
 
 
 SIGN = CALL + "reply --from beta --to-request q1 -m "
@@ -309,4 +309,4 @@ def test_any_other_shape_is_not_one_call(script):
 
 
 def test_a_line_that_is_no_agenttalk_call_outside_the_windows_form():
-    assert run._is_one_agenttalk_call("ls -l") is False
+    assert run._is_one_agenttalk_call("ls -l") is None

@@ -1333,6 +1333,8 @@ _CLI_REFUSALS = (
 
 # #1288: Codex on Windows records `"...pwsh.exe" -Command '<script>'`, and PowerShell passes on 1 for the CLI's 2.
 def _powershell_script(command: object) -> str | None:
+    if not isinstance(command, str) or not re.match(r'^"[A-Za-z]:[\\/][^"]*[\\/]pwsh\.exe" -Command ', command, re.I):
+        return None
     try:
         argv = shlex.split(str(command))
     except ValueError:
@@ -1342,8 +1344,9 @@ def _powershell_script(command: object) -> str | None:
     return None
 
 
-def _cli_refusal(verb: str, command: object, exit_code: int | None, output: str) -> dict | None:
-    refused = exit_code == 2 or (exit_code == 1 and _powershell_script(command) is not None)
+def _cli_refusal(verb: str, command: object, exit_code: int | None, output: str, event: object = None) -> dict | None:
+    one = _is_one_agenttalk_call(command, event)
+    refused = (exit_code == 2 and one is not False) or (exit_code == 1 and one is True)
     kind = next((kind for kind, known in _CLI_REFUSALS if known.match(output.lstrip())), None)
     return {"command": verb, "kind": kind} if kind and refused else None
 
@@ -1363,13 +1366,14 @@ _ONE_PS_CALL = re.compile(  # program, then each argument: word, $variable, quot
     r"""@'(?:\r\n|\r(?!\n)|\n)(?:(?!['\u2018-\u201b]@)[^\r\n]*(?:\r\n|\r(?!\n)|\n))*'@))+""")
 
 
-def _is_one_agenttalk_call(command: object) -> bool:
-    """Whether the line is one agenttalk call, judged from its text. In doubt, and in other Windows shapes: no."""
+def _is_one_agenttalk_call(command: object, raw_event: object = None) -> bool | None:
+    """Decide for the recorded Codex Windows form; other forms are unknown."""
+    if isinstance(raw_event, dict) and raw_event.get("type") in ("user", "assistant", "stream_event"):
+        return None
     script = _powershell_script(command)
     if script is not None:
         return _ONE_PS_CALL.fullmatch(script.strip()) is not None
-    line = _command_text(command).strip().removeprefix("& ")
-    return _bus_command_verb(command) is not None and not re.search(r"[;|&<>`\r\n]|\$\(", line)
+    return None
 
 
 def classify_bus_execution(
@@ -1390,9 +1394,12 @@ def classify_bus_execution(
     failed = _bus_execution_failed(exit_status, raw_event)
     if not failed:
         return _bus_result(BUS_KIND_OK_OR_NO_SIGNAL, "no_failed_execution_signal", "")
+    one = _is_one_agenttalk_call(command, raw_event)
+    single = command_text.strip().removeprefix("& ")
     if (verb == "relay operator-answer"
-            and (exit_code == 2 or (exit_code == 1 and _powershell_script(command) is not None))
-            and _is_one_agenttalk_call(command) and _RELAY_SETTLED.fullmatch(text.removesuffix("\n"))):
+            and ((one is True and exit_code in (1, 2)) or (one is None and exit_code == 2
+                 and not re.search(r"[;|&<>`\r\n]|\$\(", single)))
+            and _RELAY_SETTLED.fullmatch(text.removesuffix("\n"))):
         return _bus_result(BUS_KIND_OK_OR_NO_SIGNAL, "operator_question_settled", "")
     runtime_blocked = _runtime_config_blocked_summary(text)
     if runtime_blocked:
@@ -1445,7 +1452,7 @@ def classify_bus_execution(
                 "output and retry with a corrected durable write"
             ),
         ),
-        "refusal": _cli_refusal(verb, command, exit_code, text),
+        "refusal": _cli_refusal(verb, command, exit_code, text, raw_event),
     }
 
 
