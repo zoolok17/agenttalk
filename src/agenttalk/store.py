@@ -5883,6 +5883,17 @@ class Store:
                 data["messages"].pop(mid, None)
             self._write_attempts(agent, data)
 
+    def unfinished_dead_letter(self, agent: str) -> Message | None:
+        """The newest dead letter the reading position has not passed: a set-aside that was cut short (#1294)."""
+        sink = self.dead_letter_dir / validate_agent_name(agent)
+        cursor = self.cursor(agent)
+        ids = [p.stem for p in sink.glob("*.json") if _ID_RE.match(p.stem) and p.stem > cursor
+               and not (self.messages_dir / p.name).exists()]
+        try:
+            return Message.from_raw(json.loads((sink / f"{max(ids)}.json").read_bytes())) if ids else None
+        except (OSError, ValueError):
+            return None
+
     def dead_letter(self, agent: str, record: dict, *, reason: str | None,
                     failure_class: str, at: str,
                     child_output_tail: object | None = None) -> Path:
@@ -5898,16 +5909,8 @@ class Store:
         in the sink, surfaced by :meth:`list_dead_letters` / :meth:`dead_lettered_count`
         (as an orphan payload if the crash preceded the sidecar write).
 
-        RECOVERY (honest note): through the production loop this method is NOT re-invoked
-        for the same id after a crash - :func:`recv_api.next_record` scans only
-        ``messages/`` and the file has already moved to the sink, so next_record skips
-        the (now-missing) id and the cursor advances naturally past it once the NEXT
-        message commits. The direct-call idempotent no-op-move replay (re-calling
-        dead_letter for the same id: ``payload.exists() and not src.exists()`` -> just
-        clear+advance) is exercised by tests (test_12) but is NOT the production recovery
-        path. If no further traffic arrives, a lingering attempt-ledger entry / behind
-        cursor is benign (bytes are safe + surfaced); an idle/startup reconcile +
-        doctor-warn-on-stuck-in_progress is a tracked fast-follow."""
+        RECOVERY: a call that was cut short is finished by calling this again. The loop finds it with
+        :meth:`unfinished_dead_letter`, after a failed attempt and at its next start (#1294)."""
         mid = record.get("id")
         if not (isinstance(mid, str) and _ID_RE.match(mid)):
             raise ValueError(f"dead_letter: record id {mid!r} is not a valid message id")
@@ -5933,6 +5936,15 @@ class Store:
                 dst = sink / f"{mid}.{suffix}.json"
                 sidecar_dst = sink / f"{mid}.{suffix}.deadletter.json"
             shutil.move(str(src), str(dst))
+        elif not payload.exists():
+            # bytes neither in messages/ nor in the sink -> NOT recoverable -> NEVER
+            # advance the cursor (fail closed).
+            raise FileNotFoundError(
+                f"dead_letter: message {mid} is neither in messages/ nor the sink")
+        else:  # replay of a cut-short disposition: the bytes are already in the sink (#1294)
+            dst, sidecar_dst = payload, sidecar
+            body = None if sidecar.exists() else payload.read_bytes()
+        if body is not None:  # written by the first pass, or by the replay that finds it missing
             meta = {
                 "schema_version": 1, "message_id": mid, "agent": agent,
                 "from": record.get("from"), "to": record.get("to"),
@@ -5950,13 +5962,6 @@ class Store:
             if tail is not None:
                 meta["child_output_tail"] = tail
             _atomic_write_text(sidecar_dst, json.dumps(meta, indent=2, ensure_ascii=False))
-        elif not payload.exists():
-            # bytes neither in messages/ nor in the sink -> NOT recoverable -> NEVER
-            # advance the cursor (fail closed).
-            raise FileNotFoundError(
-                f"dead_letter: message {mid} is neither in messages/ nor the sink")
-        # else: replay of a crashed disposition (payload already in sink) -> no-op
-        # move; fall through to complete the clear + advance.
         self.clear_attempt(agent, mid)
         self.advance_cursor(agent, mid)   # LAST; only reached once bytes are recoverable
         self.gc_attempts_below(agent, mid)
