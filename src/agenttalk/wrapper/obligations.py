@@ -4864,11 +4864,9 @@ class DetectionCommitGate:
         action_infra: bool = False,
         refused: dict | None = None,
     ) -> bool:
-        """Record one turn's result. True only for a bus write this turn really attempted and that was refused
-        (``refused``: its verb and kind) with nothing saved under this turn's operation number (#1257): there is no
-        operation to retry and nothing that can have landed under that number, so the turn is an ordinary failed turn,
-        and the verb and kind are kept for the next turn's prompt. Any other infrastructure failure keeps the
-        captured-operation handling."""
+        """Record one turn's result. True when a refused bus write (``refused``: its verb and kind) saved nothing under
+        this turn's operation number: there is no operation to retry, and the verb and kind are kept for the next
+        turn's prompt (#1257)."""
         pre_write = False
         with self.store._exclusive_lock(self.path.with_suffix(".lock"), timeout=10.0):
             ledger = self._load()

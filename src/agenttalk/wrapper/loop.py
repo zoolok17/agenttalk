@@ -232,6 +232,8 @@ class DriveOutcome:
     # read it from the command's real exit status and output ({"command": verb, "kind": kind}); None for any other
     # failure. Never parsed back out of ``summary``, whose text the output can imitate.
     bus_refusal: dict | None = None
+    # #1285: the turn also failed for a reason other than a bus command (no completed boundary, provider error, ...)
+    turn_broke: bool = False
 
 
 def _as_outcome(ret: object) -> DriveOutcome:
@@ -2105,11 +2107,15 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                     action_infra=action_infra,
                     refused=_refused_write(outcome) if action_infra else None,
                 )
-                # #1257: a bus write refused before it saved anything has no operation to retry; it is an ordinary
-                # failed turn, bounded below like any other.
-                retry_capture = action_infra and not pre_write
-                if limit and settled_gate.captured_operation(key) is None and settled_gate.nothing_saved(permit):
-                    retry_capture = False           # proof that nothing was saved: there is no operation to retry
+                # #1257, #1285: a failed send with proof that nothing was saved has no operation to publish again:
+                # an ordinary failed turn, bounded below like any other. That needs a turn in which nothing else went
+                # wrong: after a provider break a second reply may still be on its way, and an outage would use up the
+                # queue. A known refusal (#1257) and #1258's limit are handled as before.
+                send_failed_alone = outcome.bus_action_infra and not outcome.turn_broke
+                unsaved = (action_infra and (limit or send_failed_alone)
+                           and settled_gate.captured_operation(key) is None and settled_gate.nothing_saved(permit))
+                retry_capture = action_infra and not (pre_write or unsaved)
+                if limit and unsaved:
                     if waits and not settled_gate.dispatch_exhausted(key):
                         _save_limit_wait(record, outcome)    # a used turn counts; the next turn waits
                         continue
@@ -2121,7 +2127,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 if (
                     resolution.state == ResolverState.OWED_UNSATISFIED
                     and outcome.bus_action_attempted
-                    and not action_infra
+                    and not action_infra and not post_budget_composing    # the expiry has already classified it
                 ):
                     settled_gate.mark_unsatisfied_attempt(
                         permit,
@@ -3228,7 +3234,7 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
                 if (
                     resolved.state == ResolverState.OWED_UNSATISFIED
                     and outcome.bus_action_attempted
-                    and not action_infra
+                    and not action_infra and not post_budget_composing    # the expiry has already classified it
                 ):
                     commit_gate.mark_unsatisfied_attempt(
                         permit,

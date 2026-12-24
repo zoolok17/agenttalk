@@ -3338,14 +3338,14 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
         # rc/partial-stream signals are downstream noise. Carry it for _classify first.
         sig["watchdog"] = getattr(stream, "watchdog_result", None)
         _finalize_child_output()
-        sig["ok"] = (
+        sig["ended_normally"] = (
             sig["completed"]
             and not sig.get("watchdog")
             and not sig["terminal"]
             and not sig["config_blocked"]
-            and sig["bus_failure"] is None
             and sig["rc"] in (0, None)
         )
+        sig["ok"] = sig["ended_normally"] and sig["bus_failure"] is None
         _finish_runtime()
         return sig
 
@@ -3413,6 +3413,19 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
         # This proof is read from Claude's own stream, so it names Claude (never an agent name).
         return {"limit_fact": _usage_park.FACT_USAGE_LIMIT, "limit_window": fact["window"],
                 "limit_reset_epoch": fact["reset_epoch"], "limit_provider": _usage_park.PROVIDER_CLAUDE}
+
+    def _turn_facts(sig: dict, summary: str) -> dict:
+        """#1285: what EVERY failed turn saw of the bus, and whether something else broke it too."""
+        broke = not sig.get("ended_normally")
+        # #1257: a refusal counts only when it is what failed the turn, and nothing else broke it (a reply may follow)
+        ours = not broke and summary == (sig.get("bus_failure") or {}).get("summary")
+        return {
+            "bus_action_attempted": bool(sig.get("bus_action_attempted")),
+            "bus_action_infra": bool(sig.get("bus_action_infra")),
+            "bus_action_rejected": bool(sig.get("bus_action_rejected")),
+            "bus_refusal": sig.get("bus_refusal") if ours else None,
+            "turn_broke": broke,
+        }
 
     def _finish_watchdog_recovery(sig: dict) -> None:
         if not sig.get("watchdog"):
@@ -3550,6 +3563,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                     child_output_tail=sig.get("child_output_tail"),
                     interrupted=bool(sig.get("watchdog")),
                     interruption_kind="turn_watchdog" if sig.get("watchdog") else None,
+                    **_turn_facts(sig, resume_summary),
                 )
             count = _session.record_resume_attempt_result(
                 session_state,
@@ -3584,6 +3598,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                     # interruption fact must ride structurally, never be sniffed.
                     interrupted=bool(sig.get("watchdog")),
                     interruption_kind="turn_watchdog" if sig.get("watchdog") else None,
+                    **_turn_facts(sig, "resume_unavailable; next attempt will start a fresh session"),
                 )
             shown_class = CLASS_AMBIGUOUS if attributable else resume_failure_class
             health_writer.failure(sig, shown_class)
@@ -3596,6 +3611,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                 child_output_tail=sig.get("child_output_tail"),
                 interrupted=bool(sig.get("watchdog")),
                 interruption_kind="turn_watchdog" if sig.get("watchdog") else None,
+                **_turn_facts(sig, "" if attributable else resume_summary),
                 **_limit_fields(sig, shown_class),
             )
         if sig["ok"]:
@@ -3674,15 +3690,10 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
         _finish_watchdog_recovery(sig)
         return DriveOutcome(ok=False, failure_class=failure_class, summary=summary,
                             child_output_tail=sig.get("child_output_tail"),
-                            bus_action_attempted=bool(sig.get("bus_action_attempted")),
-                            bus_action_infra=bool(sig.get("bus_action_infra")),
-                            bus_action_rejected=bool(sig.get("bus_action_rejected")),
                             interrupted=bool(sig.get("watchdog")),
                             interruption_kind=("turn_watchdog"
                                                if sig.get("watchdog") else None),
-                            # #1257: only when this bus failure is what failed the turn
-                            bus_refusal=(sig.get("bus_refusal")
-                                         if summary == (sig.get("bus_failure") or {}).get("summary") else None),
+                            **_turn_facts(sig, summary),
                             **_limit_fields(sig, failure_class))
 
     return drive
