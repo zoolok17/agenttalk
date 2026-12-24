@@ -1693,6 +1693,7 @@ class PinnedInstaller:
             logs_dir=work / "logs",
         )
         records[f"wheel-contract-{suffix}"] = gate._wheel_contract(
+            binding=request.binding,
             interpreter=runtime,
             runtime_environment=runtime_proof,
             source_root=source,

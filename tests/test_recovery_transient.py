@@ -34,6 +34,7 @@ COPY_ONLY_FILES = [
     "lane-deliveries/l1-abc.json",
     "lane-deliveries/.prepared/l1-abc.prepared.json",
 ]
+MESSAGE = "messages/20261223-101500-123456-AbC9.json"  # the only kind of file a backup links (#1243)
 
 
 def _store(root: Path) -> Store:
@@ -614,16 +615,16 @@ def test_a_file_that_a_writer_checks_for_one_name_is_copied_never_linked(
     rel: str,
 ) -> None:
     _links(monkeypatch, tmp_path)
-    src, staging = _plain_dir(tmp_path, [rel, "state/other.json"])
+    src, staging = _plain_dir(tmp_path, [rel, MESSAGE])
 
     clone = recovery._clone_tree(src, staging, use_hardlinks=True)
 
     assert (clone.linked, clone.copied, clone.on_purpose) == (1, 0, 1)
     assert os.stat(src / rel).st_nlink == 1
-    assert os.stat(src / "state/other.json").st_nlink == 2
+    assert os.stat(src / MESSAGE).st_nlink == 2
 
 
-def test_the_launch_request_archive_is_ordinary_data_and_is_linked(
+def test_the_launch_request_archive_is_copied_like_every_file_that_is_not_a_message(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _links(monkeypatch, tmp_path)
@@ -631,7 +632,7 @@ def test_the_launch_request_archive_is_ordinary_data_and_is_linked(
 
     clone = recovery._clone_tree(src, staging, use_hardlinks=True)
 
-    assert (clone.linked, clone.on_purpose) == (2, 0)
+    assert (clone.linked, clone.on_purpose) == (0, 2)
 
 
 @pytest.mark.parametrize("only", [[PREPARE], [UNLINK], COPY_ONLY_FILES[:1], COPY_ONLY_FILES[1:2], COPY_ONLY_FILES[2:]])
@@ -669,7 +670,7 @@ def test_the_copy_only_folders_match_whatever_the_case_the_disk_spells_them_in(
 ) -> None:
     """On Windows (and a case-insensitive Mac volume) these are the very files the writers make."""
     _links(monkeypatch, tmp_path)
-    src, staging = _plain_dir(tmp_path, [rel, "other/x.json"])
+    src, staging = _plain_dir(tmp_path, [rel, MESSAGE])
 
     clone = recovery._clone_tree(src, staging, use_hardlinks=True)
 
@@ -696,18 +697,20 @@ def test_the_link_probe_skips_the_copy_only_folders_in_any_case(
     assert tried == []
 
 
-def test_the_launch_request_archive_is_ordinary_in_any_case_too(
+def test_the_messages_folder_in_other_case_is_linked_only_where_the_disk_says_it_is_the_same_folder(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Linked on Windows, where MESSAGES/ is the real messages/ folder; copied on a case-sensitive disk (#1243)."""
     _links(monkeypatch, tmp_path)
-    src, staging = _plain_dir(tmp_path, ["STATE/Launch-Requests/ARCHIVE/lr-1.json"])
+    src, staging = _plain_dir(tmp_path, ["MESSAGES/20261223-101500-123456-AbC9.json"])
+    same = (src / "messages").exists() and os.path.samefile(src / "messages", src / "MESSAGES")
 
-    assert recovery._clone_tree(src, staging, use_hardlinks=True).linked == 1
+    assert recovery._clone_tree(src, staging, use_hardlinks=True).linked == (1 if same else 0)
 
 
-def test_the_link_probe_still_links_an_ordinary_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_link_probe_still_links_a_message(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _links(monkeypatch, tmp_path)
-    src, staging = _plain_dir(tmp_path, [PREPARE, COPY_ONLY_FILES[1], "state/other.json"])
+    src, staging = _plain_dir(tmp_path, [PREPARE, COPY_ONLY_FILES[1], "state/other.json", MESSAGE])
 
     assert recovery._probe_hardlink_support(src, staging) is True
 
@@ -795,8 +798,8 @@ def test_both_lane_delivery_writers_succeed_while_a_backup_runs(
 
 def test_only_the_known_writers_use_the_no_replace_publisher() -> None:
     """Every caller of `_publish_text_no_replace` that is not the lock itself writes a data file
-    that a backup must copy. A new caller fails this test: add its folder to
-    store.is_copy_only_backup_path, add a window test above for it, then list it here."""
+    that a backup must copy. A new caller fails this test: check that store.is_copy_only_backup_path
+    copies its file (it copies everything but a message), add a window test above for it, then list it here."""
     src = Path(store_mod.__file__).parent
     callers: set[tuple[str, str]] = set()
     for path in sorted(src.rglob("*.py")):
@@ -842,23 +845,22 @@ def _result(**kw) -> recovery.BackupResult:
         ({"hardlink_used": True, "files_linked": 5}, "hardlink"),
         (
             {"files_linked": 5, "files_copied_on_purpose": 2},
-            "hardlink (2 launch-request and lane-delivery files are always copied)",
+            "hardlink (2 files other than messages are always copied)",
         ),
         ({"files_linked": 3, "files_link_failed": 2}, "hardlink (2 copied because a link failed)"),
         ({"files_link_failed": 4}, "copy (every link failed: 4 copied because a link failed)"),
         (
             {"files_link_failed": 4, "files_copied_on_purpose": 2},
-            "copy (every link failed: 4 copied because a link failed, "
-            "2 launch-request and lane-delivery files are always copied)",
+            "copy (every link failed: 4 copied because a link failed, 2 files other than messages are always copied)",
         ),
         ({"files_copied": 4}, "copy (no hardlink support)"),
         (
             {"files_copied": 4, "files_copied_on_purpose": 1},
-            "copy (no hardlink support); 1 launch-request and lane-delivery files are always copied",
+            "copy (no hardlink support); 1 files other than messages are always copied",
         ),
         (
             {"files_copied_on_purpose": 3},
-            "copy (no file was eligible for linking; 3 launch-request and lane-delivery files are always copied)",
+            "copy (no file was eligible for linking; 3 files other than messages are always copied)",
         ),
         ({}, "copy (no file was eligible for linking)"),
     ],
@@ -867,15 +869,13 @@ def test_the_mode_line_is_true_for_every_mix(kw: dict, words: str) -> None:
     assert recovery.mode_summary(_result(**kw)) == words
 
 
-def test_only_ordinary_files_all_linked_says_hardlink(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_only_messages_are_all_linked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _links(monkeypatch, tmp_path)
-    s = _store(tmp_path / "project")
+    src, staging = _plain_dir(tmp_path, [MESSAGE, "messages/20261223-101500-123457-AbC9.json"])
 
-    r = recovery.create_backup(s, dest_root=tmp_path / "recovery")
+    clone = recovery._clone_tree(src, staging, use_hardlinks=recovery._probe_hardlink_support(src, staging))
 
-    assert r.hardlink_used is True and r.files_linked == r.file_count and r.files_copied_on_purpose == 0
-    assert json.loads(r.manifest_path.read_text())["hardlink_used"] is True
-    assert recovery.mode_summary(r) == "hardlink"
+    assert (clone.linked, clone.copied, clone.link_failed, clone.on_purpose) == (2, 0, 0, 0)
 
 
 def test_mixed_files_say_not_every_file_was_linked_and_name_the_copied_ones(
@@ -885,6 +885,7 @@ def test_mixed_files_say_not_every_file_was_linked_and_name_the_copied_ones(
 ) -> None:
     _links(monkeypatch, tmp_path)
     s = _store(tmp_path / "project")
+    s.send(sender="alpha", recipient="beta", body="hello")
     s.write_launch_request({"request_id": "lr-1"})
     _put(s, "lane-deliveries/l1-abc.json")
     monkeypatch.setenv("AGENTTALK_RECOVERY_DIR", str(tmp_path / "r"))
@@ -892,7 +893,8 @@ def test_mixed_files_say_not_every_file_was_linked_and_name_the_copied_ones(
     assert cli.main(["--root", str(s.root), "backup"]) == 0
 
     out = capsys.readouterr().out
-    assert "mode:       hardlink (2 launch-request and lane-delivery files are always copied)" in out
+    others = sum(1 for p in s.dir.rglob("*") if p.is_file() and not store_mod.is_lock_or_guard_artifact(p.name)) - 1
+    assert f"mode:       hardlink ({others} files other than messages are always copied)" in out
     assert "no hardlink support" not in out
     manifest = json.loads(next((tmp_path / "r").rglob("manifest.json")).read_text())
     assert manifest["hardlink_used"] is False  # "every file was linked" stays the meaning
@@ -944,10 +946,12 @@ def test_a_failed_link_is_copied_and_the_mode_line_says_a_link_failed(
 ) -> None:
     _links(monkeypatch, tmp_path)
     s = _store(tmp_path / "project")
+    refused = s.send(sender="alpha", recipient="beta", body="its link fails").id
+    s.send(sender="alpha", recipient="beta", body="its link works")
     real_link = os.link
 
     def link(src, dst, *a, **kw):
-        if str(src).endswith(".json") and str(dst).startswith(str(tmp_path / "recovery")):
+        if Path(src).name == f"{refused}.json" and str(dst).startswith(str(tmp_path / "recovery")):
             raise OSError(errno.EXDEV, "Invalid cross-device link", str(src))
         return real_link(src, dst, *a, **kw)
 
@@ -956,8 +960,11 @@ def test_a_failed_link_is_copied_and_the_mode_line_says_a_link_failed(
 
     r = recovery.create_backup(s, dest_root=tmp_path / "recovery")
 
-    assert r.files_link_failed > 0 and r.files_linked > 0 and r.files_copied == 0 and r.hardlink_used is False
-    assert f"hardlink ({r.files_link_failed} copied because a link failed)" == recovery.mode_summary(r)
+    assert (r.files_link_failed, r.files_linked, r.files_copied, r.hardlink_used) == (1, 1, 0, False)
+    assert recovery.mode_summary(r) == (
+        f"hardlink ({r.files_copied_on_purpose} files other than messages are always copied, "
+        "1 copied because a link failed)"
+    )
     assert json.loads(r.manifest_path.read_text())["hardlink_used"] is False
 
 
@@ -966,6 +973,7 @@ def test_when_every_link_fails_after_a_good_probe_the_mode_line_does_not_say_no_
 ) -> None:
     _links(monkeypatch, tmp_path)
     s = _store(tmp_path / "project")
+    s.send(sender="alpha", recipient="beta", body="hello")
     s.write_launch_request({"request_id": "lr-1"})
     real_link = os.link
 
@@ -981,7 +989,7 @@ def test_when_every_link_fails_after_a_good_probe_the_mode_line_does_not_say_no_
     assert cli.main(["--root", str(s.root), "backup"]) == 0
 
     out = capsys.readouterr().out
-    assert "mode:       copy (every link failed: " in out and "1 launch-request and lane-delivery" in out
+    assert "mode:       copy (every link failed: " in out and "files other than messages are always copied" in out
     assert "no hardlink support" not in out
     manifest = json.loads(next((tmp_path / "r").rglob("manifest.json")).read_text())
     assert manifest["hardlink_used"] is False
@@ -989,9 +997,13 @@ def test_when_every_link_fails_after_a_good_probe_the_mode_line_does_not_say_no_
 
 def test_a_store_that_cannot_link_says_no_hardlink_support(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     s = _store(tmp_path / "project")
+    s.send(sender="alpha", recipient="beta", body="hello")
     _copies(monkeypatch)
 
     r = recovery.create_backup(s, dest_root=tmp_path / "recovery")
 
-    assert (r.files_linked, r.files_copied, r.hardlink_used) == (0, r.file_count, False)
-    assert recovery.mode_summary(r) == "copy (no hardlink support)"
+    assert (r.files_linked, r.files_copied, r.hardlink_used) == (0, 1, False)  # the one message: it could be linked
+    assert r.files_copied_on_purpose == r.file_count - 1
+    assert recovery.mode_summary(r) == (
+        f"copy (no hardlink support); {r.files_copied_on_purpose} files other than messages are always copied"
+    )

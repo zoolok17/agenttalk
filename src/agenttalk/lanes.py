@@ -74,6 +74,7 @@ VERDICT_HOLD = "HOLD"
 
 # STABLE hold codes (the public verdict contract; tests assert each one).
 HOLD_STALE_EPOCH = "stale_epoch"
+HOLD_EPOCH_UNREADABLE = "epoch_unreadable"
 HOLD_STALE_REGISTRY = "stale_registry"
 HOLD_DIFF_UNAVAILABLE = "diff_unavailable"
 HOLD_DIFF_PARSE_ERROR = "diff_parse_error"
@@ -97,6 +98,10 @@ _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 class LaneError(ValueError):
     """Invalid lane input / state (CLI maps to a usage exit)."""
+
+
+class EpochUnreadable(LaneError):
+    """Barriers cannot be checked, so no lane may be shown to be up to date."""
 
 
 _UNSTORABLE = (
@@ -780,7 +785,7 @@ def _is_wellformed(lane: object) -> bool:
 def compute_verdict(lane: dict, *, changed: dict, classifications: dict,
                     active_lanes: list[tuple[str, dict]], current_epoch: str | None,
                     current_registry_hash: str, merge: dict, gate_check: dict,
-                    casefold: bool) -> dict[str, Any]:
+                    casefold: bool, epoch_problem: str | None = None) -> dict[str, Any]:
     """PURE: derive HOLD|GO + stable hold codes for delivering ``lane``. All inputs
     are already RESOLVED by the CLI/git adapter:
 
@@ -792,6 +797,7 @@ def compute_verdict(lane: dict, *, changed: dict, classifications: dict,
       active_lanes:     (registry key, record) of the other reserving lanes, for real overlap (#834: the key names
                         a lane; a record's inside id never does).
       current_epoch / current_registry_hash: for staleness vs the lane's stamps.
+      epoch_problem:    why current_epoch cannot be trusted (`epoch_state`), or None; replaces the epoch comparison.
       merge:            {"status": "clean"|"conflict"|"unknown", "detail": ...}.
       gate_check:       gates.check_gates(...) result for the lane's gate scope.
 
@@ -806,7 +812,9 @@ def compute_verdict(lane: dict, *, changed: dict, classifications: dict,
         return _verdict(holds)
 
     # staleness — independent of the diff
-    if current_epoch != lane.get("epoch_at_assign"):
+    if epoch_problem:
+        hold(HOLD_EPOCH_UNREADABLE, epoch_problem)
+    elif current_epoch != lane.get("epoch_at_assign"):
         hold(
             HOLD_STALE_EPOCH,
             "a barrier moved the epoch since assign; re-stamp the lane: "
@@ -1367,15 +1375,46 @@ def _content_token(path) -> dict[str, Any]:
     return {"exists": True, "sha256": digest.hexdigest(), "size": size}
 
 
+def _epoch_evidence(store) -> tuple[str | None, list[str]]:
+    """The current epoch and, from the same scan, the files that stop `check --epoch`: an invalid barrier, and a file
+    that cannot be read as a message (it may be a barrier). Raises EpochUnreadable when nothing can be judged."""
+    try:
+        history, invalid_barriers = store._epoch_history_and_invalid_barriers()
+    except Exception as exc:  # noqa: BLE001 - an unknown epoch history must not authorize a delivery
+        raise EpochUnreadable(
+            f"epoch barriers cannot be checked ({pc.line(str(exc))}); check the config and the signing key file, run "
+            "agenttalk doctor, then try again"
+        ) from exc
+    files = sorted([str(path) for path, _, _ in history.raw_scan[1]] + invalid_barriers)
+    return store.current_epoch(_history=history), files
+
+
+def epoch_state(store) -> tuple[str | None, str | None]:
+    """``(current epoch, None)``, or a second value that says why the epoch cannot be trusted and what to do."""
+    try:
+        current_epoch, files = _epoch_evidence(store)
+    except EpochUnreadable as exc:
+        return None, str(exc)
+    if not files:
+        return current_epoch, None
+    return current_epoch, (
+        "a barrier may be missing, because these message files are invalid or unreadable: "
+        + ", ".join(pc.line(path) for path in files)
+        + ". Run agenttalk doctor and agenttalk prune --invalid --dry-run, then repair the file or restore it to "
+        "messages/ from quarantine. If it cannot be repaired, run agenttalk barrier bump --from <agent>, then "
+        "agenttalk prune --invalid, then review and restamp the lane"
+    )
+
+
 def _barrier_evidence_token(store) -> dict[str, Any]:
-    """Bind only the validated global barrier that contributes to the verdict."""
-    current_epoch = store.current_epoch()
-    if current_epoch is None:
-        return {"current_epoch": None}
-    return {
-        "current_epoch": current_epoch,
-        "message": _content_token(store.messages_dir / f"{current_epoch}.json"),
-    }
+    """Bind the validated global barrier that contributes to the verdict, and any file that may hide another one."""
+    current_epoch, files = _epoch_evidence(store)
+    token: dict[str, Any] = {"current_epoch": current_epoch}
+    if current_epoch is not None:
+        token["message"] = _content_token(store.messages_dir / f"{current_epoch}.json")
+    if files:  # only then, so that a delivery saved by an earlier version still matches
+        token["invalid_barriers"] = files
+    return token
 
 
 def cooperating_input_fingerprint(store) -> str:

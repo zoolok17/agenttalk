@@ -677,27 +677,69 @@ def is_lock_or_guard_artifact(name: str) -> bool:
     )
 
 
-def is_copy_only_backup_path(relative_posix: str) -> bool:
+def is_copy_only_backup_path(relative_posix: str, *, messages_folder: str | None) -> bool:
     """True if a backup must COPY the file at ``relative_posix`` (its path under ``.agenttalk/``), never link it.
 
-    `_publish_text_no_replace` checks, right after publishing, that the file has exactly one name; a
-    backup's extra name at that moment would fail the writer and roll its record back. Lock files are
-    skipped entirely (see ``is_lock_or_guard_artifact``); these are the data files the same function
-    publishes: launch requests (``state/launch-requests/<name>``, not its ``archive/``) and the lane
-    delivery records (``lane-deliveries/**``, prepared ones included). Every new non-lock caller of
-    `_publish_text_no_replace` must add its folder here; tests/test_recovery_transient.py scans for one.
+    The one place that decides (#1243). Every file is copied, also one the backup does not know, except a message:
+    a file directly in the store's real messages folder named ``<message id>.json``. ``messages_folder`` is the name
+    the disk lists that folder under (see `backup_messages_folder_name`), or None when it was not found, and then
+    nothing is linked. A link is the same file under a second name, so a linked file that is later changed in place
+    (edited by hand or by a tool, or appended to) changes inside the backup too. A message is safe to link: agenttalk
+    writes it once, under the publication lock the backup holds while it clones, by renaming a finished file into
+    place, and never changes it afterwards. Its temporary files next to it (``.<id>.<hex>.pending``,
+    ``*.requeue-stage``) are written outside that lock and are copied. Do not add another linked file without a test
+    that shows nothing ever changes it in place.
 
-    The folder names are compared without regard to case, on every platform. On Windows (and on a case-insensitive
-    macOS volume) ``STATE/Launch-Requests/x.json`` is the very file the writer made at the lowercase path, so a
-    case-sensitive match would link it. On a case-sensitive disk a folder that differs only in case is another
-    folder, and copying instead of linking is always correct, so over-matching there costs nothing. (The helper-name
-    rule needs no such care: the lock code creates those names itself, in lowercase hexadecimal, and a listing
-    returns a name as it was created.)
+    This also keeps the launch requests and lane delivery records copied: `_publish_text_no_replace` checks, right
+    after publishing, that the file has exactly one name, and a backup's extra name would fail the writer.
+    tests/test_recovery_transient.py scans for a new caller of that writer.
+
+    Names are compared exactly, never case-folded: on a case-sensitive disk ``MESSAGES/`` next to ``messages/`` is
+    another, unknown folder, and its files are copied. Copying a file that could have been linked is always correct.
     """
-    parts = relative_posix.casefold().split("/")
-    return parts[0] == "lane-deliveries" or (
-        len(parts) == 3 and parts[0] == "state" and parts[1] == "launch-requests"
+    parts = relative_posix.split("/")
+    name = parts[-1]
+    is_message = (
+        messages_folder is not None
+        and len(parts) == 2
+        and parts[0] == messages_folder
+        and name.endswith(".json")
+        and _ID_RE.match(name[:-5]) is not None
     )
+    return not is_message
+
+
+def _is_plain_folder(info: os.stat_result) -> bool:
+    """A folder that is not a link, a junction or another reparse point (the Windows attribute is 0 elsewhere)."""
+    reparse = (getattr(info, "st_file_attributes", 0) or 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    return stat.S_ISDIR(info.st_mode) and not reparse
+
+
+def backup_messages_folder_name(store_dir: Path) -> str | None:
+    """The name the disk lists the store's real messages folder under, or None if that cannot be shown.
+
+    agenttalk makes the folder as ``messages``. On Windows (and a case-insensitive macOS volume) it can be listed in
+    another case, ``MESSAGES`` for example, and it is still the same folder; on a case-sensitive disk such a name is
+    another folder. So the disk decides: a folder whose name differs from ``messages`` only in case counts only if it
+    is the very folder that ``messages`` reaches. ``messages`` itself must be a real folder, looked at without
+    following links: if it is a symlink or a junction to another folder (``messages -> MESSAGES``), that other folder
+    is not the one agenttalk made, and its files are copied. Anything uncertain (an error, a link or a junction instead
+    of a folder, more than one answer) gives None, and then the backup copies every file.
+    """
+    real = store_dir / "messages"
+    try:
+        if not _is_plain_folder(os.lstat(real)):
+            return None
+        with os.scandir(store_dir) as entries:
+            names = [
+                e.name
+                for e in entries
+                if e.name.casefold() == "messages" and _is_plain_folder(e.stat(follow_symlinks=False))
+            ]
+        found = [name for name in names if os.path.samefile(store_dir / name, real)]
+    except OSError:
+        return None
+    return found[0] if len(found) == 1 else None
 
 
 def _file_revision(info: os.stat_result) -> tuple[int, int, int, int]:
@@ -2718,10 +2760,13 @@ class Store:
                     progress = bool(turn and turn != seen)
                     moved = moved or progress
                     quiet = 0 if progress else quiet + 1
-                    stopped = _caller_time_left() <= 0
+                    left = _caller_time_left()
+                    stopped = left <= 0
                     if quiet == _SEND_LOCK_QUIET_WINDOWS or window == windows or stopped:
                         status = "other senders got through" if moved else "no other sender got through"
-                        if stopped:
+                        # The wait ends by the monotonic clock, the limit is in wall time: allow one step between them.
+                        step = max(time.get_clock_info(clock).resolution for clock in ("time", "monotonic"))
+                        if left <= step:
                             status += "; stopped at the time limit of its caller"
                         elif quiet == _SEND_LOCK_QUIET_WINDOWS:
                             quiet_for = _SEND_LOCK_QUIET_WINDOWS * _RETIREMENT_LOCK_TIMEOUT
@@ -5338,6 +5383,7 @@ class Store:
         self,
         *,
         scan_result: tuple[list[tuple[Message, Path]], list[tuple[Path, str, str]]] | None = None,
+        strict: bool = False,
     ) -> list[tuple[Path, str, str]]:
         """ONE path-aware walk over the FULL gate set (parse + schema +
         roster + signature). Returns ``[(path, ident, reason)]``.
@@ -5355,15 +5401,20 @@ class Store:
         SAME instant doesn't pay for a second (#184: `agenttalk status` was).
         Reasons stay the same detailed, raw exception text this method has
         always produced; only the disk walk is shared, not the verdict format.
+        ``strict`` propagates unavailable roster or signing trust.
         """
         try:
             cfg = self.load_config()
         except (ValueError, OSError, FileNotFoundError):
+            if strict:
+                raise
             cfg = {}
         # D3 (#19): history is validated against the KNOWN roster (active ∪
         # retired) so a message from a now-retired identity stays valid — a
         # tombstone must not turn its own past messages into "invalid" debris.
         roster = self._known_roster(cfg)
+        if strict and not roster:
+            raise ValueError("message validation roster is unavailable")
         require_sig = self.signing_enforced()
         project_id = self.project_id() if require_sig else None
         key: bytes | None = None
@@ -5371,6 +5422,8 @@ class Store:
             try:
                 key = _signing.load_key(project_id)
             except (FileNotFoundError, OSError, ValueError):
+                if strict:
+                    raise
                 key = None
         if scan_result is not None:
             valid_p, parse_failures = scan_result
@@ -6643,6 +6696,30 @@ class Store:
                 time.sleep(max(0, min(0.05, deadline - time.monotonic())))
                 if time.monotonic() >= deadline:
                     return history
+
+    def _epoch_history_and_invalid_barriers(self):
+        """One message scan for an epoch decision: ``(valid history, paths of invalid files that carry a barrier
+        mark)``. Raises when the roster, the signing key or the scan is unavailable: nothing can be judged then.
+        """
+        history = self._epoch_history()
+        if not self._known_roster(self.load_config()):
+            raise ValueError("message validation roster is unavailable")
+        if self.signing_enforced():
+            _signing.load_key(self.project_id())
+        raw_scan = getattr(history, "raw_scan", None)
+        if raw_scan is None:
+            raise ValueError("message validation snapshot is unavailable")
+        invalid = {path for path, _, _ in self._invalid_file_entries(scan_result=raw_scan, strict=True)}
+        valid_ids = {message.id for message in history}
+        if any((path in invalid) == (message.id in valid_ids) for message, path in raw_scan[0]):
+            raise ValueError("message validation changed during inspection; try again")
+        invalid_barriers = [str(path) for message, path in raw_scan[0]
+                            if path in invalid and "barrier" in (message.meta or {})]
+        if not self._known_roster(self.load_config()):
+            raise ValueError("message validation roster is unavailable")
+        if self.signing_enforced():
+            _signing.load_key(self.project_id())
+        return history, invalid_barriers
 
     def current_epoch(self, *, _history=None) -> str | None:
         """The global epoch id = the message id of the latest validated global
@@ -8229,7 +8306,8 @@ class Store:
             return 0
 
     def archive_messages_batched(self, floor_fn: Callable[[], str], *, dry_run: bool = False,
-                                 batch_size: int = 200) -> tuple[str, list[dict]]:
+                                 batch_size: int = 200, exclude: Callable[[set[str]], set[str]] | None = None
+                                 ) -> tuple[str, list[dict]]:
         """Archive in batches, each under the publication locks, with the floor recomputed inside them.
 
         Lock order is the one ``send_operation`` uses: ``state/operation-publication.lock`` (rank 100), then the
@@ -8240,14 +8318,14 @@ class Store:
         """
         if dry_run:
             floor = floor_fn()
-            return floor, self.archive_messages_below(floor, dry_run=True)
+            return floor, self.archive_messages_below(floor, dry_run=True, exclude=exclude)
         records: list[dict] = []
         floor = ""
         while True:
             with self._operation_turn("compaction batch"), self._message_publication_lock():
                 floor = floor_fn()
                 try:
-                    part = self.archive_messages_below(floor, limit=batch_size)
+                    part = self.archive_messages_below(floor, limit=batch_size, exclude=exclude)
                 except CompactMoveError as exc:
                     exc.records = records + exc.records
                     raise
@@ -8256,7 +8334,8 @@ class Store:
                 return floor, records
 
     def archive_messages_below(self, keep_floor: str, *, dry_run: bool = False,
-                               limit: int | None = None) -> list[dict]:
+                               limit: int | None = None, exclude: Callable[[set[str]], set[str]] | None = None
+                               ) -> list[dict]:
         """Move every VALID message with ``id < keep_floor`` into
         archived/compacted/. Returns ``[{"id","from","to"}]`` per file (the
         plan, when ``dry_run``).
@@ -8270,11 +8349,8 @@ class Store:
           validity alone is NOT enough — a roster/HMAC-invalid file parses
           cleanly but must remain reportable as tamper.)
         - ``keep_floor`` falsy ("") is a no-op (a fail-safe fired upstream).
-        - Per-file ``shutil.move`` (atomic rename); a collision in the cold
-          dir is timestamp-suffixed, never overwritten (the quarantine /
-          ``_archive_session`` precedent). Partial progress is safe and the
-          caller recomputes ``keep_floor`` each run, so a crashed run is
-          simply re-runnable — never cumulatively wrong.
+        - Rename atomically on one disk. Across disks, undo the copy on error.
+          Name collisions get a timestamp suffix. Each retry recomputes ``keep_floor``.
         """
         if not keep_floor:
             return []
@@ -8282,12 +8358,13 @@ class Store:
         # Exclude everything the FULL delivery gate rejects (roster + HMAC on
         # top of parse/schema) so tamper stays live-visible, not silently cold.
         invalid_names = {p.name for p, _, _ in self._invalid_file_entries()}
+        skipped = exclude({m.id for m, p in valid_p if p.name not in invalid_names}) if exclude else set()
         records: list[dict] = []
         made_dir = False
         for m, src in sorted(valid_p, key=lambda pair: pair[0].id):
             if limit is not None and len(records) >= limit:
                 break
-            if src.name in invalid_names:
+            if src.name in invalid_names or m.id in skipped:
                 continue
             if m.id >= keep_floor:
                 continue
@@ -8302,7 +8379,18 @@ class Store:
                         dst = self.compacted_dir / (
                             f"{src.name}.{_now_iso().replace(':', '-')}")
                         record["to"] = str(dst)
-                    shutil.move(str(src), str(dst))
+                    try:
+                        src.rename(dst)
+                    except OSError as exc:
+                        if exc.errno != errno.EXDEV:
+                            raise
+                        # shutil.move can leave two copies if deleting the original fails (#1164).
+                        try:
+                            shutil.copy2(src, dst)
+                            src.unlink()
+                        except OSError:
+                            dst.unlink(missing_ok=True)
+                            raise
                 except OSError as exc:
                     raise CompactMoveError(src, exc, records) from exc
             records.append(record)

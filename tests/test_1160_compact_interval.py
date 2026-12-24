@@ -140,7 +140,7 @@ def test_stopped_run_keeps_previous_completion_and_reports_partial_count(damaged
 
     monkeypatch.setattr(store, "archive_messages_below", corrupt_after_first)
     monkeypatch.setattr(
-        store, "archive_messages_batched", lambda f, dry_run: original(f, dry_run=dry_run, batch_size=2)
+        store, "archive_messages_batched", lambda f, **kw: original(f, batch_size=2, **kw)
     )
     cli._maybe_auto_compact(store, now_epoch=now)
     assert "auto-compacted 2 message(s)" in capsys.readouterr().err

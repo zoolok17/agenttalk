@@ -215,6 +215,9 @@ def run(project_root: Path | None = None) -> Report:
         parks = _check_usage_limit_parks(store)
         if parks is not None:  # additive: absent unless a seat is parked on a usage limit
             report.checks.append(parks)
+        lock_waits = _check_lock_waits(store)
+        if lock_waits is not None:  # additive: absent unless a seat reports a long lock wait
+            report.checks.append(lock_waits)
         report.checks.append(_check_detection_commit_gate(store))
         external_gate = _check_external_worker_commit_gate(store)
         if external_gate is not None:
@@ -2238,6 +2241,36 @@ def _check_scratch_hygiene(project_root: Path) -> Check | None:
     )
 
 
+# #1249: a project's identity comes from its folder, so after a move or a copy its messages claim another one. The
+# only sign is what the message files say about themselves, and anyone who can write them can fake it: advice only.
+MOVED_HINT = "this project was probably moved or copied"
+MOVED_FIX = ("use the project from its original folder, with its key (for example, restore its "
+             "backup there); do not set them aside with `agenttalk prune --invalid`")
+
+
+def signed_elsewhere(reasons) -> int:
+    """How many of these refusal reasons say that a message is signed for another project id (#1249)."""
+    return sum(1 for reason in reasons if reason.startswith(_signing.KEY_ID_MISMATCH))
+
+
+def signed_elsewhere_unchecked(store: Store) -> int:
+    """With signing off here: how many readable messages carry a signature for another project id (#1249).
+
+    Only a message with every field signing adds counts: key_id alone is an ordinary metadata field."""
+    project_id = store.project_id()
+
+    def signed_elsewhere_meta(meta: dict) -> bool:
+        return (isinstance(meta.get("signature"), str) and isinstance(meta.get("signed_at"), str)
+                and meta.get("signature_version") == _signing.SIGNATURE_VERSION
+                and meta.get("signature_alg") == _signing.SIGNATURE_ALG
+                and isinstance(meta.get("key_id"), str) and meta["key_id"] and meta["key_id"] != project_id)
+
+    try:
+        return sum(1 for m in store.valid_messages() if signed_elsewhere_meta(m.meta or {}))
+    except (OSError, ValueError, RecursionError):
+        return 0  # The optional warning must not prevent normal commands from running.
+
+
 def _check_store_hygiene(store: Store) -> Check:
     """Store debris visibility (0.15.0, #17): invalid + quarantined counts.
 
@@ -2256,13 +2289,17 @@ def _check_store_hygiene(store: Store) -> Check:
         details += ": " + ", ".join(pc.line(path.name) for path, _, _ in invalid_files[:3])
         if quarantined:
             details += f" (+{quarantined} already quarantined)"
+        moved = signed_elsewhere(reason for _, _, reason in invalid_files)
+        if moved:
+            details += f"; {moved} of them were signed for another folder: {MOVED_HINT}"
         return Check(
             name="store_hygiene",
             status="warn",
             details=details,
-            fix=("inspect with `agenttalk prune --invalid --dry-run`, then "
-                 "run it without --dry-run to quarantine (recoverable - "
-                 "restore by moving the file back into messages/)"),
+            fix=MOVED_FIX if moved else (
+                "inspect with `agenttalk prune --invalid --dry-run`, then "
+                "run it without --dry-run to quarantine (recoverable - "
+                "restore by moving the file back into messages/)"),
             data=data,
         )
     if quarantined:
@@ -2651,6 +2688,15 @@ def _check_hmac(store: Store, project_root: Path) -> Check:
     project_id = store.project_id()  # always returns (path-derived)
     health = _signing.inspect_key(project_id, project_root)
     if not health.exists:
+        moved = signed_elsewhere_unchecked(store)
+        if moved:
+            return Check(
+                name="hmac", status="warn",
+                details=(f"disabled here (no key file at {health.path}), but {moved} stored message(s) are signed "
+                         f"for another folder: {MOVED_HINT}"),
+                fix=("use the project from its original folder, with its key; `agenttalk hmac-init` here "
+                     "would hide those messages"),
+            )
         return Check(
             name="hmac", status="ok",
             details=f"disabled (no key file at {health.path}; run `agenttalk hmac-init` to enable)",
@@ -2742,6 +2788,61 @@ def _check_heartbeats(store: Store) -> list[Check]:
                            f"({verdict_state}); heartbeat: {details}")
         out.append(Check(name=f"heartbeat.{a}", status=status, details=details))
     return out
+
+
+# A shorter wait for a busy store lock is ordinary and clears by itself.
+_LOCK_WAIT_WARN_AFTER_SECONDS = 30
+
+
+def _check_lock_waits(store: Store) -> Check | None:
+    """Warn about each agent whose wrapper has reported a wait for a busy store lock (#1270).
+
+    Reads what ``status`` reads, with the same time bounds. Only the time between the wait's start and the wrapper's
+    last report counts: one report followed by silence never grows into a warning."""
+    from agenttalk.wrapper.loop import LOCK_CONTENTION_REASON
+
+    now = time.time()
+    try:
+        sup_cfg = sup.load_supervisor_config(store.dir / "supervisor.json")
+    except Exception:  # noqa: BLE001 - doctor never crashes; the supervisor checks report a bad file
+        sup_cfg = {}
+    sup_agents = sup_cfg.get("agents") if isinstance(sup_cfg.get("agents"), dict) else {}
+    waits: list[dict] = []
+    lines: list[str] = []
+    for agent in store.load_config().get("agents") or []:
+        try:
+            timing = sup.resolve_health_timing(sup_cfg, sup_agents.get(agent))
+            health = store.read_health(agent, now_epoch=now, heartbeat=store.read_heartbeat(agent), **timing)
+            if (health.get("reason_code") != LOCK_CONTENTION_REASON
+                    or health["state"] != "rate_limited_or_outage"):
+                continue
+            since, reported = (datetime.fromisoformat(health[k].replace("Z", "+00:00"))
+                               for k in ("since", "updated_at"))
+            waited = (reported - since).total_seconds()
+            if waited < _LOCK_WAIT_WARN_AFTER_SECONDS:
+                continue
+            seconds, ago = int(waited), int(health["age_seconds"])
+            lock = health.get("reason_detail") or ""
+            lock = " ".join(lock.replace("_", " ").split()) if any(c.isalnum() for c in lock) else None
+            phase = next((w.removeprefix("lock_contention_") for w in health["warnings"]
+                          if w.startswith("lock_contention_")), None)
+        except Exception:  # noqa: BLE001, S112  # nosec B112 - doctor never crashes on one seat's state files
+            continue
+        where = f"the {lock}" if lock else "a store lock (not named)"
+        lines.append(f"{agent}: reported waiting {seconds} s for {where}" + (f" ({phase} step)" if phase else "")
+                     + f", last report {ago} s ago")
+        waits.append({"agent": agent, "lock": lock, "phase": phase, "seconds": seconds, "last_report_seconds": ago})
+    if not waits:
+        return None
+    return Check(
+        name="lock_wait",
+        status="warn",
+        details="; ".join(lines),
+        fix=("If the wrapper is still running, it tries again by itself and handles no further messages meanwhile. "
+             "After six failed tries, check the agent's wrapper log for the blocked step and any lock name. Look for "
+             "the program holding that lock."),
+        data={"agents": waits},
+    )
 
 
 def _check_active_waiters(store: Store) -> Check | None:

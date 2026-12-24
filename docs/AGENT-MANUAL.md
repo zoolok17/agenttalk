@@ -101,7 +101,7 @@ To withdraw one of your own tracked requests/proposals, use `rescind --from $SEL
 ### Check before irreversible actions
 Before an irreversible action gated on a request, run `check --for $SELF --to-request <id> --epoch --gates` (exit 0 = current, 3 = superseded, rescinded, sent before the latest epoch barrier, message history is unreadable or invalid, or a gate at HOLD -> HOLD, 4 = unknown). Without `--epoch` the check ignores epoch barriers, and without `--gates` it does not consult assurance gates, so always include both. If any request you received under that ID was cancelled by its sender, the check stops (exit 3), even when other requests share the ID. When several questions share it, the check may name those still open; ask for a fresh request ID before acting on them.
 
-A message file anywhere that cannot be read or is not a well-formed message stops `check` with exit 3, even for an unknown request ID and without `--epoch`. A file rejected only for its team, signature or unknown kind does not stop `check` yet (#1156); run `agenttalk doctor`. For an unreadable or malformed file, also run `prune --invalid --dry-run` to inspect it. If it cannot be repaired and could be a barrier, bump the barrier before `prune --invalid` and re-ask old requests under the new barrier.
+A message file anywhere that cannot be read or is not a well-formed message stops `check` with exit 3, even for an unknown request ID and without `--epoch`. A non-barrier file rejected only for its team, signature or unknown kind does not stop `check` (#1156); run `agenttalk doctor`. An invalid barrier stops `check --epoch`. For an unreadable or malformed file, also run `prune --invalid --dry-run` to inspect it. If it cannot be repaired and could be a barrier, bump the barrier before `prune --invalid` and re-ask old requests under the new barrier.
 
 ### Capacity hints
 Publish your own headroom with `capacity refresh --for $SELF` (5h/weekly rate-limit budget + context-window fill); a lead reads `capacity` (or `capacity show`) to plan work. Advisory only.
@@ -140,7 +140,7 @@ Use the scratch-store line only for trying commands; run the project's tests
 in a separate shell without it, as CONTRIBUTING.md describes.
 
 ### Store hygiene
-`prune --invalid` quarantines invalid message files into `.agenttalk/quarantine/` (recoverable, never deletes valid files); use `--dry-run` first. `compact` archives a safe prefix of old messages; `doctor` runs health checks (init state, skill freshness, codex-config, heartbeats, knowledge/dead-letter integrity).
+`prune --invalid` quarantines invalid message files into `.agenttalk/quarantine/` (recoverable, never deletes valid files); use `--dry-run` first. `compact` archives a safe prefix of old messages and says what holds back the messages that stay; `doctor` runs health checks (init state, skill freshness, codex-config, heartbeats, knowledge/dead-letter integrity).
 
 Cursor and threadstate file writes are atomic, but their read-modify-write
 sequences are not cross-process serialized. Run one consumer per agent:
@@ -216,7 +216,7 @@ repair it.
 **Your commands.**
 - Hand off for review: generate `$reqId = rq-<guid>`, then `send --from $SELF --to <reviewer> --kind review-request --meta request_id=$reqId --meta base_sha=.. --meta head_sha=.. --meta branch/scope=.. -m "<body>"`, then `wait --for $SELF --to-request $reqId --kind review-result --timeout 600` (or 1800/0).
 - Lane work: `lane assign` (lead, provisions `lane/<id>` worktree by default) -> developer `lane workspace --id <id>` and `cd` there -> `lane check --id --json` (exit 0=GO/3=HOLD) -> `lane deliver --id <id> --from $SELF --gate-scope <scope>`. Do **not** create or reuse your own checkout. `--no-worktree` is only for an explicitly `--advisory` lane with a recorded reason and can never satisfy release isolation.
-- Pre-action gate: `check --for $SELF --to-request <id> --epoch --gates` (exit 3 = rescinded, sent before the latest epoch barrier, message history is unreadable or invalid, or a gate says HOLD). A message file anywhere that cannot be read or is not a well-formed message stops `check` with exit 3, even for an unknown request ID and without `--epoch`. A file rejected only for its team, signature or unknown kind does not stop `check` yet (#1156); run `agenttalk doctor`.
+- Pre-action gate: `check --for $SELF --to-request <id> --epoch --gates` (exit 3 = rescinded, sent before the latest epoch barrier, message history is unreadable or invalid, or a gate says HOLD). A message file anywhere that cannot be read or is not a well-formed message stops `check` with exit 3, even for an unknown request ID and without `--epoch`. A non-barrier file rejected only for its team, signature or unknown kind does not stop `check` (#1156); run `agenttalk doctor`. An invalid barrier stops `check --epoch`.
 - Operator input: `escalate --from $SELF`.
 
 **Your cadence.**
@@ -252,7 +252,7 @@ the pending transaction with force/abandon/reassign.
 - One-shot ephemeral review: launched via `wrap --loop --one-shot` (evidence-only, never counted as a sign-off).
 
 **Your cadence.**
-1. `wait`; on a `review-request`, `check` it's still current (exit 3 = rescinded or unreadable or malformed history -> stop). A message file anywhere that cannot be read or is not a well-formed message stops `check` with exit 3, even for an unknown request ID and without `--epoch`. A file rejected only for its team, signature or unknown kind does not stop `check` yet (#1156); run `agenttalk doctor`.
+1. `wait`; on a `review-request`, `check` it's still current (exit 3 = rescinded or unreadable or malformed history -> stop). A message file anywhere that cannot be read or is not a well-formed message stops `check` with exit 3, even for an unknown request ID and without `--epoch`. A non-barrier file rejected only for its team, signature or unknown kind does not stop `check` (#1156); run `agenttalk doctor`. An invalid barrier stops `check --epoch`.
 2. Review the diff on the **exact** candidate SHA; run `git status --short` before `git diff` so untracked or intent-to-add implementation files are in scope, then chunk diffs over ~400 LOC. Run the mandatory security pass when touching auth/input/data/secrets/path/deserialization/deps.
 3. Conclude APPROVE / APPROVE-WITH-NITS / REQUEST-CHANGES; report findings P0-P3 with file:line evidence.
 4. Emit a typed `review-result` (or `close ack`); when the builder folds findings, **re-approve on the final SHA**.
