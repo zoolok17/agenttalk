@@ -281,9 +281,9 @@ distinct from exit 1 (timeout, re-arm) and exit 6 (stacked waiter).
 - RECOVERY on the next invocation/rejoin: a kill loses only realtime
   push, NOT queued data — durable messages remain and the global cursor
   is monotonic. Run `python -I -m agenttalk sync --for "$SELF"` then `python -I -m agenttalk
-  threads --for "$SELF"` to catch up, `python -I -m agenttalk recv --for "$SELF"` to
-  inspect unread, and `python -I -m agenttalk drain --for "$SELF"` ONLY when you
-  intend to consume ALL unread (never blind-drain). Scoped-wait
+  threads --for "$SELF"` to catch up. Inspect unread with `python -I -m agenttalk recv --for "$SELF" --limit 10`,
+  handle messages in order, then `python -I -m agenttalk ack --for "$SELF" --id <last handled message id>`.
+  `ack --id` marks that message and every older one read, so give the id of the last message before the first one you have not handled. Use the id line of the message, not its request id; repeat for more. Scoped-wait
   seen-state is not equivalent to having handled a thread.
 
 Use a **long** timeout (1800s). The `python -I -m agenttalk wait` subprocess polls

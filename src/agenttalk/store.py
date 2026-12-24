@@ -90,6 +90,10 @@ STORE_FENCE_ENV = "AGENTTALK_STORE_FENCE"
 STORE_FENCE_REPORT_ENV = "AGENTTALK_STORE_FENCE_REPORT"
 
 
+class PublicationOrderDamage(ValueError):
+    """A publication-order file contains permanently unreadable data."""
+
+
 class StoreFenceError(ValueError):
     """A store or folder outside ``AGENTTALK_STORE_FENCE`` was asked for."""
 
@@ -424,6 +428,29 @@ _AWAIT_MAX_ROOT_ENTRIES = 256
 _AWAIT_MAX_DIAGNOSTICS = 64
 
 
+class LockReleaseError(OSError):
+    """The work under a store lock is finished; only giving the lock back failed in the operating system.
+
+    Never a TimeoutError, so no caller can read it as "the lock was not acquired" and ask for the work again (#1184).
+    """
+
+
+class GuardOpenTimeout(TimeoutError):
+    """A lock's generation guard could not be opened before the deadline."""
+
+
+_SAVED_WORK = threading.local()  # per thread, one [saved] frame for each store lock it holds
+
+
+def mark_work_saved() -> None:
+    """Say that the command holding this thread's store locks has saved its result (#1184).
+
+    Only then does a lock whose release fails say "what it saved is kept; do not repeat it": a command can also end
+    normally with a refusal, and then nothing was saved. A lock taken later in the same command keeps the mark."""
+    for frame in getattr(_SAVED_WORK, "frames", ()):
+        frame[0] = True
+
+
 class LockContention(TimeoutError):
     """Another live holder kept a store lock past this acquisition deadline.
 
@@ -737,7 +764,11 @@ def _unlink_if_same_file(path: Path, expected: os.stat_result) -> bool:
         raise OSError(f"could not move {path} aside, so it was not removed: {exc}") from exc
     moved = os.lstat(quarantine)
     if _same_file(moved, expected):
-        os.unlink(quarantine)
+        try:
+            os.unlink(quarantine)
+        except PermissionError as exc:
+            exc._renamed_copy = quarantine
+            raise
         return True
 
     if stat.S_ISLNK(moved.st_mode) or _is_reparse_point(moved):
@@ -1097,8 +1128,9 @@ _SESSION_ID_RE = re.compile(r"\A[0-9]{8}T[0-9]{6}(-[A-Za-z0-9]{4})?Z\Z")
 # Sidecars that share the dead-letter sink alongside the <stem>.json payloads. They also
 # end in .json, so every payload scan (list_dead_letters / dead_lettered_count) MUST exclude
 # them or a sidecar leaks in as a phantom dead-letter with a bogus stem message_id. The
-# .resolved.json sidecar was added in 0.56.0 (dead-letter resolve).
-_DEAD_LETTER_SIDECAR_SUFFIXES = (".deadletter.json", ".resolved.json")
+# .resolved.json sidecar was added in 0.56.0 (dead-letter resolve). `dead-letter purge` puts
+# eight more characters before .json when the name is taken in the archive.
+_DEAD_LETTER_SIDECAR_RE = re.compile(r"\.(?:deadletter|resolved)(?:\.[0-9A-Za-z]{8})?\.json\Z")
 _LEAD_CHAT_AVAILABLE_STATES = frozenset({
     _health.STATE_IDLE_WAITING,
     _health.STATE_WORKING_TURN,
@@ -1108,7 +1140,7 @@ _LEAD_CHAT_HEARTBEAT_STALE_AFTER_SECONDS = 120.0
 
 
 def _is_dead_letter_payload(name: str) -> bool:
-    return name.endswith(".json") and not name.endswith(_DEAD_LETTER_SIDECAR_SUFFIXES)
+    return name.endswith(".json") and not _DEAD_LETTER_SIDECAR_RE.search(name)
 
 
 def escape_controls(value: object) -> str:
@@ -1161,7 +1193,9 @@ def _unread_refusal(what: str, unread: list[str], outcome: str, *, answer: bool 
     return (
         f"Cannot check {what} because these files in {DIRNAME}/messages could not be read: {named}{more}; {outcome}. "
         "Make them readable again (close the program that holds them, or correct their permissions), then try again: "
-        "once they can be read, the same command works, unless the request was cancelled."
+        "once they can be read, the same command works, unless the request was cancelled. "
+        "Only if you are sure a file is not a real message, move it out of the messages folder and try again; "
+        "if you are not sure, ask the sender whether the request was cancelled."
         + ("" if answer else " New work can go out now without a request id of your own: agenttalk makes a new one.")
     )
 
@@ -2057,16 +2091,20 @@ class Store:
                 except FileExistsError:
                     try:
                         fd, _identity = _open_existing_lock_file(guard, os.O_RDWR | getattr(os, "O_BINARY", 0))
+                    except PermissionError:
+                        pass
                     except FileNotFoundError:
                         if time.monotonic() >= deadline:
                             raise LockContention(f"could not acquire the generation guard for {what} at {guard}",
                                                  what=what, lock_file=guard.name) from None
                         continue
                 except PermissionError:
+                    pass
+                if fd is None:
                     if time.monotonic() >= deadline:
-                        raise TimeoutError(
+                        raise GuardOpenTimeout(
                             f"could not open the generation guard for {what} "
-                            f"at {guard}"
+                            f"at {guard}; it may be read-only or held by another program"
                         ) from None
                     time.sleep(min(poll, max(0.0, deadline - time.monotonic())))
             _ensure_lock_byte(fd)
@@ -2159,8 +2197,13 @@ class Store:
         owned_generation = ""
         ownerless_generation: tuple[int, int] | None = None
         ownerless_seen_at: float | None = None
+        finished = False
+        frames = _SAVED_WORK.__dict__.setdefault("frames", [])
+        saved = [bool(frames) and frames[-1][0]]
+        frames.append(saved)
         try:
             while identity is None:
+                denied = ""  # #1179: what the marker refused, for the timeout message
                 with self._lock_generation_guard(
                     lock,
                     deadline=deadline,
@@ -2203,13 +2246,28 @@ class Store:
                                 # hold now. Validated above (PID, generation,
                                 # inode), so remove it instead of waiting on
                                 # ourselves forever.
-                                _unlink_if_same_file(lock, existing)
-                                _forget_stranded_marker(lock, stranded)
-                                continue
-                            os_lock_available = (
-                                existing.st_size > 0
-                                and _existing_os_lock_available(lock)
-                            )
+                                try:
+                                    _unlink_if_same_file(lock, existing)
+                                except PermissionError as exc:
+                                    if copy := getattr(exc, "_renamed_copy", None):
+                                        logger.warning("Could not delete renamed copy %s of lock %s; "
+                                                       "this lock is released", copy, lock)
+                                        _forget_stranded_marker(lock, stranded)
+                                    else:
+                                        denied = "moved or removed"
+                                else:
+                                    _forget_stranded_marker(lock, stranded)
+                                    continue
+                            try:
+                                os_lock_available = (
+                                    stranded is None
+                                    and existing.st_size > 0
+                                    and _existing_os_lock_available(lock)
+                                )
+                            except PermissionError:
+                                # A marker that cannot be opened for writing is busy.
+                                os_lock_available = False
+                                denied = "opened for writing"
                             persistent_v1 = (
                                 os_lock_available
                                 and existing.st_size == _LOCK_METADATA_BYTES
@@ -2247,8 +2305,15 @@ class Store:
                                 and _process_liveness(pid) == PROC_DEAD
                             )
                             if persistent_v1 or ownerless_old_enough or owner_dead:
-                                if not _unlink_if_same_file(lock, existing):
-                                    continue
+                                try:
+                                    if not _unlink_if_same_file(lock, existing):
+                                        continue
+                                except PermissionError as exc:
+                                    if not owner_dead:
+                                        raise
+                                    if copy := getattr(exc, "_renamed_copy", None):
+                                        logger.warning("Could not delete renamed copy %s of lock %s; "
+                                                       "this lock is released", copy, lock)
                     else:
                         identity = os.lstat(lock)
                         owned_generation = generation
@@ -2266,13 +2331,19 @@ class Store:
                     if time.monotonic() >= deadline:
                         raise LockContention(
                             f"could not acquire the {what} at {lock} within "
-                            f"{timeout:g}s",
+                            f"{timeout:g}s" + (
+                                f"; marker could not be {denied}; "
+                                "it may be read-only or held by another program"
+                                if denied else ""
+                            ),
                             what=what,
                             lock_file=lock.name,
                         ) from None
                     time.sleep(poll)
             yield
+            finished = True
         finally:
+            frames[:] = [frame for frame in frames if frame is not saved]
             if identity is not None:
                 try:
                     self._release_owned_marker(
@@ -2282,16 +2353,40 @@ class Store:
                         poll=poll,
                         what=what,
                     )
-                except LockContention:
-                    # #154 F1: the owner could not re-enter its guard to remove
-                    # its own marker. The critical section itself is complete
-                    # (or its own exception keeps propagating), so this is not
-                    # acquisition contention and must not make a caller re-run
-                    # completed work. Record the exact marker instead: this
-                    # process removes it on its next acquisition of this lock or
-                    # its next complete_stranded_lock_releases() sweep.
-                    _remember_stranded_marker(lock, identity, owned_generation)
-                    logger.warning("Could not release lock %s owned by PID %s; marker left behind", lock, os.getpid())
+                except OSError as exc:
+                    # #154 F1, #1184: the owner could not re-enter its guard to remove
+                    # its own marker before its wait ended (an error of the operating
+                    # system has an errno, the end of our own wait has none). The
+                    # critical section itself is complete (or its own exception keeps
+                    # propagating), so this is not acquisition contention and must
+                    # not make a caller re-run completed work. Record the exact marker
+                    # instead: this process removes it on its next acquisition of this
+                    # lock or its next complete_stranded_lock_releases() sweep.
+                    # An error of the operating system stays an error, under its own type;
+                    # it never replaces the exception of the work itself.
+                    wait_ended = isinstance(exc, TimeoutError) and exc.errno is None
+                    try:
+                        marker_left = wait_ended or _same_file(identity, os.lstat(lock))
+                    except OSError:
+                        marker_left = False
+                    if marker_left:
+                        _remember_stranded_marker(lock, identity, owned_generation)
+                        logger.warning(
+                            "Could not release lock %s owned by PID %s; marker left behind, to be cleaned up later: "
+                            "%s.%s",
+                            lock, os.getpid(), exc,
+                            " The work under this lock is finished and what it saved is kept; do not repeat it."
+                            if finished and saved[0] else "",
+                        )
+                    elif not finished:
+                        logger.warning("Could not release lock %s: %s", lock, exc)
+                    if finished and not wait_ended:
+                        raise LockReleaseError(
+                            (f"the work under lock {lock} is finished and what it saved is kept; do not repeat it. "
+                             if saved[0] else f"the work under lock {lock} ran to its end. ")
+                            + f"Only giving the lock back failed: {exc}. If the command has later steps, they may not "
+                            "have run: check what was saved before you continue"
+                        ) from exc
 
     def _release_owned_marker(
         self,
@@ -2324,6 +2419,9 @@ class Store:
                     last_error = exc
                     break
                 except PermissionError as exc:
+                    if copy := getattr(exc, "_renamed_copy", None):
+                        logger.warning("Could not delete renamed copy %s of lock %s; this lock is released",
+                                       copy, lock)
                     last_error = exc
                     if time.monotonic() >= deadline:
                         break
@@ -2332,8 +2430,6 @@ class Store:
                     last_error = exc
                     break
             if last_error is not None:
-                if isinstance(last_error, PermissionError):
-                    logger.warning("Could not release lock %s owned by PID %s; marker left behind", lock, os.getpid())
                 raise OSError(
                     f"could not release the {what} at {lock}: {last_error}"
                 ) from last_error
@@ -2777,16 +2873,22 @@ class Store:
             if anchor_path.exists():
                 try:
                     raw_anchor = json.loads(anchor_path.read_text(encoding="utf-8"))
+                except (UnicodeDecodeError, RecursionError) as exc:
+                    reason = "invalid UTF-8" if isinstance(exc, UnicodeDecodeError) else "JSON nested too deeply"
+                    raise PublicationOrderDamage(f"{anchor_path}: {reason}") from exc
                 except (OSError, json.JSONDecodeError) as exc:
                     raise ValueError(
-                        "message publication order anchor is unreadable"
+                        f"message publication order anchor is unreadable: {anchor_path}"
                     ) from exc
                 anchor = self._validate_message_publication_order_anchor(raw_anchor)
             try:
                 raw_order = json.loads(order_path.read_text(encoding="utf-8"))
+            except (UnicodeDecodeError, RecursionError) as exc:
+                reason = "invalid UTF-8" if isinstance(exc, UnicodeDecodeError) else "JSON nested too deeply"
+                raise PublicationOrderDamage(f"{order_path}: {reason}") from exc
             except (OSError, json.JSONDecodeError) as exc:
                 raise ValueError(
-                    "message publication order sidecar is unreadable"
+                    f"message publication order sidecar is unreadable: {order_path}"
                 ) from exc
             order = self._validate_message_publication_order(raw_order)
             if anchor is None:
@@ -4135,7 +4237,7 @@ class Store:
             first = min((m for m in group if m.kind == kind and m.sender == sender
                          and m.meta.get("broadcast_id") == bid), key=lambda m: m.id, default=None)
             unread = [p.stem for p, _, reason in history.raw_scan[1]
-                      if reason.startswith("cannot read file:") and _id_datetime(p.stem) is not None]
+                      if reason.startswith("cannot read file:") and _ID_RE.fullmatch(p.stem) is not None]
             rescind = _threads._find_superseding_rescind(group, sender, first.id) if first is not None else None
             if rescind is None and seen is not None and (first is None or first.id > seen.id):
                 raise ValueError("Cannot check whether this broadcast was cancelled; "
@@ -4205,7 +4307,7 @@ class Store:
         can be read proves nothing about two older files. Only an answer to a request that can be read, and a later copy
         of broadcast ``batch``, go by the readable ones: else two files that can never be read would stop them all."""
         unread = [path.stem for path, _, reason in history.raw_scan[1]
-                  if reason.startswith("cannot read file:") and _id_datetime(path.stem) is not None]
+                  if reason.startswith("cannot read file:") and _ID_RE.fullmatch(path.stem) is not None]
         if not rid or not unread:
             return
         requests = [m for m in history if m.kind in OPENER_KINDS and m.sender == requester
@@ -4519,7 +4621,11 @@ class Store:
                     except (ValueError, OverflowError):
                         odd = self.messages_dir / f"{ident}.json"
                         if odd.exists():
-                            logger.warning("Odd ID in %s; move it to a backup outside the messages folder.", odd)
+                            logger.warning(
+                                "Odd ID in %s; only if you are sure it is not a real message, move it to a "
+                                "backup outside the messages folder; if unsure, ask the sender whether the "
+                                "request was cancelled.", odd,
+                            )
                     else:
                         usable_ids.append(ident)
                 latest = max(usable_ids, default="")
@@ -5038,6 +5144,7 @@ class Store:
         answers. Callers must not already hold ``_config_lock``: the lock is
         intentionally non-reentrant.
         """
+        msg = None
         try:
             with self._config_lock(timeout=lock_timeout):
                 from agenttalk import threads as _threads
@@ -5087,6 +5194,7 @@ class Store:
                         detail=str(e),
                         failed=True,
                     )
+                mark_work_saved()
                 return OperatorAnswerSendResult(True, message=msg)
         except TimeoutError as e:
             return OperatorAnswerSendResult(
@@ -5094,6 +5202,9 @@ class Store:
                 detail=str(e),
             )
         except Exception as e:
+            if msg is not None and isinstance(e, LockReleaseError):
+                logger.warning("The operator answer %s was sent. %s", msg.id, e)
+                return OperatorAnswerSendResult(True, message=msg)
             return OperatorAnswerSendResult(
                 False, denial_code="operator_answer_state_unreadable",
                 detail=str(e),
@@ -6327,6 +6438,7 @@ class Store:
         self,
         *,
         since_id: str | None = None,
+        paths: list[Path] | None = None,
         collect_problems: bool,
     ) -> tuple[
         list[Message],
@@ -6351,6 +6463,8 @@ class Store:
         ``scan_result``/pre-scanned parameter instead of re-walking the
         message directory (#184: a multi-agent caller like ``status`` was
         paying for this walk 20+ times over).
+
+        ``paths`` limits the walk to these files; the checks stay the same.
 
         ``collect_problems=False`` is the delivery hot path.  In particular, it
         preserves the historical fail-closed early return when no usable roster
@@ -6380,6 +6494,7 @@ class Store:
 
         scanned, scan_failures = self._scan_messages_with_paths(
             since_id=since_id,
+            paths=paths,
         )
         present_stems = {
             path.stem for _, path in scanned
@@ -6625,10 +6740,28 @@ class Store:
         _atomic_write_text(p, msg_id)
 
     def advance_cursor(self, agent: str, msg_id: str) -> None:
-        """Set cursor to msg_id unless it would move backwards."""
+        """Set cursor to msg_id unless it would move backwards. Raises ValueError if it is not a message id."""
+        if not _ID_RE.match(msg_id):
+            raise ValueError(f"not a message id: {msg_id!r}")
         cur = self.cursor(agent)
         if msg_id > cur:
             self.set_cursor(agent, msg_id)
+
+    def can_ack(self, agent: str, msg_id: str) -> bool:
+        """True if ``msg_id`` is at or behind the cursor, or an unread message to ``agent``.
+
+        At or behind the cursor nothing would move, so nothing is looked up. Ahead of it,
+        only the file of that id is read, through the checks every delivered message passes.
+        """
+        if not _ID_RE.match(msg_id):
+            return False
+        if msg_id <= self.cursor(agent):
+            return True
+        valid, *_ = self._validated_message_snapshot(
+            paths=[self.messages_dir / f"{msg_id}.json"],
+            collect_problems=False,
+        )
+        return any(m.recipient == agent for m in valid)
 
     # ----------------------------------------------------------- heartbeats
 
@@ -6651,7 +6784,7 @@ class Store:
             return None
         try:
             raw = p.read_text(encoding="utf-8").strip()
-        except OSError:
+        except (OSError, UnicodeDecodeError):  # bytes that are not text are a damaged file too (#1207)
             return None
         if not raw:
             return None
@@ -6783,7 +6916,7 @@ class Store:
             return None
         try:
             raw = p.read_text(encoding="utf-8").strip()
-        except OSError:
+        except (OSError, UnicodeDecodeError):  # bytes that are not text are a damaged file too (#1207)
             return None
         if not raw:
             return None
@@ -7150,7 +7283,7 @@ class Store:
             return None
         try:
             raw = p.read_text(encoding="utf-8").strip()
-        except OSError:
+        except (OSError, UnicodeDecodeError):  # bytes that are not text are a damaged marker too (#1207)
             return None
         if not raw:
             return None

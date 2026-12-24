@@ -401,7 +401,7 @@ def test_the_captured_answer_tells_its_process_when_to_stop_waiting(tmp_path, mo
 
 def test_a_real_captured_answer_gives_up_by_itself_and_reaches_its_next_try(tmp_path, monkeypatch):
     store, gate, permit, record = _captured(tmp_path)
-    monkeypatch.setattr(obligations, "_CAPTURED_RETRY_SECONDS", 16.0, raising=False)  # 6 s to start and wait, 10 s left
+    monkeypatch.setattr(obligations, "_CAPTURED_RETRY_SECONDS", 28.0, raising=False)  # 18 s waiting, 10 s left
     finished = []
     real = subprocess.run
 

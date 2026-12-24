@@ -162,7 +162,7 @@ assistant that talks to you.
 
 ## Get started
 
-New here? Give your assistant [`docs/LEAD-SETUP-BRIEF.md`](https://github.com/zoolok17/agenttalk/blob/v0.107.0/docs/LEAD-SETUP-BRIEF.md) and ask it to set up
+New here? Give your assistant [`docs/LEAD-SETUP-BRIEF.md`](https://github.com/zoolok17/agenttalk/blob/v0.108.0/docs/LEAD-SETUP-BRIEF.md) and ask it to set up
 agenttalk: it sets up a first team without the supervisor and tells you what only a person can decide.
 Once agenttalk is installed, the brief and the other guides for leads are on your machine too. After the steps below, which set `AGENTTALK_PY`,
 `& $env:AGENTTALK_PY -I -m agenttalk doctor` in PowerShell, or `"$AGENTTALK_PY" -I -m agenttalk doctor` on Linux and macOS, prints the installed `module path`, and the brief is `docs/LEAD-SETUP-BRIEF.md` under it.
@@ -178,7 +178,7 @@ Windows (PowerShell):
 ```powershell
 python -m venv agenttalk-env
 $env:AGENTTALK_PY = (Resolve-Path .\agenttalk-env\Scripts\python.exe).Path
-& $env:AGENTTALK_PY -m pip install "git+https://github.com/zoolok17/agenttalk.git@v0.107.0"
+& $env:AGENTTALK_PY -m pip install "git+https://github.com/zoolok17/agenttalk.git@v0.108.0"
 & $env:AGENTTALK_PY -I -m agenttalk install-skills
 ```
 
@@ -193,7 +193,7 @@ On Debian or Ubuntu, install the venv package first: `sudo apt install python3-v
 ```sh
 python3 -m venv agenttalk-env
 export AGENTTALK_PY="$(pwd)/agenttalk-env/bin/python"
-"$AGENTTALK_PY" -m pip install "git+https://github.com/zoolok17/agenttalk.git@v0.107.0"
+"$AGENTTALK_PY" -m pip install "git+https://github.com/zoolok17/agenttalk.git@v0.108.0"
 "$AGENTTALK_PY" -I -m agenttalk install-skills
 ```
 
@@ -239,7 +239,7 @@ to set up, repair or change an existing team, follow the brief's manual route (s
 of Claude Code and Codex, the wizard proposes a team of that one assistant.
 
 To work on a project you already have, ask your assistant to run the project-setup wizard: it follows
-[`docs/PROJECT-SETUP-WIZARD.md`](https://github.com/zoolok17/agenttalk/blob/v0.106.0/docs/PROJECT-SETUP-WIZARD.md)
+[`docs/PROJECT-SETUP-WIZARD.md`](https://github.com/zoolok17/agenttalk/blob/v0.108.0/docs/PROJECT-SETUP-WIZARD.md)
 (once agenttalk is installed, under the `module path` that `doctor` prints, like the brief). It reads the code, drafts a
 short map of how the project is organised, has a second reader check it, and asks you to confirm each row. For a new
 project it asks how you want the code arranged and, once you confirm, writes a small Java starter (it needs a JDK 17 or
@@ -490,7 +490,7 @@ Follow [Get started](#get-started) to create a private Python environment and in
 Use that same Python in every terminal. The examples below shorten the command to `agenttalk`; write
 `& $env:AGENTTALK_PY -I -m agenttalk` in PowerShell or `"$AGENTTALK_PY" -I -m agenttalk` on Linux and macOS.
 
-The install command pins a released tag (`@v0.107.0` in Get started), rather than a branch: commands and the message
+The install command pins a released tag (`@v0.108.0` in Get started), rather than a branch: commands and the message
 format can change between releases, and a tag keeps every agent in a project on the same version.
 
 The `install-skills` command installs the skills, the instructions each agent CLI
@@ -716,6 +716,8 @@ and give each one only the permissions its work needs.
 
    ```powershell
    Start-Process -FilePath agenttalk -WorkingDirectory '<seat-folder>' -WindowStyle Hidden `
+     -RedirectStandardOutput '<seat-folder>\claude-dev.stdout.log' `
+     -RedirectStandardError '<seat-folder>\claude-dev.stderr.log' `
      -ArgumentList '--root','"<project>"','wrap','--for','claude-dev','--cli','claude','--loop','--','claude','--permission-mode','<mode>'
    ```
 
@@ -726,12 +728,13 @@ and give each one only the permissions its work needs.
    On Linux or macOS (bash):
 
    ```bash
-   (cd '<seat-folder>' && nohup agenttalk --root '<project>' wrap --for codex-rev --cli codex --loop -- codex -a never -s workspace-write -c "sandbox_workspace_write.writable_roots=['<project>/.agenttalk']" > /dev/null 2>&1 &)
+   (cd '<seat-folder>' && nohup agenttalk --root '<project>' wrap --for codex-rev --cli codex --loop -- codex -a never -s workspace-write -c "sandbox_workspace_write.writable_roots=['<project>/.agenttalk']" >> codex-rev.log 2>&1 &)
    ```
 
-   This line sends the wrapper's console output nowhere, as the hidden window does on
-   Windows; if you keep it in a file instead, rotate that file, because it grows without
-   limit. A Codex seat whose bus lies outside its own folder must be allowed to write the
+   On Windows, each start empties these logs, so copy them before you start the seat again.
+
+   These examples keep each seat's output in log files; rotate them because they grow
+   without limit. A Codex seat whose bus lies outside its own folder must be allowed to write the
    bus's `.agenttalk` folder, as `writable_roots` does here; otherwise it receives its
    work but cannot reply. Add any other folder the seat must write to the same list.
 
@@ -1288,7 +1291,7 @@ command for the full set.
 | `recv` / `drain` | Read without blocking; `drain` consumes everything currently queued. |
 | `threads` | List open request/reply obligations. |
 | `sync` | Roster + open threads + next-action digest for one agent. |
-| `ack` | Two forms, and only one moves a cursor. Without `--to-request`, it moves the seat's cursor to the newest message (or `--id`) without replying. With `--for <seat> --to-request <request-id>`, it closes that one request's thread for that seat (a work order, a review, a proposal or a question), records the closure permanently, and does not move the cursor. |
+| `ack` | Two forms, and only one moves a cursor. Without `--to-request`, it moves the seat's cursor to the newest message (or to `--id`, which must be an unread message to this seat) without replying. An `--id` at or behind the cursor changes nothing; any other id is refused with exit 2, and so is `--id` together with `--to-request`. With `--for <seat> --to-request <request-id>`, it closes that one request's thread for that seat (a work order, a review, a proposal or a question), records the closure permanently, and does not move the cursor. |
 | `whoami` | Resolve identity from env/config. |
 | `tail` | Follow recent messages. |
 | `compact` | Archive a safe prefix of old messages into cold storage. |
@@ -2075,18 +2078,19 @@ automation to depend on):
 | --- | --- |
 | `0` | Success. For `wait`: a message was received. |
 | `1` | `wait` timeout — treat as "keep waiting," not an error. A few other commands also return `1` for a not-found/blocked case (e.g. `attention show` on an unknown item, `checkpoint show` with no checkpoint, `wrap` on a config-blocked launch) or an uncaught error — check the command's own output to tell those apart from a `wait` timeout. |
-| `2` | Usage error: bad/missing identity, unsafe name, corrupt config, missing `.agenttalk/`, or a `serve`/`dashboard` bind failure. |
+| `2` | Usage error: bad/missing identity, unsafe name, corrupt config, missing `.agenttalk/`, a `serve`/`dashboard` bind failure, or `ack` with an empty or malformed id, an unknown id ahead of the read position, or `--id` and `--to-request` together (an unknown id at or behind the read position changes nothing and succeeds). |
 | `3` | The request was superseded/rescinded (also `broadcast --resume` of a cancelled batch), a `check` is stopped by unreadable or malformed message history or an earlier epoch, or `close`/`gate`/`lane` check is `HOLD`. A message file anywhere that cannot be read or is not a well-formed message stops `check` with exit 3, even for an unknown request ID and without `--epoch`. A file rejected only for its team, signature or unknown kind does not stop `check` yet (#1156); run `agenttalk doctor`. |
 | `4` | Unknown request id (`check`). |
 | `5` | Partial broadcast fan-out — see the delivered/missed manifest, or `--resume`. A rescind that lands during a fresh broadcast also stops it here; `--resume` then exits `3`. |
 | `6` | `wait` duplicate-wait class: `--refuse-stacked-wait` refusal, or superseded by a newer same-thread waiter. |
+| `7` | `wait`, `recv`, `drain` or `ack` refused: a running managed lead loop owns this mailbox. |
 | `130` | `SIGINT` (Ctrl-C). |
 
 ### Versioning and releases
 
 agenttalk follows [Semantic Versioning](https://semver.org/) and keeps
 a [Keep a Changelog](https://keepachangelog.com/)-formatted
-`CHANGELOG.md`. Install a specific tag (`@v0.107.0`, or whatever the
+`CHANGELOG.md`. Install a specific tag (`@v0.108.0`, or whatever the
 current release is) rather than a branch, since the CLI surface and
 message schema can change between releases. `agenttalk dev-gate
 --profile release` is the release-evidence gate itself: it builds the

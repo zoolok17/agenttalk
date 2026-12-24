@@ -43,10 +43,12 @@ from agenttalk.store import (
     LEAD_LOOP_LEASE_ENV,
     LEAD_LOOP_REMINDER_AFTER_DEFAULT,
     OPENER_KINDS,
+    LockReleaseError,
     Message,
     RequeueRefused,
     PreparedMessageRefused,
     Store,
+    _ID_RE,
     _owner_identity_gone,
     escape_controls,
     find_root,
@@ -441,11 +443,14 @@ def _guard_lead_loop_consumer(store: Store, agent: str, *, verb: str) -> int | N
     if presented and presented == lease.get("lease_id"):
         return None  # the lease owner -> allowed
     owner_pid = lease.get("owner_pid")
-    sys.stderr.write(
-        f"agenttalk {verb}: refusing to consume {agent!r}'s mailbox - it is owned by a "
-        f"managed lead-loop controller (PID {owner_pid}) that consumes the bus in-process; "
-        f"an external {verb} would race/lose records. Use read-only sync/threads/status/check "
-        f"to inspect, or set {_LEAD_LOOP_LEASE_ENV}=<lease_id> if you ARE the owner.\n")
+    try:
+        sys.stderr.write(
+            f"agenttalk {verb}: refusing to consume {agent!r}'s mailbox - it is owned by a "
+            f"managed lead-loop controller (PID {owner_pid}) that consumes the bus in-process; "
+            f"an external {verb} would race/lose records. Use read-only sync/threads/status/check "
+            f"to inspect, or set {_LEAD_LOOP_LEASE_ENV}=<lease_id> if you ARE the owner.\n")
+    except (AttributeError, OSError, ValueError):
+        pass  # The refusal and its exit code must not depend on a usable stderr.
     return _LEAD_LOOP_GUARD_EXIT
 
 
@@ -3455,7 +3460,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
     try:
         return _cmd_gate(args)
     except TimeoutError as exc:
-        sys.stderr.write(f"agenttalk gate: HOLD - concurrent obligation write conflict: {exc}. Retry.\n")
+        sys.stderr.write(f"agenttalk gate: HOLD - could not take the lock: {exc}. Retry when it is free.\n")
         return 3
 
 
@@ -4582,6 +4587,10 @@ def close_na_error(msg: str):
 
 
 def _close_conflict_result(action: str, error: Exception) -> int:
+    if isinstance(error, TimeoutError):
+        sys.stderr.write(f"agenttalk close {action}: HOLD - could not take the lock: {error}. "
+                         "Reload the close and retry when the lock is free.\n")
+        return 3
     sys.stderr.write(
         f"agenttalk close {action}: HOLD - concurrent close update conflict: {error}. "
         "Reload the close and retry.\n")
@@ -5294,7 +5303,7 @@ def cmd_close(args: argparse.Namespace) -> int:
                             store, transaction, actor=actor)
         except (close_mod.CloseConflict, TimeoutError) as e:
             return _close_conflict_result("publish", e)
-        except close_mod.CloseError as e:
+        except (close_mod.CloseError, LockReleaseError) as e:  # a release error says itself what was saved (#1184)
             sys.stderr.write(f"agenttalk close publish: {e}\n")
             return 2
         except (OSError, ValueError) as e:
@@ -9102,8 +9111,8 @@ def _cmd_lane(args: argparse.Namespace) -> int:
         data = lane_mod.load_lanes(store)
         # What THIS run found, by row. The annotation goes on the copies that are printed, never on a stored row, and
         # a `checkout_path_error` key a row already carries (`load_lanes` keeps extra fields, so a hand edit can leave
-        # one) is just data: it is never read back as a finding, so it cannot relabel a healthy row or hide its real
-        # diagnosis.
+        # one) is never read back as a finding, so it cannot relabel a healthy row or hide its real diagnosis, and it
+        # is left out of what is printed: the field always means the error of this run (#778).
         found: dict[int, str] = {}
         damaged = []
         for lane_id, row in (data.get("lanes") or {}).items():
@@ -9130,9 +9139,10 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                     unfinishable[id(lane)] = (state, f"{state_detail} ({_LANE_CANNOT_COMPLETE_REPORT})")
 
         def shown(row: dict) -> dict:
+            view = {name: value for name, value in row.items() if name != "checkout_path_error"}
             if id(row) in found and id(row) not in unfinishable:
-                return {**row, "checkout_path_error": found[id(row)]}
-            return row
+                view["checkout_path_error"] = found[id(row)]
+            return view
 
         # #834: the text names each lane by its registry key, and marks a record whose inside id is not that key.
         active_items = [(key, shown(row)) for key, row in lane_mod.active_lane_items(data)]
@@ -9765,15 +9775,19 @@ def cmd_knowledge(args: argparse.Namespace) -> int:
                 sys.stderr.write(f"agenttalk knowledge publish: {error}\n")
             return 2
 
-        # Resolve Git only after the pure aggregate preflight succeeds.
-        if args.verified_against:
-            try:
-                vsha = _lane_resolve(store, args.verified_against)
-            except lane_mod.LaneError as e:
-                sys.stderr.write(f"agenttalk knowledge publish: {e}\n")
-                return 2
-        else:
+        # Resolve Git only after the pure aggregate preflight succeeds. A full id needs no Git: it is stored as
+        # given, and a pointer note's freshness check does not trust it (#1192).
+        vsha = args.verified_against
+        if not vsha:
             vsha = _kn_full_head(store)
+        elif not kn._FULL_SHA_RE.match(vsha):
+            try:
+                vsha = _lane_resolve(store, vsha)
+            except lane_mod.LaneError as e:
+                sys.stderr.write(f"agenttalk knowledge publish: {e}\nOnly looking up a short id, a branch or HEAD "
+                                 "needs Git and this project's repository; the full 40-character commit id "
+                                 "(lower case) does not. Nothing was published.\n")
+                return 2
         with store._config_lock():
             reg = _load_domain_registry(store)
             try:
@@ -9831,6 +9845,15 @@ def cmd_knowledge(args: argparse.Namespace) -> int:
             if scope and scope != domain_id else "")
         print(f"stored in domain {domain_id}{scope_hint}. To verify it: "
               + pc.cmd("agenttalk knowledge curate verify --domain {d} --key {k}", d=domain_id, k=args.key))
+        if vsha is None:
+            try:  # the note is written: a stderr nobody reads must not report a failure, now or when Python exits
+                sys.stderr.write("agenttalk knowledge publish: the note has no base commit, because Git could not read "
+                                 "HEAD here. A full 40-character commit id in --verified-against needs no Git.\n")
+                sys.stderr.flush()
+            except Exception:
+                # The stream stays open for the next command in this process; console_main
+                # drops the unwritten bytes at exit, so shutdown cannot exit with 120 (#1192).
+                _PUBLISH_WARNING_UNWRITTEN[0] = True
         return 0
 
     if action == "curate":
@@ -12606,6 +12629,35 @@ def _write_stdout_line(text: str) -> None:
     sys.stdout.flush()
 
 
+@contextlib.contextmanager
+def _consuming_read_receipt(store: Store, agent: str, *, ack: bool, since: str | None):
+    """Report the consumed portion of the reader's snapshot on redirected output."""
+    try:
+        redirected = not sys.stdout.isatty()
+    except (AttributeError, OSError, ValueError):
+        redirected = True
+    if not ack or not redirected:
+        yield None
+        return
+    before = store.cursor(agent)
+    # An explicit future floor also consumes earlier unread messages.
+    marked = ([m.id for m in store.messages_for(agent, since_id=before or None) if m.id <= since]
+              if since and since > before else [])
+    try:
+        yield marked.extend
+    finally:
+        after = store.cursor(agent)
+        consumed = sorted({item for item in marked if before < item <= after})
+        if consumed:
+            command = pc.cmd("agenttalk recv --for {n} --since {p} --include-control",
+                             n=agent, p=before or "0")
+            try:
+                sys.stderr.write(f"marked read {len(consumed)}: {consumed[0]}..{consumed[-1]}; re-read: {command}\n")
+                sys.stderr.flush()
+            except (AttributeError, OSError, ValueError):
+                _PUBLISH_WARNING_UNWRITTEN[0] = True  # Drop unwritten bytes at exit, not during an embedded call.
+
+
 def _do_recv(
     store: Store,
     agent: str,
@@ -12616,6 +12668,7 @@ def _do_recv(
     quiet: bool,
     emit_hint: bool,
     limit: int | None,
+    receipt=None,
 ) -> int:
     """Shared inbox-print path behind both `recv` and `drain`.
 
@@ -12634,6 +12687,8 @@ def _do_recv(
         limit=limit,
     )
     msgs = msgs[:prefix_length]
+    if receipt is not None:
+        receipt(m.id for m in msgs)
     # Hide control-plane kinds (composing) from the default view — they
     # are wait-loop signals, not agent content. --include-control opts
     # back in for debugging.
@@ -12661,11 +12716,14 @@ def _do_recv(
         # unbounded (the issue #5 footgun). Nudge toward the consuming
         # verbs. Suppressed when --since is used (intentional history
         # inspection) and when --ack already consumed.
-        sys.stderr.write(
-            f"hint: recv only peeks — cursor[{agent}] did NOT move. "
-            f"Use `{pc.cmd('agenttalk drain --for {n}', n=agent)}` (or `recv --ack`) to "
-            f"consume + advance.\n"
-        )
+        try:
+            sys.stderr.write(
+                f"hint: recv only peeks — cursor[{agent}] did NOT move. "
+                f"After handling messages in order, use "
+                f"`{pc.cmd('agenttalk ack --for {n}', n=agent)} --id <last handled message id>` to advance.\n"
+            )
+        except (AttributeError, OSError, ValueError):
+            pass  # The hint must not break a completed read.
     return 0
 
 
@@ -12677,6 +12735,7 @@ def _do_recv_json(
     ack: bool,
     include_control: bool,
     limit: int | None,
+    receipt=None,
 ) -> int:
     """`recv --json`: a CLI MIRROR over the SAME in-process recv_api functions the
     wrapper uses - NOT a second implementation. It routes the cursor/floor/control
@@ -12693,6 +12752,8 @@ def _do_recv_json(
         limit=limit,
     )
     raw = raw[:prefix_length]
+    if receipt is not None:
+        receipt(record["id"] for record in raw)
     recs = raw if include_control else [
         record for record in raw if record["kind"] not in CONTROL_KINDS
     ]
@@ -12727,21 +12788,23 @@ def cmd_recv(args: argparse.Namespace) -> int:
     blocked = _guard_lead_loop_consumer(store, agent, verb="recv")
     if blocked is not None:
         return blocked
-    if getattr(args, "json", False):
-        return _do_recv_json(store, agent, since=args.since, ack=args.ack,
-                             include_control=args.include_control, limit=args.limit)
-    rc = _do_recv(
-        store,
-        agent,
-        since=args.since,
-        ack=args.ack,
-        include_control=args.include_control,
-        quiet=args.quiet,
-        limit=args.limit,
-        # Only nudge for the plain inspecting recv. Explicit --since is
-        # deliberate history browsing, so don't nag there.
-        emit_hint=args.since is None,
-    )
+    with _consuming_read_receipt(store, agent, ack=args.ack, since=args.since) as receipt:
+        if getattr(args, "json", False):
+            return _do_recv_json(store, agent, since=args.since, ack=args.ack,
+                                 include_control=args.include_control, limit=args.limit, receipt=receipt)
+        rc = _do_recv(
+            store,
+            agent,
+            since=args.since,
+            ack=args.ack,
+            include_control=args.include_control,
+            quiet=args.quiet,
+            limit=args.limit,
+            # Only nudge for the plain inspecting recv. Explicit --since is
+            # deliberate history browsing, so don't nag there.
+            emit_hint=args.since is None,
+            receipt=receipt,
+        )
     _emit_owed_notice(store, agent, rc, quiet=args.quiet)
     return rc
 
@@ -12758,16 +12821,18 @@ def cmd_drain(args: argparse.Namespace) -> int:
     blocked = _guard_lead_loop_consumer(store, agent, verb="drain")
     if blocked is not None:
         return blocked
-    rc = _do_recv(
-        store,
-        agent,
-        since=None,  # drain always consumes from the cursor forward
-        ack=True,
-        include_control=args.include_control,
-        quiet=args.quiet,
-        limit=args.limit,
-        emit_hint=False,  # drain IS the remedy; never hint
-    )
+    with _consuming_read_receipt(store, agent, ack=True, since=None) as receipt:
+        rc = _do_recv(
+            store,
+            agent,
+            since=None,  # drain always consumes from the cursor forward
+            ack=True,
+            include_control=args.include_control,
+            quiet=args.quiet,
+            limit=args.limit,
+            emit_hint=False,  # drain IS the remedy; never hint
+            receipt=receipt,
+        )
     _emit_owed_notice(store, agent, rc, quiet=args.quiet)
     return rc
 
@@ -13301,15 +13366,35 @@ def _cmd_wait_core(args: argparse.Namespace) -> int:
         _clear_waiting_marker(store, agent, wait_token)
 
 
+def _ack_refusal(store: Store, agent: str, args: argparse.Namespace) -> str | None:
+    """Why this ack must not run, or None. It changes nothing."""
+    if args.id is not None and args.to_request is not None:
+        return "use --id or --to-request, not both. Nothing was changed."
+    for option, value in (("--to-request", args.to_request), ("--id", args.id)):
+        if value == "":
+            return f"{option} is empty (is a variable unset?). Nothing was changed."
+    if args.id is None or store.can_ack(agent, args.id):
+        return None
+    shown = pc.meta_text(args.id, source=pc.SUPPLIED_SOURCE)
+    if not _ID_RE.match(args.id):
+        return (f"{shown} is not a message id. Nothing was changed.\n"
+                '  A message id looks like 20261221-181346-202335-6cag; recv shows it on the "id" line.')
+    return f"{shown} is not an unread message to {agent}. Nothing was changed."
+
+
 def cmd_ack(args: argparse.Namespace) -> int:
     store = _get_store(args)
     agent = _resolve_self(args.agent, roster=store.load_config().get("agents") or [])
     blocked = _guard_lead_loop_consumer(store, agent, verb="ack")
     if blocked is not None:
         return blocked
+    refusal = _ack_refusal(store, agent, args)
+    if refusal is not None:
+        sys.stderr.write(f"agenttalk ack: refusing - {refusal}\n")
+        return 2
     # Explicit thread closure (the manual escape hatch + the way to close
     # an off-contract/handled thread). Does NOT touch the global cursor.
-    if getattr(args, "to_request", None):
+    if args.to_request is not None:
         rid = args.to_request
         matches = [m for m in store.messages_for(agent)
                    if (m.meta or {}).get("request_id") == rid]
@@ -13323,7 +13408,7 @@ def cmd_ack(args: argparse.Namespace) -> int:
                 f"request_id {pc.meta_text(rid)} — recorded closure anyway)"
             )
         return 0
-    if args.id:
+    if args.id is not None:
         store.advance_cursor(agent, args.id)
     else:
         msgs = store.messages_for(agent)
@@ -15859,7 +15944,7 @@ def _launch_config_blocked_notifier(store, agent: str):
 
 def _handle_launch_config_blocked(store, agent: str, cli_name: str, *,
                                   mode: str, min_interval: float,
-                                  summary: str) -> int:
+                                  summary: str, lifecycle_log=None) -> int:
     from agenttalk import health as health_model
     from .wrapper import loop as wloop
     from .wrapper.health import WrapperHealthWriter
@@ -15872,7 +15957,14 @@ def _handle_launch_config_blocked(store, agent: str, cli_name: str, *,
     health_writer = WrapperHealthWriter(
         store, agent, cli_name, mode=mode, min_interval=min_interval)
     sig = {"error": summary, "config_blocked": True, "config_blocked_text": summary}
-    store.write_config_blocked_hold(agent, summary=summary)
+    try:
+        store.write_config_blocked_hold(agent, summary=summary)
+    except store_mod.LockContention as exc:
+        # #1198: a busy config lock is a start-up lock problem, not a crash; the next start tries again.
+        sys.stderr.write(f"agenttalk wrap: launch config-blocked: {summary}; {exc}\n")
+        if lifecycle_log is not None:
+            lifecycle_log.wrapper_exited(2, reason="startup_lock_busy")
+        return 2
     health_writer.failure(sig, wloop.CLASS_CONFIG_BLOCKED)
     try:
         store.write_heartbeat(agent)
@@ -16250,10 +16342,31 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
         # Thread the RESOLVED heartbeat window into acquire (WP2 residual #3): a
         # duplicate controller must not steal earlier than the supervisor would call
         # the owner stuck - and the steal threshold must match the visibility paths.
-        lease = store.acquire_lead_loop_lease(
-            agent, owner_pid=os.getpid(), ttl_seconds=ttl,
-            wrapper_generation=wrapper_generation,
-            heartbeat_stale_after=timing["heartbeat_stale_after"])
+        startup_lease_id = uuid.uuid4().hex
+        try:
+            lease = store.acquire_lead_loop_lease(
+                agent, owner_pid=os.getpid(), ttl_seconds=ttl, lease_id=startup_lease_id,
+                wrapper_generation=wrapper_generation,
+                heartbeat_stale_after=timing["heartbeat_stale_after"])
+        except (store_mod.LockContention, store_mod.GuardOpenTimeout) as exc:
+            # The lease may have landed before its waiting mirror became busy.
+            owned = False
+            try:
+                if (store.read_lead_loop_lease(agent) or {}).get("lease_id") == startup_lease_id:
+                    with store._lead_loop_lease_lock(agent):
+                        owned = (store.read_lead_loop_lease(agent) or {}).get("lease_id") == startup_lease_id
+                        if owned:
+                            writer = WrapperHealthWriter(store, agent, cli, mode="lead-loop", min_interval=min_interval)
+                            writer.crashed_or_exited(reason_code="startup_lock_busy")
+            except Exception:  # noqa: S110  # nosec B110 - startup health is best effort
+                pass  # Health is best effort and must not prevent lease cleanup.
+            if owned:
+                try:
+                    store.release_lead_loop_lease(agent, lease_id=startup_lease_id)
+                except Exception:  # noqa: S110  # nosec B110 - preserve the original contention
+                    pass  # A dead owner's lease remains recoverable by the next controller.
+            sys.stderr.write(f"agenttalk wrap: {exc}\n")
+            return _wrapper_exit(2, "startup_lock_busy")
         if lease is None:
             existing = store.read_lead_loop_lease(agent) or {}
             store.write_lead_loop_exit(
@@ -16286,17 +16399,26 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
         def heartbeat() -> None:
             # Combined stamp on BOTH the idle stamp and make_drive streaming (WP2 cond 4):
             # renew the lease (hard-fail on loss) THEN refresh the supervisor heartbeat.
-            _renew_or_lost()
+            try:
+                _renew_or_lost()
+            except store_mod.LockContention:
+                pass  # A busy guard defers this renewal, not the heartbeat.
             store.write_heartbeat(agent)
 
-        # the SAME hard ownership check guards every cursor-advance boundary in the loop
-        # (commit on success/control/invalid + dead-letter dispose), so a lost lease can
-        # never advance the cursor / consume a record unguarded (codex WP2 blocker).
-        pre_commit = _renew_or_lost
+        # The same hard ownership check guards every cursor-advance boundary,
+        # so a lost lease cannot consume a record without ownership.
+        def pre_commit() -> None:
+            # A bounded second attempt never lets a cursor advance without renewal.
+            try:
+                _renew_or_lost()
+            except store_mod.LockContention:
+                time.sleep(0.05)
+                _renew_or_lost()
 
-    def _release() -> None:
+    def _release() -> bool:
         if lease_id is not None:
-            store.release_lead_loop_lease(agent, lease_id=lease_id)
+            return store.release_lead_loop_lease(agent, lease_id=lease_id)
+        return True
 
     state = wsession.load_session(store, agent, cli)
     # v0.75.0 runtime fingerprint: reconcile the EFFECTIVE launch (model, effort)
@@ -16412,7 +16534,23 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
         _model_drive = drive
 
         def _lead_loop_drive(record):
-            _renew_or_lost()
+            contended = False
+            while True:
+                try:
+                    _renew_or_lost()
+                    break
+                except store_mod.LockContention:
+                    contended = True
+                    # #154: a lead waiting for its busy lease lock says so, as the loop's own lock waits do
+                    with contextlib.suppress(Exception):
+                        if wrapper_run.is_active_wrapper(store, agent, wrapper_generation):
+                            health_writer.lock_contention(wloop.LOCK_CONTENTION_PHASE_ADMISSION)
+                    store.write_heartbeat(agent)
+                    time.sleep(0.05)
+            if contended:
+                with contextlib.suppress(Exception):
+                    if wrapper_run.is_active_wrapper(store, agent, wrapper_generation):
+                        health_writer.idle()  # the wait is over: clear the contention state
             return _model_drive(record)
         drive = _lead_loop_drive
     save_and_settle(state)   # persist the (possibly minted) id
@@ -16472,7 +16610,10 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
                 return wloop.CadenceResult(ran=False)
             # DUE. Ownership gate first - a lost-lease controller must not sweep/send; a
             # raise propagates out (run_loop -> _wrap_loop_mode handles lease-loss exit).
-            _renew_or_lost()
+            try:
+                _renew_or_lost()
+            except store_mod.LockContention:
+                return wloop.CadenceResult(ran=False)
 
             def _fail(reason: str = "snapshot/sweep failure") -> "wloop.CadenceResult":
                 new, esc = _cad.apply_tick_failure(
@@ -16578,6 +16719,19 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
             **facts,
         )
 
+    one_shot_busy: list[str] = []
+
+    def _one_shot_contention(exc):
+        one_shot_busy[:] = [f"{exc.what or 'store lock'}: {exc}"] if exc is not None else []
+
+    def _record_exit_and_release() -> None:
+        # Best effort before re-raising: neither step may replace the original exception.
+        with contextlib.suppress(BaseException):
+            if wrapper_run.is_active_wrapper(store, agent, wrapper_generation):
+                health_writer.crashed_or_exited(reason_code="wrapper_exited")
+        with contextlib.suppress(BaseException):
+            _release()
+
     try:
         from .wrapper.obligations import DetectionCommitGate
 
@@ -16637,6 +16791,7 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
             on_proof_warning=health_writer.proof_warning,
             on_health_parked=health_writer.parked,  # #58: config-blocked park is visible, not a frozen 'idle'
             on_health_contention=health_writer.lock_contention,  # #154
+            on_one_shot_contention=_one_shot_contention if one_shot_request_id else None,
             on_contention_persisting=_on_contention_persisting,  # #154
             on_runtime_idle=runtime_writer.idle,
             on_idle_poll=_apply_fresh_when_idle,
@@ -16653,6 +16808,9 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
         # if another owner now holds it). NO exit marker -> the supervisor relaunches and
         # the relaunch re-acquires (or HOLDS if the new owner is live). Clean nonzero exit
         # (not a traceback) - the supervisor recovers via the stale heartbeat, not the code.
+        with contextlib.suppress(Exception):  # #154: never leave a busy-lock health behind
+            if wrapper_run.is_active_wrapper(store, agent, wrapper_generation):
+                health_writer.crashed_or_exited(reason_code="managed_lead_loop_lease_lost")
         _release()
         sys.stderr.write(f"agenttalk wrap --lead-loop: {agent!r} lost the mailbox lease "
                          f"(stolen / torn / force-released); exiting for supervisor recovery.\n")
@@ -16664,7 +16822,7 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
         # CRASH / interruption: best-effort release (fast handoff; a SIGKILL skips this
         # but the owner pid is then CONFIRMED-dead -> immediately stealable, D-12). NO
         # exit marker is written -> the supervisor relaunches + the relaunch re-acquires.
-        _release()
+        _record_exit_and_release()
         raise
     finally:
         if journal is not None:
@@ -16676,19 +16834,44 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
         env = _recv_api.poll(store, agent, scoped_request_id=one_shot_request_id)
         sc = env.get("scoped") or {}
         why = ("thread closed/superseded" if (sc.get("closed") or sc.get("superseded"))
+               else f"a lock stayed busy: {one_shot_busy[-1]}" if one_shot_busy and env.get("record")
                else f"no message on request {one_shot_request_id!r} within the one-shot bound")
         sys.stderr.write(f"agenttalk wrap --one-shot: no turn driven ({why}).\n")
         return _wrapper_exit(1, "one_shot_request_not_driven")
     if lead_loop:
         # A CLEAN return from the unbounded continuous lead-loop == a VALID human
-        # release/end (classify_loop_control "stop"): a DELIBERATE stand-down. Release
-        # the lease + record it so the supervisor does NOT relaunch (the v0.39 stand-down
+        # release/end (classify_loop_control "stop"): a DELIBERATE stand-down. Record it
+        # before releasing the lease so the supervisor does NOT relaunch (the v0.39 stand-down
         # sticks until an operator request-restart re-arms - which overrides the HOLD and
         # clears the marker on the confirmed relaunch).
-        _release()
-        store.write_lead_loop_exit(agent, state=store.LEAD_LOOP_EXIT_STOOD_DOWN,
-                                   owner_pid=os.getpid(),
-                                   reason="valid human release/end (deliberate stand-down)")
+        try:
+            store.write_lead_loop_exit(agent, state=store.LEAD_LOOP_EXIT_STOOD_DOWN,
+                                       owner_pid=os.getpid(),
+                                       reason="valid human release/end (deliberate stand-down)")
+        except BaseException:
+            # #154: no stand-down marker, so this exit is a crash: health must not keep saying idle.
+            _record_exit_and_release()
+            raise
+        # Publish the old owner's stop before releasing the lease to its replacement.
+        with contextlib.suppress(BaseException):
+            if wrapper_run.is_active_wrapper(store, agent, wrapper_generation):
+                health_writer.crashed_or_exited(reason_code="managed_lead_loop_stood_down")
+        try:
+            released = _release()
+        except store_mod.LockContention:
+            with contextlib.suppress(BaseException):
+                if wrapper_run.is_active_wrapper(store, agent, wrapper_generation):
+                    health_writer.crashed_or_exited(reason_code="lead_loop_lease_release_contended")
+            sys.stderr.write(f"agenttalk wrap --lead-loop: {agent!r} stood down, but its lease lock is busy.\n")
+        except Exception:
+            with contextlib.suppress(BaseException):
+                if wrapper_run.is_active_wrapper(store, agent, wrapper_generation):
+                    health_writer.crashed_or_exited(reason_code="lead_loop_lease_release_failed")
+            raise
+        else:
+            with contextlib.suppress(BaseException):
+                if not released and wrapper_run.is_active_wrapper(store, agent, wrapper_generation):
+                    health_writer.crashed_or_exited(reason_code="lead_loop_lease_release_failed")
         return _wrapper_exit(
             _LEAD_LOOP_STOOD_DOWN_EXIT,
             "managed_lead_loop_stood_down",
@@ -17099,8 +17282,7 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
                     args.cli,
                     mode=mode,
                     min_interval=args.min_interval,
-                    summary=summary,
-                )
+                    summary=summary, lifecycle_log=lifecycle_log)
             try:
                 front_token = read_secret_file(default_front_token_path())
             except GatewayConfigError as exc:
@@ -17126,7 +17308,8 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
         mode = ("lead-loop" if lead_loop else "wrapper-one-shot" if args.one_shot else
                 "wrapper-loop" if getattr(args, "loop", False) else "wrapper")
         return _handle_launch_config_blocked(
-            store, agent, args.cli, mode=mode, min_interval=args.min_interval, summary=str(exc))
+            store, agent, args.cli, mode=mode, min_interval=args.min_interval, summary=str(exc),
+            lifecycle_log=lifecycle_log)
     child_env["AGENTTALK_RUNTIME_MODE"] = runtime_mode
     if backend_profile == "ovh-qwen":
         Path(child_env["CLAUDE_CONFIG_DIR"]).mkdir(parents=True, exist_ok=True)
@@ -17141,8 +17324,14 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
         )
         return _handle_launch_config_blocked(
             store, agent, args.cli, mode=mode, min_interval=args.min_interval,
-            summary=launch.blocked)
-    store.clear_config_blocked_hold(agent)
+            summary=launch.blocked, lifecycle_log=lifecycle_log)
+    try:
+        store.clear_config_blocked_hold(agent)
+    except store_mod.LockContention as exc:
+        sys.stderr.write(f"agenttalk wrap: {exc}\n")
+        if lifecycle_log is not None:
+            lifecycle_log.wrapper_exited(2, reason="startup_lock_busy")
+        return 2
     argv = launch.argv
     if launch_cwd != store.root:
         os.chdir(launch_cwd)
@@ -17231,7 +17420,7 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
                 sys.stderr.write(f"agenttalk wrap: {summary}\n")
                 return _handle_launch_config_blocked(
                     store, agent, args.cli, mode=whb_mode,
-                    min_interval=args.min_interval, summary=summary)
+                    min_interval=args.min_interval, summary=summary, lifecycle_log=lifecycle_log)
         # #202 D2: interruption-aware redelivery knobs. A present-but-corrupt value
         # refuses visibly through the launch config-blocked path (never silently
         # clamped) - same discipline as work_heartbeat above.
@@ -17243,7 +17432,7 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
             sys.stderr.write(f"agenttalk wrap: {summary}\n")
             return _handle_launch_config_blocked(
                 store, agent, args.cli, mode=whb_mode,
-                min_interval=args.min_interval, summary=summary)
+                min_interval=args.min_interval, summary=summary, lifecycle_log=lifecycle_log)
         # #202 D2 launch validation (rev 3): the chunked backoff stamps once per
         # heartbeat_interval slice, keeping heartbeat age <= heartbeat_interval no
         # matter how long the total backoff - so the ONE load-bearing invariant is
@@ -17260,7 +17449,7 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
             sys.stderr.write(f"agenttalk wrap: {summary}\n")
             return _handle_launch_config_blocked(
                 store, agent, args.cli, mode=whb_mode,
-                min_interval=args.min_interval, summary=summary)
+                min_interval=args.min_interval, summary=summary, lifecycle_log=lifecycle_log)
         # #wrapper-reply-channels increment B: per-agent -> global -> per-CLI
         # default, same precedence chain as the dead-letter caps above.
         reply_shell = _sup.resolve_reply_shell(sup_cfg, cfg_agent, cli=args.cli)
@@ -20672,7 +20861,9 @@ def build_parser() -> argparse.ArgumentParser:
     knpub.add_argument("-m", "--message",
                        help="The insight (not a copy of the anchor). Required.")
     knpub.add_argument("--verified-against", dest="verified_against",
-                       help="Ref/SHA the insight was verified against (default: HEAD).")
+                       help="Commit the insight was verified against (default: HEAD). A full 40-character commit id "
+                            "(lower case) is stored as given and not checked, without Git. A short id, a branch or "
+                            "HEAD needs Git; without this option and without Git the note gets no base commit.")
     knpub.add_argument("--scope", metavar="{" + ",".join(lesson_scope_choices) + "}",
                        help="Lesson scope (required for --type lesson). It labels the "
                             "kind of lesson; it does not choose the domain (see --domain).")
@@ -20702,8 +20893,11 @@ def build_parser() -> argparse.ArgumentParser:
         c.set_defaults(func=cmd_knowledge)
     kncur.set_defaults(func=cmd_knowledge, curate_cmd=None)
 
+    kn_git = ("Checking whether pointer notes are still fresh can start git; reading only lessons (--type lesson) does "
+              "not. When git cannot read the repository, pointer notes can count as stale and are left out; "
+              "--include-stale shows them with the reason.")
     knpull = knsub.add_parser(
-        "pull", help="List active notes and lessons (default: curated, non-stale).")
+        "pull", help="List active notes and lessons (default: curated, non-stale).", epilog=kn_git)
     knpull.add_argument("--domain", help="Limit to a domain.")
     knpull.add_argument("--type", choices=sorted(["seam", "gotcha", "decision", "pointer", "lesson"]))
     knpull.add_argument("--scope", choices=lesson_scope_choices,
@@ -20719,7 +20913,7 @@ def build_parser() -> argparse.ArgumentParser:
     knpull.set_defaults(func=cmd_knowledge)
 
     knsearch = knsub.add_parser(
-        "search", help="Substring search over pointer and lesson fields.")
+        "search", help="Substring search over pointer and lesson fields.", epilog=kn_git)
     knsearch.add_argument("query", nargs="?",
                           help="Search string. Optional with --tags, which then lists "
                                "every lesson with one of those tags.")
@@ -20766,7 +20960,7 @@ def build_parser() -> argparse.ArgumentParser:
              "only these lesson files, never roles, prompts or brief templates. The name must not be one "
              "that ships with agenttalk. The lessons get the key prefix pack.ext.<name>: and the tag "
              "pack-ext.<name>, and the store records the folder, the file's hash and, in a git "
-             "checkout, its commit.")
+             "checkout, its commit (read with git).")
     knpack_verbs["unload"].add_argument(
         "--outside", action="store_true",
         help="Unload the outside pack of this name, even if a pack of the same name ships with agenttalk.")
@@ -20801,7 +20995,7 @@ def build_parser() -> argparse.ArgumentParser:
     knpack_export.set_defaults(func=cmd_knowledge)
 
     knonb = knsub.add_parser(
-        "onboard", help="Bounded mixed digest (20 pointer notes plus 5 lessons by default).")
+        "onboard", help="Bounded mixed digest (20 pointer notes plus 5 lessons by default).", epilog=kn_git)
     knonb.add_argument("--domain")
     knonb.add_argument("--type",
                        choices=sorted(["seam", "gotcha", "decision", "pointer", "lesson"]))
@@ -21167,7 +21361,8 @@ def build_parser() -> argparse.ArgumentParser:
     pr = sub.add_parser("recv", help="Print all queued messages for an agent.")
     pr.add_argument("--for", dest="agent", help="Agent name (default: $AGENTTALK_SELF)")
     pr.add_argument("--since", help="Only messages with id > this (default: agent cursor)")
-    pr.add_argument("--ack", action="store_true", help="Advance cursor past the last shown msg")
+    pr.add_argument("--ack", action="store_true",
+                    help="Mark messages read when written, even if the reader did not take them.")
     pr.add_argument("-n", "--limit", type=_positive_int_arg,
                     help="Show at most N surfaced messages; with --ack, consume only that page.")
     pr.add_argument("--quiet", action="store_true")
@@ -21184,6 +21379,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     pdr = sub.add_parser(
         "drain",
+        description="Marks messages read when written, even if the reader did not take them.",
         help="Consume the inbox: print all unread for an agent AND advance "
              "the cursor to the newest message. Equivalent to `recv --ack`, "
              "but unmissable — use this instead of hand-rolled polling.",
@@ -21269,14 +21465,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     pa = sub.add_parser("ack", help="Advance an agent's cursor, OR close a thread (--to-request).")
     pa.add_argument("--for", dest="agent", help="Agent name (default: $AGENTTALK_SELF)")
-    pa.add_argument("--id", help="Specific message id (default: latest message for this agent)")
+    pa.add_argument("--id", help="A message id (default: latest message for this agent). It must be an "
+                                 "unread message to this agent, or lie at or behind its read position. "
+                                 "Anything else is refused (exit 2). Not together with --to-request.")
     pa.add_argument("--to-request", dest="to_request",
                     help="Explicitly CLOSE this request thread for the agent "
                          "(manual closure / escape hatch). Does not touch the "
                          "global cursor. Permanent: a later message on the same "
                          "request_id won't re-open the thread in `threads` (it's "
                          "still delivered by drain/wait/sync) — a fresh exchange "
-                         "needs a new request_id.")
+                         "needs a new request_id. Must not be empty.")
     pa.set_defaults(func=cmd_ack)
 
     psync = sub.add_parser(
@@ -22462,6 +22660,10 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
 
+# Set when a publish warning or consuming-read receipt could not be written; console_main reads it at exit.
+_PUBLISH_WARNING_UNWRITTEN = [False]
+
+
 def console_main(argv: list[str] | None = None) -> int:
     """Shared body for every REAL top-level script/console invocation of
     this CLI - agenttalk/__main__.py's `if __name__ == "__main__":` guard
@@ -22473,16 +22675,17 @@ def console_main(argv: list[str] | None = None) -> int:
     An embedder that imports this module and calls main([...]) directly
     never calls this function at all - main()'s own contract (propagate an
     unexpected exception's ORIGINAL type, uncaught) is exactly what such a
-    caller gets, unchanged. This function exists ONLY to add one thing a
-    real top-level process needs that an embedder must never be given:
+    caller gets, unchanged. This function adds behavior a real top-level
+    process needs that an embedder must never be given:
     when an unexpected exception is genuinely uncaught, print it through
     the same bounded mechanism a supervised wrapper's own crash traceback
     already uses, instead of letting Python's default printer write an
     unbounded second copy to whatever raw stream is current by the time
     nothing is left to catch it. It installs no hook, replaces no stream,
-    and leaves no state behind - the one call it makes beyond main() itself
-    is a single, self-contained, best-effort write.
+    and leaves no state behind on working streams. It also handles failed
+    standard-stream flushes for wrap before shutdown can replace its exit code.
     """
+    _PUBLISH_WARNING_UNWRITTEN[0] = False  # only this run counts, not an earlier embedded call
     try:
         return main(argv)
     except SystemExit:
@@ -22492,6 +22695,25 @@ def console_main(argv: list[str] | None = None) -> int:
 
         print_bounded_uncaught_exception()
         return 1
+    finally:
+        call_argv = argv if argv is not None else sys.argv[1:]
+        streams = ()
+        if "wrap" in call_argv and _resolves_to_cmd_wrap(call_argv):
+            streams = (sys.stdout, sys.stderr)
+        elif _PUBLISH_WARNING_UNWRITTEN[0]:
+            streams = (sys.stderr,)
+        _PUBLISH_WARNING_UNWRITTEN[0] = False
+        if streams:
+            for stream in streams:
+                if stream is None:
+                    continue
+                try:
+                    stream.flush()
+                except (OSError, ValueError):
+                    # Closing prevents shutdown retrying buffered bytes and replacing
+                    # the exit status with 120.
+                    with contextlib.suppress(OSError, ValueError):
+                        stream.close()
 
 
 if __name__ == "__main__":

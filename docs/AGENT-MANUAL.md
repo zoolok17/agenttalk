@@ -23,8 +23,9 @@ Membership, roles, the operator-facing liaison, and group makeup change over tim
 - `send` - one message to one agent (`--from --to --kind --subject --meta --message/--file`).
 - `recv` / `drain` - read your queued messages; `drain` = `recv --ack` (advances the cursor to newest).
 - `wait` - block until a new message arrives, then print it (the listen-loop primitive).
-- `reply` - without an anchor, answer the most recent received message; use `--to-request` for the current obligation in a thread, or `--to-id` for one specific message. A broadcast member's `--to-request` answer targets the newest message received from the broadcaster. If a task is re-sent before its first answer, one of the two deliveries has no landed proof. A task response or review result to a rescinded request is refused with exit 3.
-- `ack` - advance your cursor, or close a thread with `--to-request`.
+- `reply` - without an anchor, answer the most recent received message; use `--to-request` for the current obligation in a thread, or `--to-id` for one specific message. When one active group send has its own number, a reply by number goes to the sender's newest message to you, even after another member's side note. If requests share a number, or the group send was cancelled or replaced, your reply can go to someone else. If a task is re-sent before its first answer, one of the two deliveries has no landed proof. A task response or review result to a rescinded request is refused with exit 3.
+- `ack` - advance your cursor (to the newest message, or to `--id <message id>`), or close a thread with
+  `--to-request`. An id ahead of your cursor that is not one of your messages is refused, and nothing changes.
 - `broadcast` - fan out one message to a group/role/`--all`.
 - `threads --for $SELF` - see open request/reply threads (reply-waiting / owed-inbound / open-outbound / closed). Run before declaring done or going idle.
 - `sync --for $SELF` - rejoin digest (identity, roster, actionable threads, last decision per thread, recent unread). Run on every restart/rejoin **before acting**.

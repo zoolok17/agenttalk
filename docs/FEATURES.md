@@ -2,7 +2,7 @@
 
 This page lists agenttalk's features in plain words: what it does today (Part 1) and what the team plans to build (Part 2). The [roadmap](https://github.com/zoolok17/agenttalk/blob/master/docs/ROADMAP.md) holds the detail: the order of the work, who builds it, and why.
 
-**Which version this describes.** Everything in Part 1 is in release 0.106.0, from 2026-11-27. Release 0.107.0, from 2026-12-11, also adds a first-team wizard (your assistant sets up a first team with you in one guided conversation), a first project profile with the skills that point to it, a warning for a `waiting_on` value that matches no live request, and a separate thread for each seat that receives a task broadcast, which this page does not describe yet. The [change log](https://github.com/zoolok17/agenttalk/blob/master/CHANGELOG.md) lists every change.
+**Which version this describes.** Everything in Part 1 is in release 0.106.0, from 2026-11-27. Release 0.107.0, from 2026-12-11, also adds a first-team wizard (your assistant sets up a first team with you in one guided conversation), a first project profile with the skills that point to it, a warning for a `waiting_on` value that matches no live request, and a separate thread for each seat that receives a task broadcast, which this page does not describe yet. Release 0.108.0, from 2026-12-24, also adds a project setup wizard (your assistant writes a short map of your project, which you confirm, and for an empty folder it can write a small Java starter), and lets a continuously running Codex assistant that is out of allowance wait instead of losing its tasks (not for a message it is required to answer); this page does not describe those yet either. The [change log](https://github.com/zoolok17/agenttalk/blob/master/CHANGELOG.md) lists every change.
 
 **Words used on this page.**
 - A **seat** is one AI assistant with its own name on the team, for example a Claude Code or a Codex assistant.
@@ -242,7 +242,7 @@ Each planned feature has a stage:
 - **An idea that still waits for its challenge:** before anyone builds it, an independent check asks whether it should be done at all.
 - **On hold:** stopped until something named happens.
 
-**Being built now and next.** The roadmap's current release plan and its "next" list hold fixes, tests, install notes and the tidying of earlier work, but no new feature. Every planned new feature below is later, an idea, or on hold.
+**Being built now and next.** No later release is scheduled here. The roadmap's Next list includes fixes and new ways to check who sent a message and what a work order allows. None has a release date. Every planned new feature below is later, an idea, or on hold.
 
 ### Later
 
