@@ -352,3 +352,43 @@ def test_a_later_marked_question_under_a_marked_proposal_is_its_own_card(bus):
     result = bus.send_operator_answer_atomic(actor="liaison", request_id=RID, body="monday", question_id=later.id)
     assert result.ok and result.message.meta["in_reply_to"] == later.id
     assert [r["question_id"] for r in web._web_needs_operator(bus, "liaison")] == [proposal.id]
+
+
+def _op_state(store, agent, rid):
+    rows = threads.derive_threads(store.valid_messages(), agent=agent, cursor="", closed_rids=set())
+    return next(t for t in rows if t.request_id == rid).operator_state
+
+
+@pytest.mark.parametrize("first_answered", [False, True], ids=["nobody-answered", "first-answered"])
+def test_a_marked_task_to_two_people_is_answered_only_for_the_one_who_answered_their_own_copy(tmp_path, first_answered):
+    store = Store(tmp_path)
+    store.init(["lead", "a", "b"])
+    copies = {
+        who: store.send(
+            sender="lead",
+            recipient=who,
+            kind="task",
+            body="Decide",
+            meta={"request_id": "t-1", "broadcast_id": "bc-1", "needs_operator": "true"},
+        )
+        for who in ("a", "b")
+    }
+    if first_answered:
+        store.send(
+            sender="a",
+            recipient="lead",
+            kind="task-response",
+            body="done",
+            meta={"request_id": "t-1", "status": "done", "in_reply_to": copies["a"].id},
+        )
+    assert _op_state(store, "a", "t-1") == ("answered" if first_answered else "pending")
+    assert _op_state(store, "b", "t-1") == "pending"  # as on main: nobody answered b's own copy
+
+
+def test_a_marked_proposal_sent_to_oneself_waits_as_on_main(tmp_path):
+    store = Store(tmp_path)
+    store.init(["lead", "a"])
+    store.send(
+        sender="a", recipient="a", kind="proposal", body="Plan", meta={"request_id": "p-1", "needs_operator": "true"}
+    )
+    assert _op_state(store, "a", "p-1") == "pending"

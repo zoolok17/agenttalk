@@ -465,14 +465,18 @@ def _open_operator_questions(group: list[Message], actor: str) -> Iterator[Messa
                 question.kind != "question" or not _needs_operator(question)
                 or question.sender != opener.sender or question.recipient != actor):
             continue
-        settled = any(
-            m.id > question.id and m.kind in ("message", "note", "task-response", "review-result", "proposal-response")
-            and _classify_event("question", m, opener.sender, actor, actor) == ("terminal", None)
-            and ((m.meta or {}).get("in_reply_to") in (None, question.id))
-            for m in group
-        )
-        if not settled:
+        if not _operator_question_answered(group, question, opener.sender, actor):
             yield question
+
+
+def _operator_question_answered(group: list[Message], question: Message, asker: str, actor: str) -> bool:
+    """A final answer from ``actor`` to ``asker`` after ``question``, linked to it or to no message."""
+    return any(
+        m.id > question.id and m.kind in ("message", "note", "task-response", "review-result", "proposal-response")
+        and _classify_event("question", m, asker, actor, actor) == ("terminal", None)
+        and ((m.meta or {}).get("in_reply_to") in (None, question.id))
+        for m in group
+    )
 
 
 def _parse_ts(ts: str) -> datetime | None:
@@ -1025,9 +1029,11 @@ def derive_threads(
             if not legacy_operator and state != "closed-superseded" and rid not in closed_rids:
                 if _open_operator_question(group, responder) is not None:
                     op_state = "pending"
-                elif op_state == "pending" and opener.kind != "question":
+                elif (op_state == "pending" and opener.kind != "question" and requester != responder
+                      and _operator_question_answered(group, opener, requester, responder)):
                     # A marked proposal or review request stays owed under its own kind, but its operator question
-                    # was answered (#1256): the pending count agrees with the cards.
+                    # was answered (#1256): the pending count agrees with the cards. Answered means an answer to
+                    # this person's own copy; anything else (another member's copy, a proposal to oneself) waits.
                     op_state = "answered"
 
         threads.append(Thread(
