@@ -848,22 +848,26 @@ def _result(**kw) -> recovery.BackupResult:
         ({"hardlink_used": True, "files_linked": 5}, "hardlink"),
         (
             {"files_linked": 5, "files_copied_on_purpose": 2},
-            "hardlink (2 files copied, not linked)",
+            "hardlink (2 other files copied, not linked)",
         ),
         ({"files_linked": 3, "files_link_failed": 2}, "hardlink (2 copied because a link failed)"),
         ({"files_link_failed": 4}, "copy (every link failed: 4 copied because a link failed)"),
         (
             {"files_link_failed": 4, "files_copied_on_purpose": 2},
-            "copy (every link failed: 4 copied because a link failed, 2 files copied, not linked)",
+            "copy (every link failed: 4 copied because a link failed, 2 other files copied, not linked)",
         ),
         ({"files_copied": 4}, "copy (no hardlink support)"),
         (
             {"files_copied": 4, "files_copied_on_purpose": 1},
-            "copy (no hardlink support); 1 files copied, not linked",
+            "copy (no hardlink support); 1 other files copied, not linked",
+        ),
+        (  # #1272: 12 files were copied; the 3 messages are in "no hardlink support", so the 9 are the others
+            {"files_copied": 3, "files_copied_on_purpose": 9},
+            "copy (no hardlink support); 9 other files copied, not linked",
         ),
         (
             {"files_copied_on_purpose": 3},
-            "copy (no file was eligible for linking; 3 files copied, not linked)",
+            "copy (no file was eligible for linking; 3 other files copied, not linked)",
         ),
         ({}, "copy (no file was eligible for linking)"),
     ],
@@ -897,7 +901,7 @@ def test_mixed_files_say_not_every_file_was_linked_and_name_the_copied_ones(
 
     out = capsys.readouterr().out
     others = sum(1 for p in s.dir.rglob("*") if p.is_file() and not store_mod.is_lock_or_guard_artifact(p.name)) - 1
-    assert f"mode:       hardlink ({others} files copied, not linked)" in out
+    assert f"mode:       hardlink ({others} other files copied, not linked)" in out
     assert "no hardlink support" not in out
     manifest = json.loads(next((tmp_path / "r").rglob("manifest.json")).read_text())
     assert manifest["hardlink_used"] is False  # "every file was linked" stays the meaning
@@ -965,7 +969,7 @@ def test_a_failed_link_is_copied_and_the_mode_line_says_a_link_failed(
 
     assert (r.files_link_failed, r.files_linked, r.files_copied, r.hardlink_used) == (1, 1, 0, False)
     assert recovery.mode_summary(r) == (
-        f"hardlink ({r.files_copied_on_purpose} files copied, not linked, 1 copied because a link failed)"
+        f"hardlink ({r.files_copied_on_purpose} other files copied, not linked, 1 copied because a link failed)"
     )
     assert json.loads(r.manifest_path.read_text())["hardlink_used"] is False
 
@@ -991,7 +995,7 @@ def test_when_every_link_fails_after_a_good_probe_the_mode_line_does_not_say_no_
     assert cli.main(["--root", str(s.root), "backup"]) == 0
 
     out = capsys.readouterr().out
-    assert "mode:       copy (every link failed: " in out and "files copied, not linked" in out
+    assert "mode:       copy (every link failed: " in out and "other files copied, not linked" in out
     assert "no hardlink support" not in out
     manifest = json.loads(next((tmp_path / "r").rglob("manifest.json")).read_text())
     assert manifest["hardlink_used"] is False
@@ -1007,5 +1011,5 @@ def test_a_store_that_cannot_link_says_no_hardlink_support(tmp_path: Path, monke
     assert (r.files_linked, r.files_copied, r.hardlink_used) == (0, 1, False)  # the one message: it could be linked
     assert r.files_copied_on_purpose == r.file_count - 1
     assert recovery.mode_summary(r) == (
-        f"copy (no hardlink support); {r.files_copied_on_purpose} files copied, not linked"
+        f"copy (no hardlink support); {r.files_copied_on_purpose} other files copied, not linked"
     )

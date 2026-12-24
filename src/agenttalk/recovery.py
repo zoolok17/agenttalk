@@ -171,7 +171,7 @@ class BackupResult:
 def mode_summary(result: BackupResult) -> str:
     """The words for `mode:` in the command's output, true for every mix of linked and copied files."""
     on_purpose = (
-        f"{result.files_copied_on_purpose} files copied, not linked"
+        f"{result.files_copied_on_purpose} other files copied, not linked"
         if result.files_copied_on_purpose
         else ""
     )
