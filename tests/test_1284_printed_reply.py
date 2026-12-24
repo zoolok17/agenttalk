@@ -10,6 +10,26 @@ from agenttalk.wrapper.prompt import assemble_turn_prompt
 
 
 @pytest.mark.parametrize("checked", CHECKED)
+def test_operator_questions_from_two_people_share_a_number_but_not_answers(tmp_path: Path, checked):
+    store = _store(tmp_path)
+    meta = {"request_id": RID, "needs_operator": "true"}
+    first = store.send(sender="worker", recipient="liaison", kind="question", body="Which colour?", meta=meta)
+    second = store.send(sender="lead", recipient="liaison", kind="question", body="Delete the folder?", meta=meta)
+
+    model = Model(store)
+    _run(store, model, checked=checked)
+
+    assert [code for _, code, _ in model.commands] == [0, 0]
+    answers = [m for m in store.valid_messages() if m.sender == "liaison" and (m.meta or {}).get("in_reply_to")]
+    assert [(m.recipient, m.meta["request_id"], m.meta["in_reply_to"], m.body) for m in answers] == [
+        ("worker", RID, first.id, "blue"),
+        ("lead", RID, second.id, "yes"),
+    ]
+    assert f"--to-id {first.id}" in _shown(model.prompts[0])
+    assert f"--to-id {second.id}" in _shown(model.prompts[1])
+
+
+@pytest.mark.parametrize("checked", CHECKED)
 @pytest.mark.parametrize("second_sender", ["worker", "lead"])
 def test_each_question_gets_its_own_printed_reply(tmp_path: Path, checked, second_sender):
     store = _store(tmp_path)
