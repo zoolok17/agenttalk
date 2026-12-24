@@ -199,13 +199,20 @@ class BackupLinkRefused(ValueError):
 
 
 _FOLDER_LINK = "Replace the link with a normal folder before retrying, or save that folder separately."
-_BROKEN_LINK = "Put back the file or folder it pointed to, or replace the link with a normal copy of it."
+_BROKEN_LINK = (
+    "Put back the file or folder it pointed to, replace the link with a normal copy of it, or remove the link if "
+    "nothing is left to copy."
+)
+# Only Windows has this name; elsewhere no folder is a junction, and the stand-in matches no real tag.
+_JUNCTION_TAG = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", -1)
 
 
 def _unfollowable_link(rel: Path, exc: OSError) -> str:
     """Name the link with advice for why it cannot be followed: gone or looping (WinError 1921), or not readable."""
-    if isinstance(exc, FileNotFoundError) or exc.errno == errno.ELOOP or getattr(exc, "winerror", None) == 1921:
+    if isinstance(exc, FileNotFoundError):
         return f"Cannot back up link {rel}: it points nowhere. {_BROKEN_LINK}"
+    if exc.errno == errno.ELOOP or getattr(exc, "winerror", None) == 1921:
+        return f"Cannot back up link {rel}: it loops back on itself. {_BROKEN_LINK}"
     return (
         f"Cannot back up link {rel}: it cannot be read ({exc.strerror or exc}). "
         "Check that you may read the link and what it points to, then run the backup again."
@@ -260,7 +267,7 @@ def _iter_files(root: Path):
                     path = Path(entry.path)
                     # #1286: a Windows junction is followed; one whose target is gone (a disk not plugged in) or
                     # that loops is named, instead of looking like a store that kept changing.
-                    if getattr(os.lstat(path), "st_reparse_tag", 0) == stat.IO_REPARSE_TAG_MOUNT_POINT:
+                    if getattr(os.lstat(path), "st_reparse_tag", 0) == _JUNCTION_TAG:
                         try:
                             os.stat(path)
                         except OSError as exc:

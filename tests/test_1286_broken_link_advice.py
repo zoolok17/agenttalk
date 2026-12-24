@@ -18,7 +18,12 @@ from test_1272_backup_links import _model_links
 from test_recovery import _store
 
 FOLDER_ADVICE = "Replace the link with a normal folder before retrying, or save that folder separately."
-BROKEN_ADVICE = "Put back the file or folder it pointed to, or replace the link with a normal copy of it."
+BROKEN_ADVICE = (
+    "Put back the file or folder it pointed to, replace the link with a normal copy of it, or remove the link if "
+    "nothing is left to copy."
+)
+# Linux and macOS have no such name; the faked junctions below use the same stand-in as recovery.py.
+JUNCTION_TAG = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", -1)
 ACCESS_ADVICE = "Check that you may read the link and what it points to, then run the backup again."
 
 
@@ -70,26 +75,53 @@ def test_a_working_junction_is_still_followed_and_copied(tmp_path):
     assert (result.destination / "knowledge" / "note.md").read_text(encoding="utf-8") == "kept"
 
 
+@pytest.mark.parametrize("windows_name", ["as-here", "absent-as-on-linux"])
+def test_an_ordinary_project_with_a_subfolder_is_backed_up_on_every_system(tmp_path, monkeypatch, windows_name):
+    """The normal case: a store folder with a subfolder. Linux and macOS have no stat.IO_REPARSE_TAG_MOUNT_POINT;
+    the second case takes the name away, so the check runs the Linux way on every system."""
+    if windows_name == "absent-as-on-linux":
+        monkeypatch.delattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", raising=False)
+    store = _store(tmp_path / "project", n_seed_messages=2)
+    (store.dir / "knowledge" / "notes").mkdir(parents=True, exist_ok=True)
+    (store.dir / "knowledge" / "notes" / "note.md").write_text("kept", encoding="utf-8")
+    result = recovery.create_backup(store, dest_root=tmp_path / "backups")
+    assert (result.destination / "knowledge" / "notes" / "note.md").read_text(encoding="utf-8") == "kept"
+    assert list((result.destination / "messages").glob("*.json"))
+
+
 WINDOWS_ONLY = pytest.mark.skipif(os.name != "nt", reason="a Windows error number exists only on Windows")
 
 
 @pytest.mark.parametrize(
-    ("error", "advice"),
+    ("error", "advice", "reason"),
     [
-        pytest.param(FileNotFoundError(2, "The system cannot find the file specified"), BROKEN_ADVICE, id="broken"),
-        pytest.param(OSError(errno.ELOOP, "Too many levels of symbolic links"), BROKEN_ADVICE, id="loop"),
+        pytest.param(
+            FileNotFoundError(2, "The system cannot find the file specified"),
+            BROKEN_ADVICE,
+            "it points nowhere.",
+            id="broken",
+        ),
+        pytest.param(
+            OSError(errno.ELOOP, "Too many levels of symbolic links"),
+            BROKEN_ADVICE,
+            "it loops back on itself.",
+            id="loop",
+        ),
         pytest.param(  # how Windows reports a junction that loops (WinError 1921)
             OSError(22, "The name of the file cannot be resolved by the system", None, 1921),
             BROKEN_ADVICE,
+            "it loops back on itself.",
             id="windows-loop",
             marks=WINDOWS_ONLY,
         ),
-        pytest.param(PermissionError(errno.EACCES, "Permission denied"), ACCESS_ADVICE, id="no-access"),
-        pytest.param(OSError(errno.EIO, "Input/output error"), ACCESS_ADVICE, id="other-error"),
+        pytest.param(
+            PermissionError(errno.EACCES, "Permission denied"), ACCESS_ADVICE, "it cannot be read", id="no-access"
+        ),
+        pytest.param(OSError(errno.EIO, "Input/output error"), ACCESS_ADVICE, "it cannot be read", id="other-error"),
     ],
 )
 def test_a_faked_junction_that_cannot_be_followed_is_named_with_advice_for_the_real_failure(
-    tmp_path, monkeypatch, capsys, error, advice
+    tmp_path, monkeypatch, capsys, error, advice, reason
 ):
     """The same on any system: the folder answers as a junction (its own mark) whose target cannot be reached. Only a
     target that is missing or loops is told to put it back; one that cannot be read is told to check the rights."""
@@ -101,7 +133,7 @@ def test_a_faked_junction_that_cannot_be_followed_is_named_with_advice_for_the_r
     def fake_lstat(path, *args, **kwargs):
         if Path(path) == link:
             return types.SimpleNamespace(
-                st_mode=stat.S_IFDIR | 0o755, st_reparse_tag=stat.IO_REPARSE_TAG_MOUNT_POINT, st_file_attributes=0x410
+                st_mode=stat.S_IFDIR | 0o755, st_reparse_tag=JUNCTION_TAG, st_file_attributes=0x410
             )
         return lstat(path, *args, **kwargs)
 
@@ -115,6 +147,7 @@ def test_a_faked_junction_that_cannot_be_followed_is_named_with_advice_for_the_r
     err = _refused(tmp_path, monkeypatch, capsys, store, "knowledge")
     assert advice in err and FOLDER_ADVICE not in err
     assert (BROKEN_ADVICE in err) == (advice == BROKEN_ADVICE)
+    assert f"link knowledge: {reason}" in err, err  # a loop is not called a link that points nowhere
 
 
 def test_a_symbolic_link_that_cannot_be_read_is_told_to_check_the_rights_not_to_put_it_back(

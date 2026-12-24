@@ -98,8 +98,10 @@ will be able to pick a specific one or default to the latest.
   that pointed to a single file, make the backup refuse rather than leave a gap.
   A backup that previously reported success may therefore be refused after this
   update. For a link to a folder, replace the link with a normal folder before
-  retrying, or save that folder separately. For a broken link, put back the
-  file or folder it pointed to, or replace the link with a normal copy of it.
+  retrying, or save that folder separately. For a broken link (the message says
+  it points nowhere) or a looping one (it loops back on itself), put back the
+  file or folder it pointed to, replace the link with a normal copy of it, or
+  remove the link if nothing is left to copy.
   A link that cannot be read, for example because you may not read what it
   points to, is refused and named too: check that you may read the link and
   what it points to, then run the backup again.
@@ -109,7 +111,8 @@ will be able to pick a specific one or default to the latest.
   a normal folder. A junction whose folder is gone, for example on a disk that
   is not plugged in, or one that loops, is refused like a broken link: the
   message names it, and you connect the disk, put back the folder it pointed
-  to, or replace the junction with a normal copy of it.
+  to, replace the junction with a normal copy of it, or remove the junction if
+  nothing is left to copy.
 - **A file that is being written while the backup copies it can be caught
   half-written. Stopping all other writers prevents that; it does not repair a
   file that was already damaged.** Most files other than messages are written
