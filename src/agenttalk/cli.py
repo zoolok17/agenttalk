@@ -29,6 +29,7 @@ from pathlib import Path
 
 from agenttalk import __version__
 from agenttalk import printed_commands as pc
+from agenttalk import barrier_advice
 from agenttalk import git_index_safety as index_safety
 from agenttalk import avatars as avatar_mod
 from agenttalk import health as health_schema
@@ -2921,11 +2922,6 @@ def cmd_check(args: argparse.Namespace) -> int:
     """
     store = _get_store(args)
     rid = args.to_request
-    advice = ("Run agenttalk doctor and agenttalk prune --invalid --dry-run. "
-              "Repair the file or restore it to messages/ from quarantine; no new barrier is needed. "
-              "If it cannot be repaired, run agenttalk barrier bump --from <agent>, then agenttalk prune --invalid "
-              "before acting; re-ask old requests under the new barrier. "
-              "If another program holds the file open, close it before pruning.")
     failure_advice = "Check the reported error and, if needed, the config or signing key file; run agenttalk doctor."
     try:
         config = store.load_config()
@@ -2953,8 +2949,10 @@ def cmd_check(args: argparse.Namespace) -> int:
     failures = getattr(messages, "raw_scan", ((), ()))[1]
     unreadable = [str(path) for path, _, _ in failures] + invalid_barriers
     if unreadable:
+        latest_good = store.current_epoch(_history=messages)  # #1271: named, so a reader may skip the new marker
+        advice = barrier_advice.damaged_barrier_steps(latest_good)
         print(json.dumps({"request_id": rid, "state": "unreadable", "rescind": None, "files": unreadable,
-                          "advice": advice}) if args.json else
+                          "advice": advice, "latest_good_barrier": latest_good}) if args.json else
               "unreadable history: " + ", ".join(pc.line(path) for path in unreadable) + "\n" + advice)
         return 3
     row = _thread_row_for(store, agent, rid, messages)

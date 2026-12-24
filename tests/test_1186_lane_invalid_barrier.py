@@ -283,3 +283,53 @@ def test_the_delivery_fingerprint_is_unchanged_without_damage(lane):
     assert lanes._barrier_evidence_token(lane.store) == {
         "current_epoch": path.stem, "message": lanes._content_token(path),
     }  # fmt: skip
+
+
+# --- #1271: the steps after a damaged barrier, in the same safe order as check and doctor ----------------------------
+
+STEPS = [
+    "may have been moved or copied",
+    "stop here and keep the messages",
+    "repair",
+    "nothing else is needed",
+    "first set a new reset marker",
+    "agenttalk barrier bump",
+    "then agenttalk prune --invalid",
+    "review and restamp the lane",
+]
+
+
+def assert_steps(text):
+    found = [text.find(step) for step in STEPS]
+    assert -1 not in found and found == sorted(found), (found, text)
+
+
+def said(lane, command):
+    if command == "check-json":
+        code, output = lane.check("--json")
+        result = json.loads(output)
+        assert set(result) == {"verdict", "holds", "ok", "target_moved", "merge"}
+        [hold] = result["holds"]
+        return code, f"{hold['code']}: {hold['detail']}"
+    return getattr(lane, command)()
+
+
+@pytest.mark.parametrize("command", ["check", "check-json", "deliver", "status"])
+def test_every_lane_command_gives_the_steps_in_the_safe_order(lane, command):
+    damage(lane.store, lane.barrier(), "signature")
+    code, output = said(lane, command)
+    assert code == (0 if command == "status" else 3) and CODE in output
+    assert_steps(output)
+    assert "newest good reset marker" not in output
+    lane.assert_not_delivered()
+
+
+@pytest.mark.parametrize("command", ["check", "check-json", "deliver", "status"])
+def test_every_lane_command_names_the_newest_good_marker_it_already_found(lane, command):
+    damage(lane.store, lane.barrier(), "signature")
+    good = lane.barrier().stem
+    code, output = said(lane, command)
+    assert code == (0 if command == "status" else 3) and CODE in output
+    assert_steps(output)
+    assert f"The newest good reset marker is {good}" in output
+    lane.assert_not_delivered()

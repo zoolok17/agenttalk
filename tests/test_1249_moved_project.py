@@ -95,12 +95,34 @@ def test_a_project_that_never_moved_reports_as_before(tmp_path, capsys, signed):
     assert MOVED not in advice(found)
 
 
-def test_a_broken_message_in_a_project_that_never_moved_keeps_its_old_advice(tmp_path):
+STEPS = [  # #1271: the same steps, in the same order, as check and the lane commands
+    "may have been moved or copied",
+    "stop here and keep the messages",
+    "repair",
+    "nothing else is needed",
+    "first set a new reset marker",
+    "agenttalk barrier bump",
+    "then agenttalk prune --invalid",
+    "ask again for work that is still wanted",
+]
+
+
+def assert_steps(text):
+    found = [text.find(step) for step in STEPS]
+    assert -1 not in found and found == sorted(found), (found, text)
+
+
+def test_a_broken_message_in_a_project_that_never_moved_gets_the_steps_in_the_safe_order(tmp_path, capsys):
     store = project(tmp_path / "orig")
     (store.messages_dir / "20261223-000000-000000-Bad0.json").write_text("{not json", encoding="utf-8")
-    hygiene = checks(store)["store_hygiene"]
-    assert hygiene.status == "warn" and MOVED not in hygiene.details
-    assert hygiene.fix.startswith("inspect with `agenttalk prune --invalid --dry-run`")
+    report = doctor.run(store.root)
+    hygiene = {c.name: c for c in report.checks}["store_hygiene"]
+    assert hygiene.status == "warn" and MOVED not in hygiene.details and MOVED not in hygiene.fix
+    assert_steps(hygiene.fix)
+    assert_steps(next(c for c in report.to_dict()["checks"] if c["name"] == "store_hygiene")["fix"])
+    capsys.readouterr()
+    cli._render_doctor_human(report)
+    assert_steps(capsys.readouterr().out)
 
 
 def test_one_forged_file_in_the_original_folder_is_at_most_a_warning(tmp_path, capsys):

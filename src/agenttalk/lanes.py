@@ -40,6 +40,7 @@ import stat
 from pathlib import PurePath
 from typing import Any
 
+from agenttalk import barrier_advice
 from agenttalk import domains as dom
 from agenttalk import printed_commands as pc
 
@@ -1400,9 +1401,7 @@ def epoch_state(store) -> tuple[str | None, str | None]:
     return current_epoch, (
         "a barrier may be missing, because these message files are invalid or unreadable: "
         + ", ".join(pc.line(path) for path in files)
-        + ". Run agenttalk doctor and agenttalk prune --invalid --dry-run, then repair the file or restore it to "
-        "messages/ from quarantine. If it cannot be repaired, run agenttalk barrier bump --from <agent>, then "
-        "agenttalk prune --invalid, then review and restamp the lane"
+        + ". " + barrier_advice.damaged_barrier_steps(current_epoch, ask_again="review and restamp the lane")
     )
 
 

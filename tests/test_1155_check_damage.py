@@ -59,3 +59,80 @@ def test_plain_check_refuses_invalid_file_shapes_even_for_unknown_request(tmp_pa
     result = json.loads(capsys.readouterr().out)
     assert result["state"] == "unreadable"
     assert result["files"] == [str(damaged)]
+
+
+# --- #1271: the steps after a damaged file, in the safe order ---------------------------------------------------------
+
+STEPS = [
+    "may have been moved or copied",
+    "stop here and keep the messages",
+    "repair",
+    "nothing else is needed",
+    "first set a new reset marker",
+    "agenttalk barrier bump",
+    "then agenttalk prune --invalid",
+    "ask again for work that is still wanted",
+]
+
+
+def assert_steps(text):
+    """The moved project first, then the repair, and only then a new marker before the damaged files are set aside."""
+    found = [text.find(step) for step in STEPS]
+    assert -1 not in found and found == sorted(found), (found, text)
+
+
+def checked(tmp_path, capsys, as_json):
+    capsys.readouterr()
+    code = main(
+        ["--root", str(tmp_path), "check", "--epoch", "--for", "bob", "--to-request", "q"]
+        + (["--json"] if as_json else [])
+    )
+    output = capsys.readouterr().out
+    return code, (json.loads(output) if as_json else output)
+
+
+def team(tmp_path):
+    store = Store(tmp_path)
+    store.init(["alice", "bob"])
+    store.set_role("alice", "lead")
+    store.send(sender="alice", recipient="bob", kind="question", body="work", meta={"request_id": "q"})
+    return store
+
+
+def bump(tmp_path, capsys):
+    capsys.readouterr()
+    assert main(["--root", str(tmp_path), "barrier", "bump", "--from", "alice", "--json"]) == 0
+    return json.loads(capsys.readouterr().out)["epoch"]
+
+
+@pytest.mark.parametrize("as_json", [False, True], ids=["text", "json"])
+def test_check_gives_the_steps_in_the_safe_order(tmp_path, capsys, as_json):
+    store = team(tmp_path)
+    (store.messages_dir / "20261224-000000-000000-Bad0.json").write_bytes(b"\xff\xfe")
+
+    code, result = checked(tmp_path, capsys, as_json)
+
+    assert code == 3
+    if as_json:
+        assert result["state"] == "unreadable" and result["latest_good_barrier"] is None
+        result = result["advice"]
+    assert_steps(result)
+    assert "newest good reset marker" not in result
+
+
+@pytest.mark.parametrize("as_json", [False, True], ids=["text", "json"])
+def test_check_names_the_newest_good_marker_it_already_found(tmp_path, capsys, as_json):
+    store = team(tmp_path)
+    damaged = store.messages_dir / f"{bump(tmp_path, capsys)}.json"
+    good = bump(tmp_path, capsys)
+    damaged.write_bytes(damaged.read_bytes()[:20])
+
+    code, result = checked(tmp_path, capsys, as_json)
+
+    assert code == 3
+    if as_json:
+        assert result["latest_good_barrier"] == good
+        result = result["advice"]
+    assert_steps(result)
+    assert f"The newest good reset marker is {good}" in result
+    assert result.index("first set a new reset marker") < result.index(good)
