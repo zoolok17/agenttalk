@@ -300,65 +300,37 @@ SESSIONS = pytest.mark.parametrize("resumed", [False, True], ids=["fresh", "resu
 REFUSED = ["reply", "--from", "beta", "--to-request", "no-such-request", "-m", "x"]
 
 
+MISTAKES = {
+    "no send, a missing file": None,
+    "wrong request number": REFUSED,
+    "unknown recipient": ["send", "--from", "beta", "--to", "zed", "-m", "x"],
+    "empty message": ["send", "--from", "beta", "--to", "lead", "-m", ""],
+    "badly written --meta": ["send", "--from", "beta", "--to", "lead", "--meta", "oops", "-m", "x"],
+}
+
+
 @SESSIONS
-@pytest.mark.parametrize("send", [None, REFUSED], ids=["failed", "refused"])
-@pytest.mark.parametrize("late_reply", ["before-restart", "after-restart"])
-def test_a_failed_send_with_a_provider_break_starts_no_second_turn(tmp_path, monkeypatch, late_reply, send, resumed):
+@pytest.mark.parametrize("mistake", MISTAKES)
+def test_a_failed_send_then_a_broken_turn_gets_its_second_turn(tmp_path, mistake, resumed):
+    """Nothing was saved, so nothing is left to publish again: stopping the program would only delay a late reply."""
     store, inbound, _ = _asked(tmp_path, "missing_file")
-    gate = _gate(store, "wrapper-1")
-    drive, seen = _codex_turns(store, tmp_path, gate, breaks=True, send=send, resumed=resumed)
+    gate = _gate(store)
+    drive, seen = _codex_turns(store, tmp_path, gate, breaks=True, send=MISTAKES[mistake], resumed=resumed)
+
+    _run(store, drive, gate, one_shot=False, max_polls=12)
+
+    assert len(seen) == 2 and [m.body for m in _replies(store, inbound.id)] == [ANSWER]
+
+
+def test_a_failed_send_during_a_provider_outage_still_ends_the_program(tmp_path):
+    """An outage would use up every queued question, so it stays as before until #1260."""
+    store, inbound, later = _asked(tmp_path, "missing_file")
+
+    def outage(record):
+        return loop.DriveOutcome(ok=False, failure_class=loop.CLASS_INFRA, bus_action_attempted=True,
+                                 bus_action_infra=True)
 
     with pytest.raises(DispatchRefused):
-        _run(store, drive, gate, one_shot=False, max_polls=12)
-    assert len(seen) == 1 and _replies(store, inbound.id) == []
-    late = list(seen[0]["owed_action"]["argv"][3:])  # the reply that was still being written when the turn broke
+        _run(store, outage, _gate(store), one_shot=False, max_polls=12)
 
-    if late_reply == "before-restart":
-        assert _cli(tmp_path, late)[0] == 0
-    monkeypatch.setattr(obligations, "_process_liveness", lambda pid: obligations.PROC_DEAD)
-    _run(store, drive, _gate(store, "wrapper-2"), one_shot=False, max_polls=12)
-
-    bodies = [m.body for m in _replies(store, inbound.id)]
-    if late_reply == "before-restart":
-        assert bodies == ["first answer"] and len(seen) == 1
-    else:  # as before #1285, and not repaired here: the restart answers, and the late reply is a second answer
-        assert _cli(tmp_path, late)[0] == 0
-        assert [m.body for m in _replies(store, inbound.id)] == [ANSWER, "first answer"]
-
-
-@pytest.mark.xfail(strict=True, reason="#1285: a Claude turn reports no send facts at all, so nothing holds it")
-def test_a_resumed_claude_turn_with_a_failed_send_and_a_break_starts_no_second_turn(tmp_path):
-    store, inbound, _ = _asked(tmp_path, "missing_file")
-    seen: list[dict] = []
-    start = {"type": "stream_event", "event": {"type": "message_start"}}
-    stop = {"type": "stream_event", "event": {"type": "message_stop"}}
-
-    def spawn(argv, stdin):
-        owed = seen[-1]["owed_action"]
-        Path(owed["draft_path"]).write_text(ANSWER, encoding="utf-8")
-        broke = len(seen) == 1
-        args = (["send", "--from", "beta", "--to", "lead", "--file", str(tmp_path / "no-such-file.txt")] if broke
-                else list(owed["argv"][3:]))
-        code, text = _cli(tmp_path, args)
-        use = {"type": "tool_use", "id": "u", "name": "Bash", "input": {"command": "agenttalk " + " ".join(args)}}
-        result = {"type": "tool_result", "tool_use_id": "u", "is_error": bool(code), "content": text}
-        events = [start, {"type": "assistant", "message": {"content": [use]}}, stop,
-                  {"type": "user", "message": {"content": [result]}}, start]
-        events += ([{"type": "result", "subtype": "error_during_execution", "is_error": True,
-                     "result": "connection reset by peer"}] if broke
-                   else [stop, {"type": "result", "subtype": "success", "is_error": False, "result": "done"}])
-        return [json.dumps(event) for event in events]
-
-    state = session.SessionState(cli="claude", claude_session_id="s", turns=1)
-    real = wrap_run.make_drive(store, "beta", "claude", state, ["claude"], spawn=spawn, clock=lambda: 0.0,
-                               render=False, heartbeat=lambda: None)
-
-    def drive(record: dict):
-        if record.get("owed_action") is None:
-            return loop.DriveOutcome(ok=True)
-        seen.append(record)
-        return real(record)
-
-    with pytest.raises(DispatchRefused):
-        _run(store, drive, _gate(store), one_shot=False, max_polls=12)
-    assert len(seen) == 1
+    assert _replies(store, inbound.id) == [] and store.cursor("beta") < inbound.id

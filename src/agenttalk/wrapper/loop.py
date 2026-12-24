@@ -232,8 +232,6 @@ class DriveOutcome:
     # read it from the command's real exit status and output ({"command": verb, "kind": kind}); None for any other
     # failure. Never parsed back out of ``summary``, whose text the output can imitate.
     bus_refusal: dict | None = None
-    # #1285: the turn also failed for a reason other than a bus command (no completed boundary, provider error, ...)
-    turn_broke: bool = False
 
 
 def _as_outcome(ret: object) -> DriveOutcome:
@@ -2176,10 +2174,10 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                     refused=_refused_write(outcome) if action_infra else None,
                 )
                 # #1257, #1285: a failed send with proof that nothing was saved has no operation to publish again:
-                # an ordinary failed turn, bounded below like any other. That needs a turn in which nothing else went
-                # wrong: after a provider break a second reply may still be on its way, and an outage would use up the
-                # queue. A known refusal (#1257) and #1258's limit are handled as before.
-                send_failed_alone = outcome.bus_action_infra and not outcome.turn_broke
+                # an ordinary failed turn, bounded below like any other, also when the turn was cut off: stopping would
+                # only delay a reply still on its way. Not for a provider outage, which would use up the queue (#1260).
+                # A known refusal (#1257) and #1258's limit are handled as before.
+                send_failed_alone = outcome.bus_action_infra and outcome.failure_class != CLASS_INFRA
                 unsaved = (action_infra and (limit or send_failed_alone)
                            and settled_gate.captured_operation(key) is None and settled_gate.nothing_saved(permit))
                 retry_capture = action_infra and not (pre_write or unsaved)

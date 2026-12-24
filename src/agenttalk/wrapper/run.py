@@ -3473,7 +3473,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                 "limit_reset_epoch": fact["reset_epoch"], "limit_provider": _usage_park.PROVIDER_CLAUDE}
 
     def _turn_facts(sig: dict, summary: str) -> dict:
-        """#1285: what EVERY failed turn saw of the bus, and whether something else broke it too."""
+        """#1285: what EVERY failed turn saw of the bus."""
         broke = not sig.get("ended_normally")
         # #1257: a refusal counts only when it is what failed the turn, and nothing else broke it (a reply may follow)
         ours = not broke and summary == (sig.get("bus_failure") or {}).get("summary")
@@ -3482,7 +3482,6 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
             "bus_action_infra": bool(sig.get("bus_action_infra")),
             "bus_action_rejected": bool(sig.get("bus_action_rejected")),
             "bus_refusal": sig.get("bus_refusal") if ours else None,
-            "turn_broke": broke,
         }
 
     def _finish_watchdog_recovery(sig: dict) -> None:
