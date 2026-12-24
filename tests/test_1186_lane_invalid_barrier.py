@@ -290,18 +290,23 @@ def test_the_delivery_fingerprint_is_unchanged_without_damage(lane):
 STEPS = [
     "may have been moved or copied",
     "stop here and keep the messages",
+    "close that program and look again",
     "repair",
     "nothing else is needed",
     "first set a new reset marker",
     "agenttalk barrier bump",
+    "if that fails, stop",
     "then agenttalk prune --invalid",
     "review and restamp the lane",
 ]
 
 
 def assert_steps(text):
+    """Also each step on its own line, and nothing that lets a reader skip the new marker (#1271 round 2)."""
     found = [text.find(step) for step in STEPS]
     assert -1 not in found and found == sorted(found), (found, text)
+    assert [line[:3] for line in text.splitlines() if line[:1].isdigit()] == ["1. ", "2. ", "3. "], text
+    assert "newest good reset marker" not in text and "needs no new marker" not in text, text
 
 
 def said(lane, command):
@@ -314,22 +319,13 @@ def said(lane, command):
     return getattr(lane, command)()
 
 
+@pytest.mark.parametrize("newer_good_marker", [False, True], ids=["no-other-marker", "a-newer-good-marker"])
 @pytest.mark.parametrize("command", ["check", "check-json", "deliver", "status"])
-def test_every_lane_command_gives_the_steps_in_the_safe_order(lane, command):
+def test_every_lane_command_gives_the_steps_in_the_safe_order(lane, command, newer_good_marker):
     damage(lane.store, lane.barrier(), "signature")
+    if newer_good_marker:  # #1271 round 2: a newer good marker changes nothing: the new marker is still step 3
+        lane.barrier()
     code, output = said(lane, command)
     assert code == (0 if command == "status" else 3) and CODE in output
     assert_steps(output)
-    assert "newest good reset marker" not in output
-    lane.assert_not_delivered()
-
-
-@pytest.mark.parametrize("command", ["check", "check-json", "deliver", "status"])
-def test_every_lane_command_names_the_newest_good_marker_it_already_found(lane, command):
-    damage(lane.store, lane.barrier(), "signature")
-    good = lane.barrier().stem
-    code, output = said(lane, command)
-    assert code == (0 if command == "status" else 3) and CODE in output
-    assert_steps(output)
-    assert f"The newest good reset marker is {good}" in output
     lane.assert_not_delivered()

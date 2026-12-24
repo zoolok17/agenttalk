@@ -1401,7 +1401,7 @@ def epoch_state(store) -> tuple[str | None, str | None]:
     return current_epoch, (
         "a barrier may be missing, because these message files are invalid or unreadable: "
         + ", ".join(pc.line(path) for path in files)
-        + ". " + barrier_advice.damaged_barrier_steps(current_epoch, ask_again="review and restamp the lane")
+        + ".\n" + barrier_advice.damaged_barrier_steps(ask_again="review and restamp the lane")
     )
 
 

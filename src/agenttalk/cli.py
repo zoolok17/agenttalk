@@ -2949,10 +2949,9 @@ def cmd_check(args: argparse.Namespace) -> int:
     failures = getattr(messages, "raw_scan", ((), ()))[1]
     unreadable = [str(path) for path, _, _ in failures] + invalid_barriers
     if unreadable:
-        latest_good = store.current_epoch(_history=messages)  # #1271: named, so a reader may skip the new marker
-        advice = barrier_advice.damaged_barrier_steps(latest_good)
+        advice = barrier_advice.damaged_barrier_steps()
         print(json.dumps({"request_id": rid, "state": "unreadable", "rescind": None, "files": unreadable,
-                          "advice": advice, "latest_good_barrier": latest_good}) if args.json else
+                          "advice": advice}) if args.json else
               "unreadable history: " + ", ".join(pc.line(path) for path in unreadable) + "\n" + advice)
         return 3
     row = _thread_row_for(store, agent, rid, messages)
