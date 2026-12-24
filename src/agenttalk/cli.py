@@ -7573,6 +7573,8 @@ def _lane_recovery_diagnosis(store, lane: dict) -> tuple[str, str]:
         return "terminal_hold", str(hold.get("detail") or "terminal recovery is held")
     try:
         final = lane_mod.existing_committed_delivery_artifact(store, pending)
+    except lane_mod.ArtifactUnavailable as exc:
+        return "final_unknown", str(exc)
     except lane_mod.LaneError as exc:
         try:
             committed = lane_mod.delivery_transaction_final_path(store, pending)
@@ -8949,10 +8951,7 @@ def _cmd_lane(args: argparse.Namespace) -> int:
         return 0
 
     if action == "gc":
-        try:
-            data = lane_mod.load_lanes(store)
-        except lane_mod.LaneError:
-            data = {"lanes": {}}
+        data = lane_mod.load_lanes(store)
         lane_records = {k: v for k, v in (data.get("lanes") or {}).items() if isinstance(v, dict)}
         registered = _worktree_records(store.root)  # None: Git could not say which worktrees are registered
         regs_by_branch: dict[str, list[dict]] = {}
@@ -8991,7 +8990,9 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                     lane_records = {k: v for k, v in (lane_mod.load_lanes(store).get("lanes") or {}).items()
                                     if isinstance(v, dict)}
                 except lane_mod.LaneError:
-                    lane_records = {}
+                    if items:
+                        sys.stderr.write(f"agenttalk lane gc: earlier results before stopping: {json.dumps(items)}\n")
+                    raise
             else:
                 in_use = lane_occupancy.peek(store, lane_id)  # a look only: it creates nothing
             lane = lane_records.get(lane_id)
@@ -9058,7 +9059,11 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                 seen = lane if isinstance(lane, dict) else None
                 try:  # every lane writer takes this lock: held until the next lane, it fences look and removals
                     claims.enter_context(store._config_lock())
-                    changed = _lane_changed(store, lane_id, seen)
+                    changed = (lane_mod.load_lanes(store).get("lanes") or {}).get(lane_id) != seen
+                except lane_mod.LaneError:
+                    if items:
+                        sys.stderr.write(f"agenttalk lane gc: earlier results before stopping: {json.dumps(items)}\n")
+                    raise
                 except OSError:
                     changed = True
                 if changed:
