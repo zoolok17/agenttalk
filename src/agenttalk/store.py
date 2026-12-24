@@ -8228,7 +8228,8 @@ class Store:
             return 0
 
     def archive_messages_batched(self, floor_fn: Callable[[], str], *, dry_run: bool = False,
-                                 batch_size: int = 200) -> tuple[str, list[dict]]:
+                                 batch_size: int = 200, exclude: Callable[[set[str]], set[str]] | None = None
+                                 ) -> tuple[str, list[dict]]:
         """Archive in batches, each under the publication locks, with the floor recomputed inside them.
 
         Lock order is the one ``send_operation`` uses: ``state/operation-publication.lock`` (rank 100), then the
@@ -8239,14 +8240,14 @@ class Store:
         """
         if dry_run:
             floor = floor_fn()
-            return floor, self.archive_messages_below(floor, dry_run=True)
+            return floor, self.archive_messages_below(floor, dry_run=True, exclude=exclude)
         records: list[dict] = []
         floor = ""
         while True:
             with self._operation_turn("compaction batch"), self._message_publication_lock():
                 floor = floor_fn()
                 try:
-                    part = self.archive_messages_below(floor, limit=batch_size)
+                    part = self.archive_messages_below(floor, limit=batch_size, exclude=exclude)
                 except CompactMoveError as exc:
                     exc.records = records + exc.records
                     raise
@@ -8255,7 +8256,8 @@ class Store:
                 return floor, records
 
     def archive_messages_below(self, keep_floor: str, *, dry_run: bool = False,
-                               limit: int | None = None) -> list[dict]:
+                               limit: int | None = None, exclude: Callable[[set[str]], set[str]] | None = None
+                               ) -> list[dict]:
         """Move every VALID message with ``id < keep_floor`` into
         archived/compacted/. Returns ``[{"id","from","to"}]`` per file (the
         plan, when ``dry_run``).
@@ -8269,7 +8271,7 @@ class Store:
           validity alone is NOT enough — a roster/HMAC-invalid file parses
           cleanly but must remain reportable as tamper.)
         - ``keep_floor`` falsy ("") is a no-op (a fail-safe fired upstream).
-        - Per-file ``shutil.move`` (atomic rename); a collision in the cold
+        - Per-file atomic rename (a copy followed by a failed delete would leave duplicates). A collision in the cold
           dir is timestamp-suffixed, never overwritten (the quarantine /
           ``_archive_session`` precedent). Partial progress is safe and the
           caller recomputes ``keep_floor`` each run, so a crashed run is
@@ -8281,12 +8283,13 @@ class Store:
         # Exclude everything the FULL delivery gate rejects (roster + HMAC on
         # top of parse/schema) so tamper stays live-visible, not silently cold.
         invalid_names = {p.name for p, _, _ in self._invalid_file_entries()}
+        skipped = exclude({m.id for m, p in valid_p if p.name not in invalid_names}) if exclude else set()
         records: list[dict] = []
         made_dir = False
         for m, src in sorted(valid_p, key=lambda pair: pair[0].id):
             if limit is not None and len(records) >= limit:
                 break
-            if src.name in invalid_names:
+            if src.name in invalid_names or m.id in skipped:
                 continue
             if m.id >= keep_floor:
                 continue
@@ -8301,7 +8304,7 @@ class Store:
                         dst = self.compacted_dir / (
                             f"{src.name}.{_now_iso().replace(':', '-')}")
                         record["to"] = str(dst)
-                    shutil.move(str(src), str(dst))
+                    src.rename(dst)
                 except OSError as exc:
                     raise CompactMoveError(src, exc, records) from exc
             records.append(record)

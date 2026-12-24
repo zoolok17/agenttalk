@@ -1507,6 +1507,9 @@ def _compute_keep_floor(store: Store, cfg: dict, *, keep_count: int,
         from agenttalk.tagged_reask import grouped_history
 
         groups = grouped_history(parsed)
+        if details is not None:
+            # Keep the decision's request ids even if the move can no longer read a message.
+            details["requests"] = {m.id: rid for rid, group in grouped_history(msgs).items() for m in group}
         retired = set(store.retired_agents())
         withdrawn = {rid for rid, group in groups.items() if any(m.kind == "rescind" for m in group)}
         protected: set[str] = set()
@@ -1566,7 +1569,7 @@ def _compute_keep_floor(store: Store, cfg: dict, *, keep_count: int,
     keep_floor = _min_floor(list(components.values())) or ""
     capped = [k for k, v in components.items() if v is not None and v == keep_floor]
     capped_by = ",".join(capped) if capped else "none"
-    if details is not None:  # text only: kept message objects would stay in memory through the move
+    if details is not None:
         owner = {m.id: m.meta["request_id"] for m in msgs
                  if isinstance(m.meta.get("request_id"), str) and m.meta["request_id"] in unfinished}
         owner.update({m.id: rid for rid in withdrawn for m in groups[rid]})
@@ -1673,13 +1676,25 @@ def _run_compaction(store: Store, cfg: dict, *, keep_count: int,
             store, cfg, keep_count=keep_count, keep_age_days=keep_age_days, now=now, details=details)
         return last["floor"]
 
-    _, records = store.archive_messages_batched(floor_fn, dry_run=dry_run)
+    deferred = set()
+
+    def exclude_unreadable(available: set[str]) -> set[str]:
+        # Remember failures across batches. A standalone message is its own conversation.
+        selected = {mid: details["requests"].get(mid, (mid,)) for mid in details["ids"] if mid < last["floor"]}
+        deferred.update(selected[mid] for mid in selected.keys() - available)
+        return {mid for mid, group in selected.items() if group in deferred}
+
+    _, records = store.archive_messages_batched(floor_fn, dry_run=dry_run, exclude=exclude_unreadable)
     keep_floor, capped_by, components = last["floor"], last["capped_by"], last["components"]
     files = components.pop("_failed_files", [])
     reason = (f"{len(files)} unreadable or invalid message file(s): "
               f"{', '.join(pc.line(name) for name in files[:5])}. Run agenttalk doctor, then "
               "agenttalk prune --invalid --dry-run, then agenttalk prune --invalid.") if files else ""
-    if not dry_run and not files:
+    if deferred:
+        noun = "conversation" if len(deferred) == 1 else "conversations"
+        reason = (f"kept {len(deferred)} {noun} because agenttalk could not read every message. "
+                  f"The next clean-up will try again. {reason}").rstrip()
+    if not dry_run and not reason:
         store.write_compact_stamp({
             "at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
             "at_epoch": time.time(),
