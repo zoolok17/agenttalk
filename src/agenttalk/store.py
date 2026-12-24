@@ -359,7 +359,20 @@ _RESET_ASIDE_RE = re.compile(r"(messages|state|checkpoints|sessions)\.reset-(kee
 
 
 class ResetRefused(OSError):
-    """A file that reset would move is in use, so nothing was changed (#1312)."""
+    """A file that reset would move is in use (#1312). ``left``: folders that could not be put back, usually none."""
+
+    def __init__(self, cause: OSError, held: Path, left: list[Path]) -> None:
+        super().__init__(cause.errno, cause.strerror, str(held))
+        self.left = left
+
+    def explain(self) -> str:
+        used = f"This file is in use: {pc.line(str(self.filename))} ({pc.line(str(self.strerror))})."
+        if not self.left:
+            return f"nothing was changed. {used} Close the program that has it open, then run the same command again."
+        aside = ", ".join(pc.line(str(p)) for p in self.left)
+        return (f"refused. {used} These folders could not be put back and still lie aside: {aside}. Nothing was "
+                "deleted. Close that program, then start an agent: it finishes the reset and keeps the old session "
+                "under archived/. `agenttalk reset` finishes it too, but also ends the session that runs then.")
 
 
 def _held_file(folder: Path) -> Path:
@@ -1928,9 +1941,13 @@ class Store:
             except OSError as exc:
                 held = _held_file(src)
                 for was, now in reversed(done):
-                    os.rename(now, was)
-                raise ResetRefused(exc.errno, exc.strerror, str(held)) from exc
+                    with contextlib.suppress(OSError):      # try every one; what stays aside is named below
+                        os.rename(now, was)
+                raise self._reset_refused(exc, held, session_id) from exc
             done.append((src, dst))
+
+    def _reset_refused(self, cause: OSError, held: Path, session_id: str) -> ResetRefused:
+        return ResetRefused(cause, held, [path for path, _, _, of in self._reset_asides() if of == session_id])
 
     def _reset_new_session(self, cfg: dict) -> dict:
         # Recreate active-state dirs + cursor files so the bus is immediately usable
@@ -1947,6 +1964,10 @@ class Store:
             if not cur.exists():
                 _atomic_write_text(cur, "")
         return cfg
+
+    def reset_leftovers(self) -> list[Path]:
+        current = self.load_config().get("session_id")
+        return [path for path, _, _, of in self._reset_asides() if of != current]
 
     def _reset_dispose(self, *, keep_all: bool = False) -> None:
         """Archive or delete what was renamed for a session that is over."""
@@ -1966,7 +1987,7 @@ class Store:
                 os.rename(path, dst)
             except OSError as exc:
                 sys.stderr.write(f"agenttalk reset: {pc.line(str(path))} is still there ({pc.line(str(exc))}); "
-                                 "the next reset finishes it.\n")
+                                 "starting an agent finishes this.\n")
 
     def finish_stopped_reset(self) -> None:
         """Finish a reset that was cut short, if there is one. Called at a wrapper's start and by the next reset."""
@@ -1981,12 +2002,18 @@ class Store:
     def _finish_stopped_reset_locked(self, *, keep: bool = False) -> None:
         cfg = self.load_config()
         session_id = cfg.get("session_id")
-        tags = [tag for _, _, tag, of in self._reset_asides() if of == session_id]
-        if tags:                        # cut short before the new session was saved: go on, do not go back
-            keep = keep or "keep" in tags
-            self._reset_set_aside(session_id, keep=keep)
+        unsaved = [(path, folder, tag) for path, folder, tag, of in self._reset_asides() if of == session_id]
+        if unsaved:                     # cut short or refused before the new session was saved: go on, delete nothing
+            keep_folders = keep or any(tag == "keep" for _, _, tag in unsaved)
+            self._reset_set_aside(session_id, keep=keep_folders)
+            for path, folder, tag, of in self._reset_asides():      # all marked "keep", also if this run is cut short
+                if of == session_id and tag == "drop":
+                    try:
+                        os.rename(path, self.dir / f"{folder}.reset-keep.{session_id}")
+                    except OSError as exc:
+                        raise self._reset_refused(exc, _held_file(path), session_id) from exc
             self._reset_new_session(cfg)
-            sys.stderr.write("agenttalk: a reset that had been stopped is now finished.\n")
+            sys.stderr.write("agenttalk: a stopped reset is now finished; the old session is under archived/.\n")
         self._reset_dispose(keep_all=keep)
 
     def load_config(self) -> dict:
@@ -4650,9 +4677,12 @@ class Store:
             except FileNotFoundError:
                 session_changed = False
             if session_changed or not self.messages_dir.exists():
+                why = "The store was reset; send it again."
+                if not session_changed and self._reset_asides():
+                    why = "A reset is under way or was cut short. If none runs, start an agent: that finishes it."
                 raise PreparedMessageRefused(
                     "The prepared message is missing or has changed while waiting to be published; "
-                    "nothing was published. The store was reset; send it again."
+                    f"nothing was published. {why}"
                 ) from None
             raise
         previous_pending = None

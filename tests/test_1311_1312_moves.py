@@ -69,6 +69,11 @@ def _team(root: Path) -> tuple[Store, str]:
     return store, asked
 
 
+def _checks(root: Path, name: str) -> list:
+    """The doctor checks of this name. The whole run's verdict also depends on what the machine has installed."""
+    return [check for check in doctor.run(root).checks if check.name == name]
+
+
 def _content(store: Store) -> dict[str, bytes]:
     paths = [*store.messages_dir.glob("*"), *store.state_dir.glob("*.cursor"), *(store.dir / "checkpoints").glob("*"),
              *store.sessions_dir.glob("*"), store.config_path]
@@ -159,14 +164,14 @@ def test_a_reset_stopped_at_any_step_is_finished_by_the_next_one(
         assert not _asides(store), step
         assert store.all_messages() == [] and store.load_config()["session_id"] != old
         archived = [c.split("/")[0] for c in _copies(store, asked)]
-        started = step > 0                                          # at step 0 nothing had happened yet
-        if (first and started) or (second and not committed):      # either reset asked to keep it
-            assert archived == ["archived"], step
-        if first and started:       # asked to keep it: the whole old session is kept, not only what had been moved
-            assert [p.name for p in store.dir.glob("archived/*/checkpoints/alpha.json")], step
-            assert [p.name for p in store.dir.glob("archived/*/sessions/transcript-old.md")], step
+        unsaved = step > 0 and not committed                        # at step 0 nothing had happened yet
+        if unsaved or (first and committed) or (second and step == 0):
+            assert archived == ["archived"], step                   # a reset that was never saved deletes nothing
         elif not second:
             assert archived == [], step
+        if first and step > 0:      # asked to keep it: the whole old session is kept, not only what had been moved
+            assert [p.name for p in store.dir.glob("archived/*/checkpoints/alpha.json")], step
+            assert [p.name for p in store.dir.glob("archived/*/sessions/transcript-old.md")], step
         step += 1
     assert step == (9 if first else 7)
 
@@ -175,17 +180,18 @@ def test_a_wrapper_start_finishes_a_stopped_reset(tmp_path: Path, capsys: pytest
     store, asked = _team(tmp_path)
     old = store.load_config()["session_id"]
     assert _reset_and_die_at(store, 1, True) and _asides(store) == [f"messages.reset-keep.{old}"]
-    assert _run(tmp_path, "doctor") == 0 and "a reset was cut short" in capsys.readouterr().out
-    with pytest.raises(ValueError, match="nothing was published"):   # no message can slip into the half-reset store
+    advice = _checks(tmp_path, "reset")[0].fix
+    assert advice.startswith("Start an agent") and "also ends the session that runs now" in advice
+    with pytest.raises(ValueError, match="cut short.*start an agent: that finishes it"):   # nothing gets in meanwhile
         store.send(sender="alpha", recipient="beta", kind="message", body="between")
 
     store.finish_stopped_reset()
 
-    assert "a reset that had been stopped is now finished" in capsys.readouterr().err
+    assert "a stopped reset is now finished" in capsys.readouterr().err
     assert _copies(store, asked) == [f"archived/{old}/messages/{asked}.json"] and not _asides(store)
     assert store.load_config()["session_id"] != old
     store.send(sender="alpha", recipient="beta", kind="message", body="after")
-    assert _run(tmp_path, "doctor") == 0 and "a reset was cut short" not in capsys.readouterr().out
+    assert _checks(tmp_path, "reset") == []
 
 
 def test_wrap_asks_for_the_stopped_reset_first(
@@ -234,8 +240,7 @@ def test_a_held_damaged_request_is_not_copied_and_is_named_once(
     assert not list((store.control_audit_dir / "intents-refused").iterdir())
     check = doctor._check_invalid_requests(store)
     assert check.status == "warn" and check.details.startswith("1 damaged dashboard request file")
-    assert _run(tmp_path, "doctor") == 0
-    assert "1 damaged dashboard request file" in capsys.readouterr().out
+    assert _checks(tmp_path, "invalid_requests")[0].details.startswith("1 damaged dashboard request file")
 
 
 def test_prune_leaves_no_copy_of_a_held_file(tmp_path: Path, hold) -> None:
@@ -272,3 +277,97 @@ def test_dead_letter_purge_leaves_no_copy_of_a_held_file(tmp_path: Path, hold) -
     archived = [p for p in (store.dir / "dead-letter-archive").rglob("*.json") if p.name == payload.name]
     assert len(archived) == 1 and not payload.exists()
     assert json.loads(archived[0].read_text(encoding="utf-8"))["body"] == "one"
+
+
+def _refuse_renames(monkeypatch: pytest.MonkeyPatch, refused) -> None:
+    real = os.rename
+
+    def rename(source, target, *args, **kwargs):
+        if refused(Path(source), Path(target)):
+            raise PermissionError(errno.EACCES, "refused [by the test]", str(source))
+        return real(source, target, *args, **kwargs)
+
+    monkeypatch.setattr(store_module.os, "rename", rename)
+
+
+@pytest.mark.parametrize("again", [[], ["--archive"], None], ids=["plain", "archive", "agent-start"])
+@pytest.mark.parametrize("first", MODES, ids=["was-plain", "was-archive"])
+def test_a_refused_reset_whose_undo_is_refused_deletes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], first: list[str],
+    again: list[str] | None,
+) -> None:
+    store, asked = _team(tmp_path)
+    old = store.load_config()["session_id"]
+    with monkeypatch.context() as patch:     # checkpoints cannot be renamed, and then messages cannot go back
+        _refuse_renames(patch, lambda source, target: source.name == "checkpoints"
+                        or (source.name.startswith("messages.reset-") and target.name == "messages"))
+        assert _run(tmp_path, "reset", *first) == 2
+    said = capsys.readouterr().err
+    left = _asides(store)
+    assert [name.split(".")[0] for name in left] == ["messages"]          # the undo went on to state
+    assert "could not be put back" in said and left[0] in said and "Nothing was deleted" in said
+    assert "start an agent" in said and "nothing was changed" not in said and "[WinError" not in said
+    assert store.load_config()["session_id"] == old and (store.state_dir / "beta.cursor").exists()
+
+    if again is None:
+        store.finish_stopped_reset()
+    else:
+        assert _run(tmp_path, "reset", *again) == 0
+
+    assert not _asides(store) and _copies(store, asked) == [f"archived/{old}/messages/{asked}.json"]
+
+
+def test_finishing_keeps_everything_also_when_it_is_cut_short_itself(tmp_path: Path) -> None:
+    store, asked = _team(tmp_path)
+    old = store.load_config()["session_id"]
+    assert _reset_and_die_at(store, 1, False)                            # a plain reset, one folder renamed
+    with pytest.MonkeyPatch.context() as patch:                          # the finishing run dies after its new session
+        patch.setattr(Store, "_reset_dispose", lambda self, **kwargs: (_ for _ in ()).throw(_Killed()))
+        with pytest.raises(_Killed):
+            store.finish_stopped_reset()
+    assert store.load_config()["session_id"] != old
+
+    store.finish_stopped_reset()
+
+    assert _copies(store, asked) == [f"archived/{old}/messages/{asked}.json"] and not _asides(store)
+    assert (store.dir / "archived" / old / "checkpoints" / "alpha.json").is_file()   # renamed by the finishing run
+
+
+def test_a_finish_that_cannot_change_the_mark_says_what_lies_aside(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    store, asked = _team(tmp_path)
+    assert _reset_and_die_at(store, 1, False)
+    _refuse_renames(monkeypatch, lambda source, target: source.name.startswith("messages.reset-drop."))
+
+    assert _run(tmp_path, "reset") == 2
+
+    said = capsys.readouterr().err
+    assert "could not be put back" in said and _asides(store)[0] in said
+    assert len(_copies(store, asked)) == 1
+
+
+@pytest.mark.parametrize("mode", MODES, ids=["plain", "archive"])
+def test_a_reset_that_cannot_clear_away_everything_says_partly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], mode: list[str],
+) -> None:
+    store, _ = _team(tmp_path)
+    old = store.load_config()["session_id"]
+    if mode:
+        _refuse_renames(monkeypatch, lambda source, target: source.name.startswith("messages.reset-"))
+    else:
+        real = store_module.shutil.rmtree
+
+        def rmtree(path, *args, **kwargs):
+            if Path(path).name.startswith("messages.reset-"):
+                raise PermissionError(errno.EACCES, "refused [by the test]", str(path))
+            return real(path, *args, **kwargs)
+
+        monkeypatch.setattr(store_module.shutil, "rmtree", rmtree)
+
+    assert _run(tmp_path, "reset", *mode) == 0
+
+    said = capsys.readouterr()
+    assert "only partly " + ("archived" if mode else "deleted") in said.out and _asides(store)[0] in said.out
+    assert _asides(store) == [f"messages.reset-{'keep' if mode else 'drop'}.{old}"]
+    assert "starting an agent finishes this" in said.err

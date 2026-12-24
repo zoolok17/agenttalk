@@ -14920,12 +14920,13 @@ def cmd_reset(args: argparse.Namespace) -> int:
         try:
             cfg, archive_path = store.reset(archive=args.archive)
         except store_mod.ResetRefused as exc:
-            sys.stderr.write(
-                f"agenttalk reset: nothing was changed. This file is in use: {pc.line(str(exc.filename))} "
-                f"({pc.line(str(exc.strerror))}). Close the program that has it open, "
-                "then run the same command again.\n")
+            sys.stderr.write(f"agenttalk reset: {exc.explain()}\n")
             return 2
-    if archive_path is not None:
+    left = ", ".join(pc.line(str(p)) for p in store.reset_leftovers())
+    if left:
+        how = f"archived to: {archive_path}" if archive_path is not None else "deleted"
+        print(f"previous session only partly {how}; still left: {left}. Starting an agent finishes this.")
+    elif archive_path is not None:
         print(f"archived previous session to: {archive_path}")
     else:
         print("previous session deleted (no archive — pass --archive to keep it)")
@@ -17102,7 +17103,8 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
     try:
         store.finish_stopped_reset()
     except OSError as exc:
-        sys.stderr.write(f"agenttalk wrap: a stopped reset cannot be finished yet ({pc.line(str(exc))}).\n")
+        why = exc.explain() if isinstance(exc, store_mod.ResetRefused) else pc.line(str(exc))
+        sys.stderr.write(f"agenttalk wrap: a stopped reset cannot be finished yet: {why}\n")
         return 2
     lead_loop = parsed_wrap.lead_loop
     # v0.75.0: model/effort injection + fingerprinting live in the --loop path only
