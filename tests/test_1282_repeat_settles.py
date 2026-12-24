@@ -4,7 +4,9 @@ The rule (the maintainers' simpler form): when the same command line is run agai
 without an error, the earlier failure of that line no longer fails the turn, whether the line holds a variable or a
 file. A failed line that was not repeated still fails the turn, also when another command worked; a failure after the
 success counts; the turn still records that a send was tried; a checked agent's message log still decides first; and
-the command text is held only during the turn, never saved or shown.
+the command text is held only during the turn, never saved or shown. The rule covers only the sending verbs the
+wrapper checks (send, reply, escalate): a failed check stays failed even when the same check later passes, and a
+sending line held for setup (for example the agenttalk module missing) stays held.
 """
 
 from __future__ import annotations
@@ -36,6 +38,10 @@ def _command(line, output, code):
 
 FAIL = ("agenttalk: could not acquire the generation guard for message publication", 2)
 OK = ("sent", 0)
+CHECK = '"$AGENTTALK_PY" -m agenttalk check --for beta --to-request q-1 --epoch --gates'
+HOLD = ("HOLD: a gate is closed", 3)
+GO = ("GO", 0)
+MISSING = ("ModuleNotFoundError: No module named 'agenttalk'", 1)  # a setup hold, not a busy store
 
 
 def _turn(tmp_path, steps, *, resumed):
@@ -102,6 +108,20 @@ def test_the_settled_command_text_is_never_saved_or_shown(tmp_path, resumed):
     for path in store.dir.rglob("*"):
         if path.is_file():
             assert b"1282-marker" not in path.read_bytes(), path
+
+
+@RESUMED
+def test_a_failed_check_stays_failed_when_the_same_check_later_passes(tmp_path, resumed):
+    """A check is a safety answer, not a send: its HOLD keeps the turn failed, as before #1282."""
+    _store, result = _turn(tmp_path, [(CHECK, HOLD), (CHECK, GO)], resumed=resumed)
+    assert not result.ok and result.bus_action_rejected
+
+
+@RESUMED
+def test_a_sending_line_held_for_setup_stays_held_when_it_later_works(tmp_path, resumed):
+    """A setup hold (the agenttalk module missing) is not a busy store: running the line again does not settle it."""
+    _store, result = _turn(tmp_path, [(VARIABLE, MISSING), (VARIABLE, OK)], resumed=resumed)
+    assert not result.ok and result.failure_class == loop.CLASS_CONFIG_BLOCKED
 
 
 # --- a checked agent: its message log decides first, as before ---------------------------------------------------
@@ -176,6 +196,8 @@ def test_a_checked_agent_whose_settled_line_left_nothing_in_the_log_is_not_count
         pytest.param([(VARIABLE, FAIL), (VARIABLE, OK)], True, id="settled"),
         pytest.param([(VARIABLE, FAIL), (OTHER, OK)], False, id="not-repeated"),
         pytest.param([(VARIABLE, OK), (VARIABLE, FAIL)], False, id="failure-after-success"),
+        pytest.param([(CHECK, HOLD), (CHECK, GO)], False, id="check-stays-failed"),
+        pytest.param([(VARIABLE, MISSING), (VARIABLE, OK)], False, id="setup-hold-stays"),
     ],
 )
 def test_a_cadence_turn_settles_the_same_way(tmp_path, steps, clean):

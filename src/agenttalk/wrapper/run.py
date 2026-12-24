@@ -1407,12 +1407,14 @@ def classify_bus_execution(
 def _note_bus_failure(failed: list, tool: object, bus: dict, exit_code: int | None) -> dict | None:
     """#1282: keep this turn's failed bus command lines and return the latest one still unsettled, or None.
 
-    The same line, letter by letter, run again later in the turn with exit status 0 settles its earlier failures,
-    whatever it holds (a variable, a file). The list lives only as long as the caller's turn: never saved or shown."""
+    The same sending line (send, reply, escalate), letter by letter, run again later in the turn with exit status 0
+    settles its earlier failures, whatever it holds (a variable, a file). A failed check is a safety answer and is never
+    settled; a setup hold (config_blocked) never comes here. The list lives only as long as the caller's turn: never
+    saved or shown."""
     line = _command_text(tool)
     if bus["kind"] in (BUS_KIND_SEMANTIC_FAILURE, BUS_KIND_UNKNOWN_FAILURE):
         failed.append((line, bus))
-    elif exit_code == 0:
+    elif exit_code == 0 and _bus_command_verb(tool) in _REQUIRED_BUS_WRITE_VERBS:
         failed[:] = [(seen, failure) for seen, failure in failed if seen != line]
     return failed[-1][1] if failed else None
 
