@@ -15035,7 +15035,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
             f"agenttalk: serving obligation dashboard at {url}dashboard\n")
         sys.stderr.write(f"agenttalk: console v2 preview at {url}v2\n")
     else:
-        sys.stderr.write(f"agenttalk: serving read-only dashboard at {url}\n")
+        what = "dashboard with actions switched on" if getattr(args, "enable_actions", False) else "read-only dashboard"
+        sys.stderr.write(f"agenttalk: serving {what} at {url}\n")
     sys.stderr.write("           (Ctrl-C to stop)\n")
     sys.stderr.flush()
     try:
