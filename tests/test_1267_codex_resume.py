@@ -90,7 +90,6 @@ def test_rewritten_resume_reasons_keep_facts_without_stale_refusal(tmp_path):
         assert result.bus_refusal is None
 
 
-@pytest.mark.xfail(strict=True, reason="a successful retry does not clear the earlier failed send")
 def test_successful_retry_in_same_turn_is_success(tmp_path):
     drive, record = _drive(tmp_path, [_command("store busy", 1), _command("sent", 0)])
     assert drive(record).ok
