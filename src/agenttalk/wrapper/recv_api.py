@@ -62,17 +62,21 @@ def _terminal_state(store, agent: str, rid: str, messages=None) -> tuple[bool, b
     from agenttalk import threads as _threads
 
     ts = store.read_threadstate(agent)
-    closed_rids = {r for r, e in ts.items()
+    closed_rids = {r: e.get("closed_through") for r, e in ts.items()
                    if isinstance(e, dict) and e.get("closed") is True}
     rows = _threads.derive_threads(
         store.valid_messages() if messages is None else messages, agent=agent,
         cursor=store.cursor(agent), closed_rids=closed_rids,
     )
-    for t in rows:
-        if t.request_id == rid:
-            return (t.state in ("closed", "closed-superseded"),
-                    t.state == "closed-superseded")
-    return (False, False)
+    matching = [t for t in rows if t.request_id == rid]
+    done = ("closed", "closed-superseded")
+    # the seat's own row decides only while no row that it received is still open
+    still_open = next((t for t in matching if t.opener_sender != agent and t.state not in done), None)
+    own = next((t for t in matching if t.opener_sender == agent), None)
+    t = still_open or own or next(iter(matching), None)
+    if t is None:
+        return (False, False)
+    return (t.state in done, t.state == "closed-superseded")
 
 
 def _requester_terminal(store, agent: str, rid: str, messages=None) -> dict | None:

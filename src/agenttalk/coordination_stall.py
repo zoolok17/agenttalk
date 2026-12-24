@@ -37,15 +37,15 @@ class WaitEdge:
     started_at: str | None
 
 
-def _closed_rids(store: Store, agent: str) -> set[str]:
+def _closed_rids(store: Store, agent: str) -> dict[str, str | None]:
     try:
         return {
-            rid
+            rid: row.get("closed_through")
             for rid, row in store.read_threadstate(agent).items()
             if isinstance(row, dict) and row.get("closed") is True
         }
     except Exception:
-        return set()
+        return {}
 
 
 def _parse_iso(value: object) -> datetime | None:
@@ -103,8 +103,10 @@ def _thread_rows(store: Store, messages: list, waiter: str, now: datetime) -> li
     )
 
 
-def _row_for(rows: list, request_id: str):
-    return next((row for row in rows if row.request_id == request_id), None)
+def _row_for(rows: list, request_id: str, own: str | None = None):
+    # under a shared id the seat may also have a row that another seat opened: its own row comes first
+    matching = [row for row in rows if row.request_id == request_id]
+    return next((row for row in matching if row.opener_sender == own), next(iter(matching), None))
 
 
 def _responders(row) -> tuple[str, ...]:
@@ -181,7 +183,7 @@ def _wait_edges(
         request_id = marker.get("to_request")
         if not isinstance(request_id, str) or not request_id:
             continue
-        row = _row_for(rows(waiter), request_id)
+        row = _row_for(rows(waiter), request_id, waiter)
         if (
             row is None
             or row.state != "open-outbound"
@@ -208,7 +210,7 @@ def _wait_edges(
             continue
         request_id = record["request_id"]
         waiter_rows = rows(waiter)
-        row = _row_for(waiter_rows, request_id)
+        row = _row_for(waiter_rows, request_id, waiter)
         opener = _outbound_opener(messages, waiter, request_id)
         if (
             row is None
@@ -513,7 +515,7 @@ def clear_terminal_awaits(store: Store, request_id: str) -> None:
         now = datetime.now(timezone.utc)
         for record in records:
             rows = _thread_rows(store, messages, record["agent"], now)
-            row = _row_for(rows, request_id)
+            row = _row_for(rows, request_id, record["agent"])
             if row is None or row.state != "open-outbound":
                 store.clear_awaiting_if_token(record["agent"], record["wait_token"])
     except Exception:

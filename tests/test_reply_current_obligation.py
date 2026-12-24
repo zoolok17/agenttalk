@@ -305,12 +305,14 @@ def test_replaced_request_keeps_newest_received_fallback(bus):
     note = send(bus, "observer", "worker", "message", "rq-original")
     send(bus, "lead", "observer", "task", "rq-replacement", work_item="item", stage="build", supersedes="rq-original")
     assert intents.resolve_reply_anchor(bus, "worker", "rq-original").id == note.id
+    # a typed answer goes to the sender of the replaced task, which is not cancelled (#1145); it went to the note
     assert (
         reply(
             bus, "worker", "rq-original", "--kind", "task-response", "--meta", "status=done", "--meta", "verdict=done"
         )
-        == 2
+        == 0
     )
+    assert bus.valid_messages()[-1].recipient == "lead"
 
 
 def test_tagged_duplicate_openers_still_refuse_ambiguous_answer(bus):
@@ -348,5 +350,9 @@ def test_third_seat_broadcast_followup_does_not_move_anchor(bus, kind):
     opener = send(bus, "lead", "worker", "task", "rq-broadcast-note")
     send(bus, "observer", "worker", kind, "rq-broadcast-note", broadcast_id="bc-note")
     assert intents.resolve_reply_anchor(bus, "worker", "rq-broadcast-note").id == opener.id
+    before = len(bus.valid_messages())
+    if kind == "question":  # the observer waits for an answer as the lead does: by number it is refused (#1145, Rule 3)
+        assert reply(bus, "worker", "rq-broadcast-note") == 2 and len(bus.valid_messages()) == before
+        return
     assert reply(bus, "worker", "rq-broadcast-note") == 0
     assert bus.valid_messages()[-1].meta["in_reply_to"] == opener.id

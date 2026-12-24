@@ -164,31 +164,41 @@ def _run(root: Path, *argv: str) -> int:
     return cli.main(["--root", str(root), *argv])
 
 
-def _hint_text(tmp_path: Path, capsys: pytest.CaptureFixture[str], request_id: str) -> str:
+def _hint_text(tmp_path: Path, capsys: pytest.CaptureFixture[str], request_id: str, kind: str = "question") -> str:
     s = _store(tmp_path)
-    s.send(sender="alpha", recipient="beta", body="q", kind="question", meta={"request_id": request_id})
+    s.send(sender="alpha", recipient="beta", body="q", kind=kind, meta={"request_id": request_id})
     capsys.readouterr()
     assert _run(s.root, "sync", "--for", "beta", "--json") == 0
     out = json.loads(capsys.readouterr().out)
     return "\n".join(str(t.get("hint")) for t in out["threads"])
 
 
-def test_site_thread_hint_ordinary_output_is_unchanged(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assert "agenttalk reply --to-request tk-0be0b135c334   # you owe a response" in _hint_text(
-        tmp_path, capsys, "tk-0be0b135c334"
-    )
+def test_site_thread_hint_for_work_names_the_work(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """#1145: every printed answer command names one message, also for work and with one asker."""
+    text = _hint_text(tmp_path, capsys, "tk-0be0b135c334", "review-request")
+    review = Store(tmp_path).valid_messages()[0]
+    assert text == f"agenttalk reply --to-id {review.id}   # you owe a response"
+
+
+@pytest.mark.parametrize("request_id", ["tk-0be0b135c334", *(i for i in HOSTILE_IDS if i and "\r" not in i)])
+def test_site_thread_hint_for_a_question_names_the_question_and_not_the_request_id(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], request_id: str
+) -> None:
+    """#1122: a question's hint names the question, so a later asker under the same id cannot take the answer."""
+    text = _hint_text(tmp_path, capsys, request_id)
+    question = Store(tmp_path).valid_messages()[0]
+    assert text == f"agenttalk reply --to-id {question.id}   # you owe a response"
 
 
 @pytest.mark.parametrize("request_id", [i for i in HOSTILE_IDS if i and "\r" not in i])
-def test_site_thread_hint_with_an_odd_request_id_is_not_a_ready_command(
+def test_site_thread_hint_with_an_odd_request_id_names_the_work_and_not_the_request_id(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], request_id: str
 ) -> None:
-    text = _hint_text(tmp_path, capsys, request_id)
-
-    assert "agenttalk reply --to-request <r>" in text and "agenttalk threads --json" in text
-    assert f"reply --to-request {request_id}" not in text
-    command_part = text.split("  (not a ready command")[0]  # what a paste would run: the placeholder form only
-    assert SENTINEL not in command_part and "&" not in command_part and ";" not in command_part
+    """#1145: the hint names the message (its id is made by the code, so plain), never the odd request id."""
+    text = _hint_text(tmp_path, capsys, request_id, "review-request")
+    review = Store(tmp_path).valid_messages()[0]
+    assert text == f"agenttalk reply --to-id {review.id}   # you owe a response"
+    assert SENTINEL not in text and "--to-request" not in text
 
 
 def _prompt(record: dict, shell: str = "powershell", seat: str | None = "claude-dev") -> str:
@@ -210,7 +220,8 @@ def _prompt(record: dict, shell: str = "powershell", seat: str | None = "claude-
 def test_site_prompt_ordinary_reply_line_is_unchanged_in_both_shells(shell: str, prefix: str) -> None:
     text = _prompt({"correlation_id": "tk-1", "meta": {"request_id": "tk-1"}}, shell)
 
-    assert f"{prefix} reply --from claude-dev --to-request tk-1 --kind task-response -m 'your answer here'" in text
+    anchor = "--to-id 20261111-143102-123456-AbCd"  # the task itself (#1122)
+    assert f"{prefix} reply --from claude-dev {anchor} --kind task-response -m 'your answer here'" in text
 
 
 @pytest.mark.parametrize("shell", ["powershell", "bash"])
@@ -282,7 +293,8 @@ def test_site_prompt_every_reply_line_of_the_final_prompt_carries_a_plain_anchor
 
     section = text.split("== HOW TO REPLY TO THIS MESSAGE (exact form) ==", 1)[1].split("== HOW TO HANDLE ==", 1)[0]
     lines = [ln.strip() for ln in section.splitlines() if " -m agenttalk reply " in ln]
-    anchor = "--to-request tk-1" if request_id == "tk-1" else "--to-id 20261111-143102-123456-AbCd"
+    # every command names that message itself (#1122, #1145)
+    anchor = "--to-id 20261111-143102-123456-AbCd"
     prefix = '"$AGENTTALK_PY"' if shell == "bash" else '& "$env:AGENTTALK_PY"'
     assert len(lines) == (2 if kind in ("message", "task") else 1), lines
     assert all(anchor in ln and ln.startswith(prefix) and "--from claude-dev" in ln for ln in lines)
@@ -311,7 +323,7 @@ def test_site_prompt_the_direct_python_reply_line_reaches_the_program_with_exact
     done = _run_line(exe, line, env, tmp_path)
 
     assert done.returncode == 0, done.stderr
-    anchor = ["--to-request", "tk-1"] if request_id == "tk-1" else ["--to-id", "20261111-143102-123456-AbCd"]
+    anchor = ["--to-id", "20261111-143102-123456-AbCd"]
     assert _calls(argv_file) == [
         ["reply", "--from", "claude-dev", *anchor, "--kind", "task-response", "-m", "your answer here"]
     ], (done.stdout, done.stderr)

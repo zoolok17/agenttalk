@@ -259,14 +259,6 @@ _AUTOGEN_REQUEST_ID_PREFIX = {
     "task": "tk-",
 }
 
-# A response kind -> the opener kind it is meant to correlate with. Used
-# only for the soft missing-request_id warning.
-_RESPONSE_TO_OPENER = {
-    "review-result": "review-request",
-    "proposal-response": "proposal",
-    "task-response": "task",
-}
-
 
 def _refuse_bad_work_tags(command: str, kind: str, meta: dict) -> int | None:
     """Refuse a malformed work-tag field (``work_item``, ``stage``, ...) before
@@ -391,7 +383,7 @@ def _warn_missing_request_id(kind: str, meta: dict) -> None:
     pre-correlation request that never had an id to echo. Covers both
     `review-result` and `proposal-response`.
     """
-    opener = _RESPONSE_TO_OPENER.get(kind)
+    opener = th.RESPONSE_TO_OPENER.get(kind)
     if opener is not None and "request_id" not in meta:
         sys.stderr.write(
             f"agenttalk: warning: {kind} has no request_id to correlate "
@@ -508,23 +500,54 @@ def _ensure_in_roster(name: str, roster: list[str] | None, *, label: str) -> Non
         sys.exit(2)
 
 
-def _thread_row_for(store: Store, agent: str, rid: str, messages=None):
-    """The derived thread row for one rid from ``agent``'s perspective,
-    computed ACK-INDEPENDENTLY (empty ``closed_rids``).
+def _thread_row_for(store: Store, agent: str, rid: str, messages=None, *, own: bool = False):
+    """The first of ``_thread_rows_for``, or None."""
+    return next(iter(_thread_rows_for(store, agent, rid, messages, own=own)), None)
+
+
+def _thread_rows_for(store: Store, agent: str, rid: str, messages=None, *, own: bool = False) -> list:
+    """The derived thread rows for one rid from ``agent``'s perspective (one per asker, #1122),
+    computed ACK-INDEPENDENTLY (empty ``closed_rids``). First comes ``agent``'s own question
+    (``own``), else the row of the asker whom ``reply --to-request`` answers.
 
     The supersession barrier (`check`, the scoped-wait rescind wake) must
     answer from the validated log alone — a local `ack` masks the thread
-    *view*, never the fact that a request was rescinded. Returns ``None``
+    *view*, never the fact that a request was rescinded. Empty
     when the rid is unknown or not ``agent``'s thread. Read-only: thread
     derivation is a pure function; no cursor/threadstate writes.
     """
-    rows = th.derive_threads(
-        store.valid_messages() if messages is None else messages, agent=agent, cursor="", closed_rids=set(),
-    )
-    for t in rows:
-        if t.request_id == rid:
-            return t
-    return None
+    messages = store.valid_messages() if messages is None else messages
+    rows = th.derive_threads(messages, agent=agent, cursor="", closed_rids=set())
+    matching = [t for t in rows if t.request_id == rid]
+    if len(matching) > 1:
+        anchor = th.reply_anchor(messages, agent, rid)
+        asker = agent if own and any(t.opener_sender == agent for t in matching) else getattr(anchor, "sender", None)
+        matching.sort(key=lambda t: t.opener_sender != asker)
+    return matching
+
+
+def _cancelled_question(rows: list, messages: list[Message], agent: str, rid: str) -> tuple:
+    """``(row, reason)`` when several seats asked under ``rid`` and a question that ``agent`` received was cancelled,
+    else ``(None, None)`` (#1122). Like the epoch check (#1161), ``check`` then stops for the whole request id."""
+    received = sorted((t for t in rows if t.opener_sender != agent), key=lambda t: t.opener_sender)
+    cancelled = [t for t in received if t.state == "closed-superseded"]
+    if len(rows) < 2 or not cancelled:
+        return None, None
+    reason = f"A question under this request ID was cancelled (from {', '.join(t.opener_sender for t in cancelled)})."
+    def unanswered(sender):
+        question = th.latest_question(messages, agent, rid, sender)
+        return question is not None and not any(
+            m.id > question.id and m.kind != "rescind"
+            and th._classify_event("question", m, sender, agent, agent) == ("terminal", None)
+            for m in messages if (m.meta or {}).get("request_id") == rid
+        )
+
+    still_open = [t.opener_sender for t in received if not t.state.startswith("closed")
+                  and unanswered(t.opener_sender)]
+    if still_open:  # names only: a reply command would teach an answer under the stopped id
+        reason += (f" Still open: {', '.join(still_open)}. Before you act, have the question re-asked under a fresh "
+                   "request ID.")
+    return cancelled[0], reason
 
 
 def _replacement_notes(messages, agent):
@@ -1350,12 +1373,9 @@ def _status_supervisor_summaries(store: Store, now_epoch: float,
     return rows, warnings
 
 
-def _closed_rids(store: Store, agent: str) -> set[str]:
+def _closed_rids(store: Store, agent: str) -> dict[str, str | None]:
     """request_ids ``agent`` has explicitly closed via `ack --to-request`."""
-    return {
-        rid for rid, e in store.read_threadstate(agent).items()
-        if isinstance(e, dict) and e.get("closed") is True
-    }
+    return th.closed_rids(store, agent)
 
 
 # ----------------------------------------------------- compaction (#2)
@@ -2508,17 +2528,23 @@ def _validate_response_status_with_guidance(kind, meta, *, messages=None, anchor
                 copies = []
             if any(m.kind == "review-request" and m.recipient == sender and m.sender == requester
                    for m in copies if m is not None):
-                pairs = ", ".join(f"--meta status={s} --meta verdict={v}" for s, v in sorted(work_tags.REVIEW_PAIRS))
-                raise ValueError(
-                    f"{exc}\nThis review request needs --kind review-result with one of these pairs: {pairs}. "
-                    "status=approved also needs the typed evidence fields: risk_class, release_blocker, "
-                    "tests_referenced, tests_executed, residual_risk, and evidence or artifacts."
-                ) from None
+                raise ValueError(f"{exc}\n{_review_request_hint()}") from None
         raise ValueError(
             f"{exc}\nA task reply takes status accepted, declined or done. For a review task, "
             "answer --meta status=done --meta verdict=FIX (or GO or HOLD); "
             "for design, build or fix, verdict=done."
         ) from None
+
+
+def _review_request_hint() -> str:
+    from agenttalk import work_tags
+
+    pairs = ", ".join(f"--meta status={s} --meta verdict={v}" for s, v in sorted(work_tags.REVIEW_PAIRS))
+    return (
+        f"This review request needs --kind review-result with one of these pairs: {pairs}. "
+        "status=approved also needs the typed evidence fields: risk_class, release_blocker, "
+        "tests_referenced, tests_executed, residual_risk, and evidence or artifacts."
+    )
 
 
 def _warn_unrecognized_task_verdict(msg):
@@ -2811,7 +2837,8 @@ def cmd_rescind(args: argparse.Namespace) -> int:
     a RESCINDED outcome (exit 3); `check --to-request` reports
     superseded. Generic primitive only — HOLD/VOID/strike conventions
     live in skills, never in the transport (C-006). Requester-only:
-    you can only rescind threads you opened.
+    you can only rescind what you asked yourself, also when another seat
+    asked under the same request_id (#1122).
     """
     store = _get_store(args)
     cfg = store.load_config()
@@ -2825,8 +2852,10 @@ def cmd_rescind(args: argparse.Namespace) -> int:
     # Idempotent audit semantics: rescinding an already-superseded thread
     # still writes the message (the transcript is the provenance), but the
     # derived state cannot change — say so.
-    row = _thread_row_for(store, sender, rid)
-    already = row is not None and row.state == "closed-superseded"
+    already = any(
+        t.request_id == rid and t.opener_sender == sender and t.state == "closed-superseded"
+        for t in th.derive_threads(store.valid_messages(), agent=sender, cursor="")
+    )
     # Reason is OPTIONAL: read it only when explicitly provided (-m/--file).
     # No implicit stdin fallback — a bare `rescind` must not block on (or
     # sniff) stdin the way body-required commands may.
@@ -2957,8 +2986,12 @@ def cmd_check(args: argparse.Namespace) -> int:
                           "advice": advice}) if args.json else
               "unreadable history: " + ", ".join(pc.line(path) for path in unreadable) + "\n" + advice)
         return 3
-    row = _thread_row_for(store, agent, rid, messages)
-    if row is None:
+    group = sorted((m for m in messages if (m.meta or {}).get("request_id") == rid), key=lambda m: m.id)
+    received = [m for m in group if m.kind in OPENER_KINDS and m.recipient == agent]
+    withdrawn = next((rescind for opener in received
+                      if (rescind := th._find_superseding_rescind(group, opener.sender, opener.id)) is not None), None)
+    rows = _thread_rows_for(store, agent, rid, messages)
+    if not rows and not received:
         if args.json:
             print(json.dumps({"request_id": rid, "state": "unknown",
                               "rescind": None}, indent=2))
@@ -2971,22 +3004,36 @@ def cmd_check(args: argparse.Namespace) -> int:
                 f"the root (`agenttalk whoami`).\n"
             )
         return 4
-    if row.state == "closed-superseded":
+    cancelled, reason = _cancelled_question(rows, messages, agent, rid)
+    # the seat's own withdrawn request decides only when it received none: a received one is still valid here. A
+    # question from a seat that it had sent this request to is asked back, not received (#1145)
+    counted = [
+        m
+        for m in received
+        if m.kind != "question"
+        or not any(
+            s.sender == agent and s.recipient == m.sender and s.kind in OPENER_KINDS and s.id < m.id for s in group
+        )
+    ]
+    row = cancelled or next((t for t in rows if not counted or t.opener_sender != agent), None)
+    if withdrawn is not None or (row is not None and row.state == "closed-superseded"):
         rescind = {
-            "id": row.rescind_msg_id,
-            "by": row.rescinded_by,
-            "at": row.rescind_at,
-            "reason": row.rescind_reason,
+            "id": withdrawn.id if withdrawn else row.rescind_msg_id,
+            "by": withdrawn.sender if withdrawn else row.rescinded_by,
+            "at": withdrawn.ts if withdrawn else row.rescind_at,
+            "reason": withdrawn.body if withdrawn else row.rescind_reason,
         }
         if args.json:
-            print(json.dumps({"request_id": rid, "state": "superseded",
-                              "rescind": rescind}, indent=2))
+            print(json.dumps({"request_id": rid, "state": "superseded", "rescind": rescind,
+                              **({"superseded_reason": reason} if reason else {})}, indent=2))
         else:
             print(f"superseded  {pc.meta_text(rid)}")
-            print(f"  rescinded by {row.rescinded_by} at {row.rescind_at}  "
-                  f"(msg {row.rescind_msg_id})")
-            if row.rescind_reason:
-                print(f"  reason: {pc.line(row.rescind_reason)}")
+            print(f"  rescinded by {rescind['by']} at {rescind['at']}  "
+                  f"(msg {rescind['id']})")
+            if rescind["reason"]:
+                print(f"  reason: {pc.line(rescind['reason'])}")
+            if reason:
+                print(f"  {reason}")
             print("  do NOT act on this request — a fresh exchange needs a new request_id.")
         return 3
     # Rescind dimension is current. With --epoch, ALSO check the global epoch
@@ -10573,18 +10620,16 @@ def _needs_operator_items(store: Store, for_agent: str, now) -> list[dict]:
     resolved for-agent (the caller guards None)."""
     from agenttalk import attention as A
     msgs = store.valid_messages()
-    opener_meta: dict[str, dict] = {}
-    opener_sender: dict[str, str] = {}
+    opener_meta: dict[tuple[str, str], dict] = {}
     for m in msgs:
         rid = (m.meta or {}).get("request_id")
-        if rid and (m.meta or {}).get("needs_operator") == "true" and rid not in opener_meta:
-            opener_meta[rid] = m.meta or {}
-            opener_sender[rid] = m.sender
+        if rid and (m.meta or {}).get("needs_operator") == "true" and (rid, m.sender) not in opener_meta:
+            opener_meta[rid, m.sender] = m.meta or {}  # per asker, as the rows are (#1122)
     rows = th.pending_operator_questions(store, msgs, for_agent=for_agent, now=now)
     pending = [{"request_id": t.request_id, "subject": t.subject,
                 "original_recipient": t.opener_recipient,
-                "sender": opener_sender.get(t.request_id, ""),
-                "age_seconds": t.age_seconds, "meta": opener_meta.get(t.request_id, {})}
+                "sender": t.opener_sender,
+                "age_seconds": t.age_seconds, "meta": opener_meta.get((t.request_id, t.opener_sender), {})}
                for t in rows]
     return A.needs_operator_items(pending)
 
@@ -11073,7 +11118,7 @@ def _relay_operator_answer(store, sender: str, roster: list, args) -> int:
         meta.pop(k, None)                            # SCRUB: handler-authoritative audit meta
     result = store.send_operator_answer_atomic(
         actor=sender, request_id=rid, body=body,
-        subject=args.subject, extra_meta=meta)
+        subject=args.subject, extra_meta=meta, to_id=args.to_id)
     if not result.ok:
         code = result.denial_code or "denied"
         if code == "not_found":
@@ -11086,7 +11131,7 @@ def _relay_operator_answer(store, sender: str, roster: list, args) -> int:
         elif code == "not_owed":
             sys.stderr.write(f"agenttalk relay operator-answer: {result.detail} - only the "
                              "addressed liaison relays its answer.\n")
-        elif code == "self_answer":
+        elif code in ("self_answer", "several_askers", "unknown_message", "not_latest_question", "unreadable_history"):
             sys.stderr.write(f"agenttalk relay operator-answer: {result.detail}.\n")
         elif code == "operator_answer_lock_unavailable":
             sys.stderr.write("agenttalk relay operator-answer: could not acquire the operator "
@@ -12974,7 +13019,8 @@ def _scoped_wait(store: Store, agent: str, args: argparse.Namespace, wait_token:
     # Checked at entry (the rescind may predate this wait entirely) and
     # re-evaluated when a rescind on this rid arrives mid-wait. Exit 3 —
     # distinct from reply (0) and timeout (1) per the exit-code contract.
-    row = _thread_row_for(store, agent, rid)
+    # With several askers under the id, the waiting seat's own question decides (#1122).
+    row = _thread_row_for(store, agent, rid, own=True)
     if row is not None and row.state == "closed-superseded":
         _print_rescinded(store, rid, row)
         return 3
@@ -13076,7 +13122,7 @@ def _scoped_wait(store: Store, agent: str, args: argparse.Namespace, wait_token:
                 if m.kind == "rescind" and (m.meta or {}).get("request_id") == rid:
                     if m.id not in seen_rescinds:
                         seen_rescinds.add(m.id)
-                        row = _thread_row_for(store, agent, rid)
+                        row = _thread_row_for(store, agent, rid, own=True)
                         if row is not None and row.state == "closed-superseded":
                             _print_rescinded(store, rid, row)
                             return 3
@@ -13451,15 +13497,29 @@ def cmd_sync(args: argparse.Namespace) -> int:
     # another message (which would invite ping-pong).
     _owe = {"owed-inbound": "you", "reply-waiting": "read", "open-outbound": "peer"}
 
+    def _reply(t) -> str:
+        # a printed command names one message, never the request id alone: a seat that asks under the id later would
+        # take the answer (#1145). On the seat's own row the other seat is the row's peer; on its own question to a
+        # group it is the one it asked that wrote last
+        group = by_rid[t.request_id]
+        other = t.opener_sender
+        if other == agent and not t.is_broadcast:
+            other = t.peer
+        elif other == agent:
+            asked = {m.recipient for m in group if m.sender == agent and m.kind in OPENER_KINDS}
+            other = next((m.sender for m in reversed(group) if m.recipient == agent and m.sender in asked), None)
+        anchor = th.pair_anchor(group, agent, t.request_id, other) if other else None
+        if anchor is None:
+            return pc.cmd("agenttalk reply --to-request {r}", r=t.request_id, lookup=_THREAD_LOOKUP)
+        return pc.cmd("agenttalk reply --to-id {m}", m=anchor.id, lookup=_THREAD_LOOKUP)
+
     def _hint(t) -> str:
         if t.needs_operator and t.operator_state == "pending" and t.state == "owed-inbound":
-            return (pc.cmd("agenttalk reply --to-request {r}", r=t.request_id, lookup=_THREAD_LOOKUP)
-                    + "   # OPERATOR INPUT NEEDED — ask your human, then relay")
+            return _reply(t) + "   # OPERATOR INPUT NEEDED — ask your human, then relay"
         if t.state == "reply-waiting":
             return pc.cmd("agenttalk drain --for {n}", n=agent) + "   # a reply landed — read it first"
         if t.state == "owed-inbound":
-            return (pc.cmd("agenttalk reply --to-request {r}", r=t.request_id, lookup=_THREAD_LOOKUP)
-                    + "   # you owe a response")
+            return _reply(t) + "   # you owe a response"
         if t.state == "open-outbound":
             return (pc.cmd("agenttalk wait --to-request {r}", r=t.request_id, lookup=_THREAD_LOOKUP)
                     + f"    # awaiting {pc.line(t.peer)}")
@@ -14535,7 +14595,7 @@ def cmd_codex_config(args: argparse.Namespace) -> int:
 
 def _resolve_reply_anchor(
     inbox: list[Message], sender: str, args: argparse.Namespace,
-    messages: list[Message] | None = None,
+    messages: list[Message] | None = None, closed_rids: dict[str, str | None] | None = None,
 ) -> tuple[object | None, str | None]:
     """Pick the message a `reply` is anchored to.
 
@@ -14546,8 +14606,10 @@ def _resolve_reply_anchor(
     - ``--to-id <message_id>``: the specific received message with that
       id. It MUST be addressed to ``sender`` (validated inbox only) —
       you can't reply to a message that wasn't sent to you.
-    - ``--to-request <request_id>``: the received message that last handed
-      this seat the current obligation, falling back to the latest match.
+    - ``--to-request <request_id>``: a plain answer goes to the one seat that
+      waits for it, and is refused when several wait (Rule 3, #1145); else the
+      received message that last handed this seat the current obligation,
+      falling back to the latest match.
     - neither: the most recent received non-control message (legacy).
 
     Returns ``(message, None)`` on success or ``(None, reason)`` so the
@@ -14564,9 +14626,36 @@ def _resolve_reply_anchor(
             f"is addressed to {sender}."
         )
     if to_request:
-        anchor = th.reply_anchor(messages if messages is not None else inbox, sender, to_request)
+        history = messages if messages is not None else inbox
+        waiting = th.waiting_answers(history, sender, to_request, closed_rids)
+        if args.kind not in th.RESPONSE_TO_OPENER and waiting:
+            # Rule 3 (#1145): a plain answer by number goes to the one seat that waits for it, never to a guess
+            if len(waiting) == 1:
+                return next(iter(waiting.values())), None
+            return None, (
+                f"--to-request {pc.meta_text(to_request)}: {len(waiting)} agents wait for your answer under that "
+                "request_id, so nothing was sent; answer the one you mean:" + "".join(
+                    f"\n  {pc.cmd('agenttalk reply --to-id {m}', m=m.id)}   # {pc.line(who)}"
+                    for who, m in waiting.items()))
+        anchor = th.reply_anchor(history, sender, to_request, kind=args.kind, latest_asker=False)  # nobody waits
         if anchor:
             return anchor, None
+        if (work := th.RESPONSE_TO_OPENER.get(args.kind)) is not None:
+            # a typed answer goes only to the sender of that kind of work (#1145); name the answer that fits other work
+            kinds = [m.kind for m in inbox if (m.meta or {}).get("request_id") == to_request]
+            sent = next((k for k in reversed(kinds) if k in th.RESPONSE_TO_OPENER.values()), None)
+            fits = next((r for r, o in th.RESPONSE_TO_OPENER.items() if o == sent), None)
+            hint = _review_request_hint() if sent == "review-request" else f"This {sent} needs --kind {fits}."
+            asked = " ".join(f"To answer {pc.line(who)}, leave out --kind: "
+                             f"{pc.cmd('agenttalk reply --to-id {m}', m=m.id)}." for who, m in waiting.items())
+            asked = asked or "To answer a question, leave out --kind."
+            tail = " ".join(filter(None, [hint if fits else "", asked]))
+            if not any(k in OPENER_KINDS for k in kinds):  # e.g. its opener was archived by hand: no advice
+                tail = "No matching work in the live history; ask for a new request."
+            return None, (
+                f"--to-request {pc.meta_text(to_request)}: no {work} under that request_id was sent to {sender}, "
+                f"so there is nobody to send a {args.kind} to. {tail}"
+            )
         return None, (
             f"--to-request {pc.meta_text(to_request)}: no validated message addressed to "
             f"{sender} carries that request_id."
@@ -14596,7 +14685,7 @@ def cmd_reply(args: argparse.Namespace) -> int:
     # Share the validated history with the reminder; do not scan it again.
     messages = store.valid_messages()
     inbox = [m for m in messages if m.recipient == sender]
-    anchor, err = _resolve_reply_anchor(inbox, sender, args, messages)
+    anchor, err = _resolve_reply_anchor(inbox, sender, args, messages, _closed_rids(store, sender))
     if anchor is None:
         sys.stderr.write(f"agenttalk reply: {err}\n")
         return 2
@@ -20702,7 +20791,13 @@ def build_parser() -> argparse.ArgumentParser:
              "to the asking lead-loop (validated reply on the thread).")
     roa.add_argument("--from", dest="sender", help="Relaying liaison (default: resolved self).")
     roa.add_argument("--to-request", dest="to_request", required=True,
-                     help="The pending escalation request_id to answer.")
+                     help="Request number: with one asker, answers the current question. A saved command "
+                          "can apply an old answer to a newer question; for saved commands and automation, "
+                          "also use --to-id with the question's message id.")
+    roa.add_argument("--to-id", dest="to_id",
+                     help="Message id of the question to answer. Required when several agents asked under "
+                          "this request number; an older question is refused. "
+                          "agenttalk sync --for <liaison> shows the message id.")
     roa.add_argument("--subject")
     roa.add_argument("-m", "--message", dest="message", help="The operator's answer text.")
     roa.add_argument("--file", help="Read the answer body from a file (`-` = stdin).")

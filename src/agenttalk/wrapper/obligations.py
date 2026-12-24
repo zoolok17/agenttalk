@@ -8631,7 +8631,7 @@ def note_bus_message(store, message: Message, *, snapshot=None) -> None:
     gate._index_messages(messages, invalid_records=invalid_records)
 
 
-def note_manual_close(store, agent: str, request_id: str) -> None:
+def note_manual_close(store, agent: str, request_id: str, *, closed_through: str | None = None) -> None:
     """Canonicalize a no-message ACK/manual close for admitted generations."""
     gate = DetectionCommitGate(
         store, agent, PolicySnapshot.inactive("append service"), fence="append-service",
@@ -8642,6 +8642,7 @@ def note_manual_close(store, agent: str, request_id: str) -> None:
         if message.kind == "question"
         and message.recipient == agent
         and _correlation(message.meta) == request_id
+        and (closed_through is None or message.id <= closed_through)
     ]
     if not inbounds:
         return
