@@ -42,6 +42,10 @@ CHECK = '"$AGENTTALK_PY" -m agenttalk check --for beta --to-request q-1 --epoch 
 HOLD = ("HOLD: a gate is closed", 3)
 GO = ("GO", 0)
 MISSING = ("ModuleNotFoundError: No module named 'agenttalk'", 1)  # a setup hold, not a busy store
+# A command recorded as a list of parts (#1282 round 3): joined with spaces, these two would read the same.
+PARTS = ["agenttalk", "send", "--from", "beta", "--to", "alpha", "--file", "C:/scratch/1282-marker/a.md --to other"]
+OTHER_PARTS = ["agenttalk", "send", "--from", "beta", "--to", "alpha", "--file", "C:/scratch/1282-marker/a.md", "--to",
+               "other"]  # fmt: skip
 
 
 def _turn(tmp_path, steps, *, resumed):
@@ -124,6 +128,19 @@ def test_a_sending_line_held_for_setup_stays_held_when_it_later_works(tmp_path, 
     assert not result.ok and result.failure_class == loop.CLASS_CONFIG_BLOCKED
 
 
+@RESUMED
+@pytest.mark.parametrize(
+    ("steps", "clean"),
+    [
+        pytest.param([(PARTS, FAIL), (PARTS, OK)], True, id="same-parts"),
+        pytest.param([(PARTS, FAIL), (OTHER_PARTS, OK)], False, id="parts-that-only-read-the-same-joined"),
+    ],
+)
+def test_a_command_given_as_parts_is_compared_part_by_part(tmp_path, resumed, steps, clean):
+    _store, result = _turn(tmp_path, steps, resumed=resumed)
+    assert result.ok is clean and result.bus_action_attempted
+
+
 # --- a checked agent: its message log decides first, as before ---------------------------------------------------
 
 ANSWER = "399"
@@ -198,6 +215,8 @@ def test_a_checked_agent_whose_settled_line_left_nothing_in_the_log_is_not_count
         pytest.param([(VARIABLE, OK), (VARIABLE, FAIL)], False, id="failure-after-success"),
         pytest.param([(CHECK, HOLD), (CHECK, GO)], False, id="check-stays-failed"),
         pytest.param([(VARIABLE, MISSING), (VARIABLE, OK)], False, id="setup-hold-stays"),
+        pytest.param([(PARTS, FAIL), (PARTS, OK)], True, id="same-parts"),
+        pytest.param([(PARTS, FAIL), (OTHER_PARTS, OK)], False, id="parts-that-only-read-the-same-joined"),
     ],
 )
 def test_a_cadence_turn_settles_the_same_way(tmp_path, steps, clean):
