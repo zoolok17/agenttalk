@@ -6106,6 +6106,13 @@ def active_ephemeral_one_shot_deliveries(
 _workspace_damage_warned: set[tuple[str, str]] = set()
 
 
+def _require_supervisor_lane_identity(lane_id: str, row: dict) -> None:
+    """Reject a different lane name while preserving rows without a name."""
+    inside = row.get("lane_id")
+    if isinstance(inside, str) and inside:
+        lane_mod.require_row_identity(lane_id, row)
+
+
 def active_ephemeral_lane_workspaces(store: Store) -> dict[str, str] | None:
     """Return exact active lane-to-workspace bindings, or unavailable."""
     try:
@@ -6124,7 +6131,7 @@ def active_ephemeral_lane_workspaces(store: Store) -> dict[str, str] | None:
         except (TypeError, ValueError, lane_mod.LaneError):
             continue
         try:
-            lane_mod.require_row_identity(lane_id, row)  # #834/#1206: a record filed under another key is not mapped
+            _require_supervisor_lane_identity(lane_id, row)
             lane_mod.require_checkout_paths(row, lane_id=lane_id, root=store.root)
         except lane_mod.LaneError as exc:
             warning_key = (str(store.root), lane_id)
@@ -11651,7 +11658,7 @@ def prepare_launch_request(store: Store, state: dict, config: dict, request_id: 
             lane = (lanes_data.get("lanes") or {}).get(lane_id)
             if not isinstance(lane, dict):
                 raise lane_mod.LaneError(f"lane {lane_id!r} has no active provisioned worktree")
-            lane_mod.require_row_identity(lane_id, lane)  # #834/#1206: denied before the reviewer exists
+            _require_supervisor_lane_identity(lane_id, lane)
             lane_mod.require_checkout_paths(lane, lane_id=lane_id, root=store.root)
             if lane.get("status") != lane_mod.STATUS_ACTIVE:
                 raise lane_mod.LaneError(f"lane {lane_id!r} is not active for launch")

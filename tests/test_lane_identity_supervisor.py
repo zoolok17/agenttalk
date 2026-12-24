@@ -9,7 +9,9 @@ import json
 import re
 import subprocess
 
-from agenttalk import ephemeral, lanes, supervisor
+import pytest
+
+from agenttalk import cli, ephemeral, lane_occupancy, lanes, supervisor
 from test_ephemeral_reviewers import NOW, _cfg, _marker, _report, _store
 
 WANTED, OTHER = "wanted", "other"
@@ -37,6 +39,47 @@ def _damaged(tmp_path):
     row.update(worktree_path=str(checkout), worktree_toplevel_canonical=str(checkout))
     lanes.save_lanes(store, {"schema_version": 1, "lanes": {WANTED: dict(row), OTHER: dict(row)}})
     return store, checkout
+
+
+@pytest.mark.parametrize("shape", ["missing", "empty", "null", "nontext", "matching"])
+def test_legacy_or_matching_lane_can_be_mapped_and_launched(tmp_path, shape):
+    store = _store(tmp_path)
+    checkout = tmp_path / "legacy-checkout"
+    checkout.mkdir()
+    row = {"status": lanes.STATUS_ACTIVE, "worktree_path": str(checkout)}
+    if shape != "missing":
+        row["lane_id"] = {"empty": "", "null": None, "nontext": 123, "matching": WANTED}[shape]
+    lanes.save_lanes(store, {"schema_version": 1, "lanes": {WANTED: row}})
+    before = lanes.lanes_path(store).read_bytes()
+
+    store.write_launch_request(_marker("lr-1206-old", lane_id=WANTED))
+    spec = supervisor.prepare_launch_request(store, {}, _cfg(), "lr-1206-old", now_epoch=NOW)
+    assert spec["workspace_path"] == str(checkout)
+    assert supervisor.active_ephemeral_lane_workspaces(store)[WANTED] == str(checkout)
+    assert lanes.lanes_path(store).read_bytes() == before
+
+
+def test_wrapper_accepts_old_lane_through_both_identity_checks(tmp_path, monkeypatch):
+    store = _store(tmp_path)
+    checkout = tmp_path / "legacy-checkout"
+    checkout.mkdir()
+    lanes.save_lanes(store, {"schema_version": 1, "lanes": {WANTED: {
+        "status": lanes.STATUS_ACTIVE, "worktree_path": str(checkout),
+    }}})
+    reached = []
+
+    class ReachedProof(Exception):
+        pass
+
+    monkeypatch.setattr(lane_occupancy, "hold", lambda *args: reached.append("held"))
+    def stop_before_starting_child(*args):
+        raise ReachedProof
+
+    monkeypatch.setattr(lane_occupancy, "require_proof", stop_before_starting_child)
+    with pytest.raises(ReachedProof):
+        cli.main(["--root", str(store.root), "wrap", "--for", "dev", "--cli", "claude",
+                  "--lane-id", WANTED, "--", "test-child"])
+    assert reached == ["held"]
 
 
 def test_the_workspace_map_leaves_out_a_record_filed_under_another_key(tmp_path, capsys):
