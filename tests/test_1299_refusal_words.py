@@ -138,10 +138,10 @@ CALL = "agenttalk send --from beta --to lead -m x"
 LINES = {
     "windows one": WINDOWS + "'" + CALL + "'",
     "windows two": WINDOWS + "'" + CALL + "; " + CALL + "'",
-    "windows other": WINDOWS + "'" + CALL + " 2>&1'",
+    "windows other": WINDOWS + "'" + CALL + " 2>$null'",
     "linux one": "/bin/bash -lc '" + CALL + "'",
     "linux two": "/bin/bash -lc '" + CALL + "; " + CALL + "'",
-    "linux other": "/bin/bash -lc '" + CALL + " 2>&1'",
+    "linux other": "/bin/bash -lc '" + CALL + " 2>/dev/null'",
 }
 
 
@@ -156,3 +156,27 @@ def test_only_surely_one_command_can_say_that_nothing_was_sent(line, code, outpu
     # The usage message is argparse's own, known by its words; the list's sentences also need the refusing status.
     status = output == USAGE or (output == REFUSAL and (code in (2, 3) or line == "windows one"))
     assert judged is (one and status), bus
+
+
+JOINED = {   # (script, is one command): one trailing 2>&1 only joins the two outputs
+    "joined": (CALL + " 2>&1", True),
+    "no space": (CALL + "2>&1", True),
+    "quoted text": ('agenttalk send --from beta --to lead -m "text 2>&1"', True),
+    "first of two": (CALL + "; " + CALL + " 2>&1", False),
+    "then another": (CALL + " 2>&1; " + CALL, False),
+    "piped": (CALL + " 2>&1 | head", False),
+    "twice": (CALL + " 2>&1 2>&1", False),
+    "to a file": (CALL + " > out.txt 2>&1", False),
+    "discarded": (CALL + " 2>/dev/null", False),
+}
+
+
+@pytest.mark.parametrize("wrapper", [WINDOWS, "/bin/bash -lc "], ids=["windows", "linux"])
+@pytest.mark.parametrize("case", JOINED)
+def test_one_trailing_output_join_is_still_one_command(case, wrapper):
+    script, one = JOINED[case]
+    bus = run.classify_bus_execution(wrapper + "'" + script + "'", REFUSAL, 1 if wrapper == WINDOWS else 2)
+
+    assert (bus["kind"] == run.BUS_KIND_SEMANTIC_FAILURE) is one, bus
+    if wrapper == WINDOWS:   # the one function the launcher uses as well
+        assert run._is_one_agenttalk_call(wrapper + "'" + script + "'") is one

@@ -1368,11 +1368,15 @@ _ONE_PS_CALL = re.compile(  # program, then each argument: word, $variable, quot
     r"""@'(?:\r\n|\r(?!\n)|\n)(?:(?!['\u2018-\u201b]@)[^\r\n]*(?:\r\n|\r(?!\n)|\n))*'@))+""")
 
 
+# One trailing 2>&1 (also just before closing quotes) only joins the two outputs: no second command comes with it.
+_OUTPUT_JOIN = re.compile(r"""\s*2>&1(?=['"]*$)""")
+
+
 def _is_one_agenttalk_call(command: object, raw_event: object = None) -> bool | None:
     """Decide for the recorded Codex Windows form; other forms are unknown."""
     if isinstance(raw_event, dict) and raw_event.get("type") in ("user", "assistant", "stream_event"):
         return None
-    script = _powershell_script(command)
+    script = _powershell_script(_OUTPUT_JOIN.sub("", command) if isinstance(command, str) else command)
     if script is not None:
         return _ONE_PS_CALL.fullmatch(script.strip()) is not None
     return None
@@ -1397,7 +1401,7 @@ def classify_bus_execution(
     if not failed:
         return _bus_result(BUS_KIND_OK_OR_NO_SIGNAL, "no_failed_execution_signal", "")
     one = _is_one_agenttalk_call(command, raw_event)
-    single = command_text.strip().removeprefix("& ")
+    single = _OUTPUT_JOIN.sub("", command_text.strip()).removeprefix("& ")
     # Surely one command: #1288's answer for the recorded Windows form, elsewhere a line with no sign of a second one.
     alone = one is True or (one is None and not re.search(r"[;|&<>`\r\n]|\$\(", single))
     cli_code = 2 if exit_code == 1 and one is True else exit_code   # Codex on Windows passes on 1 for the CLI's 2 or 3
