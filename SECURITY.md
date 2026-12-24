@@ -329,7 +329,7 @@ can do what is cheaper and more honest.
    **With `--enable-actions` on, a program that can reach these pages can
    act in your name.** When lead chat (a box for talking to the lead) is
    available, it can send chat messages and answer questions as the
-   operator. A chat message is not a work order. It can also queue
+   operator. A chat message is not a work order. The program can also queue
    actions: requests that are stored and carried out later. For example,
    a queued ordinary message goes out under the name of the assistant who
    talks to you, or of the only lead if there is no such assistant. A
