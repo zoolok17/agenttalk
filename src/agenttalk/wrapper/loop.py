@@ -334,20 +334,29 @@ def _with_reply_draft(store, agent: str, record: dict) -> dict:
         # second gate the ledger read is always empty for one-shot and the draft is
         # unconditionally deleted, even while the rejoin still says "prefer resuming".
         prev = store.attempt_record(agent, inbound_id) or {}
-        previously_interrupted = bool(prev.get("last_interrupted")) or isinstance(
-            record.get("interrupted_redelivery"), dict)
+        # #1302: only a watchdog stop uses .interrupted.md, which is removed once the message is done. A stopped
+        # wrapper may have left a finished report, so that one is kept under the .earlier name.
+        watchdog = "turn_watchdog" in (prev.get("last_interrupted") and prev.get("last_interruption_kind"),
+                                       (record.get("interrupted_redelivery") or {}).get("kind"))
+        earlier, proven = None, False
         if path.is_file():
             digest = reply_transport._draft_hash(path)
-            if digest is None or not draft_proof.offerable(store, agent, path, digest):
+            proven = digest is not None and draft_proof.offerable(store, agent, path, digest)
+            if not proven:
                 # Unproven bytes are not interrupted progress for this attempt.
                 record = {k: v for k, v in record.items() if k != "interrupted_redelivery"}
-            if previously_interrupted:
-                reply_transport.preserve_interrupted_draft(path)
+            if not (watchdog and reply_transport.preserve_interrupted_draft(path)):
+                earlier = reply_transport.keep_earlier_draft(path)
+                if earlier is None:  # #1302: leave it where it is and run the turn without a draft file
+                    print(f"agenttalk wrap: could not keep the earlier draft {pc.line(str(path))}", file=sys.stderr)
+                    return record
         path.unlink(missing_ok=True)
     except OSError:
         return record
     decorated = dict(record)
     decorated["reply_draft"] = {"path": str(path)}
+    if earlier and proven:  # #1076: only bytes a good turn wrote are offered back
+        decorated["earlier_draft"] = str(earlier)
     return decorated
 
 
