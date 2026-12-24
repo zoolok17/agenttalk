@@ -342,8 +342,10 @@ def reply_needs_message_id(store, seat: str | None, record: dict) -> bool:
     question under the number, as before, and on any doubt."""
     from agenttalk import threads as th
 
-    request_id = (record.get("meta") if isinstance(record.get("meta"), dict) else {}).get("request_id")
-    if not (seat and isinstance(request_id, str)):
+    meta = record.get("meta") if isinstance(record.get("meta"), dict) else {}
+    request_id = meta.get("request_id")
+    marked = meta.get("needs_operator") is True or str(meta.get("needs_operator", "")).lower() == "true"
+    if not (seat and marked and isinstance(request_id, str)):
         return False
     try:
         messages = store.valid_messages()
