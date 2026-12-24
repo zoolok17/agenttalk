@@ -308,8 +308,7 @@ def _attention(bus, capsys) -> dict:
 @pytest.mark.parametrize("numbered", [False, True], ids=["by-request", "by-message-id"])
 def test_a_marked_opener_of_another_kind_has_a_card_and_takes_its_answer(bus, capsys, kind, numbered):
     """A proposal or review request marked needs_operator (typed by hand; agenttalk writes questions) is an operator
-    question as on master: it has a card, the answer command takes it and links the answer to that message, and the
-    card and the pending count go away together."""
+    question as on master: it has a card, and a plain relay answer leaves it open until its typed answer arrives."""
     root = str(bus.root)
     send = ["send", "--from", "worker", "--to", "liaison", "--kind", kind, "--meta", "needs_operator=true", "-m", "Go?"]
     assert cli.main(["--root", root, *send, "--quiet"]) == 0
@@ -331,6 +330,17 @@ def test_a_marked_opener_of_another_kind_has_a_card_and_takes_its_answer(bus, ca
     answer = bus.valid_messages()[-1]
     assert answer.meta["operator_answer"] == "true" and answer.meta["in_reply_to"] == opener.id
 
+    assert _attention(bus, capsys)["operator_questions_pending"] == 1
+    assert [r["question_id"] for r in web._web_needs_operator(bus, "liaison")] == [opener.id]
+    response_kind = "proposal-response" if kind == "proposal" else "review-result"
+    response_status = "accepted" if kind == "proposal" else "approved"
+    bus.send(
+        sender="liaison",
+        recipient="worker",
+        kind=response_kind,
+        body="yes",
+        meta={"request_id": rid, "in_reply_to": opener.id, "status": response_status},
+    )
     assert "operator_questions_pending" not in _attention(bus, capsys)
     assert not pending(bus) and not web._web_needs_operator(bus, "liaison")
     rows = threads.derive_threads(bus.valid_messages(), agent="liaison", cursor="", closed_rids=set())
