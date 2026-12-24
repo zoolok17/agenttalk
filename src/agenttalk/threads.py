@@ -1029,12 +1029,13 @@ def derive_threads(
             if not legacy_operator and state != "closed-superseded" and rid not in closed_rids:
                 if _open_operator_question(group, responder) is not None:
                     op_state = "pending"
-                elif (op_state == "pending" and opener.kind != "question" and requester != responder
-                      and _operator_question_answered(group, opener, requester, responder)):
+                elif op_state in ("pending", "answered") and opener.kind != "question" and requester != responder:
                     # A marked proposal or review request stays owed under its own kind, but its operator question
                     # was answered (#1256): the pending count agrees with the cards. Answered means an answer to
-                    # this person's own copy; anything else (another member's copy, a proposal to oneself) waits.
-                    op_state = "answered"
+                    # this person's own copy, also when a final response closed the task: an answer linked to a
+                    # later question or to another member's copy leaves it waiting.
+                    own = _operator_question_answered(group, opener, requester, responder)
+                    op_state = "answered" if own else "pending"
 
         threads.append(Thread(
             request_id=rid,

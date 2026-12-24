@@ -385,6 +385,40 @@ def test_a_marked_task_to_two_people_is_answered_only_for_the_one_who_answered_t
     assert _op_state(store, "b", "t-1") == "pending"  # as on main: nobody answered b's own copy
 
 
+@pytest.mark.parametrize(
+    ("link", "expected"),
+    [("later-question", "pending"), ("own-copy", "answered"), ("no-link", "answered")],
+)
+def test_a_final_answer_linked_to_a_later_question_does_not_answer_this_persons_task_copy(tmp_path, link, expected):
+    """The final task answer closes the task, but it answers the operator question it names: an answer linked to a
+    later marked question leaves this person's own marked task copy waiting, as for a single recipient on main."""
+    store = Store(tmp_path)
+    store.init(["lead", "a", "b"])
+    copies = {
+        who: store.send(
+            sender="lead",
+            recipient=who,
+            kind="task",
+            body="Decide",
+            meta={"request_id": "t-1", "broadcast_id": "bc-1", "needs_operator": "true"},
+        )
+        for who in ("a", "b")
+    }
+    later = store.send(
+        sender="lead",
+        recipient="b",
+        kind="question",
+        body="And this?",
+        meta={"request_id": "t-1", "needs_operator": "true"},
+    )
+    meta = {"request_id": "t-1", "status": "done"}
+    if link != "no-link":
+        meta["in_reply_to"] = later.id if link == "later-question" else copies["b"].id
+    store.send(sender="b", recipient="lead", kind="task-response", body="done", meta=meta)
+    assert _op_state(store, "b", "t-1") == expected
+    assert _op_state(store, "a", "t-1") == "pending"  # nobody answered a's own copy
+
+
 def test_a_marked_proposal_sent_to_oneself_waits_as_on_main(tmp_path):
     store = Store(tmp_path)
     store.init(["lead", "a"])

@@ -1586,7 +1586,9 @@ warning: it always counts as needing attention, is never "All quiet" or "not for
   turn that met the limit is set back unused, so it does not count against that question's two
   paid turns, but only when nothing came of it: the answer is not in the message log, no answer
   was saved for sending, and no send was seen. A turn that already made a send the wrapper
-  recognised before the limit counts as one of the two paid turns (#1258).
+  recognised before the limit counts as one of the two paid turns (#1258). While another program
+  holds the file that keeps the paid-turn counts, a turn that met the limit cannot be set back and
+  stays counted, as before.
 - Claude only. An overload (HTTP 529), a suspected limit, and a Codex seat that is out of allowance
   cool down instead (see the next section).
 - The notice is not exactly-once: a crash between sending it and recording it can repeat one
