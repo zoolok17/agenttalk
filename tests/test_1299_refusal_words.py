@@ -122,10 +122,37 @@ def test_an_unusable_signing_key_is_left_unknown(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("case", ["wrong message id", "retired recipient", "review status word"])
 def test_exit_status_one_is_not_enough(tmp_path, case):
-    """Codex on Windows reports 1 for every failed command, also for a line of several: that stays unknown here."""
+    """Exit status 1 counts only for the one recorded Windows call; a bare line with 1 stays unknown."""
     args, _ = CASES[case]
     _project(tmp_path)
 
     _, text = _cli(tmp_path, args)
 
     assert _judged(args, 1, text) == UNKNOWN, text
+
+
+REFUSAL = "agenttalk send: --kind task is not allowed here"
+USAGE = "usage: agenttalk send [-h] agenttalk send: error: unrecognized arguments: --nope"
+WINDOWS = '"C:\\\\Program Files\\\\PowerShell\\\\7\\\\pwsh.exe" -Command '
+CALL = "agenttalk send --from beta --to lead -m x"
+LINES = {
+    "windows one": WINDOWS + "'" + CALL + "'",
+    "windows two": WINDOWS + "'" + CALL + "; " + CALL + "'",
+    "windows other": WINDOWS + "'" + CALL + " 2>&1'",
+    "linux one": "/bin/bash -lc '" + CALL + "'",
+    "linux two": "/bin/bash -lc '" + CALL + "; " + CALL + "'",
+    "linux other": "/bin/bash -lc '" + CALL + " 2>&1'",
+}
+
+
+@pytest.mark.parametrize("output", [REFUSAL, USAGE, "agenttalk send: cannot print (signing)"],
+                         ids=["refusal", "usage", "after-a-write"])
+@pytest.mark.parametrize("code", [1, 2, 3])
+@pytest.mark.parametrize("line", LINES)
+def test_only_surely_one_command_can_say_that_nothing_was_sent(line, code, output):
+    bus = run.classify_bus_execution(LINES[line], output, code)
+    judged = bus["kind"] == run.BUS_KIND_SEMANTIC_FAILURE
+    one = line.endswith("one")
+    # The usage message is argparse's own, known by its words; the list's sentences also need the refusing status.
+    status = output == USAGE or (output == REFUSAL and (code in (2, 3) or line == "windows one"))
+    assert judged is (one and status), bus

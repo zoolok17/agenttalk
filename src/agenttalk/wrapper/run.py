@@ -1269,15 +1269,16 @@ def _bus_execution_failed(exit_status: object, raw_event: object) -> bool:
     return bool(status and status.casefold() in _FAILED_TOOL_STATUSES)
 
 
-def _semantic_bus_failure_subtype(verb: str, output: str, exit_code: int | None) -> str | None:
+def _semantic_bus_failure_subtype(verb: str, output: str, exit_code: int | None, alone: bool,
+                                  cli_code: int | None) -> str | None:
     low = output.lower()
     if verb in _CHECK_BUS_VERBS and exit_code in (3, 4):
         return "check_safety_result"
     if verb in _CHECK_BUS_VERBS and any(m in low for m in _AGENTTALK_CHECK_SAFETY_MARKERS):
         return "check_safety_result"
-    if _AGENTTALK_ARGPARSE_RE.match(output.lstrip()):
+    if alone and _AGENTTALK_ARGPARSE_RE.match(output.lstrip()):   # of two commands, the other one may have written
         return "argparse"
-    if exit_code in (2, 3) and _CLI_REFUSED_BEFORE_WRITE.match(output.lstrip()):
+    if alone and cli_code in (2, 3) and _CLI_REFUSED_BEFORE_WRITE.match(output.lstrip()):
         return "agenttalk_validation"
     return None
 
@@ -1346,9 +1347,7 @@ def _powershell_script(command: object) -> str | None:
     return None
 
 
-def _cli_refusal(verb: str, command: object, exit_code: int | None, output: str, event: object = None) -> dict | None:
-    one = _is_one_agenttalk_call(command, event)
-    refused = (exit_code == 2 and one is not False) or (exit_code == 1 and one is True)
+def _cli_refusal(verb: str, refused: bool, output: str) -> dict | None:
     kind = next((kind for kind, known in _CLI_REFUSALS if known.match(output.lstrip())), None)
     return {"command": verb, "kind": kind} if kind and refused else None
 
@@ -1399,9 +1398,10 @@ def classify_bus_execution(
         return _bus_result(BUS_KIND_OK_OR_NO_SIGNAL, "no_failed_execution_signal", "")
     one = _is_one_agenttalk_call(command, raw_event)
     single = command_text.strip().removeprefix("& ")
-    if (verb == "relay operator-answer"
-            and ((one is True and exit_code in (1, 2)) or (one is None and exit_code == 2
-                 and not re.search(r"[;|&<>`\r\n]|\$\(", single)))
+    # Surely one command: #1288's answer for the recorded Windows form, elsewhere a line with no sign of a second one.
+    alone = one is True or (one is None and not re.search(r"[;|&<>`\r\n]|\$\(", single))
+    cli_code = 2 if exit_code == 1 and one is True else exit_code   # Codex on Windows passes on 1 for the CLI's 2 or 3
+    if (verb == "relay operator-answer" and alone and cli_code == 2
             and _RELAY_SETTLED.fullmatch(text.removesuffix("\n"))):
         return _bus_result(BUS_KIND_OK_OR_NO_SIGNAL, "operator_question_settled", "")
     runtime_blocked = _runtime_config_blocked_summary(text)
@@ -1429,7 +1429,7 @@ def classify_bus_execution(
         )
     if verb in _BEST_EFFORT_BUS_VERBS:
         return _bus_result(BUS_KIND_OK_OR_NO_SIGNAL, "best_effort", "")
-    semantic = _semantic_bus_failure_subtype(verb, text, exit_code)
+    semantic = _semantic_bus_failure_subtype(verb, text, exit_code, alone, cli_code)
     if semantic is not None:
         return _bus_result(
             BUS_KIND_SEMANTIC_FAILURE,
@@ -1455,7 +1455,7 @@ def classify_bus_execution(
                 "output and retry with a corrected durable write"
             ),
         ),
-        "refusal": _cli_refusal(verb, command, exit_code, text, raw_event),
+        "refusal": _cli_refusal(verb, alone and cli_code == 2, text),
     }
 
 
