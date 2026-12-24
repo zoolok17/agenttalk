@@ -1596,6 +1596,7 @@ def _held_request(floor: str, details: dict) -> dict:
     state = next(state for state in words if state in states)
     return {"kind": "open", "request": rid,
             "text": f"request {name} is not finished: {pc.meta_text(states[state])} {words[state]}. "
+                    f"This conversation is still open in the message history. "
                     f"It is released when the request is finished.{more}"}
 
 
