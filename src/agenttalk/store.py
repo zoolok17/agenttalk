@@ -5884,15 +5884,20 @@ class Store:
             self._write_attempts(agent, data)
 
     def unfinished_dead_letter(self, agent: str) -> Message | None:
-        """The newest dead letter the reading position has not passed: a set-aside that was cut short (#1294)."""
+        """The oldest dead letter the reading position has not passed: a set-aside that was cut short (#1294).
+        ``None`` means there is none. When that cannot be told, it raises: never read that as none."""
         sink = self.dead_letter_dir / validate_agent_name(agent)
-        cursor = self.cursor(agent)
-        ids = [p.stem for p in sink.glob("*.json") if _ID_RE.match(p.stem) and p.stem > cursor
-               and not (self.messages_dir / p.name).exists()]
+        try:                                  # strict, where cursor() answers "" for a file it cannot read
+            cursor = (self.state_dir / f"{agent}.cursor").read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            cursor = ""
         try:
-            return Message.from_raw(json.loads((sink / f"{max(ids)}.json").read_bytes())) if ids else None
-        except (OSError, ValueError):
+            names = os.listdir(sink)          # not glob: that answers "nothing" for a folder it cannot read
+        except FileNotFoundError:
             return None
+        ids = [n[:-5] for n in names if n.endswith(".json") and _ID_RE.match(n[:-5]) and n[:-5] > cursor
+               and not (self.messages_dir / n).exists()]
+        return Message.from_raw(json.loads((sink / f"{min(ids)}.json").read_bytes())) if ids else None
 
     def dead_letter(self, agent: str, record: dict, *, reason: str | None,
                     failure_class: str, at: str,
