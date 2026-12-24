@@ -57,7 +57,7 @@ def test_compaction_collision_dedup_and_conflicting_contents(history):
     active = store.messages_dir / original.name
     active.write_bytes(original.read_bytes())
     moved = store.archive_messages_below("9999")
-    assert ".json." in moved[0]["to"]
+    assert moved[0]["to"] == str(original)     # the same bytes are not archived twice (#1290)
     now = [0]
     snap = SnapshotService(store, clock=lambda: now[0])
     assert snap.refresh()

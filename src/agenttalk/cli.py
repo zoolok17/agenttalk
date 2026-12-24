@@ -1636,9 +1636,7 @@ def _maybe_auto_compact(store: Store, *, now_epoch: float) -> None:
                                   keep_age_days=float(cc["keep_age_days"]),
                                   dry_run=False)
         except store_mod.CompactMoveError as exc:
-            detail = exc.error.strerror or str(exc.error) or type(exc.error).__name__
-            res = {"archived": exc.records,
-                   "reason": f"could not move {pc.line(exc.source.name)}: {pc.line(detail)}."}
+            res = {"archived": exc.records, "reason": str(exc)}
         if res["reason"]:
             try:
                 if not stamp_path.exists():
@@ -1680,7 +1678,8 @@ def cmd_compact(args: argparse.Namespace) -> int:
         res = _run_compaction(store, cfg, keep_count=keep_count,
                               keep_age_days=keep_age, dry_run=args.dry_run)
     except store_mod.CompactMoveError as exc:
-        raise exc.error from exc
+        sys.stderr.write(f"agenttalk compact: {exc}\n")
+        return 2
     # A stopped manual run permits retry; a completed one starts the interval.
     if not args.dry_run and res["reason"]:
         _clear_compact_wait(store)
