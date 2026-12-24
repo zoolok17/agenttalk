@@ -10,10 +10,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.108.0] - 2026-12-24
+
+### Added
+
+- **Lesson search can signal unreviewed matches without showing their text (#1023).** A fixed
+  hint gives the count and how to read the lessons deliberately. Leads also see a count of
+  eligible lessons unverified for more than a day in `lead-routine status`.
+- **A project-setup wizard for an existing project (first part, #1058).** Before, your assistant had no fixed way to learn how your code is organised, and a team's seats started with nothing of your project. Now you can ask your assistant to run the project-setup wizard. It tells you first that the AI assistant you use, and the company behind it, reads your code under its own terms, and that agenttalk publishes nothing. It then reads the project without building or running it, writes a short map of how the code is organised today, and has a second reader check the map against the code. You confirm, correct or drop each row; agents then write new code to fit the confirmed rows and do not rearrange old code because of the map. Every map also says who may see or change what, where input is checked and where a change to stored data begins and ends, and any change that adds a way to reach data must say who may use it and show one allowed and one refused case. If you have a team, the assistant then puts the project into each builder's and the reviewer's folder, keeping the team's rules next to the project's own, and a repeat run changes nothing. A seat in a strict mode, or one whose mode cannot be confirmed, is left to the manual route. This part covers existing projects; the next entry covers new ones. Technical details: `docs/PROJECT-SETUP-WIZARD.md` (marked PowerShell blocks for the hand-over, the target-rules record and the confirm check, and the templates); one added line in the lead set-up brief's hand-over guide; the project-profile reference and the `craft-code`, `review-code` and `definition-of-done` skills gain the X rows and the `access:` handoff line; the page ships in the wheel and both lead skills name it; no product code changed.
+- **The project-setup wizard now starts a new project too (second part, #1058).** Before, it only helped with a project you already had. Now you can ask your assistant to run the project-setup wizard for an empty folder. It asks six groups of questions, each with a proposed answer: the technology, how the code is grouped, one program or several, who must be able to read the code, which checking tools to use, and how tests are written. It shows you the smaller set of checks it can set up (format, structure rules and tests) and asks about it on its own, because saying "accept all defaults" does not answer it; if you keep the full set you get the map without a starter. Only after you confirm the map does it write a small working Java starter that passes its own checks, and a test proves that a class which breaks a structure rule really makes the build fail for that rule. A choice the starter does not support, such as Python or Gradle, gets the map and your choices, no starter, and a plain sentence saying nothing was substituted. If you have a team, every seat then receives the starter. Your own Maven folder is not used or changed. Technical details: `docs/PROJECT-SETUP-WIZARD.md`, sections 10 and 11 (marked blocks `new-project`, `starter-java`, `starter-check` and the `template-choices` record); needs a JDK 17 or newer, Maven and PowerShell 7; no product code changed.
+
 ### Changed
 
-- **Pull requests test one Python version instead of four (#1103).** Code changes run on Python 3.14 on Linux,
-  Windows and macOS, from source and from the installed wheel. Master and scheduled runs test
+- **Upgrade every agent and program of a project at once, and never use an older version on a project that 0.108.0 has opened.** 0.107.0 can still deliver cancelled group work and accept its answer. To go back, follow "Roll a runtime or release back" in `docs/OPERATIONS.md`: restore the backup made before the upgrade into the same folder; what was written since then is lost. After upgrading, preview the skill updates with `agenttalk install-skills --dry-run --force`, back up any local edits you want to keep, run `agenttalk install-skills --force`, and start a new session.
+
+- **Pull requests test one Python version instead of four (#1103).** Code changes run the tests once on Python 3.14 on Linux,
+  Windows and macOS, from source; the installable package is still built and checked, but the tests are not run a second time against it. Master and scheduled runs test
   Python 3.10 through 3.14. A failure specific to 3.10–3.13 now shows up on master after merge.
 
 - **Lesson lookup guidance now distinguishes hints from findings (#1023).** The wrapper's turn text and both listen skills say a hint is not a finding, so one retry remains available, and ask for a trial self-report line; `knowledge.unverified_lessons=hidden` opts out of hints, mixed search JSON may add `unverified_count`, and lead-routine status JSON may add `unverified_lessons_over_day`.
@@ -22,7 +34,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   groups, while new test files automatically join group B. The gate checks that all groups
   together cover the suite and that every part reports evidence.
 
-- **A broadcast member's reply answers the broadcaster's newest message (#1031, #1067).** A broadcast member's `reply --to-request` now answers the newest message received from the broadcaster, even when another member sent a later side note.
+- **A broadcast member's reply answers the broadcaster's newest message (#1031, #1067).** When one active group send has its own number, a reply by number goes to the sender's newest message to you, even after another member's side note. If requests share a number, or the group send was cancelled or replaced, your reply can go to someone else.
+
+- **Pull requests that change code now use seven test jobs instead of fourteen.** This concerns people who contribute code. A pull request is a proposed change. Linux, Windows and macOS each run all the tests once, from the program's source files. Each system also builds the installable package, installs it, compares its files and reads back a sample lesson. Before, each system also ran all the tests a second time against that package. A fault that shows only in the package may now first appear after the change is merged. The main version, the scheduled runs and runs started by hand still test both ways. Nothing to do.
+
+- **When the output of `drain` or `recv --ack` goes to a file or another program, agenttalk now also says how many messages it marked as read, which were the first and last, and how to read them again (#37).** `drain` and `recv --ack` print a receipt on standard error, including with `--quiet`, with a command to read those messages again; `wait` prints no receipt. The instructions for leads and listening agents have changed.
+
+- **When several agents answer at the same moment, an answer now waits for its turn instead of giving up after 10 seconds (#171).** It goes on waiting while other answers get through, for up to 60 seconds, and stops after 20 seconds in which nothing moves, as a send already does. If agenttalk repeats a saved answer in a process that has a time limit, the waiting ends before that limit, and an answer that did not get its turn is tried again. There is still no queue, so an answer can still give up when the store stays very busy.
+
+- **`agenttalk send` reads the stored messages once less (#171).** Before a plain send, the command read every stored
+  message to see whether you still owe that member a decision, and then the send read them all again. The reminder now
+  uses the read that the send makes anyway. In alternating measurements on a busy computer, with about 20,000 messages
+  and the wrapper's record, a plain send fell from 32.4 to 24.5 seconds (medians). A review request also reads them once
+  less. The time under the publication lock, the reminder's text and when it appears stay the same.
+
+- **A busy send waits longer before it gives up (#171).** Before, a send that found the message store busy failed after about 10 seconds. Now, for each busy lock (a marker that makes others wait), a send normally waits up to six times for about 10 seconds each, at most about 60 seconds per lock. It stops after two waits in a row without progress, about 20 seconds. A send already holding another store lock waits only once, and the caller can set a shorter limit. There is still no queue, so with many senders and very slow agents a send can still give up; send it again.
+
+- **Changelog entries now use separate files (#285).** Contributors add an entry file in `changelog.d/`, reducing conflicts when pull requests are merged. At release, the gather command collects them into the changelog.
+
+- **The operations guide now gives the upgrade steps in a safe order and covers a damaged message file (#1243).** Before, the paid gateway could still be running when the new version first touched the project, the web page and the skills were not mentioned, and your own backup could change after you made it. Now everything stops first, the backup is copied to another drive and checked, and the team comes back one agent at a time. The backup page no longer says that a backed-up file can never change.
 
 ### Fixed
 
@@ -98,8 +128,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   match, because each records the model company of its own recipient. To send one lost copy again under the same id, use
   `--resume` or a dead-letter requeue, not a send by hand. A broadcast checks everyone before the first copy; if a
   conflicting message lands while it is sending, it still stops with exit code 5 and lists who got a copy.
-  Broadcasts and their `--resume`, dead-letter requeues, and messages without work tags that share an id work as
-  before, with one exception. If an older store holds a partly sent broadcast with work tags but no recorded model
+  You can still resume a group send or retry a failed copy if the copies match one original request. A conflicting copy is refused. This check leaves requests sharing a number alone when none has work tags. If an older store holds a partly sent broadcast with work tags but no recorded model
   companies, a `--resume` that would send copies to members who are still active is now refused with exit code 5;
   before, it sent the missing copies, but then nobody could answer. Send that work again with a new request id. Requests
   that were already ambiguous are not changed: they now also show a warning in `agenttalk threads`, and get no further
@@ -108,9 +137,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A Codex seat that is out of allowance now waits instead of losing its tasks, and resolving a dead letter no
   longer makes new ones (#879, safety part).** Before, the wrapper did not understand Codex's message "You've hit
   your usage limit.", in any of the wordings Codex uses for its different plans (the README lists them): it
-  retried quickly, gave up, and moved one task after the other to the dead letters. Now the task stays first in the
-  queue, you get one notice for the whole wait, and the seat tries again after 15 minutes, then 30, then every 60,
-  until it works. A restart does not make it try sooner, and
+  retried quickly, gave up, and moved one task after the other to the dead letters. When the wrapper recognises the limit, the task stays first in line. The wrapper normally sends one notice for the whole wait and tries again after 15 minutes, then 30, then every 60. A restart does not make it try sooner, and
   `AGENTTALK_STOP_RETRIES_AT_LIMIT=0` switches the wait off. Also before, when a seat could not read the note that
   says "this dead letter is resolved", that note became a dead letter itself. Now the seat moves past it and writes
   one line to its error log. It does so only when the note matches the saved decision exactly and the file with the
@@ -119,40 +146,204 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the list leaves one line in the seat's error log: a short check code and the length of the text, and no word of
   it. The exact sentence has to be taken from Codex's public source or from the seat's Codex session file. Not
   included yet: showing when the allowance comes back, naming Codex on the screens, and an outer limit for the
-  wait. One-time launches, and seats whose policy enforces replies, do not wait.
+  wait. One-time launches do not wait, and neither do messages that the seat's rules require an answer to. If Codex reaches its limit on a question the agent must answer, the wrapper can stop and leave the question unread. The first restart can give it another turn. If that turn also hits the limit, the wrapper can stop again and the next restart can mark delivery as failed without trying the question again (#1258).
 
 - **A partial broadcast resumes the right batch (#1053).** Before, a partly sent review request after a cancelled task could be reported complete, leaving its missing copies unsent. Now the one live incomplete batch resumes; if more than one has missing active recipients, resume refuses and sends nothing. With a cancelled incomplete task or review request and no live batch under the id, resume now refuses with exit 3 instead of re-sending an earlier question copy. A complete live batch still reports exit 0 even if a cancelled partial question shares its id.
 
-- **Ordinary sends hold the publication lock for less time (#171, #1114).** A send reads old message files before taking the lock, then normally checks every stored message again with the current settings and asks for each file's size and time under the lock. In measurements with about 2,000 messages the time under the lock fell from 672 to 184 ms; with 10,000 it fell from 3.261 to 0.857 seconds. A single sender without competition took longer, from 681 to 876 ms with about 2,000 messages. Messages overtaken while waiting are given a later number so a reader does not miss them. This protects ordinary message numbers among updated senders, and a future-dated message file pushes later numbers into the future. A file changed or briefly unreadable during the early read may need another read under the lock. If an outside program rewrites a message in place with the same size and puts its old times back between the start of a send and its lock, that send may not see the change; the next send reads it. The wrapper's existing record of an already indexed message is not revised by that later read. Task answers, review results, broadcast copies, replacement tasks and requeues can still read old messages while holding it (#1105), so a waiting sender can still time out behind those operations. A send into a store containing a message that is not valid text (UTF-8) still stops without publishing; damage after the early check may be found only by later readers.
+- **Ordinary sends hold the publication lock for less time (#171, #1114).** A send reads old message files before taking the lock, then normally checks every stored message again with the current settings and asks for each file's size and time under the lock. In measurements with about 2,000 messages the time under the lock fell from 672 to 184 ms; with 10,000 it fell from 3.261 to 0.857 seconds. A single sender without competition took longer, from 681 to 876 ms with about 2,000 messages. Messages overtaken while waiting are given a later number so a reader does not miss them. This protects ordinary message numbers among updated senders, and a future-dated message file pushes later numbers into the future. A file changed or briefly unreadable during the early read may need another read under the lock. If an outside program rewrites a message in place with the same size and puts its old times back between the start of a send and its lock, that send may not see the change; the next send reads it. The wrapper's existing record of an already indexed message is not revised by that later read. Task answers, review results, broadcast copies, replacement tasks and requeues can still read old messages while holding it (#1105), so a waiting sender can still time out behind those operations. A message file that is not valid text (UTF-8) no longer stops a send; `agenttalk check` still stops on such a file (#1153, #1155).
 
 - **A wrapper whose standard error pipe was closed exits with its own exit code again (#1050).** Before, when the
   wrapper's standard error was a pipe whose reader had gone, one ordinary diagnostic line was enough to make the
   wrapper exit with code 120 at the end, instead of its own code: its log copy kept the refused bytes and Python
   tried to write them again on the way out. Now the copy hands those bytes straight to the operating system, and
-  drops them if the stream refuses, so nothing is left over; the log files and their size limit are unchanged. Text
-  written to standard error before the wrapper's logging starts can still cause the old exit code. A standard error
-  that wraps a real pipe but hides its file number, or that has no lower-level writer to hand the bytes to, keeps the
-  old way of writing: its lines still arrive, but a closed pipe there can still end with code 120.
+  drops them if the stream refuses, so nothing is left over; the log files and their size limit are unchanged. A wrapper
+  also closes an output that it cannot write to when it ends (#1087), so text written before its logging starts no
+  longer causes code 120 in a normal start from the command line. An unusual kind of standard error, one that
+  hides what it is connected to, may still end with code 120; not every kind has been tested.
 
-- **`broadcast --resume` no longer sends a cancelled task again, and a late copy's answer is refused (#1043).** Before,
+- **`broadcast --resume` no longer sends a cancelled task again, and a late task answer or review result is refused (#1043).** Before,
   a task or review request sent to several seats that reached only some of them, then rescinded, could still be
   resumed: the missing seats got fresh copies of cancelled work, and the store accepted their answers. Now the store
   refuses any new copy of such a batch, whether it comes from `--resume`, a hand re-send or a dead-letter requeue.
-  `--resume` exits 3 with "agenttalk broadcast: this batch was cancelled; new work needs a new request." and, if it
-  had already sent a copy, the delivered and missed lists. An answer to a copy stored before this fix is refused too
-  (exit 3). A complete batch still has nothing to resume, and a plain task under the same request id is still a new
-  ask. A broadcast uses its request id as its batch id, so the same request id stays cancelled for broadcasts of the
+  If `--resume` selects a cancelled group send, it sends no more copies. It exits 3 if active recipients still lack copies. If everyone received a copy or only retired recipients are missing, it can exit 0. If this attempt sent a copy before it stopped, it also lists who received one and who missed out, unless you used `--quiet` without `--json`. A task answer or a review result for a copy stored before this fix is refused too
+  (exit 3); an ordinary answer, for example to a group question, can still go through. A complete batch still has nothing to resume. Use a new request id for a single task too: to someone who
+  got the cancelled one, a task under the old id is refused (#1104). A broadcast uses its request id as its batch id, so the same request id stays cancelled for broadcasts of the
   same kind from the same requester: a rescinded task broadcast cannot be broadcast again as a task by the same sender
   under its id (exit 3, before any copy is sent), so use a new request id for that work; a broadcast of another kind
   or from another requester is a different request.
 
-### Added
+- **Wrappers recover from more busy locks (#154).** A brief lock hold no longer stops the affected wrapper. Once the loop is running, unexpected exits appear in its health; a busy lock during startup is handled separately in #1198. When a lead stops, its health is written before it gives up its lease, so it cannot normally overwrite its replacement's health. If the lease was already lost, a small gap remains between the check and the health write. The launcher examples keep per-seat logs.
 
-- **Lesson search can signal unreviewed matches without showing their text (#1023).** A fixed
-  hint gives the count and how to read the lessons deliberately. Leads also see a count of
-  eligible lessons unverified for more than a day in `lead-routine status`.
-- **A project-setup wizard for an existing project (first part, #1058).** Before, your assistant had no fixed way to learn how your code is organised, and a team's seats started with nothing of your project. Now you can ask your assistant to run the project-setup wizard. It tells you first that the AI assistant you use, and the company behind it, reads your code under its own terms, and that agenttalk publishes nothing. It then reads the project without building or running it, writes a short map of how the code is organised today, and has a second reader check the map against the code. You confirm, correct or drop each row; agents then write new code to fit the confirmed rows and do not rearrange old code because of the map. Every map also says who may see or change what, where input is checked and where a change to stored data begins and ends, and any change that adds a way to reach data must say who may use it and show one allowed and one refused case. If you have a team, the assistant then puts the project into each builder's and the reviewer's folder, keeping the team's rules next to the project's own, and a repeat run changes nothing. A seat in a strict mode, or one whose mode cannot be confirmed, is left to the manual route. This part covers existing projects only; a new project with a starter comes later. Technical details: `docs/PROJECT-SETUP-WIZARD.md` (marked PowerShell blocks for the hand-over, the target-rules record and the confirm check, and the templates); one added line in the lead set-up brief's hand-over guide; the project-profile reference and the `craft-code`, `review-code` and `definition-of-done` skills gain the X rows and the `access:` handoff line; the page ships in the wheel and both lead skills name it; no product code changed.
-- **The project-setup wizard now starts a new project too (second part, #1058).** Before, it only helped with a project you already had. Now you can ask your assistant to run the project-setup wizard for an empty folder. It asks six groups of questions, each with a proposed answer: the technology, how the code is grouped, one program or several, who must be able to read the code, which checking tools to use, and how tests are written. It shows you the smaller set of checks it can set up (format, structure rules and tests) and asks about it on its own, because saying "accept all defaults" does not answer it; if you keep the full set you get the map without a starter. Only after you confirm the map does it write a small working Java starter that passes its own checks, and a test proves that a class which breaks a structure rule really makes the build fail for that rule. A choice the starter does not support, such as Python or Gradle, gets the map and your choices, no starter, and a plain sentence saying nothing was substituted. If you have a team, every seat then receives the starter. Your own Maven folder is not used or changed. Technical details: `docs/PROJECT-SETUP-WIZARD.md`, sections 10 and 11 (marked blocks `new-project`, `starter-java`, `starter-check` and the `template-choices` record); needs a JDK 17 or newer, Maven and PowerShell 7; no product code changed.
+- **A slow computer is now told that Git was too slow (#510).** When Git takes too long to read a project's revision, changes or history during open, attach, check or publish, the message now names the time limit. Each of these Git calls gets 10 seconds while the caller holds the writer lock and 60 otherwise. The separate checks of the Git index and of submodules work as before and do not name their limit.
+
+- **`agenttalk lane status --json` no longer shows an old checkout error as if it were current (#778).** If someone repaired a lane's record by hand and an earlier `checkout_path_error` was still saved in it, the JSON output kept showing that error, although the checkout was fine and the text output said so. The field now appears only when this run finds a problem. Reading the status changes nothing in the saved record, and the history of a failed clean-up (`worktree_cleanup_error`) is still shown. If you kept your own note under the name `checkout_path_error`, it stays in the file but is no longer printed.
+
+- **Project setup: a recovery file is reused only when its marker names this run (#1059).** Anything else is kept and reported.
+
+- **The project-setup page now says more clearly how to fill in four parts of the project map (#1060).** Previously these cases were easy to misread; now the page explains what to write when a project stores no data, why the first draft assumes that a newcomer will read the code, how to name Python modules, and how to record a module that uses another one its build file does not list.
+
+- **Project-setup hand-over explains recovery and accepts equivalent Windows paths (#1061, #1062).** Previously recovery files were hard to identify and alternate spellings could stop a resume; now the message names the files and equivalent Windows paths resume.
+
+- **Agenttalk checks an unfinished answer before offering it again (#1076).** A turn is one run of an agent; a draft is an answer written but not sent. Before, the unfinished answer of a refused turn could be offered again. Now a draft is offered only if its task is still waiting for an answer and agenttalk has proof that a turn which ran alone and ended safely wrote exactly that text.
+
+  While an unproven draft remains, agenttalk alerts the lead with a "stray draft" notice. This includes drafts from before the upgrade. Trying a message again removes its old draft. If the earlier try was recorded as interrupted, agenttalk tries to keep the text as `<id>.interrupted.md`, without suggesting unproven text to the agent.
+
+  A turn still runs if agenttalk cannot record its start. One gap remains: if two programs run the same agent at once and that record is missing, a refused answer can still be offered. Agenttalk warns in the agent's health report if it cannot mark a turn, save proof or set damaged proof aside. The warning clears when another draft is proven or the program running the agent restarts.
+
+- **The wrapper keeps its own exit code when its output closes (#1087).** Previously, output waiting to be written could make the wrapper exit with code 120 instead. Other commands keep their existing behavior.
+
+- **Agenttalk now refuses a direct request if cancellation would prevent an answer (#1104).** A request number links a request to its answers. Before, such a task could arrive but its answer was refused. Now it is not delivered.
+
+  What to do: use a new request number; the text can stay the same.
+
+  Special cases:
+  - Your cancellation covers everyone who got your earlier task, question, review request or proposal, across kinds.
+  - Other senders, and first-time recipients, can normally reuse the number. A first direct task is still refused if its answer would be.
+  - A cancellation can miss a send that has yet to take its first message number. Once the send takes that number, cancellation stops any copies still waiting to be published.
+  - If you cancel a direct task and reuse its number for a group task without work tags, the original recipient can receive the task but cannot submit a task answer. A group question or review under that number can still get an answer.
+  - If `--resume` selects a cancelled group send, it sends no more copies. It exits 3 if active recipients still lack copies. If everyone received a copy or only retired recipients are missing, it can exit 0.
+  - If the settings cannot be read, a copy may be refused. Questions to a group take longer on large stores.
+
+  For scripts: a send blocked by cancellation exits 3, even before the first copy. A fresh broadcast cancelled partway lists who received or missed it, and exits 3 instead of 5. A work-tag conflict before delivery exits 2. Other failures while delivering broadcast copies exit 5.
+
+- **Clean-up keeps a withdrawn request together with its messages (#1107).** Clean-up (`agenttalk compact`, or the automatic clean-up if it is switched on) moves old messages into an archive. Before, once a withdrawal was acknowledged, clean-up could archive it apart from the messages it withdrew. Now they stay together. If a message cannot be read, clean-up stops and lists up to five affected files; `agenttalk compact --dry-run --json` gives the full list. Inspect them with `agenttalk doctor` and `agenttalk prune --invalid --dry-run`, and repair or restore them if possible. If you cannot, follow the steps of the #1140 entry before running `agenttalk prune --invalid`.
+
+- **A stray file whose name is not a message ID no longer blocks a group task (#1118).** Before a
+  group task (broadcast) sends its next copy, agenttalk checks that the batch was not cancelled, and it
+  refuses if a message file it cannot read might be a newer cancellation. A file whose name does not
+  have the shape of a message ID at all, such as one with no message number, was treated the same way
+  and blocked every later copy. Such files are now skipped. An unreadable file whose name has the shape
+  of a message ID and is newer than the request still stops the copy, also when its date is impossible
+  (see #1167), and the refusal names that file rather than a harmless one. Nothing to do for such skipped files.
+
+- **A team's conversation now opens at the newest message (#1121).** Before, the first tap on "Lead" on a phone showed the oldest messages, and so did opening the conversation from the board on a computer. Now the page shows the newest message the first time the conversation appears, and each team keeps its own place when you switch between teams, tabs or pages. Nothing to do.
+
+- **The warning about drafts that cannot be proven now stays visible while an agent is paused (#1126).** A draft is an answer written but not yet sent. Before, the warning disappeared from the agent's health report when a turn started or failed, or the agent was paused. Now it stays until a later turn proves a draft or the wrapper (the program running the agent) restarts. Nothing to do.
+
+- **An agent's health report keeps its details when a conversation-size warning changes (#1126).** Before, when the warning that the size of the conversation could not be saved appeared or cleared, the report kept the general reason for a failure or pause but could lose the details and other warnings. Now they stay. Nothing to do.
+
+- **A finished action no longer waits past its time limit to tidy up (#1133).** While agenttalk works on the message store, a small "lock file" tells other programs to wait. Before, removing that file at the end could take longer than the time the program had been given. Now, if another program still blocks access when time runs out, agenttalk leaves the lock file for later, logs its name and the owner's process number, and does not repeat the finished work. If it gets access but still cannot remove the file, it reports an error.
+
+- **An epoch check now stops when it cannot read part of the message history (#1140).** An epoch check asks whether a request was sent before the latest "barrier", a message that says older requests must no longer be acted on. Before, a damaged or locked message file could be passed over. Now agenttalk looks at the files ending in `.json` in `messages/` and tries a briefly unreadable one again. If a file still cannot be read, is not readable text or a proper message, or its name does not match the message number, `agenttalk check --epoch` names it and stops. A sender who is not on the team, or a wrong signature, leaves that message out without stopping the check; `agenttalk doctor` shows such messages.
+
+  What to do: run `agenttalk doctor` and `agenttalk prune --invalid --dry-run` to look at the file. Repair it. If it was set aside, put it back into `messages/` under its original `.json` name (take off a date added after it), and never over another file. Close any program that holds it open. If it cannot be repaired, run `agenttalk barrier bump --from <agent>`, then `agenttalk prune --invalid`, and ask older requests again.
+
+  For scripts: the stopped check exits 3. When sending a request, agenttalk can read the history up to three times to find the latest readable barrier. It can still stop if it cannot tell whether the request was cancelled.
+
+- **Clarify lock cleanup warnings (#1141).** When agenttalk cannot open the small file that protects a lock while giving the lock back, it now warns, names the lock and gives the process number of the agenttalk program that owns it. When only a renamed copy cannot be deleted, the warning says this lock is released.
+
+- **Replies are less likely to time out on a large message store (#1149).** Only one program at a time may add a message. Before, an agent's wrapper (the program running the agent) could keep everyone waiting while it read the whole history, so a reply gave up. Now it reads most of the history before it makes others wait. If a send or reply still cannot get its turn there, the error says how long it waited; send it again.
+
+- **Damaged message text no longer crashes `doctor` or `prune --invalid`; safety checks still stop on such a file (#1153).** Doctor names invalid files, and `prune --invalid` can move them aside for recovery.
+
+- **On a large message store, other agents wait less while one agent takes its next piece of work (#1154, part 1).** Only one program at a time may add a message, and the others wait. Before, an agent that handles one message per run read the whole history a second time while they waited, to check that its work was still wanted. Now it reuses what it has just read. In single measurements under load with 20,000 messages, the agent held the lock for about 3.5 seconds instead of 23.7 if it had read no messages yet, and 6.7 instead of 13.4 if it had read some. Nothing to do.
+
+- **Checks stop for unreadable or malformed message files (#1155).** A check names these files and explains how to inspect or set them aside. A file rejected only for its team, signature or unknown kind does not stop a check yet (#1156); run `agenttalk doctor`. A withdrawal message that is too damaged to be read cannot make cancelled work look current as long as its file stays in the message folder; setting the file aside lifts that stop.
+
+- **Wait between automatic cleanup attempts when a message file is damaged (#1160).** Cleanup reports the problem once and waits for the configured interval before trying again. Pruning invalid files or a manual cleanup that stops allows an immediate retry; a completed manual cleanup starts the normal wait. Previews leave the wait unchanged. The wait starts when a failed cleanup ends, even if reporting the problem fails; a cleanup that gives up because another program holds the store lock too long tries again at the next wait.
+
+- **An epoch check now considers every relevant request that shares a number (#1161).** An epoch check asks whether a request was sent before the latest "barrier", a message that says older requests must no longer be acted on. When several requests share one number, the check now stops if any of those that concern you is from before the barrier, even if another is newer. The message says why. What to do: ask the current question again under a new request number.
+
+- **Automatic clean-up waits before retrying when it cannot move a file (#1164).** Clean-up moves old messages into an archive. Before, a locked or protected file made it retry on every wait, without saying anything. Now it warns and waits its usual interval. If it cannot save when to retry, it warns again and may retry immediately. The warning gives the reason, the number of messages already moved, and the name of the message file it was moving. That name also appears when the real problem is that the archive folder cannot be created, so check the folder too.
+
+- **A cancellation is no longer overlooked because its file name has an impossible date (#1167).**
+  Before a send, agenttalk checks whether the request was cancelled, and it refuses if a message file
+  it cannot read might be that cancellation. A file whose name had the shape of a message ID but an
+  impossible date, such as month 13 or 31 February, was skipped, so an unreadable cancellation stored
+  under such a name could be missed and a cancelled job sent anyway. Such files are now treated like
+  any other unreadable message. What you will notice: one stray unreadable file with a message-shaped
+  name that is newer than the request can now stop the next copy of a group question, a repeated task
+  under the same request ID, or an answer to a task, and the refusal names the file. What to do: only
+  if you are sure the file is not a real message, move it out of the messages folder and send again;
+  if you are not sure, ask the sender whether the request was cancelled.
+
+- **Doctor reports missing ordered messages.** If a message is absent from the store and its archives, doctor names it and suggests checking a backup without changing the order.
+
+- **A process can recover a lock it could not release.** If a guard failure leaves its own lock marker behind,
+  the process remembers the marker and can safely remove it on a later retry or cleanup. If the marker is still held
+  open, a retry waits until it becomes available or the wait expires. The same wait applies to a held marker left by
+  a process that has exited. (#1171)
+
+- **A refused send now explains what to do with a stray file.** If an unreadable file might be a cancellation,
+  the refusal still asks you to make it readable. Only if you are sure the file is not a real message, move
+  it out of the messages folder and try again; if you are not sure, ask the sender whether the request was
+  cancelled, because an unreadable file can also be a damaged real cancellation. (#1175)
+
+- **Doctor's report about lost ordered messages is more exact (#1176).** When `agenttalk dead-letter purge` had to rename a note file because its name was taken in the archive, that note counted as the message itself, so a lost message could go unnoticed; it no longer does, also not in the dead-letter lists and the checks before a requeue. The text names at most five missing messages and says how many more there are; `agenttalk doctor --json` still lists all of them. On a store in use, doctor looks once more for just the messages it did not find, so it names a lost message or finds a moved one instead of saying "inspection incomplete" whenever something changed. It still says so if the third look does not agree with the second.
+
+- **Briefly held lock guards now wait:** If another program briefly holds a lock guard, AgentTalk waits and tries again. If the wait ends, the error names the guard and explains that it may be read-only or held by another program. A readable and non-empty lock marker that cannot be opened for writing gets the same explanation. (#1179)
+
+- **Saved work is no longer reported as "retry" when only the lock could not be cleaned up (#1184).** In a rare case another program blocks a lock's guard file just after a command has saved its work. `agenttalk gate set` and `agenttalk close open` then said `HOLD ... retry`, and `agenttalk relay operator-answer` said that no answer was sent, although it was. Now such a command reports its result as usual and ends with success. A warning names the blocked file and the likely reason, and says that the lock will be cleaned up later. When the command saved its result (a gate, a close record or an operator answer), the warning also says that what was saved is kept and that you should not repeat the work; a command that ended with a refusal, such as an operator answer that was not sent or a GO that `close publish` refused, does not get that advice. If the operating system itself fails while the outer lock is given back (for example a network drive that does not answer), `gate` and `close` still end with an error (exit 2), but when the work was saved it now says so and that it must not be repeated; the relay reports the answer as sent and logs the error. A command that needs the same lock again while the file is still blocked can still stop at that next step. If the file is blocked before the work starts, nothing is saved and the command still says so. That message for `gate` and `close` now starts with "could not take the lock" instead of "concurrent ... conflict", because the file may simply be read-only or held by another program.
+
+- **Avoid a false damaged-store warning when the message order file is briefly unavailable during a replacement (#1185).** Doctor tries the read once more before reporting the file as unreadable.
+
+- **Doctor names a damaged publication-order file** when its text cannot be decoded or its JSON is nested too deeply. (#1191)
+
+- **You can publish a note or lesson without Git by giving the full commit ID (#1192).** `agenttalk knowledge publish --verified-against` with the full 40-character ID, written in lower case, no longer starts Git; the ID is stored as given, so give the ID of the commit, not of an annotated tag. A short ID, an ID with capital letters, a branch name or `HEAD` still needs Git, and if Git cannot look it up, the refusal now says so and names the full ID as the way out. Without the option, the note is still published when Git cannot read the current commit, but a warning now says that it has no base commit. The help of `knowledge publish`, `pull`, `search` and `onboard` says when Git is used.
+
+- **Wrapper startup lock failures are recorded.** A busy startup lock now gives a specific exit reason, and a partially acquired lead-loop lease is released when possible. (#1198)
+
+- **`agenttalk ack` now refuses a wrong message id instead of losing your place (#1199).** `ack` tells agenttalk which
+  messages an agent has already read. With `--id` you name one message, and everything up to it counts as read. Before
+  this, the command accepted any text and reported success. A cut-off id or a request id made every old message unread
+  again, an empty id marked everything as read, and an unknown id from the future hid messages that nobody had read.
+  Now the id must belong to an unread message to that agent. Any other id is refused with an explanation and exit code
+  2, and nothing changes. An id at or before the last read message is still accepted and still moves nothing, so
+  repeating an `ack` is harmless. Two more mistakes are refused in the same way: an empty `--to-request`, and `--id`
+  together with `--to-request`; before, the id was ignored there and the request was closed for good. What to do:
+  nothing, unless a script uses `--id ""` to mean "the newest message" (leave out `--id` instead) or gives both options
+  (run two commands). Technical details: `Store.advance_cursor` now raises `ValueError` for text that is not a message
+  id. The README's exit-code table now also lists exit code 7: `wait`, `recv`, `drain` or `ack` was refused because a
+  running managed lead loop, the program that reads a lead's messages for it, owns that mailbox.
+
+- **A backup into a deep folder no longer fails while the finished backup would have fit (#1200).** A backup is
+  first built in a temporary folder next to the finished one, and only renamed to its final name once it has been
+  checked. The temporary folder's name was 17 characters longer than the final name. Windows systems that enforce
+  short paths refuse a path longer than about 260 characters, so there a backup whose finished files would just fit
+  failed halfway while it was being copied. On such a system, before this, with a store whose longest inner path is
+  43 characters, a backup failed once the backup folder's path was longer than 112 characters. Now, it works up to
+  129 characters, exactly as far as the finished backup can go.
+  The short test file that checks whether a backup can use hard links (a second name for the same file, which saves
+  space) was 48 characters long. A backup folder that was too deep for that test made the backup copy every file
+  without saying so. Its name is now short too, so on such a folder backups keep using hard links. The length of
+  the store's own folder never counted: the backup folder is named after a fixed-length code made from it.
+  When two backups of the same store start in the same thousandth of a second, the second one cannot take the
+  first one's name. Before this, it got 9 more characters added to its name, so a backup that only just fit could be
+  finished with files too long to open. Now, it is named after the next thousandth of a second that is still free, a
+  name just as long, so it fits wherever the first one fits; its saved list of files keeps the real time. When a
+  third backup takes that name just before it, it moves on to the next free one too, so all of them finish and no
+  earlier backup is touched. Nothing to do. Technical details: `recovery._make_staging_dir` names the staging folder
+  `.tmp-` plus random hex, cut to the length of the timestamp name (20 characters, 56 random bits), and draws again
+  up to 5 times if that name is taken; `recovery._publish_backup` renames the checked backup to its timestamp name or
+  the next free millisecond, also when another backup takes a name between the look and the rename, up to 1000 of
+  them, and refuses the backup after that; the hard-link probe is now `.link-probe`; the fence checks are unchanged.
+
+- **A lead that is stood down stays down when its lease lock is busy (#1201).** Before, a busy lock at the end of a deliberate stop could prevent the stop marker from being written, so the supervisor could restart the lead. Now the wrapper records the stop before it tries to release the lease. If the release cannot finish, health records why and the supervisor still respects the stop; an operator can deliberately restart the lead later.
+
+- **A damaged health, heartbeat or waiting file no longer stops `agenttalk status` (#1207).** For each agent,
+  agenttalk keeps three small files that `status` reads: the health record (how the agent is doing), the heartbeat
+  (when it was last seen) and the waiting marker (what it is waiting for). agenttalk promises to treat any of them that
+  it cannot read as missing and carry on. That promise did not hold when a file held bytes that are not valid text
+  (for example after a disk or copy problem): reading it failed with an error instead. Before this, one such file made
+  `agenttalk status` stop with "'utf-8' codec can't decode byte ..." and show no agent at all, and the same error could
+  reach the other places that read these files (the supervisor's report, the web dashboard, `doctor`, and the
+  wrapper). Now such a file reads exactly like a missing one: `status` shows every agent, and the one with the damaged
+  file shows its health as unknown, no heartbeat, or not waiting. Nothing to do in most cases: the next time the
+  agent's wrapper writes that file successfully, the damaged one is replaced. A wrapper that has stopped, or a write
+  that fails, leaves it in place; it then keeps reading as missing until the agent runs again. `doctor` changes too:
+  its turn-journal check used to give one warning for the whole check and now skips just that agent, while its
+  stricter check of the health files still names the damaged one. Technical details: `Store.read_health_raw`,
+  `Store.read_heartbeat` and `Store.read_waiting` now also return None on `UnicodeDecodeError`, so `Store.read_health`
+  returns its usual "unknown" view; no caller changed.
+
+- **On Windows, automatic cleanup no longer runs twice because the clock and the file round the same time differently.** With Python 3.10 to 3.12, a tiny rounding difference could make the last attempt look as if it happened in the future, so cleanup skipped the wait and ran a second time. You do not need to do anything.
+
+- **Security scan settings get a stronger check (#1225).** The check now catches
+  hidden settings sections and changes that could stop a scan of the main branch.
+
+- **A test no longer fails only because the computer is busy (#1236).** The guard test that
+  starts a second, small test run now gives it 300 seconds instead of 60. The limit only
+  stops a run that hangs, so the test still fails when the guard it checks is switched off.
 
 ## [0.107.0] - 2026-12-11
 

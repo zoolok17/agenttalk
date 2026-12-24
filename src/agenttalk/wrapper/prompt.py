@@ -555,7 +555,7 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
                 "If your harness can run shell commands you may INSTEAD use the reply "
                 "command below. Use ONE channel for THIS inbound message, never both; an older task draft "
                 "is a separate obligation.",
-            ]
+            ] + (["A task draft marks the task done. Write it only when you are finished."] if is_task else [])
         out += ["== HOW TO REPLY TO THIS MESSAGE" + (" ==" if anchor is None else " (exact form) ==")]
         if anchor is None and prefer_message_id:
             out.append("No ready reply command is shown: this message's id is not a plain token.")

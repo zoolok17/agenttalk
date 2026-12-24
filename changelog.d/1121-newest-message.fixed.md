@@ -1,1 +1,0 @@
-- **A team's conversation now opens at the newest message (#1121).** Before, the first tap on "Lead" on a phone showed the oldest messages, and so did opening the conversation from the board on a computer. Now the page shows the newest message the first time the conversation appears, and each team keeps its own place when you switch between teams, tabs or pages. Nothing to do.

@@ -10,7 +10,7 @@ failure anywhere in the turn's own disposition.
 
 ## The fix
 
-**#1015 follow-up:** A superseded note now records the draft bytes it covers. If those bytes are later rewritten, the new content is visible to the stray-draft scan. An older note without a content hash remains conservative and continues to suppress the file. The same-turn case where a seat sends `accepted` and also writes a draft remains a superseded trace.
+**#1015 follow-up:** A superseded note now records the draft bytes it covers. If those bytes are later rewritten, the new content is visible to the stray-draft scan. An older note without a content hash remains conservative and continues to suppress the file. Since #1280 an `accepted` reply does not count as an answer: in the same-turn case the draft is published as `done`.
 
 - `_REPLY_DRAFT_KINDS` now includes `"task"` (`loop.py`). `review-request`/`proposal` stay excluded
   — unchanged, their typed responses need evidence/status meta the draft channel still cannot
