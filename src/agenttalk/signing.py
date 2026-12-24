@@ -48,6 +48,8 @@ from pathlib import Path
 
 SIGNATURE_VERSION = "v1"
 SIGNATURE_ALG = "hmac-sha256"
+# The start of the reason when a message's signature names another project id: usually signed in another folder (#1249)
+KEY_ID_MISMATCH = "key_id mismatch"
 _KEY_BYTES = 32  # 256-bit HMAC key per RFC 2104 recommendation
 _MIN_KEY_BYTES = 16  # RFC 2104 floor: keys shorter than the hash's block
 # minimum are weak. sign/verify/load/inspect ALL enforce this so a
@@ -351,9 +353,11 @@ def verify_message(msg_dict: dict, key: bytes, *,
         raise ValueError(
             f"unsupported signature_alg {meta.get('signature_alg')!r}"
         )
+    if expected_key_id is not None and (not isinstance(meta.get("key_id"), str) or not meta["key_id"]):
+        raise ValueError("missing or invalid key_id")
     if expected_key_id is not None and meta.get("key_id") != expected_key_id:
         raise ValueError(
-            f"key_id mismatch: message claims {meta.get('key_id')!r}, "
+            f"{KEY_ID_MISMATCH}: message claims {meta.get('key_id')!r}, "
             f"this project's id is {expected_key_id!r}"
         )
     claimed = meta["signature"]

@@ -682,27 +682,69 @@ def is_lock_or_guard_artifact(name: str) -> bool:
     )
 
 
-def is_copy_only_backup_path(relative_posix: str) -> bool:
+def is_copy_only_backup_path(relative_posix: str, *, messages_folder: str | None) -> bool:
     """True if a backup must COPY the file at ``relative_posix`` (its path under ``.agenttalk/``), never link it.
 
-    `_publish_text_no_replace` checks, right after publishing, that the file has exactly one name; a
-    backup's extra name at that moment would fail the writer and roll its record back. Lock files are
-    skipped entirely (see ``is_lock_or_guard_artifact``); these are the data files the same function
-    publishes: launch requests (``state/launch-requests/<name>``, not its ``archive/``) and the lane
-    delivery records (``lane-deliveries/**``, prepared ones included). Every new non-lock caller of
-    `_publish_text_no_replace` must add its folder here; tests/test_recovery_transient.py scans for one.
+    The one place that decides (#1243). Every file is copied, also one the backup does not know, except a message:
+    a file directly in the store's real messages folder named ``<message id>.json``. ``messages_folder`` is the name
+    the disk lists that folder under (see `backup_messages_folder_name`), or None when it was not found, and then
+    nothing is linked. A link is the same file under a second name, so a linked file that is later changed in place
+    (edited by hand or by a tool, or appended to) changes inside the backup too. A message is safe to link: agenttalk
+    writes it once, under the publication lock the backup holds while it clones, by renaming a finished file into
+    place, and never changes it afterwards. Its temporary files next to it (``.<id>.<hex>.pending``,
+    ``*.requeue-stage``) are written outside that lock and are copied. Do not add another linked file without a test
+    that shows nothing ever changes it in place.
 
-    The folder names are compared without regard to case, on every platform. On Windows (and on a case-insensitive
-    macOS volume) ``STATE/Launch-Requests/x.json`` is the very file the writer made at the lowercase path, so a
-    case-sensitive match would link it. On a case-sensitive disk a folder that differs only in case is another
-    folder, and copying instead of linking is always correct, so over-matching there costs nothing. (The helper-name
-    rule needs no such care: the lock code creates those names itself, in lowercase hexadecimal, and a listing
-    returns a name as it was created.)
+    This also keeps the launch requests and lane delivery records copied: `_publish_text_no_replace` checks, right
+    after publishing, that the file has exactly one name, and a backup's extra name would fail the writer.
+    tests/test_recovery_transient.py scans for a new caller of that writer.
+
+    Names are compared exactly, never case-folded: on a case-sensitive disk ``MESSAGES/`` next to ``messages/`` is
+    another, unknown folder, and its files are copied. Copying a file that could have been linked is always correct.
     """
-    parts = relative_posix.casefold().split("/")
-    return parts[0] == "lane-deliveries" or (
-        len(parts) == 3 and parts[0] == "state" and parts[1] == "launch-requests"
+    parts = relative_posix.split("/")
+    name = parts[-1]
+    is_message = (
+        messages_folder is not None
+        and len(parts) == 2
+        and parts[0] == messages_folder
+        and name.endswith(".json")
+        and _ID_RE.match(name[:-5]) is not None
     )
+    return not is_message
+
+
+def _is_plain_folder(info: os.stat_result) -> bool:
+    """A folder that is not a link, a junction or another reparse point (the Windows attribute is 0 elsewhere)."""
+    reparse = (getattr(info, "st_file_attributes", 0) or 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    return stat.S_ISDIR(info.st_mode) and not reparse
+
+
+def backup_messages_folder_name(store_dir: Path) -> str | None:
+    """The name the disk lists the store's real messages folder under, or None if that cannot be shown.
+
+    agenttalk makes the folder as ``messages``. On Windows (and a case-insensitive macOS volume) it can be listed in
+    another case, ``MESSAGES`` for example, and it is still the same folder; on a case-sensitive disk such a name is
+    another folder. So the disk decides: a folder whose name differs from ``messages`` only in case counts only if it
+    is the very folder that ``messages`` reaches. ``messages`` itself must be a real folder, looked at without
+    following links: if it is a symlink or a junction to another folder (``messages -> MESSAGES``), that other folder
+    is not the one agenttalk made, and its files are copied. Anything uncertain (an error, a link or a junction instead
+    of a folder, more than one answer) gives None, and then the backup copies every file.
+    """
+    real = store_dir / "messages"
+    try:
+        if not _is_plain_folder(os.lstat(real)):
+            return None
+        with os.scandir(store_dir) as entries:
+            names = [
+                e.name
+                for e in entries
+                if e.name.casefold() == "messages" and _is_plain_folder(e.stat(follow_symlinks=False))
+            ]
+        found = [name for name in names if os.path.samefile(store_dir / name, real)]
+    except OSError:
+        return None
+    return found[0] if len(found) == 1 else None
 
 
 def _file_revision(info: os.stat_result) -> tuple[int, int, int, int]:
@@ -5386,6 +5428,7 @@ class Store:
         self,
         *,
         scan_result: tuple[list[tuple[Message, Path]], list[tuple[Path, str, str]]] | None = None,
+        strict: bool = False,
     ) -> list[tuple[Path, str, str]]:
         """ONE path-aware walk over the FULL gate set (parse + schema +
         roster + signature). Returns ``[(path, ident, reason)]``.
@@ -5403,15 +5446,20 @@ class Store:
         SAME instant doesn't pay for a second (#184: `agenttalk status` was).
         Reasons stay the same detailed, raw exception text this method has
         always produced; only the disk walk is shared, not the verdict format.
+        ``strict`` propagates unavailable roster or signing trust.
         """
         try:
             cfg = self.load_config()
         except (ValueError, OSError, FileNotFoundError):
+            if strict:
+                raise
             cfg = {}
         # D3 (#19): history is validated against the KNOWN roster (active ∪
         # retired) so a message from a now-retired identity stays valid — a
         # tombstone must not turn its own past messages into "invalid" debris.
         roster = self._known_roster(cfg)
+        if strict and not roster:
+            raise ValueError("message validation roster is unavailable")
         require_sig = self.signing_enforced()
         project_id = self.project_id() if require_sig else None
         key: bytes | None = None
@@ -5419,6 +5467,8 @@ class Store:
             try:
                 key = _signing.load_key(project_id)
             except (FileNotFoundError, OSError, ValueError):
+                if strict:
+                    raise
                 key = None
         if scan_result is not None:
             valid_p, parse_failures = scan_result
@@ -6691,6 +6741,30 @@ class Store:
                 time.sleep(max(0, min(0.05, deadline - time.monotonic())))
                 if time.monotonic() >= deadline:
                     return history
+
+    def _epoch_history_and_invalid_barriers(self):
+        """One message scan for an epoch decision: ``(valid history, paths of invalid files that carry a barrier
+        mark)``. Raises when the roster, the signing key or the scan is unavailable: nothing can be judged then.
+        """
+        history = self._epoch_history()
+        if not self._known_roster(self.load_config()):
+            raise ValueError("message validation roster is unavailable")
+        if self.signing_enforced():
+            _signing.load_key(self.project_id())
+        raw_scan = getattr(history, "raw_scan", None)
+        if raw_scan is None:
+            raise ValueError("message validation snapshot is unavailable")
+        invalid = {path for path, _, _ in self._invalid_file_entries(scan_result=raw_scan, strict=True)}
+        valid_ids = {message.id for message in history}
+        if any((path in invalid) == (message.id in valid_ids) for message, path in raw_scan[0]):
+            raise ValueError("message validation changed during inspection; try again")
+        invalid_barriers = [str(path) for message, path in raw_scan[0]
+                            if path in invalid and "barrier" in (message.meta or {})]
+        if not self._known_roster(self.load_config()):
+            raise ValueError("message validation roster is unavailable")
+        if self.signing_enforced():
+            _signing.load_key(self.project_id())
+        return history, invalid_barriers
 
     def current_epoch(self, *, _history=None) -> str | None:
         """The global epoch id = the message id of the latest validated global
