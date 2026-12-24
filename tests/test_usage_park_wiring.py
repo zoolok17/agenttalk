@@ -186,20 +186,15 @@ def test_the_parked_agent_being_the_liaison_falls_back_to_a_separate_sole_lead(t
     assert message.body.startswith("[usage-limit-parked] Seat beta is parked")
 
 
-def test_the_liaison_exclusion_is_scoped_to_usage_limit_only(tmp_path, monkeypatch):
-    """#311 round 2 (lesson shared-helper-fixes-check-feature-off-siblings): the liaison-
-    exclusion fix above is applied inside ``_dead_letter_notifier``'s shared ``emit``, which
-    every wrapper notice kind goes through - applying it unconditionally changed the existing,
-    deliberate routing for config-blocked and dead-letter notices too (no fallback to
-    sole_lead when the liaison IS the sender). That pre-existing behaviour must survive
-    unchanged, switch on or off, for every OTHER failure class."""
+def test_ordinary_dead_letter_does_not_use_stopped_agent_fallback(tmp_path, monkeypatch):
+    """Only stopped-agent notices gain the fallback, not ordinary dead letters."""
     monkeypatch.setenv(park.SWITCH_ENV, "0")
     store = Store(tmp_path)
     store.init(["alpha", "beta", "lead_agent"])
     store.set_role("lead_agent", "lead")
     store.set_operator_facing("beta")                   # the parked agent is its own liaison
     assert cli._dead_letter_notifier(store, "beta")(
-        info(failure_class="config_blocked"), disposed=False) is False
+        info(failure_class="poison"), disposed=False) is False
 
 
 def sent_to(store, recipient):

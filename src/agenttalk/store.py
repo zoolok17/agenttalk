@@ -3467,6 +3467,18 @@ class Store:
                  if isinstance(roles.get(a), str) and roles[a].casefold() == "lead"]
         return leads[0] if len(leads) == 1 else None
 
+    def stopped_agent_notice_recipient(self, stopped: str) -> str | None:
+        """Choose a reader for a notice about a stopped agent."""
+        cfg = self.load_config()
+        roster = cfg.get("agents", []) or []
+        liaison = cfg.get("operator_facing")
+        if isinstance(liaison, str) and liaison in roster and liaison != stopped:
+            return liaison
+        roles = cfg.get("roles") or {}
+        leads = [a for a in roster if a != stopped
+                 and isinstance(roles.get(a), str) and roles[a].casefold() == "lead"]
+        return leads[0] if len(leads) == 1 else None
+
     def protected_agents(self) -> set[str]:
         """Agents the supervisor must NEVER auto-kill/relaunch (WP-2): the
         ``operator_facing`` liaison UNION EVERY active ``role=lead`` agent.
