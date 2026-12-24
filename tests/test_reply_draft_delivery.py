@@ -393,7 +393,7 @@ def test_task_kind_cli_reply_wins_draft_left_in_place_with_superseded_sidecar(
     def drive(rec):
         s.send(sender="beta", recipient="alpha", kind="task-response",
                body="cli answer",
-               meta={"in_reply_to": rec["id"], "request_id": "tk-2"})
+               meta={"in_reply_to": rec["id"], "request_id": "tk-2", "status": "done"})
         Path(rec["reply_draft"]["path"]).write_text(
             "draft answer", encoding="utf-8")
         return True
@@ -1097,7 +1097,7 @@ def test_stray_scan_skips_superseded_task_draft_end_to_end(tmp_path) -> None:
     def drive(rec):
         s.send(sender="beta", recipient="alpha", kind="task-response",
                body="cli answer",
-               meta={"in_reply_to": rec["id"], "request_id": "tk-258"})
+               meta={"in_reply_to": rec["id"], "request_id": "tk-258", "status": "done"})
         Path(rec["reply_draft"]["path"]).write_text(
             "draft answer", encoding="utf-8")
         return True
@@ -1198,3 +1198,38 @@ def test_a_typed_answer_counts(tmp_path, opener, kind, status) -> None:
            meta={"request_id": "r-1280", "status": status})
     record = {"id": asked.id, "from": "alpha", "kind": opener, "meta": asked.meta}
     assert reply_transport.landed_reply_exists(s, agent="beta", record=record)
+
+
+@pytest.mark.parametrize("kind", ["task", "question"])
+def test_the_report_of_a_second_request_under_the_same_number_is_not_lost(tmp_path, kind) -> None:
+    s, first = _asked(tmp_path, kind)
+    drafts = []
+
+    def drive(rec):
+        if rec["id"] == first.id:  # a note, then the same person asks again before this turn has finished
+            s.send(sender="beta", recipient="alpha", kind="note", body="news", meta={"request_id": "r-1280"})
+            s.send(sender="alpha", recipient="beta", kind=kind, body="do Y", meta={"request_id": "r-1280"})
+        drafts.append(Path(rec["reply_draft"]["path"]))
+        drafts[-1].write_text("report %d" % len(drafts), encoding="utf-8")
+        return True
+
+    loop.run_loop(s, "beta", drive, clock=lambda: 0.0, sleep=lambda d: None, max_turns=2)
+    assert [m.body for m in _reply_inbox(s, "alpha")] == ["news", "report 1", "report 2"]
+    assert not any(d.exists() for d in drafts)
+
+
+@pytest.mark.parametrize("meta, stops", [({}, False), ({"verdict": "GO"}, True)], ids=["bare", "verdict-only"])
+def test_a_task_response_counts_only_when_it_ends_the_task(tmp_path, meta, stops) -> None:
+    s, asked = _asked(tmp_path, "task")
+    _run_turn(s, asked, lambda rec: s.send(
+        sender="beta", recipient="alpha", kind="task-response", body="so far",
+        meta={"request_id": "r-1280", "in_reply_to": rec["id"], **meta}))
+    assert [m.body for m in _reply_inbox(s, "alpha")] == ["so far"] + ([] if stops else ["final report"])
+
+
+@pytest.mark.parametrize("kind", ["task", "question", "message"])
+def test_only_the_task_draft_says_that_it_marks_the_task_done(kind) -> None:
+    record = {"id": "20260101-000000-000000-aaaa", "from": "alpha", "to": "beta", "kind": kind, "body": "do X",
+              "meta": {"request_id": "r-1280"}, "reply_draft": {"path": "draft.md"}}
+    text = prompt.assemble_turn_prompt(record, seat="beta")
+    assert ("A task draft marks the task done. Write it only when you are finished." in text) == (kind == "task")
