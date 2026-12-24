@@ -1338,23 +1338,30 @@ _CLI_REFUSALS = (
 
 
 # #1288: Codex on Windows records PowerShell with `-Command '<script>'`, and it passes on 1 for the CLI's 2.
+_RECORDED_PS_PREFIX = re.compile(
+    r'^"[A-Za-z]:[\\/][^"\u2018-\u201f]*[\\/](?:pwsh|powershell)\.exe" (?-i:-Command) ', re.I
+)
+
+
 def _powershell_script(command: object) -> str | None:
-    if not isinstance(command, str) or not re.match(
-        r'^"[A-Za-z]:[\\/][^"\u2018-\u201f]*[\\/](?:pwsh|powershell)\.exe" -Command ', command, re.I
-    ):
+    if not isinstance(command, str):
         return None
     try:
         argv = shlex.split(str(command))
     except ValueError:
         return None
-    if len(argv) == 3 and argv[1] == "-Command" and _program_basename(argv[0]) in _POWERSHELL_COMMAND_TOKENS:
-        return argv[2]
+    if (len(argv) >= 3 and re.fullmatch(r"[\w .:/\\-]+", argv[0])
+            and _program_basename(argv[0]) in _POWERSHELL_COMMAND_TOKENS
+            and all(x.casefold() in ("-noprofile", "-noninteractive") for x in argv[1:-2])
+            and argv[-2].casefold() in ("-command", "-c")):
+        return argv[-1]
     return None
 
 
 def _cli_refusal(verb: str, command: object, exit_code: int | None, output: str, event: object = None) -> dict | None:
     one = _is_one_agenttalk_call(command, event)
-    refused = (exit_code == 2 and one is not False) or (exit_code == 1 and one is True)
+    refused = one is True and (exit_code == 2 or (exit_code == 1 and _powershell_script(command) is not None
+                                                  and _RECORDED_PS_PREFIX.match(command)))
     kind = next((kind for kind, known in _CLI_REFUSALS if known.match(output.lstrip())), None)
     return {"command": verb, "kind": kind} if kind and refused else None
 
@@ -1376,13 +1383,33 @@ _ONE_PS_CALL = re.compile(  # program, then each argument: word, $variable, quot
 
 
 def _is_one_agenttalk_call(command: object, raw_event: object = None) -> bool | None:
-    """Decide for the recorded Codex Windows form; other forms are unknown."""
+    """Accept only command forms whose script proves a single call."""
     if isinstance(raw_event, dict) and raw_event.get("type") in ("user", "assistant", "stream_event"):
         return None
     script = _powershell_script(command)
     if script is not None:
-        return _ONE_PS_CALL.fullmatch(script.strip()) is not None
-    return None
+        return "$(" not in script and "`" not in script and _ONE_PS_CALL.fullmatch(script.strip(" \t")) is not None
+    try:
+        argv = list(command) if isinstance(command, (list, tuple)) else shlex.split(str(command))
+    except ValueError:
+        return False
+    if not all(isinstance(arg, str) for arg in argv):
+        return False
+    if (len(argv) == 3 and re.fullmatch(r"[\w./-]+", argv[0])
+            and _program_basename(argv[0]) in _POSIX_SHELL_COMMAND_TOKENS and argv[1] in ("-c", "-lc", "-cl")):
+        script = argv[2]
+    elif isinstance(command, str):
+        script = command
+    else:
+        return None
+    try:
+        shlex.split(script)
+    except ValueError:
+        return False
+    script = re.sub(r"^(?:/[\w./-]+/)?python(?:3(?:\.\d+)?)? (?:-I )?-m agenttalk(?=\s)", "agenttalk", script)
+    if not script.startswith("agenttalk"):
+        return None
+    return "$" not in script and "`" not in script and _ONE_PS_CALL.fullmatch(script.strip(" \t")) is not None
 
 
 def classify_bus_execution(
@@ -1395,6 +1422,15 @@ def classify_bus_execution(
     command_text = _command_text(command)
     verb = _bus_command_verb(command)
     if verb is None:
+        text = str(output or "")
+        if (_is_one_agenttalk_call(command, raw_event) is not True
+                and not (isinstance(raw_event, dict) and raw_event.get("type") in ("user", "assistant", "stream_event"))
+                and _bus_exit_code(exit_status, raw_event) in (1, 2)
+                and _bus_execution_failed(exit_status, raw_event)
+                and any(known.match(text.lstrip()) for _, known in _CLI_REFUSALS)):
+            return _bus_result(BUS_KIND_UNKNOWN_FAILURE, "required_write_unknown",
+                               f"bus_write_failed_unknown; command={_compact_text(command_text)}; "
+                               f"error={_compact_text(text)}")
         return _bus_result(BUS_KIND_OK_OR_NO_SIGNAL, "out_of_scope", "")
     if verb not in _CLASSIFIED_BUS_VERBS:
         return _bus_result(BUS_KIND_OK_OR_NO_SIGNAL, "out_of_scope", "")
@@ -1404,10 +1440,9 @@ def classify_bus_execution(
     if not failed:
         return _bus_result(BUS_KIND_OK_OR_NO_SIGNAL, "no_failed_execution_signal", "")
     one = _is_one_agenttalk_call(command, raw_event)
-    single = command_text.strip().removeprefix("& ")
     if (verb == "relay operator-answer"
-            and ((one is True and exit_code in (1, 2)) or (one is None and exit_code == 2
-                 and not re.search(r"[;|&<>`\r\n]|\$\(", single)))
+            and one is True and (exit_code == 2 or (exit_code == 1 and _powershell_script(command) is not None
+                                                     and _RECORDED_PS_PREFIX.match(command)))
             and _RELAY_SETTLED.fullmatch(text.removesuffix("\n"))):
         return _bus_result(BUS_KIND_OK_OR_NO_SIGNAL, "operator_question_settled", "")
     runtime_blocked = _runtime_config_blocked_summary(text)

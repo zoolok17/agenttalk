@@ -243,16 +243,16 @@ def test_not_surely_one_command(script):
     assert run._is_one_agenttalk_call(_recorded_form(script)) is False
 
 
-@pytest.mark.parametrize("command", [
-    "agenttalk send --to alpha -m x",
-    "/bin/bash -lc 'agenttalk send --to alpha -m x'",
-    "/bin/bash -lc 'agenttalk send -m x; agenttalk send -m y'",
-    ["agenttalk", "send", "--to", "alpha", "-m", "x"],
-    ["agenttalk", "send", "--to", "alpha", "-m", "x;y"],
-    ["pwsh", "-Command", SEND + "; " + SEND],
+@pytest.mark.parametrize("command,one", [
+    ("agenttalk send --to alpha -m x", True),
+    ("/bin/bash -lc 'agenttalk send --to alpha -m x'", True),
+    ("/bin/bash -lc 'agenttalk send -m x; agenttalk send -m y'", False),
+    (["agenttalk", "send", "--to", "alpha", "-m", "x"], None),
+    (["agenttalk", "send", "--to", "alpha", "-m", "x;y"], None),
+    (["pwsh", "-Command", SEND + "; " + SEND], None),
 ])
-def test_one_command_outside_the_recorded_windows_form(command):
-    assert run._is_one_agenttalk_call(command) is None
+def test_one_command_outside_the_recorded_windows_form(command, one):
+    assert run._is_one_agenttalk_call(command) is one
 
 
 SIGN = CALL + "reply --from beta --to-request q1 -m "
@@ -350,15 +350,15 @@ def test_unix_powershell_relay_keeps_the_base_result(exit_code, settled):
 
 
 @pytest.mark.parametrize(
-    "command",
+    "command,one",
     [
-        "agenttalk send --from worker --to nobody -m x",
-        "/usr/bin/pwsh -Command 'agenttalk send --from worker --to nobody -m x'",
-        ["agenttalk", "send", "--from", "worker", "--to", "nobody", "-m", "x"],
+        ("agenttalk send --from worker --to nobody -m x", True),
+        ("/usr/bin/pwsh -Command 'agenttalk send --from worker --to nobody -m x'", True),
+        (["agenttalk", "send", "--from", "worker", "--to", "nobody", "-m", "x"], None),
     ],
 )
-def test_non_windows_forms_have_unknown_one_call_answer(command):
-    assert run._is_one_agenttalk_call(command) is None
+def test_non_windows_forms_can_prove_one_call(command, one):
+    assert run._is_one_agenttalk_call(command) is one
 
 
 def test_direct_refusal_and_relay_keep_base_results():
