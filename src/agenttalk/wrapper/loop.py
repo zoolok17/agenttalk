@@ -1324,7 +1324,8 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                  child_output_tail: dict | None = None,
                  summary: str | None = None,
                  preserve_interrupted_draft: bool = False,
-                 moved: bool = False) -> None:
+                 moved: bool = False,
+                 recovery: bool = False) -> None:
         """Dead-letter the head record (store advances the cursor past it), then stamp
         progress: DL is PROGRESS, not a failed turn, so the heartbeat goes FRESH and
         the failure backoff resets - the supervisor sees progress + never restarts.
@@ -1354,19 +1355,32 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 store.dead_letter(agent, record, reason=reason, failure_class=failure_class,
                                   at=now_iso(), child_output_tail=child_output_tail)
 
+        inbox = store.messages_dir / f"{record.get('id')}.json"
+        tried = [recovery]
+
         def _step() -> bool:
+            later, tried[0] = tried[0], True
+
+            def _put_aside_if_owned() -> None:     # under the publication lock, on either path
+                if later and wrapper_generation and store.wrapper_wait_generation(agent) != wrapper_generation:
+                    raise RuntimeError(f"another program owns the seat {agent} now; this one stops (#1294)")
+                _put_aside()
+
             _guard_advance()                  # dead-letter ADVANCES the cursor - verify
             #                                   lease ownership first (lead-loop), also on every retry
             if commit_gate is None or moved or legacy_gate_resolution is None:   # moved: no inbound to check
-                _put_aside()
+                with store._message_publication_lock():
+                    _put_aside_if_owned()
                 return True
             return _gate_step(commit_gate.validate_no_admission_authority)(
-                record, legacy_gate_resolution, side_effect=_put_aside).allows_legacy_commit
+                record, legacy_gate_resolution, side_effect=_put_aside_if_owned).allows_legacy_commit
 
         unfinished = True                     # until it is through, a restart or the next poll finishes it
         try:
             allowed = _await_lock(LOCK_CONTENTION_PHASE_FINALIZATION, _step)
         except OSError as exc:                # file in use, disk full: it stays put and is tried again (#1294)
+            if not inbox.is_file():
+                raise                         # moved already: end here, the next start finishes it
             allowed = False
             unfinished = (record, {"failure_class": failure_class, "reason": reason, "summary": summary,
                                    "infra_exhausted": infra_exhausted, "child_output_tail": child_output_tail,
@@ -1400,7 +1414,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             sleep(fail_sleep)
             fail_sleep = min(max_idle_interval, fail_sleep * 2.0)
             return
-        unfinished = None
+        unfinished = True if recovery else None   # after a recovery, look for the next one
         if resolve_note:
             try:
                 sys.stderr.write(f"agenttalk wrap: {agent} could not read the note that dead letter "
@@ -1781,15 +1795,15 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         now = clock()
         if unfinished:                        # a set-aside that failed, or (at start) may have been cut short
             failed, again = unfinished if unfinished is not True else (None, None)
-            cut = store.unfinished_dead_letter(agent)
+            cut = None if again else store.unfinished_dead_letter(agent)    # raises if it cannot tell
             stuck = None
             if cut is not None and (record is None or record["id"] > cut.id):
                 stuck = recv_api.to_record(cut, mode=recv_api.GLOBAL, cursor_before=store.cursor(agent),
                                            cursor_after=cut.id)
             elif again and record is not None and record["id"] == failed["id"]:
-                stuck, cut = failed, None
+                stuck = failed
             if stuck is None:
-                unfinished = None
+                unfinished = None if cut is None else True
                 try:
                     store.gc_attempts_below(agent, store.cursor(agent))
                 except OSError:
@@ -1802,7 +1816,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                                   "reason": last.get("last_failure_summary"), "preserve_interrupted_draft": True}
                 if last.get("escalated"):     # an undelivered warning keeps its retry
                     _escalate_once(stuck, again["failure_class"], summary=again.get("summary"))
-                _dispose(stuck, moved=cut is not None, **again)
+                _dispose(stuck, moved=cut is not None, recovery=True, **again)
                 continue
         if not reminder_started:
             current = record.get("id") if isinstance(record, dict) else None

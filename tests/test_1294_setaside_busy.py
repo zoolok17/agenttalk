@@ -136,6 +136,19 @@ def _fault(monkeypatch: pytest.MonkeyPatch, name: str, *, times: int) -> list[in
 
 
 FAULTS = ["move", "sidecar", "clear", "position", "busy"]
+AFTER_MOVE = ("sidecar", "clear", "position")     # a failed write there ends the program; the next start finishes
+
+
+def _wrap_until_it_ends(run: _Run) -> int:
+    """Run the wrapper again after each failed write, as its supervisor would. Returns how often it ended."""
+    ended = 0
+    while ended < 10:
+        try:
+            run.wrap()
+            return ended
+        except OSError:
+            ended += 1
+    return ended
 
 
 @pytest.mark.parametrize("seat", SEATS)
@@ -146,31 +159,30 @@ def test_a_short_fault_is_retried_in_the_same_run_without_another_turn(
     run = _Run(tmp_path, seat)
     failed = _fault(monkeypatch, fault, times=2)
 
-    run.wrap()
+    ended = _wrap_until_it_ends(run)
 
     assert failed[0] == (0 if fault == "none" else 2)
+    assert ended == (2 if fault in AFTER_MOVE else 0)
     run.assert_set_aside_once()
     said = capsys.readouterr().err.count("could not set aside")
-    assert said == (0 if fault in ("none", "busy") else 1)
+    assert said == (1 if fault == "move" else 0)
     run.wrap()                                          # and a restart finds nothing left to do
     run.assert_set_aside_once()
 
 
 @pytest.mark.parametrize("seat", SEATS)
-@pytest.mark.parametrize("fault", [f for f in FAULTS if f != "busy"])
-def test_a_lasting_write_error_neither_ends_the_wrapper_nor_costs_a_turn_and_a_restart_finishes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], seat: str, fault: str,
+def test_a_lasting_file_in_use_neither_ends_the_wrapper_nor_costs_a_turn_and_a_restart_finishes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], seat: str,
 ) -> None:
     run = _Run(tmp_path, seat)
     with monkeypatch.context() as broken:
-        failed = _fault(broken, fault, times=10_000)
+        failed = _fault(broken, "move", times=10_000)
         run.wrap()
         assert failed[0] > 2 and len(run.turns) == 3 and run.warnings == [run.mid]
         assert run.delays[-3:] == sorted(run.delays[-3:]) and run.delays[-1] == 2.0  # the usual growing pause
         assert run.parked and set(run.parked) == {"dead_letter_write_failed"}
         assert capsys.readouterr().err.count("could not set aside") == 1
-        assert run.store.cursor("beta") < run.mid
-        assert (run.store.messages_dir / f"{run.mid}.json").exists() == (fault == "move")
+        assert run.first_in_line()
 
     run.wrap()
 
@@ -178,12 +190,30 @@ def test_a_lasting_write_error_neither_ends_the_wrapper_nor_costs_a_turn_and_a_r
 
 
 @pytest.mark.parametrize("seat", SEATS)
-@pytest.mark.parametrize("fault", [f for f in FAULTS if f != "busy"])
-def test_a_release_sent_while_the_set_aside_keeps_failing_still_stops_the_wrapper(
+@pytest.mark.parametrize("fault", AFTER_MOVE)
+def test_a_write_error_after_the_move_ends_the_wrapper_and_a_restart_finishes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seat: str, fault: str,
 ) -> None:
     run = _Run(tmp_path, seat)
-    failed = _fault(monkeypatch, fault, times=10_000)
+    with monkeypatch.context() as broken:
+        _fault(broken, fault, times=10_000)
+        with pytest.raises(OSError):
+            run.wrap()
+        with pytest.raises(OSError):                  # still full at the next start: nothing is passed
+            run.wrap()
+        assert run.store.cursor("beta") < run.mid
+
+    run.wrap()
+
+    run.assert_set_aside_once()
+
+
+@pytest.mark.parametrize("seat", SEATS)
+def test_a_release_sent_while_the_set_aside_keeps_failing_still_stops_the_wrapper(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seat: str,
+) -> None:
+    run = _Run(tmp_path, seat)
+    failed = _fault(monkeypatch, "move", times=10_000)
     sent: list[str] = []
 
     def release() -> None:
@@ -197,7 +227,7 @@ def test_a_release_sent_while_the_set_aside_keeps_failing_still_stops_the_wrappe
     run.wrap(max_polls=30)
 
     assert sent and run.store.stand_down_honoured("beta", sent[0])
-    assert failed[0] <= 2 and run.store.cursor("beta") < run.mid
+    assert failed[0] <= 2 and run.first_in_line()
 
 
 @pytest.mark.parametrize("seat", SEATS)
@@ -220,7 +250,7 @@ def test_a_resolve_note_that_cannot_be_skipped_does_not_end_the_wrapper(
 
 
 @pytest.mark.parametrize("seat", SEATS)
-def test_a_full_disk_from_the_warning_on_does_not_end_the_wrapper(
+def test_a_full_disk_from_the_warning_on_is_recovered_from(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seat: str,
 ) -> None:
     """Every durable write fails from the third failed turn's warning on, the note that it was sent among them,
@@ -244,9 +274,15 @@ def test_a_full_disk_from_the_warning_on_does_not_end_the_wrapper(
     run.on_warning = lambda: full.append(True)
     run.on_sleep = room_again
 
-    run.wrap(max_polls=30)
+    ended = []
+    try:
+        run.wrap(max_polls=30)
+    except OSError:                   # the plain seat: the message had moved when its record could not be written
+        ended.append(1)
+        full.append(False)
+        run.wrap()
 
-    assert len(refused) > 4 and full[-1] is False
+    assert refused and bool(ended) == (seat == "plain")
     run.assert_set_aside_once()
 
 
@@ -355,3 +391,102 @@ def test_a_store_held_by_another_process_is_waited_out(
         assert bool(busy) == (seconds > 0.8)
     run.wrap()
     run.assert_set_aside_once()
+
+
+def _take_the_seat(store: Store) -> None:
+    store.write_waiting("beta", {"mode": "wrapper-loop", "wrapper_generation": "w-2",
+                                 "wait_token": "w-2", "pid": os.getpid()})
+
+
+@pytest.mark.parametrize("seat", SEATS)
+def test_a_wrapper_whose_seat_was_taken_does_not_set_aside_on_a_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seat: str,
+) -> None:
+    run = _Run(tmp_path, seat)
+    failed = _fault(monkeypatch, "move", times=1)
+    run.on_sleep = lambda: failed[0] and _take_the_seat(run.store)
+
+    with pytest.raises(RuntimeError, match="another program owns the seat"):
+        run.wrap(wrapper_generation="w-1")
+
+    assert run.first_in_line() and run.store.dead_lettered_count("beta") == 0
+
+
+@pytest.mark.parametrize("seat", SEATS)
+def test_a_wrapper_whose_seat_was_taken_does_not_finish_at_its_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seat: str,
+) -> None:
+    run = _Run(tmp_path, seat)
+    with monkeypatch.context() as broken:
+        _fault(broken, "sidecar", times=1)
+        with pytest.raises(OSError):
+            run.wrap()
+    real = Store.unfinished_dead_letter
+
+    def taken_meanwhile(self, agent: str):
+        _take_the_seat(self)
+        return real(self, agent)
+
+    monkeypatch.setattr(Store, "unfinished_dead_letter", taken_meanwhile)
+
+    with pytest.raises(RuntimeError, match="another program owns the seat"):
+        run.wrap(wrapper_generation="w-1")
+
+    assert run.store.cursor("beta") < run.mid
+
+
+def _cut_short(run: _Run, mid: str) -> None:
+    sink = run.store.dead_letter_dir / "beta"
+    sink.mkdir(parents=True, exist_ok=True)
+    os.replace(run.store.messages_dir / f"{mid}.json", sink / f"{mid}.json")
+
+
+@pytest.mark.parametrize("seat", SEATS)
+def test_two_unfinished_set_asides_are_finished_oldest_first(tmp_path: Path, seat: str) -> None:
+    run = _Run(tmp_path, seat)
+    newer = run.store.send(sender="alpha", recipient="beta", kind="message", body="more").id
+    _cut_short(run, run.mid)
+    _cut_short(run, newer)
+
+    run.wrap()
+
+    assert run.notices == [run.mid, newer] and run.turns == []
+    sink = run.store.dead_letter_dir / "beta"
+    assert sorted(p.name for p in sink.glob("*.deadletter.json")) == [
+        f"{run.mid}.deadletter.json", f"{newer}.deadletter.json"]
+    assert run.store.cursor("beta") >= newer
+
+
+@pytest.mark.parametrize("seat", SEATS)
+@pytest.mark.parametrize("what", ["the moved message", "the folder", "the position"])
+def test_what_cannot_be_read_is_never_taken_as_nothing_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seat: str, what: str,
+) -> None:
+    run = _Run(tmp_path, seat)
+    later = run.store.send(sender="alpha", recipient="beta", kind="message", body="more").id
+    _cut_short(run, run.mid)
+    run.store.set_cursor("beta", "20000101-000000-000000-AAAA")
+    target = {"the moved message": run.store.dead_letter_dir / "beta" / f"{run.mid}.json",
+              "the folder": run.store.dead_letter_dir / "beta",
+              "the position": run.store.state_dir / "beta.cursor"}[what]
+
+    def refuse(real):
+        def call(path, *args, **kwargs):
+            if Path(path) == target:
+                raise PermissionError(errno.EACCES, "cannot read")
+            return real(path, *args, **kwargs)
+        return call
+
+    with monkeypatch.context() as broken:
+        if what == "the folder":
+            broken.setattr(os, "listdir", refuse(os.listdir))
+        else:
+            name = "read_bytes" if what == "the moved message" else "read_text"
+            broken.setattr(Path, name, refuse(getattr(Path, name)))
+        with pytest.raises(PermissionError):
+            run.wrap()
+        assert run.turns == [] and run.notices == []
+
+    assert run.store.cursor("beta") < run.mid < later
+    run.wrap()
+    assert run.notices[0] == run.mid
