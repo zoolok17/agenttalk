@@ -1988,7 +1988,7 @@ def test_store_hygiene_states(tmp_path: Path) -> None:
         "{not json", encoding="utf-8")
     c = doctor._check_store_hygiene(s)
     assert c.status == "warn"
-    assert c.fix.index("--dry-run") < c.fix.index("then agenttalk prune --invalid")  # #1271: the shared steps
+    assert c.fix.index("--dry-run") < c.fix.index("If it worked, run agenttalk prune --invalid")  # #1271: the shared steps
     assert c.data["invalid"] == 1
     # quarantined only: ok + informational count
     s.quarantine_invalid()
