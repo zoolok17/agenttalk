@@ -279,3 +279,42 @@ def test_what_cannot_be_read_is_not_proof_and_is_named(seat, what):
 
     assert_stays_blocked(seat)
     assert "quarantine" in seat.admission()["blocked_reason"]
+
+
+def block(seat: Seat) -> None:
+    """Blocked because a folder could not be listed once; it can be listed again afterwards."""
+    seat.start(lambda seat: (half_saved(seat), refuse_listing(seat, seat.store.dir / "quarantine")))
+    assert_stays_blocked(seat)
+    seat.patch.undo()
+    seat.patch.setattr(obligations, "_process_liveness", lambda pid: obligations.PROC_DEAD)
+    seat.no_retry()
+
+
+def test_a_blocked_question_is_released_when_the_asker_withdraws_it(seat):
+    block(seat)
+
+    assert run_cli(seat.root, ["rescind", "--from", "alpha", "--to-request", "q-1"]) == 0
+    seat.start()
+
+    assert seat.admission()["terminal_state"] == "superseded"
+    assert seat.later == 2    # the message that waited behind it, and the withdrawal itself
+
+
+def test_a_blocked_question_is_released_when_the_answer_arrives(seat):
+    block(seat)
+
+    assert run_cli(seat.root, seat.argv) == 0
+    seat.start()
+
+    assert seat.admission()["terminal_state"] == "satisfied"
+    assert seat.later == 1
+    assert len(seat.answers()) == 1
+
+
+def test_a_hand_written_reply_does_not_release_a_blocked_question(seat):
+    block(seat)
+
+    run_cli(seat.root, ["reply", "--from", "beta", "--to-id", seat.question.id, "-m", "by hand"])
+    seat.start()
+
+    assert_stays_blocked(seat)

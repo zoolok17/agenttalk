@@ -6613,7 +6613,10 @@ class DetectionCommitGate:
                         and admission.get("state") == persisted_admission_state
                         and admission.get("terminal_state") == resolution.state.value
                     )
-                    if admission.get("state") != "open" and not policy_or_transfer_preclosed:
+                    released = bool(    # #1310: blocked before it ever ended, and now answered or withdrawn
+                        admission.get("state") == "blocked" and not admission.get("terminal_state")
+                        and resolution.state in {ResolverState.SATISFIED, ResolverState.SUPERSEDED})
+                    if admission.get("state") != "open" and not (policy_or_transfer_preclosed or released):
                         return Resolution(
                             ResolverState.INDETERMINATE,
                             "finalized cursor disposition is torn",
