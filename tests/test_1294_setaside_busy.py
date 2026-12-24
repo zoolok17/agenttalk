@@ -18,6 +18,7 @@ import pytest
 
 from agenttalk import attention
 from agenttalk import store as store_module
+from agenttalk.cli import main
 from agenttalk.store import LockContention, Store
 from agenttalk.wrapper import loop, recv_api
 from agenttalk.wrapper.obligations import (
@@ -162,7 +163,9 @@ def test_a_short_fault_is_retried_in_the_same_run_without_another_turn(
     ended = _wrap_until_it_ends(run)
 
     assert failed[0] == (0 if fault == "none" else 2)
-    assert ended == (2 if fault in AFTER_MOVE else 0)
+    assert ended == (1 if fault in AFTER_MOVE else 0)     # the start after that goes on if it fails again
+    if fault in AFTER_MOVE:
+        run.wrap()
     run.assert_set_aside_once()
     said = capsys.readouterr().err.count("could not set aside")
     assert said == (1 if fault == "move" else 0)
@@ -199,9 +202,9 @@ def test_a_write_error_after_the_move_ends_the_wrapper_and_a_restart_finishes(
         _fault(broken, fault, times=10_000)
         with pytest.raises(OSError):
             run.wrap()
-        with pytest.raises(OSError):                  # still full at the next start: nothing is passed
-            run.wrap()
-        assert run.store.cursor("beta") < run.mid
+        run.wrap()                                    # still full at the next start: it goes on
+        run.wrap()
+        assert list((run.store.dead_letter_dir / "beta").glob("*.unfinished"))
 
     run.wrap()
 
@@ -406,7 +409,7 @@ def test_a_wrapper_whose_seat_was_taken_does_not_set_aside_on_a_retry(
     failed = _fault(monkeypatch, "move", times=1)
     run.on_sleep = lambda: failed[0] and _take_the_seat(run.store)
 
-    with pytest.raises(RuntimeError, match="another program owns the seat"):
+    with pytest.raises(RuntimeError, match="could not confirm that it still owns the seat"):
         run.wrap(wrapper_generation="w-1")
 
     assert run.first_in_line() and run.store.dead_lettered_count("beta") == 0
@@ -423,13 +426,13 @@ def test_a_wrapper_whose_seat_was_taken_does_not_finish_at_its_start(
             run.wrap()
     real = Store.unfinished_dead_letter
 
-    def taken_meanwhile(self, agent: str):
+    def taken_meanwhile(self, *args):
         _take_the_seat(self)
-        return real(self, agent)
+        return real(self, *args)
 
     monkeypatch.setattr(Store, "unfinished_dead_letter", taken_meanwhile)
 
-    with pytest.raises(RuntimeError, match="another program owns the seat"):
+    with pytest.raises(RuntimeError, match="could not confirm that it still owns the seat"):
         run.wrap(wrapper_generation="w-1")
 
     assert run.store.cursor("beta") < run.mid
@@ -438,6 +441,7 @@ def test_a_wrapper_whose_seat_was_taken_does_not_finish_at_its_start(
 def _cut_short(run: _Run, mid: str) -> None:
     sink = run.store.dead_letter_dir / "beta"
     sink.mkdir(parents=True, exist_ok=True)
+    (sink / f"{mid}.unfinished").touch()
     os.replace(run.store.messages_dir / f"{mid}.json", sink / f"{mid}.json")
 
 
@@ -458,17 +462,15 @@ def test_two_unfinished_set_asides_are_finished_oldest_first(tmp_path: Path, sea
 
 
 @pytest.mark.parametrize("seat", SEATS)
-@pytest.mark.parametrize("what", ["the moved message", "the folder", "the position"])
-def test_what_cannot_be_read_is_never_taken_as_nothing_left(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seat: str, what: str,
+@pytest.mark.parametrize("what", ["the moved message", "the folder"])
+def test_what_cannot_be_read_is_named_and_the_wrapper_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], seat: str, what: str,
 ) -> None:
     run = _Run(tmp_path, seat)
     later = run.store.send(sender="alpha", recipient="beta", kind="message", body="more").id
     _cut_short(run, run.mid)
-    run.store.set_cursor("beta", "20000101-000000-000000-AAAA")
-    target = {"the moved message": run.store.dead_letter_dir / "beta" / f"{run.mid}.json",
-              "the folder": run.store.dead_letter_dir / "beta",
-              "the position": run.store.state_dir / "beta.cursor"}[what]
+    sink = run.store.dead_letter_dir / "beta"
+    target = sink / f"{run.mid}.json" if what == "the moved message" else sink
 
     def refuse(real):
         def call(path, *args, **kwargs):
@@ -481,17 +483,50 @@ def test_what_cannot_be_read_is_never_taken_as_nothing_left(
         if what == "the folder":
             broken.setattr(os, "listdir", refuse(os.listdir))
         else:
-            name = "read_bytes" if what == "the moved message" else "read_text"
-            broken.setattr(Path, name, refuse(getattr(Path, name)))
-        with pytest.raises(PermissionError):
-            run.wrap()
-        assert run.turns == [] and run.notices == []
+            broken.setattr(Path, "read_bytes", refuse(Path.read_bytes))
+        run.wrap()
+        assert capsys.readouterr().err.count(f"cannot finish with {target}") == 1
+        assert run.store.cursor("beta") >= later and run.notices == []
 
-    assert run.store.cursor("beta") < run.mid < later
+    run.wrap()                                        # readable again: the mark is still there
+
+    assert run.notices == [run.mid] and (sink / f"{run.mid}.deadletter.json").is_file()
+    assert not list(sink.glob("*.unfinished"))
+
+
+@pytest.mark.parametrize("seat", SEATS)
+def test_a_damaged_marked_file_does_not_end_the_wrapper_at_every_start(tmp_path: Path, seat: str) -> None:
+    run = _Run(tmp_path, seat)
+    later = run.store.send(sender="alpha", recipient="beta", kind="message", body="more").id
+    _cut_short(run, run.mid)
+    (run.store.dead_letter_dir / "beta" / f"{run.mid}.json").write_bytes(b"{")
+
+    for _ in range(3):
+        run.wrap()
+
+    assert run.store.cursor("beta") >= later and run.notices == []
+
+
+@pytest.mark.parametrize("old", [1, 3])
+@pytest.mark.parametrize("damaged", [False, True], ids=["whole", "one_damaged"])
+def test_old_set_asides_are_left_alone_after_a_reset(tmp_path: Path, old: int, damaged: bool) -> None:
+    run = _Run(tmp_path, "plain")
+    ids = [run.mid, *(run.store.send(sender="alpha", recipient="beta", kind="message", body="x").id
+                      for _ in range(old - 1))]
+    for mid in ids:
+        run.store.dead_letter("beta", {"id": mid}, reason="x", failure_class="ambiguous", at="2026-12-01T00:00:00Z")
+    sink = run.store.dead_letter_dir / "beta"
+    if damaged:
+        (sink / f"{ids[0]}.json").write_bytes(b"{")
+    before = {p.name: p.read_bytes() for p in sink.iterdir()}
+    assert not [name for name in before if name.endswith(".unfinished")]
+    assert main(["--root", str(tmp_path), "reset"]) == 0
+    fresh = run.store.send(sender="alpha", recipient="beta", kind="message", body="new").id
+
     run.wrap()
-    assert run.notices[0] == run.mid
 
-
+    assert run.notices == [] and run.store.cursor("beta") >= fresh
+    assert {p.name: p.read_bytes() for p in sink.iterdir()} == before
 @pytest.mark.parametrize("seat", SEATS)
 def test_an_unfinished_set_aside_behind_the_message_in_line_is_not_forgotten(tmp_path: Path, seat: str) -> None:
     run = _Run(tmp_path, seat)

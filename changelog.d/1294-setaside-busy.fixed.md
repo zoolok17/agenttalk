@@ -3,7 +3,8 @@
   then, or the message file was in use, the whole program could stop. Now it waits and tries again, without
   spending another model turn. The message stays first in line until it has been put aside, and `status` and the
   program's own error output say what is wrong. If a write fails after the message was already moved (a full
-  disk), the program still stops; the next start finishes the move, oldest first, before anything else is handed
-  out. If it cannot read what is left to finish, it stops rather than skip it. A disk that is full while a failed
-  turn is being recorded can still stop the program
+  disk), the program still stops; the next start finishes the move, oldest first. Only a move that was cut short
+  is finished this way: older set-aside messages are left alone, also after a reset or a restored backup. If that
+  next start cannot finish it, agenttalk names the message and goes on, and tries again at a later start. A disk that is full while a failed turn is being recorded
+  can still stop the program
   ([#1294](https://github.com/zoolok17/agenttalk/issues/1294)).

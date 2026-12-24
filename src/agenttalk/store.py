@@ -5883,21 +5883,29 @@ class Store:
                 data["messages"].pop(mid, None)
             self._write_attempts(agent, data)
 
-    def unfinished_dead_letter(self, agent: str) -> Message | None:
-        """The oldest dead letter the reading position has not passed: a set-aside that was cut short (#1294).
-        ``None`` means there is none. When that cannot be told, it raises: never read that as none."""
+    def unfinished_dead_letter(self, agent: str, unreadable: Callable[[Path, Exception], None]) -> Message | None:
+        """The oldest set-aside that was cut short, known by the mark it left (#1294). Nothing else counts: not an
+        older dead letter, whatever a reset or a restored backup did to the reading position. What cannot be read is
+        reported and passed over; its mark stays for the next start."""
         sink = self.dead_letter_dir / validate_agent_name(agent)
-        try:                                  # strict, where cursor() answers "" for a file it cannot read
-            cursor = (self.state_dir / f"{agent}.cursor").read_text(encoding="utf-8").strip()
-        except FileNotFoundError:
-            cursor = ""
         try:
-            names = os.listdir(sink)          # not glob: that answers "nothing" for a folder it cannot read
+            names = sorted(os.listdir(sink))  # not glob: that answers "nothing" for a folder it cannot read
         except FileNotFoundError:
             return None
-        ids = [n[:-5] for n in names if n.endswith(".json") and _ID_RE.match(n[:-5]) and n[:-5] > cursor
-               and not (self.messages_dir / n).exists()]
-        return Message.from_raw(json.loads((sink / f"{min(ids)}.json").read_bytes())) if ids else None
+        except OSError as exc:
+            unreadable(sink, exc)
+            return None
+        for mid in (n.removesuffix(".unfinished") for n in names if n.endswith(".unfinished")):
+            payload = sink / f"{mid}.json"
+            if not _ID_RE.match(mid) or (self.messages_dir / payload.name).exists():
+                continue                      # still in the inbox: the ordinary step takes it
+            try:
+                return Message.from_raw(json.loads(payload.read_bytes()))
+            except FileNotFoundError:
+                continue                      # purged since: nothing left to finish
+            except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
+                unreadable(payload, exc)
+        return None
 
     def dead_letter(self, agent: str, record: dict, *, reason: str | None,
                     failure_class: str, at: str,
@@ -5924,6 +5932,7 @@ class Store:
         sidecar = sink / f"{mid}.deadletter.json"
         src = self.messages_dir / f"{mid}.json"
         sink.mkdir(parents=True, exist_ok=True)
+        mark = sink / f"{mid}.unfinished"     # there from before the move until the position is saved (#1294)
         attempt = self.attempt_record(agent, mid) or {}
         if src.exists():
             # SOURCE-IDENTITY: the live file stem == the record id by construction
@@ -5940,6 +5949,7 @@ class Store:
                 suffix = _now_iso().replace(":", "-")
                 dst = sink / f"{mid}.{suffix}.json"
                 sidecar_dst = sink / f"{mid}.{suffix}.deadletter.json"
+            mark.touch()
             shutil.move(str(src), str(dst))
         elif not payload.exists():
             # bytes neither in messages/ nor in the sink -> NOT recoverable -> NEVER
@@ -5969,6 +5979,7 @@ class Store:
             _atomic_write_text(sidecar_dst, json.dumps(meta, indent=2, ensure_ascii=False))
         self.clear_attempt(agent, mid)
         self.advance_cursor(agent, mid)   # LAST; only reached once bytes are recoverable
+        mark.unlink(missing_ok=True)
         self.gc_attempts_below(agent, mid)
         return payload
 
