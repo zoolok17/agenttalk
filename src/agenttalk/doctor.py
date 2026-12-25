@@ -678,6 +678,7 @@ def _check_detection_commit_gate(store: Store) -> Check:
         has_error = has_error or policy.status == ResolverState.BLOCKED_POLICY
         has_warn = has_warn or status.get("breaker", {}).get("tripped") is True
         legacy = status.get("legacy_broadcast", {})
+        has_warn = has_warn or bool(status.get("stuck_questions"))
         has_legacy_broadcast = has_legacy_broadcast or int(
             legacy.get("unenforced_total", 0)
         ) > 0
@@ -688,6 +689,10 @@ def _check_detection_commit_gate(store: Store) -> Check:
             f" legacy_unenforced={row['legacy_broadcast']['unenforced_total']}"
             if int(row.get("legacy_broadcast", {}).get("unenforced_total", 0)) > 0
             else ""
+        )
+        + "".join(
+            pc.line(f" stopped at question {q['request_id']} from {q['requester']} ({q['reason']})")
+            for q in row.get("stuck_questions") or []
         )
         for row in rows
     )

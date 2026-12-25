@@ -10597,6 +10597,13 @@ def _collect_attention_items(store: Store, *, for_agent: str | None, roster: lis
         items += A.config_blocked_items(holds)
     except Exception as e:  # noqa: BLE001
         items.append(A.source_error_item("config_blocked", str(e)))
+    # questions an agent is stopped at (#1314)
+    try:
+        from agenttalk.wrapper.obligations import read_stuck_questions
+
+        items += A.stuck_question_items(read_stuck_questions(store))
+    except Exception as e:  # noqa: BLE001
+        items.append(A.source_error_item("stuck_question", str(e)))
     # usage-limit parks (per roster agent): a seat parked on a provider usage limit
     try:
         items += A.usage_limit_park_items(_usage_limit_park_views(store, roster))
@@ -13718,6 +13725,8 @@ def cmd_commit_gate(args: argparse.Namespace) -> int:
         print(f"commit-gate {agent}: {status['status']}")
         if status.get("reason"):
             print(f"  reason: {status['reason']}")
+        for q in status.get("stuck_questions") or []:
+            print(f"  stopped at question {pc.line(q['request_id'])} from {q['requester']}: {pc.line(q['reason'])}")
         if status.get("breaker"):
             print(f"  breaker: {json.dumps(status['breaker'], sort_keys=True)}")
         if status.get("legacy_broadcast"):
