@@ -392,11 +392,11 @@ def test_a_send_that_landed_although_the_turn_failed_is_not_sent_again(tmp_path:
         ),
     ],
 )
-def test_an_infrastructure_failure_without_a_refused_bus_write_keeps_the_old_handling(
+def test_an_infrastructure_failure_without_a_refused_bus_write_is_an_ordinary_failed_turn(
     tmp_path: Path, summary: str
 ) -> None:
-    """No bus write was made, so nothing was refused: the turn keeps master's captured-operation handling, which stops
-    on the missing operation instead of spending the second turn and failing the delivery (#1285, until #1260)."""
+    """No bus write was made, so nothing was refused. Nothing was saved either, so the question gets its second turn
+    and is then set aside openly (#9999); the summary's words do not make it a refusal."""
     store = _store(tmp_path)
     inbound = _question(store)
     gate = _gate(store)
@@ -406,14 +406,10 @@ def test_an_infrastructure_failure_without_a_refused_bus_write_keeps_the_old_han
         seen.append(record)
         return loop.DriveOutcome(ok=False, failure_class=loop.CLASS_INFRA, summary=summary, bus_action_attempted=False)
 
-    with pytest.raises(DispatchRefused):
-        _run(store, drive, gate, one_shot=False)
+    _run(store, drive, gate, one_shot=False)
 
-    assert len(seen) == 1
-    assert _replies(store, inbound.id) == []
-    status = gate.delivery_status("q-1", "alpha")
-    assert status is None or status["state"] != "delivery_failed"
-    assert store.cursor("beta") < inbound.id  # the question is still waiting
+    assert len(seen) == 2 and _replies(store, inbound.id) == []
+    assert gate.delivery_status("q-1", "alpha")["state"] == "delivery_failed"
     ledger = json.loads(gate.path.read_text(encoding="utf-8"))
     assert not any("refused" in r for a in ledger["obligations"].values() for r in a["reservations"].values())
 

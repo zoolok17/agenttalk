@@ -5117,20 +5117,23 @@ class DetectionCommitGate:
     def _look_again(self, record: dict) -> None:    # #1310: at a start, judge a blocked question again; never send
         ledger = self._load(create=False) if self.path.exists() else _new_ledger()
         admission = ledger["obligations"].get(ledger["inbound_index"].get(record.get("id")), {})
-        if not (admission.get("state") == "blocked" and not admission.get("terminal_state")
-                and str(admission.get("blocked_reason")).startswith("head-local")):
+        if not (admission.get("state") == "blocked" and not admission.get("terminal_state")):
             return
         key = self._key_from(admission["key"])
-        if not self.retry_bound_exhausted(key, category="operation_infra"):
-            return    # only then can reopening never lead to another send
-        try:
-            for nonce, row in admission["reservations"].items():
-                if row.get("state") == "action_infra" and self._record_sent_copy(key.digest, nonce):
-                    return    # answered; the normal path releases it
-        except LockContention:
-            raise             # a busy ledger says nothing about the answer: look again (it is an OSError too)
-        except OSError:
-            pass              # unreadable: the rule below says which path
+        reason = str(admission.get("blocked_reason"))
+        # An older wrapper also blocked a failed turn that had saved nothing: reopening it can resend nothing.
+        if not (reason.startswith("operation_infra exhaustion")
+                and all(map(self._nothing_saved_under, admission["reservations"]))):
+            if not (reason.startswith("head-local") and self.retry_bound_exhausted(key, category="operation_infra")):
+                return    # only past the retry bound can reopening never lead to another send
+            try:
+                for nonce, row in admission["reservations"].items():
+                    if row.get("state") == "action_infra" and self._record_sent_copy(key.digest, nonce):
+                        return    # answered; the normal path releases it
+            except LockContention:
+                raise             # a busy ledger says nothing about the answer: look again (it is an OSError too)
+            except OSError:
+                pass              # unreadable: the rule below says which path
         with self.store._exclusive_lock(self.path.with_suffix(".lock"), timeout=10.0):
             ledger = self._load()
             ledger["obligations"][key.digest].update(state="open", fence=self.fence)

@@ -4,10 +4,8 @@ The loop took "publish the saved operation again" for every infrastructure failu
 That step then refused and the loop raised. After a restart the question got its second turn, and when that failed too
 it took a second restart to set it aside. When the agent tried to send, the send failed and nothing was saved (no
 captured operation and no operation marker), the turn is now an ordinary failed turn: a second turn, then set aside
-openly. A marker that is there, damaged or not, is no such proof and keeps the old handling. So does a provider failure
-with no failed send, and a turn in which a send failed or was refused AND the provider broke off: a reply may still be
-on its way, and a short outage would use up every waiting question. That holds for a new and a resumed Codex session; a
-Claude turn reports no sends yet.
+openly. A marker that is there, damaged or not, is no such proof and keeps the old handling. Since #9999 the same holds
+for a turn that the provider broke off, with or without a failed send; only a failure #1260 recognises waits.
 """
 
 from __future__ import annotations
@@ -327,15 +325,15 @@ def test_a_failed_send_then_a_broken_turn_gets_its_second_turn(tmp_path, mistake
     assert len(seen) == 2 and [m.body for m in _replies(store, inbound.id)] == [ANSWER]
 
 
-def test_a_failed_send_during_a_provider_outage_still_ends_the_program(tmp_path):
-    """An outage would use up every queued question, so it stays as before until #1260."""
+def test_a_failed_send_during_a_failure_nobody_recognises_is_an_ordinary_failed_turn(tmp_path):
+    """#9999: only a failure #1260 recognises waits; any other with nothing saved uses its two tries."""
     store, inbound, later = _asked(tmp_path, "missing_file")
 
     def outage(record):
-        return loop.DriveOutcome(ok=False, failure_class=loop.CLASS_INFRA, bus_action_attempted=True,
-                                 bus_action_infra=True)
+        return loop.DriveOutcome(ok=record.get("owed_action") is None, failure_class=loop.CLASS_INFRA,
+                                 bus_action_attempted=True, bus_action_infra=True)
 
-    with pytest.raises(DispatchRefused):
-        _run(store, outage, _gate(store), one_shot=False, max_polls=12)
+    gate = _gate(store)
+    _run(store, outage, gate, one_shot=False, max_polls=12)
 
-    assert _replies(store, inbound.id) == [] and store.cursor("beta") < inbound.id
+    assert _replies(store, inbound.id) == [] and gate.delivery_status("q-1", "alpha")["state"] == "delivery_failed"

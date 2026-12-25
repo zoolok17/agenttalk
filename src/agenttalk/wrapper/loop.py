@@ -2230,13 +2230,11 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                     action_infra=action_infra,
                     refused=_refused_write(outcome) if action_infra else None,
                 )
-                # #1257, #1285: a failed send with proof that nothing was saved has no operation to publish again:
-                # an ordinary failed turn, bounded below like any other, also when the turn was cut off: stopping would
-                # only delay a reply still on its way. Not for a provider outage, which would use up the queue (#1260).
-                # A known refusal (#1257) and #1258's limit are handled as before.
-                send_failed_alone = outcome.bus_action_infra and outcome.failure_class != CLASS_INFRA
-                unsaved = (action_infra and (limit or send_failed_alone)
-                           and settled_gate.captured_operation(key) is None and settled_gate.nothing_saved(permit))
+                # #1257, #1285: with proof that nothing was saved there is nothing to publish again, whatever broke:
+                # an ordinary failed turn, bounded below like any other. A provider outage or limit that #1260
+                # recognises waits first. Anything that may have been saved keeps the captured-operation handling.
+                unsaved = (action_infra and settled_gate.captured_operation(key) is None
+                           and settled_gate.nothing_saved(permit))
                 retry_capture = action_infra and not (pre_write or unsaved)
                 if limit and unsaved:
                     if waits and not settled_gate.dispatch_exhausted(key):
