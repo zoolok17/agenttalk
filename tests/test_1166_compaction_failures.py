@@ -33,6 +33,12 @@ def ready_store(tmp_path):
     return store, messages
 
 
+def end_the_interval(store):
+    """The wait is measured with the real clock, so the last attempt is made older instead."""
+    past = time.time() - 3601
+    os.utime(store.state_dir / "compact.json", (past, past))
+
+
 class OSProxy:
     def __getattr__(self, name):
         return getattr(os, name)
@@ -62,7 +68,7 @@ def test_directory_failure_is_throttled_and_explained(ready_store, monkeypatch, 
     assert first_run_scans > 0
     assert len(scans) == first_run_scans
     assert len(err.splitlines()) == 1
-    assert "archive folder refused" in err and "agenttalk compact" in err
+    assert "archive folder refused" in err and "preparing the archive failed" in err  # the step, as #1290 words it
 
 
 def test_broken_warning_still_claims_the_interval(ready_store, monkeypatch):
@@ -101,10 +107,11 @@ def test_refused_rename_never_leaves_archive_copy_across_intervals(ready_store, 
 
     proxy.rename = blocked
     monkeypatch.setattr(store_mod, "os", proxy)
-    now = time.time()
     with source.open("rb"):
-        for offset in (0, 1, 3601, 3602):
-            cli._maybe_auto_compact(store, now_epoch=now + offset)
+        for _ in range(2):
+            cli._maybe_auto_compact(store, now_epoch=time.time())
+            cli._maybe_auto_compact(store, now_epoch=time.time())
+            end_the_interval(store)
     assert source.exists()
     assert not list(store.compacted_dir.glob(source.name + "*"))
     assert attempts == [1, 1]
@@ -166,8 +173,11 @@ def test_busy_lock_retries_each_interval_and_eventually_cleans(ready_store, monk
 
     monkeypatch.setattr(store, "_operation_turn", busy_then_free)
     now = time.time()
-    for offset in (0, 1, 3601, 3602, 7202):
-        cli._maybe_auto_compact(store, now_epoch=now + offset)
+    for _ in range(2):
+        cli._maybe_auto_compact(store, now_epoch=now)
+        cli._maybe_auto_compact(store, now_epoch=now)
+        end_the_interval(store)
+    cli._maybe_auto_compact(store, now_epoch=now)
     err = capsys.readouterr().err
     assert len(attempts) == 3
     assert err.lower().count("busy") == 2
