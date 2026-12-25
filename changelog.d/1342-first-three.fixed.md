@@ -1,2 +1,3 @@
-- **A stopped agent and `doctor`:** an agent could be stopped at a plain message while `doctor` still said "ok". `doctor` now warns, and names the agent, the message and what to do.
+- **`doctor` and a stopped agent:** `doctor` could say "ok" while the answer check of an agent was BLOCKED. It now warns. When the agent is stopped because its reading position could not be saved, `doctor` also names the agent and the message and says what to do.
 - **The notice "repeatedly FAILING":** it told the lead only to "Inspect", with a command that found nothing. It now gives a command that shows the waiting message without marking it read, and says what to do.
+- **A lock file with two names:** the error "unsafe lock path ... hardlink count is 2" now names the leftover copy and says when you may delete it: after all agenttalk programs of the project are stopped. agenttalk does not delete it itself.

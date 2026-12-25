@@ -694,7 +694,19 @@ def _validate_lock_file_stat(
         raise OSError(
             f"unsafe lock path {path}: hardlink count is {info.st_nlink}, "
             f"expected {expected_links}"
+            + _leftover_advice(path, info)
         )
+
+
+def _leftover_advice(path: Path, info: os.stat_result) -> str:
+    """#1342: name a helper copy that is a second name of this lock file, and when a person may delete it."""
+    with contextlib.suppress(OSError):
+        for other in path.parent.iterdir():
+            if _LOCK_HELPER_NAME.fullmatch(other.name) and _same_file(os.lstat(other), info):
+                return (f". {other} is a leftover second name of this file. To go on: stop all agenttalk programs of "
+                        "this project (agents, supervisor, dashboard), delete only that leftover, "
+                        "then start them again")
+    return ""
 
 
 def _same_file(left: os.stat_result, right: os.stat_result) -> bool:

@@ -1,4 +1,5 @@
 """#1342, "Repair these first": each of the three points from the outside. Real commands and a real store."""
+import os
 import re
 
 import pytest
@@ -6,7 +7,6 @@ import pytest
 from agenttalk import cli
 from agenttalk.store import Store
 from agenttalk.wrapper import obligations
-from test_1310_blocked_answer import run_cli
 from test_1314_stopped_agent_visible import gate_status, output
 from test_1327_cursor_blocked import REASON, FullDisk
 
@@ -99,3 +99,38 @@ def test_the_set_aside_notice_still_points_at_the_dead_letter(tmp_path):
     _store, message, body = failing_notice(tmp_path, disposed=True)
     assert f"agenttalk dead-letter show --agent beta --id {message.id}" in body
     assert "recv --for" not in body
+
+
+@pytest.mark.parametrize("ending", ["unlink", "prepare"])
+def test_a_lock_with_two_names_names_the_leftover_and_says_when_to_delete_it(tmp_path, ending):
+    store = Store(tmp_path)
+    store.init(["lead", "beta"])
+    lock = store.state_dir / "x.lock"
+    lock.write_text("x", encoding="utf-8")
+    leftover = lock.with_name(f".{'a' * 32}.{ending}")
+    os.link(lock, leftover)
+
+    with pytest.raises(OSError, match="hardlink count is 2") as refused, store._exclusive_lock(lock, timeout=0.1):
+        pass
+
+    assert str(leftover) in str(refused.value)
+    assert "stop all agenttalk programs of this project" in str(refused.value)
+    assert lock.exists() and leftover.exists()    # nothing is deleted for the person
+    leftover.unlink()                             # doing what it says is enough
+    lock.unlink()
+    with store._exclusive_lock(lock, timeout=1.0):
+        pass
+
+
+def test_a_second_name_that_is_not_a_helper_copy_gets_no_advice_to_delete_it(tmp_path):
+    store = Store(tmp_path)
+    store.init(["lead", "beta"])
+    lock = store.state_dir / "x.lock"
+    lock.write_text("x", encoding="utf-8")
+    os.link(lock, store.state_dir / "kept-by-somebody")
+    (store.state_dir / f".{'b' * 32}.unlink").write_text("another file", encoding="utf-8")
+
+    with pytest.raises(OSError, match="hardlink count is 2") as refused, store._exclusive_lock(lock, timeout=0.1):
+        pass
+
+    assert "delete" not in str(refused.value)
