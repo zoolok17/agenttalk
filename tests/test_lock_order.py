@@ -155,7 +155,10 @@ def test_package_acquisition_site_inventory():
         # and write, no other lock. So each is alone and nothing can be out of order.
         # 69 -> 70 (#1329): `_reopen_unsent` takes the owed-action ledger lock (rank 170) alone, right after
         # `_look_again` at the top of `admit_or_finalize`; inside: ledger read and write, one `lstat` per turn.
-        "wrapper/obligations.py": 70, "wrapper/turn_watchdog.py": 1, "wrapper/unsent_drafts.py": 6,
+        # 70 -> 71 (#1327): `_lift_position_block` takes the owed-action ledger lock (rank 170) alone. It is called by
+        # `_look_again` before that method takes anything, so the callers above hold nothing here either; inside is
+        # only the ledger read and write.
+        "wrapper/obligations.py": 71, "wrapper/turn_watchdog.py": 1, "wrapper/unsent_drafts.py": 6,
         "wrapper/draft_proof.py": 1,
         # wrapper/loop.py 0 -> 1 (#1294): `_dispose` sets a message aside under the publication lock (rank 160) when
         # no commit gate has to check it (no gate, a move that is already under way, or no resolution). Every

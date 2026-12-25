@@ -783,7 +783,8 @@ def stuck_question_items(rows: list[dict]) -> list[dict]:
                       human_can_unblock_now=True,
                       fields={"why_it_matters": reason, "priority": "high", "risk_severity": "high",
                               "age_unknown": True,
-                              "recommendation": f"Reason: {pc.line(reason)}. Put that right and start {ag} "
+                              "recommendation": f"Reason: {pc.line(reason)}." if row.get("answered") else
+                                                f"Reason: {pc.line(reason)}. Put that right and start {ag} "
                                                 f"again, or {asker} withdraws the question."},
                       source_refs=[{"kind": "stuck_question", "agent": ag, "request_id": rid}])
         it["dedupe_key"] = dedupe_key(SOURCE_STUCK_QUESTION, identity=f"{ag}:{rid}:{asked}")
