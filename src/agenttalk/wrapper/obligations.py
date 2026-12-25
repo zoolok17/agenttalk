@@ -88,6 +88,7 @@ LEDGER_REPLAY_CONTENDED = "canonical replay indexing contended"
 DISPOSITION_CONTENDED = "failed-delivery disposition contended"
 BLOCK_WRITE_CONTENDED = "obligation block write contended"
 PROJECTION_ACCOUNTING_CONTENDED = "cursor projection miss accounting contended"
+CURSOR_PROJECTION_EXHAUSTED = "cursor projection retry bound exhausted"
 CONTENDED_REASONS = frozenset({
     LANDED_REPLAY_CONTENDED,
     LANDED_RETENTION_CONTENDED,
@@ -703,17 +704,24 @@ _ANSWER_KINDS = ("message", "note", "review-result", "proposal-response", "task-
 
 
 def stuck_questions(ledger: dict, store) -> list[dict]:
-    """#1314: the questions an agent is stopped at: blocked, never ended, and not yet passed by its read position."""
+    """#1314: the questions an agent is stopped at, not yet passed by its read position: blocked and never ended, or
+    (#1327) ended but the position could not be saved."""
+    unsaved = ("could not save its reading position (free the disk or close the program that holds the file, then "
+               "start the agent again)")
     def position(agent):
         try:
             return store.cursor(agent)
         except UnicodeError:    # a damaged file is "not passed": its card shows, and no other card is lost
             return ""
     return [{"agent": row["key"]["responder"], "request_id": row["key"]["correlation_id"],
-             "requester": row["key"]["requester"], "reason": str(row.get("blocked_reason")),
-             "inbound_id": row["key"]["inbound_id"]}    # the question's own message: one per question, never changed
+             "requester": row["key"]["requester"],
+             "reason": unsaved if row.get("cursor_projection_blocked") else str(row.get("blocked_reason")),
+             "inbound_id": row["key"]["inbound_id"],    # the question's own message: one per question, never changed
+             **({"answered": True} if row.get("cursor_projection_blocked") else {})}
             for row in ledger["obligations"].values()
-            if isinstance(row, dict) and row.get("state") == "blocked" and not row.get("terminal_state")
+            if isinstance(row, dict)
+            and (row.get("cursor_projection_blocked")
+                 or row.get("state") == "blocked" and not row.get("terminal_state"))
             and position(row["key"]["responder"]) < row["key"]["inbound_id"]]    # a run without the gate passes it
 
 
@@ -2605,7 +2613,7 @@ class DetectionCommitGate:
                 ResolverState.BLOCKED,
                 str(
                     admission.get("cursor_projection_blocked_reason")
-                    or "cursor projection retry bound exhausted"
+                    or CURSOR_PROJECTION_EXHAUSTED
                 ),
                 key,
             )
@@ -5115,6 +5123,7 @@ class DetectionCommitGate:
 
     def _look_again(self, record: dict) -> None:    # #1310: at a start, judge a blocked question again; never send
         ledger = self._load(create=False) if self.path.exists() else _new_ledger()
+        self._lift_position_block(ledger, record)
         admission = ledger["obligations"].get(ledger["inbound_index"].get(record.get("id")), {})
         if not (admission.get("state") == "blocked" and not admission.get("terminal_state")
                 and str(admission.get("blocked_reason")).startswith("head-local")):
@@ -5135,6 +5144,32 @@ class DetectionCommitGate:
             ledger["obligations"][key.digest].update(state="open", fence=self.fence)
             self._append(ledger, "OBLIGATION_REOPENED", scope=key.inbound_id, key_digest=key.digest)
             self._write(ledger)
+
+    def _lift_position_block(self, ledger: dict, record: dict) -> None:
+        """#1327: at a start, allow one more try to save a read position that failed until it was given up."""
+        inbound = (ledger["cursor_dispositions"].get(self.agent) or {}).get("inbound_id")    # what could not be saved
+        digest = ledger["inbound_index"].get(inbound)
+        where = ("obligations", digest) if digest else ("no_admission_claims", inbound)
+        if not ledger[where[0]].get(where[1], {}).get("cursor_projection_blocked"):
+            return
+        if inbound != record.get("id") and self.store.cursor(self.agent) < inbound:
+            return
+        with contextlib.suppress(OSError, ValueError):    # the hold on every message first: without the mark,
+            health = json.loads(self.proof_health_path.read_text(encoding="utf-8"))    # nothing would lift it
+            if health.get("reason") == CURSOR_PROJECTION_EXHAUSTED:
+                self.proof_health_path.unlink()
+        try:
+            with self.store._exclusive_lock(self.path.with_suffix(".lock"), timeout=10.0):
+                ledger = self._load()
+                row = ledger[where[0]][where[1]]
+                del row["cursor_projection_blocked"], row["cursor_projection_blocked_reason"]
+                self._clear_cursor_projection_reservation_locked(row)
+                row.update(cursor_projection_misses=MAX_FINALIZATION_MISSES - 1, cursor_projection_first_at=None)
+                self._write(ledger)
+        except LockContention:
+            raise
+        except OSError:
+            pass    # the disk is still full: blocked as before
 
     def retry_captured_operation(self, permit: DispatchPermit, record: dict) -> bool:
         """Retry the fixed file-based reply operation without another model call."""
@@ -5885,7 +5920,7 @@ class DetectionCommitGate:
         inbound_id: str,
         key_digest: str | None,
     ) -> str:
-        reason = "cursor projection retry bound exhausted"
+        reason = CURSOR_PROJECTION_EXHAUSTED
         owner["cursor_projection_blocked"] = True
         owner["cursor_projection_blocked_reason"] = reason
         owner["cursor_projection_inflight"] = False
@@ -5917,7 +5952,7 @@ class DetectionCommitGate:
         if owner.get("cursor_projection_blocked") is True:
             return str(
                 owner.get("cursor_projection_blocked_reason")
-                or "cursor projection retry bound exhausted"
+                or CURSOR_PROJECTION_EXHAUSTED
             )
         if owner.get("cursor_projection_inflight") is True:
             exhausted = self._record_cursor_projection_miss_locked(
