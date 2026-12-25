@@ -750,7 +750,7 @@ def refuse_second_answer(store, sender: str, kind: str, meta: dict, messages: li
         rid, asker = row["key"]["correlation_id"], row["key"]["requester"]
         mine = meta["operation_nonce"] in turns and (kind == "question") is escalation and meta.get(field) == inbound
         for m in messages if mine else ():    # a turn's number is one question's, so at most one row reads them
-            if ((m.meta or {}).get("operation_nonce") in turns and m.meta.get(field) == inbound
+            if (m.sender == sender and (m.meta or {}).get("operation_nonce") in turns and m.meta.get(field) == inbound
                     and (m.kind == "question") is escalation    # a question asked back is not the answer
                     # the rest as _resolve_replay counts an answer; repeated, as sharing it would move 40 lines
                     and _message_operation_valid(m, operation="terminal", nonce=m.meta["operation_nonce"])

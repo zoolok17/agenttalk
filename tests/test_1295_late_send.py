@@ -405,6 +405,7 @@ ANSWERS = {
 }
 ESCALATIONS = {
     "all right": None,
+    "sender": lambda args, seat: _with(args, "--from", "alpha"),    # another agent used the number of beta's attempt
     "question's request number": lambda args, seat: _with(args, "--origin-request", "other-1"),
     # Left out, no command can produce them: a note that names the question and lacks "roster_revision" (the list of
     # who is in charge, stamped at publication), or goes to somebody not on that list. Both are refused before sending.
