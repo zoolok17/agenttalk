@@ -70,10 +70,12 @@ no longer matched. So the backup copies everything except the messages.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
 import shutil
+import stat
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -171,7 +173,7 @@ class BackupResult:
 def mode_summary(result: BackupResult) -> str:
     """The words for `mode:` in the command's output, true for every mix of linked and copied files."""
     on_purpose = (
-        f"{result.files_copied_on_purpose} files other than messages are always copied"
+        f"{result.files_copied_on_purpose} other files copied, not linked"
         if result.files_copied_on_purpose
         else ""
     )
@@ -190,6 +192,31 @@ def mode_summary(result: BackupResult) -> str:
 class BackupStoreChanged(ValueError):
     """Paths the backup had listed kept disappearing while it copied, until the retry budget was used up. A ValueError,
     which `agenttalk backup` and `main()` already turn into a message and exit code 2."""
+
+
+class BackupLinkRefused(ValueError):
+    """A link cannot be included safely in the backup."""
+
+
+_FOLDER_LINK = "Replace the link with a normal folder before retrying, or save that folder separately."
+_BROKEN_LINK = (
+    "Put back the file or folder it pointed to, replace the link with a normal copy of it, or remove the link if "
+    "nothing is left to copy."
+)
+# Only Windows has this name; elsewhere no folder is a junction, and the stand-in matches no real tag.
+_JUNCTION_TAG = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", -1)
+
+
+def _unfollowable_link(rel: Path, exc: OSError) -> str:
+    """Name the link with advice for why it cannot be followed: gone or looping (WinError 1921), or not readable."""
+    if isinstance(exc, FileNotFoundError):
+        return f"Cannot back up link {rel}: it points nowhere. {_BROKEN_LINK}"
+    if exc.errno == errno.ELOOP or getattr(exc, "winerror", None) == 1921:
+        return f"Cannot back up link {rel}: it loops back on itself. {_BROKEN_LINK}"
+    return (
+        f"Cannot back up link {rel}: it cannot be read ({exc.strerror or exc}). "
+        "Check that you may read the link and what it points to, then run the backup again."
+    )
 
 
 class _Vanished(Exception):
@@ -213,8 +240,39 @@ def _iter_files(root: Path):
     while pending:
         with os.scandir(pending.pop()) as entries:
             for entry in entries:
-                if entry.is_dir(follow_symlinks=False):
-                    pending.append(Path(entry.path))
+                if entry.is_symlink():
+                    if _is_lock_artifact(entry.name):
+                        continue
+                    path = Path(entry.path)
+                    try:
+                        if entry.is_file():
+                            yield path
+                            continue
+                        is_dir = entry.is_dir()
+                        if path.parent == root and is_dir and any(
+                            entry.name == name or (
+                                entry.name.casefold() == name and os.path.lexists(root / name)  # case-sensitive disk
+                                and os.path.samestat(os.lstat(path), os.lstat(root / name))
+                            ) for name in ("messages", "archived")
+                        ):
+                            pending.append(path)
+                            continue
+                    except OSError as exc:
+                        raise BackupLinkRefused(_unfollowable_link(path.relative_to(root), exc)) from exc
+                    raise BackupLinkRefused(
+                        f"Cannot back up link {path.relative_to(root)}: "
+                        + ("it points to a folder. " + _FOLDER_LINK if is_dir else "it points nowhere. " + _BROKEN_LINK)
+                    )
+                elif entry.is_dir(follow_symlinks=False):
+                    path = Path(entry.path)
+                    # #1286: a Windows junction is followed; one whose target is gone (a disk not plugged in) or
+                    # that loops is named, instead of looking like a store that kept changing.
+                    if getattr(os.lstat(path), "st_reparse_tag", 0) == _JUNCTION_TAG:
+                        try:
+                            os.stat(path)
+                        except OSError as exc:
+                            raise BackupLinkRefused(_unfollowable_link(path.relative_to(root), exc)) from exc
+                    pending.append(path)
                 elif entry.is_file():
                     yield Path(entry.path)
 
@@ -281,6 +339,10 @@ def _clone_tree(store_dir: Path, staging: Path, *, use_hardlinks: bool) -> _Clon
         files = _list_files(store_dir)
     except (FileNotFoundError, NotADirectoryError) as exc:
         raise _Vanished(str(exc)) from exc
+    for folder in ("messages", "archived"):
+        source = store_dir / folder
+        if os.path.islink(source) and source.is_dir():
+            (staging / folder).mkdir(exist_ok=True)
     for src in files:
         if _is_lock_artifact(src.name):
             continue

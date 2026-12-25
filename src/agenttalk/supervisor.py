@@ -6106,6 +6106,27 @@ def active_ephemeral_one_shot_deliveries(
 _workspace_damage_warned: set[tuple[str, str]] = set()
 
 
+def _require_supervisor_lane_identity(lane_id: str, row: dict, lanes: dict) -> None:
+    """#834 for the supervisor (#1206): only a record without the lane_id field is old and starts as in 0.108.0, unless
+    its folder belongs to another lane in ``lanes`` or its branch names another lane: then it is a copy of that lane."""
+    if "lane_id" in row:
+        lane_mod.require_row_identity(lane_id, row)  # also an empty, null or non-text lane id: damaged
+        return
+
+    def folders(r: dict) -> set[str]:
+        return {os.path.normcase(os.path.normpath(r[f])) for f in ("worktree_path", "worktree_toplevel_canonical")
+                if isinstance(r.get(f), str) and r[f]}
+
+    owner = next((k for k, r in lanes.items() if k != lane_id and isinstance(r, dict) and folders(r) & folders(row)),
+                 None)
+    branch = row.get("worktree_branch")
+    if owner is None and not (isinstance(branch, str) and branch and branch != f"lane/{lane_id}"):
+        return
+    found = f"its folder belongs to lane {pc.line(owner)}" if owner is not None else f"its branch is {pc.line(branch)}"
+    raise lane_mod.LaneError(f"lane row {pc.line(lane_id)} holds no lane id and {found}; it may be a copy of another "
+                             "lane's record. Restore this lane's own record or remove the lane and provision it again")
+
+
 def active_ephemeral_lane_workspaces(store: Store) -> dict[str, str] | None:
     """Return exact active lane-to-workspace bindings, or unavailable."""
     try:
@@ -6124,6 +6145,7 @@ def active_ephemeral_lane_workspaces(store: Store) -> dict[str, str] | None:
         except (TypeError, ValueError, lane_mod.LaneError):
             continue
         try:
+            _require_supervisor_lane_identity(lane_id, row, lanes)
             lane_mod.require_checkout_paths(row, lane_id=lane_id, root=store.root)
         except lane_mod.LaneError as exc:
             warning_key = (str(store.root), lane_id)
@@ -11650,6 +11672,7 @@ def prepare_launch_request(store: Store, state: dict, config: dict, request_id: 
             lane = (lanes_data.get("lanes") or {}).get(lane_id)
             if not isinstance(lane, dict):
                 raise lane_mod.LaneError(f"lane {lane_id!r} has no active provisioned worktree")
+            _require_supervisor_lane_identity(lane_id, lane, lanes_data.get("lanes") or {})
             lane_mod.require_checkout_paths(lane, lane_id=lane_id, root=store.root)
             if lane.get("status") != lane_mod.STATUS_ACTIVE:
                 raise lane_mod.LaneError(f"lane {lane_id!r} is not active for launch")
