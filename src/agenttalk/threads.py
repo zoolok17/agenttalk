@@ -560,13 +560,25 @@ def operator_question_status(group: list[Message], actor: str, question_id: str)
 
 
 def _operator_question_answered(group: list[Message], question: Message, asker: str, actor: str) -> bool:
-    """A final answer from ``actor`` to ``asker`` after ``question``, linked to it or to no message."""
+    """A final answer from ``actor`` to ``asker`` after ``question``, linked to no message, or by a reply chain that
+    reaches ``question`` as the first of ``asker``'s requests on the way, also through a clarification (#1234)."""
+    by_id = {m.id: m for m in group}
     return any(
         m.id > question.id and m.kind in ("message", "note", "task-response", "review-result", "proposal-response")
         and _classify_event(question.kind, m, asker, actor, actor) == ("terminal", None)
-        and ((m.meta or {}).get("in_reply_to") in (None, question.id))
+        and ((m.meta or {}).get("in_reply_to") is None or _linked_opener(m, by_id, asker) is question)
         for m in group
     )
+
+
+def _linked_opener(m: Message, by_id: dict[str, Message], sender: str) -> Message | None:
+    """The first opener of ``sender`` that ``m``'s ``in_reply_to`` chain reaches through earlier messages of ``by_id``
+    (one request), or None. Each step must go back in history, so a looped chain ends (#1234)."""
+    while (before := by_id.get(str((m.meta or {}).get("in_reply_to")))) is not None and before.id < m.id:
+        if before.kind in OPENER_KINDS and before.sender == sender:
+            return before
+        m = before
+    return None
 
 
 def _parse_ts(ts: str) -> datetime | None:
@@ -1021,13 +1033,17 @@ def _split_by_asker(group: list[Message]) -> dict[str | None, list[Message]]:
     """One part per asker when several seats asked questions under one request_id and one of them asked directly
     (#1122): each asker's questions, the messages between it and the seats it asked, and its rescinds to any seat (a
     rescind is request-wide). Another asker's group question stays in that asker's part only: in two parts it gave the
-    asker two waiting rows for one request id. A question asked back to an asker does not make another asker.
-    Otherwise ``{None: group}`` (group questions alone are split per sender later).
+    asker two waiting rows for one request id. A question asked back to an asker does not make another asker; it is
+    asked back only when its sender received that asker's question before (#1234). Otherwise ``{None: group}`` (group
+    questions alone are split per sender later).
     """
     questions = [m for m in group if m.kind == "question"]
     askers: list[str] = []
     for m in questions:
-        if m.sender not in askers and m.recipient not in askers:
+        if m.sender not in askers and not (
+            m.recipient in askers
+            and any(q.sender == m.recipient and q.recipient == m.sender and q.id < m.id for q in questions)
+        ):
             askers.append(m.sender)
     asked = {s: {m.recipient for m in questions if m.sender == s} for s in askers}
     first = next((m for m in group if m.kind in OPENER_KINDS), None)
