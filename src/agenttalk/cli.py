@@ -20246,6 +20246,20 @@ def cmd_dev_gate(args: argparse.Namespace) -> int:
 
 # --------------------------------------------------------------------- parser
 
+class _OneReceiver(argparse.Action):
+    """``--to`` names one receiver. A second one used to replace the first without a word (#1324): refuse it."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        first = getattr(namespace, self.dest, self.default)
+        if first is not self.default:   # parsing comes first, so nothing has been sent yet
+            group = "--to-group NAME" if "--to-group" in parser._option_string_actions else (
+                "agenttalk broadcast --to-group NAME")
+            parser.error(f"--to was given twice ({pc.meta_text(first, source=pc.SUPPLIED_SOURCE)} and "
+                         f"{pc.meta_text(values, source=pc.SUPPLIED_SOURCE)}); nothing was sent. To reach several "
+                         f"agents, use a group ({group}) or run one command for each receiver.")
+        setattr(namespace, self.dest, values)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="agenttalk",
@@ -20423,7 +20437,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Forward a specific owed request from a retired identity to a live "
              "agent (single hop; transcript-visible).")
     r_fwd.add_argument("name", help="The retired identity to forward from.")
-    r_fwd.add_argument("--to", required=True, help="The live agent to forward to.")
+    r_fwd.add_argument("--to", action=_OneReceiver, required=True, help="The live agent to forward to.")
     r_fwd.add_argument("--to-request", required=True,
                        help="The request_id owed to/from the retired identity.")
     r_fwd.add_argument("--from", dest="from_agent",
@@ -20530,7 +20544,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     pse = sub.add_parser("send", help="Send a message from one agent to another.")
     pse.add_argument("--from", dest="sender", help="Sender agent name (default: $AGENTTALK_SELF)")
-    pse.add_argument("--to", dest="recipient",
+    pse.add_argument("--to", action=_OneReceiver, dest="recipient",
                      help="Recipient agent name "
                           "(default: $AGENTTALK_PEER, or the single other agent in the roster)")
     pse.add_argument("--kind", default="message",
@@ -20578,7 +20592,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     pcomp.add_argument("--from", dest="sender",
                        help="Sender agent name (default: $AGENTTALK_SELF)")
-    pcomp.add_argument("--to", dest="recipient",
+    pcomp.add_argument("--to", action=_OneReceiver, dest="recipient",
                        help="Recipient agent name (default: $AGENTTALK_PEER, "
                             "or the single other agent in the roster)")
     pcomp.add_argument("--to-request", dest="to_request",
@@ -21250,7 +21264,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Relay a SPONTANEOUS operator instruction to a managed lead-loop "
              "(fail-closed to the operator-facing liaison).")
     roc.add_argument("--from", dest="sender", help="Relaying liaison (default: resolved self).")
-    roc.add_argument("--to", dest="to",
+    roc.add_argument("--to", action=_OneReceiver, dest="to",
                      help="Target agent: an EXPLICIT --to may be ANY roster agent; --to is "
                           "INFERRED only when exactly one MANAGED lead-loop exists, else required.")
     roc.add_argument("--kind", choices=["question", "message"], default=None,
@@ -21272,7 +21286,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Hand a finished result's decision to a seat that waits for it, exactly once (or record that "
              "nothing is needed, or that the request is no longer in live history).")
     rrs.add_argument("--from", dest="sender", help="The lead handing over (default: resolved self).")
-    rrs.add_argument("--to", dest="to", required=True, help="The waiting seat.")
+    rrs.add_argument("--to", action=_OneReceiver, dest="to", required=True, help="The waiting seat.")
     rrs.add_argument("--result-id", dest="result_id",
                      help="Id of the finished result message (the owed-relay block names it).")
     rrs.add_argument("--request-id", dest="request_id", help="With --unresolved: the request id the seat declared.")
@@ -21640,7 +21654,7 @@ def build_parser() -> argparse.ArgumentParser:
     pesc.add_argument("--from", dest="sender",
                       help="Sender agent name (default: $AGENTTALK_SELF)")
     pesc.add_argument("--to",
-                      help="Explicit target override (default resolution: the "
+                      action=_OneReceiver, help="Explicit target override (default resolution: the "
                            "operator-facing liaison, else the single role=lead "
                            "agent as a fallback).")
     pesc.add_argument("--subject",
@@ -21742,7 +21756,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ppro.add_argument("--from", dest="sender",
                       help="Sender agent name (default: $AGENTTALK_SELF)")
-    ppro.add_argument("--to", dest="recipient",
+    ppro.add_argument("--to", action=_OneReceiver, dest="recipient",
                       help="Recipient agent name (default: $AGENTTALK_PEER, "
                            "or the single other agent in the roster)")
     ppro.add_argument("--subject", help="One-line summary")
@@ -21775,7 +21789,7 @@ def build_parser() -> argparse.ArgumentParser:
     ptask.add_argument("--from", dest="sender",
                        help="Sender agent name (default: $AGENTTALK_SELF) — "
                             "must resolve to the lead or liaison.")
-    ptask.add_argument("--to", dest="recipient",
+    ptask.add_argument("--to", action=_OneReceiver, dest="recipient",
                        help="Recipient agent name (default: $AGENTTALK_PEER, "
                             "or the single other agent in the roster)")
     ptask.add_argument("--subject", help="One-line summary")
@@ -22013,7 +22027,7 @@ def build_parser() -> argparse.ArgumentParser:
              "authorized (fail-closed). Target exactly one of --to/--to-group/--all.",
     )
     prel.add_argument("--from", dest="sender", help="Sender agent name (default: $AGENTTALK_SELF)")
-    prel.add_argument("--to", dest="recipient", help="Release ONE agent (point-to-point).")
+    prel.add_argument("--to", action=_OneReceiver, dest="recipient", help="Release ONE agent (point-to-point).")
     prel.add_argument("--to-group", dest="to_group", help="Release every member of this group.")
     prel.add_argument("--all", action="store_true", help="Release all other active agents.")
     rel_mode = prel.add_mutually_exclusive_group()
