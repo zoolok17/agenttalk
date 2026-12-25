@@ -3,6 +3,10 @@
 import json
 import contextlib
 import io
+import os
+import pathlib
+import sys
+from collections import Counter
 
 import pytest
 
@@ -30,6 +34,7 @@ def test_idless_rescind_only_blocks_its_requester(tmp_path, requester):
         _send(store)
     text = str(refusal.value).lower()
     assert path.name.lower() in text and 'new request id' in text and 'cancel' in text
+    assert 'check whether you meant to cancel the request' in text
     assert 'prune --invalid' not in text and 'damaged' not in text
     assert {p.name for p in store.messages_dir.glob('*.json')} == before
     assert _send(store, rid='new-number').meta['request_id'] == 'new-number'
@@ -122,22 +127,28 @@ def test_idless_rescind_replacement_can_be_sent_as_new_work(tmp_path):
             .meta['request_id']) == 'new-work'
 
 
-def test_question_answer_reads_changed_history_only_once_under_lock(tmp_path, monkeypatch):
+@pytest.mark.parametrize('changed', [False, True], ids=['unchanged', 'changed'])
+def test_question_answer_reads_history_once_during_whole_send(tmp_path, monkeypatch, changed):
     from agenttalk.store import Store
 
     store = _team(tmp_path)
     first = _send(store, 'question')
-    for index in range(5):
+    for index in range(60):
         store.send(sender='lead', recipient='alpha', body=str(index))
     names = {path.name for path in store.messages_dir.glob('*.json')}
-    changed = store.messages_dir / f'{first.id}.json'
+    assert len(names) == 61
+    changed_path = store.messages_dir / f'{first.id}.json'
     publication, open_file = Store._message_publication_lock, io.open
-    active, reads = False, []
+    path_open = pathlib.Path.open
+    active, injecting, reads, locked = False, False, [], []
 
     @contextlib.contextmanager
     def change_before_lock(self, **kwargs):
-        nonlocal active
-        changed.write_text(changed.read_text(encoding='utf-8') + ' ', encoding='utf-8')
+        nonlocal active, injecting
+        if changed:
+            injecting = True
+            changed_path.write_bytes(changed_path.read_bytes() + b' ')
+            injecting = False
         with publication(self, **kwargs):
             active = True
             try:
@@ -145,13 +156,61 @@ def test_question_answer_reads_changed_history_only_once_under_lock(tmp_path, mo
             finally:
                 active = False
 
+    def record(path, mode):
+        if not injecting and 'r' in mode and isinstance(path, (str, bytes, os.PathLike)):
+            path = pathlib.Path(os.fsdecode(path))
+            if path.parent == store.messages_dir and path.suffix == '.json':
+                reads.append(path.name)
+                if active:
+                    locked.append(path.name)
+
     def tracked_open(path, mode='r', *args, **kwargs):
-        if active and 'r' in mode and getattr(path, 'parent', None) == store.messages_dir:
-            reads.append(path.name)
+        record(path, mode)
         return open_file(path, mode, *args, **kwargs)
+
+    def tracked_path_open(path, mode='r', *args, **kwargs):
+        record(path, mode)
+        return path_open(path, mode, *args, **kwargs)
 
     monkeypatch.setattr(Store, '_message_publication_lock', change_before_lock)
     monkeypatch.setattr(io, 'open', tracked_open)
+    if sys.version_info < (3, 11):
+        monkeypatch.setattr(pathlib.Path, 'open', tracked_path_open)
     store.send(sender='alpha', recipient='lead', kind='message', body='answer',
                meta={'request_id': 'tk-first', 'in_reply_to': first.id})
-    assert len(reads) == len(names) and set(reads) == names
+    assert (len(reads), len(locked)) == (61 + int(changed), int(changed))
+    counts = Counter(reads)
+    assert counts == Counter({name: 1 + (changed and name == changed_path.name) for name in names})
+    assert locked == ([changed_path.name] if changed else [])
+
+
+@pytest.mark.parametrize('arrival', ['rescind', 'damaged'])
+def test_repeat_sees_new_history_between_snapshot_and_lock(tmp_path, monkeypatch, arrival):
+    from agenttalk.store import Store
+
+    store = _team(tmp_path)
+    _send(store)
+    publication, fired, arrived = Store._message_publication_lock, False, []
+
+    @contextlib.contextmanager
+    def inject_before_lock(self, **kwargs):
+        nonlocal fired
+        if not fired:
+            fired = True
+            message = _send(store, 'rescind' if arrival == 'rescind' else 'note', rid='tk-first')
+            arrived.append(message)
+            if arrival == 'damaged':
+                (store.messages_dir / f'{message.id}.json').write_text('{bad', encoding='utf-8')
+        with publication(self, **kwargs):
+            yield
+
+    monkeypatch.setattr(Store, '_message_publication_lock', inject_before_lock)
+    with pytest.raises(ValueError) as error:
+        _send(store)
+    assert fired and len(arrived) == 1
+    text = str(error.value).lower()
+    if arrival == 'rescind':
+        assert 'rescinded' in text
+    else:
+        assert arrived[0].id.lower() in text and 'prune --invalid' in text
+    assert len(list(store.messages_dir.glob('*.json'))) == 2

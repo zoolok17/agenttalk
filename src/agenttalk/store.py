@@ -1740,7 +1740,9 @@ def _damaged_advice(names, idless, *, warning=False, broadcast=False):
     invalid = " For damaged files, run agenttalk prune --invalid." if set(names) - idless else ""
     valid = ""
     if idless.intersection(names):
-        valid = " A valid rescind (cancellation) has no request id; ask its sender whether it cancels this request."
+        valid = " A valid rescind (cancellation) has no request id; "
+        valid += ("ask its sender whether it cancels this request." if warning else
+                  "check whether you meant to cancel the request.")
         if not warning:
             valid += " If not, use a new request id and omit supersedes."
     return f"{prefix}inspect message files {files}.{invalid}{valid}" + (" Then send it again." if not warning else "")
@@ -4758,7 +4760,6 @@ class Store:
                     allow_reserved_sender=_allow_reserved_sender,
                 )
                 refreshed = None
-                reply_history = None
                 if kind in OPENER_KINDS:
                     refreshed = self._hook_snapshot(prelock, prelock_fingerprints, None, strict=True)
                     opener_history = (
@@ -4795,7 +4796,9 @@ class Store:
                     if damaged:
                         damaged_warning = _damaged_advice(damaged, idless, warning=True)
                 elif meta.get("in_reply_to"):
-                    reply_history = self.valid_messages()
+                    refreshed = self._hook_snapshot(prelock, prelock_fingerprints, None, strict=True)
+                    reply_history = (refreshed[0] if refreshed is not None
+                                     else self._live_history(prelock, prelock_names, cfg))
                     anchor = next((m for m in reply_history if m.id == meta.get("in_reply_to")
                                    and m.kind in OPENER_KINDS), None)
                     if anchor is not None:
@@ -4893,8 +4896,7 @@ class Store:
                         raise PreparedMessageRefused(_damaged_advice(damaged, idless))
                 if refreshed is None:
                     try:
-                        refreshed = self._hook_snapshot(prelock, prelock_fingerprints, None,
-                                                        raw_scan=reply_history.raw_scan if reply_history else None)
+                        refreshed = self._hook_snapshot(prelock, prelock_fingerprints, None)
                     except UnicodeDecodeError:
                         raise
                     except (OSError, ValueError, RuntimeError):

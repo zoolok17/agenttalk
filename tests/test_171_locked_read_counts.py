@@ -27,7 +27,7 @@ from test_1069_tagged_reask import _team
         ("guard_gap", 15),  # planted read after guard acquisition, before publication
         # Known full-read paths: deliberate follow-up candidates.
         ("task_answer", 15),
-        ("question_answer", 15),
+        ("question_answer", 0),
         ("review_result", 15),
         ("task_broadcast", 15),
         ("review_broadcast", 15),
