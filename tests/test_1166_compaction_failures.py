@@ -184,6 +184,8 @@ def test_busy_lock_retries_each_interval_and_eventually_cleans(ready_store, monk
     assert "failed unexpectedly" not in err
     next_time = datetime.fromtimestamp(now + 3600, timezone.utc).strftime("%Y-%m-%d %H:%M")
     assert next_time in err
+    # the clean-up runs again only when an agent starts to wait, so the time is the earliest one, not a promise
+    assert err.count(f"not before {next_time}") == 2 and "next attempt" not in err
     assert store.read_compact_stamp() is not None
     assert any(store.compacted_dir.iterdir())
 

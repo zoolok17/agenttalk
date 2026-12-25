@@ -1894,7 +1894,8 @@ def _maybe_auto_compact(store: Store, *, now_epoch: float) -> None:
         except store_mod.LockContention:
             if claimed and _restart_compact_wait(stamp_path):
                 next_time = datetime.fromtimestamp(time.time() + float(cc["min_interval_seconds"]), timezone.utc)
-                detail = f"next attempt at {next_time:%Y-%m-%d %H:%M:%S} UTC"
+                # #1166: it runs only when an agent starts to wait, so this is the earliest time, not a promise
+                detail = f"it runs again when an agent waits, not before {next_time:%Y-%m-%d %H:%M:%S} UTC"
             else:
                 detail = "it may retry immediately"
             sys.stderr.write(f"agenttalk: automatic cleanup is busy; {detail}.\n")
