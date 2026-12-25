@@ -378,3 +378,63 @@ def test_the_messages_are_read_only_for_the_question_that_owns_the_number(tmp_pa
     reads.clear()
     obligations.refuse_second_answer(seat.store, "beta", "message", {**meta, "operation_nonce": "0" * 32}, messages)
     assert not reads
+
+
+def _with(args, flag, value):
+    return [*args[:args.index(flag) + 1], value, *args[args.index(flag) + 2:]]
+
+
+def _by_send(args, seat, *, to, kind, meta):
+    """The same thing typed with ``send``, under the first turn's number: agenttalk computes no checksum for it."""
+    typed = {"operation_nonce": args[args.index("--operation-nonce") + 1], "request_id": "q-1",
+             "in_reply_to": seat.question.id, **meta}
+    body = args[args.index("--file") + 1]
+    return ["send", "--from", "beta", "--to", to, "--kind", kind, "--file", body,
+            *(part for name, value in typed.items() for part in ("--meta", f"{name}={value}"))]
+
+
+# one row per thing agenttalk asks of a message before it counts it as the answer: the first turn's command is right
+# in everything but that one. ``None``: right in everything.
+# Also left out: an answer sent to somebody else than the asker, with everything else right. ``reply`` takes both the
+# receiver and "in reply to" from the message it answers, so no command can make the one wrong and keep the other.
+ANSWERS = {
+    "all right": None,
+    "request number": lambda args, seat: [*args, "--meta", "request_id=other-1"],
+    "not finished": lambda args, seat: [*args, "--kind", "task-response", "--meta", "status=accepted"],
+    "checksum": lambda args, seat: _by_send(args, seat, to="alpha", kind="message", meta={}),
+}
+ESCALATIONS = {
+    "all right": None,
+    "question's request number": lambda args, seat: _with(args, "--origin-request", "other-1"),
+    # Left out, no command can produce them: a note that names the question and lacks "roster_revision" (the list of
+    # who is in charge, stamped at publication), or goes to somebody not on that list. Both are refused before sending.
+    "checksum": lambda args, seat: _by_send(
+        args, seat, to="lead", kind="question",
+        meta={"origin_inbound_id": seat.question.id, "origin_request_id": "q-1",
+              **dict(part.split("=", 1) for part in args if part.startswith("expected_roster_revision="))}),
+}
+
+
+@pytest.mark.parametrize("escalation,wrong", [(False, name) for name in ANSWERS] + [(True, n) for n in ESCALATIONS])
+def test_only_what_agenttalk_counts_as_the_answer_refuses_a_later_one(tmp_path, monkeypatch, escalation, wrong):
+    verb = "escalate" if escalation else "reply"
+    seat = Seat(tmp_path, monkeypatch, escalation=escalation, late=(verb,), second=(verb,))
+    change = (ESCALATIONS if escalation else ANSWERS)[wrong]
+    command = seat.command
+
+    def altered(argv, verb, body):
+        if change is not None and body.endswith("first turn"):
+            args = list(argv[3:])
+            Path(args[args.index("--file") + 1]).write_text(body, encoding="utf-8")
+            args = change(args, seat)
+            return args, *_cli(seat.store.root, args)
+        return command(argv, verb, body)
+
+    seat.command = altered
+    seat.serve()
+    assert seat.late[0][0] == 0, seat.late[0][1]    # the old command really sent something
+    if change is None:
+        _assert_refused(seat, seat.second[0])
+    else:
+        assert seat.second[0][0] == 0, seat.second[0][1]
+    assert seat.question_state() == "finalized" and not seat.store.list_dead_letters()
