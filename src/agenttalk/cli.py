@@ -885,21 +885,21 @@ def _turn_journal_label(store: Store, agent: str, health: object) -> str | None:
         from . import turn_events as _te
         from . import wrapper_runtime as _wr
 
-        if not _te.journal_in_use(store.root):
-            return None
+        in_use = _te.journal_in_use(store.root)
         marker = store.read_health_raw(agent)
         mode = marker.get("mode") if isinstance(marker, dict) else None
         if not isinstance(mode, str):
             return None  # not a wrapped agent: nothing to say about its journal
         runtime = _wr.read_runtime(store.state_dir, agent)
         record = runtime.get("record") if runtime.get("status") == _wr.STATUS_VALID else None
-        return _te.status_label(
+        label = _te.status_label(
             store.root,
             agent,
             health_mode=mode,
             runtime_record=record,
             health_warnings=marker.get("warnings") if isinstance(marker.get("warnings"), list) else None,
         )
+        return label if in_use or label in ("off (start_failed)", "off (start_timeout)") else None
     except Exception:  # noqa: BLE001 - status never fails over an advisory label
         return None
 def _usage_limit_park_flag(view: object) -> str | None:
@@ -1139,6 +1139,11 @@ def _gather_status(store: Store) -> dict:
         + supervisor_warnings
         + _unreadable_capacity_warnings(unreadable_capacities)
     )
+    from .turn_events import turn_events_dir_problem
+
+    problem = turn_events_dir_problem()
+    if problem:
+        warnings.append(problem)
     for item in coordination_items:
         reason = item.get("reason") if isinstance(item, dict) else None
         if isinstance(reason, str) and reason and reason not in warnings:
@@ -16856,6 +16861,15 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
     # The optional turn journal: built here (no I/O), started just before the loop.
     journal = None
     if turn_events and one_shot_request_id is None:
+        from .turn_events import turn_events_dir_problem
+
+        problem = turn_events_dir_problem()
+        if problem:
+            try:
+                sys.stderr.write(f"agenttalk wrap: {problem}; turn journal is off\n")
+                sys.stderr.flush()
+            except (OSError, ValueError):
+                pass
         journal = _build_turn_journal(store, agent, lead_loop=lead_loop)
     try:
         drive = wrapper_run.make_drive(

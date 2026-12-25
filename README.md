@@ -1844,7 +1844,9 @@ the journal, and the journal adds no file reading and no logging to a turn.
 or by setting `AGENTTALK_TURN_EVENTS=1`. It applies to `--loop` and `--lead-loop`
 wrappers; there is no configuration-file setting. The files are kept in a
 per-user folder beside the wrapper logs (see "Where agenttalk keeps files"),
-one subfolder per agent; `AGENTTALK_TURN_EVENTS_DIR` moves the whole folder.
+one subfolder per agent; `AGENTTALK_TURN_EVENTS_DIR` moves the whole folder when
+set to an absolute folder. Any other value is reported and the journal is off;
+unset it to use the default again.
 
 **What is recorded.** One JSON line per record, in files that only grow:
 
@@ -1992,7 +1994,8 @@ outside it, in per-user folders. By default they are:
   only when it is switched on: `%LOCALAPPDATA%\agenttalk\turn-events\` on
   Windows, `$XDG_STATE_HOME/agenttalk/turn-events/` (default
   `~/.local/state`) elsewhere, one folder per project and one subfolder per
-  agent, unless `AGENTTALK_TURN_EVENTS_DIR` points elsewhere;
+  agent, unless `AGENTTALK_TURN_EVENTS_DIR` names another absolute folder (see
+  the turn-journal setting above);
 - **the managed gateway's secrets** (its API key and tokens), **its
   `install.json` and its spend ledger**, if you use the gateway:
   `agenttalk-ovh\` and `agenttalk-ovh-spend\` under `LOCALAPPDATA` when that
@@ -2002,7 +2005,8 @@ outside it, in per-user folders. By default they are:
 
 To move them: `AGENTTALK_HMAC_KEY_FILE` sets the signing key file,
 `AGENTTALK_RECOVERY_DIR` sets the backup folder,
-`AGENTTALK_TURN_EVENTS_DIR` sets the turn journal folder, and
+`AGENTTALK_TURN_EVENTS_DIR` sets an absolute turn journal folder (see the
+turn-journal setting above), and
 `agenttalk codex-config --config-path` uses a different Codex settings
 file.
 

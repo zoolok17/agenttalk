@@ -1644,8 +1644,8 @@ def _check_turn_journal(store) -> Check | None:
         from agenttalk import turn_events as _te
         from agenttalk import wrapper_runtime as _wr
 
-        if not _te.journal_in_use(store.root):
-            return None
+        problem = _te.turn_events_dir_problem()
+        in_use = _te.journal_in_use(store.root)
         labels: dict[str, str] = {}
         for agent in store.load_config().get("agents") or []:
             marker = store.read_health_raw(agent)
@@ -1661,19 +1661,24 @@ def _check_turn_journal(store) -> Check | None:
                 runtime_record=record,
                 health_warnings=marker.get("warnings") if isinstance(marker.get("warnings"), list) else None,
             )
-            if label != _te.LABEL_OFF or _te.newest_status(
-                _te.default_turn_events_root(store.root) / agent
+            if label in ("off (start_failed)", "off (start_timeout)") or (
+                in_use and (label != _te.LABEL_OFF or _te.newest_status(
+                    _te.default_turn_events_root(store.root) / agent
+                ))
             ):
                 labels[agent] = label
     except Exception as e:  # noqa: BLE001 - doctor never crashes
         return Check(name="turn_journal", status="warn",
                      details=f"could not read the turn journal status: {type(e).__name__}")
-    if not labels:
+    if not labels and not problem:
         return None
     worrying = {a: v for a, v in labels.items()
                 if v == _te.LABEL_NOT_RESPONDING or v in ("off (start_failed)", "off (start_timeout)")}
-    return Check(name="turn_journal", status="warn" if worrying else "ok",
-                 details="; ".join(f"{a}: {v}" for a, v in sorted(labels.items())),
+    details = "; ".join(f"{a}: {v}" for a, v in sorted(labels.items()))
+    if problem:
+        details = "; ".join(part for part in (problem, details) if part)
+    return Check(name="turn_journal", status="warn" if worrying or problem else "ok",
+                 details=details,
                  fix=("a journal that did not start means turns were not observed; "
                       "see `agenttalk status`, then restart the wrapper") if worrying else "",
                  data={"agents": labels})
