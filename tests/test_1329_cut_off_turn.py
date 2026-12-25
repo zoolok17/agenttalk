@@ -7,12 +7,15 @@ A turn that may have saved something keeps the old handling, and a failure #1260
 
 from __future__ import annotations
 
+import errno
+import json
 from copy import deepcopy
 from pathlib import Path
 
 import pytest
 
 from agenttalk import cli
+from agenttalk.store import Store
 from agenttalk.wrapper import loop, obligations, session, usage_park
 from agenttalk.wrapper import run as wrap_run
 from agenttalk.wrapper.obligations import DispatchRefused
@@ -197,3 +200,51 @@ def test_a_question_an_older_wrapper_left_blocked_is_freed_only_if_nothing_was_s
 
     freed = case in ("nothing saved", "started while stopped")
     assert (turns, answers()) == ((["initial", "recovery"], ["Proceed"]) if freed else (["initial"], []))
+
+
+def _left_blocked_and_held(tmp_path: Path, monkeypatch, *, owner: bool):
+    """Both faults on one agent: the question an older wrapper left blocked, and #1327's hold for a read position that
+    could not be saved, as this version writes it (it names beta) or as 0.108.0 did (it names nobody)."""
+    start, turns, answers = _stopped_during_a_failed_turn(tmp_path, send_failed=False, operator_question=False)
+    with monkeypatch.context() as older:
+        older.setattr(obligations.DetectionCommitGate, "nothing_saved", lambda self, permit: False)
+        gate = start("gen-1")
+    gate.reset_compliance_breaker(actor="beta", reason="repaired")
+    monkeypatch.setattr(obligations, "_process_liveness", lambda _: obligations.PROC_DEAD)
+    gate._record_disposition_block(reason=obligations.CURSOR_ACCOUNTING_UNAVAILABLE)
+    if not owner:
+        health = json.loads(gate.proof_health_path.read_text(encoding="utf-8"))
+        del health["agent"]
+        gate.proof_health_path.write_text(json.dumps(health), encoding="utf-8")
+    return start, turns, answers, gate.proof_health_path
+
+
+OWNERS = pytest.mark.parametrize("owner", [True, False], ids=["hold names the agent", "hold from 0.108.0"])
+
+
+@OWNERS
+def test_one_start_ends_the_hold_and_then_gives_the_stuck_question_its_turn(tmp_path, monkeypatch, owner):
+    start, turns, answers, hold = _left_blocked_and_held(tmp_path, monkeypatch, owner=owner)
+
+    start("gen-2")
+
+    assert not hold.exists() and turns == ["initial", "recovery"] and answers() == ["Proceed"]
+
+
+@OWNERS
+def test_while_the_hold_stays_the_stuck_question_stays_shown(tmp_path, monkeypatch, capsys, owner):
+    start, turns, answers, hold = _left_blocked_and_held(tmp_path, monkeypatch, owner=owner)
+
+    def full(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    with monkeypatch.context() as disk:
+        disk.setattr(Store, "set_cursor", full)
+        disk.setattr(obligations.DetectionCommitGate, "_write", full)    # nor can any note of it be written
+        start("gen-2")
+    capsys.readouterr()
+    assert cli.main(["--root", str(tmp_path), "attention"]) == 0
+
+    assert hold.exists() and turns == ["initial"] and "stuck_question" in capsys.readouterr().out
+    start("gen-3")
+    assert not hold.exists() and answers() == ["Proceed"]

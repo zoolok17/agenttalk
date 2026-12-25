@@ -3530,7 +3530,11 @@ class DetectionCommitGate:
 
     def _reopen_unsent(self, record: dict) -> None:
         """#1329: at a start, reopen a question an older wrapper blocked although none of its turns saved anything."""
-        if not self.path.exists():
+        health = None
+        with contextlib.suppress(OSError, ValueError):
+            health = json.loads(self.proof_health_path.read_text(encoding="utf-8"))
+        held = isinstance(health, dict) and health.get("disposition_block") is True and self._holds_me(health)
+        if held or not self.path.exists():    # #1327 lifts its hold first; a hold that stays keeps the card
             return
         with self.store._exclusive_lock(self.path.with_suffix(".lock"), timeout=10.0):
             ledger = self._load()
