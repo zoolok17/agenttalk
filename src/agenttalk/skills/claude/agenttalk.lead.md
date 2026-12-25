@@ -282,8 +282,16 @@ for those.
   `agenttalk status` for `incomplete fan-out` warnings after any
   broadcast.
 - **Store hygiene (0.15.0).** When `status`/`doctor` report INVALID
-  messages: `agenttalk prune --invalid --dry-run` lists them.
-  Run `agenttalk prune --invalid` only when the steps that `agenttalk doctor` shows tell you to; a damaged reset marker set aside too early brings old work back.
+  messages: `agenttalk prune --invalid --dry-run` lists them; repair or
+  restore the file first if possible. Otherwise follow the steps that
+  `agenttalk doctor` shows, and set files aside only when they say so:
+  if the project may have been moved or copied, stop and keep every
+  message. If not, the lead runs `agenttalk barrier bump --from <lead>`
+  first; if that fails, stop. If it worked, then `agenttalk prune --invalid`
+  quarantines; a damaged reset marker set aside too early brings old work
+  back. A damaged file may be a cancellation or barrier: re-ask only work
+  that is still wanted, under the new barrier, and check with
+  `--epoch --gates`.
   Quarantine is RECOVERABLE (restore = move the file back into messages/);
   never hand-delete message files.
 
