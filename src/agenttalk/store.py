@@ -9478,9 +9478,11 @@ class Store:
                         elif not invalid and data.get("intent_id") != p.stem:
                             invalid = True
                             parse_error = "intent_id does not match active filename"
+                except FileNotFoundError:
+                    continue
                 except OSError:
-                    sys.stderr.write(f"agenttalk supervise: request file {pc.line(str(p))} may be in use; "
-                                     "try again later.\n")
+                    sys.stderr.write(f"agenttalk supervise: request file {pc.line(str(p))} may be in use "
+                                     "by another program; agenttalk will try again on its next pass.\n")
                     continue
                 if invalid and self._quarantine_active_intent_locked(
                     p, reason=reason, quarantined_at=quarantined_at,

@@ -7,5 +7,4 @@
   aside as before. If agenttalk can never read a work order, for example because it has no permission to the file,
   the work order stays in the queue and the supervisor shows the warning again on every pass; the other work orders
   are carried out as usual. If the warning keeps coming back, check which program holds the file and whether
-  agenttalk may read it. Rarely, a work order that is finished and removed at the very moment agenttalk looks at it
-  gives one such warning; this is harmless and does not come back.
+  agenttalk may read it.

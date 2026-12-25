@@ -3,6 +3,7 @@
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -58,7 +59,8 @@ def test_real_handle_during_intent_scan(tmp_path, capsys, mode, share):
     moved = [p for p in sink.glob("*.json") if not p.name.endswith(".meta.json")]
     assert result["quarantined"] == 0 and exists_while_held and not moved
     if mode != "read":
-        assert "in use" in error and "try again later" in error
+        assert error == (f"agenttalk supervise: request file {path} may be in use by another program; "
+                         "agenttalk will try again on its next pass.\n")
         assert "damaged" not in error and "delete" not in error
         assert str(path) in error
     else:
@@ -69,3 +71,23 @@ def test_real_handle_during_intent_scan(tmp_path, capsys, mode, share):
     assert after["applied"] == 1 and again["applied"] == 0, (after, again, store.read_intent(rec["intent_id"]))
     assert [m.body for m in store.messages_for("worker")] == ["test intent"]
 
+
+
+def test_disappearing_intent_is_silent_and_not_moved(tmp_path, capsys, monkeypatch):
+    store = Store(tmp_path / "store")
+    store.init(["lead", "worker"])
+    rec = store.write_intent("send", {"target": "worker", "body": "test intent"})
+    path = store._intent_path(rec["intent_id"])
+    original_read = Path.read_bytes
+
+    def read_after_removal(self):
+        if self == path:
+            self.unlink()
+            raise FileNotFoundError("gone")
+        return original_read(self)
+
+    monkeypatch.setattr(Path, "read_bytes", read_after_removal)
+    assert store.quarantine_invalid_intents()["quarantined"] == 0
+    assert not path.exists()
+    assert not list((store.control_audit_dir / "intents-invalid").glob("*.json"))
+    assert capsys.readouterr().err == ""
