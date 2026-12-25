@@ -1502,6 +1502,28 @@ def classify_bus_execution(
     }
 
 
+def _note_bus_failure(failed: list, tool: object, bus: dict, exit_code: int | None, raw: object) -> dict | None:
+    """#1282: keep this turn's failed bus command lines and return the latest one still unsettled, or None.
+
+    The same sending line (send, reply, escalate), letter by letter, run again later in the turn with exit status 0
+    settles its earlier failures, whatever it holds (a variable, a file). A failed check is a safety answer and is never
+    settled; a setup hold (config_blocked) never comes here. Only a line that _is_one_agenttalk_call says is one single
+    command settles: PowerShell reports only how the last command of a line ended, so a refused first command could
+    hide behind a second one that worked, and a line it cannot judge (None) is treated the same way. A command given as
+    a list of parts is kept part by part: joined, a file named "a --to other" would read like another command. The list
+    lives only as long as the caller's turn: never saved or shown."""
+    line = tuple(str(part) for part in tool) if isinstance(tool, (list, tuple)) else _command_text(tool)
+    if bus["kind"] in (BUS_KIND_SEMANTIC_FAILURE, BUS_KIND_UNKNOWN_FAILURE):
+        failed.append((line, bus))
+    elif (
+        exit_code == 0
+        and _bus_command_verb(tool) in _REQUIRED_BUS_WRITE_VERBS
+        and _is_one_agenttalk_call(tool, raw) is True
+    ):
+        failed[:] = [(seen, failure) for seen, failure in failed if seen != line]
+    return failed[-1][1] if failed else None
+
+
 # Codex's WHOLE final error when a seat is out of allowance: a text that quotes it or adds to it is another error.
 # One branch per account type, as openai/codex 47deeeb15bb134bf1394be4a2964a23a5581622f builds them in
 # codex-rs/protocol/src/error.rs ("codex/" is an older address). Its `exec --json` error has no code or type to use.
@@ -3244,6 +3266,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                "produced_model_output": False, "result_num_turns": None,
                "lesson_exposure_error": None,
                "conversation_fold": _DispatchFold(_compaction_seen(session_state, persist, health_writer))}
+        failed_lines: list = []  # #1282: this turn's failed bus command lines, held only here
         runtime_started = False
 
         def _finish_runtime() -> None:
@@ -3362,16 +3385,13 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                         if bus["kind"] == BUS_KIND_CONFIG_BLOCKED:
                             sig["config_blocked"] = True
                             sig["config_blocked_text"] = bus["summary"]
-                        elif bus["kind"] in (
-                            BUS_KIND_SEMANTIC_FAILURE,
-                            BUS_KIND_UNKNOWN_FAILURE,
-                        ):
-                            sig["bus_failure"] = bus
-                            sig["bus_refusal"] = bus.get("refusal")
-                            if bus["kind"] == BUS_KIND_SEMANTIC_FAILURE:
-                                sig["bus_action_rejected"] = True
-                            else:
-                                sig["bus_action_infra"] = True
+                        else:
+                            sig["bus_failure"] = _note_bus_failure(
+                                failed_lines, ev.tool, bus, _bus_exit_code(ev.exit_code, ev.raw), ev.raw)
+                            sig["bus_refusal"] = (sig["bus_failure"] or {}).get("refusal")
+                            kinds = {failure["kind"] for _, failure in failed_lines}
+                            sig["bus_action_rejected"] = BUS_KIND_SEMANTIC_FAILURE in kinds
+                            sig["bus_action_infra"] = BUS_KIND_UNKNOWN_FAILURE in kinds
                         setup_failure = classify_setup_execution(
                             ev.tool, ev.text, ev.exit_code, ev.raw)
                         if setup_failure is not None:
@@ -3642,6 +3662,17 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
         if not sig["ok"]:  # a compaction in a failed dispatch still ends the old reading
             _session.record_dispatch(session_state, sig["conversation_fold"], finished=False)
         if not sig["ok"] and attempted_resume:
+            def _resume_bus_fields(summary: str) -> dict:
+                if cli != "codex":
+                    return {}
+                return {
+                    "bus_action_attempted": bool(sig.get("bus_action_attempted")),
+                    "bus_action_infra": bool(sig.get("bus_action_infra")),
+                    "bus_action_rejected": bool(sig.get("bus_action_rejected")),
+                    "bus_refusal": (sig.get("bus_refusal") if summary ==
+                                    (sig.get("bus_failure") or {}).get("summary") else None),
+                }
+
             try:
                 resume_failure_class, resume_summary = _classify(sig)
             except Exception:  # noqa: BLE001 - publish unknown before preserving failure
@@ -3669,6 +3700,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                     child_output_tail=sig.get("child_output_tail"),
                     interrupted=bool(sig.get("watchdog")),
                     interruption_kind="turn_watchdog" if sig.get("watchdog") else None,
+                    **_resume_bus_fields(resume_summary),
                 )
             count = _session.record_resume_attempt_result(
                 session_state,
@@ -3703,6 +3735,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                     # interruption fact must ride structurally, never be sniffed.
                     interrupted=bool(sig.get("watchdog")),
                     interruption_kind="turn_watchdog" if sig.get("watchdog") else None,
+                    **_resume_bus_fields("resume_unavailable; next attempt will start a fresh session"),
                 )
             shown_class = CLASS_AMBIGUOUS if attributable else resume_failure_class
             health_writer.failure(sig, shown_class)
@@ -3715,6 +3748,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                 child_output_tail=sig.get("child_output_tail"),
                 interrupted=bool(sig.get("watchdog")),
                 interruption_kind="turn_watchdog" if sig.get("watchdog") else None,
+                **_resume_bus_fields("" if attributable else resume_summary),
                 **_limit_fields(sig, shown_class),
             )
         if sig["ok"]:
@@ -3927,6 +3961,7 @@ def make_cadence_drive(store, agent: str, cli: str, session_state, base_argv: li
                "child_output_tail": None, "discarded_output_tail": None,
                "conversation_fold": _DispatchFold(_compaction_seen(session_state, persist, health_writer))}
         _capture_child_output, _finalize_child_output = _child_output_capture(sig)
+        failed_lines: list = []  # #1282: the same rule as a message turn
         nonlocal preflight_ok
         if preflight is not None and not preflight_ok:
             blocked = preflight()
@@ -3984,10 +4019,9 @@ def make_cadence_drive(store, agent: str, cli: str, session_state, base_argv: li
                         if bus["kind"] == BUS_KIND_CONFIG_BLOCKED:
                             sig["config_blocked"] = True
                             sig["config_blocked_text"] = bus["summary"]
-                        elif bus["kind"] in (
-                                BUS_KIND_SEMANTIC_FAILURE,
-                                BUS_KIND_UNKNOWN_FAILURE):
-                            sig["bus_failure"] = bus
+                        else:
+                            sig["bus_failure"] = _note_bus_failure(
+                                failed_lines, ev.tool, bus, _bus_exit_code(ev.exit_code, ev.raw), ev.raw)
                         setup_failure = classify_setup_execution(
                             ev.tool, ev.text, ev.exit_code, ev.raw)
                         if setup_failure is not None:
