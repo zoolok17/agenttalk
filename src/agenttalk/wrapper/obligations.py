@@ -3492,8 +3492,8 @@ class DetectionCommitGate:
 
     def admit_or_finalize(self, record: dict) -> Resolution:
         if record.get("id") not in self._seen:    # the first sight of a message since this program started
-            self._seen.add(record.get("id"))
             self._look_again(record)
+            self._seen.add(record.get("id"))    # only now: a busy lock must leave the next try looking
         observed_policy = self._current_policy()
         eligibility, detail, rid = self._eligibility(
             record,
@@ -5105,10 +5105,14 @@ class DetectionCommitGate:
         key = self._key_from(admission["key"])
         if not self.retry_bound_exhausted(key, category="operation_infra"):
             return    # only then can reopening never lead to another send
-        with contextlib.suppress(OSError):    # unreadable: the rule below says which path
+        try:
             for nonce, row in admission["reservations"].items():
                 if row.get("state") == "action_infra" and self._record_sent_copy(key.digest, nonce):
                     return    # answered; the normal path releases it
+        except LockContention:
+            raise             # a busy ledger says nothing about the answer: look again (it is an OSError too)
+        except OSError:
+            pass              # unreadable: the rule below says which path
         with self.store._exclusive_lock(self.path.with_suffix(".lock"), timeout=10.0):
             ledger = self._load()
             ledger["obligations"][key.digest].update(state="open", fence=self.fence)

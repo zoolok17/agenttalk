@@ -6,12 +6,13 @@ import contextlib
 import io
 import json
 import os
+import threading
 from pathlib import Path
 
 import pytest
 
 from agenttalk import cli
-from agenttalk.store import Store
+from agenttalk.store import LockContention, Store
 from agenttalk.wrapper import loop, obligations
 
 MOVED = [
@@ -468,3 +469,79 @@ def test_a_start_leaves_other_blocked_questions_alone(seat, change):
 
     assert seat.admission()["state"] == "blocked"
     assert obligations.delivery_failed_for(seat.store, "q-1", "alpha") is None
+
+
+@contextlib.contextmanager
+def held_elsewhere(store: Store, lock: Path, real_lock):
+    """Another holder takes the real lock, and keeps it until this block ends."""
+    held, done = threading.Event(), threading.Event()
+
+    def hold():
+        with real_lock(store, lock):
+            held.set()
+            done.wait(30)
+
+    thread = threading.Thread(target=hold)
+    thread.start()
+    try:
+        assert held.wait(10)
+        yield
+    finally:
+        done.set()
+        thread.join(10)
+
+
+def start_again_with_a_busy_ledger(seat: Seat, nth: int) -> list:
+    """A new start on which the ledger is busy once: at the ``nth`` time the second look asks for its lock."""
+    real_lock, real_look = Store._exclusive_lock, obligations.DetectionCommitGate._look_again
+    looking, asked, refused = [False], [0], []
+
+    def look(gate, record):
+        looking[0] = True
+        try:
+            return real_look(gate, record)
+        finally:
+            looking[0] = False
+
+    @contextlib.contextmanager
+    def lock(store, path, **kwargs):
+        if looking[0] and path.name == "ledger.lock":
+            asked[0] += 1
+            if asked[0] == nth:
+                try:
+                    with held_elsewhere(store, path, real_lock), real_lock(store, path, **{**kwargs, "timeout": 0.2}):
+                        pytest.fail("the held lock was not busy")
+                except LockContention:
+                    refused.append((seat.store.state_dir / "owed-action" / "ledger.json").read_bytes())
+                    raise
+        with real_lock(store, path, **kwargs):
+            yield
+
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(obligations.DetectionCommitGate, "_look_again", look)
+        patched.setattr(Store, "_exclusive_lock", lock)
+        start_again(seat)
+    return refused
+
+
+def test_a_busy_ledger_while_the_sent_copy_is_noted_reopens_nothing(seat):
+    block_for_good(seat, lambda seat: sent_then(seat, "archived/compacted", noted=False))
+
+    (ledger_then,) = start_again_with_a_busy_ledger(seat, nth=2)
+
+    assert b"OBLIGATION_REOPENED" not in ledger_then
+    assert b"OBLIGATION_REOPENED" not in (seat.store.state_dir / "owed-action" / "ledger.json").read_bytes()
+    assert obligations.delivery_failed_for(seat.store, "q-1", "alpha") is None
+    assert seat.admission()["terminal_state"] == "satisfied"    # the same start tried again
+
+
+@pytest.mark.parametrize("nth", [1, 2], ids=["reading-the-bound", "reopening"])
+def test_a_busy_ledger_elsewhere_in_the_look_is_looked_at_again_in_the_same_start(seat, nth):
+    block_for_good(seat)
+
+    (ledger_then,) = start_again_with_a_busy_ledger(seat, nth=nth)
+
+    assert b"OBLIGATION_REOPENED" not in ledger_then
+    assert seat.admission()["state"] == "delivery_failed"
+    notice = obligations.delivery_failed_for(seat.store, "q-1", "alpha")
+    assert notice["reason"] == "the answer was saved and never sent"
