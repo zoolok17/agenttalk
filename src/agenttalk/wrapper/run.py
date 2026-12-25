@@ -201,17 +201,15 @@ _AGENTTALK_ARGPARSE_RE = re.compile(
     r"(error:|invalid choice|unrecognized arguments)",
     re.IGNORECASE | re.DOTALL,
 )
-_AGENTTALK_VALIDATION_MARKERS = (
-    "unknown request id",
-    "no validated message carries that request_id",
-    "no validated message carries",
-    "recipient-domain",
-    "recipient domain",
-    "hmac",
-    "signing",
-    "retired-recipient",
-    "retired recipient",
-)
+# #1299: more refusals made before anything is written (the #1257 kinds below are handled there). Matched only as the
+# opening words of the output: exit status 2 and a word somewhere in the text also follow a failure AFTER the write.
+_CLI_REFUSED_BEFORE_WRITE = re.compile(
+    r"agenttalk reply: (?:--to-id \S+ not found: |no messages in |--kind task |--na |request \S+ was rescinded by )"
+    r"|agenttalk (?:reply|send|escalate): refusing - "
+    r"|agenttalk send: (?:--kind \S+ is not allowed |'[^'\n]*' is retired )"
+    r"|agenttalk escalate: (?:--origin-request and |invalid typed attention )"
+    r"|agenttalk: (?:no peer identity: |unknown kind |(?:task|review|proposal)-\w+ status(?: must |=))"
+    r"|usage: agenttalk \[-h\].*?\nagenttalk: error: unrecognized arguments: ", re.DOTALL)
 _AGENTTALK_CHECK_SAFETY_MARKERS = (
     "rescinded",
     "superseded",
@@ -1272,15 +1270,16 @@ def _bus_execution_failed(exit_status: object, raw_event: object) -> bool:
     return bool(status and status.casefold() in _FAILED_TOOL_STATUSES)
 
 
-def _semantic_bus_failure_subtype(verb: str, output: str, exit_code: int | None) -> str | None:
+def _semantic_bus_failure_subtype(verb: str, output: str, exit_code: int | None, alone: bool,
+                                  cli_code: int | None) -> str | None:
     low = output.lower()
     if verb in _CHECK_BUS_VERBS and exit_code in (3, 4):
         return "check_safety_result"
     if verb in _CHECK_BUS_VERBS and any(m in low for m in _AGENTTALK_CHECK_SAFETY_MARKERS):
         return "check_safety_result"
-    if _AGENTTALK_ARGPARSE_RE.search(output):
+    if alone and _AGENTTALK_ARGPARSE_RE.match(output.lstrip()):   # of two commands, the other one may have written
         return "argparse"
-    if any(m in low for m in _AGENTTALK_VALIDATION_MARKERS):
+    if alone and cli_code in (2, 3) and _CLI_REFUSED_BEFORE_WRITE.match(output.lstrip()):
         return "agenttalk_validation"
     return None
 
@@ -1358,10 +1357,7 @@ def _powershell_script(command: object) -> str | None:
     return None
 
 
-def _cli_refusal(verb: str, command: object, exit_code: int | None, output: str, event: object = None) -> dict | None:
-    one = _is_one_agenttalk_call(command, event)
-    refused = one is True and (exit_code == 2 or (exit_code == 1 and _powershell_script(command) is not None
-                                                  and _RECORDED_PS_PREFIX.match(command)))
+def _cli_refusal(verb: str, refused: bool, output: str) -> dict | None:
     kind = next((kind for kind, known in _CLI_REFUSALS if known.match(output.lstrip())), None)
     return {"command": verb, "kind": kind} if kind and refused else None
 
@@ -1375,7 +1371,8 @@ _RELAY_SETTLED = re.compile(
 
 
 _ONE_PS_CALL = re.compile(  # program, then each argument: word, $variable, quoted text or single-quoted here-string
-    r"""(?:agenttalk|(?:& (?:"\$env:AGENTTALK_PY"|"[A-Za-z]:[^"`$\r\n\u2018-\u201f]*[\\/]python\.exe"|"""
+    r"""(?:agenttalk|(?:& (?:"\$env:AGENTTALK_PY"|\$env:AGENTTALK_PY|\$\{env:AGENTTALK_PY\}|"""
+    r""""[A-Za-z]:[^"`$\r\n\u2018-\u201f]*[\\/]python\.exe"|"""
     r"""'[A-Za-z]:[^'\r\n\u2018-\u201f]*"""
     r"""[\\/]python\.exe')|(?:& )?[A-Za-z]:[\w.:\\/-]*[\\/]python\.exe) (?:-I )?-m agenttalk)(?:[ \t]+(?:"""
     r"""[\w.:=/\\-]+(?:\$\w+)?|\$(?:env:)?\w+|'(?:[^'\u2018-\u201b]|'')*'|"(?:(?!\$\()[^"`\u201c-\u201e])*"|"""
@@ -1383,12 +1380,16 @@ _ONE_PS_CALL = re.compile(  # program, then each argument: word, $variable, quot
 
 
 _POSIX_OPERATORS = ";&|<>()\n\r"
+# One trailing 2>&1 (also just before closing quotes) only joins the two outputs: no second command comes with it.
+_OUTPUT_JOIN = re.compile(r"""\s*2>&1(?=['"]*$)""")
 
 
 def _is_one_agenttalk_call(command: object, raw_event: object = None) -> bool | None:
     """Accept only command forms whose script proves a single call."""
     if isinstance(raw_event, dict) and raw_event.get("type") in ("user", "assistant", "stream_event"):
         return None
+    if isinstance(command, str):
+        command = _OUTPUT_JOIN.sub("", command)
     script = _powershell_script(command)
     if script is not None:
         return _ONE_PS_CALL.fullmatch(script.strip(" \t")) is not None
@@ -1442,9 +1443,12 @@ def classify_bus_execution(
     if not failed:
         return _bus_result(BUS_KIND_OK_OR_NO_SIGNAL, "no_failed_execution_signal", "")
     one = _is_one_agenttalk_call(command, raw_event)
-    if (verb == "relay operator-answer"
-            and one is True and (exit_code == 2 or (exit_code == 1 and _powershell_script(command) is not None
-                                                     and _RECORDED_PS_PREFIX.match(command)))
+    cli_code = exit_code
+    bare = _OUTPUT_JOIN.sub("", command) if isinstance(command, str) else command
+    # Codex on Windows passes on 1 for the CLI's 2 or 3; only its recorded form proves that.
+    if exit_code == 1 and one is True and _powershell_script(bare) is not None and _RECORDED_PS_PREFIX.match(bare):
+        cli_code = 2
+    if (verb == "relay operator-answer" and one is True and cli_code == 2
             and _RELAY_SETTLED.fullmatch(text.removesuffix("\n"))):
         return _bus_result(BUS_KIND_OK_OR_NO_SIGNAL, "operator_question_settled", "")
     runtime_blocked = _runtime_config_blocked_summary(text)
@@ -1472,7 +1476,7 @@ def classify_bus_execution(
         )
     if verb in _BEST_EFFORT_BUS_VERBS:
         return _bus_result(BUS_KIND_OK_OR_NO_SIGNAL, "best_effort", "")
-    semantic = _semantic_bus_failure_subtype(verb, text, exit_code)
+    semantic = _semantic_bus_failure_subtype(verb, text, exit_code, one is True, cli_code)
     if semantic is not None:
         return _bus_result(
             BUS_KIND_SEMANTIC_FAILURE,
@@ -1498,7 +1502,7 @@ def classify_bus_execution(
                 "output and retry with a corrected durable write"
             ),
         ),
-        "refusal": _cli_refusal(verb, command, exit_code, text, raw_event),
+        "refusal": _cli_refusal(verb, one is True and cli_code == 2, text),
     }
 
 
@@ -3439,14 +3443,14 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
         # rc/partial-stream signals are downstream noise. Carry it for _classify first.
         sig["watchdog"] = getattr(stream, "watchdog_result", None)
         _finalize_child_output()
-        sig["ok"] = (
+        sig["ended_normally"] = (
             sig["completed"]
             and not sig.get("watchdog")
             and not sig["terminal"]
             and not sig["config_blocked"]
-            and sig["bus_failure"] is None
             and sig["rc"] in (0, None)
         )
+        sig["ok"] = sig["ended_normally"] and sig["bus_failure"] is None
         _finish_runtime()
         return sig
 
@@ -3514,6 +3518,18 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
         # This proof is read from Claude's own stream, so it names Claude (never an agent name).
         return {"limit_fact": _usage_park.FACT_USAGE_LIMIT, "limit_window": fact["window"],
                 "limit_reset_epoch": fact["reset_epoch"], "limit_provider": _usage_park.PROVIDER_CLAUDE}
+
+    def _turn_facts(sig: dict, summary: str) -> dict:
+        """#1285: what EVERY failed turn saw of the bus."""
+        broke = not sig.get("ended_normally")
+        # #1257: a refusal counts only when it is what failed the turn, and nothing else broke it (a reply may follow)
+        ours = not broke and summary == (sig.get("bus_failure") or {}).get("summary")
+        return {
+            "bus_action_attempted": bool(sig.get("bus_action_attempted")),
+            "bus_action_infra": bool(sig.get("bus_action_infra")),
+            "bus_action_rejected": bool(sig.get("bus_action_rejected")),
+            "bus_refusal": sig.get("bus_refusal") if ours else None,
+        }
 
     def _finish_watchdog_recovery(sig: dict) -> None:
         if not sig.get("watchdog"):
@@ -3669,6 +3685,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                     child_output_tail=sig.get("child_output_tail"),
                     interrupted=bool(sig.get("watchdog")),
                     interruption_kind="turn_watchdog" if sig.get("watchdog") else None,
+                    **_turn_facts(sig, resume_summary),
                 )
             count = _session.record_resume_attempt_result(
                 session_state,
@@ -3703,6 +3720,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                     # interruption fact must ride structurally, never be sniffed.
                     interrupted=bool(sig.get("watchdog")),
                     interruption_kind="turn_watchdog" if sig.get("watchdog") else None,
+                    **_turn_facts(sig, "resume_unavailable; next attempt will start a fresh session"),
                 )
             shown_class = CLASS_AMBIGUOUS if attributable else resume_failure_class
             health_writer.failure(sig, shown_class)
@@ -3715,6 +3733,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                 child_output_tail=sig.get("child_output_tail"),
                 interrupted=bool(sig.get("watchdog")),
                 interruption_kind="turn_watchdog" if sig.get("watchdog") else None,
+                **_turn_facts(sig, "" if attributable else resume_summary),
                 **_limit_fields(sig, shown_class),
             )
         if sig["ok"]:
@@ -3793,15 +3812,10 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
         _finish_watchdog_recovery(sig)
         return DriveOutcome(ok=False, failure_class=failure_class, summary=summary,
                             child_output_tail=sig.get("child_output_tail"),
-                            bus_action_attempted=bool(sig.get("bus_action_attempted")),
-                            bus_action_infra=bool(sig.get("bus_action_infra")),
-                            bus_action_rejected=bool(sig.get("bus_action_rejected")),
                             interrupted=bool(sig.get("watchdog")),
                             interruption_kind=("turn_watchdog"
                                                if sig.get("watchdog") else None),
-                            # #1257: only when this bus failure is what failed the turn
-                            bus_refusal=(sig.get("bus_refusal")
-                                         if summary == (sig.get("bus_failure") or {}).get("summary") else None),
+                            **_turn_facts(sig, summary),
                             **_limit_fields(sig, failure_class))
 
     return drive

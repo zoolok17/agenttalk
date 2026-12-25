@@ -8,6 +8,7 @@ head unless replay proves its delivery assignment terminal.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
@@ -4876,11 +4877,9 @@ class DetectionCommitGate:
         action_infra: bool = False,
         refused: dict | None = None,
     ) -> bool:
-        """Record one turn's result. True only for a bus write this turn really attempted and that was refused
-        (``refused``: its verb and kind) with nothing saved under this turn's operation number (#1257): there is no
-        operation to retry and nothing that can have landed under that number, so the turn is an ordinary failed turn,
-        and the verb and kind are kept for the next turn's prompt. Any other infrastructure failure keeps the
-        captured-operation handling."""
+        """Record one turn's result. True when a refused bus write (``refused``: its verb and kind) saved nothing under
+        this turn's operation number: there is no operation to retry, and the verb and kind are kept for the next
+        turn's prompt (#1257)."""
         pre_write = False
         with self.store._exclusive_lock(self.path.with_suffix(".lock"), timeout=10.0):
             ledger = self._load()
@@ -4941,9 +4940,9 @@ class DetectionCommitGate:
         the same reservation is used again: the paid count stays, no new reservation is made, the draft is kept. Only an
         unused turn of this wrapper: the caller saw no answer in the message log, nothing is saved under the operation
         number (so nothing of the draft was captured), and no recognised send was attempted (Claude's adapter cannot
-        tell, #1267). Work done in the turn before the limit can repeat after the wait."""
-        if action_attempted:
-            return False
+        tell, #1267). #1285: a last paid turn that did send is set back too, ONCE per question, so the allowance does
+        not fail it at once; that message may then go out again. Work done in the turn before the limit can repeat after
+        the wait."""
         with self.store._exclusive_lock(self.path.with_suffix(".lock"), timeout=10.0):
             ledger = self._load()
             admission = ledger["obligations"].get(permit.key_digest)
@@ -4956,6 +4955,11 @@ class DetectionCommitGate:
                 or not self._nothing_saved_under(permit.nonce)
             ):
                 return False
+            if action_attempted:
+                if (int(admission.get("paid_dispatches_total", 0)) < MAX_PAID_DISPATCHES_TOTAL
+                        or admission.get("extra_turn_after_send")):
+                    return False
+                admission["extra_turn_after_send"] = True
             row["state"] = "reserved"
             for name in ("dispatch_started_at", "dispatch_fence", "dispatch_owner_pid", "operation_intent"):
                 row.pop(name, None)
@@ -5050,11 +5054,16 @@ class DetectionCommitGate:
             self._append(ledger, "CAPTURED_OPERATION_LANDED", key_digest=permit.key_digest)
             self._write(ledger)
 
-    @staticmethod
-    def cleanup_permit(permit: DispatchPermit) -> None:
+    def cleanup_permit(self, permit: DispatchPermit) -> None:
+        """#1307: the report file goes only when the answer went out. Without proof of that, it stays."""
         try:
-            permit.draft_path.unlink(missing_ok=True)
-        except OSError:
+            admission = self._load(create=False)["obligations"].get(permit.key_digest)
+            state = admission.get("terminal_state") if isinstance(admission, dict) else None
+            late = state == ResolverState.BROADCAST_POLICY_SATISFIED.value and (    # a group member's late answer
+                self.store.read_operation_intent(self.agent, permit.nonce) or {}).get("state") == "published"
+            if state == ResolverState.SATISFIED.value or late:
+                permit.draft_path.unlink(missing_ok=True)
+        except Exception:  # noqa: BLE001, S110 - a damaged record keeps the file; tidying never stops a turn  # nosec B110
             pass
 
     def retry_captured_operation(self, permit: DispatchPermit, record: dict) -> bool:
@@ -8015,6 +8024,16 @@ class DetectionCommitGate:
         failures = current_failures
         if not failures:
             return None
+        # #1307: name the report files of every try that are still there and not empty, never their text.
+        kept: list[str] = []
+        for row in failures:
+            with contextlib.suppress(Exception):    # a damaged record is not named, and `wait` goes on
+                for tried in ledger["obligations"][row.get("key_digest")]["reservations"].values():
+                    with contextlib.suppress(Exception):    # the same for one try, also a file gone while we look
+                        path = tried["draft_path"]
+                        if isinstance(path, str) and os.path.isfile(path) and os.stat(path).st_size:
+                            kept.append(path)    # a number would be read as an open file, not as a path
+        failures = [dict(row, kept_reports=kept) if row.get("state") == "delivery_failed" else row for row in failures]
         admissions: list[tuple[ObligationKey, dict]] = []
         for admission in ledger["obligations"].values():
             if not isinstance(admission, dict):

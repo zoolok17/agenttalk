@@ -481,6 +481,10 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
         else:
             out.append("No ready command is shown because the shell or path is not safely known.")
         out.append("")
+    if record.get("earlier_draft"):
+        out += ["== EARLIER DRAFT ==", "A draft from an earlier try at this message was kept and not sent from its "
+                "file. It may be half written: read it before you use any of it.",
+                f"Draft: {pc.line(str(record['earlier_draft']))}", ""]
     owed = record.get("owed_action")
     if isinstance(owed, dict):
         out += [
