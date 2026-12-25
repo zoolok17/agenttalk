@@ -2742,38 +2742,6 @@ def _validate_response_status_with_guidance(kind, meta, *, messages=None, anchor
         ) from None
 
 
-def _allowed_values(args: argparse.Namespace, sender: str, kind: str, meta: dict) -> str:
-    """For a --meta status or release_blocker value that is not allowed: the allowed values, and the same reply with
-    each when every word reads the same in bash and PowerShell; else only the values. No new spelling is accepted."""
-    from agenttalk.wrapper.prompt import quote_reply_argument as quote
-
-    allowed = {"status": gate_mod.RESPONSE_STATUS_ENUMS.get(kind),
-               "release_blocker": gate_mod.VALID_RELEASE_BLOCKERS if kind == "review-result" else None}
-    key = next((k for k, ok in allowed.items() if ok and k in meta and str(meta[k]).strip() not in ok), None)
-    if key is None:
-        return ""
-    *rest, last = values = sorted(allowed[key])
-    said = f"\n{key} takes {', '.join(rest)} or {last}; nothing was sent."
-    target = ["--to-id", args.to_id] if args.to_id else ["--to-request", args.to_request]
-    body = ["--file", args.file] if args.file else ["-m", args.message]
-
-    def shown(word):  # as it is when plain in both shells, quoted when the quoting reads the same in both, else None
-        plain = isinstance(word, str) and re.fullmatch(r"[\w./:=+-]+", word, re.ASCII)
-        return word if plain else quote(word, "bash") if quote(word, "bash") == quote(word, "powershell") else None
-
-    def words(value):  # the same reply, with ``value`` in place of the refused one
-        metas = [x for item in args.meta or [] for x in ("--meta", f"{key}={value}" if item.split("=", 1)[0].strip()
-                                                         == key else item)]
-        return [shown(w) for w in ["--from", sender, *target, "--kind", kind, *metas, *body]]
-
-    lines = [words(v) for v in values]  # below: not ready if the value was not given by --meta, or a word is unsafe
-    if f"{key}={last}" not in lines[-1] or None in lines[0] or any(getattr(args, a, None) for a in (
-            "subject", "na", "operation_nonce", "await_reply", "allow_empty")):
-        return f"{said} Send it again with --meta {key}= and one of them."
-    return f"{said} The same reply with each, ready to copy:" + "".join(
-        "\n  agenttalk reply " + " ".join(line) for line in lines)
-
-
 def _review_request_hint() -> str:
     from agenttalk import work_tags
 
@@ -15191,12 +15159,8 @@ def cmd_reply(args: argparse.Namespace) -> int:
         rid = pc.meta_text(meta["request_id"]) if "request_id" in meta else "(none)"
         print(f"(dry-run) reply {sender} -> {anchor.sender}  thread={rid}  kind={kind}; nothing sent.")
         return 0
-    try:
-        _validate_response_status_with_guidance(kind, meta, messages=messages, anchor=anchor, sender=sender)
-        gate_mod.validate_review_result_evidence(kind, meta)
-    except ValueError as exc:  # a review request needs another kind of answer, which its own hint already names
-        fixed = "" if _review_request_hint() in str(exc) else _allowed_values(args, sender, kind, meta)
-        raise ValueError(f"{exc}{fixed}") from None
+    _validate_response_status_with_guidance(kind, meta, messages=messages, anchor=anchor, sender=sender)
+    gate_mod.validate_review_result_evidence(kind, meta)
     try:
         if operation_nonce is not None:
             msg, published = store.send_operation(
