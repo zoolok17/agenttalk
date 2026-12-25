@@ -698,12 +698,17 @@ _ANSWER_KINDS = ("message", "note", "review-result", "proposal-response", "task-
 
 def stuck_questions(ledger: dict, store) -> list[dict]:
     """#1314: the questions an agent is stopped at: blocked, never ended, and not yet passed by its read position."""
+    def position(agent):
+        try:
+            return store.cursor(agent)
+        except UnicodeError:    # a damaged file is "not passed": its card shows, and no other card is lost
+            return ""
     return [{"agent": row["key"]["responder"], "request_id": row["key"]["correlation_id"],
              "requester": row["key"]["requester"], "reason": str(row.get("blocked_reason")),
              "inbound_id": row["key"]["inbound_id"]}    # the question's own message: one per question, never changed
             for row in ledger["obligations"].values()
             if isinstance(row, dict) and row.get("state") == "blocked" and not row.get("terminal_state")
-            and store.cursor(row["key"]["responder"]) < row["key"]["inbound_id"]]    # a run without the gate passes it
+            and position(row["key"]["responder"]) < row["key"]["inbound_id"]]    # a run without the gate passes it
 
 
 def read_stuck_questions(store) -> list[dict]:

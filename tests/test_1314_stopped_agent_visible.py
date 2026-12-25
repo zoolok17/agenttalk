@@ -255,3 +255,26 @@ def test_the_card_goes_once_the_agent_has_moved_past_the_question(seat, capsys, 
     seat.start(lambda seat: pytest.fail("the model was called for a question already handled"))
     assert cards(seat) == []
     assert [message.id for message in seat.store.valid_messages()] == before
+
+
+def test_one_damaged_position_file_hides_no_card(seat, capsys, monkeypatch):
+    block(seat)
+    real = obligations.DetectionCommitGate._load
+
+    def with_a_second_stopped_agent(gate, *args, **kwargs):
+        ledger = real(gate, *args, **kwargs)
+        (row,) = ledger["obligations"].values()
+        key = {**row["key"], "responder": "alpha", "requester": "lead", "correlation_id": "q-2"}
+        ledger["obligations"]["second"] = {**row, "key": key}
+        return ledger
+
+    monkeypatch.setattr(obligations.DetectionCommitGate, "_load", with_a_second_stopped_agent)
+    commands = (["doctor"], ["commit-gate", "--for", "alpha", "status"], ["commit-gate", "--for", "beta", "status"])
+    before = [run_cli(seat.root, command) for command in commands]
+
+    (seat.store.state_dir / "beta.cursor").write_bytes(b"\xff\xfe not text")
+
+    assert sorted(card["title"] for card in cards(seat)) == [
+        "alpha is stopped at question q-2 from lead", "beta is stopped at question q-1 from alpha"]
+    assert [run_cli(seat.root, command) for command in commands] == before
+    assert "stopped at question q-1" in output(seat, capsys, "doctor")
