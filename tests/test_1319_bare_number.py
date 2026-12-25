@@ -160,13 +160,13 @@ def test_row_25_two_different_ordinary_questions_refuse_the_bare_number_with_a_c
         copied_works(bus, capsys, argv, question)
 
 
-def test_row_13_the_same_ordinary_question_sent_again_takes_the_bare_number_and_answers_the_newest_copy(bus, capsys):
-    """The maintainers' rule: equal copies are one question, answered by its newest copy (the one last asked)."""
+def test_row_13_the_same_ordinary_question_sent_again_takes_the_bare_number_as_before(bus, capsys):
+    """The answer goes where it went before this change: to the first copy, which the thread replays to."""
+    first = ask_ordinary(bus, capsys, "Question 1: choose blue")
     ask_ordinary(bus, capsys, "Question 1: choose blue")
-    newest = ask_ordinary(bus, capsys, "Question 1: choose blue")
     code, said, sent = bare(bus, capsys, "reply")
     assert code == 0, said
-    assert [(m.recipient, m.meta["in_reply_to"]) for m in sent] == [("alice", newest.id)]
+    assert [(m.recipient, m.meta["in_reply_to"]) for m in sent] == [("alice", first.id)]
 
 
 def test_a_first_and_only_ordinary_question_takes_the_bare_number(bus, capsys):

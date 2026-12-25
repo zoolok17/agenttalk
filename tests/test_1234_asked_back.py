@@ -92,7 +92,6 @@ ONE_ASKER = [
     ("d g re", "d", 0, "d", ["d"], G_DONE, G_OPEN, [], False, True, G_DONE),
     ("d g re", "g", 0, "g", ["d"], G_DONE, G_OPEN, [], False, True, G_DONE),
     ("d g re", "re", 0, "re", ["d"], G_DONE, G_OPEN, [], False, True, G_DONE),
-    ("d g re", "number", 0, "d", ["d"], G_DONE, G_OPEN, [], False, True, G_DONE),
 ]
 
 
@@ -140,6 +139,23 @@ def test_one_asker_histories_behave_as_before(
         assert run(store, "reply", "--from", "carol", "--to-id", sent["gc"], "-m", "carol answer", "--quiet") == 0
     assert (RID in threads.terminal_responses(store.valid_messages(), "alice")) is result_all
     assert kinds(store, "alice") == alice_all
+
+
+def test_two_direct_questions_beside_a_group_one_refuse_the_bare_number(tmp_path, capsys):
+    """Row "d g re" by number: d and re are two different direct questions of Alice, so since #1319 the number alone is
+    refused, nothing is sent, and the refusal names each one (on ca4806f8 the answer went to d)."""
+    store = Store(tmp_path)
+    store.init(["alice", "bob", "carol"])
+    d = ask(store, "alice", "bob", "d")
+    ask(store, "alice", "bob", "group", broadcast_id="b-1")
+    ask(store, "alice", "carol", "group", broadcast_id="b-1")
+    re = ask(store, "alice", "bob", "re")
+    count = len(store.valid_messages())
+    capsys.readouterr()
+    assert run(store, "reply", "--from", "bob", "--to-request", RID, "-m", "answer", "--quiet") == 2
+    said = capsys.readouterr().err
+    assert len(store.valid_messages()) == count
+    assert f"agenttalk reply --to-id {d.id}\n" in said and f"agenttalk reply --to-id {re.id}" in said
 
 
 # --- the operator's card: an answer that reaches the question through a clarification clears it ----------------------
