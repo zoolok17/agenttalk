@@ -1332,7 +1332,7 @@ _CLI_REFUSALS = (
     ("empty_body", re.compile(r"agenttalk (?:reply|send|escalate): empty body \(use -m TEXT")),
     ("malformed_meta", re.compile(r"agenttalk: --meta expects key=value, got ")),
     ("operator_question_unnamed", re.compile(
-        r"agenttalk reply: --to-request .+?: \d+ operator questions are open under this number, so name the one ")),
+        r"agenttalk reply: --to-request .+?: \d+ (?:operator )?questions are open under this number, so name ")),
     ("several_waiting", re.compile(r"agenttalk reply: --to-request .+?: \d+ agents wait for your answer under ")),
     ("several_askers", re.compile(r"agenttalk reply: --to-request .+?: \d+ agents asked the operator under ")),
     ("no_typed_work", re.compile(r"agenttalk reply: --to-request .+?: no \S+ under that request_id was sent to ")),

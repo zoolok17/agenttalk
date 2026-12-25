@@ -1,8 +1,9 @@
-"""#1319 and #1320: an answer by the request number alone, while two operator questions are open under it.
+"""#1319 and #1320: an answer by the request number alone, while one agent has two questions open under it.
 
 ``relay operator-answer`` refuses it through the same check as ``reply`` and prints a complete command per question.
-A single open question still takes the bare number. Every command that a refusal of ``reply`` or ``relay`` prints can
-be copied as it stands: no full stop right after an id.
+A single open question still takes the bare number, and so does an ordinary question sent again with the same subject
+and text; two copies of an operator question stay two questions. Every command that a refusal of ``reply`` or
+``relay`` prints can be copied as it stands: no full stop right after an id.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ import shlex
 import pytest
 
 from agenttalk import cli
+from agenttalk.wrapper import run as run_mod
 from agenttalk.store import Store
 
 RID = "esc-1319"
@@ -127,3 +129,79 @@ def test_the_typed_answer_refusal_prints_a_command_to_copy(bus, capsys):
     assert not STOP_AFTER_VALUE.search(said)
     (argv,) = printed(said, "reply")
     copied_works(bus, capsys, argv, question)
+
+
+# Item b (the maintainers' choice): ordinary questions of one agent that are equal in subject and text count as one
+
+
+def ask_ordinary(bus, capsys, text, subject=None):
+    extra = ["--subject", subject] if subject else []
+    code, said = run(bus, capsys, "send", "--from", "alice", "--to", "liaison", "--kind", "question",
+                     "--meta", f"request_id={RID}", *extra, "-m", text, "--quiet")  # fmt: skip
+    assert code == 0, said
+    return bus.valid_messages()[-1]
+
+
+def test_row_25_two_different_ordinary_questions_refuse_the_bare_number_with_a_command_for_each(bus, capsys):
+    first = ask_ordinary(bus, capsys, "Question 1: choose blue")
+    second = ask_ordinary(bus, capsys, "Question 2: choose red")
+    code, said, sent = bare(bus, capsys, "reply")
+    assert (code, sent) == (2, [])
+    assert "2 questions are open under this number" in said and "operator" not in said
+    assert [kind for kind, known in run_mod._CLI_REFUSALS if known.match(said)] == ["operator_question_unnamed"]
+    assert not STOP_AFTER_VALUE.search(said)
+    commands = printed(said, "reply")
+    assert [argv[argv.index("--to-id") + 1] for argv in commands] == [first.id, second.id]
+    for argv, question in zip(commands, (first, second), strict=True):
+        copied_works(bus, capsys, argv, question)
+
+
+def test_row_13_the_same_ordinary_question_sent_again_takes_the_bare_number_as_before(bus, capsys):
+    """The answer goes where it went before this change: to the first copy, which the thread replays to."""
+    first = ask_ordinary(bus, capsys, "Question 1: choose blue")
+    ask_ordinary(bus, capsys, "Question 1: choose blue")
+    code, said, sent = bare(bus, capsys, "reply")
+    assert code == 0, said
+    assert [(m.recipient, m.meta["in_reply_to"]) for m in sent] == [("alice", first.id)]
+
+
+def test_a_repeat_that_differs_only_in_its_subject_is_a_second_question(bus, capsys):
+    first = ask_ordinary(bus, capsys, "Choose a colour", subject="Front door")
+    second = ask_ordinary(bus, capsys, "Choose a colour", subject="Back door")
+    code, said, sent = bare(bus, capsys, "reply")
+    assert (code, sent) == (2, []) and "2 questions are open" in said
+    assert [argv[argv.index("--to-id") + 1] for argv in printed(said, "reply")] == [first.id, second.id]
+
+
+def test_a_repeat_and_a_different_question_name_one_command_each(bus, capsys):
+    ask_ordinary(bus, capsys, "Question 1: choose blue")
+    again = ask_ordinary(bus, capsys, "Question 1: choose blue")
+    other = ask_ordinary(bus, capsys, "Question 2: choose red")
+    code, said, sent = bare(bus, capsys, "reply")
+    assert (code, sent) == (2, []) and "2 questions are open" in said
+    commands = printed(said, "reply")
+    assert [argv[argv.index("--to-id") + 1] for argv in commands] == [again.id, other.id]
+    for argv, question in zip(commands, (again, other), strict=True):
+        copied_works(bus, capsys, argv, question)
+
+
+def test_a_group_question_beside_a_direct_one_is_not_a_second_question_here(bus, capsys):
+    """Group questions are left for later in #1319: the bare number still reaches the asker, as before."""
+    first = ask_ordinary(bus, capsys, "Question 1: choose blue")
+    code, said = run(bus, capsys, "broadcast", "--from", "alice", "--all", "--kind", "question",
+                     "--meta", f"request_id={RID}", "-m", "Question 2: choose red", "--quiet")  # fmt: skip
+    assert code == 0, said
+    code, said, sent = bare(bus, capsys, "reply")
+    assert code == 0, said
+    assert [(m.recipient, m.meta["in_reply_to"]) for m in sent] == [("alice", first.id)]
+
+
+@pytest.mark.parametrize("command", ["relay", "reply"])
+def test_row_19_the_same_operator_question_sent_again_stays_refused(bus, capsys, command):
+    """Each copy has its own card on the dashboard: a bare answer would leave one of them behind."""
+    first = ask(bus, capsys, "alice", "Question 1: choose blue")
+    again = ask(bus, capsys, "alice", "Question 1: choose blue")
+    code, said, sent = bare(bus, capsys, command)
+    assert (code, sent) == (2, []) and "2 operator questions are open" in said
+    commands = printed(said, "relay operator-answer" if command == "relay" else "reply")
+    assert [argv[argv.index("--to-id") + 1] for argv in commands] == [first.id, again.id]

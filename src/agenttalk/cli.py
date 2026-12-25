@@ -14900,14 +14900,17 @@ def cmd_codex_config(args: argparse.Namespace) -> int:
 
 
 def _unnamed_question(history: list[Message], sender: str, rid: str, asker: str, anchor, command: str) -> str | None:
-    """Refuse a bare ``rid`` while ``asker`` has 2+ operator questions open (``anchor`` among them); else None."""
-    group = [m for m in history if (m.meta or {}).get("request_id") == rid]
-    owed = [q.id for q in th._open_operator_questions(th.asker_part(group, asker), sender)]
-    if len(owed) < 2 or anchor not in (None, *owed):
+    """Refuse a bare ``rid`` while ``asker`` has 2+ operator questions open (``anchor`` among them), or for a reply
+    (an ``anchor``) 2+ direct ordinary questions, equal subject and text counting as one (#1319); else None."""
+    part = th.asker_part([m for m in history if (m.meta or {}).get("request_id") == rid], asker)
+    owed = [q.id for q in th._open_operator_questions(part, sender)]
+    asked = owed or anchor and list({(q.subject, q.body): q.id for q in th._open_operator_questions(
+        part, sender, marked=False) if q.kind == "question" and not (q.meta or {}).get("broadcast_id")}.values()) or []
+    if len(asked) < 2 or owed and anchor not in (None, *owed):
         return None
-    return (f"--to-request {pc.meta_text(rid)}: {len(owed)} operator questions are open under this number, so name "
-            "the one you answer, in place of the number alone:" + "".join(
-                f"\n  {pc.cmd(command, m=q, **({'r': rid} if '{r}' in command else {}))}" for q in owed))
+    return (f"--to-request {pc.meta_text(rid)}: {len(asked)} {'operator questions' if owed else 'questions'} are open "
+            "under this number, so name the one you answer, in place of the number alone:" + "".join(
+                f"\n  {pc.cmd(command, m=q, **({'r': rid} if '{r}' in command else {}))}" for q in asked))
 
 
 def _resolve_reply_anchor(

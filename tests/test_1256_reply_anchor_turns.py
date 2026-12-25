@@ -295,8 +295,9 @@ def test_the_wrapper_knows_every_refusal_of_a_reply_by_number() -> None:
     def text(node: ast.expr) -> str:
         if isinstance(node, ast.Constant):
             return str(node.value)
-        if isinstance(node, ast.JoinedStr):
-            return "".join(text(part) if isinstance(part, ast.Constant) else "2" for part in node.values)
+        if isinstance(node, ast.JoinedStr):  # a choice of words reads as its first choice (#1319)
+            return "".join(text(part) if isinstance(part, ast.Constant) else text(part.value.body)
+                           if isinstance(part.value, ast.IfExp) else "2" for part in node.values)
         if isinstance(node, ast.BinOp):
             return text(node.left) + text(node.right)
         return "2"

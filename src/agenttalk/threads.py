@@ -520,20 +520,21 @@ def _open_operator_question(group: list[Message], actor: str) -> Message | None:
     return next(_open_operator_questions(group, actor), None)
 
 
-def _open_operator_questions(group: list[Message], actor: str) -> Iterator[Message]:
+def _open_operator_questions(group: list[Message], actor: str, marked: bool = True) -> Iterator[Message]:
     """All still-owed questions in the same order used by the relay.
 
     The opener counts whatever its kind, as on master: a proposal or review request marked needs_operator by hand is
-    an operator question too, answered by its own message id. Later messages count only as marked questions."""
+    an operator question too, answered by its own message id. Later ones count only as marked questions (with
+    ``marked`` False, #1319: the asker's open questions, marked or not)."""
     group = sorted(group, key=lambda m: m.id)
     opener = next((m for m in group if m.kind in OPENER_KINDS), None)
-    if (opener is None or (opener.meta or {}).get("broadcast_id") or not _needs_operator(opener)
+    if (opener is None or (opener.meta or {}).get("broadcast_id") or (marked and not _needs_operator(opener))
             or opener.recipient != actor or opener.sender == actor
             or _find_superseding_rescind(group, opener.sender, opener.id) is not None):
         return
     for question in group:
         if question is not opener and (
-                question.kind != "question" or not _needs_operator(question)
+                question.kind != "question" or (marked and not _needs_operator(question))
                 or question.sender != opener.sender or question.recipient != actor):
             continue
         if not _operator_question_answered(group, question, opener.sender, actor):
