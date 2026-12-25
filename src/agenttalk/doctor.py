@@ -2222,7 +2222,7 @@ def _check_scratch_hygiene(project_root: Path) -> Check | None:
             # Under a store fence a registered checkout the fence refuses: the list is UNKNOWN, with the fence's
             # reason, like any list that could not be had (#901), and the rest of doctor runs on.
             listing, fence_refused = (None, f"the store fence refused a path: {exc}"), True
-        candidates, access_errors = janitormod.find_candidates(cfg, listing)
+        candidates, access_errors = janitormod.find_candidates(cfg, listing, walk_tasks=False)
     except OSError as exc:  # a check it could not finish is reported, never left out (#901)
         return Check(name="scratch_hygiene", status="warn",
                      details=f"the scratch folders and registered checkouts could not be checked "
