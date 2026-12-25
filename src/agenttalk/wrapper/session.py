@@ -27,6 +27,7 @@ from dataclasses import asdict, dataclass, fields, replace
 from datetime import datetime, timezone
 
 from .. import capacity
+from ..store import NoHardLinks, _link_new_name
 
 _CLAUDE_STREAM = ["--output-format", "stream-json", "--verbose", "--include-partial-messages"]
 
@@ -335,10 +336,12 @@ def _backup_session_record(store, agent: str, request_id: str) -> None:
                 return  # a replacement already kept the original and saved its fresh record
             raise OSError("the session record backup does not match the record")
         try:
-            os.link(temporary, dst)  # create only: an existing backup always wins
+            _link_new_name(temporary, dst)  # create only: an existing backup always wins
         except FileExistsError:
             if not _session_backup_valid(dst):
                 raise OSError("the existing session record backup is not a valid record") from None
+        except NoHardLinks:
+            raise
         except OSError as exc:
             raise OSError(f"cannot publish session record backup {dst} with a hard link: {exc}") from exc
     finally:

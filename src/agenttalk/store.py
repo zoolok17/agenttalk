@@ -1037,6 +1037,44 @@ def _write_text_exclusive(path: Path, text: str) -> os.stat_result:
     return identity
 
 
+class NoHardLinks(OSError):
+    """The drive cannot give a file a second name, as exFAT and FAT cannot, so nothing can be saved there (#1346)."""
+
+
+def _link_new_name(source: Path, path: Path) -> None:
+    """Give a file this process has just written a second name, never replacing one.
+
+    A missing permission is another error: "access denied" on Windows and EACCES elsewhere are not in these lists.
+    Linux answers EPERM for a drive without hard links; its other EPERM is for a file of another user, not ours.
+    """
+    try:
+        os.link(source, path, follow_symlinks=False)
+    except OSError as exc:
+        unsupported = (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS)
+        # Windows: 1 is "invalid function", 50 "not supported".
+        if not (getattr(exc, "winerror", None) in (1, 50) if os.name == "nt" else exc.errno in unsupported):
+            raise
+        raise NoHardLinks(
+            f"the drive of {path.parent} has no hard links, and agenttalk needs them. exFAT and FAT have none. Keep "
+            "the team folder on a drive with hard links (NTFS on Windows) and pass that folder with --root. "
+            f"System error: {exc}") from exc
+
+
+def hard_link_refusal(folder: Path) -> NoHardLinks | None:
+    """Try a second name for a throwaway file in ``folder``. Any other failure says nothing about hard links."""
+    probe = folder / f".{uuid.uuid4().hex}.link-probe"
+    second = probe.with_suffix(".link-probe2")
+    try:
+        probe.touch(exist_ok=False)
+        _link_new_name(probe, second)
+    except OSError as exc:
+        return exc if isinstance(exc, NoHardLinks) else None
+    finally:
+        for name in (second, probe):
+            with contextlib.suppress(OSError):
+                name.unlink()
+
+
 def _publish_text_no_replace(
     path: Path,
     text: str,
@@ -1058,7 +1096,7 @@ def _publish_text_no_replace(
     identity = _write_text_exclusive(prepared, text)
     published = False
     try:
-        os.link(prepared, path, follow_symlinks=False)
+        _link_new_name(prepared, path)
         published = True
         if not _unlink_if_same_file(prepared, identity):
             raise OSError(f"prepared publication generation changed at {prepared}")
@@ -1068,6 +1106,12 @@ def _publish_text_no_replace(
             raise OSError("ownership marker generation changed during publish")
         _fsync_directory(path.parent)
         return current
+    except NoHardLinks:
+        # A plain delete: on such a drive the file's identity number changes when it is moved aside, so
+        # `_unlink_if_same_file` cannot remove it. The private name is ours alone.
+        with contextlib.suppress(OSError):
+            prepared.unlink()
+        raise
     except BaseException:
         cleanup_error: OSError | None = None
         if published:

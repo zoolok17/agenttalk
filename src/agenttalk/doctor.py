@@ -35,6 +35,7 @@ from agenttalk import supervisor_lifecycle
 from agenttalk.store import (
     _SESSION_ID_RE,
     STORE_SCHEMA_CAPABILITIES,
+    NoHardLinks,
     PublicationOrderDamage,
     Store,
     StoreFenceError,
@@ -42,6 +43,7 @@ from agenttalk.store import (
     _is_reparse_point,
     find_root,
     find_stores_upward,
+    hard_link_refusal,
     store_fence_allows,
     validate_agent_name,
 )
@@ -144,6 +146,9 @@ def run(project_root: Path | None = None) -> Report:
     # package's bundled skills, independent of any project store), distinct from the install-
     # freshness checks (_check_skills / _check_devkit).
     report.checks.append(_check_skill_currency())
+    refusal = hard_link_refusal(store.dir) if store.dir.is_dir() else None
+    if refusal is not None:
+        report.checks.append(Check(name="hard_links", status="error", details=str(refusal)))
     report.checks.append(_check_powershell_host(store))
     artifact_check = _check_powershell_artifacts(store)
     if artifact_check is not None:
@@ -1093,6 +1098,8 @@ def _check_powershell_host(store: Store) -> Check:
                 return early
             codex_loops = early
             record = supervisor_lifecycle.read_selected_host_locked(store)
+    except NoHardLinks:
+        return Check(name="powershell_host", status="warn", details="not checked: see the hard_links finding")
     except (OSError, supervisor_lifecycle.SupervisorLifecycleError) as exc:
         message = str(exc)
         fix = psh.INSTALL_REMEDIATION
