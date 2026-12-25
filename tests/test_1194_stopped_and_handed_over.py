@@ -3,19 +3,21 @@
 Option C exempts nothing when a question is taken in, so master's own stop check and hand-over checks apply. These
 tests pin that down. They come from the old draft pull request #1251 (the ``_trip`` helper of ede9d80d, the tests of
 48eed3d7, e22d063b and b9b5bbc2), adapted to master: the old exemption is gone, so nothing here imitates it, and the
-answer goes out with the command the turn was given. The retry, restart and park cases of 48eed3d7 are not here: on
-master they fail the same way for an ordinary question, so they wait for a decision (#1194).
+answer goes out with the command the turn was given. Of the retry, restart and park cases of 48eed3d7, the two park
+cases are here, each wrapper start with its own fence; the retry, restart and interrupted cases are left out, because
+after them the question is not answered without help, also for an ordinary question (reported in #1194).
 """
 
 import json
 import os
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
 
 from agenttalk import cli, threads
 from agenttalk.store import Store
-from agenttalk.wrapper import loop
+from agenttalk.wrapper import loop, obligations, usage_park
 from agenttalk.wrapper.obligations import DETECTION_GRADE, DetectionCommitGate, PolicySnapshot
 from test_owed_action_detection import _gate, _policy, _record, _record_delivery_exhaustion, _store
 
@@ -91,6 +93,83 @@ def test_an_operator_question_to_a_stopped_agent_waits_until_the_stop_clears(tmp
         gate.reset_compliance_breaker(actor="beta", reason="repaired")
     assert run() == 1
     assert calls == [question.id]
+    assert _answered(store, question) == (["Proceed"], "answered", [])
+
+
+@pytest.mark.parametrize("park", ["usage_resume", "config_reprobe"])
+def test_a_parked_operator_question_waits_for_the_stop_and_is_answered_after(tmp_path, monkeypatch, park):
+    """The question is parked (a usage limit, or a launch that never started), the agent is stopped, and the wrapper
+    is started again: no turn while stopped; after the stop clears, the next start (a usage park) or the same wrapper
+    (a launch to probe again) gives the turn, and the operator's answer goes out."""
+    store = _store(tmp_path)
+    store.set_operator_facing("beta")
+    tripped = deepcopy(_trip(store)._load()["breakers"]["beta"])
+    _gate(store).reset_compliance_breaker(actor="beta", reason="test setup")
+    question = _operator_question(store, "esc-parked")
+    calls = []
+    should_answer = False
+
+    def drive(record):
+        calls.append(record["id"])
+        if not should_answer:
+            return loop.DriveOutcome(
+                ok=False,
+                failure_class=loop.CLASS_INFRA,
+                limit_fact=usage_park.FACT_USAGE_LIMIT,
+                limit_window="five_hour",
+                limit_provider="claude",
+            )
+        _answer(tmp_path, record)
+        return loop.DriveOutcome(ok=True)
+
+    def run(generation, polls, **gate_kw):
+        """One wrapper start: its gate's fence is its generation, as in a real start."""
+        gate = _gate(store, fence=generation, **gate_kw)
+        return gate, loop.run_loop(
+            store,
+            "beta",
+            drive,
+            commit_gate=gate,
+            clock=lambda: 0.0,
+            sleep=lambda _: None,
+            max_turns=1,
+            max_polls=polls,
+            wrapper_generation=generation,
+            usage_limit_park=True,
+        )
+
+    if park == "usage_resume":
+        assert run("gen-1", 1)[1] == 0
+        assert store.attempt_record("beta", question.id)["park_state"] == "parked"
+    else:
+        at = "2026-08-25T00:00:00Z"
+        store.record_attempt_start("beta", {"id": question.id}, attempt_id="a0a0a0a0a0a0", at=at)
+        store.record_attempt_result(
+            "beta",
+            question.id,
+            failure_class=loop.CLASS_CONFIG_BLOCKED,
+            summary=loop.NEVER_STARTED_REMEDY,
+            at=at,
+            never_started_first_at=at,
+            never_started_consecutive=2,
+            promoted_by_generation="gen-1",
+        )
+    gate = _gate(store, fence="gen-2")
+    with store._exclusive_lock(gate.path.with_suffix(".lock"), timeout=10):
+        ledger = gate._load()
+        ledger["breakers"]["beta"] = tripped
+        gate._write(ledger)
+    assert run("gen-2", 5)[1] == 0
+    before = [question.id] if park == "usage_resume" else []
+    assert calls == before and store.cursor("beta") != question.id
+    gate.reset_compliance_breaker(actor="beta", reason="repaired")
+    should_answer = True
+    if park == "usage_resume":  # the park is lifted by a new start; the earlier wrapper's process is gone
+        monkeypatch.setattr(obligations, "_process_liveness", lambda _: obligations.PROC_DEAD)
+        assert run("gen-3", 5, producer_alive=lambda *_: False)[1] == 1
+    else:
+        assert run("gen-2", 5)[1] == 1
+    assert calls == before + [question.id]
     assert _answered(store, question) == (["Proceed"], "answered", [])
 
 
