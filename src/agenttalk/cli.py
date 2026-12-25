@@ -167,6 +167,9 @@ def _validate_body_sources(args: argparse.Namespace) -> None:
 
 def _read_body(args: argparse.Namespace) -> str:
     _validate_body_sources(args)
+    def not_utf8(what: str) -> ValueError:    # the same facts for a pipe and a file (#1337)
+        return ValueError(f"{what} is not UTF-8, so nothing was sent; save it as UTF-8 and pass --file <path>")
+
     def read_stdin() -> str:
         reconfigure = getattr(sys.stdin, "reconfigure", None)
         if reconfigure is not None:
@@ -174,9 +177,7 @@ def _read_body(args: argparse.Namespace) -> str:
         try:
             return sys.stdin.read()
         except UnicodeDecodeError:
-            raise ValueError(
-                "standard input is not valid UTF-8; save the text as UTF-8 and pass --file <path>"
-            ) from None
+            raise not_utf8("the piped text") from None
 
     # `is not None` (not truthiness): an explicit `-m ""` is a deliberate
     # empty body, so it must short-circuit here rather than fall through to
@@ -191,7 +192,10 @@ def _read_body(args: argparse.Namespace) -> str:
         # mangles backslashes / apostrophes / control chars.
         if f == "-":
             return read_stdin()
-        return Path(f).read_text(encoding="utf-8")
+        try:
+            return Path(f).read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            raise not_utf8(f"the file {f}") from None
     if not sys.stdin.isatty():
         data = read_stdin()
         if data:
