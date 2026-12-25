@@ -79,6 +79,39 @@ def test_what_is_sent_back_does_not_close_the_question(asked, kind, status, how)
         assert states(bus, "bob") == ["owed-inbound", "open-outbound"]
 
 
+def seen_by(bus, asker, cursor):
+    """How the asker sees its question when it has read everything up to ``cursor``."""
+    return [
+        row.state
+        for row in threads.derive_threads(bus.valid_messages(), agent=asker, cursor=cursor)
+        if row.request_id == RID and row.opener_sender == asker
+    ]
+
+
+@pytest.mark.parametrize("how", ["direct", "group"])
+@pytest.mark.parametrize("kind, status", SENT_BACK + NOT_FINAL)
+def test_the_asker_reads_what_was_sent_back_before_it_waits_again(asked, kind, status, how):
+    """What came back is no answer, but until the asker has read it, its line says that something landed (fix round)."""
+    bus, _two = asked(how)
+    read = bus.valid_messages()[-1].id
+    back = send(bus, "carol", "alice", kind, **({"status": status} if status else {}))
+    assert seen_by(bus, "alice", read) == ["reply-waiting"]
+    assert seen_by(bus, "alice", back.id) == ["open-outbound"]
+
+
+@pytest.mark.parametrize("how", ["direct", "group"])
+@pytest.mark.parametrize("kind", ["question", "proposal"])
+def test_sync_tells_the_asker_to_read_what_was_sent_back(tmp_path, capsys, kind, how):
+    from agenttalk import cli
+
+    bus = setup_bus(tmp_path)
+    ask(bus, "alice", how)
+    send(bus, "carol", "alice", kind)
+    capsys.readouterr()
+    assert cli.main(["--root", str(tmp_path), "sync", "--for", "alice"]) == 0
+    assert "a reply landed" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("how", ["direct", "group"])
 @pytest.mark.parametrize("kind, status", ANSWERS)
 def test_every_answering_kind_still_closes_the_question(asked, kind, status, how):

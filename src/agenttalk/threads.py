@@ -693,6 +693,7 @@ def _derive_broadcast(
     forced_closed: bool = False,
     retired: set[str] | None = None,
     task_replay: tuple | None = None,
+    sent_back: tuple[Message, ...] | list[Message] = (),
 ) -> Thread | None:
     """Derive the multi-party thread for a broadcast (fan-out) correlation.
 
@@ -738,7 +739,8 @@ def _derive_broadcast(
 
     if agent == sender:
         role, peer = "opener", f"@{audience_label}"
-        unconsumed = any(m.recipient == sender and m.id > cursor for m in responses)
+        # what a member sent back is no answer, but the sender reads it first (#1165), as for a direct question
+        unconsumed = any(m.recipient == sender and m.id > cursor for m in (*responses, *sent_back))
         if unconsumed:
             state = "reply-waiting"
             last = group[-1]
@@ -1033,6 +1035,12 @@ def _question_events(group: list[Message], sender: str) -> list[Message]:
     )]
 
 
+def _came_back(m: Message) -> bool:
+    """Whether a message an asked agent sent back on the request is one its asker reads first: not a control kind, not
+    a rescind, and not a group question of the agent's own (that has its own row)."""
+    return m.kind not in CONTROL_KINDS and m.kind != "rescind" and not (m.meta or {}).get("broadcast_id")
+
+
 def _split_by_asker(group: list[Message]) -> dict[str | None, list[Message]]:
     """One part per asker when several seats asked questions under one request_id and one of them asked directly
     (#1122): each asker's questions, the messages between it and the seats it asked, and its rescinds to any seat (a
@@ -1209,10 +1217,13 @@ def derive_threads(
                 if not isinstance(border, str):
                     border = None
                 relevant = [m for m in copies if agent == sender or m.recipient == agent]
+                audience = {m.recipient for m in copies}
                 t = _derive_broadcast(
                     rid, events, copies, agent=agent, cursor=cursor, now=now,
                     forced_closed=(rid in closed_rids and (border is None or
                                    all(m.id <= border for m in relevant))), retired=retired,
+                    sent_back=[m for m in group if m.recipient == sender and m.sender in audience
+                               and m.id > copies[0].id and _came_back(m)],
                 )
                 if t is not None:
                     threads.append(t)
@@ -1265,9 +1276,13 @@ def derive_threads(
         # reply-waiting: an unconsumed thread *event* addressed to me (a
         # response, a needs-info answer, or a re-ask). The opener itself is
         # NOT an event — an unread opener is owed-inbound, not reply-waiting.
+        # A question's asker also reads first what the asked agent sent back without answering (#1165): it waits again
+        # only after that.
         unconsumed_to_me = any(
             m.recipient == agent and m.id > cursor for m in events
-        )
+        ) or (opener.kind == "question" and agent == requester and any(
+            m.sender == responder and m.recipient == agent and m.id > max(opener.id, cursor) and _came_back(m)
+            for m in group))
 
         if unconsumed_to_me:
             state = "reply-waiting"

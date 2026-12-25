@@ -3,7 +3,9 @@
   was still waiting: reminders stopped, and a lead was told a result was ready to pass on. Now a question, proposal,
   task or review request sent back leaves the original question open until a real answer comes. This holds for one
   asker, for several askers under one ID, for questions to a group and for questions to the operator. Messages, notes
-  and final review, proposal or task responses count as answers as before.
+  and final review, proposal or task responses count as answers as before. What was sent back is not missed: until
+  the asker has read it, its list (`agenttalk sync`, `agenttalk threads`) says that a reply landed and should be read
+  first, as before; after that the asker waits for the answer again.
   For a question to a group, a member that only accepted a task or asked for more information in a review result no
   longer counts as having answered. Before, it did, and when a set number of answers was enough, another member could
   be excused although one answer was still missing. A question to one member already worked this way.
