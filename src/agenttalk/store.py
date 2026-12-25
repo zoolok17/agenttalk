@@ -6232,22 +6232,39 @@ class Store:
             for seat in names(purged / stamp):
                 yield at("purged", purged / stamp / seat, seat)
 
-    def find_operation_copy(self, sender: str, operation_nonce: str) -> str | None:
+    def find_operation_copy(self, sender: str, operation_nonce: str, ruled_out=None, *, ahead=False) -> str | None:
         """#1310: the id of this operation's message, wherever it was moved since; None = there is none. A read that
-        fails, or a damaged file holding the number, raises OSError naming the path: proof of neither."""
+        fails, or a damaged file holding the number, raises OSError naming the path: proof of neither.
+
+        Too slow to do under a lock, so first call it ``ahead`` without one: it judges nothing and notes in
+        ``ruled_out`` the whole records without the number; the call under the lock skips them while unchanged."""
         needle = operation_nonce.encode("ascii")
-        # Every file is read: a file's date or name is no proof. Except .pending, which no reader takes as a message.
-        for _, _, folder, names in self._message_folders():
-            for file in names():
-                if file.endswith(".pending"):
+        # No file's date or name rules it out. Except .pending, which no reader takes as a message.
+        for _, _, folder, _ in self._message_folders():
+            try:
+                with os.scandir(folder) as listed:
+                    entries = list(listed)    # on Windows the listing already holds each file's size and date
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            for entry in entries:
+                if entry.name.endswith(".pending"):
                     continue
-                path = folder / file
                 try:
+                    if ruled_out is not None:
+                        mark = (entry.stat().st_size, entry.stat().st_mtime_ns)
+                        if ruled_out.get(entry.path) == mark:
+                            continue
+                    path = folder / entry.name
                     raw = path.read_bytes()
                 except OSError as exc:
-                    if isinstance(exc, FileNotFoundError) or path.is_dir():
+                    if ahead or isinstance(exc, FileNotFoundError) or path.is_dir():
                         continue
                     raise
+                if ahead:
+                    with contextlib.suppress(ValueError, RecursionError):
+                        if needle not in raw and json.loads(raw):    # half a record fails here, so is read again
+                            ruled_out[entry.path] = mark
+                    continue
                 if needle not in raw:
                     continue
                 try:

@@ -5514,6 +5514,9 @@ class DetectionCommitGate:
         """
         proof: dict | None = None
         pre_read = self._pre_read_replay()
+        ruled_out: dict = {}    # #1310: the long search happens here, before the lock that every send needs
+        with contextlib.suppress(OSError):
+            self.store.find_operation_copy(self.agent, permit.nonce, ruled_out, ahead=True)
         with ExitStack() as locks:
             locks.enter_context(self.store._message_publication_lock())
             try:
@@ -5644,12 +5647,12 @@ class DetectionCommitGate:
                 # #1310: a fine report. Failed delivery if the mark, the index and the folders all say never sent.
                 noted = any(seen.get("operation_nonce") == permit.nonce for seen in ledger["messages"].values())
                 try:
-                    elsewhere, unreadable = self.store.find_operation_copy(self.agent, permit.nonce) is not None, ""
+                    elsewhere, why = self.store.find_operation_copy(self.agent, permit.nonce, ruled_out) is not None, ""
                 except OSError as exc:
-                    elsewhere, unreadable = True, f": {exc}"
+                    elsewhere, why = True, f": {exc}"
                 if marker.get("state") != "prepared" or noted or elsewhere:
                     return block_locked(
-                        f"head-local artifact corruption is not proven{unreadable}",
+                        f"head-local artifact corruption is not proven{why}",
                     )
                 reason = "the answer was saved and never sent"
                 other = [m.id for m in messages if m.sender == self.agent and m.recipient == key.requester

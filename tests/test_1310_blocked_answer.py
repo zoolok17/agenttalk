@@ -405,7 +405,13 @@ def test_the_retry_does_not_send_again_when_the_mark_says_sent_and_the_file_is_g
 def test_the_retry_does_not_send_when_it_cannot_look(seat, what, caplog):
     searches = []
     real = Store.find_operation_copy
-    seat.patch.setattr(Store, "find_operation_copy", lambda *args: searches.append(1) or real(*args))
+
+    def counted(*args, **kwargs):
+        if not kwargs:    # the read ahead judges nothing
+            searches.append(1)
+        return real(*args, **kwargs)
+
+    seat.patch.setattr(Store, "find_operation_copy", counted)
 
     def cannot_look(seat):
         moved = sent_then(seat, "messages" if what == "live file" else "archived/compacted")
@@ -602,3 +608,124 @@ def test_a_busy_ledger_elsewhere_in_the_look_is_looked_at_again_in_the_same_star
     assert seat.admission()["state"] == "delivery_failed"
     notice = obligations.delivery_failed_for(seat.store, "q-1", "alpha")
     assert notice["reason"] == "the answer was saved and never sent"
+
+
+# The long search runs before the send lock; under the lock only new or changed files are read again.
+
+
+def between_the_two_searches(seat: Seat, action) -> list[tuple[bool, bool]]:
+    """Run ``action`` after the search ahead and before the one under the send lock. Returns, per search, whether it
+    was the one ahead and whether the send lock was held."""
+    real_find, real_lock = Store.find_operation_copy, Store._message_publication_lock
+    held, calls = [], []
+
+    @contextlib.contextmanager
+    def lock(store, *args, **kwargs):
+        with real_lock(store, *args, **kwargs):
+            held.append(1)
+            try:
+                yield
+            finally:
+                held.pop()
+
+    def find(store, *args, ahead=False):
+        calls.append((ahead, bool(held)))
+        result = real_find(store, *args, ahead=ahead)
+        if ahead:
+            action()
+        return result
+
+    seat.patch.setattr(Store, "_message_publication_lock", lock)
+    seat.patch.setattr(Store, "find_operation_copy", find)
+    return calls
+
+
+@pytest.mark.parametrize("how", ["arrives", "is moved"])
+def test_an_answer_that_turns_up_between_the_two_searches_is_found(seat, how):
+    calls = []
+
+    def first(seat):
+        moved = sent_then(seat, "quarantine", noted=False)
+        if how == "arrives":    # not in the store at all during the search ahead
+            moved = moved.replace(seat.root / moved.name)
+        target = seat.store.compacted_dir / moved.name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        calls.append(between_the_two_searches(seat, lambda: os.replace(moved, target)))
+        seat.no_retry()
+
+    seat.start(first)
+
+    assert_stays_blocked(seat)
+    assert calls == [[(True, False), (False, True)]]
+
+
+def test_a_file_half_written_during_the_search_ahead_is_read_again(seat):
+    """A send writes the file in place where a rename is refused. Size and date are made equal here, so that only
+    "half a record is never ruled out" can find it."""
+    def first(seat):
+        answer = sent_then(seat, "archived/compacted", noted=False)
+        whole, dated = answer.read_bytes(), answer.stat().st_mtime_ns
+
+        def write(data):
+            answer.write_bytes(data)
+            os.utime(answer, ns=(dated, dated))
+
+        write(whole[:20].ljust(len(whole)))
+        between_the_two_searches(seat, lambda: write(whole))
+        seat.no_retry()
+
+    seat.start(first)
+
+    assert_stays_blocked(seat)
+
+
+@pytest.mark.parametrize("still", [False, True], ids=["readable again", "still unreadable"])
+def test_a_file_that_cannot_be_read_ahead_is_decided_under_the_lock(seat, still):
+    def first(seat):
+        answer = sent_then(seat, "archived/compacted", noted=False)
+        real = Path.read_bytes
+        refused = []
+
+        def read_bytes(path):
+            if path == answer and (still or not refused):
+                refused.append(1)
+                raise PermissionError(13, "denied", str(path))
+            return real(path)
+
+        seat.patch.setattr(Path, "read_bytes", read_bytes)
+        seat.no_retry()
+
+    seat.start(first)
+
+    assert_stays_blocked(seat)
+    assert ("denied" in seat.admission()["blocked_reason"]) is still
+
+
+def test_under_the_lock_only_new_and_unread_files_are_read(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    kept = store.compacted_dir
+    kept.mkdir(parents=True)
+    for name in ("a", "b", "c", "d"):
+        (kept / f"{name}.json").write_text('{"id": "x"}', encoding="utf-8")
+    real = Path.read_bytes
+    read, denied = [], {kept / "b.json"}
+
+    def read_bytes(path):
+        if path.parent == kept:
+            read.append(path.name)
+        if path in denied:
+            raise PermissionError(13, "denied", str(path))
+        return real(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    ruled_out: dict = {}
+    assert store.find_operation_copy("beta", "no-such-number", ruled_out, ahead=True) is None
+    assert sorted(read) == ["a.json", "b.json", "c.json", "d.json"]    # one that fails does not end it
+
+    denied.clear()
+    read.clear()
+    (kept / "c.json").write_text('{"id": "changed"}', encoding="utf-8")
+    (kept / "e.json").write_text('{"id": "new"}', encoding="utf-8")
+    assert store.find_operation_copy("beta", "no-such-number", ruled_out) is None
+    assert sorted(read) == ["b.json", "c.json", "e.json"]
