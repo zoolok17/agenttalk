@@ -3114,6 +3114,16 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
                 pass
         return True
 
+    def _lock_busy(exc):    # another program holds a lock: stay visibly alive and look again, within this run's bounds
+        nonlocal fail_sleep
+        if on_contention is not None:
+            on_contention(exc)
+        _stamp()
+        delay = fail_sleep if max_wall is None else min(fail_sleep, max(0.0, max_wall - (clock() - start)))
+        if delay:
+            sleep(delay)
+        fail_sleep = min(max_idle_interval, fail_sleep * 2.0)
+
     while True:
         if max_polls is not None and polls >= max_polls:
             return turns                # bound hit: caller maps turns==0 -> nonzero
@@ -3151,7 +3161,13 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
         if commit_gate is not None:
             from .obligations import LANDED_REPLAY_CONTENDED, GateError, ResolverState
 
-            resolution = commit_gate.admit_or_finalize(record)
+            try:
+                resolution = commit_gate.admit_or_finalize(record)
+            except LockContention as exc:    # #1327: a busy hold file or ledger does not end the program
+                _lock_busy(exc)
+                continue
+            if on_contention is not None:
+                on_contention(None)
             if resolution.allows_legacy_commit:
                 legacy_gate_resolution = resolution
             if not resolution.allows_legacy_commit:
@@ -3437,13 +3453,7 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
                     legacy_gate_resolution,
                 )
             except LockContention as exc:
-                if on_contention is not None:
-                    on_contention(exc)
-                _stamp()
-                delay = fail_sleep if max_wall is None else min(fail_sleep, max(0.0, max_wall - (clock() - start)))
-                if delay:
-                    sleep(delay)
-                fail_sleep = min(max_idle_interval, fail_sleep * 2.0)
+                _lock_busy(exc)
                 continue
             if on_contention is not None:
                 on_contention(None)
