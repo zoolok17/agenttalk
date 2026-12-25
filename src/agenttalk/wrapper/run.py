@@ -667,6 +667,7 @@ def _child_env(
     env["AGENTTALK_ROOT"] = str(workspace)
     if isinstance(agent, str) and agent:
         env["AGENTTALK_SELF"] = agent
+        env["AGENTTALK_TURN_STORE"] = str((workspace / ".agenttalk").resolve())
     if isinstance(wrapper_generation, str) and wrapper_generation:
         env[WRAPPER_GENERATION_ENV] = wrapper_generation
     if isinstance(inbound_request_id, str) and inbound_request_id:
@@ -1324,6 +1325,8 @@ def classify_setup_execution(
 # with the command's failed status (below) and at the very start of its real output, never in the summary built from
 # them, whose fields the output can imitate. Any other failure, a full disk for example, may be the store's fault.
 _CLI_REFUSALS = (
+    ("wrong_acting_name", re.compile(
+        r"agenttalk: --from names .+, but this turn is running as .+; use --from .+ instead")),
     ("unknown_request", re.compile(r"agenttalk reply: --to-request .+?: no validated message addressed to \S+ ")),
     ("unknown_recipient", re.compile(r"agenttalk: [a-z ]+ agent '[^']*' is not in the project roster \[")),
     ("empty_body", re.compile(r"agenttalk (?:reply|send|escalate): empty body \(use -m TEXT")),
@@ -1476,11 +1479,7 @@ def classify_bus_execution(
         )
     if verb in _BEST_EFFORT_BUS_VERBS:
         return _bus_result(BUS_KIND_OK_OR_NO_SIGNAL, "best_effort", "")
-    # #1299, for the "nothing was sent" words: where the rule above gives no answer (None, a Claude tool result
-    # for one), a line with no sign of a second command still counts.
-    single = _OUTPUT_JOIN.sub("", command_text.strip()).removeprefix("& ")
-    alone = one is True or (one is None and not re.search(r"[;|&<>`\r\n]|\$\(", single))
-    semantic = _semantic_bus_failure_subtype(verb, text, exit_code, alone, cli_code)
+    semantic = _semantic_bus_failure_subtype(verb, text, exit_code, one is True, cli_code)
     if semantic is not None:
         return _bus_result(
             BUS_KIND_SEMANTIC_FAILURE,
@@ -1508,6 +1507,28 @@ def classify_bus_execution(
         ),
         "refusal": _cli_refusal(verb, one is True and cli_code == 2, text),
     }
+
+
+def _note_bus_failure(failed: list, tool: object, bus: dict, exit_code: int | None, raw: object) -> dict | None:
+    """#1282: keep this turn's failed bus command lines and return the latest one still unsettled, or None.
+
+    The same sending line (send, reply, escalate), letter by letter, run again later in the turn with exit status 0
+    settles its earlier failures, whatever it holds (a variable, a file). A failed check is a safety answer and is never
+    settled; a setup hold (config_blocked) never comes here. Only a line that _is_one_agenttalk_call says is one single
+    command settles: PowerShell reports only how the last command of a line ended, so a refused first command could
+    hide behind a second one that worked, and a line it cannot judge (None) is treated the same way. A command given as
+    a list of parts is kept part by part: joined, a file named "a --to other" would read like another command. The list
+    lives only as long as the caller's turn: never saved or shown."""
+    line = tuple(str(part) for part in tool) if isinstance(tool, (list, tuple)) else _command_text(tool)
+    if bus["kind"] in (BUS_KIND_SEMANTIC_FAILURE, BUS_KIND_UNKNOWN_FAILURE):
+        failed.append((line, bus))
+    elif (
+        exit_code == 0
+        and _bus_command_verb(tool) in _REQUIRED_BUS_WRITE_VERBS
+        and _is_one_agenttalk_call(tool, raw) is True
+    ):
+        failed[:] = [(seen, failure) for seen, failure in failed if seen != line]
+    return failed[-1][1] if failed else None
 
 
 # Codex's WHOLE final error when a seat is out of allowance: a text that quotes it or adds to it is another error.
@@ -1898,7 +1919,7 @@ def run_wrapper(
     # Strip the lead-loop owner-bypass token from the child env here too (parity with
     # _ProcStream), so "the model child never sees the token" holds on EVERY spawn path,
     # not only the loop path (defense-in-depth + comment accuracy).
-    child_env = _child_env(agent=agent)
+    child_env = _child_env(store.root if store is not None else None, agent=agent)
     lane_occupancy.guard_spawn(argv)
     proc = subprocess.Popen(  # noqa: S603  # nosec B603
         argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -3252,6 +3273,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                "produced_model_output": False, "result_num_turns": None,
                "lesson_exposure_error": None,
                "conversation_fold": _DispatchFold(_compaction_seen(session_state, persist, health_writer))}
+        failed_lines: list = []  # #1282: this turn's failed bus command lines, held only here
         runtime_started = False
 
         def _finish_runtime() -> None:
@@ -3347,6 +3369,8 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                     elif ev.type == EventType.TURN_FINISHED:
                         sig["completed"] = True
                     elif ev.type == EventType.ADAPTER_ERROR:
+                        if cli == "claude" and isinstance(raw, dict) and raw.get("type") != "result":
+                            sig["soft_stream"]["provider_outage"] = 0
                         fact = _claude_error_fact(ev) if cli == "claude" else None
                         if fact is not None:
                             sig["structured_errors"].append(fact)
@@ -3370,16 +3394,13 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                         if bus["kind"] == BUS_KIND_CONFIG_BLOCKED:
                             sig["config_blocked"] = True
                             sig["config_blocked_text"] = bus["summary"]
-                        elif bus["kind"] in (
-                            BUS_KIND_SEMANTIC_FAILURE,
-                            BUS_KIND_UNKNOWN_FAILURE,
-                        ):
-                            sig["bus_failure"] = bus
-                            sig["bus_refusal"] = bus.get("refusal")
-                            if bus["kind"] == BUS_KIND_SEMANTIC_FAILURE:
-                                sig["bus_action_rejected"] = True
-                            else:
-                                sig["bus_action_infra"] = True
+                        else:
+                            sig["bus_failure"] = _note_bus_failure(
+                                failed_lines, ev.tool, bus, _bus_exit_code(ev.exit_code, ev.raw), ev.raw)
+                            sig["bus_refusal"] = (sig["bus_failure"] or {}).get("refusal")
+                            kinds = {failure["kind"] for _, failure in failed_lines}
+                            sig["bus_action_rejected"] = BUS_KIND_SEMANTIC_FAILURE in kinds
+                            sig["bus_action_infra"] = BUS_KIND_UNKNOWN_FAILURE in kinds
                         setup_failure = classify_setup_execution(
                             ev.tool, ev.text, ev.exit_code, ev.raw)
                         if setup_failure is not None:
@@ -3509,10 +3530,15 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
     def _classify(sig: dict) -> tuple[str, str]:
         return _classify_drive_failure(sig, backend_profile=backend_profile)
 
-    def _limit_fields(sig: dict, failure_class: str) -> dict:
+    def _limit_fields(sig: dict, failure_class: str, *, checked: bool) -> dict:
         """The usage-limit fact beside the (unchanged) class, or nothing."""
+        from .loop import CLASS_INFRA
+
         fact = _usage_limit_fact(sig, failure_class) if park_on else None
         if fact is None:
+            if (park_on and checked and cli == "claude" and failure_class == CLASS_INFRA and not sig.get("error")
+                    and not _usage_park.local_cause_present(sig) and sig.get("soft_stream", {}).get("provider_outage")):
+                return {"limit_fact": _usage_park.FACT_OUTAGE, "limit_provider": cli}
             soft = _soft_limit_fact(sig, failure_class) if park_on else None
             if soft is None:
                 return {}
@@ -3738,7 +3764,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                 interrupted=bool(sig.get("watchdog")),
                 interruption_kind="turn_watchdog" if sig.get("watchdog") else None,
                 **_turn_facts(sig, "" if attributable else resume_summary),
-                **_limit_fields(sig, shown_class),
+                **_limit_fields(sig, shown_class, checked=bool(record.get("owed_action"))),
             )
         if sig["ok"]:
             _session.clear_resume_attempt(session_state)
@@ -3820,7 +3846,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                             interruption_kind=("turn_watchdog"
                                                if sig.get("watchdog") else None),
                             **_turn_facts(sig, summary),
-                            **_limit_fields(sig, failure_class))
+                            **_limit_fields(sig, failure_class, checked=bool(record.get("owed_action"))))
 
     return drive
 
@@ -3905,7 +3931,7 @@ def make_cadence_drive(store, agent: str, cli: str, session_state, base_argv: li
 
         def spawner(argv, stdin_text):
             return _ProcStream(argv, stdin_text,
-                               child_env=_child_env(agent=agent),
+                               child_env=_child_env(store.root, agent=agent),
                                work_heartbeat=work_heartbeat,
                                work_heartbeat_stamp=_whb_stamp,
                                work_heartbeat_status=_whb_status,
@@ -3945,6 +3971,7 @@ def make_cadence_drive(store, agent: str, cli: str, session_state, base_argv: li
                "child_output_tail": None, "discarded_output_tail": None,
                "conversation_fold": _DispatchFold(_compaction_seen(session_state, persist, health_writer))}
         _capture_child_output, _finalize_child_output = _child_output_capture(sig)
+        failed_lines: list = []  # #1282: the same rule as a message turn
         nonlocal preflight_ok
         if preflight is not None and not preflight_ok:
             blocked = preflight()
@@ -4002,10 +4029,9 @@ def make_cadence_drive(store, agent: str, cli: str, session_state, base_argv: li
                         if bus["kind"] == BUS_KIND_CONFIG_BLOCKED:
                             sig["config_blocked"] = True
                             sig["config_blocked_text"] = bus["summary"]
-                        elif bus["kind"] in (
-                                BUS_KIND_SEMANTIC_FAILURE,
-                                BUS_KIND_UNKNOWN_FAILURE):
-                            sig["bus_failure"] = bus
+                        else:
+                            sig["bus_failure"] = _note_bus_failure(
+                                failed_lines, ev.tool, bus, _bus_exit_code(ev.exit_code, ev.raw), ev.raw)
                         setup_failure = classify_setup_execution(
                             ev.tool, ev.text, ev.exit_code, ev.raw)
                         if setup_failure is not None:

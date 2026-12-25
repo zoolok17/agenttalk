@@ -208,12 +208,16 @@ def test_only_the_exact_variable_with_the_call_sign_is_the_program(program):
     assert run._is_one_agenttalk_call(WINDOWS + "'" + script + "'") is False
 
 
-def test_a_claude_tool_result_gets_the_words_but_no_second_turn():
-    """The one-call rule gives no answer for a Claude tool result: a plain line is still called a refusal, and it is
-    never the proof that lets the turn run again."""
+def test_a_line_not_proven_to_be_one_command_gets_no_refusal_words():
+    """The one-call rule gives no answer for these, so nothing says "nothing was sent": bash's ``${X@P}`` can run a
+    command held in X, and a Claude tool result proves nothing about its line, however plain it looks."""
     claude = {"type": "user"}
-    refused = run.classify_bus_execution(CALL, REFUSAL, 2, claude)
-    empty = run.classify_bus_execution(CALL, "agenttalk send: empty body (use -m TEXT)", 2, claude)
+    for command, event in [
+        ("agenttalk send -m ${X@P}", {}),
+        ("agenttalk send -m ${X@P}", claude),
+        (["bash", "-lc", "agenttalk send -m ${X@P}"], {}),
+        (CALL, claude),
+    ]:
+        result = run.classify_bus_execution(command, REFUSAL, 2, event)
 
-    assert refused["subtype"] == "agenttalk_validation", refused
-    assert empty["kind"] == run.BUS_KIND_UNKNOWN_FAILURE and empty.get("refusal") is None, empty
+        assert result["kind"] == run.BUS_KIND_UNKNOWN_FAILURE and result.get("refusal") is None, (command, result)

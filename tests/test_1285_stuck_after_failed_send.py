@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from agenttalk.store import Store
-from agenttalk.wrapper import loop, obligations, session
+from agenttalk.wrapper import loop, obligations, session, usage_park
 from agenttalk.wrapper import run as wrap_run
 from agenttalk.wrapper.obligations import DispatchRefused
 from test_1257_refused_send_checked_seat import (
@@ -33,7 +33,7 @@ from test_1257_refused_send_checked_seat import (
     _store,
 )
 from golden_stop_retries_scenarios import MADE_UP_OVERLOAD_529
-from test_usage_park_loop import Spawner, infra_turn
+from test_usage_park_loop import T0, Spawner, infra_turn
 
 BUSY = "message publication lock busy"
 
@@ -211,21 +211,26 @@ def test_a_provider_outage_uses_up_no_question(tmp_path, monkeypatch, failure):
                                 ["claude"], spawn=provider, clock=lambda: 0.0, render=False, heartbeat=lambda: None,
                                 usage_limit_park=True)
     gate = _gate(store, "wrapper-1")
+    now = [T0]
 
-    with pytest.raises(DispatchRefused):  # as before #1285: the program ends, the questions wait (until #1260)
-        _run(store, drive, gate, one_shot=False, max_polls=40)
+    def serve(drive, gate) -> None:
+        loop.run_loop(store, "beta", drive, commit_gate=gate, clock=lambda: now[0], sleep=lambda _delay: None,
+                      now_iso=lambda: usage_park.epoch_iso(now[0]), max_polls=40)
+
+    serve(drive, gate)  # #1260: the program waits through the outage, it does not end
 
     assert provider.calls == 1 and store.cursor("beta") < questions[0].id
     assert all(gate.delivery_status(f"q-{i}", "alpha") is None for i in range(1, 5))
 
-    def answering(record: dict) -> loop.DriveOutcome:  # the outage is over and the program was started again
+    def answering(record: dict) -> loop.DriveOutcome:  # the outage is over, the first wait too, and a restart
         owed = record["owed_action"]
         Path(owed["draft_path"]).write_text(ANSWER, encoding="utf-8")
         assert _cli(tmp_path, list(owed["argv"][3:]))[0] == 0
         return loop.DriveOutcome(ok=True, bus_action_attempted=True)
 
     monkeypatch.setattr(obligations, "_process_liveness", lambda pid: obligations.PROC_DEAD)
-    _run(store, answering, _gate(store, "wrapper-2"), one_shot=False, max_polls=40)
+    now[0] += 15 * 60 + 1
+    serve(answering, _gate(store, "wrapper-2"))
 
     assert [len(_replies(store, q.id)) for q in questions] == [1, 1, 1, 1]
 

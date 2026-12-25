@@ -669,6 +669,7 @@ def _validate_ledger(raw: object) -> dict:
 # #1257: why a bus write was refused, as one fixed text per known kind. Never the command's own output: it can quote
 # what the agent typed (a malformed --meta value comes back word for word), and this text reaches the next prompt.
 REFUSED_WRITE_REASONS = {
+    "wrong_acting_name": "the acting name was not your own; use your own name",
     "unknown_request": "no message addressed to you carries that request id",
     "unknown_recipient": "that agent is not in the project roster",
     "empty_body": "the answer was empty",

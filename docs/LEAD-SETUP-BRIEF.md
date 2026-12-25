@@ -1634,7 +1634,12 @@ requests, decisions and lessons, all as plain files. The team's memory lives the
 
 - **Never delete it, and never edit its files by hand.** Use agenttalk commands.
 - If agenttalk reports invalid message files, `agenttalk prune --invalid --dry-run`
-  lists them. Run `agenttalk prune --invalid` only when the steps that `agenttalk doctor` shows tell you to; a damaged reset marker set aside too early brings old work back.
+  lists them. Repair or restore the file first if possible. Otherwise follow the steps that `agenttalk doctor` shows,
+  and set files aside only when they say so: if the project may have been moved or copied, stop and keep
+  every message. If not, the lead runs `agenttalk barrier bump --from <lead>` first; if that fails, stop.
+  If it worked, then `agenttalk prune --invalid` quarantines; a damaged reset marker set aside too early
+  brings old work back. A damaged file may be a cancellation or barrier: re-ask only work that is still
+  wanted, under the new barrier, and check with `--epoch --gates`.
   It moves them aside (recoverable) and never deletes a good message.
 - To keep a copy: `agenttalk --root '<team>' backup`. It writes a copy into a
   per-user folder, and prints where. **Before the first backup, set
