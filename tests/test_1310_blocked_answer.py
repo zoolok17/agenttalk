@@ -864,3 +864,22 @@ def test_under_the_lock_only_the_files_under_this_request_number_are_read_again(
 
     assert store.find_operation_copy("beta", "no-such-number", ruled_out) is None
     assert sorted(read) == ["2000.json", "2001.json", "2002.json"]
+
+
+def test_a_ledger_held_at_the_first_look_ends_nothing_and_the_look_is_made_again(seat):
+    block_for_good(seat, lambda seat: sent_then(seat, "archived/compacted", noted=False))
+    real, left = Path.read_text, [3]
+
+    def read_text(path, *args, **kwargs):
+        if left[0] and path.name == "ledger.json":
+            left[0] -= 1
+            raise PermissionError(13, "held by another program")
+        return real(path, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(Path, "read_text", read_text)
+        start_again(seat)
+
+    assert left == [0]
+    assert seat.admission()["terminal_state"] == "satisfied"
+    assert len(seat.answers()) == 1

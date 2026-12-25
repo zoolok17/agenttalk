@@ -137,3 +137,31 @@ def test_a_busy_ledger_does_not_stop_the_second_look_at_a_blocked_question(waiti
     assert isinstance(reports[0], LockContention)
     assert waiting.admission()["state"] == "delivery_failed"
     assert (turns, waiting.answers()) == (0, [])
+
+
+def test_a_ledger_held_at_the_first_look_is_read_again_and_the_mark_is_lifted(seat):    # noqa: F811
+    seat.full = False
+    real_look, real_read = obligations.DetectionCommitGate._look_again, Path.read_text
+    looking, held_reads = [], [1]
+
+    def look(gate, record):
+        looking.append(1)
+        try:
+            return real_look(gate, record)
+        finally:
+            looking.pop()
+
+    def read_text(path, *args, **kwargs):
+        if looking and held_reads[0] and path.name == "ledger.json":
+            held_reads[0] = 0
+            raise PermissionError(13, "held by another program")
+        return real_read(path, *args, **kwargs)
+
+    seat.patch.setattr(obligations.DetectionCommitGate, "_look_again", look)
+    seat.patch.setattr(Path, "read_text", read_text)
+
+    one_request(seat, max_wall=8.0)
+
+    assert held_reads == [0]
+    assert "cursor_projection_blocked" not in seat.admission()
+    assert len(seat.answers()) == 1

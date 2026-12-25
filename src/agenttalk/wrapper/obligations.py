@@ -3530,8 +3530,11 @@ class DetectionCommitGate:
 
     def admit_or_finalize(self, record: dict) -> Resolution:
         if record.get("id") not in self._seen:    # the first sight of a message since this program started
-            self._look_again(record)
-            self._seen.add(record.get("id"))    # only now: a busy lock must leave the next try looking
+            try:
+                self._look_again(record)
+                self._seen.add(record.get("id"))    # only now: a look that did not happen is tried again
+            except LedgerUnreadable:
+                pass    # held or half-saved: the path below says "blocked" and waits
         observed_policy = self._current_policy()
         eligibility, detail, rid = self._eligibility(
             record,
