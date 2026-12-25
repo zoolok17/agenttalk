@@ -1229,12 +1229,12 @@ ToolPy='<runtime-root>/v0.108.0/bin/python'
    `runtime.json` there. Use `gateway stop` with the runtime that owns its task.
    Inhibit the automatic restarts of all of them. For the supervisor that means its
    kill switch and also disabling its scheduled task
-   (`Disable-ScheduledTask -TaskName $SupervisorTask`): the swap in step 3 removes the
-   kill switch until you put it back, and the task would still start at your next
-   logon. If the project has a gateway, disable its task too
+   (`Disable-ScheduledTask -TaskName $SupervisorTask`): in the middle of the swap in
+   step 3 no kill switch is in place for a moment, and the task would still start at
+   your next logon. If the project has a gateway, disable its task too
    (`Disable-ScheduledTask -TaskName $GatewayTask`), for the same reason: its logon
-   trigger could start the gateway on the restored state while the swap has removed
-   `gateway.kill`, before step 3 has checked that state. On a Linux gateway host the
+   trigger could start the gateway in that moment, before anybody has checked the
+   restored state. On a Linux gateway host the
    unit starts with your user session instead; disable it with
    `systemctl --user disable <task_name>`. Preserve the damaged installation and any
    newer records in a separate directory.
