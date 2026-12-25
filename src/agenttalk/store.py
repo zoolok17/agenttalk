@@ -870,11 +870,19 @@ def _unlink_if_same_file(path: Path, expected: os.stat_result) -> bool:
         raise OSError(f"could not move {path} aside, so it was not removed: {exc}") from exc
     moved = os.lstat(quarantine)
     if _same_file(moved, expected):
-        try:
-            os.unlink(quarantine)
-        except PermissionError as exc:
-            exc._renamed_copy = quarantine
-            raise
+        # #1334: moved aside is gone, so a copy that stays is no error. A copy that is still a second name of a file
+        # in use (a lock being taken) is tried for a second: readers refuse a lock file that has two names.
+        for more in range(50 if moved.st_nlink > 1 else 0, -1, -1):
+            try:
+                os.unlink(quarantine)
+                break
+            except FileNotFoundError:
+                break
+            except OSError as exc:
+                if more:
+                    time.sleep(0.02)
+                else:
+                    logger.warning("Could not delete %s, a moved-aside copy of %s: %s", quarantine, path, exc)
         return True
 
     if stat.S_ISLNK(moved.st_mode) or _is_reparse_point(moved):
@@ -2457,13 +2465,8 @@ class Store:
                                 # ourselves forever.
                                 try:
                                     _unlink_if_same_file(lock, existing)
-                                except PermissionError as exc:
-                                    if copy := getattr(exc, "_renamed_copy", None):
-                                        logger.warning("Could not delete renamed copy %s of lock %s; "
-                                                       "this lock is released", copy, lock)
-                                        _forget_stranded_marker(lock, stranded)
-                                    else:
-                                        denied = "moved or removed"
+                                except PermissionError:
+                                    denied = "moved or removed"
                                 else:
                                     _forget_stranded_marker(lock, stranded)
                                     continue
@@ -2517,12 +2520,9 @@ class Store:
                                 try:
                                     if not _unlink_if_same_file(lock, existing):
                                         continue
-                                except PermissionError as exc:
+                                except PermissionError:
                                     if not owner_dead:
                                         raise
-                                    if copy := getattr(exc, "_renamed_copy", None):
-                                        logger.warning("Could not delete renamed copy %s of lock %s; "
-                                                       "this lock is released", copy, lock)
                     else:
                         identity = os.lstat(lock)
                         owned_generation = generation
@@ -2628,9 +2628,6 @@ class Store:
                     last_error = exc
                     break
                 except PermissionError as exc:
-                    if copy := getattr(exc, "_renamed_copy", None):
-                        logger.warning("Could not delete renamed copy %s of lock %s; this lock is released",
-                                       copy, lock)
                     last_error = exc
                     if time.monotonic() >= deadline:
                         break
