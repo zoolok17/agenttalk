@@ -11407,6 +11407,13 @@ def _relay_operator_answer(store, sender: str, roster: list, args) -> int:
         sys.stderr.write("agenttalk relay operator-answer: empty body (use -m TEXT, "
                          "--file PATH, or pipe stdin) - relay the operator's answer.\n")
         return 2
+    history = th.read_for_operator_answer(store)  # reply's check: one asker's two open questions need a message id
+    askers = {m.sender for m in history if (m.meta or {}).get("request_id") == rid and m.recipient == sender
+              and m.kind in OPENER_KINDS and th._needs_operator(m)}
+    if args.to_id is None and len(askers) == 1 and (refusal := _unnamed_question(
+            history, sender, rid, *askers, None, "agenttalk relay operator-answer --to-request {r} --to-id {m}")):
+        sys.stderr.write(f"agenttalk relay operator-answer: {refusal}\n")
+        return 2
     meta = _parse_meta(args.meta)
     for k in _RELAY_RESERVED_META:
         meta.pop(k, None)                            # SCRUB: handler-authoritative audit meta
@@ -11434,8 +11441,10 @@ def _relay_operator_answer(store, sender: str, roster: list, args) -> int:
         elif code == "not_owed":
             sys.stderr.write(f"agenttalk relay operator-answer: {result.detail} - only the "
                              "addressed liaison relays its answer.\n")
-        elif code in ("self_answer", "several_askers", "unknown_message", "unreadable_history"):
+        elif code in ("self_answer", "unknown_message", "unreadable_history"):
             sys.stderr.write(f"agenttalk relay operator-answer: {result.detail}.\n")
+        elif code in ("several_askers", "operator_question_changed"):  # each ends in a command: no full stop to copy
+            sys.stderr.write(f"agenttalk relay operator-answer: {result.detail}\n")
         elif code == "operator_answer_lock_unavailable":
             sys.stderr.write("agenttalk relay operator-answer: could not acquire the operator "
                              "answer lock; no answer was sent.\n")
@@ -11445,8 +11454,6 @@ def _relay_operator_answer(store, sender: str, roster: list, args) -> int:
         elif code == "operator_answer_send_rejected":
             sys.stderr.write(f"agenttalk relay operator-answer: send rejected ({result.detail}); "
                              "no answer was sent.\n")
-        elif code == "operator_question_changed":
-            sys.stderr.write(f"agenttalk relay operator-answer: {result.detail}.\n")
         else:
             sys.stderr.write(f"agenttalk relay operator-answer: escalation {rid!r} is not pending "
                              f"({result.detail}) - nothing pending to answer.\n")
@@ -14915,6 +14922,20 @@ def cmd_codex_config(args: argparse.Namespace) -> int:
     return 0
 
 
+def _unnamed_question(history: list[Message], sender: str, rid: str, asker: str, anchor, command: str) -> str | None:
+    """Refuse a bare ``rid`` while ``asker`` has 2+ operator questions open (``anchor`` among them), or for a reply
+    (an ``anchor``) 2+ direct ordinary questions, equal subject and text counting as one (#1319); else None."""
+    part = th.asker_part([m for m in history if (m.meta or {}).get("request_id") == rid], asker)
+    owed = [q.id for q in th._open_operator_questions(part, sender)]
+    asked = owed or anchor and list({(q.subject, q.body): q.id for q in th._open_operator_questions(
+        part, sender, marked=False) if q.kind == "question" and not (q.meta or {}).get("broadcast_id")}.values()) or []
+    if len(asked) < 2 or owed and anchor not in (None, *owed):
+        return None
+    return (f"--to-request {pc.meta_text(rid)}: {len(asked)} {'operator questions' if owed else 'questions'} are open "
+            "under this number, so name the one you answer, in place of the number alone:" + "".join(
+                f"\n  {pc.cmd(command, m=q, **({'r': rid} if '{r}' in command else {}))}" for q in asked))
+
+
 def _resolve_reply_anchor(
     inbox: list[Message], sender: str, args: argparse.Namespace,
     messages: list[Message] | None = None, closed_rids: dict[str, str | None] | None = None,
@@ -14976,25 +14997,18 @@ def _resolve_reply_anchor(
             if waiting:
                 anchor = next(iter(waiting.values()))
         if anchor:
-            if args.kind not in th.RESPONSE_TO_OPENER:
-                group = [m for m in history if (m.meta or {}).get("request_id") == to_request]
-                owed = [q.id for q in th._open_operator_questions(th.asker_part(group, anchor.sender), sender)]
-                if len(owed) > 1 and anchor.id in owed:
-                    return None, (
-                        f"--to-request {pc.meta_text(to_request)}: {len(owed)} operator questions are open under "
-                        "this number, so name the one this reply answers, in place of --to-request: "
-                        + " or ".join(f"--to-id {pc.meta_text(q)}" for q in owed) + "."
-                    )
-            return anchor, None
+            refusal = None if args.kind in th.RESPONSE_TO_OPENER else _unnamed_question(
+                history, sender, to_request, anchor.sender, anchor.id, "agenttalk reply --to-id {m}")
+            return (None, refusal) if refusal else (anchor, None)
         if (work := th.RESPONSE_TO_OPENER.get(args.kind)) is not None:
             # a typed answer goes only to the sender of that kind of work (#1145); name the answer that fits other work
             kinds = [m.kind for m in inbox if (m.meta or {}).get("request_id") == to_request]
             sent = next((k for k in reversed(kinds) if k in th.RESPONSE_TO_OPENER.values()), None)
             fits = next((r for r, o in th.RESPONSE_TO_OPENER.items() if o == sent), None)
             hint = _review_request_hint() if sent == "review-request" else f"This {sent} needs --kind {fits}."
-            asked = " ".join(f"To answer {pc.line(who)}, leave out --kind: "
-                             f"{pc.cmd('agenttalk reply --to-id {m}', m=m.id)}." for who, m in waiting.items())
-            asked = asked or "To answer a question, leave out --kind."
+            asked = "".join(f"\n  {pc.cmd('agenttalk reply --to-id {m}', m=m.id)}   # {pc.line(who)}"
+                            for who, m in waiting.items())
+            asked = "To answer a question, leave out --kind" + (":" + asked if asked else ".")
             tail = " ".join(filter(None, [hint if fits else "", asked]))
             if not any(k in OPENER_KINDS for k in kinds):  # e.g. its opener was archived by hand: no advice
                 tail = "No matching work in the live history; ask for a new request."

@@ -9,7 +9,6 @@ from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import random
-import re
 import shlex
 import shutil
 
@@ -187,8 +186,9 @@ def test_the_typed_answer_refusal_names_the_question_to_answer(tmp_path, capsys)
     code, sent, said = plain_answer(bus, capsys, "--kind", "task-response", "--meta", "status=done",
                                     "--meta", "verdict=done")
     assert (code, sent) == (2, [])
-    assert f"To answer alice, leave out --kind: agenttalk reply --to-id {question.id}." in said
-    program, *args = shlex.split(re.search(r"leave out --kind: (agenttalk reply --to-id \S+)\.", said).group(1))
+    printed = f"\n  agenttalk reply --to-id {question.id}   # alice\n"
+    assert said.endswith(f"To answer a question, leave out --kind:{printed}")
+    program, *args = shlex.split(said.splitlines()[-1].split("   #")[0])  # copied as it stands (#1319)
     assert program == "agenttalk" and run(bus, *args, "--from", "carol", "-m", "answer", "--quiet") == 0
     assert (bus.valid_messages()[-1].recipient, bus.valid_messages()[-1].meta["in_reply_to"]) == ("alice", question.id)
 
