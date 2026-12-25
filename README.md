@@ -1924,13 +1924,13 @@ Old files are removed oldest first once the folder passes its size cap.
   caller ever waits for it. After close times out, no new startup status write
   begins; a status write already started may finish on the writer's own thread.
 - `status` and `doctor` add journal labels only once the project has a journal
-  folder. A first-ever start failure that creates no folder is therefore not shown
-  there, even though the wrapper's health record carries the warning.
+  folder, or when the journal of a running wrapper failed to start.
 - On macOS, where agenttalk cannot read a process's identity (its start token),
   `status` and `doctor` say the journal's state is unknown:
   `unknown (no process identity on this platform)`. There they cannot tell you
-  that the writer stopped, stopped responding or failed to start. A record that
-  carries no start token is shown the same way on any system.
+  that the writer stopped, stopped responding or failed to start, and without a
+  journal folder they say nothing. A record that carries no start token is shown
+  the same way on any system.
 - The "journal off behaves as before" proof compares the loop with golden files made
   from the code before the journal existed (`tests/golden/`). It covers the
   legacy-loop scenarios listed in `tests/golden_off_scenarios.py` (no commit gate):
