@@ -124,12 +124,12 @@ def test_renamed_copy_warning_when_a_new_lock_appears(tmp_path, monkeypatch, cap
             raise PermissionError("copy deletion refused")
         return real_unlink(path, *args, **kwargs)
 
-    with caplog.at_level(logging.WARNING), pytest.raises(OSError, match="could not release"):
+    with caplog.at_level(logging.WARNING):  # #1334: a copy that stays is no error
         with store._exclusive_lock(lock, timeout=0.05):
             monkeypatch.setattr(store_mod.os, "unlink", deny_copy)
     assert lock.read_text(encoding="utf-8") == "new owner"
     assert store_mod._stranded_key(lock) not in store_mod._STRANDED_MARKERS
-    assert len(caplog.records) == 1 and "this lock is released" in caplog.text
+    assert len(caplog.records) == 1 and "moved-aside copy" in caplog.text
     assert "marker left behind" not in caplog.text
 
 
@@ -363,11 +363,11 @@ def test_denied_renamed_copy_delete_does_not_claim_lock_left_behind(setup, monke
             raise PermissionError("simulated copy deletion denial")
         return real_unlink(path, *args, **kwargs)
 
-    with caplog.at_level(logging.WARNING), pytest.raises(OSError, match="could not release"):
+    with caplog.at_level(logging.WARNING):  # #1334: the lock was given back, so this is no error
         with store._exclusive_lock(lock, timeout=0.05):
             monkeypatch.setattr(store_mod.os, "unlink", deny_copy)
     assert len(refused) == 1 and not lock.exists()
     assert str(lock) in caplog.text and refused[0] in caplog.text
-    assert "renamed copy" in caplog.text and "this lock is released" in caplog.text
+    assert "moved-aside copy" in caplog.text
     assert "marker left behind" not in caplog.text
     assert len(caplog.records) == 1

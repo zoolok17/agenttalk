@@ -1,6 +1,7 @@
 """A refused release can recover only the marker this process left behind."""
 
 import json
+import os
 import time
 
 import pytest
@@ -37,6 +38,20 @@ class _RetryClock:
 
     def __getattr__(self, name):
         return getattr(time, name)
+
+
+def _refuse_one_lock_copy(fault) -> list[str]:
+    """Refuse once to delete the moved-aside copy of a lock that has one name (#1334)."""
+    real, refused = os.unlink, []
+
+    def unlink(path, *args, **kwargs):
+        if str(path).endswith(".unlink") and not refused and os.lstat(path).st_nlink == 1:
+            refused.append(str(path))
+            raise PermissionError("copy held open")
+        return real(path, *args, **kwargs)
+
+    fault.setattr(store_mod.os, "unlink", unlink)
+    return refused
 
 
 def _leave_marker(store, lock, monkeypatch):
@@ -168,25 +183,12 @@ def test_retake_reports_a_held_renamed_copy(tmp_path, monkeypatch, caplog):
     store.init(["alpha"])
     lock = store.state_dir / "operation-publication.lock"
     _leave_marker(store, lock, monkeypatch)
-    unlink = store_mod._unlink_if_same_file
-    copied = lock.with_name("held-copy")
-    calls = []
-
-    def held_after_rename(path, identity):
-        if path == lock and not calls:
-            calls.append(1)
-            lock.rename(copied)
-            error = PermissionError("copy held open")
-            error._renamed_copy = copied
-            raise error
-        return unlink(path, identity)
-
     with monkeypatch.context() as fault:
-        fault.setattr(store_mod, "_unlink_if_same_file", held_after_rename)
+        refused = _refuse_one_lock_copy(fault)
         with store._exclusive_lock(lock, timeout=10, poll=0.01):
             assert lock.exists()
-    assert copied.exists()
-    assert "Could not delete renamed copy" in caplog.text
+    assert os.path.exists(refused[0])
+    assert "moved-aside copy" in caplog.text and refused[0] in caplog.text
     assert store.complete_stranded_lock_releases() == 0
 
 
@@ -264,27 +266,14 @@ def test_dead_owner_renamed_copy_is_reported(tmp_path, monkeypatch, caplog):
     store.init(["alpha"])
     lock = store.state_dir / "operation-publication.lock"
     lock.write_text(json.dumps({"pid": 999999999, "protocol": "o_excl_v2", "generation": "dead"}), encoding="utf-8")
-    copied = lock.with_name("held-copy")
-    unlink = store_mod._unlink_if_same_file
-    attempts = []
-
-    def held_after_rename(path, identity):
-        if path == lock and not attempts:
-            attempts.append(1)
-            lock.rename(copied)
-            error = PermissionError("copy held open")
-            error._renamed_copy = copied
-            raise error
-        return unlink(path, identity)
-
     with monkeypatch.context() as fault:
         fault.setattr(store_mod, "_process_liveness", lambda pid: store_mod.PROC_DEAD)
         fault.setattr(store_mod, "_existing_os_lock_available", lambda path: True)
-        fault.setattr(store_mod, "_unlink_if_same_file", held_after_rename)
+        refused = _refuse_one_lock_copy(fault)
         with store._exclusive_lock(lock, timeout=10, poll=0.01):
             assert lock.exists()
-    assert copied.exists()
-    assert "Could not delete renamed copy" in caplog.text
+    assert os.path.exists(refused[0])
+    assert "moved-aside copy" in caplog.text and refused[0] in caplog.text
 
 
 def test_held_generation_guard_times_out(tmp_path, monkeypatch):
