@@ -16274,13 +16274,22 @@ def _dead_letter_notifier(store, agent: str):
             body = (f"[dead-letter] agent {ag} {verb} message {pc.meta_text(mid)} from "
                     f"{info.get('from')} (kind={info.get('kind')}, "
                     f"attempts={info.get('attempts')}, class={info.get('failure_class')}). "
-                    + (f"Reason: {pc.line(reason)}  " if reason else "")
-                    + "Inspect: " + pc.cmd("agenttalk dead-letter show --agent {a} --id {i}", a=ag, i=mid))
+                    + (f"Reason: {pc.line(reason)}  " if reason else ""))
             if disposed:
+                body += "Inspect: " + pc.cmd("agenttalk dead-letter show --agent {a} --id {i}", a=ag, i=mid)
                 body += ("  If it still makes sense to send it again (the requeue command refuses, and says why, "
                          "when the message cannot be retried), requeue it once: "
                          + pc.cmd("agenttalk dead-letter requeue --agent {a} --id {i}", a=ag, i=mid)
                          + ". To resend it deliberately when allowed, add --again --reason TEXT.")
+            else:
+                # #1342: not set aside yet, so `dead-letter show` finds nothing. `recv` is refused for a managed lead.
+                if store.is_managed_lead_loop(str(ag)):
+                    body += "To see it listed: " + pc.cmd("agenttalk sync --for {a}", a=ag)
+                else:
+                    body += ("To read it now (the first message shown; do not run the ack command it suggests, "
+                             "that would skip it): " + pc.cmd("agenttalk recv --for {a} --limit 1", a=ag))
+                body += ("  Do not send it again: repair what makes it fail, and if a later notice says "
+                         "DEAD-LETTERED, follow that one.")
             store.send(sender=agent, recipient=target, kind="question",
                        subject="dead-letter notice", body=body, _single_wait=True,
                        meta={"needs_operator": "true", "dead_letter": "true",

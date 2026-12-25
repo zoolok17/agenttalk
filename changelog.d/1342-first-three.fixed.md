@@ -1,1 +1,2 @@
 - **A stopped agent and `doctor`:** an agent could be stopped at a plain message while `doctor` still said "ok". `doctor` now warns, and names the agent, the message and what to do.
+- **The notice "repeatedly FAILING":** it told the lead only to "Inspect", with a command that found nothing. It now gives a command that shows the waiting message without marking it read, and says what to do.

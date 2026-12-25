@@ -1,6 +1,9 @@
 """#1342, "Repair these first": each of the three points from the outside. Real commands and a real store."""
+import re
+
 import pytest
 
+from agenttalk import cli
 from agenttalk.store import Store
 from agenttalk.wrapper import obligations
 from test_1310_blocked_answer import run_cli
@@ -54,3 +57,45 @@ def test_doctor_names_a_stopped_question_once(tmp_path, monkeypatch, capsys):
     line = commit_gate_line(seat, capsys)
     assert "[warn]" in line and "stopped at question q-1" in line and REASON in line
     assert "stopped at message" not in line
+
+
+def failing_notice(tmp_path, *, disposed: bool) -> tuple:
+    """The notice the wrapper sends about a message the agent keeps failing at, and that message."""
+    store = Store(tmp_path)
+    store.init(["lead", "beta"])
+    store.set_operator_facing("lead")
+    message = store.send(sender="lead", recipient="beta", body="line one\nthe work to do")
+    store.send(sender="lead", recipient="beta", body="the one after")
+    info = {"msg_id": message.id, "agent": "beta", "from": "lead", "kind": "message", "attempts": 20,
+            "failure_class": "known_global_infra", "summary": "the service did not answer"}
+    assert cli._dead_letter_notifier(store, "beta")(info, disposed=disposed)
+    (notice,) = [m for m in store.messages_for("lead") if m.subject == "dead-letter notice"]
+    return store, message, notice.body
+
+
+
+def test_the_failing_notice_shows_the_message_now_and_says_what_to_do(tmp_path, capsys):
+    store, message, body = failing_notice(tmp_path, disposed=False)
+    assert "dead-letter show" not in body
+    command = re.search(r"agenttalk (recv --for beta --limit 1)", body)[1].split()
+    assert cli.main(["--root", str(tmp_path), *command]) == 0
+    shown = capsys.readouterr().out
+    assert message.id in shown and "the work to do" in shown and "the one after" not in shown
+    assert store.cursor("beta") == ""    # reading it did not mark it read
+    assert "do not run the ack command" in body and "Do not send it again" in body
+
+
+def test_the_failing_notice_for_a_managed_lead_gives_a_command_that_is_not_refused(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(Store, "is_managed_lead_loop", lambda store, agent: agent == "beta")
+    monkeypatch.setattr(Store, "lead_loop_active_owner", lambda store, agent: {"owner_pid": 1, "lease_id": "x"})
+    store, message, body = failing_notice(tmp_path, disposed=False)
+    command = re.search(r"agenttalk (sync --for beta)", body)[1].split()
+    assert cli.main(["--root", str(tmp_path), *command]) == 0
+    assert message.id in capsys.readouterr().out
+    assert store.cursor("beta") == ""
+
+
+def test_the_set_aside_notice_still_points_at_the_dead_letter(tmp_path):
+    _store, message, body = failing_notice(tmp_path, disposed=True)
+    assert f"agenttalk dead-letter show --agent beta --id {message.id}" in body
+    assert "recv --for" not in body
