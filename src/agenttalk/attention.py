@@ -832,7 +832,8 @@ def _usage_limit_park_item(v: dict) -> dict:
     item_age = max(0.0, time.time() - parked_at_epoch) if parked_at_epoch is not None \
         else float(v.get("age_seconds") or 0)
     if kind != usage_park.KIND_USAGE_LIMIT:
-        cause = ("its AI provider looks overloaded" if kind == usage_park.KIND_OVERLOADED
+        cause = ("its AI provider refused the sign-in (sign in again)" if kind == usage_park.KIND_SIGN_IN
+                 else "its AI provider looks overloaded" if kind == usage_park.KIND_OVERLOADED
                  else "its provider returned an error that looks like a usage limit but could not be confirmed")
         if stale:
             why = (f"{ag} is waiting because {cause}, and its wrapper has not refreshed that status "

@@ -2651,6 +2651,21 @@ def _soft_limit_fact(sig: dict, failure_class: str) -> dict | None:
     return {"word": word, "detail": provider_wait_detail(sig, word)}
 
 
+def _stopping_fact(sig: dict, failure_class: str) -> dict | None:
+    """#1329: the wait for a failure that concerns every question and would otherwise end a checked agent's
+    program: a sign-in the provider refuses, or a rate-limit text before the model program starts."""
+    from .loop import CLASS_INFRA
+
+    if failure_class != CLASS_INFRA or _usage_park.local_cause_present(sig):
+        return None
+    if any(f.get("kind") == "result" and _structured_auth_outage(f) for f in sig.get("structured_errors") or ()):
+        return {"word": _usage_park.FACT_SIGN_IN, "detail": None}
+    early = (sig.get("error"), _child_output_tail_text(sig.get("discarded_output_tail")))
+    if sig.get("started") or not _looks_like_unstructured_rate_limit(*early):
+        return None
+    return {"word": _usage_park.FACT_THROTTLED, "detail": None}
+
+
 def _usage_limit_fact(sig: dict, failure_class: str) -> dict | None:
     """The usage-limit fact for a failed Claude turn, or None.
 
@@ -3540,6 +3555,8 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                     and not _usage_park.local_cause_present(sig) and sig.get("soft_stream", {}).get("provider_outage")):
                 return {"limit_fact": _usage_park.FACT_OUTAGE, "limit_provider": cli}
             soft = _soft_limit_fact(sig, failure_class) if park_on else None
+            if soft is None and park_on and checked:
+                soft = _stopping_fact(sig, failure_class)
             if soft is None:
                 return {}
             # No window and no stated reset: a cool-down is a schedule, not a reset time.

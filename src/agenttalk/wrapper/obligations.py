@@ -3543,6 +3543,11 @@ class DetectionCommitGate:
             if (row.get("state") == "blocked" and not row.get("terminal_state")
                     and str(row.get("blocked_reason")).startswith("operation_infra exhaustion")
                     and all(map(self._nothing_saved_under, row["reservations"]))):
+                key = self._key_from(row["key"])
+                if any(m.sender == self.agent and m.recipient == key.requester and m.kind in _ANSWER_KINDS
+                       and m.id > key.inbound_id and _correlation(m.meta) == key.correlation_id
+                       for m in self.store.publication_ordered_messages()):
+                    return    # someone answered it, by hand or otherwise: a turn now would answer it twice
                 row.update(state="open", fence=self.fence)
                 self._append(ledger, "OBLIGATION_REOPENED", scope=record.get("id"), key_digest=digest)
                 self._write(ledger)

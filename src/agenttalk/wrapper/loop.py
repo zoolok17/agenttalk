@@ -2210,7 +2210,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 # #1258: the provider's usage limit or Codex's limit sentence (an overload stays with #1260).
                 limit = (usage_limit_park and outcome.failure_class == CLASS_INFRA and not outcome.interrupted
                          and outcome.limit_fact in (usage_park.FACT_USAGE_LIMIT, usage_park.FACT_THROTTLED,
-                                                    usage_park.FACT_OUTAGE))
+                                                    usage_park.FACT_OUTAGE, usage_park.FACT_SIGN_IN))
                 waits = (limit and resolution.state == ResolverState.OWED_UNSATISFIED
                          and not post_budget_composing)
                 # An unused turn is set back FIRST, then the wait is saved: a crash between the two costs one early try.
@@ -2233,7 +2233,9 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 # #1257, #1285: with proof that nothing was saved there is nothing to publish again, whatever broke:
                 # an ordinary failed turn, bounded below like any other. A provider outage or limit that #1260
                 # recognises waits first. Anything that may have been saved keeps the captured-operation handling.
-                unsaved = (action_infra and settled_gate.captured_operation(key) is None
+                send_failed_alone = outcome.bus_action_infra and outcome.failure_class != CLASS_INFRA
+                unsaved = (action_infra and (limit or send_failed_alone)
+                           and settled_gate.captured_operation(key) is None
                            and settled_gate.nothing_saved(permit))
                 retry_capture = action_infra and not (pre_write or unsaved)
                 if limit and unsaved:

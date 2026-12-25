@@ -16104,7 +16104,9 @@ def _provider_wait_notice_body(info: dict, facts: dict, kind: str) -> str:
 
     ag, mid = info.get("agent"), info.get("msg_id")
     when = usage_park.format_epoch(facts.get("next_try_epoch"))
-    if kind == usage_park.KIND_OVERLOADED:
+    if kind == usage_park.KIND_SIGN_IN:
+        cause = "its AI provider refused the sign-in (sign in again)"
+    elif kind == usage_park.KIND_OVERLOADED:
         cause = "its AI provider looks overloaded"
     else:
         cause = "its provider returned an error that looks like a usage limit but could not be confirmed"
