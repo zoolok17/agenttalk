@@ -263,7 +263,13 @@ def owed_hints(bus, capsys):
 def follow(bus, hint):
     """Run the printed command as Carol, and return who got the answer."""
     program, *command = shlex.split(hint, comments=True)
-    assert program == "agenttalk" and run(bus, *command, "-m", "answer", "--quiet") == 0
+    if "--file" in command:
+        answer_file = bus.root / "answer.txt"
+        answer_file.write_text("answer", encoding="utf-8")
+        command[command.index("--file") + 1] = str(answer_file)
+    else:
+        command += ["-m", "answer"]
+    assert program == "agenttalk" and run(bus, *command, "--quiet") == 0
     return bus.valid_messages()[-1].recipient
 
 
@@ -823,7 +829,10 @@ def test_the_operator_line_for_a_direct_question_names_the_question(tmp_path, ca
     ask(bus, "bob", "direct")
     assert follow(bus, hints["alice"]) == "alice"
     assert list(owed_hints(bus, capsys)) == ["bob"]
-    assert hints == {"alice": f"agenttalk reply --to-id {question.id}   # OPERATOR INPUT NEEDED — ask your human, then relay"}  # noqa: E501
+    assert hints == {"alice": (
+        f"agenttalk relay operator-answer --to-request {RID} --to-id {question.id} --file <answer-file>"
+        "   # OPERATOR INPUT NEEDED — ask your human, then replace <answer-file> with the answer file path"
+    )}
 
 
 def test_a_message_without_a_question_is_answered_to_its_sender(tmp_path, capsys):
@@ -1560,7 +1569,9 @@ def test_with_two_operator_questions_the_operator_chooses_one_by_its_message_id(
     assert relay_answer(bus, capsys, "--to-id", ids[chosen]) == (0, [chosen], "")
     assert pending_askers(bus) == [other]
     code, sent, said = relay_answer(bus, capsys, "--to-id", ids[chosen])  # a repeat must not reach the other asker
-    assert (code, sent) == (2, []) and "is not pending" in said
+    # batch 4 (#1193): a question already answered is refused with its own line, "nothing was sent"
+    assert (code, sent, said) == (2, [], (
+        f"agenttalk relay operator-answer: question {ids[chosen]} was already answered; nothing was sent.\n"))
     assert relay_answer(bus, capsys) == several(**{chosen: "nothing pending", other: ids[other]})
     assert relay_answer(bus, capsys, "--to-id", ids[other]) == (0, [other], "")
 
@@ -1585,8 +1596,9 @@ def test_a_repeated_answer_does_not_go_to_a_seat_that_asked_the_operator_later(t
 
 @pytest.mark.parametrize("answered", [True, False], ids=["answered", "still open"])
 @pytest.mark.parametrize("others", [[], ["bob"]], ids=["one asker", "two askers"])
-def test_the_message_id_must_be_the_askers_latest_question(tmp_path, capsys, answered, others):
-    """An answer to Alice's first question must not close the one she asked after it."""
+def test_the_message_id_names_the_question_being_answered(tmp_path, capsys, answered, others):
+    """--to-id names the question being answered: an open one is accepted and the answer is linked to it, an answered
+    one is refused, and an answer to Alice's first question does not close the one she asked after it (#1256)."""
     bus = setup_four(tmp_path)
     ask_the_operator(bus, "alice", "carol")
     old = newest_question(bus, "alice")
@@ -1595,22 +1607,37 @@ def test_the_message_id_must_be_the_askers_latest_question(tmp_path, capsys, ans
     for sender in ["alice", *others]:
         ask_the_operator(bus, sender, "carol")
     new = newest_question(bus, "alice")
-    assert relay_answer(bus, capsys, "--to-id", old) == (2, [], (
-        f"agenttalk relay operator-answer: message '{old}' is not the latest question of 'alice' under request id "
-        f"'q-1122'; to answer the latest one: agenttalk relay operator-answer --to-request q-1122 --to-id {new}.\n"))
+    if answered:
+        assert relay_answer(bus, capsys, "--to-id", old) == (2, [], (  # batch 4 (#1193): its own line
+            f"agenttalk relay operator-answer: question {old} was already answered; nothing was sent.\n"))
+    else:
+        assert relay_answer(bus, capsys, "--to-id", old) == (0, ["alice"], "")
+        assert bus.valid_messages()[-1].meta["in_reply_to"] == old
     assert pending_askers(bus) == ["alice", *others]
     assert relay_answer(bus, capsys, "--to-id", new) == (0, ["alice"], "")
+    assert bus.valid_messages()[-1].meta["in_reply_to"] == new
     assert pending_askers(bus) == others
 
 
-def test_one_asker_who_asks_again_is_answered_by_the_request_id(tmp_path, capsys):
+def test_one_asker_who_asks_again_needs_the_message_id(tmp_path, capsys):
+    """The first and only question takes the request id alone; after the asker asked again the request id alone is
+    refused with the complete command for the new question: whoever types only the number has perhaps read the old
+    question (the maintainers' decision for #1145 with #1256)."""
     bus = setup_four(tmp_path)
     ask(bus, "bob", "direct")  # an ordinary question does not make Bob an asker of the operator
-    for _ in range(2):
-        ask_the_operator(bus, "alice", "carol")
-        assert relay_answer(bus, capsys) == (0, ["alice"], "")
-        code, sent, said = relay_answer(bus, capsys)
-        assert (code, sent) == (2, []) and "is not pending" in said
+    ask_the_operator(bus, "alice", "carol")
+    assert relay_answer(bus, capsys) == (0, ["alice"], "")
+    code, sent, said = relay_answer(bus, capsys)
+    assert (code, sent) == (2, []) and "is not pending" in said
+    ask_the_operator(bus, "alice", "carol")
+    again = newest_question(bus, "alice")
+    assert relay_answer(bus, capsys) == (2, [], (
+        "agenttalk relay operator-answer: the question changed; answer it by its message id: "
+        f"agenttalk relay operator-answer --to-request q-1122 --to-id {again}.\n"))
+    assert pending_askers(bus) == ["alice"]
+    assert relay_answer(bus, capsys, "--to-id", again) == (0, ["alice"], "")
+    code, sent, said = relay_answer(bus, capsys)
+    assert (code, sent) == (2, []) and "is not pending" in said
 
 
 def fail_the_question_file(monkeypatch, bus, question, times):
@@ -1620,7 +1647,7 @@ def fail_the_question_file(monkeypatch, bus, question, times):
 
     def read_text(self, *args, **kwargs):
         caller = sys._getframe(1)
-        while caller and caller.f_code.co_name != "resolve_operator_answer_target":
+        while caller and caller.f_code.co_name not in {"resolve_operator_answer_target", "read_for_operator_answer"}:
             caller = caller.f_back
         if caller and self == path and len(failed) < times:
             failed.append(self)

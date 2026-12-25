@@ -23,6 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePath
 
 from agenttalk import __version__
+from agenttalk import barrier_advice
 from agenttalk import codex_config as cxc
 from agenttalk import install_skills as iskl
 from agenttalk import janitor as janitormod
@@ -2296,10 +2297,7 @@ def _check_store_hygiene(store: Store) -> Check:
             name="store_hygiene",
             status="warn",
             details=details,
-            fix=MOVED_FIX if moved else (
-                "inspect with `agenttalk prune --invalid --dry-run`, then "
-                "run it without --dry-run to quarantine (recoverable - "
-                "restore by moving the file back into messages/)"),
+            fix=MOVED_FIX if moved else barrier_advice.damaged_barrier_steps(),  # #1271: also check and lanes
             data=data,
         )
     if quarantined:

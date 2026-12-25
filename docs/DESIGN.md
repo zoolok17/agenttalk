@@ -984,10 +984,12 @@ Append new decisions here (dated). Keep each short: decision, why, alternatives.
   the same request number, each agent's question is a separate obligation, and answering one
   does not answer another (direct questions and broadcast copies alike). A question asked
   back to an original asker within that conversation is not a new asker. With one asker,
-  `relay operator-answer --to-request <rid>` alone answers the
-  current question under that request number. *Why:* a saved command can apply an old answer
-  to a newer question. *Decision:* for saved commands and automation, add
-  `--to-id <message id>` to `--to-request`; an older question is refused. When several agents
+  `relay operator-answer --to-request <rid>` alone answers that asker's
+  first question under that request number. *Why:* a saved command can apply an old answer
+  to a newer question. *Decision:* once that question is answered and the asker asks again,
+  `--to-request` alone is refused, and the refusal prints the complete command with
+  `--to-id` (#1256). For saved commands and automation, add
+  `--to-id <message id>` to `--to-request`; it names the question being answered: any open question, and the answer is linked to it. When several agents
   asked under that number, `--to-id` is required. `agenttalk sync --for <liaison>` shows the
   question's message id. This adds to D-15, which describes the relay as first built.
 

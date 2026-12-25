@@ -1534,7 +1534,11 @@ def test_watchdog_kill_held_pipe_wrapper_state(
             assert record["cli_launcher_start"] is None
 
         assert store.cursor("beta") == ""
-        assert store.dead_letter_attempts("beta")["messages"] == {}
+        attempts = store.dead_letter_attempts("beta")["messages"]
+        if disable_wake:  # the turn is still running: its attempt is written ahead of it (#1258), cleared after it
+            assert list(attempts) == [inbound.id] and attempts[inbound.id]["in_progress"] is True
+        else:
+            assert attempts == {}
         ledger = json.loads(
             (store.state_dir / "owed-action" / "ledger.json").read_text(encoding="utf-8")
         )

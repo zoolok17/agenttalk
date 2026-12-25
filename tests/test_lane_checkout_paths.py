@@ -1036,7 +1036,7 @@ def test_unreadable_registry_keeps_supervisor_denial_behavior(tmp_path):
     path = lanes.lanes_path(store)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("{")
-    with pytest.raises(ephemeral.EphemeralError, match="invalid lane launch: lanes.json is unreadable/corrupt"):
+    with pytest.raises(ephemeral.EphemeralError, match=r"invalid lane launch: .*lanes\.json is unreadable/corrupt"):
         supervisor.prepare_launch_request(store, {}, _cfg(), "unreadable", now_epoch=NOW)
     assert store.read_launch_request("unreadable") is None
     archived = json.loads((store.launch_requests_archive_dir / "unreadable.json").read_text())

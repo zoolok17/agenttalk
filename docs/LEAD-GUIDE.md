@@ -246,7 +246,7 @@ message-classification table, and the stand-down authority envelope).
   behalf, use the marked release envelope (see the lead skill) — never a prose
   "you're done".
 
-With one asker, `--to-request` alone answers the current question under that request number. A saved command can apply an old answer to a newer question. For saved commands and automation, add `--to-id <message id>` to `--to-request`; an older question is refused. When several agents asked under that number, `--to-id` is required. `agenttalk sync --for <liaison>` shows the question's message id.
+With one asker, `--to-request` alone answers that asker's first question under that request number. Once it is answered and the asker asks again, `--to-request` alone is refused, and the refusal prints the complete command with `--to-id`, so a saved command cannot apply an old answer to a newer question. For saved commands and automation, add `--to-id <message id>` to `--to-request`; it names the question being answered: any open question, and the answer is linked to it. When several agents asked under that number, `--to-id` is required. `agenttalk sync --for <liaison>` shows the question's message id.
 
 Go deeper: the `agenttalk.lead` skill (your operational checklist).
 
@@ -262,7 +262,7 @@ Go deeper: the `agenttalk.lead` skill (your operational checklist).
 | You went unreachable | You stopped listening while idle. Re-arm a background `wait`; catch up with `sync` + `threads` (nothing was lost). |
 | `wait` exits 6 | Another live process holds your mailbox — one live consumer per mailbox. Stop the duplicate, then re-arm. |
 | A worker restart-loops | `agenttalk dead-letter list` — inspect the quarantined poison message. |
-| `status`/`doctor` report INVALID messages | `agenttalk prune --invalid --dry-run` to inspect, then without `--dry-run` to quarantine (recoverable; never hand-delete). |
+| `status`/`doctor` report INVALID messages | `agenttalk prune --invalid --dry-run` lists them. Run `agenttalk prune --invalid` only when the steps that `agenttalk doctor` shows tell you to; a damaged reset marker set aside too early brings old work back. Quarantine is recoverable; never hand-delete. |
 
 ---
 

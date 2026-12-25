@@ -565,7 +565,7 @@ iteration:
   guard. Do NOT hand-roll `reply --meta operator_answer=true`; that path
   bypasses the audit guard. Aggregate rather than forward noise; never
   leave an escalation pending silently.
-  With one asker, `--to-request` alone answers the current question under that request number. A saved command can apply an old answer to a newer question. For saved commands and automation, add `--to-id <message id>` to `--to-request`; an older question is refused. When several agents asked under that number, `--to-id` is required. `sync --for $SELF` shows the question's message id.
+  With one asker, `--to-request` alone answers that asker's first question under that request number. Once it is answered and the asker asks again, `--to-request` alone is refused, and the refusal prints the complete command with `--to-id`, so a saved command cannot apply an old answer to a newer question. For saved commands and automation, add `--to-id <message id>` to `--to-request`; it names the question being answered: any open question, and the answer is linked to it. When several agents asked under that number, `--to-id` is required. `sync --for $SELF` shows the question's message id.
 - **Check before irreversible actions (0.14.0).** Immediately before any
   irreversible action tied to a tracked request (merge, release, deploy,
   delete, fire-type actions), run
@@ -609,10 +609,10 @@ single-voice rule above instead of the generic question flow.
   placeholder-ack, never go silent. (Refused on review-request/proposal
   threads — those need their typed responses.)
 - **Store hygiene (0.15.0).** When `status`/`doctor` report INVALID
-  messages: `python -I -m agenttalk prune --invalid --dry-run` to inspect, then run
-  it without `--dry-run` to quarantine. Quarantine is RECOVERABLE
-  (restore = move the file back into messages/); never hand-delete
-  message files.
+  messages: `python -I -m agenttalk prune --invalid --dry-run` lists them.
+  Run `python -I -m agenttalk prune --invalid` only when the steps that `python -I -m agenttalk doctor` shows tell you to; a damaged reset marker set aside too early brings old work back.
+  Quarantine is RECOVERABLE (restore = move the file back into messages/);
+  never hand-delete message files.
 
 ## Thread hygiene
 

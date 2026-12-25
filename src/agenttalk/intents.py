@@ -38,7 +38,7 @@ import time
 from typing import Callable
 
 from agenttalk import threads as th
-from agenttalk.store import Store, _new_id, fresh_request_id
+from agenttalk.store import LockContention, Store, _new_id, fresh_request_id
 
 EXECUTOR_MARKER = "dashboard_intent_v2"
 
@@ -138,7 +138,7 @@ def validate_intent(kind: object, payload: object) -> list[str]:
     elif kind == "broadcast":
         allowed = {"audience", "subject", "body", "message_kind"}
     elif kind == "answer_escalation":
-        allowed = {"to_request", "body"}
+        allowed = {"to_request", "body", "question_id"}
     else:  # lead_chat_send
         allowed = {"body"}
     for k in payload:
@@ -175,6 +175,8 @@ def validate_intent(kind: object, payload: object) -> list[str]:
             errors.append("field 'status' is only valid with "
                           "reply_kind='proposal-response'")
     if kind == "answer_escalation":
+        if "question_id" in payload:
+            _str_field(payload, "question_id", required=True, max_len=256, errors=errors)
         to_request = _str_field(
             payload, "to_request", required=True, max_len=256, errors=errors)
         if to_request and not _safe_prefixed_id(to_request, "esc-"):
@@ -417,7 +419,8 @@ def _resolve_plan_semantics(store: Store, actor: str, record: dict) -> dict:
         meta_shape = "broadcast_question" if bus_kind == "question" else "broadcast"
     elif kind == "answer_escalation":
         rid = payload.get("to_request") or ""
-        resolved = th.resolve_operator_answer_target(store, actor, rid)
+        # the card's question names its asker too, when several agents asked under one number (#1122 with #1256)
+        resolved = th.resolve_operator_answer_target(store, actor, rid, to_id=payload.get("question_id"))
         if not resolved.ok:
             raise IntentDenied(
                 resolved.denial_code or "operator_answer_denied",
@@ -475,6 +478,7 @@ def _mint_stable_meta(store: Store, semantic: dict) -> dict:
             "request_id": payload.get("to_request") or "",
             "operator_answer": "true",
             "operator_origin": semantic.get("actor") or "",
+            **({"in_reply_to": payload["question_id"]} if payload.get("question_id") else {}),
         }
     if shape == "lead_chat":
         operator = semantic.get("operator_identity") or ""
@@ -533,6 +537,8 @@ def _stable_meta_error(store: Store | None, semantic: dict, meta: object) -> str
         allowed = {"request_id", "status"}
     elif shape == "operator_answer":
         allowed = {"request_id", "operator_answer", "operator_origin"}
+        if payload.get("question_id"):
+            allowed.add("in_reply_to")
     elif shape == "lead_chat":
         allowed = {
             "request_id", "lead_chat", "operator_identity",
@@ -589,6 +595,8 @@ def _stable_meta_error(store: Store | None, semantic: dict, meta: object) -> str
             return "operator_answer must be the string 'true'"
         if meta.get("operator_origin") != semantic.get("actor"):
             return "operator_origin does not match the frozen actor"
+        if meta.get("in_reply_to") != payload.get("question_id"):
+            return "operator-answer question does not match the frozen plan"
         return None
     if shape == "lead_chat":
         if not _safe_prefixed_id(meta.get("request_id"), "lc-"):
@@ -935,6 +943,11 @@ def _drain_answer_escalation(store: Store, rec: dict) -> str:
             f"resolved actor {actor!r} differs from the frozen plan's "
             f"{frozen_actor!r}; requeue a fresh intent",
         )
+    origin = rec.get("origin")
+    if (isinstance(origin, dict) and origin.get("source") in ("web-console", "web-lead-chat")
+            and not (rec.get("payload") or {}).get("question_id")):
+        return _deny_intent(store, iid, "question_required",
+                            "This answer has no question ID; refresh the card and answer again.")
     if lead_chat_origin:
         if current_lead is None:
             return _deny_intent(
@@ -990,6 +1003,7 @@ def _drain_answer_escalation(store: Store, rec: dict) -> str:
     result = store.send_operator_answer_atomic(
         actor=actor,
         request_id=(rec.get("payload") or {}).get("to_request") or "",
+        question_id=(rec.get("payload") or {}).get("question_id"),
         body=delivery.get("body") or "",
         subject=delivery.get("subject") or "",
         extra_meta=meta,
@@ -1081,6 +1095,7 @@ def _drain_one(store: Store, rec: dict) -> str:
     states = list(rec.get("deliveries") or [])
     while len(states) < len(deliveries):
         states.append({})
+    delivered_any = any(isinstance(st, dict) and st.get("state") == "delivered" for st in states)
     for i, d in enumerate(deliveries):
         st = states[i] if isinstance(states[i], dict) else {}
         if st.get("state") == "delivered":
@@ -1099,6 +1114,7 @@ def _drain_one(store: Store, rec: dict) -> str:
                 _record_delivery(store, iid, i, state="delivered",
                                  message_id=done, fingerprint=fp,
                                  attempt_floor=prior_floor)
+                delivered_any = True
                 continue
         # Durable pre-send reservation: floor minted NOW by THIS process's
         # monotonic generator, recorded BEFORE the send (P0 dedup).
@@ -1118,12 +1134,17 @@ def _drain_one(store: Store, rec: dict) -> str:
             msg = store.send(sender=actor, recipient=d["recipient"],
                              body=d.get("body") or "", kind=d["bus_kind"],
                              subject=d.get("subject") or "", meta=meta)
+        except LockContention as e:
+            if delivered_any and e.publication_detail is not None:
+                raise LockContention(e.publication_detail, what=e.what, lock_file=e.lock_file) from None
+            raise
         except ValueError as e:
             store.mark_intent_terminal(iid, state=Store.INTENT_FAILED,
                                        code="send_rejected", error=str(e)[:500])
             return Store.INTENT_FAILED
         _record_delivery(store, iid, i, state="delivered", message_id=msg.id,
                          fingerprint=fp, attempt_floor=floor)
+        delivered_any = True
     store.mark_intent_terminal(iid, state=Store.INTENT_APPLIED)
     return Store.INTENT_APPLIED
 

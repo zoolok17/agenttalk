@@ -1634,8 +1634,8 @@ requests, decisions and lessons, all as plain files. The team's memory lives the
 
 - **Never delete it, and never edit its files by hand.** Use agenttalk commands.
 - If agenttalk reports invalid message files, `agenttalk prune --invalid --dry-run`
-  lists them and `agenttalk prune --invalid` moves them aside (recoverable). It never
-  deletes a good message.
+  lists them. Run `agenttalk prune --invalid` only when the steps that `agenttalk doctor` shows tell you to; a damaged reset marker set aside too early brings old work back.
+  It moves them aside (recoverable) and never deletes a good message.
 - To keep a copy: `agenttalk --root '<team>' backup`. It writes a copy into a
   per-user folder, and prints where. **Before the first backup, set
   `AGENTTALK_RECOVERY_DIR` to a folder on the same drive as the team folder, outside
@@ -2212,7 +2212,7 @@ nothing arrived.
    `agenttalk --root '<team>' rescind --from lead --to-request <id> -m "no longer needed"`.
    A row marked `operator=pending` is a question for your human. Ask them, then answer
    it with `agenttalk --root '<team>' relay operator-answer --from lead --to-request <the esc- id> --file answer.md`.
-   With one asker, `--to-request` alone answers the current question under that request number. A saved command can apply an old answer to a newer question. For saved commands and automation, add `--to-id <message id>` to `--to-request`; an older question is refused. When several agents asked under that number, `--to-id` is required. `agenttalk --root '<team>' sync --for lead` shows the question's message id.
+   With one asker, `--to-request` alone answers that asker's first question under that request number. Once it is answered and the asker asks again, `--to-request` alone is refused, and the refusal prints the complete command with `--to-id`, so a saved command cannot apply an old answer to a newer question. For saved commands and automation, add `--to-id <message id>` to `--to-request`; it names the question being answered: any open question, and the answer is linked to it. When several agents asked under that number, `--to-id` is required. `agenttalk --root '<team>' sync --for lead` shows the question's message id.
 4. Tell your human only what needs them (a decision, a blocker, a risk). Do not report
    routine progress.
 
@@ -2989,7 +2989,7 @@ works from a fresh shell; and your human knows how to start, stop and restart.
   messages behind it, and the skipped order is not done, so send it again. Then answer
   the question so it stops showing as owed:
   `agenttalk --root '<team>' relay operator-answer --from lead --to-request <the esc- id> -m 'fixed: ...'`.
-  With one asker, `--to-request` alone answers the current question under that request number. A saved command can apply an old answer to a newer question. For saved commands and automation, add `--to-id <message id>` to `--to-request`; an older question is refused. When several agents asked under that number, `--to-id` is required. `agenttalk --root '<team>' sync --for lead` shows the question's message id.
+  With one asker, `--to-request` alone answers that asker's first question under that request number. Once it is answered and the asker asks again, `--to-request` alone is refused, and the refusal prints the complete command with `--to-id`, so a saved command cannot apply an old answer to a newer question. For saved commands and automation, add `--to-id <message id>` to `--to-request`; it names the question being answered: any open question, and the answer is linked to it. When several agents asked under that number, `--to-id` is required. `agenttalk --root '<team>' sync --for lead` shows the question's message id.
   Since 0.101.1: from 0.102.0, `release` also stands a parked seat down (read from the changelog,
   not run).
 - **`request-restart` does not restart anything** here. It only records a request for a

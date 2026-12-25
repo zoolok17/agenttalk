@@ -154,7 +154,7 @@ def test_prune_and_new_barrier_protect_old_request(bus, monkeypatch, capsys):
         assert check(bus) == 3
         message = capsys.readouterr().out
         assert "agenttalk doctor" in message
-        assert message.index("agenttalk barrier bump") < message.index("then agenttalk prune --invalid")
+        assert message.index("agenttalk barrier bump") < message.index("If it worked, run agenttalk prune --invalid")
         assert "messages/" in message
         assert main(["--root", str(bus.root), "barrier", "bump", "--from", "alice"]) == 0
         assert check(bus) == 3

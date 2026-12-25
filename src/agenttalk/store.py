@@ -463,10 +463,11 @@ class LockContention(TimeoutError):
     """
 
     def __init__(self, message: str, *, what: str = "lock",
-                 lock_file: str | None = None) -> None:
+                 lock_file: str | None = None, publication_detail: str | None = None) -> None:
         super().__init__(message)
         self.what = what
         self.lock_file = lock_file
+        self.publication_detail = publication_detail
 
 
 # #154 F1: ownership markers THIS process created but could not remove, because
@@ -547,6 +548,10 @@ def _release_file_lock(fd: int) -> None:
 _SEND_LOCK_WINDOWS = 6
 _SEND_LOCK_QUIET_WINDOWS = 2  # A brief disk freeze can stop every sender from completing a turn.
 _RETIREMENT_LOCK_TIMEOUT = 10.0
+_PUBLICATION_WAIT_NOTICE = (
+    "Nothing was sent. Another program, often a backup, is using the message store right now. "
+    "Try again in a minute."
+)
 # Set by a caller that stops this process at a fixed time (seconds since 1970): no wait for a lock goes past it.
 LOCK_WAIT_UNTIL_ENV = "AGENTTALK_LOCK_WAIT_UNTIL"
 _TURN_MARK_OFFSET = 1  # The first byte is locked and cannot be read by another Windows handle.
@@ -2771,11 +2776,14 @@ class Store:
                         elif quiet == _SEND_LOCK_QUIET_WINDOWS:
                             quiet_for = _SEND_LOCK_QUIET_WINDOWS * _RETIREMENT_LOCK_TIMEOUT
                             status += f"; nothing moved for {quiet_for:g} seconds"
+                        publication = guard in (self.dir / ".message-publication.generation",
+                                                self.dir / ".retirement.generation")
+                        ending = "" if publication else "; nothing was published. Send it again."
+                        detail = (f"{exc}; waited {time.monotonic() - began:.1f} seconds in {window} "
+                                  f"{'try' if window == 1 else 'tries'}; {status}{ending}")
                         raise LockContention(
-                            f"{exc}; waited {time.monotonic() - began:.1f} seconds in {window} "
-                            f"{'try' if window == 1 else 'tries'}; "
-                            f"{status}; nothing was published. Send it again.",
-                            what=exc.what, lock_file=exc.lock_file,
+                            f"{_PUBLICATION_WAIT_NOTICE}\n{detail}" if publication else detail,
+                            what=exc.what, lock_file=exc.lock_file, publication_detail=detail if publication else None,
                         ) from None
                     seen = turn or seen
                     try:
@@ -3502,6 +3510,18 @@ class Store:
         roles = cfg.get("roles") or {}
         leads = [a for a in roster
                  if isinstance(roles.get(a), str) and roles[a].casefold() == "lead"]
+        return leads[0] if len(leads) == 1 else None
+
+    def stopped_agent_notice_recipient(self, stopped: str) -> str | None:
+        """Choose a reader for a notice about a stopped agent."""
+        cfg = self.load_config()
+        roster = cfg.get("agents", []) or []
+        liaison = cfg.get("operator_facing")
+        if isinstance(liaison, str) and liaison in roster and liaison != stopped:
+            return liaison
+        roles = cfg.get("roles") or {}
+        leads = [a for a in roster if a != stopped
+                 and isinstance(roles.get(a), str) and roles[a].casefold() == "lead"]
         return leads[0] if len(leads) == 1 else None
 
     def protected_agents(self) -> set[str]:
@@ -4619,7 +4639,14 @@ class Store:
         previous_pending = None
         try:
             lock = contextlib.nullcontext() if _config_locked else self._send_lock(single_wait=_single_wait)
-            with lock, self._message_publication_lock():
+            with lock, contextlib.ExitStack() as publication:
+                try:
+                    publication.enter_context(self._message_publication_lock())
+                except LockContention as exc:
+                    raise LockContention(
+                        f"{_PUBLICATION_WAIT_NOTICE}\n{exc}", what=exc.what, lock_file=exc.lock_file,
+                        publication_detail=str(exc),
+                    ) from None
                 # Durable payload preparation is deliberately OUTSIDE this lock,
                 # so unrelated sends do not serialize their write+fsync cost.
                 # Retirement and dispatch replay share persistent, narrow
@@ -5180,6 +5207,7 @@ class Store:
         extra_meta: dict | None = None,
         expected_recipient: str | None = None,
         to_id: str | None = None,
+        question_id: str | None = None,
         lock_timeout: float = 10.0,
     ) -> OperatorAnswerSendResult:
         """Atomically re-check and emit a final operator answer.
@@ -5195,8 +5223,32 @@ class Store:
                 from agenttalk import threads as _threads
 
                 try:
+                    messages = _threads.read_for_operator_answer(self)
                     resolved = _threads.resolve_operator_answer_target(
-                        self, actor, request_id, to_id=to_id, asker=expected_recipient)
+                        self, actor, request_id, to_id=to_id, asker=expected_recipient, messages=messages)
+                    if question_id is None:
+                        old = _threads.resolve_operator_answer_target(
+                            self, actor, request_id, to_id=to_id, asker=expected_recipient, legacy=True,
+                            messages=messages)
+                        if old.question_id != resolved.question_id:
+                            detail = "the question changed; answer it by its message id"
+                            if resolved.question_id:  # the complete command, ready to copy (#1122 with #1256)
+                                detail += ": " + pc.cmd(
+                                    "agenttalk relay operator-answer --to-request {r} --to-id {m}",
+                                    r=request_id, m=resolved.question_id)
+                            return OperatorAnswerSendResult(
+                                False, denial_code="operator_question_changed",
+                                detail=detail,
+                            )
+                    elif resolved.ok and question_id not in {
+                        q.id for q in _threads._open_operator_questions(_threads.asker_part(
+                            _threads.group_messages_by_request_id(messages).get(request_id, []),
+                            resolved.recipient or ""), actor)
+                    }:
+                        return OperatorAnswerSendResult(
+                            False, denial_code="operator_question_changed",
+                            detail="the question changed; answer the current question by its message id",
+                        )
                 except Exception as e:
                     return OperatorAnswerSendResult(
                         False,
@@ -5221,6 +5273,7 @@ class Store:
                 meta["request_id"] = request_id
                 meta["operator_answer"] = "true"
                 meta["operator_origin"] = actor
+                meta["in_reply_to"] = question_id or resolved.question_id
                 try:
                     msg = self.send(
                         sender=actor,

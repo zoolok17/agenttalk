@@ -458,6 +458,11 @@ def _intent_public_record(rec: dict, *, now: datetime) -> dict:
             if isinstance(d, dict)
         ],
     }
+    if (rec.get("kind") == "answer_escalation" and state == Store.INTENT_DENIED
+            and rec.get("code") == "question_required"):
+        payload = rec.get("payload") or {}
+        if isinstance(payload, dict) and isinstance(payload.get("body"), str):
+            out["unsent_answer"] = payload["body"]
     if created is not None and state == Store.INTENT_QUEUED:
         out["queued_age_seconds"] = round((now - created).total_seconds(), 3)
         out["queued_stale"] = out["queued_age_seconds"] > _INTENT_STALE_SECONDS
@@ -469,7 +474,7 @@ def _intent_public_record(rec: dict, *, now: datetime) -> dict:
 
 def build_intents(roots: list[RootDescriptor], *, limit: int = 100,
                   root_index: int = 0) -> dict:
-    """Read-only intent status feed. Message bodies are deliberately omitted."""
+    """Read-only statuses; only upgrade-refused answers include their unsent text."""
     now = datetime.now(timezone.utc)
     root = roots[root_index]
     return {
@@ -2993,22 +2998,8 @@ def _web_needs_operator(store: Store, for_agent: str) -> list[dict]:
     now = datetime.now(timezone.utc)
     cfg = store.load_config()
     msgs, _ = _validated_for_state(store, cfg)
-    msgs_sorted = sorted(msgs, key=lambda m: m.id)
-    opener_meta: dict[tuple[str, str], dict] = {}
-    opener_prompt: dict[tuple[str, str], str] = {}
-    for m in msgs_sorted:
-        rid = (m.meta or {}).get("request_id")
-        if rid and (m.meta or {}).get("needs_operator") == "true" and (rid, m.sender) not in opener_meta:
-            opener_meta[rid, m.sender] = m.meta or {}  # per asker, as the rows are (#1122)
-            opener_prompt[rid, m.sender] = _attention_prompt_excerpt(m.body or "")
-    rows = th.pending_operator_questions(store, msgs_sorted, for_agent=for_agent, now=now)
-    pending = [{"request_id": t.request_id, "subject": t.subject,
-                "original_recipient": t.opener_recipient,
-                "sender": t.opener_sender,
-                "age_seconds": t.age_seconds, "meta": opener_meta.get((t.request_id, t.opener_sender), {}),
-                "prompt_excerpt": opener_prompt.get((t.request_id, t.opener_sender), "")}
-               for t in rows]
-    return pending
+    return _attention.operator_question_rows(
+        store, sorted(msgs, key=lambda m: m.id), for_agent, now, prompt=_attention_prompt_excerpt)
 
 
 _HEALTH_REASON_DETAILS = {
@@ -3066,6 +3057,9 @@ def _answer_action_for_item(item: dict, for_agent: str | None) -> dict | None:
         return None
     if item.get("original_recipient", for_agent) != for_agent:
         return None
+    question_id = item.get("question_id")
+    if not isinstance(question_id, str) or not question_id or not item.get("prompt_excerpt"):
+        return None
     rid = ""
     for ref in item.get("source_refs") or []:
         if isinstance(ref, dict) and ref.get("kind") == "message":
@@ -3083,6 +3077,7 @@ def _answer_action_for_item(item: dict, for_agent: str | None) -> dict | None:
     return {
         "kind": "answer_escalation",
         "to_request": rid,
+        "question_id": question_id,
         "requester": _envelope_str(item.get("requester") or ""),
     }
 
@@ -3236,6 +3231,7 @@ def build_attention(desc: RootDescriptor,
                     entry["answerable"] = True
                     entry["answer_escalation"] = {
                         "to_request": action["to_request"],
+                        "question_id": action["question_id"],
                         "requester": action["requester"],
                     }
                     entry["actions"] = {"answer_escalation": dict(action)}
@@ -4126,6 +4122,8 @@ def _lead_chat_pending_decisions(store: Store, operator: str, lead: str) -> list
         options = att.get("options") if isinstance(att.get("options"), list) else []
         out.append({
             "request_id": _envelope_str(item.get("request_id")),
+            "question_id": _envelope_str(item.get("question_id")),
+            "prompt_excerpt": _attention_prompt_excerpt(item.get("prompt_excerpt")),
             "sender": _envelope_str(item.get("sender")),
             "subject": _envelope_str(item.get("subject") or "operator input needed"),
             "decision": _envelope_str(att.get("decision") or item.get("subject")
@@ -4195,7 +4193,7 @@ def _send_authenticated_lead_chat(
 
 
 def _send_authenticated_lead_chat_answer(
-    store: Store, *, request_id: str, body: str
+    store: Store, *, request_id: str, body: str, question_id: str | None = None
 ) -> tuple[Message | None, dict | None, dict | None]:
     try:
         operator, lead = store.lead_chat_identities()
@@ -4218,6 +4216,7 @@ def _send_authenticated_lead_chat_answer(
     result = store.send_operator_answer_atomic(
         actor=operator,
         request_id=request_id,
+        question_id=question_id,
         body=body,
         subject=f"operator answer ({request_id})",
         expected_recipient=lead,
@@ -4733,6 +4732,12 @@ def _make_handler(roots: list[RootDescriptor], *, enable_actions: bool = False,
                 return
             kind = payload.get("kind")
             intent_payload = payload.get("payload")
+            if kind == "answer_escalation" and (
+                not isinstance(intent_payload, dict) or not intent_payload.get("question_id")
+            ):
+                self._json_problem(HTTPStatus.BAD_REQUEST, "question_required",
+                                   "Reload the page before answering this question.")
+                return
             from agenttalk import intents as intent_mod
             errors = intent_mod.validate_intent(kind, intent_payload)
             if errors:
@@ -4853,10 +4858,15 @@ def _make_handler(roots: list[RootDescriptor], *, enable_actions: bool = False,
                 })
                 return
             elif keys == {"to_request", "body"}:
+                self._json_problem(HTTPStatus.BAD_REQUEST, "question_required",
+                                   "Reload the page before answering this question.")
+                return
+            elif keys == {"to_request", "body", "question_id"}:
                 kind = "answer_escalation"
                 intent_payload = {
                     "to_request": payload.get("to_request"),
                     "body": payload.get("body"),
+                    **({"question_id": payload.get("question_id")} if "question_id" in payload else {}),
                 }
                 from agenttalk import intents as intent_mod
                 errors = intent_mod.validate_intent(kind, intent_payload)
@@ -4881,14 +4891,14 @@ def _make_handler(roots: list[RootDescriptor], *, enable_actions: bool = False,
                 if payload.get("to_request") not in pending_ids:
                     self._send_json(HTTPStatus.CONFLICT, {
                         "error": "decision_not_pending",
-                        "detail": "lead-chat answers must target a pending "
-                                  "lead escalation addressed to the operator",
+                        "detail": "This question is no longer pending; refresh the card.",
                     })
                     return
                 msg, answer_ids, problem = _send_authenticated_lead_chat_answer(
                     target_store,
                     request_id=intent_payload["to_request"],
                     body=intent_payload["body"],
+                    question_id=intent_payload.get("question_id"),
                 )
                 if problem is not None:
                     status = problem.pop("status")

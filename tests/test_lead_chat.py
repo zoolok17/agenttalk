@@ -105,6 +105,33 @@ def _post_lead_chat(base: str, token: str, payload: dict) -> dict:
         return json.loads(resp.read())
 
 
+@pytest.mark.parametrize("path,payload", [
+    ("/api/lead-chat", {"to_request": "esc-choice", "body": "keep this draft"}),
+    ("/api/intent", {"kind": "answer_escalation", "payload": {
+        "to_request": "esc-choice", "body": "keep this draft"}}),
+])
+def test_old_page_answer_requests_reload(tmp_path, path, payload):
+    store = _store(tmp_path)
+    _available(store)
+    _lead_question(store)
+    srv, _, base = web.serve_in_thread(store, port=0, enable_actions=True)
+    try:
+        token = _session(base)
+        req = urllib.request.Request(  # noqa: S310
+            base + path, method="POST", data=json.dumps(payload).encode(),
+            headers={"Content-Type": "application/json", "X-CSRF-Token": token, "Origin": base},
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            urllib.request.urlopen(req, timeout=5)  # noqa: S310
+        assert exc.value.code == 400
+        result = json.loads(exc.value.read())
+        assert result["error"] == "question_required"
+        assert "reload" in result["detail"].lower()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def test_operator_identity_has_no_fallback_and_stable_lc_request_id(
     tmp_path: Path,
 ) -> None:
@@ -469,6 +496,7 @@ def test_api_lead_chat_get_post_and_pending_decision_shape(
         assert {p["request_id"] for p in payload["pending_decisions"]} == {
             "esc-choice"
         }
+        choice_id = payload["pending_decisions"][0]["question_id"]
 
         before = s.list_intents()
         with pytest.raises(urllib.error.HTTPError) as exc:
@@ -477,8 +505,14 @@ def test_api_lead_chat_get_post_and_pending_decision_shape(
         assert s.list_intents() == before
 
         with pytest.raises(urllib.error.HTTPError) as exc:
+            _post_lead_chat(base, token, {"to_request": "esc-choice", "body": "old card"})
+        assert exc.value.code == 400
+        assert not any((m.meta or {}).get("operator_answer") for m in s.valid_messages())
+
+        with pytest.raises(urllib.error.HTTPError) as exc:
             _post_lead_chat(base, token, {
                 "to_request": "esc-dev",
+                "question_id": choice_id,
                 "body": "ship",
             })
         assert exc.value.code == 409
@@ -508,6 +542,7 @@ def test_api_lead_chat_get_post_and_pending_decision_shape(
 
         answer = _post_lead_chat(base, token, {
             "to_request": "esc-choice",
+            "question_id": choice_id,
             "body": "ship",
         })
         assert answer["kind"] == "answer_escalation"
@@ -527,6 +562,8 @@ def test_api_lead_chat_get_post_and_pending_decision_shape(
             "request_id": "esc-choice",
             "operator_answer": "true",
             "operator_origin": "operator",
+            "in_reply_to": next(m.id for m in s.valid_messages()
+                                if m.kind == "question" and m.meta.get("request_id") == "esc-choice"),
         }
         refreshed = _get_json(f"{base}/api/lead-chat")
         bodies = [m["body"] for m in refreshed["messages"]]
@@ -549,9 +586,12 @@ def test_api_lead_chat_answer_rejects_non_string_to_request_without_disconnect(
     try:
         token = _session(base)
 
+        question_id = next(m.id for m in s.valid_messages() if m.kind == "question")
+
         with pytest.raises(urllib.error.HTTPError) as exc:
             _post_lead_chat(base, token, {
                 "to_request": bad_to_request,
+                "question_id": question_id,
                 "body": "x",
             })
 
@@ -664,3 +704,16 @@ def test_a_lead_chat_answer_reaches_the_lead_when_another_seat_asked_the_operato
     _lead_question(s, "esc-choice")
     message, _, problem = web._send_authenticated_lead_chat_answer(s, request_id="esc-choice", body="ship")
     assert problem is None and (message.sender, message.recipient) == ("operator", "lead")
+
+
+def test_lead_chat_refuses_unnumbered_answer_when_question_changed(tmp_path: Path) -> None:
+    s = _store(tmp_path)
+    _available(s)
+    _lead_question(s)
+    first = next(m for m in s.valid_messages() if m.kind == "question" and m.meta.get("request_id") == "esc-choice")
+    s.send(sender="operator", recipient="lead", kind="message", body="answered", _allow_reserved_sender=True,
+           meta={"request_id": "esc-choice", "in_reply_to": first.id})
+    _lead_question(s)
+    message, _, error = web._send_authenticated_lead_chat_answer(s, request_id="esc-choice", body="old answer")
+    assert message is None
+    assert error["error"] == "operator_question_changed"

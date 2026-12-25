@@ -662,6 +662,38 @@ def _validate_ledger(raw: object) -> dict:
     return raw
 
 
+# #1257: why a bus write was refused, as one fixed text per known kind. Never the command's own output: it can quote
+# what the agent typed (a malformed --meta value comes back word for word), and this text reaches the next prompt.
+REFUSED_WRITE_REASONS = {
+    "unknown_request": "no message addressed to you carries that request id",
+    "unknown_recipient": "that agent is not in the project roster",
+    "empty_body": "the answer was empty",
+    "malformed_meta": "a --meta value was not key=value",
+    "operator_question_unnamed": ("two or more operator questions are open under that request number: answer this "
+                                  "one with reply --to-id and its message id, in place of --to-request"),
+    "several_waiting": ("more than one agent waits for your answer under that request number: use reply --to-id "
+                        "and the message id, in place of --to-request"),
+    "several_askers": ("more than one agent asked the operator under that request number: use reply --to-id and the "
+                       "message id, in place of --to-request"),
+    "no_typed_work": ("that request number has no request of the kind your answer type belongs to: leave out --kind "
+                      "and use reply --to-id and the message id"),
+}
+_REFUSED_WRITE_COMMANDS = frozenset({"reply", "send", "escalate"})
+
+
+def _refused_write_facts(refused: object) -> dict | None:
+    """The only two facts kept about a refused bus write: its verb and its kind, both from fixed lists. A damaged
+    note (a field that is not text) is dropped, as master ignores such a field."""
+    if not isinstance(refused, dict):
+        return None
+    command, kind = refused.get("command"), refused.get("kind")
+    if not isinstance(command, str) or not isinstance(kind, str):
+        return None
+    if command not in _REFUSED_WRITE_COMMANDS or kind not in REFUSED_WRITE_REASONS:
+        return None
+    return {"command": command, "kind": kind}
+
+
 class DetectionCommitGate:
     """One wrapper-process view of the detection-grade commit authority."""
 
@@ -4463,6 +4495,11 @@ class DetectionCommitGate:
                         readiness_generation=str(admission.get("readiness_generation")),
                     ),
                 )
+                refused = [
+                    facts for row in admission.get("reservations", {}).values()
+                    if isinstance(row, dict) and row.get("state") == "uncaptured_infra"
+                    and (facts := _refused_write_facts(row.get("refused"))) is not None
+                ]
                 reservation = admission.get("reservations", {}).get(permit.nonce)
                 if (
                     not isinstance(reservation, dict)
@@ -4595,6 +4632,9 @@ class DetectionCommitGate:
             ],
             "body_transport": "structured-write-then-file",
         }
+        if refused:  # the last refused command of this question, for the agent to correct (#1257)
+            reason = REFUSED_WRITE_REASONS[refused[-1]["kind"]]
+            decorated["owed_action"]["previous_attempt_refused"] = {**refused[-1], "reason": reason}
         return decorated
 
     @staticmethod
@@ -4674,7 +4714,8 @@ class DetectionCommitGate:
             pinned_target = alert.get("recipient")
         candidate = None
         if not isinstance(pinned_target, str) or not pinned_target:
-            candidate = self.store.operator_facing() or self.store.sole_lead()
+            candidate = self.store.stopped_agent_notice_recipient(self.agent)
+        original_target = self.store.operator_facing() or self.store.sole_lead()
 
         # Route the outbox row once, before publication. A crash after the bus
         # append must retry the same nonce *and* the same operation identity,
@@ -4694,6 +4735,9 @@ class DetectionCommitGate:
             if not isinstance(target, str) or not target:
                 target = candidate
             if not isinstance(target, str) or not target or target == self.agent:
+                return False
+            target_breaker = ledger["breakers"].get(target)
+            if target != original_target and isinstance(target_breaker, dict) and target_breaker.get("tripped") is True:
                 return False
             digest = operation_payload_digest(
                 operation="terminal",
@@ -4830,7 +4874,14 @@ class DetectionCommitGate:
         action_attempted: bool,
         action_rejected: bool = False,
         action_infra: bool = False,
-    ) -> None:
+        refused: dict | None = None,
+    ) -> bool:
+        """Record one turn's result. True only for a bus write this turn really attempted and that was refused
+        (``refused``: its verb and kind) with nothing saved under this turn's operation number (#1257): there is no
+        operation to retry and nothing that can have landed under that number, so the turn is an ordinary failed turn,
+        and the verb and kind are kept for the next turn's prompt. Any other infrastructure failure keeps the
+        captured-operation handling."""
+        pre_write = False
         with self.store._exclusive_lock(self.path.with_suffix(".lock"), timeout=10.0):
             ledger = self._load()
             admission = ledger["obligations"].get(permit.key_digest)
@@ -4860,6 +4911,10 @@ class DetectionCommitGate:
                     )
                 else:
                     reservation["state"] = "uncaptured_infra"
+                    facts = _refused_write_facts(refused)
+                    pre_write = facts is not None and self._nothing_saved_under(permit.nonce)
+                    if pre_write:
+                        reservation["refused"] = facts
             elif action_rejected:
                 transition = "ACTION_REJECTED"
                 reservation["state"] = "action_rejected"
@@ -4879,6 +4934,53 @@ class DetectionCommitGate:
                     key,
                 )
             self._write(ledger)
+        return pre_write
+
+    def release_unused_dispatch(self, permit: DispatchPermit, *, action_attempted: bool) -> bool:
+        """#1258: set a turn that met the provider's usage limit back to its reservation, so the question can wait and
+        the same reservation is used again: the paid count stays, no new reservation is made, the draft is kept. Only an
+        unused turn of this wrapper: the caller saw no answer in the message log, nothing is saved under the operation
+        number (so nothing of the draft was captured), and no recognised send was attempted (Claude's adapter cannot
+        tell, #1267). Work done in the turn before the limit can repeat after the wait."""
+        if action_attempted:
+            return False
+        with self.store._exclusive_lock(self.path.with_suffix(".lock"), timeout=10.0):
+            ledger = self._load()
+            admission = ledger["obligations"].get(permit.key_digest)
+            row = admission.get("reservations", {}).get(permit.nonce) if isinstance(admission, dict) else None
+            if (
+                not isinstance(row, dict)
+                or admission.get("state") != "open"
+                or row.get("state") != "dispatching"
+                or row.get("dispatch_fence") != self.fence
+                or not self._nothing_saved_under(permit.nonce)
+            ):
+                return False
+            row["state"] = "reserved"
+            for name in ("dispatch_started_at", "dispatch_fence", "dispatch_owner_pid", "operation_intent"):
+                row.pop(name, None)
+            self._append(ledger, "DISPATCH_RELEASED_AT_LIMIT", key_digest=permit.key_digest,
+                         data={"nonce": permit.nonce})
+            self._write(ledger)
+        return True
+
+    def nothing_saved(self, permit: DispatchPermit) -> bool:
+        """#1258: True only on proof that nothing is saved under this turn's operation number (its marker is absent),
+        read under the ledger lock. A present, damaged or unreadable marker, also one whose draft is gone, is False."""
+        with self.store._exclusive_lock(self.path.with_suffix(".lock"), timeout=10.0):
+            return self._nothing_saved_under(permit.nonce)
+
+    def _nothing_saved_under(self, nonce: str) -> bool:
+        """True only if this operation number has no saved operation at all: the store records that marker before it
+        publishes anything under the number (Store.send_operation). A marker that is there, damaged or not, or one that
+        cannot be checked, is not proof: that turn keeps the captured-operation handling."""
+        try:
+            os.lstat(self.store._operation_intent_path(self.agent, nonce))
+        except FileNotFoundError:
+            return True
+        except (OSError, ValueError):
+            return False
+        return False
 
     def mark_unsatisfied_attempt(self, permit: DispatchPermit, *, reason: str) -> None:
         """Classify an attempted operation that could not legally close this obligation."""
@@ -7489,6 +7591,8 @@ class DetectionCommitGate:
         if record.get("id") != key.inbound_id:
             raise GateError("delivery failure does not match the exact inbound")
         liaison = self.store.load_config().get("operator_facing")
+        meta = record.get("meta") if isinstance(record.get("meta"), dict) else {}
+        operator_snapshot = self._operator_wait_snapshot(record) if self._operator_wait_candidate(meta) else None
         terminal: Resolution | None = None
         blocked: Resolution | None = None
         breaker_tripped = False
@@ -7497,8 +7601,14 @@ class DetectionCommitGate:
         failure_sequence: int | None = None
         pre_read = self._pre_read_replay()
         with ExitStack() as locks:
+            if operator_snapshot is not None:
+                try:
+                    locks.enter_context(self.store._config_lock())
+                except OSError:
+                    operator_snapshot = None
             locks.enter_context(self.store._message_publication_lock())
             messages, _ = self._validated_messages(pre_read)
+            operator_question = self._is_pending_operator_question(record, messages, operator_snapshot)
             locks.enter_context(
                 self.store._exclusive_lock(
                     self.path.with_suffix(".lock"), timeout=10.0,
@@ -7636,7 +7746,19 @@ class DetectionCommitGate:
                     "state": "delivery_failed",
                     "at": self.now(),
                 }
-                self._apply_delivery_exhaustion(ledger, key, admission, event)
+                if (operator_question and admission.get("last_exhaustion_class") == "compliance"
+                        and operator_snapshot == self._operator_wait_snapshot(record)):
+                    canonical_reason = "waiting for the operator"
+                    admission["delivery_failure_reason"] = canonical_reason
+                    incident["data"]["reason"] = canonical_reason
+                    event["data"]["reason"] = canonical_reason
+                    ledger["delivery_index"][key.correlation_id][-1]["reason"] = canonical_reason
+                    self._append(
+                        ledger, "OPERATOR_WAIT_EXHAUSTION_NOT_COUNTED", key_digest=key.digest,
+                        data={"delivery_sequence": event.get("sequence")},
+                    )
+                else:
+                    self._apply_delivery_exhaustion(ledger, key, admission, event)
                 self._write(ledger)
             breaker = ledger["breakers"].get(self.agent, {})
             breaker_tripped = isinstance(breaker, dict) and breaker.get("tripped") is True
@@ -7669,6 +7791,62 @@ class DetectionCommitGate:
             ),
             expected_revision=scoped_revision,
         )
+
+    @staticmethod
+    def _operator_wait_candidate(meta: dict) -> bool:
+        mark = meta.get("needs_operator")
+        return (
+            (mark is True or (isinstance(mark, str) and mark.lower() == "true"))
+            and all(_true(meta, flag) is False for flag in ("dead_letter", "escalation_required", "consult"))
+            and all(meta.get(field) is None for field in
+                    ("transfer_from_key_digest", "transfer_policy_generation", "broadcast_id"))
+        )
+
+    def _operator_wait_snapshot(self, record: dict) -> tuple | None:
+        """Read the mutable inputs strictly: damage must never waive a failure."""
+        try:
+            contact = self.store.operator_facing() or self.store.sole_lead()
+            if contact != self.agent:
+                return None
+            path = self.store.state_dir / f"{self.agent}.threadstate.json"
+            try:
+                state = json.loads(path.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                state = {}
+            if not isinstance(state, dict) or any(
+                not isinstance(entry, dict)
+                or ("closed" in entry and not isinstance(entry["closed"], bool))
+                for entry in state.values()
+            ):
+                return None
+            rid = (record.get("meta") or {}).get("request_id")
+            if state.get(rid, {}).get("closed") is True:
+                return None
+            return contact, state
+        except (OSError, ValueError, TypeError, RuntimeError):
+            return None
+
+    def _is_pending_operator_question(self, record: dict, messages: list[Message], snapshot: tuple | None) -> bool:
+        if snapshot is None:
+            return False
+        meta = record.get("meta") if isinstance(record.get("meta"), dict) else {}
+        if not self._operator_wait_candidate(meta):
+            return False
+        try:
+            ordered = sorted(messages, key=lambda message: message.id)
+            rid = meta.get("request_id")
+            rows = threads.pending_operator_questions(self.store, ordered, for_agent=self.agent)
+            row = next((row for row in rows if row.request_id == rid and row.opener_recipient == self.agent), None)
+            if row is None:
+                return False
+            opener = threads._operator_opener_for(ordered, row)
+            target = threads.resolve_operator_answer_target(self.store, self.agent, rid, messages=ordered)
+            return (
+                opener is not None and opener.id == record.get("id")
+                and target.ok and target.question_id == opener.id
+            )
+        except (OSError, ValueError, TypeError, RuntimeError, RecursionError):
+            return False
 
     def _apply_delivery_exhaustion(
         self,

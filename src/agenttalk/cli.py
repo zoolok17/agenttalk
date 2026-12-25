@@ -30,6 +30,7 @@ from pathlib import Path
 
 from agenttalk import __version__
 from agenttalk import printed_commands as pc
+from agenttalk import barrier_advice
 from agenttalk import git_index_safety as index_safety
 from agenttalk import avatars as avatar_mod
 from agenttalk import health as health_schema
@@ -283,6 +284,13 @@ def _raw_meta_values(items: list[str] | None, key: str) -> list[str]:
     """Every value supplied for ``key`` with --meta, exactly as typed: _parse_meta trims key and value, so a new id
     must be judged here, before that, or `id` with a trailing newline would be stored as a different id."""
     return [v for k, _eq, v in (item.partition("=") for item in items or []) if _eq and k.strip() == key]
+
+
+def _partial_send_failure(exc: Exception) -> str:
+    """Keep a single-copy retry notice out of a report after earlier copies landed."""
+    if isinstance(exc, store_mod.LockContention) and exc.publication_detail is not None:
+        return exc.publication_detail
+    return str(exc)
 
 
 def _refuse_bad_new_request_id(
@@ -1533,6 +1541,7 @@ def _compute_keep_floor(store: Store, cfg: dict, *, keep_count: int,
         retired = set(store.retired_agents())
         withdrawn = {rid for rid, group in groups.items() if any(m.kind == "rescind" for m in group)}
         protected: set[str] = set()
+        protected.update(t.request_id for t in th.pending_operator_questions(store, msgs, now=now))
         for a in active:
             for t in th.derive_threads(msgs, agent=a, cursor=store.cursor(a),
                                        now=now, closed_rids=_closed_rids(store, a),
@@ -1681,6 +1690,15 @@ def _held_back(details: dict, components: dict) -> list[dict]:
     return rows
 
 
+def _files_that_stop_an_epoch_check(store: Store) -> list[str] | None:
+    """Unreadable files and refused reset markers: what makes `check --epoch` stop (#1298). None: could not look."""
+    try:
+        history, markers = store._epoch_history_and_invalid_barriers()
+    except Exception:  # noqa: BLE001 — the report never changes what the command does
+        return None
+    return [Path(path).name for path in [*(failure[0] for failure in history.raw_scan[1]), *markers]]
+
+
 def _run_compaction(store: Store, cfg: dict, *, keep_count: int,
                     keep_age_days: float, dry_run: bool,
                     now: datetime | None = None) -> dict:
@@ -1708,9 +1726,12 @@ def _run_compaction(store: Store, cfg: dict, *, keep_count: int,
     _, records = store.archive_messages_batched(floor_fn, dry_run=dry_run, exclude=exclude_unreadable)
     keep_floor, capped_by, components = last["floor"], last["capped_by"], last["components"]
     files = components.pop("_failed_files", [])
+    stops = _files_that_stop_an_epoch_check(store)
+    files = sorted(set(files) | set(stops or []))
+    unchecked = "the reset markers could not be checked; run agenttalk doctor." if stops is None else ""
     reason = (f"{len(files)} unreadable or invalid message file(s): "
-              f"{', '.join(pc.line(name) for name in files[:5])}. Run agenttalk doctor, then "
-              "agenttalk prune --invalid --dry-run, then agenttalk prune --invalid.") if files else ""
+              f"{', '.join(pc.line(name) for name in files[:5])}.\n"
+              f"{barrier_advice.damaged_barrier_steps()}\n{unchecked}").rstrip() if files else unchecked  # #1298
     if deferred:
         noun = "conversation" if len(deferred) == 1 else "conversations"
         reason = (f"kept {len(deferred)} {noun} because agenttalk could not read every message. "
@@ -1723,7 +1744,7 @@ def _run_compaction(store: Store, cfg: dict, *, keep_count: int,
             "archived": len(records),
         })
     try:
-        held = _held_back(details, components)
+        held = [] if files or unchecked else _held_back(details, components)  # #1298: its lines say "nothing to do"
     except Exception:  # noqa: BLE001 — the report never changes what the command did
         held = []
     return {"dry_run": dry_run, "keep_floor": keep_floor, "capped_by": capped_by,
@@ -1774,7 +1795,8 @@ def _maybe_auto_compact(store: Store, *, now_epoch: float) -> None:
                 os.utime(stamp_path)
             except OSError:
                 sys.stderr.write("agenttalk: could not set the automatic cleanup wait; it may retry immediately.\n")
-            sys.stderr.write(f"agenttalk: auto-compacted {len(res['archived'])} message(s); {res['reason']}\n")
+            why = res['reason'].replace("\n", " ")  # an automatic warning is one line
+            sys.stderr.write(f"agenttalk: auto-compacted {len(res['archived'])} message(s); {why}\n")
         elif res["archived"]:
             sys.stderr.write(
                 f"agenttalk: auto-compacted {len(res['archived'])} message(s) "
@@ -2990,15 +3012,25 @@ def cmd_rescind(args: argparse.Namespace) -> int:
     # one opener copy per member; the rescind mirrors that so every
     # waiter wakes). NOT a broadcast itself — no broadcast_id.
     recipients = list(dict.fromkeys(m.recipient for m in openers))
-    for r in recipients:
-        msg = store.send(
-            sender=sender,
-            recipient=r,
-            body=reason,
-            kind="rescind",
-            subject=args.subject or f"rescind: {rid}",
-            meta=dict(meta),
-        )
+    for index, r in enumerate(recipients):
+        try:
+            msg = store.send(
+                sender=sender,
+                recipient=r,
+                body=reason,
+                kind="rescind",
+                subject=args.subject or f"rescind: {rid}",
+                meta=dict(meta),
+            )
+        except store_mod.LockContention as exc:
+            if not index:
+                raise
+            sys.stderr.write(
+                f"agenttalk rescind: partial — copy for {r!r} failed: {_partial_send_failure(exc)}\n"
+                f"  delivered=[{', '.join(recipients[:index])}]\n"
+                f"  missed=[{', '.join(recipients[index:])}]\n"
+                "  Please run the same rescind again.\n")
+            return 2
         if not args.quiet:
             print(render(msg, header=f"AGENTTALK :: RESCIND  {sender} -> {r}"))
     if already:
@@ -3070,11 +3102,6 @@ def cmd_check(args: argparse.Namespace) -> int:
     """
     store = _get_store(args)
     rid = args.to_request
-    advice = ("Run agenttalk doctor and agenttalk prune --invalid --dry-run. "
-              "Repair the file or restore it to messages/ from quarantine; no new barrier is needed. "
-              "If it cannot be repaired, run agenttalk barrier bump --from <agent>, then agenttalk prune --invalid "
-              "before acting; re-ask old requests under the new barrier. "
-              "If another program holds the file open, close it before pruning.")
     failure_advice = "Check the reported error and, if needed, the config or signing key file; run agenttalk doctor."
     try:
         config = store.load_config()
@@ -3102,6 +3129,7 @@ def cmd_check(args: argparse.Namespace) -> int:
     failures = getattr(messages, "raw_scan", ((), ()))[1]
     unreadable = [str(path) for path, _, _ in failures] + invalid_barriers
     if unreadable:
+        advice = barrier_advice.damaged_barrier_steps()
         print(json.dumps({"request_id": rid, "state": "unreadable", "rescind": None, "files": unreadable,
                           "advice": advice}) if args.json else
               "unreadable history: " + ", ".join(pc.line(path) for path in unreadable) + "\n" + advice)
@@ -7367,6 +7395,8 @@ def _lane_checkpoint_publication(store, lane_id: str, pending: dict, artifact: P
         lane_mod.require_row_identity(lane_id, lane)  # #834: no marker in a damaged row, so its final stays unusable
         if _lane_publication_marker_complete(lane, rebound, artifact):
             return
+        with contextlib.suppress(OSError):  # a place that cannot be checked stays noted; the delivery completes
+            _lane_saved_quarantine_place(lane)
         lane["publish_pending"] = False
         lane["delivery_artifact"] = str(artifact)
         lane["published_at"] = _iso_now()
@@ -7606,8 +7636,10 @@ def _lane_rebind_pending_delivery(
 
 
 def _lane_rollback_pending_delivery(
-        store, lane_id: str, pending: dict, data: dict) -> tuple[str, list[str]]:
-    """Restore the active lane, or retain a recoverable HOLD, under the config lock."""
+        store, lane_id: str, pending: dict, data: dict, quarantined: str | None) -> tuple[str, list[str]]:
+    """Restore the active lane, or retain a recoverable HOLD, under the config lock. The restored lane is its snapshot,
+    plus a `delivery_recovery` record when a final was `quarantined` (#1151). That record changes the lane's
+    fingerprint, so another delivery that waited across the abort is refused once, as after `lane recover`."""
     lane_snapshot = pending.get("lane_snapshot")
     if not isinstance(lane_snapshot, dict) or lane_snapshot.get("status") != lane_mod.STATUS_ACTIVE:
         raise lane_mod.LaneError("pending delivery cannot restore its active lane snapshot")
@@ -7638,7 +7670,15 @@ def _lane_rollback_pending_delivery(
         latest["terminal_hold"] = hold
         lane_mod.save_lanes(store, data)
         return "held", conflicts
-    data["lanes"][lane_id] = dict(lane_snapshot)
+    restored = dict(lane_snapshot)
+    if quarantined is not None:
+        restored["delivery_recovery"] = {
+            "at": _iso_now(),
+            "reason": "lane deliver was undone at the delivery boundary",
+            "transaction_id": pending.get("transaction_id"),
+            "quarantined_final": quarantined,
+        }
+    data["lanes"][lane_id] = restored
     lane_mod.save_lanes(store, data)
     return "restored", []
 
@@ -7660,11 +7700,18 @@ def _lane_abort_terminal_binding(
         snapshot = pending.get("lane_snapshot")
         if not isinstance(snapshot, dict) or snapshot.get("status") != lane_mod.STATUS_ACTIVE:
             raise lane_mod.LaneError("pending delivery cannot restore its active lane snapshot")
-        if artifact is not None and artifact.exists():
-            _lane_quarantine_rejected_final(store, artifact)
-        rollback, conflicts = _lane_rollback_pending_delivery(store, lane_id, pending, data)
+        if artifact is not None and _lane_file_present(artifact):
+            quarantined = _lane_quarantine_noted_final(store, data, latest, artifact)
+        else:  # an earlier try may have moved it, and then stopped or waited for an overlapping lane
+            quarantined = _lane_saved_quarantine_place(latest)
+        rollback, conflicts = _lane_rollback_pending_delivery(store, lane_id, pending, data, quarantined)
         if rollback == "bound":
             raise lane_mod.LaneError("lane terminal binding changed before the stale transaction could be rolled back")
+    if quarantined is not None:
+        sys.stderr.write(
+            f"agenttalk lane deliver: the rejected delivery file was set aside at {pc.line(quarantined)}; "
+            "`agenttalk lane status --json` shows this place too.\n"
+        )
     if rollback == "restored":
         _lane_remove_prepared(store, pending)
     return conflicts
@@ -7728,6 +7775,8 @@ def _lane_recovery_diagnosis(store, lane: dict) -> tuple[str, str]:
         return "terminal_hold", str(hold.get("detail") or "terminal recovery is held")
     try:
         final = lane_mod.existing_committed_delivery_artifact(store, pending)
+    except lane_mod.ArtifactUnavailable as exc:
+        return "final_unknown", str(exc)
     except lane_mod.LaneError as exc:
         try:
             committed = lane_mod.delivery_transaction_final_path(store, pending)
@@ -7803,7 +7852,8 @@ def _lane_recovery_final_candidate(store, lane_id: str, lane: dict,
     return candidate
 
 
-def _lane_quarantine_rejected_final(store, final: Path) -> Path:
+def _lane_quarantine_destination(store, final: Path) -> Path:
+    """Choose, without moving anything, the new private place for a rejected final."""
     if (lane_mod.canonical_host_path(final.parent)
             != lane_mod.canonical_host_path(lane_mod.deliveries_dir(store))):
         raise lane_mod.LaneError(
@@ -7813,14 +7863,49 @@ def _lane_quarantine_rejected_final(store, final: Path) -> Path:
     quarantine.mkdir(parents=True, exist_ok=True)
     # A short name of fixed length, so the move fits wherever the record itself fits on
     # Windows without long paths (#587). The record's content names its lane and transaction.
-    destination = quarantine / f"{secrets.token_hex(8)}.rejected"
+    return quarantine / f"{secrets.token_hex(8)}.rejected"
+
+
+def _lane_quarantine_rejected_final(store, final: Path, destination: Path | None = None) -> Path:
+    if destination is None:
+        destination = _lane_quarantine_destination(store, final)
     lane_mod.remove_private_names(final)
     os.replace(final, destination)
     return destination
 
 
+def _lane_quarantine_noted_final(store, data: dict, lane: dict, final: Path) -> str:
+    """Move a rejected final aside and return its new place, which is saved in the row before the file moves (#1111):
+    a failed save or a crash after the move cannot lose it. The next try reads it from the row, or plans a new place
+    if the file never moved."""
+    destination = _lane_quarantine_destination(store, final)
+    lane["recovery_quarantined_final"] = str(destination)
+    lane_mod.save_lanes(store, data)
+    _lane_quarantine_rejected_final(store, final, destination)
+    return str(destination)
+
+
+def _lane_saved_quarantine_place(lane: dict) -> str | None:
+    """The noted place of a final set aside, if a file is there. A planned place whose move never happened is empty: it
+    is dropped from the row. Raises OSError, and changes nothing, when the place cannot be checked."""
+    place = lane.get("recovery_quarantined_final")
+    if place is not None and not _lane_file_present(Path(str(place))):
+        del lane["recovery_quarantined_final"]
+        return None
+    return None if place is None else str(place)
+
+
+def _lane_file_present(path: Path) -> bool:
+    """Only a definite "not there" is False; a place that cannot be checked raises."""
+    try:
+        return _lane_entry_present(path)
+    except NotADirectoryError:
+        return False
+
+
 def _lane_recover_delivery(
-        store, lane_id: str, *, reason: str) -> tuple[str, list[str]]:
+        store, lane_id: str, *, reason: str) -> tuple[str, list[str], str | None]:
+    """The outcome, the conflicting lanes and, when the rejected final was not found, where it was sought."""
     with store._config_lock():
         data = lane_mod.load_lanes(store)
         lane = (data.get("lanes") or {}).get(lane_id)
@@ -7841,10 +7926,12 @@ def _lane_recover_delivery(
     if pending_copy is not None and _lane_transaction_matches(observed, pending_copy):
         try:
             final = lane_mod.existing_committed_delivery_artifact(store, pending_copy)
+        except lane_mod.ArtifactUnavailable:
+            raise
         except lane_mod.LaneError:
             final = None
         if final is not None:
-            return "committed", []
+            return "committed", [], None
     restored = _lane_recovery_active_snapshot(observed)
     with store._config_lock():
         data = lane_mod.load_lanes(store)
@@ -7859,8 +7946,15 @@ def _lane_recover_delivery(
             raise lane_mod.LaneError(
                 f"lane changed while preparing recovery; retry{suffix}"
             )
-        if final_candidate is not None and final_candidate.exists():
-            quarantined_final = _lane_quarantine_rejected_final(store, final_candidate)
+        if final_candidate is not None and _lane_file_present(final_candidate):
+            quarantined_final = _lane_quarantine_noted_final(store, data, current, final_candidate)
+        # A saved place can be a plan whose move failed: it counts only when the file is there.
+        quarantine_record = quarantined_final or observed.get("recovery_quarantined_final")
+        missing = None
+        if quarantine_record is not None and not _lane_file_present(Path(str(quarantine_record))):
+            missing = (f"it is neither at its old place ({pc.line(str(final_candidate or 'unknown'))}) "
+                       f"nor at the planned quarantine place ({pc.line(str(quarantine_record))})")
+            quarantine_record = None
         conflicts = lane_mod.reservation_conflicts(data, restored, exclude=lane_id)
         if conflicts:
             hold = {
@@ -7870,26 +7964,23 @@ def _lane_recover_delivery(
                 "held_at": _iso_now(),
             }
             current["terminal_hold"] = hold
-            if quarantined_final is not None:
-                current["recovery_quarantined_final"] = str(quarantined_final)
             marker = current.get("publish_pending")
             if isinstance(marker, dict):
                 marker = dict(marker)
                 marker["terminal_hold"] = hold
                 current["publish_pending"] = marker
             lane_mod.save_lanes(store, data)
-            return "held", conflicts
+            return "held", conflicts, missing
         restored["delivery_recovery"] = {
             "at": _iso_now(),
             "reason": reason,
             "transaction_id": observed.get("delivery_transaction_id"),
         }
-        quarantine_record = quarantined_final or observed.get("recovery_quarantined_final")
         if quarantine_record is not None:
             restored["delivery_recovery"]["quarantined_final"] = str(quarantine_record)
         data["lanes"][lane_id] = restored
         lane_mod.save_lanes(store, data)
-    return "restored", []
+    return "restored", [], missing
 
 
 def _lane_finalize_delivery(store, lane_id: str) -> tuple[Path, bool, str]:
@@ -8719,12 +8810,17 @@ def _cmd_lane(args: argparse.Namespace) -> int:
             with store._exclusive_lock(
                     _lane_transaction_lock_path(store, lane_id),
                     what=f"lane {lane_id} delivery transaction lock"):
-                outcome, conflicts = _lane_recover_delivery(
+                outcome, conflicts, missing = _lane_recover_delivery(
                     store, lane_id, reason=args.reason,
                 )
         except (OSError, TimeoutError, lane_mod.LaneError) as exc:
             sys.stderr.write(f"agenttalk lane recover: {exc}\n")
             return 2
+        if missing is not None:
+            sys.stderr.write(
+                f"agenttalk lane recover: the rejected delivery file of lane {lane_id} was not found: {missing}. "
+                "Somebody may have moved or deleted it.\n"
+            )
         if outcome == "committed":
             if _lane_committed_delivery_unlocatable(store, lane_id):
                 sys.stderr.write(
@@ -8746,7 +8842,8 @@ def _cmd_lane(args: argparse.Namespace) -> int:
             )
             return 3
         print(
-            f"recovered lane {lane_id} to ACTIVE for fresh evaluation; "
+            f"recovered lane {lane_id} to ACTIVE for fresh evaluation"
+            f"{', but its rejected delivery file was not found' if missing is not None else ''}; "
             "orphaned prepared evidence remains nonconsumable"
         )
         return 0
@@ -9066,10 +9163,7 @@ def _cmd_lane(args: argparse.Namespace) -> int:
         return 0
 
     if action == "gc":
-        try:
-            data = lane_mod.load_lanes(store)
-        except lane_mod.LaneError:
-            data = {"lanes": {}}
+        data = lane_mod.load_lanes(store)
         lane_records = {k: v for k, v in (data.get("lanes") or {}).items() if isinstance(v, dict)}
         registered = _worktree_records(store.root)  # None: Git could not say which worktrees are registered
         regs_by_branch: dict[str, list[dict]] = {}
@@ -9108,7 +9202,9 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                     lane_records = {k: v for k, v in (lane_mod.load_lanes(store).get("lanes") or {}).items()
                                     if isinstance(v, dict)}
                 except lane_mod.LaneError:
-                    lane_records = {}
+                    if items:
+                        sys.stderr.write(f"agenttalk lane gc: earlier results before stopping: {json.dumps(items)}\n")
+                    raise
             else:
                 in_use = lane_occupancy.peek(store, lane_id)  # a look only: it creates nothing
             lane = lane_records.get(lane_id)
@@ -9175,7 +9271,11 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                 seen = lane if isinstance(lane, dict) else None
                 try:  # every lane writer takes this lock: held until the next lane, it fences look and removals
                     claims.enter_context(store._config_lock())
-                    changed = _lane_changed(store, lane_id, seen)
+                    changed = (lane_mod.load_lanes(store).get("lanes") or {}).get(lane_id) != seen
+                except lane_mod.LaneError:
+                    if items:
+                        sys.stderr.write(f"agenttalk lane gc: earlier results before stopping: {json.dumps(items)}\n")
+                    raise
                 except OSError:
                     changed = True
                 if changed:
@@ -10739,18 +10839,7 @@ def _needs_operator_items(store: Store, for_agent: str, now) -> list[dict]:
     with wrapper dead-letter/config-blocked twins coalesced (reviewer-2 F6). Requires a
     resolved for-agent (the caller guards None)."""
     from agenttalk import attention as A
-    msgs = store.valid_messages()
-    opener_meta: dict[tuple[str, str], dict] = {}
-    for m in msgs:
-        rid = (m.meta or {}).get("request_id")
-        if rid and (m.meta or {}).get("needs_operator") == "true" and (rid, m.sender) not in opener_meta:
-            opener_meta[rid, m.sender] = m.meta or {}  # per asker, as the rows are (#1122)
-    rows = th.pending_operator_questions(store, msgs, for_agent=for_agent, now=now)
-    pending = [{"request_id": t.request_id, "subject": t.subject,
-                "original_recipient": t.opener_recipient,
-                "sender": t.opener_sender,
-                "age_seconds": t.age_seconds, "meta": opener_meta.get((t.request_id, t.opener_sender), {})}
-               for t in rows]
+    pending = A.operator_question_rows(store, store.valid_messages(), for_agent, now)
     return A.needs_operator_items(pending)
 
 
@@ -11238,10 +11327,19 @@ def _relay_operator_answer(store, sender: str, roster: list, args) -> int:
         meta.pop(k, None)                            # SCRUB: handler-authoritative audit meta
     result = store.send_operator_answer_atomic(
         actor=sender, request_id=rid, body=body,
-        subject=args.subject, extra_meta=meta, to_id=args.to_id)
+        subject=args.subject, extra_meta=meta, to_id=args.to_id, question_id=args.to_id)
     if not result.ok:
         code = result.denial_code or "denied"
-        if code == "not_found":
+        # A question that was answered (on the page, for example) or withdrawn stays so: say which, so that a
+        # wrapped turn can end as finished. Nothing was sent.
+        settled = None
+        if code in ("not_pending", "operator_question_changed") and pc.is_plain(getattr(args, "to_id", None)):
+            settled = th.operator_question_status(
+                th.group_messages_by_request_id(store.valid_messages()).get(rid, []), sender, args.to_id)
+        if settled in ("answered", "withdrawn"):
+            how = "was already answered" if settled == "answered" else "was withdrawn"
+            sys.stderr.write(f"agenttalk relay operator-answer: question {args.to_id} {how}; nothing was sent.\n")
+        elif code == "not_found":
             sys.stderr.write(f"agenttalk relay operator-answer: no thread {rid!r} involving "
                              f"{sender!r} (unknown id or not your thread).\n")
         elif code == "not_operator":
@@ -11251,7 +11349,7 @@ def _relay_operator_answer(store, sender: str, roster: list, args) -> int:
         elif code == "not_owed":
             sys.stderr.write(f"agenttalk relay operator-answer: {result.detail} - only the "
                              "addressed liaison relays its answer.\n")
-        elif code in ("self_answer", "several_askers", "unknown_message", "not_latest_question", "unreadable_history"):
+        elif code in ("self_answer", "several_askers", "unknown_message", "unreadable_history"):
             sys.stderr.write(f"agenttalk relay operator-answer: {result.detail}.\n")
         elif code == "operator_answer_lock_unavailable":
             sys.stderr.write("agenttalk relay operator-answer: could not acquire the operator "
@@ -11262,6 +11360,8 @@ def _relay_operator_answer(store, sender: str, roster: list, args) -> int:
         elif code == "operator_answer_send_rejected":
             sys.stderr.write(f"agenttalk relay operator-answer: send rejected ({result.detail}); "
                              "no answer was sent.\n")
+        elif code == "operator_question_changed":
+            sys.stderr.write(f"agenttalk relay operator-answer: {result.detail}.\n")
         else:
             sys.stderr.write(f"agenttalk relay operator-answer: escalation {rid!r} is not pending "
                              f"({result.detail}) - nothing pending to answer.\n")
@@ -11988,7 +12088,7 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
                 return 3
             sys.stderr.write(
                 f"agenttalk broadcast: resume of {resume} STILL partial - "
-                f"copy for {still_missed[0]!r} failed: {failure}\n")
+                f"copy for {still_missed[0]!r} failed: {_partial_send_failure(failure)}\n")
             return 5
         # Success: all active copies sent. Build ONE manifest; --json emits
         # only parseable JSON, otherwise the friendly summary (respecting
@@ -12193,7 +12293,7 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
         if delivered:
             sys.stderr.write(
                 f"agenttalk broadcast: PARTIAL fan-out — copy for "
-                f"{missed[0]!r} failed: {failure}\n"
+                f"{missed[0]!r} failed: {_partial_send_failure(failure)}\n"
                 f"  Recover with `{pc.cmd('agenttalk broadcast --from {n} --resume {r}', n=sender, r=bid)}` "
                 "(re-sends the missing frozen copies), or "
                 f"rescind the thread (`{pc.cmd('agenttalk rescind --to-request {r}', r=bid)}`).\n"
@@ -13596,7 +13696,8 @@ def cmd_sync(args: argparse.Namespace) -> int:
     closed = _closed_rids(store, agent)
     rows = th.derive_threads(msgs, agent=agent, cursor=cursor, closed_rids=closed,
                              retired=set(store.retired_agents()))
-    actionable = [t for t in rows if t.state in th.ACTIONABLE_STATES]
+    actionable = [t for t in rows if t.state in th.ACTIONABLE_STATES
+                  or (t.needs_operator and t.operator_state == "pending" and t.role == "responder")]
 
     # Per-thread last terminal decision (review-result / proposal-response).
     by_rid: dict[str, list] = {}
@@ -13634,8 +13735,19 @@ def cmd_sync(args: argparse.Namespace) -> int:
         return pc.cmd("agenttalk reply --to-id {m}", m=anchor.id, lookup=_THREAD_LOOKUP)
 
     def _hint(t) -> str:
-        if t.needs_operator and t.operator_state == "pending" and t.state == "owed-inbound":
-            return _reply(t) + "   # OPERATOR INPUT NEEDED — ask your human, then relay"
+        opener = next((m for m in by_rid.get(t.request_id, []) if m.kind == t.opener_kind
+                       and m.sender == t.opener_sender and m.recipient == agent), None)
+        is_notice = opener is not None and str((opener.meta or {}).get("dead_letter", "")).lower() == "true"
+        if t.needs_operator and t.operator_state == "pending" and t.role == "responder" and not is_notice:
+            question = th._open_operator_question(th.asker_part(by_rid[t.request_id], t.opener_sender), agent)
+            command = (pc.cmd("agenttalk relay operator-answer --to-request {r} --to-id {m} --file <answer-file>",
+                              r=t.request_id, m=question.id, lookup=_THREAD_LOOKUP)
+                       if question else
+                       pc.cmd("agenttalk relay operator-answer --to-request {r} --file <answer-file>",
+                              r=t.request_id, lookup=_THREAD_LOOKUP))
+            return (command
+                    + "   # OPERATOR INPUT NEEDED — ask your human, then "
+                      "replace <answer-file> with the answer file path")
         if t.state == "reply-waiting":
             return pc.cmd("agenttalk drain --for {n}", n=agent) + "   # a reply landed — read it first"
         if t.state == "owed-inbound":
@@ -13648,7 +13760,8 @@ def cmd_sync(args: argparse.Namespace) -> int:
     thread_payload = []
     for t in actionable:
         d = t.to_dict()
-        d["owe"] = _owe.get(t.state, "-")
+        d["owe"] = ("you" if t.needs_operator and t.operator_state == "pending" and t.role == "responder"
+                    else _owe.get(t.state, "-"))
         d["last_decision"] = _last_decision(t.request_id)
         d["hint"] = _hint(t)
         _inject_next(d, t)  # #19 next-owner / next-action hint (CLI-surfaced)
@@ -14727,9 +14840,9 @@ def _resolve_reply_anchor(
       id. It MUST be addressed to ``sender`` (validated inbox only) —
       you can't reply to a message that wasn't sent to you.
     - ``--to-request <request_id>``: a plain answer goes to the one seat that
-      waits for it, and is refused when several wait (Rule 3, #1145); else the
-      received message that last handed this seat the current obligation,
-      falling back to the latest match.
+      waits for it, and is refused when several wait (Rule 3, #1145). Multiple
+      operator questions for that seat must also be distinguished by message id.
+      Otherwise use the message that last handed this seat the obligation.
     - neither: the most recent received non-control message (legacy).
 
     Returns ``(message, None)`` on success or ``(None, reason)`` so the
@@ -14748,17 +14861,41 @@ def _resolve_reply_anchor(
     if to_request:
         history = messages if messages is not None else inbox
         waiting = th.waiting_answers(history, sender, to_request, closed_rids)
-        if args.kind not in th.RESPONSE_TO_OPENER and waiting:
-            # Rule 3 (#1145): a plain answer by number goes to the one seat that waits for it, never to a guess
-            if len(waiting) == 1:
-                return next(iter(waiting.values())), None
-            return None, (
-                f"--to-request {pc.meta_text(to_request)}: {len(waiting)} agents wait for your answer under that "
-                "request_id, so nothing was sent; answer the one you mean:" + "".join(
-                    f"\n  {pc.cmd('agenttalk reply --to-id {m}', m=m.id)}   # {pc.line(who)}"
-                    for who, m in waiting.items()))
-        anchor = th.reply_anchor(history, sender, to_request, kind=args.kind, latest_asker=False)  # nobody waits
+        anchor = th.reply_anchor(history, sender, to_request, kind=args.kind, latest_asker=False)
+        if args.kind not in th.RESPONSE_TO_OPENER:
+            group = [m for m in history if (m.meta or {}).get("request_id") == to_request]
+            operator_askers = {m.sender for m in group if m.recipient == sender
+                               and m.kind in OPENER_KINDS and th._needs_operator(m)}
+            if len(operator_askers) > 1:
+                choices = [(who, q) for who in sorted(operator_askers)
+                           for q in th._open_operator_questions(th.asker_part(group, who), sender)]
+                choice_ids = {m.id for _, m in choices}
+                choices.extend((who, m) for who, m in waiting.items() if m.id not in choice_ids)
+                lines = "".join(f"\n  {pc.cmd('agenttalk reply --to-id {m}', m=m.id)}   # {pc.line(who)}"
+                                for who, m in choices)
+                return None, (
+                    f"--to-request {pc.meta_text(to_request)}: {len(operator_askers)} agents asked the operator "
+                    "under this request_id, so nothing was sent; "
+                    + ("choose the question you mean:" + lines if choices else "no questions are pending.")
+                )
+            if len(waiting) > 1:
+                return None, (
+                    f"--to-request {pc.meta_text(to_request)}: {len(waiting)} agents wait for your answer under that "
+                    "request_id, so nothing was sent; answer the one you mean:" + "".join(
+                        f"\n  {pc.cmd('agenttalk reply --to-id {m}', m=m.id)}   # {pc.line(who)}"
+                        for who, m in waiting.items()))
+            if waiting:
+                anchor = next(iter(waiting.values()))
         if anchor:
+            if args.kind not in th.RESPONSE_TO_OPENER:
+                group = [m for m in history if (m.meta or {}).get("request_id") == to_request]
+                owed = [q.id for q in th._open_operator_questions(th.asker_part(group, anchor.sender), sender)]
+                if len(owed) > 1 and anchor.id in owed:
+                    return None, (
+                        f"--to-request {pc.meta_text(to_request)}: {len(owed)} operator questions are open under "
+                        "this number, so name the one this reply answers, in place of --to-request: "
+                        + " or ".join(f"--to-id {pc.meta_text(q)}" for q in owed) + "."
+                    )
             return anchor, None
         if (work := th.RESPONSE_TO_OPENER.get(args.kind)) is not None:
             # a typed answer goes only to the sender of that kind of work (#1145); name the answer that fits other work
@@ -15395,9 +15532,19 @@ def cmd_release(args: argparse.Namespace) -> int:
         if not args.quiet:
             print(f"delivered=[{', '.join(delivered)}]")
             print(f"missed=[{', '.join(missed)}]")
+        elif delivered:
+            sys.stderr.write(f"delivered=[{', '.join(delivered)}]\nmissed=[{', '.join(missed)}]\n")
+        detail = _partial_send_failure(failure) if delivered else str(failure)
+        action = "Re-run to retry the missed recipients."
+        if delivered:
+            mode = "relay-human" if relay_human else "emergency"
+            commands = "\n".join(f"  agenttalk release --from {sender} --to {r} --{mode} -m REASON" for r in missed)
+            action = ("For each missed recipient, run the command below, "
+                      "replacing REASON with the quoted original reason:\n"
+                      f"{commands}")
         sys.stderr.write(
             f"agenttalk release: partial — copy for {missed[0]!r} failed: "
-            f"{failure}. Re-run to retry the missed recipients.\n")
+            f"{detail.rstrip('.')}. {action}\n")
         return 5
     if not args.quiet:
         n = len(sent)
@@ -15922,7 +16069,8 @@ def _send_usage_limit_notice(store, agent: str, target: str, info: dict) -> bool
 def _dead_letter_notifier(store, agent: str):
     """Operator escalation for the wrapper dead-letter path: route a notice to the
     operator_facing liaison else the sole lead when a message is dead-lettered or hits the
-    high-attempt backstop. Returns True iff it ROUTED (a target resolved + the send
+    high-attempt backstop. Config-blocked notices use the stopped-agent recipient, which
+    can be another unambiguous lead. Returns True iff it ROUTED (a target resolved + the send
     succeeded) so the loop can record whether the operator was actually signalled; when no
     target resolves it returns False (doctor surfaces the unrouted backstop LOUD).
     The dead-letter/config-blocked notice mints an ``esc-`` request_id + needs_operator=true
@@ -15933,20 +16081,13 @@ def _dead_letter_notifier(store, agent: str):
     def emit(info: dict, *, disposed: bool) -> bool:
         try:
             from agenttalk import attention as A
-            # #311 connector 4174800518, narrowed in round 2 (connector 4175000... shared-
-            # helper-fixes-check-feature-off-siblings): when the PARKED agent is itself the
-            # operator-facing liaison, `operator_facing()` resolves to it and the plain `or`
-            # short-circuits before `sole_lead()` is ever consulted - so a usage-limit notice
-            # went unrouted even when a separate sole lead existed. Excluding the sender from
-            # the liaison before falling back fixes that - but this `emit` is shared by EVERY
-            # wrapper notice kind, and applying the exclusion unconditionally changed the
-            # existing, already-correct routing for config-blocked and dead-letter notices
-            # too (no fallback to sole_lead when the liaison is the sender was the deliberate,
-            # pre-existing behaviour there). Scoped to usage_limit only; every other kind
-            # keeps its original `operator_facing() or sole_lead()`.
+            # Usage-limit and ordinary dead-letter notices retain their existing routing;
+            # config-blocked notices use the stopped-agent fallback.
             if info.get("failure_class") == "usage_limit":
                 liaison = store.operator_facing()
                 target = liaison if liaison and liaison != agent else store.sole_lead()
+            elif info.get("failure_class") == "config_blocked":
+                target = store.stopped_agent_notice_recipient(agent)
             else:
                 target = store.operator_facing() or store.sole_lead()
             if not target or target == agent:
@@ -16068,7 +16209,7 @@ def _launch_config_blocked_notifier(store, agent: str):
     """Operator escalation for a pre-loop wrapper launch preflight failure."""
     def emit(summary: str) -> bool:
         try:
-            target = store.operator_facing() or store.sole_lead()
+            target = store.stopped_agent_notice_recipient(agent)
             if not target or target == agent:
                 return False
             # #508 item 2: request-restart only asks a supervisor to relaunch
@@ -19812,13 +19953,23 @@ def cmd_end(args: argparse.Namespace) -> int:
         sys.stderr.write("agenttalk end: no other agents registered\n")
         return 2
     body = args.reason or "session ended"
-    for other in others:
-        store.send(
-            sender=sender,
-            recipient=other,
-            body=body,
-            kind="end",
-        )
+    for index, other in enumerate(others):
+        try:
+            store.send(
+                sender=sender,
+                recipient=other,
+                body=body,
+                kind="end",
+            )
+        except store_mod.LockContention as exc:
+            if not index:
+                raise
+            sys.stderr.write(
+                f"agenttalk end: partial — copy for {other!r} failed: {_partial_send_failure(exc)}\n"
+                f"  delivered=[{', '.join(others[:index])}]\n"
+                f"  missed=[{', '.join(others[index:])}]\n"
+                "  The transcript has not been saved; run end again to send the missing copies and save it.\n")
+            return 2
     out = tx.export(store, fmt="md")
     print(f"agenttalk: ended session, transcript at {out}")
     return 0
@@ -20925,8 +21076,8 @@ def build_parser() -> argparse.ArgumentParser:
                           "can apply an old answer to a newer question; for saved commands and automation, "
                           "also use --to-id with the question's message id.")
     roa.add_argument("--to-id", dest="to_id",
-                     help="Message id of the question to answer. Required when several agents asked under "
-                          "this request number; an older question is refused. "
+                     help="Message id of the operator question being answered: any open question, and the "
+                          "answer is linked to it. Required when several agents asked under this request number. "
                           "agenttalk sync --for <liaison> shows the message id.")
     roa.add_argument("--subject")
     roa.add_argument("-m", "--message", dest="message", help="The operator's answer text.")

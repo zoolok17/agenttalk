@@ -11162,3 +11162,25 @@ def test_requester_rescind_blocks_landed_response_proof(
 
     result = gate.resolve_landed_response(record)
     assert (result.proof is not None) is expect_proof
+
+
+def test_operator_answer_before_admission_is_terminal_without_a_turn(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    inbound = _question(store, "esc-early-operator", needs_operator="true")
+    sent = store.send_operator_answer_atomic(actor="beta", request_id="esc-early-operator", body="approved")
+    assert sent.ok and sent.message.meta["in_reply_to"] == inbound.id
+    gate = _gate(store)
+    calls = []
+
+    def drive(record):
+        calls.append(record)
+        return loop.DriveOutcome(ok=False)
+
+    loop.run_loop(store, "beta", drive, commit_gate=gate, clock=lambda: 0.0,
+                  sleep=lambda _: None, max_polls=2)
+    assert calls == []
+    ledger = _ledger(gate)
+    claim = ledger["no_admission_claims"][inbound.id]
+    assert claim["terminal_evidence_id"] == sent.message.id
+    assert not claim.get("drive_started_at")
+    assert not ledger.get("failures")

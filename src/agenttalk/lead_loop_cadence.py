@@ -152,7 +152,8 @@ def build_cadence_snapshot(store, agent: str, *, now_epoch: float,
             store.valid_messages(), agent=agent, cursor=cursor, now=now_dt,
             closed_rids=closed, retired=retired)
         for t in rows:
-            if t.state in ("closed", "closed-superseded"):
+            if (t.state in ("closed", "closed-superseded")
+                    and not (t.needs_operator and t.operator_state == "pending")):
                 continue
             peer = t.peer
             summary = {

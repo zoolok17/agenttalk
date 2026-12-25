@@ -690,6 +690,23 @@ def _mk_item(source: str, iid: str, *, title: str, ident_content: Any,
     return it
 
 
+def operator_question_rows(store, messages, for_agent, now, *, prompt=None):
+    """Build the same per-question rows for the CLI and dashboard."""
+    from agenttalk import threads as th
+
+    groups = th.group_messages_by_request_id(messages)
+    openers = {rid: next((m.id for m in group if m.kind in th.OPENER_KINDS), None)
+               for rid, group in groups.items()}
+    rows = th.pending_operator_questions(store, messages, for_agent=for_agent, now=now)
+    return [{"request_id": t.request_id, "question_id": q.id, "is_opener": q.id == openers[t.request_id],
+             "subject": q.subject, "original_recipient": q.recipient,
+             "sender": q.sender, "age_seconds": t.age_seconds, "meta": q.meta or {},
+             **({"prompt_excerpt": prompt(q.body or "")} if prompt else {})}
+            for t in rows  # each asker row lists its own questions (#1122)
+            for q in th._open_operator_questions(th.asker_part(groups.get(t.request_id, []), t.opener_sender),
+                                                 t.opener_recipient)]
+
+
 def needs_operator_items(pending: list[dict]) -> list[dict]:
     """Each entry: {request_id, subject, sender, age_seconds, meta, prompt_excerpt?}.
 
@@ -706,11 +723,16 @@ def needs_operator_items(pending: list[dict]) -> list[dict]:
         extra_fields = {**fields, "requester": e.get("sender", "")}
         if e.get("original_recipient"):
             extra_fields["original_recipient"] = e["original_recipient"]
+        if e.get("question_id"):
+            extra_fields["question_id"] = e["question_id"]
         if isinstance(e.get("prompt_excerpt"), str) and e.get("prompt_excerpt"):
             extra_fields["prompt_excerpt"] = e["prompt_excerpt"]
         rid = e.get("request_id", "")
         dh = hashlib.sha256((fields.get("decision") or e.get("subject") or "").encode()).hexdigest()
-        it = _mk_item(SOURCE_NEEDS_OPERATOR, item_id(SOURCE_NEEDS_OPERATOR, rid),
+        qid = e.get("question_id") or ""
+        later = bool(qid and not e.get("is_opener", True))
+        iid = item_id(SOURCE_NEEDS_OPERATOR, rid, qid) if later else item_id(SOURCE_NEEDS_OPERATOR, rid)
+        it = _mk_item(SOURCE_NEEDS_OPERATOR, iid,
                       title=fields.get("decision") or e.get("subject") or "operator input needed",
                       ident_content={"rid": rid, "decision": fields.get("decision"),
                                      "subject": e.get("subject")},
@@ -722,7 +744,7 @@ def needs_operator_items(pending: list[dict]) -> list[dict]:
         if e.get("original_recipient"):
             it["title"] = f"(originally to {e['original_recipient']}) {it['title']}"
         it["dedupe_key"] = dedupe_key(SOURCE_NEEDS_OPERATOR,
-                                      identity=rid,
+                                      identity=qid if later else rid,
                                       decision_hash=dh)
         out.append(it)
     return out
