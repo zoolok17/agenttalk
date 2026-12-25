@@ -57,7 +57,8 @@ def test_init_says_the_drive_has_no_hard_links(tmp_path, monkeypatch, capsys, co
     monkeypatch.setattr(os, "link", refusing(code))
     rc, _out, err = run(capsys, "--root", str(tmp_path), "init", "--agents", "lead,dev")
     assert rc == 2
-    for words in (PLAIN, "agenttalk needs them", "exFAT and FAT have none", "NTFS", "--root", str(tmp_path), "System error"):
+    words_wanted = (PLAIN, "agenttalk needs them", "exFAT and FAT have none", "NTFS", "--root", "System error")
+    for words in (*words_wanted, str(tmp_path)):
         assert words in err
     assert "could not clean" not in err and "Traceback" not in err
     assert leftovers(tmp_path) == []
@@ -82,7 +83,8 @@ def test_a_writing_command_says_it_and_a_reading_command_still_works(tmp_path, m
     assert "third" not in Store(tmp_path).load_config()["agents"]
     assert leftovers(tmp_path) == []
     assert run(capsys, "--root", str(tmp_path), "status")[0] == 0
-    assert run(capsys, "--root", str(tmp_path), "send", "--from", "lead", "--to", "dev", "-m", "hi")[0] == 0  # a send needs no hard link
+    # a send needs no hard link
+    assert run(capsys, "--root", str(tmp_path), "send", "--from", "lead", "--to", "dev", "-m", "hi")[0] == 0
 
 
 @pytest.mark.parametrize("code", OTHER)
