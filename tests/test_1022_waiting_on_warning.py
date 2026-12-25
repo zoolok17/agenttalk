@@ -428,6 +428,11 @@ def test_seeded_histories_keep_baseline_derivation():
     # - history 1778, lead "lead", id A: lead asked itself, and its own message 000008 counts as the answer.
     # - history 2024, lead "b", id C: b asked a, and a's review result 000013 is the answer to b's own question.
     # - history 2938, lead "a", id A: a asked lead, and lead's question back, 000010, counts as the answer.
+    # #1234 (2026-12-25) changed 2 more, both right (maintainers' decision):
+    # - history 755, seat "b", id A: b asked a its own question (000009), and a had never asked b; a's review
+    #   request 000014 counts as its answer, so b now owes "lead" that result.
+    # - history 1125, seat "b", id B: b asked lead its own question (000012), and lead had never asked b; lead's
+    #   task response 000015 is the answer, so b now owes that result.
     # That any non-control message from the asked seat counts as an answer is the older rule, filed as #1165.
     rng = random.Random(1022)  # noqa: S311 - reproducible test histories
     digest = hashlib.sha256()
@@ -458,4 +463,4 @@ def test_seeded_histories_keep_baseline_derivation():
         for lead in ["lead", "a", "b"]:
             result = [vars(ob) for ob in relay.derive(messages, lead)]
             digest.update(json.dumps(result, sort_keys=True, separators=(",", ":")).encode())
-    assert digest.hexdigest() == "f8a6cba2ee4a38e0fc43198418cdfaa1242a88bcc9898aa119e8f56b54534134"
+    assert digest.hexdigest() == "615589be314d6c3fa4c008e80531dc03414c598ad2e618d8e53d05f07cf4cd63"

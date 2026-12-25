@@ -293,7 +293,9 @@ def test_unresolved_reply_ancestry_allows_untagged_reask(tmp_path, damage):
     tagged_reask.refuse(fake, {}, "lead", {"alpha"}, {"request_id": RID})
 
 
-def test_unreadable_reply_ancestor_allows_untagged_reask(tmp_path):
+def test_damaged_ancestor_refuses_send_but_not_readable_untagged_reask(tmp_path):
+    from agenttalk import tagged_reask
+
     store = _team(tmp_path)
     task = store.send(sender="lead", recipient="alpha", kind="task", body="work", meta={"request_id": RID})
     note = store.send(
@@ -308,8 +310,13 @@ def test_unreadable_reply_ancestor_allows_untagged_reask(tmp_path):
     )
     (store.messages_dir / f"{note.id}.json").write_text("{broken", encoding="utf-8")
     before = sorted(p.name for p in store.messages_dir.glob("*.json"))
-    store.send(sender="lead", recipient="alpha", kind="task", body="again", meta={"request_id": RID})
-    assert len(list(store.messages_dir.glob("*.json"))) == len(before) + 1
+    with pytest.raises(store_mod.PreparedMessageRefused) as exc:
+        store.send(sender="lead", recipient="alpha", kind="task", body="again", meta={"request_id": RID})
+    assert f"{note.id}.json" in str(exc.value)
+    assert sorted(p.name for p in store.messages_dir.glob("*.json")) == before
+    history = store.valid_messages()
+    assert note.id not in {message.id for message in history}
+    tagged_reask.refuse(store, {}, "lead", {"alpha"}, {"request_id": RID}, history=history)
 
 
 def test_task_reuses_one_locked_history_scan(tmp_path, monkeypatch):

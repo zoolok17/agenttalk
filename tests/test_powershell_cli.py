@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import os
 import sys
 import types
 from pathlib import Path
@@ -176,7 +177,7 @@ def test_non_windows_start_never_launches_generated_powershell(
 ) -> None:
     _store(tmp_path)
     events: list[str] = []
-    monkeypatch.setattr(cli, "os", types.SimpleNamespace(name="posix"))
+    monkeypatch.setattr(cli, "os", types.SimpleNamespace(name="posix", environ=os.environ))
     monkeypatch.setattr(
         cli.subprocess,
         "Popen",
