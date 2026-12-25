@@ -5648,6 +5648,10 @@ class DetectionCommitGate:
                         f"head-local artifact corruption is not proven{unreadable}",
                     )
                 reason = "the answer was saved and never sent"
+                other = [m.id for m in messages if m.sender == self.agent and m.recipient == key.requester
+                         and _correlation(m.meta) == key.correlation_id and m.id > key.inbound_id]
+                if other:    # #1310: e.g. sent by hand; it is not this answer, but the asker did get it
+                    reason += f"; another message from {self.agent} under this request arrived: {', '.join(other)}"
             proof = {
                 "kind": "HEAD_LOCAL_PROOF_FAILURE",
                 "inbound_id": key.inbound_id,

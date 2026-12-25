@@ -139,14 +139,16 @@ def sent_then(seat: Seat, where: str | None, *, noted: bool = True) -> Path | No
 
 def refuse_listing(seat: Seat, folder: Path) -> None:
     folder.mkdir(parents=True, exist_ok=True)
-    real = os.scandir
+    def deny(real):
+        def listing(path="."):
+            if str(path) == str(folder):
+                raise PermissionError(13, "denied", str(path))
+            return real(path)
 
-    def scandir(path="."):
-        if str(path) == str(folder):
-            raise PermissionError(13, "denied", str(path))
-        return real(path)
+        return listing
 
-    seat.patch.setattr(os, "scandir", scandir)
+    for name in ("listdir", "scandir"):    # whichever the code lists a folder with
+        seat.patch.setattr(os, name, deny(getattr(os, name)))
 
 
 def refuse_reading(seat: Seat, file: Path) -> None:
@@ -212,7 +214,21 @@ def test_an_unfinished_file_of_a_killed_send_does_not_count(seat):
     assert seat.admission()["state"] == "delivery_failed"
 
 
-def test_files_older_than_the_send_are_not_opened(seat):
+def test_a_stray_file_or_folder_does_not_keep_a_question_blocked(seat):
+    def strays(seat):
+        half_saved(seat)
+        for name in ("dead-letter/note.txt", "dead-letter-archive/note.txt", "archived/note.txt"):
+            (seat.store.dir / name).parent.mkdir(parents=True, exist_ok=True)
+            (seat.store.dir / name).write_text("left by a person", encoding="utf-8")
+        (seat.store.dir / "messages" / "a-folder").mkdir()
+
+    seat.start(strays)
+
+    assert seat.admission()["state"] == "delivery_failed"
+
+
+def test_a_file_dated_long_before_the_send_is_still_read(seat):
+    """A clock set back or a restored folder gives an answer an old date, so no date may rule a file out."""
     def with_an_old_file(seat):
         half_saved(seat)
         old = seat.store.compacted_dir / "old.json"
@@ -223,7 +239,7 @@ def test_files_older_than_the_send_are_not_opened(seat):
 
     seat.start(with_an_old_file)
 
-    assert seat.admission()["state"] == "delivery_failed"
+    assert_stays_blocked(seat)
 
 
 @pytest.mark.parametrize("where", MOVED)
@@ -319,6 +335,47 @@ def test_a_hand_written_reply_does_not_count_as_the_answer(seat):
 
     # the seat's own answer was never sent: the next start says so, and does not call the question answered
     assert seat.admission()["state"] == "delivery_failed"
+    # the asker did get something: the notice names it, so it is not overlooked behind "not delivered"
+    (by_hand,) = [m for m in seat.store.valid_messages() if m.body == "by hand"]
+    assert by_hand.id in obligations.delivery_failed_for(seat.store, "q-1", "alpha")["reason"]
+
+
+# every place a command can put a message file in; a file's date (days from now) is no proof of anything
+PLACES = ["messages", "messages.reset-keep.20260101T000000Z-aaaa", "messages.reset-drop.20260101T000000Z-aaaa", *MOVED]
+DATES = {"normal": 0, "old": -400, "future": 400}
+
+
+@pytest.mark.parametrize("moment", ["before the retry", "when blocked", "at a start"])
+@pytest.mark.parametrize("date", DATES)
+@pytest.mark.parametrize("where", PLACES)
+def test_a_sent_answer_is_found_in_every_place_whatever_its_date(seat, where, date, moment):
+    def put(seat, moved):
+        target = seat.store.dir / where / moved.name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        os.rename(moved, target)
+        when = target.stat().st_mtime + DATES[date] * 86400
+        os.utime(target, (when, when))
+
+    def sent(seat):
+        put(seat, sent_then(seat, "messages", noted=False))
+
+    if moment == "before the retry":
+        seat.start(sent)
+        seat.start()
+        assert seat.admission()["terminal_state"] == "satisfied"
+    elif moment == "when blocked":
+        seat.start(lambda seat: (sent(seat), seat.no_retry()))
+        assert seat.admission()["state"] in ("blocked", "finalized")
+    else:
+        # blocked while the answer lay where it could not be looked for; then it turns up in `where`
+        held = []
+        block_for_good(seat, lambda seat: held.append(sent_then(seat, "quarantine", noted=False)))
+        put(seat, held[0])
+        start_again(seat)
+        assert seat.admission()["terminal_state"] == "satisfied"
+
+    assert obligations.delivery_failed_for(seat.store, "q-1", "alpha") is None
+    assert len(seat.answers()) == 1
 
 
 @pytest.mark.parametrize("where", ["messages", *MOVED])
