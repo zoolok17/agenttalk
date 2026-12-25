@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from agenttalk import cli
+from agenttalk import store as store_module
 from agenttalk.store import LockContention, Store
 from agenttalk.wrapper import loop, obligations
 
@@ -729,3 +730,78 @@ def test_under_the_lock_only_new_and_unread_files_are_read(tmp_path, monkeypatch
     (kept / "e.json").write_text('{"id": "new"}', encoding="utf-8")
     assert store.find_operation_copy("beta", "no-such-number", ruled_out) is None
     assert sorted(read) == ["b.json", "c.json", "e.json"]
+
+
+def test_a_file_whose_size_cannot_be_asked_leaves_the_question_blocked(seat):
+    """Linux or macOS: a folder that can be listed but not entered. It must not end the agent's program."""
+    bad = seat.store.quarantine_dir / "x.json"
+    bad.parent.mkdir(parents=True, exist_ok=True)
+    bad.write_text("{}", encoding="utf-8")
+    real = os.scandir
+
+    class Entry:
+        def __init__(self, entry):
+            self.entry, self.name, self.path = entry, entry.name, entry.path
+
+        def stat(self, **kwargs):
+            raise PermissionError(13, "denied", self.path)
+
+        def __getattr__(self, name):
+            return getattr(self.entry, name)
+
+    class Listing(list):    # what scandir returns: a list that can be used in a "with"
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def scandir(folder="."):
+        if str(folder) != str(bad.parent):
+            return real(folder)
+        with real(folder) as listed:
+            return Listing(Entry(entry) for entry in listed)
+
+    seat.patch.setattr(os, "scandir", scandir)
+
+    seat.start(half_saved)
+    seat.start()
+    seat.start()
+
+    assert_stays_blocked(seat)
+    assert len(obligations.read_stuck_questions(seat.store)) == 1
+
+
+@pytest.mark.parametrize("kind", ["composing", "progress", "question"])
+def test_the_notice_names_only_what_can_be_read_as_an_answer(seat, kind):
+    def with_another_message(seat):
+        half_saved(seat)
+        seat.store.send(sender="beta", recipient="alpha", kind=kind, body="working on it", meta={"request_id": "q-1"})
+
+    seat.start(with_another_message)
+
+    notice = obligations.delivery_failed_for(seat.store, "q-1", "alpha")
+    assert notice["reason"] == "the answer was saved and never sent"
+
+
+def test_a_long_search_keeps_giving_a_sign_of_life(tmp_path, monkeypatch):
+    """The supervisor restarts an agent that has been silent for some minutes, and the search would start again."""
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    for _ in range(5):
+        store.send(sender="alpha", recipient="beta", body="x")
+    clock = [0.0]
+    monkeypatch.setattr(store_module.time, "monotonic", lambda: clock[0])
+    real = Path.read_bytes
+
+    def slow(path):
+        clock[0] += 4
+        return real(path)
+
+    monkeypatch.setattr(Path, "read_bytes", slow)
+    beats = []
+    monkeypatch.setattr(Store, "write_heartbeat", lambda self, agent: beats.append((agent, clock[0])))
+
+    store.find_operation_copy("beta", "no-such-number", {}, ahead=True)
+
+    assert beats == [("beta", 12.0)]

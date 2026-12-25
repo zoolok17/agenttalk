@@ -6239,6 +6239,7 @@ class Store:
         Too slow to do under a lock, so first call it ``ahead`` without one: it judges nothing and notes in
         ``ruled_out`` the whole records without the number; the call under the lock skips them while unchanged."""
         needle = operation_nonce.encode("ascii")
+        beat = time.monotonic()
         # No file's date or name rules it out. Except .pending, which no reader takes as a message.
         for _, _, folder, _ in self._message_folders():
             try:
@@ -6249,12 +6250,16 @@ class Store:
             for entry in entries:
                 if entry.name.endswith(".pending"):
                     continue
+                if time.monotonic() - beat >= 10:    # minutes of searching must not look like a hung agent
+                    with contextlib.suppress(OSError):
+                        self.write_heartbeat(sender)
+                    beat = time.monotonic()
+                path = folder / entry.name
                 try:
                     if ruled_out is not None:
                         mark = (entry.stat().st_size, entry.stat().st_mtime_ns)
                         if ruled_out.get(entry.path) == mark:
                             continue
-                    path = folder / entry.name
                     raw = path.read_bytes()
                 except OSError as exc:
                     if ahead or isinstance(exc, FileNotFoundError) or path.is_dir():

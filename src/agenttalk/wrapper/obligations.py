@@ -692,18 +692,23 @@ def _refused_write_facts(refused: object) -> dict | None:
     return {"command": command, "kind": kind}
 
 
-def stuck_questions(ledger: dict) -> list[dict]:
-    """#1314: the questions an agent is stopped at: blocked, and never ended."""
+# what an asker can read as an answer: not a working-on-it note, a question back, or a stop signal
+_ANSWER_KINDS = ("message", "note", "review-result", "proposal-response", "task-response")
+
+
+def stuck_questions(ledger: dict, store) -> list[dict]:
+    """#1314: the questions an agent is stopped at: blocked, never ended, and not yet passed by its read position."""
     return [{"agent": row["key"]["responder"], "request_id": row["key"]["correlation_id"],
              "requester": row["key"]["requester"], "reason": str(row.get("blocked_reason")),
              "inbound_id": row["key"]["inbound_id"]}    # the question's own message: one per question, never changed
             for row in ledger["obligations"].values()
-            if isinstance(row, dict) and row.get("state") == "blocked" and not row.get("terminal_state")]
+            if isinstance(row, dict) and row.get("state") == "blocked" and not row.get("terminal_state")
+            and store.cursor(row["key"]["responder"]) < row["key"]["inbound_id"]]    # a run without the gate passes it
 
 
 def read_stuck_questions(store) -> list[dict]:
     """Every agent's stuck questions, from the ledger. Needs no policy and writes nothing."""
-    return stuck_questions(DetectionCommitGate(store, "", None, fence="read-only")._load())
+    return stuck_questions(DetectionCommitGate(store, "", None, fence="read-only")._load(), store)
 
 
 class DetectionCommitGate:
@@ -5670,7 +5675,8 @@ class DetectionCommitGate:
                     )
                 reason = "the answer was saved and never sent"
                 other = [m.id for m in messages if m.sender == self.agent and m.recipient == key.requester
-                         and _correlation(m.meta) == key.correlation_id and m.id > key.inbound_id]
+                         and _correlation(m.meta) == key.correlation_id and m.id > key.inbound_id
+                         and m.kind in _ANSWER_KINDS]
                 if other:    # #1310: e.g. sent by hand; it is not this answer, but the asker did get it
                     reason += f"; another message from {self.agent} under this request arrived: {', '.join(other)}"
             proof = {
@@ -8884,7 +8890,7 @@ class DetectionCommitGate:
             self._reconcile_compliance_breaker_alert()
         elif isinstance(breaker, dict) and breaker.get("config_blocked") is False:
             self._clear_compliance_breaker_hold()
-        stuck = stuck_questions(ledger)
+        stuck = stuck_questions(ledger, self.store)
         result["open_obligations"] = len(stuck) + sum(
             1 for row in ledger["obligations"].values()
             if isinstance(row, dict) and row.get("state") == "open"
