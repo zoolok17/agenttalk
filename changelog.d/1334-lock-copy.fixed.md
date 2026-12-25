@@ -4,5 +4,6 @@
   example because a virus scanner was reading the file or the project is on a shared folder, the command or the agent's
   program ended with an error, although the lock had been given back. Now it writes one warning that names the copy,
   and goes on. A copy left after a lock was given back does no harm and can be deleted later. One case can still end with
-  an error: when the refusal comes while a lock is being taken and lasts longer than about a second, because a lock file
+  an error, as before: agenttalk is creating a file that must not overwrite another one (it takes a lock, or it saves a
+  launch request or a delivery record), and the computer refuses the deletion for longer than about a second. A new file
   that still has two names is not safe to use.
