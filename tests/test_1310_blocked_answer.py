@@ -629,9 +629,9 @@ def between_the_two_searches(seat: Seat, action) -> list[tuple[bool, bool]]:
             finally:
                 held.pop()
 
-    def find(store, *args, ahead=False):
+    def find(store, *args, ahead=False, **kwargs):
         calls.append((ahead, bool(held)))
-        result = real_find(store, *args, ahead=ahead)
+        result = real_find(store, *args, ahead=ahead, **kwargs)
         if ahead:
             action()
         return result
@@ -805,3 +805,59 @@ def test_a_long_search_keeps_giving_a_sign_of_life(tmp_path, monkeypatch):
     store.find_operation_copy("beta", "no-such-number", {}, ahead=True)
 
     assert beats == [("beta", 12.0)]
+
+
+def test_a_damaged_answer_restored_between_the_two_searches_is_found(seat):
+    """docs/BACKUP.md: a damaged message file is restored by copying it back. Same length, old date."""
+    def first(seat):
+        answer = sent_then(seat, "archived/compacted", noted=False)
+        whole, dated = answer.read_bytes(), answer.stat().st_mtime_ns
+        nonce = json.loads(whole)["meta"]["operation_nonce"].encode()
+
+        def write(data):
+            answer.write_bytes(data)
+            os.utime(answer, ns=(dated, dated))
+
+        write(whole.replace(nonce, nonce[::-1].replace(nonce[-1:], b"0")))
+        assert len(answer.read_bytes()) == len(whole) and nonce not in answer.read_bytes()
+        between_the_two_searches(seat, lambda: write(whole))
+        seat.no_retry()
+
+    seat.start(first)
+
+    assert_stays_blocked(seat)
+
+
+@pytest.mark.parametrize("request_id", ['q "quoted"', "q-back\\slash", "vraag-\u00e9\u00e9n"])
+def test_a_file_under_the_request_number_is_not_ruled_out(tmp_path, request_id):
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    theirs = store.send(sender="beta", recipient="alpha", body="x", meta={"request_id": request_id})
+    other = store.send(sender="beta", recipient="alpha", body="x", meta={"request_id": "q-other"})
+    ruled_out: dict = {}
+
+    store.find_operation_copy("beta", "no-such-number", ruled_out, ahead=True, request_id=request_id)
+
+    assert [Path(path).stem for path in ruled_out] == [other.id] and theirs.id != other.id
+
+
+def test_under_the_lock_only_the_files_under_this_request_number_are_read_again(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    store.compacted_dir.mkdir(parents=True)
+    for index in range(2003):
+        request_id = "q-1" if index >= 2000 else f"q-1{index}"    # near numbers must not count
+        (store.compacted_dir / f"{index}.json").write_text(
+            json.dumps({"meta": {"request_id": request_id}}), encoding="utf-8")
+    ruled_out: dict = {}
+    store.find_operation_copy("beta", "no-such-number", ruled_out, ahead=True, request_id="q-1")
+    real, read = Path.read_bytes, []
+
+    def read_bytes(path):
+        read.append(path.name)
+        return real(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+
+    assert store.find_operation_copy("beta", "no-such-number", ruled_out) is None
+    assert sorted(read) == ["2000.json", "2001.json", "2002.json"]

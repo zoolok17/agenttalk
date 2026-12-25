@@ -6232,13 +6232,18 @@ class Store:
             for seat in names(purged / stamp):
                 yield at("purged", purged / stamp / seat, seat)
 
-    def find_operation_copy(self, sender: str, operation_nonce: str, ruled_out=None, *, ahead=False) -> str | None:
+    def find_operation_copy(
+        self, sender: str, operation_nonce: str, ruled_out=None, *, ahead=False, request_id: str | None = None
+    ) -> str | None:
         """#1310: the id of this operation's message, wherever it was moved since; None = there is none. A read that
         fails, or a damaged file holding the number, raises OSError naming the path: proof of neither.
 
         Too slow to do under a lock, so first call it ``ahead`` without one: it judges nothing and notes in
-        ``ruled_out`` the whole records without the number; the call under the lock skips them while unchanged."""
+        ``ruled_out`` the whole records holding neither the number nor ``request_id``; under the lock they are not read
+        again while unchanged, so a file under this question always is. The limit: a file whose damage changed both
+        and kept its length and date, restored between the two calls."""
         needle = operation_nonce.encode("ascii")
+        theirs = json.dumps(request_id, ensure_ascii=False).encode() if request_id else needle    # as a file has it
         beat = time.monotonic()
         # No file's date or name rules it out. Except .pending, which no reader takes as a message.
         for _, _, folder, _ in self._message_folders():
@@ -6267,7 +6272,7 @@ class Store:
                     raise
                 if ahead:
                     with contextlib.suppress(ValueError, RecursionError):
-                        if needle not in raw and json.loads(raw):    # half a record fails here, so is read again
+                        if needle not in raw and theirs not in raw and json.loads(raw):    # half a record fails here
                             ruled_out[entry.path] = mark
                     continue
                 if needle not in raw:
