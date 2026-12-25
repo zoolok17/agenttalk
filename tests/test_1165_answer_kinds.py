@@ -395,3 +395,64 @@ def test_doctor_names_a_thread_state_file_that_cannot_be_read_whole(tmp_path, mo
         assert lines == []
     else:
         assert len(lines) == 1 and "beta" in lines[0]
+
+
+# ------------------------------------------------- a damaged record file of the wrapper (fix round 4)
+
+LEDGER_FILE = ".agenttalk/state/owed-action/ledger.json"
+LEDGER_DAMAGE = {"torn": b'{"schema": "owed', "not-an-object": b"[]"}
+
+
+def _damaged_ledger(tmp_path, damage):
+    store = setup_bus(tmp_path)
+    send(store, "alice", "carol", "question")
+    path = tmp_path / LEDGER_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(LEDGER_DAMAGE[damage])
+    return store, path
+
+
+@pytest.mark.parametrize("damage", LEDGER_DAMAGE)
+def test_a_close_by_hand_names_a_damaged_record_file_and_doctor(tmp_path, capsys, damage):
+    """Running ack again never helps while the file is damaged: it says so, names the file and points to doctor."""
+    from agenttalk import cli
+
+    store, path = _damaged_ledger(tmp_path, damage)
+    capsys.readouterr()
+    assert cli.main(["--root", str(tmp_path), "ack", "--for", "carol", "--to-request", RID]) == 2
+    err = " ".join(capsys.readouterr().err.split())
+    assert f"the record file {LEDGER_FILE} is damaged" in err
+    assert "nothing was closed" in err and "agenttalk doctor" in err
+    assert "Run the same command again" not in err
+    assert not store.thread_closed("carol", RID)
+    assert path.read_bytes() == LEDGER_DAMAGE[damage]
+
+
+@pytest.mark.parametrize("damage", LEDGER_DAMAGE)
+def test_doctor_names_a_damaged_record_file(tmp_path, monkeypatch, capsys, damage):
+    from agenttalk import cli
+
+    monkeypatch.delenv("AGENTTALK_ROOT", raising=False)
+    _store, path = _damaged_ledger(tmp_path, damage)
+    capsys.readouterr()
+    cli.main(["--root", str(tmp_path), "doctor"])
+    [line] = [line for line in capsys.readouterr().out.splitlines() if "wrapped_commit_gate" in line]
+    assert line.lstrip().startswith("[warn]") and LEDGER_FILE in line and "damaged" in line
+    assert path.read_bytes() == LEDGER_DAMAGE[damage]
+
+
+def test_a_busy_record_file_still_says_to_run_the_close_again(tmp_path, monkeypatch, capsys):
+    from agenttalk import cli
+    from agenttalk.wrapper import obligations
+
+    store = setup_bus(tmp_path)
+    send(store, "alice", "carol", "question")
+
+    def busy(*args, **kwargs):
+        raise obligations.LedgerContended(obligations.LEDGER_REPLAY_CONTENDED)
+
+    monkeypatch.setattr(obligations.DetectionCommitGate, "_load", busy)
+    capsys.readouterr()
+    assert cli.main(["--root", str(tmp_path), "ack", "--for", "carol", "--to-request", RID]) == 2
+    err = capsys.readouterr().err
+    assert "Run the same command again" in err and "damaged" not in err

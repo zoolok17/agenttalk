@@ -662,6 +662,7 @@ def _check_detection_commit_gate(store: Store) -> Check:
         POLICY_ENV,
         DetectionCommitGate,
         ResolverState,
+        ledger_shown_path,
     )
 
     roster = store.load_config().get("agents", []) or []
@@ -690,7 +691,10 @@ def _check_detection_commit_gate(store: Store) -> Check:
             legacy.get("unenforced_total", 0)
         ) > 0
     has_warn = has_warn or has_legacy_broadcast
-    details = "; ".join(
+    # The record file is one for all agents; when it cannot be read, a close by hand closes nothing (#1165).
+    damaged = next((row["ledger_error"] for row in rows if row.get("ledger_error")), None)
+    has_warn = has_warn or damaged is not None
+    details = (f"the record file {ledger_shown_path(store)} is damaged ({damaged}); " if damaged else "") + "; ".join(
         f"{row['agent']}={row['status']}"
         + (
             f" legacy_unenforced={row['legacy_broadcast']['unenforced_total']}"
@@ -710,6 +714,9 @@ def _check_detection_commit_gate(store: Store) -> Check:
         fix=(
             f"repair the operator-owned {POLICY_ENV} snapshot before dispatch"
             if has_error else (
+                "agenttalk does not change the record file; while it cannot be read, "
+                "`agenttalk ack --to-request` closes no thread that has a question"
+                if damaged else
                 "audit and reset the tripped compliance breaker before paid dispatch"
                 if any(
                     row.get("breaker", {}).get("tripped") is True for row in rows

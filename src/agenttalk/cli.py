@@ -13794,8 +13794,15 @@ def cmd_ack(args: argparse.Namespace) -> int:
         try:
             unread = store.close_thread(agent, rid, seen_msg_id=seen, reason="manual")
         except (OSError, ValueError, RuntimeError) as e:
-            sys.stderr.write(f"agenttalk ack: could not record the close of thread[{agent}:{pc.meta_text(rid)}] "
-                             f"({pc.line(str(e))}); nothing was closed. Run the same command again.\n")
+            from agenttalk.wrapper.obligations import LedgerContended, LedgerUnreadable, ledger_shown_path
+
+            where = f"agenttalk ack: could not record the close of thread[{agent}:{pc.meta_text(rid)}]"
+            if isinstance(e, LedgerUnreadable) and not isinstance(e, LedgerContended):  # #1165: again never helps
+                sys.stderr.write(f"{where}: the record file {pc.line(ledger_shown_path(store))} is damaged "
+                                 f"({pc.line(str(e))}); nothing was closed. Running the command again does not help "
+                                 "while the file cannot be read; `agenttalk doctor` names it.\n")
+            else:
+                sys.stderr.write(f"{where} ({pc.line(str(e))}); nothing was closed. Run the same command again.\n")
             return 2
         if matches:
             print(f"thread[{agent}:{pc.meta_text(rid)}] closed")

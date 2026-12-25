@@ -9138,6 +9138,15 @@ def note_bus_message(store, message: Message, *, snapshot=None) -> None:
     gate._index_messages(messages, invalid_records=invalid_records)
 
 
+def ledger_shown_path(store) -> str:
+    """Where the gate's record file is kept, relative to the project folder, for messages (#1165)."""
+    path = store.state_dir / "owed-action" / "ledger.json"
+    try:
+        return path.relative_to(store.root).as_posix()
+    except ValueError:  # a state folder outside the project folder: shown as it is
+        return str(path)
+
+
 def note_manual_close(
     store, agent: str, request_id: str, *, closed_through: str | None = None, thread_closed: bool = True,
 ) -> list[str]:

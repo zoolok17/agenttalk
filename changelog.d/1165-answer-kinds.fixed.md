@@ -19,7 +19,9 @@
   After a member closes the group question by hand (`agenttalk ack --to-request`), only what it sends after the close
   can count as a later answer. If a message file cannot be read during the close, the command names the file, and that
   message does not count as a later answer. If the close cannot be recorded, for example because another program is
-  busy with the message history, `ack` says so, closes nothing and exits with code 2; run it again. Before, it closed
+  busy with the message history, `ack` says so, closes nothing and exits with code 2; run it again. If the record file
+  `.agenttalk/state/owed-action/ledger.json` is damaged, running it again does not help: `ack` then says that this file
+  is damaged, and `agenttalk doctor` names it on its `wrapped_commit_gate` line; neither changes the file. Before, it closed
   the thread anyway, and then a message sent before the close could count as an answer. The close is the run that
   succeeds, so a message sent between a failed run and that run does not count as a later answer either. A run that
   fails does not finish the member's turn: until a run succeeds, what the member sends counts as if it had not closed.
