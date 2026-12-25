@@ -1,0 +1,1 @@
+- **A stopped agent and `doctor`:** an agent could be stopped at a plain message while `doctor` still said "ok". `doctor` now warns, and names the agent, the message and what to do.

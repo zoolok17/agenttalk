@@ -8,6 +8,7 @@ something is off. Designed so a fresh user can self-diagnose
 
 from __future__ import annotations
 
+import contextlib
 import filecmp
 import json
 import os
@@ -657,6 +658,7 @@ def _check_detection_commit_gate(store: Store) -> Check:
     """Report the operator launch-policy snapshot and durable breaker state."""
     from agenttalk.wrapper.obligations import (
         POLICY_ENV,
+        POSITION_UNSAVED,
         DetectionCommitGate,
         ResolverState,
     )
@@ -680,6 +682,11 @@ def _check_detection_commit_gate(store: Store) -> Check:
         status["policy_path"] = configured
         rows.append(status)
         has_error = has_error or policy.status == ResolverState.BLOCKED_POLICY
+        has_warn = has_warn or status["status"] == "BLOCKED"
+        # #1342: a plain message leaves no question to name; an unsaved position holds the agent at the next unread one
+        if status.get("reason") == POSITION_UNSAVED and not status.get("stuck_questions"):
+            with contextlib.suppress(OSError, ValueError):
+                status["stuck_messages"] = store.messages_for(agent, since_id=store.cursor(agent))[:1]
         has_warn = has_warn or status.get("breaker", {}).get("tripped") is True
         legacy = status.get("legacy_broadcast", {})
         has_warn = has_warn or bool(status.get("stuck_questions"))
@@ -698,6 +705,8 @@ def _check_detection_commit_gate(store: Store) -> Check:
             pc.line(f" stopped at question {q['request_id']} from {q['requester']} ({q['reason']})")
             for q in row.get("stuck_questions") or []
         )
+        + "".join(pc.line(f" stopped at message {m.id} from {m.sender} ({row['reason']})")
+                  for m in row.pop("stuck_messages", []))
         for row in rows
     )
     return Check(
