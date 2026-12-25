@@ -1,1 +1,0 @@
-- **Saved answers retry under the right agent's name.** If sending a saved reply or escalation fails, the wrapper can retry it even when it was started from another agent's turn.

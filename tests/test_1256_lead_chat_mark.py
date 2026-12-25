@@ -1,6 +1,7 @@
 """#1256: the lead's chat on the dashboard reads the operator mark as the list of open decisions does, whatever form it
-has. This covers questions that agenttalk numbered itself (request numbers that start with "esc-"); a question under
-another request number is still only in the list (left for later in #1256)."""
+has. The chat shows a marked question under a request number that starts with "esc-" or under the chat's own number; a
+question under any other number is still only in the list (left for later in #1256), and the chat shows only its latest
+100 messages."""
 
 import pytest
 
