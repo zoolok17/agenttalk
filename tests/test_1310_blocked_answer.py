@@ -828,17 +828,20 @@ def test_a_damaged_answer_restored_between_the_two_searches_is_found(seat):
     assert_stays_blocked(seat)
 
 
-@pytest.mark.parametrize("request_id", ['q "quoted"', "q-back\\slash", "vraag-\u00e9\u00e9n"])
+@pytest.mark.parametrize(
+    "request_id", ['q "quoted"', "q-back\\slash", "vraag-\u00e9\u00e9n", "broken-\ud800-character"],
+    ids=["quoted", "backslash", "not-ascii", "broken-character"])
 def test_a_file_under_the_request_number_is_not_ruled_out(tmp_path, request_id):
     store = Store(tmp_path)
     store.init(["alpha", "beta"])
-    theirs = store.send(sender="beta", recipient="alpha", body="x", meta={"request_id": request_id})
+    broken = "\ud800" in request_id    # no writer can save one; only a file made by hand, with it spelled out, has it
+    theirs = None if broken else store.send(sender="beta", recipient="alpha", body="x", meta={"request_id": request_id})
     other = store.send(sender="beta", recipient="alpha", body="x", meta={"request_id": "q-other"})
     ruled_out: dict = {}
 
     store.find_operation_copy("beta", "no-such-number", ruled_out, ahead=True, request_id=request_id)
 
-    assert [Path(path).stem for path in ruled_out] == [other.id] and theirs.id != other.id
+    assert [Path(path).stem for path in ruled_out] == [other.id] and (broken or theirs.id != other.id)
 
 
 def test_under_the_lock_only_the_files_under_this_request_number_are_read_again(tmp_path, monkeypatch):

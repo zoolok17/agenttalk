@@ -6243,7 +6243,7 @@ class Store:
         again while unchanged, so a file under this question always is. The limit: a file whose damage changed both
         and kept its length and date, restored between the two calls."""
         needle = operation_nonce.encode("ascii")
-        theirs = json.dumps(request_id, ensure_ascii=False).encode() if request_id else needle    # as a file has it
+        theirs = json.dumps(request_id, ensure_ascii=False).encode(errors="surrogatepass") if request_id else needle
         beat = time.monotonic()
         # No file's date or name rules it out. Except .pending, which no reader takes as a message.
         for _, _, folder, _ in self._message_folders():
