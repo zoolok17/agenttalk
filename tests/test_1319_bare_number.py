@@ -324,3 +324,16 @@ def test_after_the_second_operator_question_is_answered_first_the_number_alone_i
     argv = shlex.split(said.rstrip("\n").rsplit(": ", 1)[1])
     assert argv[argv.index("--to-id") + 1] == first.id
     copied_works(bus, capsys, argv, first)
+
+
+@pytest.mark.parametrize("nonce", [None, "0123456789abcdef0123456789abcdef"], ids=["without", "with-operation-nonce"])
+def test_the_printed_commands_keep_the_attempt_number_of_the_refused_reply(bus, capsys, nonce):
+    """#1335: a copied command keeps the wrapper's --operation-nonce, so its answer counts as this attempt."""
+    first = ask_ordinary(bus, capsys, "Question 1: choose blue")
+    second = ask_ordinary(bus, capsys, "Question 2: choose red")
+    attempt = ["--operation-nonce", nonce] if nonce else []
+    code, said = run(bus, capsys, "reply", "--from", "liaison", "--to-request", RID, *attempt, "-m", "bare", "--quiet")
+    commands = printed(said, "reply")
+    assert code == 2 and [argv[2:] for argv in commands] == [["--to-id", q.id, *attempt] for q in (first, second)]
+    copied_works(bus, capsys, commands[1], second)
+    assert bus.valid_messages()[-1].meta.get("operation_nonce") == nonce

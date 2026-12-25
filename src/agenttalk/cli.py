@@ -14950,6 +14950,8 @@ def _resolve_reply_anchor(
             f"is addressed to {sender}."
         )
     if to_request:
+        nonce = getattr(args, "operation_nonce", None)  # a copied command keeps the attempt number too (#1335)
+        command = "agenttalk reply --to-id {m}" + (f" --operation-nonce {nonce}" if pc.is_plain(nonce) else "")
         history = messages if messages is not None else inbox
         waiting = th.waiting_answers(history, sender, to_request, closed_rids)
         anchor = th.reply_anchor(history, sender, to_request, kind=args.kind, latest_asker=False)
@@ -14962,7 +14964,7 @@ def _resolve_reply_anchor(
                            for q in th._open_operator_questions(th.asker_part(group, who), sender)]
                 choice_ids = {m.id for _, m in choices}
                 choices.extend((who, m) for who, m in waiting.items() if m.id not in choice_ids)
-                lines = "".join(f"\n  from {pc.line(who)}:\n  {pc.cmd('agenttalk reply --to-id {m}', m=m.id)}"
+                lines = "".join(f"\n  from {pc.line(who)}:\n  {pc.cmd(command, m=m.id)}"
                                 for who, m in choices)
                 return None, (
                     f"--to-request {pc.meta_text(to_request)}: {len(operator_askers)} agents asked the operator "
@@ -14973,13 +14975,13 @@ def _resolve_reply_anchor(
                 return None, (
                     f"--to-request {pc.meta_text(to_request)}: {len(waiting)} agents wait for your answer under that "
                     "request_id, so nothing was sent; answer the one you mean:" + "".join(
-                        f"\n  from {pc.line(who)}:\n  {pc.cmd('agenttalk reply --to-id {m}', m=m.id)}"
+                        f"\n  from {pc.line(who)}:\n  {pc.cmd(command, m=m.id)}"
                         for who, m in waiting.items()))
             if waiting:
                 anchor = next(iter(waiting.values()))
         if anchor:
             refusal = None if args.kind in th.RESPONSE_TO_OPENER else _unnamed_question(
-                history, sender, to_request, anchor.sender, anchor.id, "agenttalk reply --to-id {m}")
+                history, sender, to_request, anchor.sender, anchor.id, command)
             return (None, refusal) if refusal else (anchor, None)
         if (work := th.RESPONSE_TO_OPENER.get(args.kind)) is not None:
             # a typed answer goes only to the sender of that kind of work (#1145); name the answer that fits other work
@@ -14987,7 +14989,7 @@ def _resolve_reply_anchor(
             sent = next((k for k in reversed(kinds) if k in th.RESPONSE_TO_OPENER.values()), None)
             fits = next((r for r, o in th.RESPONSE_TO_OPENER.items() if o == sent), None)
             hint = _review_request_hint() if sent == "review-request" else f"This {sent} needs --kind {fits}."
-            asked = "".join(f"\n  from {pc.line(who)}:\n  {pc.cmd('agenttalk reply --to-id {m}', m=m.id)}"
+            asked = "".join(f"\n  from {pc.line(who)}:\n  {pc.cmd(command, m=m.id)}"
                             for who, m in waiting.items())
             asked = "To answer a question, leave out --kind" + (":" + asked if asked else ".")
             tail = " ".join(filter(None, [hint if fits else "", asked]))
