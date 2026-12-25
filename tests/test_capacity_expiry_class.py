@@ -114,7 +114,7 @@ def _check(consumer, store, *, expired, mixed=False):
     else:
         result = checkpoint.collect_context(
             "alpha", source="claude", session_id="target-session",
-            session_scoped=consumer == "checkpoint-sidecar")
+            session_scoped=consumer == "checkpoint-sidecar", caller="alpha")
         assert result == ({"pct": None, "limit": None, "used": None, "source": None} if expired else {
             "pct": 97, "limit": 1000, "used": 970, "source": "sidecar",
         }), "expiry: checkpoint context"

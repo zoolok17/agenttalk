@@ -15749,6 +15749,22 @@ def _resolve_checkpoint_agent(args: argparse.Namespace, *, roster: list[str]) ->
     return name
 
 
+def _checkpoint_caller(args: argparse.Namespace) -> str | None:
+    """Who is saving, when that is proven (#408); None means unproven. The target (--for) names
+    the checkpoint, not the caller. A valid AGENTTALK_SELF names the caller; a malformed one is
+    unproven, never an error. A hook's --fallback-for names it only when there is no explicit
+    target and no environment name."""
+    raw = os.environ.get("AGENTTALK_SELF")
+    if raw:
+        try:
+            return validate_agent_name(raw)
+        except ValueError:
+            return None
+    if getattr(args, "hook", False) and not getattr(args, "agent", None):
+        return getattr(args, "fallback_for", None) or None
+    return None
+
+
 def _checkpoint_fallback_requires_hook(args: argparse.Namespace) -> int | None:
     if getattr(args, "fallback_for", None) and not getattr(args, "hook", False):
         sys.stderr.write(
@@ -15775,6 +15791,7 @@ def _do_checkpoint_save(args: argparse.Namespace) -> Path:
         trigger=args.trigger,
         capacity_source="claude" if args.hook else "auto",
         session_scoped_context=args.hook,
+        caller=_checkpoint_caller(args),
     )
     return checkpoint_mod.save_checkpoint(store, agent, payload)
 
