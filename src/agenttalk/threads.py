@@ -446,16 +446,15 @@ def resolve_operator_answer_target(store, actor: str, request_id: str, *, to_id:
                 f"message {to_id!r} is not from an asker of request id {request_id!r}"))
     results = [(t, _operator_answer_for_row(store, actor, messages, t, legacy=legacy)) for t in rows]
     pending = {t.opener_sender: r for t, r in results if r.ok}
-    # each asker's earliest open question, the one its hint names: --to-id may name any open one (#1256)
-    earliest_open = {t.opener_sender: r.question_id for t, r in results if r.ok}
-    command = "agenttalk relay operator-answer --to-request {r} --to-id "
-    askers = {m.sender for m in messages if (m.meta or {}).get("request_id") == request_id
-              and m.recipient == actor and m.kind in OPENER_KINDS and _needs_operator(m)}
-    if pending and len(askers) > 1 and to_id is None and asker is None:
-        named = ", ".join(f"{sender!r} ({earliest_open.get(sender, 'nothing pending')})" for sender in sorted(askers))
+    command = "agenttalk relay operator-answer --to-request {r} --to-id {m}"
+    group = [m for m in messages if (m.meta or {}).get("request_id") == request_id]
+    askers = {m.sender for m in group if m.recipient == actor and m.kind in OPENER_KINDS and _needs_operator(m)}
+    if pending and len(askers) > 1 and to_id is None and asker is None:  # a ready command per open question (#1319)
+        lines = "".join(f"\n  {pc.cmd(command, r=request_id, m=q.id)}   # {pc.line(who)}" for who in sorted(askers)
+                        for q in _open_operator_questions(asker_part(group, who), actor))
         return OperatorAnswerResolution(False, denial_code="several_askers", detail=(
-            f"{len(askers)} agents asked the operator under request id {request_id!r}: {named}; answer one with: "
-            f"{pc.cmd(command + '<message id>', r=request_id)}"))
+            f"{len(askers)} agents asked the operator under request id {request_id!r}, so nothing was sent; answer one "
+            f"with:{lines}"))
     if pending:
         return pending.get(asker) or next(iter(pending.values()))
     return next((r for _, r in results if r.denial_code not in ("not_found", "not_operator")), results[0][1])

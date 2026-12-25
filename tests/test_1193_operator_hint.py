@@ -266,8 +266,8 @@ def _several_askers_args(store, capsys, one, two):
     assert cli.main(["--root", str(store.root), "relay", "operator-answer", "--from", "liaison",
                      "--to-request", "esc-two", "-m", "yes", "--quiet"]) == 2
     error = capsys.readouterr().err
-    command = error.rsplit(": ", 1)[1].removesuffix("\n").replace("<message id>", one.id)  # no full stop (#1319)
-    return shlex.split(command.removeprefix("agenttalk ")) + ["-m", "yes"], one
+    line = next(line for line in error.splitlines() if f"--to-id {one.id}" in line)  # as printed (#1319)
+    return shlex.split(line.split("   #")[0].strip().removeprefix("agenttalk ")) + ["-m", "yes"], one
 
 
 # Every place that prints a relay operator-answer command for a seat, and the question that place is about.

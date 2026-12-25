@@ -14899,15 +14899,16 @@ def cmd_codex_config(args: argparse.Namespace) -> int:
     return 0
 
 
-def _unnamed_question(history: list[Message], sender: str, rid: str, asker: str, anchor, command: str) -> str | None:
+def _unnamed_question(history: list[Message], sender: str, rid: str, asker: str, anchor, command: str):
     """Refuse a bare ``rid`` while ``asker`` has 2+ operator questions open (``anchor`` among them), or for a reply
-    (an ``anchor``) 2+ direct ordinary questions, equal subject and text counting as one (#1319); else None."""
+    (an ``anchor``) 2+ direct ordinary ones, equal subject and text counting as one: its newest copy (#1319)."""
     part = th.asker_part([m for m in history if (m.meta or {}).get("request_id") == rid], asker)
     owed = [q.id for q in th._open_operator_questions(part, sender)]
-    asked = owed or anchor and list({(q.subject, q.body): q.id for q in th._open_operator_questions(
-        part, sender, marked=False) if q.kind == "question" and not (q.meta or {}).get("broadcast_id")}.values()) or []
+    copies = [] if owed or not anchor else [q for q in th._open_operator_questions(part, sender, marked=False)
+                                            if q.kind == "question" and not (q.meta or {}).get("broadcast_id")]
+    asked = owed or [q.id for q in {(q.subject, q.body): q for q in copies}.values()]
     if len(asked) < 2 or owed and anchor not in (None, *owed):
-        return None
+        return next((q for q in copies if q.id in asked), None) if anchor in {q.id for q in copies} else None
     return (f"--to-request {pc.meta_text(rid)}: {len(asked)} {'operator questions' if owed else 'questions'} are open "
             "under this number, so name the one you answer, in place of the number alone:" + "".join(
                 f"\n  {pc.cmd(command, m=q, **({'r': rid} if '{r}' in command else {}))}" for q in asked))
@@ -14974,9 +14975,9 @@ def _resolve_reply_anchor(
             if waiting:
                 anchor = next(iter(waiting.values()))
         if anchor:
-            refusal = None if args.kind in th.RESPONSE_TO_OPENER else _unnamed_question(
+            found = None if args.kind in th.RESPONSE_TO_OPENER else _unnamed_question(
                 history, sender, to_request, anchor.sender, anchor.id, "agenttalk reply --to-id {m}")
-            return (None, refusal) if refusal else (anchor, None)
+            return (None, found) if isinstance(found, str) else (found or anchor, None)  # a refusal, or the copy
         if (work := th.RESPONSE_TO_OPENER.get(args.kind)) is not None:
             # a typed answer goes only to the sender of that kind of work (#1145); name the answer that fits other work
             kinds = [m.kind for m in inbox if (m.meta or {}).get("request_id") == to_request]

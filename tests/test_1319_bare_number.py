@@ -113,12 +113,16 @@ def test_the_relay_refusal_for_a_question_asked_again_prints_a_command_to_copy(b
     copied_works(bus, capsys, argv, again)
 
 
-def test_the_relay_refusal_for_several_askers_has_no_full_stop_after_the_command(bus, capsys):
-    ask(bus, capsys, "alice", "Question 1: choose blue")
-    ask(bus, capsys, "bob", "Question 2: choose red")
+def test_the_relay_refusal_for_several_askers_prints_a_complete_command_per_question(bus, capsys):
+    first = ask(bus, capsys, "alice", "Question 1: choose blue")
+    second = ask(bus, capsys, "bob", "Question 2: choose red")
     code, said, sent = bare(bus, capsys, "relay")
     assert (code, sent) == (2, []) and "agents asked the operator" in said
-    assert said.rstrip("\n").endswith("--to-id <message id>")
+    assert "<" not in said and not STOP_AFTER_VALUE.search(said)
+    commands = printed(said, "relay operator-answer")
+    assert [argv[argv.index("--to-id") + 1] for argv in commands] == [first.id, second.id]
+    for argv, question in zip(commands, (first, second), strict=True):
+        copied_works(bus, capsys, argv, question)
 
 
 def test_the_typed_answer_refusal_prints_a_command_to_copy(bus, capsys):
@@ -156,13 +160,20 @@ def test_row_25_two_different_ordinary_questions_refuse_the_bare_number_with_a_c
         copied_works(bus, capsys, argv, question)
 
 
-def test_row_13_the_same_ordinary_question_sent_again_takes_the_bare_number_as_before(bus, capsys):
-    """The answer goes where it went before this change: to the first copy, which the thread replays to."""
-    first = ask_ordinary(bus, capsys, "Question 1: choose blue")
+def test_row_13_the_same_ordinary_question_sent_again_takes_the_bare_number_and_answers_the_newest_copy(bus, capsys):
+    """The maintainers' rule: equal copies are one question, answered by its newest copy (the one last asked)."""
     ask_ordinary(bus, capsys, "Question 1: choose blue")
+    newest = ask_ordinary(bus, capsys, "Question 1: choose blue")
     code, said, sent = bare(bus, capsys, "reply")
     assert code == 0, said
-    assert [(m.recipient, m.meta["in_reply_to"]) for m in sent] == [("alice", first.id)]
+    assert [(m.recipient, m.meta["in_reply_to"]) for m in sent] == [("alice", newest.id)]
+
+
+def test_a_first_and_only_ordinary_question_takes_the_bare_number(bus, capsys):
+    question = ask_ordinary(bus, capsys, "Question 1: choose blue")
+    code, said, sent = bare(bus, capsys, "reply")
+    assert code == 0, said
+    assert [(m.recipient, m.meta["in_reply_to"]) for m in sent] == [("alice", question.id)]
 
 
 def test_a_repeat_that_differs_only_in_its_subject_is_a_second_question(bus, capsys):

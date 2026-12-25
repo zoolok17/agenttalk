@@ -172,9 +172,10 @@ def test_a_group_question_answered_by_several_members_works_as_before(tmp_path, 
 def test_one_agent_asking_twice_works_as_before(tmp_path, capsys):
     bus = setup(tmp_path)
     first = ask(bus, "alice")
-    ask(bus, "alice")
+    newest = ask(bus, "alice")
     assert threads.reply_anchor(bus.valid_messages(), "carol", RID).id == first.id  # the message it answered before
-    assert plain_answer(bus, capsys) == (0, [("alice", first.id)], "")
+    # the same question sent again is one question, answered by its newest copy (the maintainers' rule, #1319)
+    assert plain_answer(bus, capsys) == (0, [("alice", newest.id)], "")
 
 
 # --- the texts -------------------------------------------------------------------------------------------------------
@@ -316,7 +317,8 @@ def test_a_close_by_hand_then_two_later_askers_is_refused(tmp_path, capsys, wher
 
 # Bob asks Carol directly under one number, Carol closes it by hand (``ack --to-request``), and questions follow.
 # "answer x" is Carol's answer by x's exact message id. The receiver on master b69e3f10 was measured in throwaway
-# stores (round 19, git archive of b69e3f10, command line and dashboard alike): Bob, answering bob1, every time.
+# stores (round 19, git archive of b69e3f10, command line and dashboard alike): Bob, answering bob1, every time. Since
+# #1319 the command line links Bob's newest copy of the same question: equal copies are one question (maintainers).
 DIRECT_CLOSE = {
     # the Codex reviewer's story (round 18): the head sent it to Alice, who already had her answer
     "re-asked after the close, the other asker answered": (["bob1", "close", "bob2", "alice3", "answer alice3"], "bob"),
@@ -345,7 +347,8 @@ def test_a_close_by_hand_of_direct_questions_keeps_its_boundary(tmp_path, capsys
     if where == "dashboard":
         assert dashboard_answer(bus)[:2] == (("applied", [receiver]) if receiver else ("denied", []))
     else:
-        assert plain_answer(bus, capsys)[:2] == ((0, [(receiver, asked["bob1"].id)]) if receiver else (2, []))
+        newest = [q for step, q in asked.items() if step.startswith("bob")][-1]
+        assert plain_answer(bus, capsys)[:2] == ((0, [(receiver, newest.id)]) if receiver else (2, []))
 
 
 @pytest.mark.parametrize("after", [[], ["bob"], ["bob", "alice"]], ids=["nothing", "bob asks again", "both ask"])
