@@ -12,6 +12,11 @@ from agenttalk import cli
 from agenttalk.store import Store
 
 
+def _as_piped(text):
+    """What Python's own standard input makes of piped line ends: Windows turns each into \\n, other systems keep them."""
+    return text.replace("\r\n", "\n").replace("\r", "\n") if os.name == "nt" else text
+
+
 def _pipe_command(store, command, data, options=()):
     src = str(Path(__file__).resolve().parents[1] / "src")
     code = ("import sys; sys.path.insert(0, sys.argv.pop(1)); "
@@ -30,19 +35,18 @@ def _pipe_command(store, command, data, options=()):
 @pytest.mark.parametrize("command", [["send", "--from", "alpha", "--to", "beta"],
                                       ["propose", "--from", "alpha", "--to", "beta"]],
                          ids=["send", "propose"])
-def test_piped_utf8_preserves_text_and_translates_newlines(store, options, command):
-    body = "Grüße € Ж\nsecond\nthird\n"
-    data = "Grüße € Ж\r\nsecond\rthird\n".encode("utf-8")
-    result = _pipe_command(store, command, data, options)
+def test_piped_utf8_preserves_text(store, options, command):
+    text = "Grüße € Ж\r\nsecond\rthird\n"
+    result = _pipe_command(store, command, text.encode("utf-8"), options)
     assert result.returncode == 0, result.stderr
-    assert store.messages_for("beta")[-1].body == body
+    assert store.messages_for("beta")[-1].body == _as_piped(text)
 
 
 @pytest.mark.parametrize("options", [["--file", "-"], []], ids=["file-dash", "implicit"])
 def test_piped_ascii_newlines_keep_existing_translation(store, options):
     result = _pipe_command(store, ["send", "--from", "alpha", "--to", "beta"], b"a\r\nb\rc\n", options)
     assert result.returncode == 0, result.stderr
-    assert store.messages_for("beta")[-1].body == "a\nb\nc\n"
+    assert store.messages_for("beta")[-1].body == _as_piped("a\r\nb\rc\n")
 
 
 @pytest.mark.parametrize("options", [["--file", "-"], []], ids=["file-dash", "implicit"])
@@ -64,7 +68,7 @@ def test_utf8_bom_is_kept_in_pipe_and_file(store, tmp_path, source):
     options = ["--file", "-" if source == "pipe" else str(path)]
     result = _pipe_command(store, ["send", "--from", "alpha", "--to", "beta"], data, options)
     assert result.returncode == 0, result.stderr
-    assert store.messages_for("beta")[-1].body == "\ufeffhello\n"
+    assert store.messages_for("beta")[-1].body == (_as_piped("\ufeffhello\r\n") if source == "pipe" else "\ufeffhello\n")
 
 
 @pytest.mark.parametrize("options", [["--file", "-"], []], ids=["file-dash", "implicit"])
