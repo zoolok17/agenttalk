@@ -32,7 +32,12 @@ def busy(seat, name: str, *, dies_after: float | None):    # noqa: F811
     env = {**os.environ, "PYTHONPATH": str(Path(loop.__file__).parents[2])}
     other = subprocess.Popen([sys.executable, "-c", HOLDER, str(seat.root), str(folder / name)],
                              stdout=subprocess.PIPE, text=True, env=env)
-    timer = threading.Timer(dies_after or 0.0, other.kill)
+
+    def die():
+        other.kill()
+        other.wait()    # on Linux a killed child that nobody collects still counts as alive, and so does its lock
+
+    timer = threading.Timer(dies_after or 0.0, die)
     try:
         assert other.stdout.readline().strip() == "held"
         with seat.patch.context() as patched:
