@@ -1406,10 +1406,12 @@ def _is_one_agenttalk_call(command: object, raw_event: object = None) -> bool | 
         shlex.split(script)
     except ValueError:
         return False
-    script = re.sub(r"^(?:/[\w./-]+/)?python(?:3(?:\.\d+)?)? (?:-I )?-m agenttalk(?=\s)", "agenttalk", script)
+    script = re.sub(r'^(?:"\$AGENTTALK_PY"|(?:/[\w./-]+/)?python(?:3(?:\.\d+)?)?) (?:-I )?-m agenttalk(?=\s)',
+                    "agenttalk", script)  # "$AGENTTALK_PY" is the form the skills give for Linux and macOS
     if not script.startswith("agenttalk"):
         return None
-    return "$" not in script and "`" not in script and _ONE_PS_CALL.fullmatch(script.strip(" \t")) is not None
+    active = re.sub(r"""\\.|"(?:[^"\\]|\\.)*"|'[^']*'""", lambda m: "" if m[0][0] == "'" else m[0], script)
+    return "$" not in active and "`" not in active and _ONE_PS_CALL.fullmatch(script.strip(" \t")) is not None
 
 
 def classify_bus_execution(
@@ -1422,15 +1424,6 @@ def classify_bus_execution(
     command_text = _command_text(command)
     verb = _bus_command_verb(command)
     if verb is None:
-        text = str(output or "")
-        if (_is_one_agenttalk_call(command, raw_event) is not True
-                and not (isinstance(raw_event, dict) and raw_event.get("type") in ("user", "assistant", "stream_event"))
-                and _bus_exit_code(exit_status, raw_event) in (1, 2)
-                and _bus_execution_failed(exit_status, raw_event)
-                and any(known.match(text.lstrip()) for _, known in _CLI_REFUSALS)):
-            return _bus_result(BUS_KIND_UNKNOWN_FAILURE, "required_write_unknown",
-                               f"bus_write_failed_unknown; command={_compact_text(command_text)}; "
-                               f"error={_compact_text(text)}")
         return _bus_result(BUS_KIND_OK_OR_NO_SIGNAL, "out_of_scope", "")
     if verb not in _CLASSIFIED_BUS_VERBS:
         return _bus_result(BUS_KIND_OK_OR_NO_SIGNAL, "out_of_scope", "")

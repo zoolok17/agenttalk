@@ -11,7 +11,8 @@ from agenttalk.wrapper import run
                                   "bash", "sh", "list", "sh-list", "bare"])
 @pytest.mark.parametrize("shape", ["one", "python", "quoted", "quoted-double", "semicolon", "and", "cd", "redirect",
                                    "newline", "trailing-newline", "substitution", "backtick", "variable",
-                                   "wildcard", "heredoc", "eval", "env", "alias"])
+                                   "wildcard", "heredoc", "eval", "env", "alias", "agenttalk-py",
+                                   "agenttalk-py-isolated", "other-variable-py", "single-quoted-dollar"])
 @pytest.mark.parametrize("exit_code", [1, 2])
 @pytest.mark.parametrize("kind,output", [
     ("unknown_request",
@@ -39,6 +40,10 @@ def test_refusal_requires_one_proven_call(form, shape, exit_code, kind, output):
         "eval": "eval '" + call + "hello'",
         "env": "env X=y " + call + "hello",
         "alias": "at reply --to-request r -m hello",
+        "agenttalk-py": '"$AGENTTALK_PY" -m ' + call + "hello",  # the skills' form for Linux and macOS
+        "agenttalk-py-isolated": '"$AGENTTALK_PY" -I -m ' + call + "hello",
+        "other-variable-py": '"$OTHER_PY" -m ' + call + "hello",  # only that one name may be the program
+        "single-quoted-dollar": call + "'costs $5 and `date`'",  # plain text inside single quotes in bash and sh
     }
     script = scripts[shape]
     if form == "recorded":
@@ -61,17 +66,20 @@ def test_refusal_requires_one_proven_call(form, shape, exit_code, kind, output):
         command = script
     result = run.classify_bus_execution(command, output, exit_code)
     pwsh_forms = ("recorded", "other-pwsh", "other-case", "unix-pwsh")
-    single = shape in ("one", "quoted", "quoted-double") or (shape == "python" and form not in pwsh_forms)
+    posix_single = ("python", "agenttalk-py", "agenttalk-py-isolated", "single-quoted-dollar")
+    single = shape in ("one", "quoted", "quoted-double") or (shape in posix_single and form not in pwsh_forms)
+    # no agenttalk command found in the line: out of scope, the same as 0.108.0 (the turn is not stopped here)
+    no_verb = shape in ("cd", "variable", "eval", "env", "alias", "other-variable-py")
     expected = single and (exit_code == 2 or form == "recorded")
     assert (run._is_one_agenttalk_call(command) is True) == single
     assert (result.get("refusal") or {}).get("kind") == (kind if expected else None)
-    assert result["kind"] != run.BUS_KIND_OK_OR_NO_SIGNAL
+    assert (result["subtype"] == "out_of_scope") == no_verb
     def send(text):
         return text.replace("agenttalk reply", "agenttalk send")
     send_command = [send(part) for part in command] if isinstance(command, list) else send(command)
     send_result = run.classify_bus_execution(send_command, "agenttalk send: empty body (use -m TEXT)", exit_code)
     assert (send_result.get("refusal") or {}).get("kind") == ("empty_body" if expected else None)
-    assert send_result["kind"] != run.BUS_KIND_OK_OR_NO_SIGNAL
+    assert (send_result["subtype"] == "out_of_scope") == no_verb
     def relay(text):
         return text.replace("agenttalk reply", "agenttalk relay operator-answer")
     relay_command = [relay(part) for part in command] if isinstance(command, list) else relay(command)
@@ -81,3 +89,25 @@ def test_refusal_requires_one_proven_call(form, shape, exit_code, kind, output):
         exit_code,
     )
     assert (settled["subtype"] == "operator_question_settled") == expected
+
+
+PS = '"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -Command '
+REPLY = "agenttalk reply --to-request r -m hello"
+
+
+@pytest.mark.parametrize("exit_code", [1, 2])
+@pytest.mark.parametrize("command", [
+    "/bin/bash -lc " + shlex.quote("cd proj; " + REPLY),
+    PS + shlex.quote("Set-Location C:\\proj; & 'C:\\Python\\python.exe' -m " + REPLY),
+    "/bin/bash -lc " + shlex.quote("cd /proj && " + REPLY),
+    "/bin/bash -lc " + shlex.quote("export A=1; " + REPLY),
+    "/bin/bash -lc " + shlex.quote("cat old-output.txt"),
+    PS + shlex.quote("Get-Content old-output.txt; exit 1"),
+], ids=["cd-semicolon", "set-location", "cd-and", "export", "cat-log", "get-content-log"])
+def test_everyday_lines_stay_as_in_0_108_0(command, exit_code):
+    """A line that is not one agenttalk call, or no write at all, printing a known refusal: out of scope, as in
+    0.108.0. A refused reply behind cd still passes the turn here; that old gap has its own issue."""
+    output = "agenttalk reply: --to-request r: no validated message addressed to a carries that request_id."
+    result = run.classify_bus_execution(command, output, exit_code)
+    assert (result["kind"], result["subtype"], result.get("refusal")) == (run.BUS_KIND_OK_OR_NO_SIGNAL, "out_of_scope",
+                                                                          None)
