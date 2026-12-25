@@ -8,8 +8,11 @@ and text; two copies of an operator question stay two questions. Every command t
 
 from __future__ import annotations
 
+import os
 import re
 import shlex
+import shutil
+import subprocess
 
 import pytest
 
@@ -54,10 +57,41 @@ def bare(bus, capsys, command):
     return code, said, bus.valid_messages()[before:]
 
 
+APPENDED = ["--from", "liaison", "-m", "the answer"]
+# PowerShell's own parser, run on text only (no script file, so no execution policy): the words of each input line
+POWERSHELL_WORDS = (
+    '$s=[Console]::In.ReadToEnd(); foreach ($l in $s -split "`n") { $t=$null; $e=$null; '
+    "$a=[System.Management.Automation.Language.Parser]::ParseInput($l,[ref]$t,[ref]$e); if ($e.Count) { exit 3 }; "
+    "$c=$a.EndBlock.Statements[0].PipelineElements[0].CommandElements; "
+    "[Console]::Out.Write((($c | ForEach-Object { if ($_.Value -is [string]) { $_.Value } else { $_.Extent.Text } })"
+    " -join [char]31) + [char]30) }"
+)
+
+
+def powershell_words(lines):
+    """Each line split into words by PowerShell 7's parser, or None where PowerShell 7 is not installed."""
+    found = shutil.which("pwsh") or next(
+        (p for p in ("C:/Program Files/PowerShell/7/pwsh.exe",) if os.path.isfile(p)), None
+    )
+    if found is None or not lines:
+        return None if lines else []
+    env = {k: os.environ[k] for k in ("SYSTEMROOT", "PATH", "TEMP", "TMP", "HOME", "USERPROFILE") if k in os.environ}
+    argv = [found, "-NoProfile", "-NonInteractive", "-Command", POWERSHELL_WORDS]
+    done = subprocess.run(argv, input="\n".join(lines), capture_output=True, text=True, encoding="utf-8", env=env,
+                          timeout=120)  # fmt: skip
+    assert done.returncode == 0, done.stderr
+    return [line.split("\x1f") for line in done.stdout.split("\x1e")[:-1]]
+
+
 def printed(said, program):
-    """The command lines a refusal prints, each split as a shell would split it when copied as it stands."""
-    lines = [line.split("   #")[0] for line in said.splitlines() if line.startswith(f"  agenttalk {program} ")]
-    return [shlex.split(line) for line in lines]
+    """The command lines a refusal prints, each copied as it stands with the sender and the answer added: split as
+    bash splits it (a ``#`` starts a comment) and as PowerShell splits it, the same in both, the added words last."""
+    lines = [f"{line} --from liaison -m 'the answer'" for line in said.splitlines()
+             if line.startswith(f"  agenttalk {program} ")]  # fmt: skip
+    words = [shlex.split(line, comments=True) for line in lines]
+    assert all(argv[-4:] == APPENDED for argv in words), lines
+    assert powershell_words(lines) in (None, words), lines
+    return [argv[:-4] for argv in words]
 
 
 def copied_works(bus, capsys, argv, question):
@@ -121,6 +155,11 @@ def test_the_relay_refusal_for_several_askers_prints_a_complete_command_per_ques
     assert "<" not in said and not STOP_AFTER_VALUE.search(said)
     commands = printed(said, "relay operator-answer")
     assert [argv[argv.index("--to-id") + 1] for argv in commands] == [first.id, second.id]
+    lines = said.splitlines()
+    assert [lines[i - 1] for i, line in enumerate(lines) if line.startswith("  agenttalk ")] == [
+        "  from alice:",
+        "  from bob:",
+    ]  # the asker's name on its own line, above its command
     for argv, question in zip(commands, (first, second), strict=True):
         copied_works(bus, capsys, argv, question)
 
@@ -194,6 +233,18 @@ def test_a_repeat_and_a_different_question_name_one_command_each(bus, capsys):
     assert [argv[argv.index("--to-id") + 1] for argv in commands] == [again.id, other.id]
     for argv, question in zip(commands, (again, other), strict=True):
         copied_works(bus, capsys, argv, question)
+
+
+def test_an_answered_copy_is_not_offered_as_open_beside_a_new_question(bus, capsys):
+    """The first copy of a question sent twice is answered by number; a new question then is the one open question."""
+    first = ask_ordinary(bus, capsys, "Question 1: choose blue")
+    ask_ordinary(bus, capsys, "Question 1: choose blue")
+    code, said, sent = bare(bus, capsys, "reply")
+    assert (code, [m.meta["in_reply_to"] for m in sent]) == (0, [first.id]), said
+    later = ask_ordinary(bus, capsys, "Question 2: choose red")
+    code, said, sent = bare(bus, capsys, "reply")
+    assert code == 0, said
+    assert [(m.recipient, m.meta["in_reply_to"]) for m in sent] == [("alice", later.id)]
 
 
 def test_a_group_question_beside_a_direct_one_is_not_a_second_question_here(bus, capsys):

@@ -2742,6 +2742,38 @@ def _validate_response_status_with_guidance(kind, meta, *, messages=None, anchor
         ) from None
 
 
+def _allowed_values(args: argparse.Namespace, sender: str, kind: str, meta: dict) -> str:
+    """For a --meta status or release_blocker value that is not allowed: the allowed values, and the same reply with
+    each when every word reads the same in bash and PowerShell; else only the values. No new spelling is accepted."""
+    from agenttalk.wrapper.prompt import quote_reply_argument as quote
+
+    allowed = {"status": gate_mod.RESPONSE_STATUS_ENUMS.get(kind),
+               "release_blocker": gate_mod.VALID_RELEASE_BLOCKERS if kind == "review-result" else None}
+    key = next((k for k, ok in allowed.items() if ok and k in meta and str(meta[k]).strip() not in ok), None)
+    if key is None:
+        return ""
+    *rest, last = values = sorted(allowed[key])
+    said = f"\n{key} takes {', '.join(rest)} or {last}; nothing was sent."
+    target = ["--to-id", args.to_id] if args.to_id else ["--to-request", args.to_request]
+    body = ["--file", args.file] if args.file else ["-m", args.message]
+
+    def shown(word):  # as it is when plain in both shells, quoted when the quoting reads the same in both, else None
+        plain = isinstance(word, str) and re.fullmatch(r"[\w./:=+-]+", word, re.ASCII)
+        return word if plain else quote(word, "bash") if quote(word, "bash") == quote(word, "powershell") else None
+
+    def words(value):  # the same reply, with ``value`` in place of the refused one
+        metas = [x for item in args.meta or [] for x in ("--meta", f"{key}={value}" if item.split("=", 1)[0].strip()
+                                                         == key else item)]
+        return [shown(w) for w in ["--from", sender, *target, "--kind", kind, *metas, *body]]
+
+    lines = [words(v) for v in values]  # below: not ready if the value was not given by --meta, or a word is unsafe
+    if f"{key}={last}" not in lines[-1] or None in lines[0] or any(getattr(args, a, None) for a in (
+            "subject", "na", "operation_nonce", "await_reply", "allow_empty")):
+        return f"{said} Send it again with --meta {key}= and one of them."
+    return f"{said} The same reply with each, ready to copy:" + "".join(
+        "\n  agenttalk reply " + " ".join(line) for line in lines)
+
+
 def _review_request_hint() -> str:
     from agenttalk import work_tags
 
@@ -14904,8 +14936,11 @@ def _unnamed_question(history: list[Message], sender: str, rid: str, asker: str,
     (an ``anchor``) 2+ direct ordinary questions, equal subject and text counting as one (#1319); else None."""
     part = th.asker_part([m for m in history if (m.meta or {}).get("request_id") == rid], asker)
     owed = [q.id for q in th._open_operator_questions(part, sender)]
+    answered = {(m.meta or {}).get("in_reply_to"): m.id for m in sorted(part, key=lambda m: m.id) if m.sender == sender}
+    done = {(e.subject, e.body): answered[e.id] for e in part if e.id in answered}  # a copy answered after this one
     asked = owed or anchor and list({(q.subject, q.body): q.id for q in th._open_operator_questions(
-        part, sender, marked=False) if q.kind == "question" and not (q.meta or {}).get("broadcast_id")}.values()) or []
+        part, sender, marked=False) if q.kind == "question" and not (q.meta or {}).get("broadcast_id")
+        and done.get((q.subject, q.body), "") < q.id}.values()) or []  # was sent answers it too (#1319 follow-up)
     if len(asked) < 2 or owed and anchor not in (None, *owed):
         return None
     return (f"--to-request {pc.meta_text(rid)}: {len(asked)} {'operator questions' if owed else 'questions'} are open "
@@ -14958,7 +14993,7 @@ def _resolve_reply_anchor(
                            for q in th._open_operator_questions(th.asker_part(group, who), sender)]
                 choice_ids = {m.id for _, m in choices}
                 choices.extend((who, m) for who, m in waiting.items() if m.id not in choice_ids)
-                lines = "".join(f"\n  {pc.cmd('agenttalk reply --to-id {m}', m=m.id)}   # {pc.line(who)}"
+                lines = "".join(f"\n  from {pc.line(who)}:\n  {pc.cmd('agenttalk reply --to-id {m}', m=m.id)}"
                                 for who, m in choices)
                 return None, (
                     f"--to-request {pc.meta_text(to_request)}: {len(operator_askers)} agents asked the operator "
@@ -14969,7 +15004,7 @@ def _resolve_reply_anchor(
                 return None, (
                     f"--to-request {pc.meta_text(to_request)}: {len(waiting)} agents wait for your answer under that "
                     "request_id, so nothing was sent; answer the one you mean:" + "".join(
-                        f"\n  {pc.cmd('agenttalk reply --to-id {m}', m=m.id)}   # {pc.line(who)}"
+                        f"\n  from {pc.line(who)}:\n  {pc.cmd('agenttalk reply --to-id {m}', m=m.id)}"
                         for who, m in waiting.items()))
             if waiting:
                 anchor = next(iter(waiting.values()))
@@ -14983,7 +15018,7 @@ def _resolve_reply_anchor(
             sent = next((k for k in reversed(kinds) if k in th.RESPONSE_TO_OPENER.values()), None)
             fits = next((r for r, o in th.RESPONSE_TO_OPENER.items() if o == sent), None)
             hint = _review_request_hint() if sent == "review-request" else f"This {sent} needs --kind {fits}."
-            asked = "".join(f"\n  {pc.cmd('agenttalk reply --to-id {m}', m=m.id)}   # {pc.line(who)}"
+            asked = "".join(f"\n  from {pc.line(who)}:\n  {pc.cmd('agenttalk reply --to-id {m}', m=m.id)}"
                             for who, m in waiting.items())
             asked = "To answer a question, leave out --kind" + (":" + asked if asked else ".")
             tail = " ".join(filter(None, [hint if fits else "", asked]))
@@ -15156,8 +15191,12 @@ def cmd_reply(args: argparse.Namespace) -> int:
         rid = pc.meta_text(meta["request_id"]) if "request_id" in meta else "(none)"
         print(f"(dry-run) reply {sender} -> {anchor.sender}  thread={rid}  kind={kind}; nothing sent.")
         return 0
-    _validate_response_status_with_guidance(kind, meta, messages=messages, anchor=anchor, sender=sender)
-    gate_mod.validate_review_result_evidence(kind, meta)
+    try:
+        _validate_response_status_with_guidance(kind, meta, messages=messages, anchor=anchor, sender=sender)
+        gate_mod.validate_review_result_evidence(kind, meta)
+    except ValueError as exc:  # a review request needs another kind of answer, which its own hint already names
+        fixed = "" if _review_request_hint() in str(exc) else _allowed_values(args, sender, kind, meta)
+        raise ValueError(f"{exc}{fixed}") from None
     try:
         if operation_nonce is not None:
             msg, published = store.send_operation(

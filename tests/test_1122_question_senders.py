@@ -1535,7 +1535,7 @@ def several(**askers):
     return 2, [], (
         f"agenttalk relay operator-answer: {len(askers)} agents asked the operator under request id 'q-1122', so "
         "nothing was sent; answer one with:"
-        + "".join(f"\n  agenttalk relay operator-answer --to-request q-1122 --to-id {question}   # {asker}"
+        + "".join(f"\n  from {asker}:\n  agenttalk relay operator-answer --to-request q-1122 --to-id {question}"
                   for asker, question in sorted(askers.items()) if question != "nothing pending") + "\n")
 
 
@@ -1748,12 +1748,15 @@ def test_a_dashboard_answer_to_two_operator_questions_is_refused_with_both_asker
         ask_the_operator(bus, sender, "carol")
     record = dashboard_answer(bus)
     assert (record["state"], record["code"]) == ("denied", "several_askers")
-    assert all(f"--to-id {m.id}   # {m.sender}" in record["error"] for m in bus.valid_messages())  # ready (#1319)
+    command = f"agenttalk relay operator-answer --to-request {RID} --to-id"
+    assert all(f"from {m.sender}:\n  {command} {m.id}" in record["error"]
+               for m in bus.valid_messages())  # ready (#1319), the name above its command
     assert pending_askers(bus) == ["alice", "bob"]
     assert relay_answer(bus, capsys, "--to-id", newest_question(bus, "alice"), rid=RID) == (0, ["alice"], "")
     record = dashboard_answer(bus)  # also when only Bob's question is left
     assert (record["state"], record["code"]) == ("denied", "several_askers")
-    assert f"--to-id {newest_question(bus, 'bob')}   # bob" in record["error"] and "# alice" not in record["error"]
+    assert f"from bob:\n  agenttalk relay operator-answer --to-request {RID} --to-id {newest_question(bus, 'bob')}" in (
+        record["error"]) and "from alice:" not in record["error"]
 
 
 def test_a_dashboard_answer_says_that_a_question_cannot_be_read(tmp_path, monkeypatch):
