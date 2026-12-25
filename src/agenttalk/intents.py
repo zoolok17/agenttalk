@@ -1184,6 +1184,9 @@ def drain_intents(store: Store, *, pid: int, pid_start: object = None,
     if quarantine.get("failed"):
         summary["quarantine_failed_count"] = len(quarantine["failed"])
         summary["quarantine_failed_files"] = quarantine["failed"]
+    if quarantine.get("unreadable"):
+        summary["unreadable_intent_count"] = len(quarantine["unreadable"])
+        summary["unreadable_intent_files"] = quarantine["unreadable"]
     candidates = [r for r in store.list_intents(limit=100000)
                   if r.get("state") not in Store.INTENT_TERMINAL_STATES]
     candidates.sort(key=lambda r: str(r.get("created_at") or ""))

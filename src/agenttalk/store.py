@@ -9438,7 +9438,7 @@ class Store:
 
     def quarantine_invalid_intents(self, *, now_epoch: float | None = None,
                                    reason: str = "invalid_active_intent") -> dict:
-        """Move unreadable/corrupt active intent JSON into reset-preserved audit.
+        """Move corrupt active intent JSON into reset-preserved audit; report unreadable files.
 
         The scan is intentionally limited to ``state/intents/active/*.json`` and
         runs only under the executor path, never from dashboard GET/POST routes.
@@ -9451,6 +9451,7 @@ class Store:
             quarantined_at = _now_iso()
         moved = 0
         failed = []
+        unreadable = []
         with self._config_lock():
             d = self.intents_active_dir
             if not d.is_dir():
@@ -9479,9 +9480,10 @@ class Store:
                         elif not invalid and data.get("intent_id") != p.stem:
                             invalid = True
                             parse_error = "intent_id does not match active filename"
-                except OSError as e:
-                    invalid = True
-                    parse_error = f"{type(e).__name__}: {e}"
+                except OSError:
+                    if not invalid:
+                        unreadable.append(p.name)
+                        continue
                 if invalid:
                     if self._quarantine_active_intent_locked(
                         p, reason=reason, quarantined_at=quarantined_at, parse_error=parse_error,
@@ -9489,7 +9491,8 @@ class Store:
                         moved += 1
                     else:
                         failed.append(p.name)
-        return {"quarantined": moved, **({"failed": failed} if failed else {})}
+        return {"quarantined": moved, **({"failed": failed} if failed else {}),
+                **({"unreadable": unreadable} if unreadable else {})}
 
     def list_intents(self, *, limit: int = 100,
                      include_terminal: bool = True) -> list[dict]:

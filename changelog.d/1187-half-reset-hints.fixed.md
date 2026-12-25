@@ -1,0 +1,1 @@
+- **Intents that could not be read are not treated as damaged (#1187).** Intents that could not be read stay in place instead of being moved as damaged; the output of `supervise --drain-intents` lists them.
