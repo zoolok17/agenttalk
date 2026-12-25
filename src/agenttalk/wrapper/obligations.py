@@ -89,6 +89,10 @@ DISPOSITION_CONTENDED = "failed-delivery disposition contended"
 BLOCK_WRITE_CONTENDED = "obligation block write contended"
 PROJECTION_ACCOUNTING_CONTENDED = "cursor projection miss accounting contended"
 CURSOR_PROJECTION_EXHAUSTED = "cursor projection retry bound exhausted"
+CURSOR_ACCOUNTING_UNAVAILABLE = "cursor projection failure accounting is unavailable"
+POSITION_HOLDS = (CURSOR_PROJECTION_EXHAUSTED, CURSOR_ACCOUNTING_UNAVAILABLE)    # #1327: hold reasons a start can end
+POSITION_UNSAVED = ("could not save its reading position (free the disk or close the program that holds the file, "
+                    "then start the agent again)")
 CONTENDED_REASONS = frozenset({
     LANDED_REPLAY_CONTENDED,
     LANDED_RETENTION_CONTENDED,
@@ -706,8 +710,12 @@ _ANSWER_KINDS = ("message", "note", "review-result", "proposal-response", "task-
 def stuck_questions(ledger: dict, store) -> list[dict]:
     """#1314: the questions an agent is stopped at, not yet passed by its read position: blocked and never ended, or
     (#1327) ended but the position could not be saved."""
-    unsaved = ("could not save its reading position (free the disk or close the program that holds the file, then "
-               "start the agent again)")
+    held = False    # a full disk may have left only the hold on the project, and no mark on the question
+    with contextlib.suppress(OSError, ValueError, AttributeError):
+        health = store.state_dir / "owed-action" / "proof-health.json"
+        held = json.loads(health.read_text(encoding="utf-8")).get("reason") in POSITION_HOLDS
+    def unsaved(row):
+        return row.get("cursor_projection_blocked") or held and row.get("cursor_projection_inflight")
     def position(agent):
         try:
             return store.cursor(agent)
@@ -715,12 +723,12 @@ def stuck_questions(ledger: dict, store) -> list[dict]:
             return ""
     return [{"agent": row["key"]["responder"], "request_id": row["key"]["correlation_id"],
              "requester": row["key"]["requester"],
-             "reason": unsaved if row.get("cursor_projection_blocked") else str(row.get("blocked_reason")),
+             "reason": POSITION_UNSAVED if unsaved(row) else str(row.get("blocked_reason")),
              "inbound_id": row["key"]["inbound_id"],    # the question's own message: one per question, never changed
-             **({"answered": True} if row.get("cursor_projection_blocked") else {})}
+             **({"answered": True} if unsaved(row) else {})}
             for row in ledger["obligations"].values()
             if isinstance(row, dict)
-            and (row.get("cursor_projection_blocked")
+            and (unsaved(row)
                  or row.get("state") == "blocked" and not row.get("terminal_state"))
             and position(row["key"]["responder"]) < row["key"]["inbound_id"]]    # a run without the gate passes it
 
@@ -2253,6 +2261,10 @@ class DetectionCommitGate:
         except OSError:
             pass
 
+    def _holds_me(self, health: dict) -> bool:
+        """#1327: a hold that one agent's unsaved position caused stops that agent only."""
+        return health.get("reason") not in POSITION_HOLDS or health.get("agent") in (None, self.agent)
+
     def _eligibility(
         self,
         record: dict,
@@ -2264,7 +2276,7 @@ class DetectionCommitGate:
             health = json.loads(self.proof_health_path.read_text(encoding="utf-8"))
         except (OSError, ValueError, json.JSONDecodeError):
             health = None
-        if isinstance(health, dict) and health.get("disposition_block") is True:
+        if isinstance(health, dict) and health.get("disposition_block") is True and self._holds_me(health):
             return (
                 ResolverState.BLOCKED,
                 str(health.get("reason") or "failed-delivery disposition unavailable"),
@@ -5147,6 +5159,17 @@ class DetectionCommitGate:
 
     def _lift_position_block(self, ledger: dict, record: dict) -> None:
         """#1327: at a start, allow one more try to save a read position that failed until it was given up."""
+        health = None
+        with contextlib.suppress(OSError, ValueError):
+            health = json.loads(self.proof_health_path.read_text(encoding="utf-8"))
+        if isinstance(health, dict) and health.get("reason") in POSITION_HOLDS and self._holds_me(health):
+            # The hold ends only if the position, rewritten as it stands, can be saved. An unreadable one is left.
+            try:
+                saved = self.store.state_dir / f"{self.agent}.cursor"
+                self.store.set_cursor(self.agent, saved.read_text(encoding="utf-8").strip() if saved.exists() else "")
+                self.proof_health_path.unlink()
+            except (OSError, ValueError):
+                return
         inbound = (ledger["cursor_dispositions"].get(self.agent) or {}).get("inbound_id")    # what could not be saved
         digest = ledger["inbound_index"].get(inbound)
         where = ("obligations", digest) if digest else ("no_admission_claims", inbound)
@@ -5154,10 +5177,6 @@ class DetectionCommitGate:
             return
         if inbound != record.get("id") and self.store.cursor(self.agent) < inbound:
             return
-        with contextlib.suppress(OSError, ValueError):    # the hold on every message first: without the mark,
-            health = json.loads(self.proof_health_path.read_text(encoding="utf-8"))    # nothing would lift it
-            if health.get("reason") == CURSOR_PROJECTION_EXHAUSTED:
-                self.proof_health_path.unlink()
         try:
             with self.store._exclusive_lock(self.path.with_suffix(".lock"), timeout=10.0):
                 ledger = self._load()
@@ -5464,6 +5483,10 @@ class DetectionCommitGate:
                 health = {}
             if not isinstance(health, dict):
                 health = {}
+            if reason in POSITION_HOLDS:
+                if health.get("disposition_block") and health.get("reason") not in POSITION_HOLDS:
+                    return    # another reason's hold stays as it is
+                health["agent"] = self.agent
             health.update({
                 "state": "blocked",
                 "disposition_block": True,
@@ -7094,7 +7117,7 @@ class DetectionCommitGate:
                     reason = PROJECTION_ACCOUNTING_CONTENDED
                     exhausted = False
                 else:
-                    reason = "cursor projection failure accounting is unavailable"
+                    reason = CURSOR_ACCOUNTING_UNAVAILABLE
                     exhausted = True
             if exhausted:
                 self._record_disposition_block(reason=reason)
@@ -8890,11 +8913,13 @@ class DetectionCommitGate:
             if (
                 policy.status == ResolverState.ACTIVE
                 and proof_health.get("state") == "blocked"
+                and self._holds_me(proof_health)
             ):
                 result["status"] = ResolverState.BLOCKED.value.upper()
                 result["reason"] = (
                     "canonical replay proof health is unreadable"
                     if proof_health.get("unreadable") is True
+                    else POSITION_UNSAVED if proof_health.get("reason") in POSITION_HOLDS
                     else "canonical replay proof is blocked pending a successful replay"
                 )
         if not self.path.exists() and not self.epoch_anchor_path.exists():
