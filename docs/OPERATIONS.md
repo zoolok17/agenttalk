@@ -1413,6 +1413,11 @@ computer as it is until the owner says otherwise.
 - Use the same kind of system on both computers and, if you can, the same folder path, user name and drive letter.
   A move between Windows, Linux and macOS was not tried.
 - **Never run the team on both computers.** From step 2 on, nothing starts on the old one.
+- **Check the format of the new drive before you copy**: in PowerShell `Get-Volume`, on Linux
+  `df -T <folder>`, on macOS Disk Utility. exFAT, the usual format of external USB drives, has no hard links (a second
+  name for one file), and agenttalk up to 0.109.0 cannot keep a team folder there: `init` and every send fail
+  ([#1346](https://github.com/zoolok17/agenttalk/issues/1346)). exFAT also keeps no journal, so a power cut can
+  damage files.
 - A team with signed messages can move **only to the same path** ([step 5](#5-same-path-or-another-path)).
 
 Tried on a throwaway project: the PowerShell commands on Windows and the bash commands on Linux. **Not tried:**
