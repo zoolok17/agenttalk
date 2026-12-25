@@ -70,12 +70,11 @@ through the new session and cursor writes. CLI reset first takes lane-reset (70)
 A requeue keeps its recovery decision, record writes and publication inside
 retirement (150), then publication (160); it always re-reads config there.
 Reset never takes acceptance underneath publication. The persistent publication
-mutex lives outside the folders reset clears. The census is now 226 sites,
-including 72 in `store.py`, 1 in `doctor.py` (the host check, rank 50), 6 in
-`wrapper/unsent_drafts.py` (unsent draft state, rank 95), and 1 in
-`wrapper/draft_proof.py` (the seat's rank 210 leaf lock for reading and writing draft proof).
-The draft proof caller holds no ordered lock. The count for every file is in
-`test_package_acquisition_site_inventory` (`tests/test_lock_order.py`); the total is their sum.
+mutex lives outside the folders reset clears. The list of acquisition sites per file is held by
+`test_package_acquisition_site_inventory` (`tests/test_lock_order.py`). Among them are the host check in
+`doctor.py` (rank 50), the unsent draft state in `wrapper/unsent_drafts.py` (rank 95), and the seat's rank 210
+leaf lock in `wrapper/draft_proof.py` for reading and writing draft proof.
+The draft proof caller holds no ordered lock.
 
 Stop agents before reset: every sender waits for its publication hold, and a wait
 longer than 10 seconds can fail at its final publication lock. Before it, an opener waits for
@@ -95,7 +94,7 @@ reset writer that bypasses it is outside the protection.
 The acquisition-site census covers `store`, `close`, `cli`, `assurance`,
 `attention`, `checkpoint`, `doctor`, `gates`, `knowledge`, `knowledge_pack`, `lanes`,
 `lead_routine`, `lesson_context`, `onboarding`, `recovery`, `supervisor`,
-`supervisor_lifecycle`, `work_board_facts`, `worktree_release`, `wrapper/obligations`,
+`supervisor_lifecycle`, `work_board_facts`, `worktree_release`, `wrapper/loop`, `wrapper/obligations`,
 `wrapper/turn_watchdog`, `wrapper/unsent_drafts` and `wrapper/draft_proof`. Other primitives found by the
 package scan are the gateway lifecycle, comprehension scan and process-local
 guards listed above. Exclusive creation of an evidence/temp file is not a
