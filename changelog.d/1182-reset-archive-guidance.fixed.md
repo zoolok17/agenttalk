@@ -1,0 +1,1 @@
+- **Know which intents the cleanup could not move (#1182).** The output of `supervise --drain-intents` counts and names the intents it could not move.

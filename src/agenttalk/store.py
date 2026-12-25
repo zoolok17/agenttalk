@@ -9450,6 +9450,7 @@ class Store:
         else:
             quarantined_at = _now_iso()
         moved = 0
+        failed = []
         with self._config_lock():
             d = self.intents_active_dir
             if not d.is_dir():
@@ -9481,12 +9482,14 @@ class Store:
                 except OSError as e:
                     invalid = True
                     parse_error = f"{type(e).__name__}: {e}"
-                if invalid and self._quarantine_active_intent_locked(
-                    p, reason=reason, quarantined_at=quarantined_at,
-                    parse_error=parse_error,
-                ):
-                    moved += 1
-        return {"quarantined": moved}
+                if invalid:
+                    if self._quarantine_active_intent_locked(
+                        p, reason=reason, quarantined_at=quarantined_at, parse_error=parse_error,
+                    ):
+                        moved += 1
+                    else:
+                        failed.append(p.name)
+        return {"quarantined": moved, **({"failed": failed} if failed else {})}
 
     def list_intents(self, *, limit: int = 100,
                      include_terminal: bool = True) -> list[dict]:
