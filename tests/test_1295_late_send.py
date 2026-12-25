@@ -9,10 +9,13 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from pathlib import Path
 
 import pytest
 
+from agenttalk import cli
+from agenttalk.store import Store
 from agenttalk.wrapper import loop, obligations
 from test_1257_refused_send_checked_seat import QUESTION, _cli, _gate, _outcome, _question, _store
 
@@ -46,6 +49,7 @@ class Seat:
             self.question = _question(self.store)
         self.commands: list[list[str]] = []
         self.late: list[tuple[int, str]] = []
+        self.beside: threading.Thread | None = None    # a late command that runs beside the loop
         self.second: list[tuple[int, str]] = []
 
     def command(self, argv, verb, body):
@@ -80,6 +84,8 @@ class Seat:
                 raise Stopped
             return loop.DriveOutcome(**ENDINGS[self.ending])
         self.send_late("second turn")
+        if self.beside is not None:    # one command at a time: capturing its output is process-wide
+            self.beside.join(120)
         if not self.second_verbs:
             return loop.DriveOutcome(**ENDINGS["ordinary"])
         for verb in self.second_verbs:
@@ -87,7 +93,7 @@ class Seat:
             self.second.append((code, text))
         return _outcome(args, code, text)
 
-    def start(self, number):
+    def start(self, number, hook=None):
         if number > 1:    # as after a real restart: the old program is gone
             self.monkeypatch.setattr(obligations, "_process_liveness", lambda pid: obligations.PROC_DEAD)
         gate = _gate(self.store, f"wrapper-{number}")
@@ -99,6 +105,8 @@ class Seat:
             return result
 
         gate.mark_dispatch_result = marked
+        if hook is not None:
+            hook(gate)
         one = {"max_turns": 1, "only_request_id": "q-1"} if self.single else {}
         try:
             loop.run_loop(self.store, "beta", self.drive, commit_gate=gate, max_polls=20, sleep=lambda _: None,
@@ -107,11 +115,11 @@ class Seat:
             return False
         return True
 
-    def serve(self):
-        ran = self.start(1)
+    def serve(self, hook=None):
+        ran = self.start(1, hook)
         for number in (2, 3):
             if not self.sent() and (self.single or not ran):
-                ran = self.start(number)
+                ran = self.start(number, hook)
         self.send_late("afterwards")
         return self
 
@@ -212,3 +220,134 @@ def test_a_ledger_that_cannot_be_read_refuses_nothing(tmp_path, monkeypatch):
     (seat.store.dir / "state" / "owed-action" / "ledger.json").write_text("{", encoding="utf-8")
     _args, code, text = seat.command(seat.commands[0], "reply", "from the first turn")
     assert code == 0, text
+
+
+@pytest.mark.parametrize("verb", ["question back", "escalate"])
+def test_an_old_question_does_not_take_the_place_of_an_escalation(tmp_path, monkeypatch, verb):
+    """Where the answer is an escalation, a question asked back to the asker is not one: the escalation still goes."""
+    seat = Seat(tmp_path, monkeypatch, escalation=True, late=(verb,), second=("escalate",))
+    if verb == "question back":    # typed as a reply under the old turn's number
+        seat.command = _as_a_reply(seat, seat.command)
+    seat.serve()
+    assert seat.late[0][0] == 0, seat.late[0][1]
+    if verb == "question back":
+        assert seat.second[0][0] == 0, seat.second[0][1]
+    else:
+        _assert_refused(seat, seat.second[0])
+
+
+def _as_a_reply(seat, command):
+    """The first turn asks the asker back with ``reply``, under the number agenttalk gave it for its escalation."""
+    def run(argv, verb, body):
+        if verb != "question back":
+            return command(argv, verb, body)
+        number = argv[argv.index("--operation-nonce") + 1]
+        args = ["reply", "--from", "beta", "--to-id", seat.question.id, "--operation-nonce", number,
+                "--kind", "question", "-m", body]
+        return args, *_cli(seat.store.root, args)
+    return run
+
+
+@pytest.mark.parametrize("first", ["old command", "new turn"])
+def test_two_answers_at_the_same_moment_give_one(tmp_path, monkeypatch, capsys, first):
+    """The first one is held where it has the lock and has not yet published; the other one starts then."""
+    seat = Seat(tmp_path, monkeypatch, late_at="never", second=())
+    record = Store._record_operation_intent_locked
+    codes: dict[str, int] = {}
+    held, other_started = threading.Event(), threading.Event()
+
+    def both(gate):
+        check = gate.mark_dispatch_result
+
+        def marked(permit, **kwargs):
+            if len(seat.commands) == 2 and not codes:    # both turns' commands exist and the second one is running
+                argvs = {"old command": seat.commands[0], "new turn": seat.commands[1]}
+                order = [first, *(name for name in argvs if name != first)]
+
+                def send(name):
+                    draft = Path(argvs[name][argvs[name].index("--file") + 1])
+                    draft.write_text(f"from the {name}", encoding="utf-8")
+                    codes[name] = cli.main(["--root", str(seat.store.root), *argvs[name][3:]])
+
+                threads = [threading.Thread(target=send, args=(name,)) for name in order]
+
+                def slow(store, **kwargs):
+                    if threading.current_thread() is threads[0]:
+                        held.set()
+                        assert other_started.wait(60)
+                        threads[1].join(3)    # it cannot finish while this one holds the lock
+                        assert threads[1].is_alive()
+                    return record(store, **kwargs)
+
+                monkeypatch.setattr(Store, "_record_operation_intent_locked", slow)
+                threads[0].start()
+                assert held.wait(60)
+                threads[1].start()
+                other_started.set()
+                for thread in threads:
+                    thread.join(120)
+            return check(permit, **kwargs)
+
+        gate.mark_dispatch_result = marked
+
+    seat.serve(both)
+    other = "new turn" if first == "old command" else "old command"
+    assert codes == {first: 0, other: 2}
+    assert REFUSED.search(capsys.readouterr().err)
+    assert seat.sent() == [f"from the {first}"] and seat.question_state() == "finalized"
+
+
+def test_an_answer_that_lands_while_the_next_turn_is_handed_out_stays_the_only_one(tmp_path, monkeypatch):
+    seat = Seat(tmp_path, monkeypatch, late_at="never")
+
+    def hook(gate):
+        check = gate._validate_dispatch_authority
+
+        def checked(*args, **kwargs):
+            # the next turn is being reserved: the messages are read and the reservation is not written yet
+            if "messages" in kwargs and len(seat.commands) == 1 and seat.beside is None:
+                seat.late_at = "during the reservation"
+                seat.beside = threading.Thread(target=seat.send_late, args=("during the reservation",))
+                seat.beside.start()
+                seat.beside.join(3)
+            return check(*args, **kwargs)
+
+        gate._validate_dispatch_authority = checked
+
+    seat.serve(hook)
+    seat.beside.join(120)
+    assert seat.late[0][0] == 0, seat.late[0][1]
+    assert seat.sent() == ["reply from the first turn"] and seat.question_state() == "finalized"
+    assert len(seat.commands) <= 2 and not seat.store.list_dead_letters()
+
+
+def test_a_refused_turn_is_done_and_a_restart_starts_nothing(tmp_path, monkeypatch):
+    seat = Seat(tmp_path, monkeypatch).serve()
+    _assert_refused(seat, seat.second[0])
+    seat.start(2)
+    seat.start(3)
+    assert len(seat.commands) == 2 and seat.question_state() == "finalized"
+    assert seat.sent() == ["reply from the first turn"]
+    assert not [m for m in seat.store.valid_messages() if m.recipient == "lead"]
+    assert not seat.store.list_dead_letters()
+    assert not (seat.store.dir / "reply-refusals").exists()
+
+
+@pytest.mark.parametrize("late_at", ["second turn", "afterwards"])
+def test_only_answers_to_this_question_count_and_are_refused(tmp_path, monkeypatch, late_at):
+    """A command that reuses a turn's number to reply to another message neither closes nor is closed."""
+    seat = Seat(tmp_path, monkeypatch, late_at=late_at)
+    other = seat.store.send(sender="alpha", recipient="beta", kind="message", body="by the way",
+                            meta={"request_id": "other-1"})
+    command = seat.command
+
+    def elsewhere(argv, verb, body):
+        if body.endswith("first turn"):
+            argv = [*argv]
+            argv[argv.index("--to-id") + 1] = other.id
+        return command(argv, verb, body)
+
+    seat.command = elsewhere
+    seat.serve()
+    assert [code for code, _ in [*seat.late, *seat.second]] == [0, 0], (seat.late, seat.second)
+    assert seat.question_state() == "finalized"

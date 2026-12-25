@@ -741,15 +741,16 @@ def read_stuck_questions(store) -> list[dict]:
 
 def refuse_second_answer(store, sender: str, kind: str, meta: dict, messages: list[Message]) -> None:
     """#1295: the first answer closes the question, so an answer under another turn's number is then refused."""
-    try:
-        ledger = DetectionCommitGate(store, sender, None, fence="read-only")._load()
-    except GateError:
-        return    # no proof of an earlier answer, and this send may be the only one
-    for row in ledger["obligations"].values():
+    rows = ()
+    with contextlib.suppress(GateError):    # an unreadable ledger refuses nothing: this may be the only answer
+        rows = DetectionCommitGate(store, sender, None, fence="read-only")._load()["obligations"].values()
+    for row in rows:
         turns, escalation = row.get("reservations", {}), row["obligation_class"] == "human_escalation"
-        for m in messages:    # a turn's number belongs to one question, so these are all about this one
-            if (meta["operation_nonce"] in turns and (kind == "question") is escalation
-                    and (m.meta or {}).get("operation_nonce") in turns and (m.kind == "question") is escalation
+        field, inbound = "origin_inbound_id" if escalation else "in_reply_to", row["key"]["inbound_id"]
+        for m in messages:
+            if (meta["operation_nonce"] in turns and (kind == "question") is escalation and meta.get(field) == inbound
+                    and (m.meta or {}).get("operation_nonce") in turns and m.meta.get(field) == inbound
+                    and (m.kind == "question") is escalation    # a question asked back is not the answer
                     and (escalation or threads._classify_event("question", m, m.recipient, sender, sender))):
                 raise ValueError(f"this question was already answered at {m.ts} by message {m.id}; "
                                  "nothing more to send")
