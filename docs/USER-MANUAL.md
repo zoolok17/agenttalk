@@ -1400,12 +1400,15 @@ Common cases:
   agenttalk from inside its sandbox.
 - Corrupt or invalid messages. Run `agenttalk prune --invalid --dry-run`, then
   `agenttalk prune --invalid` if the selection is correct.
-- Damaged cancellation history. A repeat, replacement, or later broadcast copy
+- Damaged cancellation history. A request under a number you already used, a replacement, or a later broadcast copy
   may be refused if a newer message-shaped file cannot be parsed or might hide
   a rescind. An answer is sent with a warning naming the affected files.
   Inspect the named files and ask the sender before moving or repairing them.
   Doctor also names valid rescinds missing a request ID; `prune --invalid` does
-  not move these valid files. In a signed store, editing the ID normally breaks
+  not move these valid files. If your own valid cancellation has no request ID,
+  check whether you meant to cancel the request; if not, use a new request ID
+  and omit `supersedes` when sending new work.
+  In a signed store, editing the ID normally breaks
   the signature and the invalid-file report lists it instead.
   Known limits remain when both an older request and its rescind are unreadable
   and a later request or broadcast copy is readable: an answer to that later

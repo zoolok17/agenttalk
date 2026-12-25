@@ -209,9 +209,7 @@ def test_only_message_shaped_damaged_files_are_possible_rescinds(tmp_path):
     assert _send(team).meta['request_id'] == RID
     impossible_date = team.messages_dir / '20999999-999999-999999-abcd.json'
     impossible_date.write_text('{bad', encoding='utf-8')
-    with pytest.raises(store_mod.PreparedMessageRefused) as error:
-        _send(team)
-    assert impossible_date.name in str(error.value)
+    assert _send(team).meta['request_id'] == RID
 
 
 def test_a_damaged_file_older_than_the_request_cannot_cancel_it(tmp_path):

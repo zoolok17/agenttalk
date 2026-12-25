@@ -116,7 +116,7 @@ def test_other_replies_warn_after_publication(tmp_path, capsys, opener, reply):
     assert len(warning.splitlines()) == 1 and f'{damaged.id}.json' in warning and 'prune --invalid' in warning
 
 
-def test_tagged_repeat_names_newer_damaged_file(tmp_path):
+def test_tagged_repeat_reports_ambiguity_before_damage(tmp_path):
     store = _team(tmp_path)
     meta = {'request_id': 'tagged', 'work_item': 'item', 'stage': 'build'}
     store.send(sender='lead', recipient='alpha', kind='task', body='task', meta=meta)
@@ -125,7 +125,7 @@ def test_tagged_repeat_names_newer_damaged_file(tmp_path):
     before = {p.name for p in store.messages_dir.glob('*.json')}
     with pytest.raises(ValueError) as error:
         store.send(sender='lead', recipient='alpha', kind='task', body='task', meta=meta)
-    assert f'{damaged.id}.json' in str(error.value) and 'prune --invalid' in str(error.value)
+    assert 'ambiguous work openers' in str(error.value)
     assert {p.name for p in store.messages_dir.glob('*.json')} == before
 
 

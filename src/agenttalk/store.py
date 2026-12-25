@@ -1707,24 +1707,14 @@ class _MessageReadSnapshot(list[Message]):
         self.raw_scan = (rows, failures)
 
 
-def _possible_rescind_files(history: _MessageReadSnapshot) -> tuple[list[str], set[str]]:
+def _possible_rescind_files(history: _MessageReadSnapshot, sender: str) -> tuple[list[str], set[str]]:
     """Names whose contents cannot establish whether they cancelled a request."""
     damaged = {path.stem for path, _, reason in history.raw_scan[1]
                if not reason.startswith(("filename stem ", "cannot read file:")) and _ID_RE.fullmatch(path.stem)}
     damaged.update(name for name in _unclassifiable_messages(history.raw_scan[0]) if _ID_RE.fullmatch(name))
-    idless = {message.id for message in history if message.kind == "rescind"
+    idless = {message.id for message in history if message.kind == "rescind" and message.sender == sender
               and not message.meta.get("request_id") and _ID_RE.fullmatch(message.id)}
-    return sorted(damaged | idless), idless
-
-
-def _uncertain_rescind_refusal(what: str, names: list[str], outcome: str, idless: set[str], *, answer=False) -> str:
-    if not idless.intersection(names):
-        return _unread_refusal(what, names, outcome, answer=answer)
-    named = ", ".join(f"{ident}.json" for ident in sorted(names)[-5:])
-    more = f" and {len(names) - 5} older" if len(names) > 5 else ""
-    return (f"Cannot check {what}; inspect these files in {DIRNAME}/messages: {named}{more}; {outcome}. "
-            "A valid rescind lacks a request id. Ask the sender and inspect the history before moving any file; "
-            "do not quarantine a valid message as invalid.")
+    return sorted(name for name in damaged | idless if _id_datetime(name) is not None), idless
 
 
 def _damaged_after_opener(history, rid, sender, *, opener_id=None, kind=None, broadcast_id=None):
@@ -1737,20 +1727,23 @@ def _damaged_after_opener(history, rid, sender, *, opener_id=None, kind=None, br
     if matching:
         requests = matching
     first = opener_id or min(m.id for m in requests)
-    names, idless = _possible_rescind_files(history)
+    names, idless = _possible_rescind_files(history, sender)
     return [name for name in names if name[:22] > first[:22]], idless
 
 
 def _damaged_advice(names, idless, *, warning=False, broadcast=False):
-    files = ", ".join(f"{name}.json" for name in names)
-    idless_note = (
-        " A valid rescind without a request id must not be pruned as invalid." if idless.intersection(names) else ""
-    )
-    prefix = ("agenttalk: warning: " if warning else
+    files = ", ".join(f"{name}.json" + (" (valid rescind)" if name in idless else "") for name in names[-5:])
+    files += f" and {len(names) - 5} older" if len(names) > 5 else ""
+    prefix = ("agenttalk: warning: answer was sent; " if warning else
               "Cannot check cancellation history; copy not sent: " if broadcast else
               "Cannot check cancellation history; nothing was published: ")
-    return (f"{prefix}inspect damaged message files {files}; run agenttalk prune --invalid."
-            f"{idless_note}")
+    invalid = " For damaged files, run agenttalk prune --invalid." if set(names) - idless else ""
+    valid = ""
+    if idless.intersection(names):
+        valid = " A valid rescind (cancellation) has no request id; ask its sender whether it cancels this request."
+        if not warning:
+            valid += " If not, use a new request id and omit supersedes."
+    return f"{prefix}inspect message files {files}.{invalid}{valid}" + (" Then send it again." if not warning else "")
 
 
 class CompactMoveError(OSError):
@@ -4765,6 +4758,7 @@ class Store:
                     allow_reserved_sender=_allow_reserved_sender,
                 )
                 refreshed = None
+                reply_history = None
                 if kind in OPENER_KINDS:
                     refreshed = self._hook_snapshot(prelock, prelock_fingerprints, None, strict=True)
                     opener_history = (
@@ -4879,17 +4873,6 @@ class Store:
                         if not isinstance(refusal, tagged_reask.TaggedReaskRefused):
                             # Before #1102 and #1104 a failed order write stopped this send: let it fail as itself.
                             self._reserve_message_publication_sequence(None, opener_history)
-                        if (isinstance(refusal, (tagged_reask.TaggedReaskRefused, work_tags.AmbiguousOpenersRefused))
-                                and not any(reason.startswith("cannot read file:")
-                                            for _, _, reason in opener_history.raw_scan[1])):
-                            target = meta.get("supersedes") or rid
-                            target_sender = original_request.sender if original_request is not None else sender
-                            damaged, idless = _damaged_after_opener(
-                                opener_history, target, target_sender,
-                                opener_id=original_request.id if original_request else None,
-                                kind=kind, broadcast_id=meta.get("broadcast_id"))
-                            if damaged:
-                                raise PreparedMessageRefused(_damaged_advice(damaged, idless)) from None
                         raise
                 elif kind in OPENER_KINDS:
                     self._refuse_rescinded_task(opener_history, msg, before, _broadcast_copy)
@@ -4910,7 +4893,8 @@ class Store:
                         raise PreparedMessageRefused(_damaged_advice(damaged, idless))
                 if refreshed is None:
                     try:
-                        refreshed = self._hook_snapshot(prelock, prelock_fingerprints, None)
+                        refreshed = self._hook_snapshot(prelock, prelock_fingerprints, None,
+                                                        raw_scan=reply_history.raw_scan if reply_history else None)
                     except UnicodeDecodeError:
                         raise
                     except (OSError, ValueError, RuntimeError):

@@ -27,6 +27,7 @@ from test_1069_tagged_reask import _team
         ("guard_gap", 15),  # planted read after guard acquisition, before publication
         # Known full-read paths: deliberate follow-up candidates.
         ("task_answer", 15),
+        ("question_answer", 15),
         ("review_result", 15),
         ("task_broadcast", 15),
         ("review_broadcast", 15),
@@ -60,7 +61,8 @@ def test_message_file_reads_during_publication(tmp_path, monkeypatch, case, expe
         )
         assert (store.state_dir / "owed-action" / "ledger.json").is_file()
     review = store.send(
-        sender="lead", recipient="alpha", kind="review-request", body="review", meta={"request_id": "old-review"}
+        sender="lead", recipient="alpha", kind="question" if case == "question_answer" else "review-request",
+        body="review", meta={"request_id": "old-review"}
     )
     for index in range(8):
         store.send(sender="lead", recipient="alpha", body=f"good {index}")
@@ -98,6 +100,9 @@ def test_message_file_reads_during_publication(tmp_path, monkeypatch, case, expe
     elif case == "review_result":
         sender, recipient, kind = "alpha", "lead", "review-result"
         meta.update(request_id="old-review", in_reply_to=review.id, status="needs-info")
+    elif case == "question_answer":
+        sender, recipient, kind = "alpha", "lead", "message"
+        meta.update(request_id="old-review", in_reply_to=review.id)
     elif case in ("task_broadcast", "review_broadcast"):
         kind = "task" if case == "task_broadcast" else "review-request"
         meta["broadcast_id"] = "new-request"
