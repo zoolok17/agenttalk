@@ -2017,6 +2017,9 @@ per-user folders: the secrets (API key, front token, internal token),
 token against the ledger when it starts. Deleting the project folder does
 not remove the per-user items above.
 
+To take a team to another computer, follow [Move a team to another
+computer](https://github.com/zoolok17/agenttalk/blob/master/docs/OPERATIONS.md#move-a-team-to-another-computer).
+
 ### Windows notes
 
 - The generated supervisor (`supervisor.ps1`) runs on Windows only; a
