@@ -740,11 +740,21 @@ def read_stuck_questions(store) -> list[dict]:
 
 
 def refuse_second_answer(store, sender: str, kind: str, meta: dict, messages: list[Message]) -> None:
-    """#1295: the first answer closes the question, so an answer under another turn's number is then refused."""
-    rows = ()
-    with contextlib.suppress(GateError):    # an unreadable ledger refuses nothing: this may be the only answer
-        rows = DetectionCommitGate(store, sender, None, fence="read-only")._load()["obligations"].values()
-    for row in rows:
+    """#1295: the first answer closes the question, so an answer under another turn's number is then refused.
+
+    Only an answer that was found refuses. A record that is damaged in any way refuses nothing: this may be the only
+    answer."""
+    first = None
+    with contextlib.suppress(Exception):
+        first = _first_answer(store, sender, kind, meta, messages)
+    if first is not None:
+        raise ValueError(f"this question was already answered at {first.ts} by message {first.id}; "
+                         "nothing more to send")
+
+
+def _first_answer(store, sender: str, kind: str, meta: dict, messages: list[Message]) -> Message | None:
+    """The answer that another turn of ``sender`` already gave to the question that owns this turn's number."""
+    for row in DetectionCommitGate(store, sender, None, fence="read-only")._load()["obligations"].values():
         turns, escalation = row.get("reservations", {}), row["obligation_class"] == "human_escalation"
         field, inbound = "origin_inbound_id" if escalation else "in_reply_to", row["key"]["inbound_id"]
         rid, asker = row["key"]["correlation_id"], row["key"]["requester"]
@@ -758,8 +768,8 @@ def refuse_second_answer(store, sender: str, kind: str, meta: dict, messages: li
                          and m.recipient in (m.meta.get("authorized_liaisons") or []) if escalation
                          else _correlation(m.meta) == rid
                          and threads._classify_event("question", m, asker, sender, sender))):
-                raise ValueError(f"this question was already answered at {m.ts} by message {m.id}; "
-                                 "nothing more to send")
+                return m
+    return None
 
 
 class DetectionCommitGate:

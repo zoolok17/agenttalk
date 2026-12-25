@@ -13,7 +13,7 @@ from agenttalk.store import Store
 
 
 def _as_piped(text):
-    """What Python's own standard input makes of piped line ends: Windows turns each into \\n, other systems keep them."""
+    """What Python makes of piped line ends: Windows turns each into \\n, other systems keep them."""
     return text.replace("\r\n", "\n").replace("\r", "\n") if os.name == "nt" else text
 
 
@@ -68,7 +68,8 @@ def test_utf8_bom_is_kept_in_pipe_and_file(store, tmp_path, source):
     options = ["--file", "-" if source == "pipe" else str(path)]
     result = _pipe_command(store, ["send", "--from", "alpha", "--to", "beta"], data, options)
     assert result.returncode == 0, result.stderr
-    assert store.messages_for("beta")[-1].body == (_as_piped("\ufeffhello\r\n") if source == "pipe" else "\ufeffhello\n")
+    expected = _as_piped("\ufeffhello\r\n") if source == "pipe" else "\ufeffhello\n"
+    assert store.messages_for("beta")[-1].body == expected
 
 
 @pytest.mark.parametrize("options", [["--file", "-"], []], ids=["file-dash", "implicit"])

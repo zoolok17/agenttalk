@@ -215,11 +215,52 @@ def test_a_question_back_or_an_escalation_is_not_an_answer(tmp_path, monkeypatch
     assert [code for code, _ in [*before.late, *before.second]] == [0, 0], before.second
 
 
-def test_a_ledger_that_cannot_be_read_refuses_nothing(tmp_path, monkeypatch):
-    seat = Seat(tmp_path, monkeypatch, late_at="never").serve()
-    (seat.store.dir / "state" / "owed-action" / "ledger.json").write_text("{", encoding="utf-8")
+def _in_the_row(change):
+    def damage(folder):
+        path = folder / "ledger.json"
+        ledger = json.loads(path.read_text(encoding="utf-8"))
+        ((number, row),) = ledger["obligations"].items()
+        ledger["obligations"][number] = change(row)
+        path.write_text(json.dumps(ledger), encoding="utf-8")
+    return damage
+
+
+def _in_the_anchor(**values):
+    def damage(folder):
+        path = folder / "epoch-anchor.json"
+        path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), **values}), encoding="utf-8")
+    return damage
+
+
+def _as_text(name, text):
+    return lambda folder: (folder / name).write_text(text, encoding="utf-8")
+
+
+DAMAGED = {
+    "record cut off": _as_text("ledger.json", "{"),
+    "record not text": lambda folder: (folder / "ledger.json").write_bytes(b"\xff\xfe\x00"),
+    "record nested too deeply": _as_text("ledger.json", "[" * 200_000),
+    "record gone": lambda folder: (folder / "ledger.json").unlink(),
+    "question is a text": _in_the_row(lambda row: "x"),
+    "question without its key": _in_the_row(lambda row: {k: v for k, v in row.items() if k != "key"}),
+    "question without its class": _in_the_row(lambda row: {k: v for k, v in row.items() if k != "obligation_class"}),
+    "turns are a number": _in_the_row(lambda row: {**row, "reservations": 7}),
+    "anchor cut off": _as_text("epoch-anchor.json", "{"),
+    "anchor nested too deeply": _as_text("epoch-anchor.json", "[" * 200_000),
+    "anchor revision is a text": _in_the_anchor(revision="x"),
+    "anchor sequence is a text": _in_the_anchor(append_sequence="x"),    # a list ends the command after the send (old)
+    "anchor of another project": _in_the_anchor(store_epoch="x"),
+}
+
+
+@pytest.mark.parametrize("damage", list(DAMAGED))
+def test_a_damaged_record_never_refuses_the_only_answer(tmp_path, monkeypatch, damage):
+    seat = Seat(tmp_path, monkeypatch, late_at="never", second=()).serve()
+    assert seat.sent() == []
+    DAMAGED[damage](seat.store.dir / "state" / "owed-action")
     _args, code, text = seat.command(seat.commands[0], "reply", "from the first turn")
     assert code == 0, text
+    assert seat.sent() == ["from the first turn"]
 
 
 @pytest.mark.parametrize("verb", ["question back", "escalate"])
