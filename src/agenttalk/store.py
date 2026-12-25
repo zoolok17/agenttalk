@@ -5360,6 +5360,9 @@ class Store:
                     match = existing
                     break
                 raise ValueError("operation nonce was already used with a different payload")
+            if match is None:
+                from agenttalk.wrapper.obligations import refuse_second_answer    # here: that module imports this one
+                refuse_second_answer(self, sender, kind, supplied, self.valid_messages())    # #1295
             if match is None and precheck is not None:
                 precheck()
             intent_path, intent = self._record_operation_intent_locked(

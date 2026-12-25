@@ -739,6 +739,22 @@ def read_stuck_questions(store) -> list[dict]:
     return stuck_questions(DetectionCommitGate(store, "", None, fence="read-only")._load(), store)
 
 
+def refuse_second_answer(store, sender: str, kind: str, meta: dict, messages: list[Message]) -> None:
+    """#1295: the first answer closes the question, so an answer under another turn's number is then refused."""
+    try:
+        ledger = DetectionCommitGate(store, sender, None, fence="read-only")._load()
+    except GateError:
+        return    # no proof of an earlier answer, and this send may be the only one
+    for row in ledger["obligations"].values():
+        turns, escalation = row.get("reservations", {}), row["obligation_class"] == "human_escalation"
+        for m in messages:    # a turn's number belongs to one question, so these are all about this one
+            if (meta["operation_nonce"] in turns and (kind == "question") is escalation
+                    and (m.meta or {}).get("operation_nonce") in turns and (m.kind == "question") is escalation
+                    and (escalation or threads._classify_event("question", m, m.recipient, sender, sender))):
+                raise ValueError(f"this question was already answered at {m.ts} by message {m.id}; "
+                                 "nothing more to send")
+
+
 class DetectionCommitGate:
     """One wrapper-process view of the detection-grade commit authority."""
 
