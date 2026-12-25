@@ -5168,9 +5168,7 @@ class DetectionCommitGate:
                 with self.store._exclusive_lock(self.proof_health_path.with_suffix(".lock"), timeout=10.0):
                     health = json.loads(self.proof_health_path.read_text(encoding="utf-8"))
                     if isinstance(health, dict) and health.get("reason") in POSITION_HOLDS and self._holds_me(health):
-                        saved = self.store.state_dir / f"{self.agent}.cursor"    # rewritten as it stands
-                        position = saved.read_text(encoding="utf-8").strip() if saved.exists() else ""
-                        self.store.set_cursor(self.agent, position)
+                        self.store.rewrite_cursor(self.agent)
                         self.proof_health_path.unlink()
             except LockContention:
                 raise    # a busy lock says nothing about the hold: the next look tries again

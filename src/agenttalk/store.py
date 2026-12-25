@@ -7171,6 +7171,11 @@ class Store:
         p = self.state_dir / f"{agent}.cursor"
         _atomic_write_text(p, msg_id)
 
+    def rewrite_cursor(self, agent: str) -> None:
+        """Save the read position again as it stands. Raises when the file cannot be read or written."""
+        p = self.state_dir / f"{agent}.cursor"
+        self.set_cursor(agent, p.read_text(encoding="utf-8").strip() if p.exists() else "")
+
     def advance_cursor(self, agent: str, msg_id: str) -> None:
         """Set cursor to msg_id unless it would move backwards. Raises ValueError if it is not a message id."""
         if not _ID_RE.match(msg_id):
