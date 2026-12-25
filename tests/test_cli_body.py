@@ -12,6 +12,9 @@ from agenttalk import cli
 from agenttalk.store import Store
 
 
+NOT_UTF8 = "is not UTF-8, so nothing was sent; save it as UTF-8 and pass --file <path>"
+
+
 def _as_piped(text):
     """What Python makes of piped line ends: Windows turns each into \\n, other systems keep them."""
     return text.replace("\r\n", "\n").replace("\r", "\n") if os.name == "nt" else text
@@ -54,10 +57,30 @@ def test_invalid_utf8_pipe_refuses_without_sending(store, options):
     result = _pipe_command(store, ["send", "--from", "alpha", "--to", "beta"], b"secret-body\xff", options)
     assert result.returncode == 2
     assert result.stderr.decode("utf-8").strip() == (
-        "agenttalk: standard input is not valid UTF-8; save the text as UTF-8 and pass --file <path>"
+        f"agenttalk: the piped text {NOT_UTF8}"
     )
     assert b"secret-body" not in result.stdout + result.stderr
     assert store.messages_for("beta") == []
+
+
+@pytest.mark.parametrize("encoding", ["cp1252", "utf-16"])
+@pytest.mark.parametrize("command", [["send", "--to", "beta"],
+                                     ["reply", "--to-request", "incoming"],
+                                     ["task", "--to", "beta", "--force"]],
+                         ids=["send", "reply", "task"])
+def test_non_utf8_file_is_named_and_nothing_is_sent(command, encoding, body_store, tmp_path, monkeypatch, capsys):
+    path = tmp_path / "body.txt"
+    path.write_bytes("secret-body Grüße €".encode(encoding))
+    monkeypatch.setattr("sys.stdin", None)
+    before = list(body_store.valid_messages())
+
+    rc = cli.main(["--root", str(body_store.root), *command, "--from", "alpha", "--file", str(path)])
+
+    captured = capsys.readouterr()
+    assert rc == 2
+    assert captured.err.strip() == f"agenttalk: the file {path} {NOT_UTF8}"
+    assert "secret-body" not in captured.out + captured.err
+    assert list(body_store.valid_messages()) == before
 
 
 @pytest.mark.parametrize("source", ["pipe", "file"])
