@@ -6107,8 +6107,8 @@ _workspace_damage_warned: set[tuple[str, str]] = set()
 
 
 def _require_supervisor_lane_identity(lane_id: str, row: dict, lanes: dict) -> None:
-    """#834 for the supervisor (#1206): only a record without the lane_id field is old and starts as in 0.108.0, unless
-    its folder belongs to another lane in ``lanes`` or its branch names another lane: then it is a copy of that lane."""
+    """#834 for the supervisor (#1206): only a record without the lane_id field is old and starts as in 0.108.0, and only
+    with its own branch, exactly lane/<lane>, and a folder that no other lane in ``lanes`` holds; else it may be a copy."""
     if "lane_id" in row:
         lane_mod.require_row_identity(lane_id, row)  # also an empty, null or non-text lane id: damaged
         return
@@ -6120,9 +6120,11 @@ def _require_supervisor_lane_identity(lane_id: str, row: dict, lanes: dict) -> N
     owner = next((k for k, r in lanes.items() if k != lane_id and isinstance(r, dict) and folders(r) & folders(row)),
                  None)
     branch = row.get("worktree_branch")
-    if owner is None and not (isinstance(branch, str) and branch and branch != f"lane/{lane_id}"):
+    if owner is None and branch == f"lane/{lane_id}":
         return
-    found = f"its folder belongs to lane {pc.line(owner)}" if owner is not None else f"its branch is {pc.line(branch)}"
+    shown = pc.line(branch) if isinstance(branch, str) and branch else "missing or not text"
+    found = (f"its folder belongs to lane {pc.line(owner)}" if owner is not None
+             else f"its branch is {shown}, not lane/{pc.line(lane_id)}")
     raise lane_mod.LaneError(f"lane row {pc.line(lane_id)} holds no lane id and {found}; it may be a copy of another "
                              "lane's record. Restore this lane's own record or remove the lane and provision it again")
 

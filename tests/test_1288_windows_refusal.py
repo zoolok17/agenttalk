@@ -73,6 +73,14 @@ GOOD = (
     '========================================================================\r\n',
 )
 
+# Recorded with codex-cli 0.163.0 (codex exec --json on Windows, the maintainers' F2): the PowerShell form is quoted
+# the Unix way, so 'a; b' is one quoted message. Its store was not initialised, hence the output.
+QUOTED_SEMICOLON_REPLY = (
+    '"C:\\\\Program Files\\\\PowerShell\\\\7\\\\pwsh.exe" -Command \'& "$env:AGENTTALK_PY" -m agenttalk reply --to-request rq-f2-none -m \'"\'a; b\'"',
+    'failed', 1,
+    'agenttalk: not initialized at D:\\work\\f2probe\r\n',
+)
+
 PWSH = ANSWERED[0].split(" -Command ")[0]
 
 
@@ -134,6 +142,16 @@ def test_recorded_failure_that_is_no_known_refusal(event):
 @pytest.mark.parametrize("event", [TWO_COMMANDS, GOOD])
 def test_recorded_successful_line_is_no_failure(event):
     assert _classify(event)["subtype"] == "no_failed_execution_signal"
+
+
+def test_recorded_reply_with_a_quoted_semicolon_is_one_call(tmp_path):
+    """F2: one call, so its known refusal (status 1 from PowerShell) reaches the next turn (#1257, #1288)."""
+    command = QUOTED_SEMICOLON_REPLY[0]
+    assert run._is_one_agenttalk_call(command) is True
+    assert _classify(QUOTED_SEMICOLON_REPLY).get("refusal") is None  # not initialised: no known refusal
+    refused = (command, "failed", 1, UNKNOWN_NUMBER[3].replace("zz-999", "rq-f2-none"))
+    assert _classify(refused)["refusal"]["kind"] == "unknown_request"
+    assert loop._refused_write(_drive(tmp_path, refused))["kind"] == "unknown_request"
 
 
 @pytest.mark.parametrize("output", [

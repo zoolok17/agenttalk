@@ -70,8 +70,10 @@ def test_refusal_requires_one_proven_call(form, shape, exit_code, kind, output):
         command = script
     result = run.classify_bus_execution(command, output, exit_code)
     pwsh_forms = ("recorded", "other-pwsh", "other-case", "unix-pwsh")
-    posix_single = ("python", "agenttalk-py", "agenttalk-py-isolated", "single-quoted-dollar")
-    single = shape in ("one", "quoted", "quoted-double") or (shape in posix_single and form not in pwsh_forms) or (
+    posix_single = ("python", "agenttalk-py", "agenttalk-py-isolated")
+    # single-quoted-dollar: $ and a backtick inside single quotes are plain text in PowerShell too
+    single = shape in ("one", "quoted", "quoted-double", "single-quoted-dollar") or (
+        shape in posix_single and form not in pwsh_forms) or (
         shape in ("here-string-quote", "escaped-double-quote") and form in pwsh_forms)
     # no agenttalk command found in the line: out of scope, the same as 0.108.0 (the turn is not stopped here)
     # escaped-double-quote: the verb parser reads its quotes the POSIX way in every form and finds no agenttalk verb
@@ -136,3 +138,45 @@ def test_a_plain_argument_list_is_one_call(command):
 @pytest.mark.parametrize("command", [["git", "status"], ["python3", "-c", "print(1)"], ["python3", "-m", "pip"]])
 def test_a_plain_argument_list_of_another_program_stays_unknown(command):
     assert run._is_one_agenttalk_call(command) is None
+
+
+PS_CALL = "agenttalk reply --to-request r -m "
+HARMLESS = {  # one call in PowerShell: $( ) and backticks are plain text inside single quotes (counted on 65863767)
+    "single-quoted-backtick": PS_CALL + "'use `x`'",
+    "single-quoted-subexpression": PS_CALL + "'cost $(5)'",
+    "single-quoted-here-string": PS_CALL + "@'\nuse `x` and $(5)\n'@",
+    "meta-and-backtick-message": "agenttalk reply --to-request r --meta k=v -m 'see `a.py`; ok'",
+    "file-name-with-backtick": "agenttalk reply --to-request r --file 'notes`1.md'",
+}
+DANGEROUS = {  # not provably one call: _ONE_PS_CALL alone refuses each of them
+    "double-quoted-subexpression": PS_CALL + '"$(agenttalk send -m x)"',
+    "double-quoted-backtick": PS_CALL + '"a `n b"',
+    "backtick-escaped-quote": PS_CALL + '"x`""; ' + PS_CALL + "y",
+    "double-quoted-here-string": PS_CALL + '@"\nhello\n"@',
+    "double-quoted-here-string-with-semicolon": PS_CALL + '@"\na; ' + PS_CALL + 'b\n"@',
+    "semicolon": PS_CALL + "a; " + PS_CALL + "b",
+    "and": PS_CALL + "a && " + PS_CALL + "b",
+    "pipe": PS_CALL + "a | " + PS_CALL + "b",
+    "double-quoted-subexpression-after-semicolon": PS_CALL + 'a; "$(agenttalk send -m x)"',
+    "unquoted-subexpression": PS_CALL + "$(agenttalk send -m x)",
+    "backtick-newline-continuation": PS_CALL + "a `\n; " + PS_CALL + "b",
+}
+PS_FORMS = {
+    "recorded": '"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -Command ',
+    "other-pwsh": '"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -NoProfile -Command ',
+    "other-case": '"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -command ',
+    "unix-pwsh": "/usr/bin/pwsh -Command ",
+}
+
+
+@pytest.mark.parametrize("form", list(PS_FORMS))
+@pytest.mark.parametrize("shape", list(HARMLESS) + list(DANGEROUS))
+def test_powershell_lines_are_judged_by_the_powershell_grammar_alone(form, shape):
+    """Each shape was checked against real pwsh 7 with a marker function: a harmless one runs one agenttalk call."""
+    one = shape in HARMLESS
+    command = PS_FORMS[form] + shlex.quote({**HARMLESS, **DANGEROUS}[shape])
+    assert (run._is_one_agenttalk_call(command) is True) == one
+    output = "agenttalk reply: --to-request r: no validated message addressed to a carries that request_id."
+    for exit_code in (1, 2):
+        refusal = (run.classify_bus_execution(command, output, exit_code).get("refusal") or {}).get("kind")
+        assert refusal == ("unknown_request" if one and (exit_code == 2 or form == "recorded") else None)

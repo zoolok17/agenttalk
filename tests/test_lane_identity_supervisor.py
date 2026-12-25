@@ -63,8 +63,9 @@ def _launch(store, request_id="lr-1206-old"):
 
 @pytest.mark.parametrize("shape", ["missing", "matching"])
 def test_an_old_or_matching_lane_record_can_be_mapped_and_launched(tmp_path, shape):
-    """The maintainers' rule: a record without the field is old, not wrong, and works as in 0.108.0."""
-    store, checkout = _one_lane(tmp_path, shape)
+    """The maintainers' rule: a record without the field is old, not wrong, and works as in 0.108.0. A lane's branch is
+    always lane/<lane>, so the old record carries it too."""
+    store, checkout = _one_lane(tmp_path, shape, worktree_branch="lane/" + WANTED)
     before = lanes.lanes_path(store).read_bytes()
     assert _launch(store)["workspace_path"] == str(checkout)
     assert supervisor.active_ephemeral_lane_workspaces(store)[WANTED] == str(checkout)
@@ -106,6 +107,22 @@ def test_a_copied_record_without_lane_id_does_not_open_the_other_lane(tmp_path, 
     with pytest.raises(ephemeral.EphemeralError, match="lane row wanted holds no lane id and"):
         _launch(store)
     assert supervisor.active_ephemeral_lane_workspaces(store) == {OTHER: str(checkout)}
+    assert lanes.lanes_path(store).read_bytes() == before
+
+
+@pytest.mark.parametrize("branch", ["missing", None, "", 123])
+def test_an_old_record_whose_branch_is_not_its_own_does_not_start(tmp_path, branch):
+    """A copy of another lane's record whose owner was removed from the registry: only lane/<lane> lets it start."""
+    store, checkout = _copied(tmp_path, branch=branch)
+    data = lanes.load_lanes(store)
+    del data["lanes"][OTHER]
+    if branch == "missing":
+        del data["lanes"][WANTED]["worktree_branch"]
+    lanes.save_lanes(store, data)
+    before = lanes.lanes_path(store).read_bytes()
+    with pytest.raises(ephemeral.EphemeralError, match="lane row wanted holds no lane id and its branch is"):
+        _launch(store)
+    assert supervisor.active_ephemeral_lane_workspaces(store) == {}
     assert lanes.lanes_path(store).read_bytes() == before
 
 

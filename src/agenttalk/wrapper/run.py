@@ -1392,7 +1392,7 @@ def _is_one_agenttalk_call(command: object, raw_event: object = None) -> bool | 
         command = _OUTPUT_JOIN.sub("", command)
     script = _powershell_script(command)
     if script is not None:
-        return "$(" not in script and "`" not in script and _ONE_PS_CALL.fullmatch(script.strip(" \t")) is not None
+        return _ONE_PS_CALL.fullmatch(script.strip(" \t")) is not None
     try:
         argv = list(command) if isinstance(command, (list, tuple)) else shlex.split(str(command))
     except ValueError:
