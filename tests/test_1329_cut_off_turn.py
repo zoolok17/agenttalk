@@ -46,9 +46,12 @@ def _answers(store, question) -> list[str]:
 
 
 SIGN_IN = [{"type": "result", "subtype": "authentication_error", "is_error": True, "api_error_status": 401}]
+# Made up, no real sample exists: the shape of the real usage-limit refusals on record, with the number 401.
+BARE_401 = [{"type": "result", "subtype": "success", "is_error": True, "api_error_status": 401,
+             "result": "made-up refusal text"}]
 RATE = ["Error: 429 too many requests, rate limit reached"]
-REFUSALS = {"claude sign-in": ("claude", SIGN_IN), "claude early limit": ("claude", RATE),
-            "codex early limit": ("codex", RATE)}
+REFUSALS = {"claude sign-in": ("claude", SIGN_IN), "claude bare 401": ("claude", BARE_401),
+            "claude early limit": ("claude", RATE), "codex early limit": ("codex", RATE)}
 
 
 class _Failing(Spawner):
@@ -99,7 +102,7 @@ def test_a_refusal_about_every_question_is_waited_for_and_then_answered_once(tmp
 
     assert provider.calls == 1 and gate.delivery_status("q-1", "alpha") is None
     assert len(told) == 1 and told[0].startswith("[provider-wait-parked]")
-    assert ("sign in again" in told[0]) is ("sign in again" in card) is (refusal == "claude sign-in")
+    assert ("sign in again" in told[0]) is ("sign in again" in card) is (refusal in ("claude sign-in", "claude bare 401"))
 
     working = True
     clock.sleep(4000)
@@ -128,12 +131,12 @@ def _refused_status(subtype: str, status: int) -> dict:
 
 @pytest.mark.parametrize("sig", [
     _refused_status("permission_error", 403),
-    _refused_status("success", 401),
+    _refused_status("success", 403),
     {"started": True, "terminal": True, "terminal_text": "429 too many requests"},
     {"started": False, "discarded_output_tail": {"lines": [{"text": "getaddrinfo ENOTFOUND"}]}},
     {**_refused_status("authentication_error", 401), "watchdog": {"summary": "killed"}},
     {"started": True, "discarded_output_tail": {"lines": [{"text": "Error: 429 too many requests"}]}},
-], ids=["no permission", "no proof of a sign-in", "words of an answer", "offline", "a local cause",
+], ids=["no permission", "a 403 that does not say why", "words of an answer", "offline", "a local cause",
         "a limit message after the start"])
 def test_nothing_else_is_taken_for_a_refusal(sig):
     assert wrap_run._stopping_fact(sig, loop.CLASS_INFRA) is None

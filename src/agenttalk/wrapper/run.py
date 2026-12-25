@@ -1660,7 +1660,7 @@ def _claude_error_fact(ev: Event) -> dict | None:
 def _structured_auth_outage(fact: dict) -> bool:
     status = fact.get("api_error_status")
     subtype = str(fact.get("subtype") or "").casefold()
-    return status in _STRUCTURED_AUTH_STATUSES and any(
+    return status == 401 or status in _STRUCTURED_AUTH_STATUSES and any(    # #1329: 401 alone is a refused sign-in
         marker in subtype for marker in _STRUCTURED_AUTH_MARKERS
     )
 
