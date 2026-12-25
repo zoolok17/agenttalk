@@ -1476,11 +1476,7 @@ def classify_bus_execution(
         )
     if verb in _BEST_EFFORT_BUS_VERBS:
         return _bus_result(BUS_KIND_OK_OR_NO_SIGNAL, "best_effort", "")
-    # #1299, for the "nothing was sent" words: where the rule above gives no answer (None, a Claude tool result
-    # for one), a line with no sign of a second command still counts.
-    single = _OUTPUT_JOIN.sub("", command_text.strip()).removeprefix("& ")
-    alone = one is True or (one is None and not re.search(r"[;|&<>`\r\n]|\$\(", single))
-    semantic = _semantic_bus_failure_subtype(verb, text, exit_code, alone, cli_code)
+    semantic = _semantic_bus_failure_subtype(verb, text, exit_code, one is True, cli_code)
     if semantic is not None:
         return _bus_result(
             BUS_KIND_SEMANTIC_FAILURE,
