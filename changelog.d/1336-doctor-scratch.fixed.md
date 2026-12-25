@@ -1,4 +1,4 @@
-- **`agenttalk doctor` no longer takes many minutes on a project with large task folders.** A team that had upgraded
+- **`agenttalk doctor` no longer takes many minutes on a project with large task folders (#1336).** A team that had upgraded
   reported that `doctor` was still not finished after 25 minutes of processor time, and it was also slow on our own
   project. `doctor` was reading every file inside the task folders of the scratch folder (the folder where agents do
   their temporary work). It no longer looks through those files. It still says when the scratch folder or a task folder
