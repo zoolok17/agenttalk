@@ -33,7 +33,7 @@ Readership here covers code only, not documentation and not messages. Python onl
 | A9 | Comprehension | code-map scan of a repository, local, own locks | `comprehension.*` | inferred | document (DESIGN-55, README) |
 | A10 | Clean-up and hygiene | scratch roots, janitor, checkout release, backups | `scratch` `janitor` `worktree_release` `recovery` | inferred | docstring; document (OVERVIEW appendix F) |
 | A11 | Repository tooling | the agenttalk repository's own developer gate | `dev_gate` `dev_gate_experiment` `dev_gate_trial` | inferred | docstring |
-| A12 | Shared pure rules | rules that two or more areas use and that must not live in one of them | `wrapper.usage_park` | inferred | docstring, observed (bus, supervisor and attention use it) |
+| A12 | Shared pure rules | rules that two or more areas use and that must not live in one of them | `wrapper.usage_park` `barrier_advice` | inferred | docstring, observed (bus, supervisor and attention use `wrapper.usage_park`; cli, doctor and lanes use `barrier_advice`) |
 
 Files that are not Python modules and belong to no area pattern: `skills/` (bundled skill text), `web_static/` (console
 pages), `knowledge_packs/` (lesson packs). `__init__` in the A6 row is the root package `agenttalk` itself (it holds only `__version__`); it sits with the entry point
@@ -119,7 +119,7 @@ from one at the top of the file; this version does not record that. "Lines" are 
 Rows 4 and 10 are one import seen by two rules. In the first trial a reviewer would have acted on 7 of its 21 breaches,
 not on 4, and was unsure on 10; those judgements are in the trial's files, not repeated here.
 
-Modules that no area names: none (checked against the 132 modules in this tree). Rows `observed` cannot become `confirmed`
+Modules that no area names: none (checked against the 133 modules in this tree). Rows `observed` cannot become `confirmed`
 without a written reason.
 
 ## Reader note

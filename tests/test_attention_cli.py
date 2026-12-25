@@ -882,9 +882,10 @@ def _write_effective_launch_bound_ephemeral_hold(
         lane_mod.save_lanes(s, {
             "schema_version": lane_mod.SCHEMA_VERSION,
             "lanes": {
-                "review-lane": {
+                "review-lane": {  # an old record: no lane_id, and its branch is lane/<lane> as always (#1206)
                     "status": lane_mod.STATUS_ACTIVE,
                     "worktree_path": workspace,
+                    "worktree_branch": "lane/review-lane",
                 },
             },
         })

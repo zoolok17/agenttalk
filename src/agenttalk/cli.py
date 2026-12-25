@@ -30,6 +30,7 @@ from pathlib import Path
 
 from agenttalk import __version__
 from agenttalk import printed_commands as pc
+from agenttalk import barrier_advice
 from agenttalk import git_index_safety as index_safety
 from agenttalk import avatars as avatar_mod
 from agenttalk import health as health_schema
@@ -1689,6 +1690,15 @@ def _held_back(details: dict, components: dict) -> list[dict]:
     return rows
 
 
+def _files_that_stop_an_epoch_check(store: Store) -> list[str] | None:
+    """Unreadable files and refused reset markers: what makes `check --epoch` stop (#1298). None: could not look."""
+    try:
+        history, markers = store._epoch_history_and_invalid_barriers()
+    except Exception:  # noqa: BLE001 — the report never changes what the command does
+        return None
+    return [Path(path).name for path in [*(failure[0] for failure in history.raw_scan[1]), *markers]]
+
+
 def _run_compaction(store: Store, cfg: dict, *, keep_count: int,
                     keep_age_days: float, dry_run: bool,
                     now: datetime | None = None) -> dict:
@@ -1716,9 +1726,12 @@ def _run_compaction(store: Store, cfg: dict, *, keep_count: int,
     _, records = store.archive_messages_batched(floor_fn, dry_run=dry_run, exclude=exclude_unreadable)
     keep_floor, capped_by, components = last["floor"], last["capped_by"], last["components"]
     files = components.pop("_failed_files", [])
+    stops = _files_that_stop_an_epoch_check(store)
+    files = sorted(set(files) | set(stops or []))
+    unchecked = "the reset markers could not be checked; run agenttalk doctor." if stops is None else ""
     reason = (f"{len(files)} unreadable or invalid message file(s): "
-              f"{', '.join(pc.line(name) for name in files[:5])}. Run agenttalk doctor, then "
-              "agenttalk prune --invalid --dry-run, then agenttalk prune --invalid.") if files else ""
+              f"{', '.join(pc.line(name) for name in files[:5])}.\n"
+              f"{barrier_advice.damaged_barrier_steps()}\n{unchecked}").rstrip() if files else unchecked  # #1298
     if deferred:
         noun = "conversation" if len(deferred) == 1 else "conversations"
         reason = (f"kept {len(deferred)} {noun} because agenttalk could not read every message. "
@@ -1731,7 +1744,7 @@ def _run_compaction(store: Store, cfg: dict, *, keep_count: int,
             "archived": len(records),
         })
     try:
-        held = _held_back(details, components)
+        held = [] if files or unchecked else _held_back(details, components)  # #1298: its lines say "nothing to do"
     except Exception:  # noqa: BLE001 — the report never changes what the command did
         held = []
     return {"dry_run": dry_run, "keep_floor": keep_floor, "capped_by": capped_by,
@@ -1782,7 +1795,8 @@ def _maybe_auto_compact(store: Store, *, now_epoch: float) -> None:
                 os.utime(stamp_path)
             except OSError:
                 sys.stderr.write("agenttalk: could not set the automatic cleanup wait; it may retry immediately.\n")
-            sys.stderr.write(f"agenttalk: auto-compacted {len(res['archived'])} message(s); {res['reason']}\n")
+            why = res['reason'].replace("\n", " ")  # an automatic warning is one line
+            sys.stderr.write(f"agenttalk: auto-compacted {len(res['archived'])} message(s); {why}\n")
         elif res["archived"]:
             sys.stderr.write(
                 f"agenttalk: auto-compacted {len(res['archived'])} message(s) "
@@ -3088,11 +3102,6 @@ def cmd_check(args: argparse.Namespace) -> int:
     """
     store = _get_store(args)
     rid = args.to_request
-    advice = ("Run agenttalk doctor and agenttalk prune --invalid --dry-run. "
-              "Repair the file or restore it to messages/ from quarantine; no new barrier is needed. "
-              "If it cannot be repaired, run agenttalk barrier bump --from <agent>, then agenttalk prune --invalid "
-              "before acting; re-ask old requests under the new barrier. "
-              "If another program holds the file open, close it before pruning.")
     failure_advice = "Check the reported error and, if needed, the config or signing key file; run agenttalk doctor."
     try:
         config = store.load_config()
@@ -3120,6 +3129,7 @@ def cmd_check(args: argparse.Namespace) -> int:
     failures = getattr(messages, "raw_scan", ((), ()))[1]
     unreadable = [str(path) for path, _, _ in failures] + invalid_barriers
     if unreadable:
+        advice = barrier_advice.damaged_barrier_steps()
         print(json.dumps({"request_id": rid, "state": "unreadable", "rescind": None, "files": unreadable,
                           "advice": advice}) if args.json else
               "unreadable history: " + ", ".join(pc.line(path) for path in unreadable) + "\n" + advice)
@@ -7385,6 +7395,8 @@ def _lane_checkpoint_publication(store, lane_id: str, pending: dict, artifact: P
         lane_mod.require_row_identity(lane_id, lane)  # #834: no marker in a damaged row, so its final stays unusable
         if _lane_publication_marker_complete(lane, rebound, artifact):
             return
+        with contextlib.suppress(OSError):  # a place that cannot be checked stays noted; the delivery completes
+            _lane_saved_quarantine_place(lane)
         lane["publish_pending"] = False
         lane["delivery_artifact"] = str(artifact)
         lane["published_at"] = _iso_now()
@@ -7624,8 +7636,10 @@ def _lane_rebind_pending_delivery(
 
 
 def _lane_rollback_pending_delivery(
-        store, lane_id: str, pending: dict, data: dict) -> tuple[str, list[str]]:
-    """Restore the active lane, or retain a recoverable HOLD, under the config lock."""
+        store, lane_id: str, pending: dict, data: dict, quarantined: str | None) -> tuple[str, list[str]]:
+    """Restore the active lane, or retain a recoverable HOLD, under the config lock. The restored lane is its snapshot,
+    plus a `delivery_recovery` record when a final was `quarantined` (#1151). That record changes the lane's
+    fingerprint, so another delivery that waited across the abort is refused once, as after `lane recover`."""
     lane_snapshot = pending.get("lane_snapshot")
     if not isinstance(lane_snapshot, dict) or lane_snapshot.get("status") != lane_mod.STATUS_ACTIVE:
         raise lane_mod.LaneError("pending delivery cannot restore its active lane snapshot")
@@ -7656,7 +7670,15 @@ def _lane_rollback_pending_delivery(
         latest["terminal_hold"] = hold
         lane_mod.save_lanes(store, data)
         return "held", conflicts
-    data["lanes"][lane_id] = dict(lane_snapshot)
+    restored = dict(lane_snapshot)
+    if quarantined is not None:
+        restored["delivery_recovery"] = {
+            "at": _iso_now(),
+            "reason": "lane deliver was undone at the delivery boundary",
+            "transaction_id": pending.get("transaction_id"),
+            "quarantined_final": quarantined,
+        }
+    data["lanes"][lane_id] = restored
     lane_mod.save_lanes(store, data)
     return "restored", []
 
@@ -7678,11 +7700,18 @@ def _lane_abort_terminal_binding(
         snapshot = pending.get("lane_snapshot")
         if not isinstance(snapshot, dict) or snapshot.get("status") != lane_mod.STATUS_ACTIVE:
             raise lane_mod.LaneError("pending delivery cannot restore its active lane snapshot")
-        if artifact is not None and artifact.exists():
-            _lane_quarantine_rejected_final(store, artifact)
-        rollback, conflicts = _lane_rollback_pending_delivery(store, lane_id, pending, data)
+        if artifact is not None and _lane_file_present(artifact):
+            quarantined = _lane_quarantine_noted_final(store, data, latest, artifact)
+        else:  # an earlier try may have moved it, and then stopped or waited for an overlapping lane
+            quarantined = _lane_saved_quarantine_place(latest)
+        rollback, conflicts = _lane_rollback_pending_delivery(store, lane_id, pending, data, quarantined)
         if rollback == "bound":
             raise lane_mod.LaneError("lane terminal binding changed before the stale transaction could be rolled back")
+    if quarantined is not None:
+        sys.stderr.write(
+            f"agenttalk lane deliver: the rejected delivery file was set aside at {pc.line(quarantined)}; "
+            "`agenttalk lane status --json` shows this place too.\n"
+        )
     if rollback == "restored":
         _lane_remove_prepared(store, pending)
     return conflicts
@@ -7746,6 +7775,8 @@ def _lane_recovery_diagnosis(store, lane: dict) -> tuple[str, str]:
         return "terminal_hold", str(hold.get("detail") or "terminal recovery is held")
     try:
         final = lane_mod.existing_committed_delivery_artifact(store, pending)
+    except lane_mod.ArtifactUnavailable as exc:
+        return "final_unknown", str(exc)
     except lane_mod.LaneError as exc:
         try:
             committed = lane_mod.delivery_transaction_final_path(store, pending)
@@ -7821,7 +7852,8 @@ def _lane_recovery_final_candidate(store, lane_id: str, lane: dict,
     return candidate
 
 
-def _lane_quarantine_rejected_final(store, final: Path) -> Path:
+def _lane_quarantine_destination(store, final: Path) -> Path:
+    """Choose, without moving anything, the new private place for a rejected final."""
     if (lane_mod.canonical_host_path(final.parent)
             != lane_mod.canonical_host_path(lane_mod.deliveries_dir(store))):
         raise lane_mod.LaneError(
@@ -7831,14 +7863,49 @@ def _lane_quarantine_rejected_final(store, final: Path) -> Path:
     quarantine.mkdir(parents=True, exist_ok=True)
     # A short name of fixed length, so the move fits wherever the record itself fits on
     # Windows without long paths (#587). The record's content names its lane and transaction.
-    destination = quarantine / f"{secrets.token_hex(8)}.rejected"
+    return quarantine / f"{secrets.token_hex(8)}.rejected"
+
+
+def _lane_quarantine_rejected_final(store, final: Path, destination: Path | None = None) -> Path:
+    if destination is None:
+        destination = _lane_quarantine_destination(store, final)
     lane_mod.remove_private_names(final)
     os.replace(final, destination)
     return destination
 
 
+def _lane_quarantine_noted_final(store, data: dict, lane: dict, final: Path) -> str:
+    """Move a rejected final aside and return its new place, which is saved in the row before the file moves (#1111):
+    a failed save or a crash after the move cannot lose it. The next try reads it from the row, or plans a new place
+    if the file never moved."""
+    destination = _lane_quarantine_destination(store, final)
+    lane["recovery_quarantined_final"] = str(destination)
+    lane_mod.save_lanes(store, data)
+    _lane_quarantine_rejected_final(store, final, destination)
+    return str(destination)
+
+
+def _lane_saved_quarantine_place(lane: dict) -> str | None:
+    """The noted place of a final set aside, if a file is there. A planned place whose move never happened is empty: it
+    is dropped from the row. Raises OSError, and changes nothing, when the place cannot be checked."""
+    place = lane.get("recovery_quarantined_final")
+    if place is not None and not _lane_file_present(Path(str(place))):
+        del lane["recovery_quarantined_final"]
+        return None
+    return None if place is None else str(place)
+
+
+def _lane_file_present(path: Path) -> bool:
+    """Only a definite "not there" is False; a place that cannot be checked raises."""
+    try:
+        return _lane_entry_present(path)
+    except NotADirectoryError:
+        return False
+
+
 def _lane_recover_delivery(
-        store, lane_id: str, *, reason: str) -> tuple[str, list[str]]:
+        store, lane_id: str, *, reason: str) -> tuple[str, list[str], str | None]:
+    """The outcome, the conflicting lanes and, when the rejected final was not found, where it was sought."""
     with store._config_lock():
         data = lane_mod.load_lanes(store)
         lane = (data.get("lanes") or {}).get(lane_id)
@@ -7859,10 +7926,12 @@ def _lane_recover_delivery(
     if pending_copy is not None and _lane_transaction_matches(observed, pending_copy):
         try:
             final = lane_mod.existing_committed_delivery_artifact(store, pending_copy)
+        except lane_mod.ArtifactUnavailable:
+            raise
         except lane_mod.LaneError:
             final = None
         if final is not None:
-            return "committed", []
+            return "committed", [], None
     restored = _lane_recovery_active_snapshot(observed)
     with store._config_lock():
         data = lane_mod.load_lanes(store)
@@ -7877,8 +7946,15 @@ def _lane_recover_delivery(
             raise lane_mod.LaneError(
                 f"lane changed while preparing recovery; retry{suffix}"
             )
-        if final_candidate is not None and final_candidate.exists():
-            quarantined_final = _lane_quarantine_rejected_final(store, final_candidate)
+        if final_candidate is not None and _lane_file_present(final_candidate):
+            quarantined_final = _lane_quarantine_noted_final(store, data, current, final_candidate)
+        # A saved place can be a plan whose move failed: it counts only when the file is there.
+        quarantine_record = quarantined_final or observed.get("recovery_quarantined_final")
+        missing = None
+        if quarantine_record is not None and not _lane_file_present(Path(str(quarantine_record))):
+            missing = (f"it is neither at its old place ({pc.line(str(final_candidate or 'unknown'))}) "
+                       f"nor at the planned quarantine place ({pc.line(str(quarantine_record))})")
+            quarantine_record = None
         conflicts = lane_mod.reservation_conflicts(data, restored, exclude=lane_id)
         if conflicts:
             hold = {
@@ -7888,26 +7964,23 @@ def _lane_recover_delivery(
                 "held_at": _iso_now(),
             }
             current["terminal_hold"] = hold
-            if quarantined_final is not None:
-                current["recovery_quarantined_final"] = str(quarantined_final)
             marker = current.get("publish_pending")
             if isinstance(marker, dict):
                 marker = dict(marker)
                 marker["terminal_hold"] = hold
                 current["publish_pending"] = marker
             lane_mod.save_lanes(store, data)
-            return "held", conflicts
+            return "held", conflicts, missing
         restored["delivery_recovery"] = {
             "at": _iso_now(),
             "reason": reason,
             "transaction_id": observed.get("delivery_transaction_id"),
         }
-        quarantine_record = quarantined_final or observed.get("recovery_quarantined_final")
         if quarantine_record is not None:
             restored["delivery_recovery"]["quarantined_final"] = str(quarantine_record)
         data["lanes"][lane_id] = restored
         lane_mod.save_lanes(store, data)
-    return "restored", []
+    return "restored", [], missing
 
 
 def _lane_finalize_delivery(store, lane_id: str) -> tuple[Path, bool, str]:
@@ -8737,12 +8810,17 @@ def _cmd_lane(args: argparse.Namespace) -> int:
             with store._exclusive_lock(
                     _lane_transaction_lock_path(store, lane_id),
                     what=f"lane {lane_id} delivery transaction lock"):
-                outcome, conflicts = _lane_recover_delivery(
+                outcome, conflicts, missing = _lane_recover_delivery(
                     store, lane_id, reason=args.reason,
                 )
         except (OSError, TimeoutError, lane_mod.LaneError) as exc:
             sys.stderr.write(f"agenttalk lane recover: {exc}\n")
             return 2
+        if missing is not None:
+            sys.stderr.write(
+                f"agenttalk lane recover: the rejected delivery file of lane {lane_id} was not found: {missing}. "
+                "Somebody may have moved or deleted it.\n"
+            )
         if outcome == "committed":
             if _lane_committed_delivery_unlocatable(store, lane_id):
                 sys.stderr.write(
@@ -8764,7 +8842,8 @@ def _cmd_lane(args: argparse.Namespace) -> int:
             )
             return 3
         print(
-            f"recovered lane {lane_id} to ACTIVE for fresh evaluation; "
+            f"recovered lane {lane_id} to ACTIVE for fresh evaluation"
+            f"{', but its rejected delivery file was not found' if missing is not None else ''}; "
             "orphaned prepared evidence remains nonconsumable"
         )
         return 0
@@ -9084,10 +9163,7 @@ def _cmd_lane(args: argparse.Namespace) -> int:
         return 0
 
     if action == "gc":
-        try:
-            data = lane_mod.load_lanes(store)
-        except lane_mod.LaneError:
-            data = {"lanes": {}}
+        data = lane_mod.load_lanes(store)
         lane_records = {k: v for k, v in (data.get("lanes") or {}).items() if isinstance(v, dict)}
         registered = _worktree_records(store.root)  # None: Git could not say which worktrees are registered
         regs_by_branch: dict[str, list[dict]] = {}
@@ -9126,7 +9202,9 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                     lane_records = {k: v for k, v in (lane_mod.load_lanes(store).get("lanes") or {}).items()
                                     if isinstance(v, dict)}
                 except lane_mod.LaneError:
-                    lane_records = {}
+                    if items:
+                        sys.stderr.write(f"agenttalk lane gc: earlier results before stopping: {json.dumps(items)}\n")
+                    raise
             else:
                 in_use = lane_occupancy.peek(store, lane_id)  # a look only: it creates nothing
             lane = lane_records.get(lane_id)
@@ -9193,7 +9271,11 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                 seen = lane if isinstance(lane, dict) else None
                 try:  # every lane writer takes this lock: held until the next lane, it fences look and removals
                     claims.enter_context(store._config_lock())
-                    changed = _lane_changed(store, lane_id, seen)
+                    changed = (lane_mod.load_lanes(store).get("lanes") or {}).get(lane_id) != seen
+                except lane_mod.LaneError:
+                    if items:
+                        sys.stderr.write(f"agenttalk lane gc: earlier results before stopping: {json.dumps(items)}\n")
+                    raise
                 except OSError:
                     changed = True
                 if changed:
