@@ -92,11 +92,9 @@ cross-reviewed via `/agenttalk.handoff`.
    # $body holds the message text
    [System.IO.File]::WriteAllText($BODYFILE, $body, [System.Text.UTF8Encoding]::new($false))
    ```
-   Do **not** pipe the body into `--file -`. When standard input uses the Windows code page
-   (such as cp1252, the usual case on Windows), piped text is read in that code page, not
-   UTF-8, so accented letters, an em dash or Japanese text come out garbled and nothing warns
-   you. A UTF-8 standard input is exact, but a file given by path is read as UTF-8 on every
-   setup.
+   Do **not** pipe non-UTF-8 text into `--file -`: piped input is read as UTF-8 and
+   invalid UTF-8 is refused. Windows PowerShell 5.1 may replace characters with "?" before
+   agenttalk sees them; a UTF-8 file passed by path is the safest choice for non-ASCII text.
    For point-to-point, send:
    ```powershell
    $TARGET = "<agent-name-or-$PEER>"
