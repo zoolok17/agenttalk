@@ -695,7 +695,8 @@ def _refused_write_facts(refused: object) -> dict | None:
 def stuck_questions(ledger: dict) -> list[dict]:
     """#1314: the questions an agent is stopped at: blocked, and never ended."""
     return [{"agent": row["key"]["responder"], "request_id": row["key"]["correlation_id"],
-             "requester": row["key"]["requester"], "reason": str(row.get("blocked_reason"))}
+             "requester": row["key"]["requester"], "reason": str(row.get("blocked_reason")),
+             "inbound_id": row["key"]["inbound_id"]}    # the question's own message: one per question, never changed
             for row in ledger["obligations"].values()
             if isinstance(row, dict) and row.get("state") == "blocked" and not row.get("terminal_state")]
 

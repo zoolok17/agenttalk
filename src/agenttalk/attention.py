@@ -768,11 +768,13 @@ def config_blocked_items(holds: list[dict]) -> list[dict]:
 
 
 def stuck_question_items(rows: list[dict]) -> list[dict]:
-    """#1314: each row: {agent, request_id, requester, reason}. One card per question while it stays blocked."""
+    """#1314: each row: {agent, request_id, requester, inbound_id, reason}. One card per blocked question; a
+    number that is used again is another question, so a postponed card never hides it."""
     out = []
     for row in rows:
         ag, rid, asker, reason = (str(row.get(k)) for k in ("agent", "request_id", "requester", "reason"))
-        it = _mk_item(SOURCE_STUCK_QUESTION, item_id(SOURCE_STUCK_QUESTION, ag, rid),
+        asked = str(row.get("inbound_id"))
+        it = _mk_item(SOURCE_STUCK_QUESTION, item_id(SOURCE_STUCK_QUESTION, ag, rid, asked),
                       title=f"{ag} is stopped at question {rid} from {asker}",
                       ident_content={"agent": ag, "request_id": rid, "reason": reason},
                       human_can_unblock_now=True,
@@ -781,7 +783,7 @@ def stuck_question_items(rows: list[dict]) -> list[dict]:
                               "recommendation": f"Reason: {pc.line(reason)}. Put that right and start {ag} "
                                                 f"again, or {asker} withdraws the question."},
                       source_refs=[{"kind": "stuck_question", "agent": ag, "request_id": rid}])
-        it["dedupe_key"] = dedupe_key(SOURCE_STUCK_QUESTION, identity=f"{ag}:{rid}")
+        it["dedupe_key"] = dedupe_key(SOURCE_STUCK_QUESTION, identity=f"{ag}:{rid}:{asked}")
         out.append(it)
     return out
 

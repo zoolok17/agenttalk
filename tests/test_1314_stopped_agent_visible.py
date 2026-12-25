@@ -3,9 +3,9 @@ import json
 
 import pytest
 
-from agenttalk import cli, web
+from agenttalk import attention as A, cli, web
 from agenttalk.wrapper import obligations
-from test_1310_blocked_answer import Seat, block, block_for_good, run_cli, start_again
+from test_1310_blocked_answer import Seat, block, block_for_good, half_saved, refuse_listing, run_cli, start_again
 
 
 @pytest.fixture
@@ -144,7 +144,7 @@ def test_a_store_without_a_ledger_has_no_card(tmp_path, monkeypatch, capsys):
 
 def test_only_a_blocked_question_that_never_ended_is_stuck():
     def row(state, terminal=None):
-        key = {"responder": "beta", "correlation_id": state, "requester": "alpha"}
+        key = {"responder": "beta", "correlation_id": state, "requester": "alpha", "inbound_id": f"m-{state}"}
         return {"key": key, "state": state, "terminal_state": terminal, "blocked_reason": "why"}
 
     rows = [row("open"), row("finalized", "satisfied"), row("delivery_failed"), row("blocked", "superseded"),
@@ -152,4 +152,77 @@ def test_only_a_blocked_question_that_never_ended_is_stuck():
 
     stuck = obligations.stuck_questions({"obligations": dict(enumerate(rows))})
 
-    assert stuck == [{"agent": "beta", "request_id": "blocked", "requester": "alpha", "reason": "why"}]
+    assert stuck == [{"agent": "beta", "request_id": "blocked", "requester": "alpha", "inbound_id": "m-blocked",
+                      "reason": "why"}]
+
+
+def postpone(seat, capsys) -> str:
+    """The lead postpones the one card; nothing needs attention afterwards."""
+    item = cards(seat)[0]["item_id"]
+    assert run_cli(seat.root, ["attention", "defer", "--item", item, "--until", "2999-01-01T00:00:00Z",
+                               "--reason", "later", "--from", "lead"]) == 0
+    assert "nothing needs the operator" in output(seat, capsys, "attention")
+    return item
+
+
+def stopped_cards_on_the_dashboard(seat) -> list[str]:
+    wire = web.build_attention(web.RootDescriptor(seat.store, "team"))["items"]
+    return [item["title"] for item in wire if item["source_label"] == "STOPPED"]
+
+
+@pytest.mark.parametrize("asker", ["alpha", "lead"], ids=["same-asker", "another-asker"])
+def test_a_postponed_card_does_not_hide_a_new_question_under_the_same_number(seat, capsys, asker):
+    block(seat)
+    postpone(seat, capsys)
+    assert run_cli(seat.root, seat.argv) == 0    # the first question gets its answer
+    seat.start()
+    assert cards(seat) == []
+
+    seat.store.send(sender=asker, recipient="beta", kind="question", body="Report again?",
+                    meta={"request_id": "q-1"})
+    seat.start(lambda seat: (half_saved(seat), refuse_listing(seat, seat.store.dir / "quarantine")))
+    seat.patch.undo()
+
+    stopped = f"beta is stopped at question q-1 from {asker}"
+    assert gate_status(seat, capsys)["open_obligations"] == 1
+    assert stopped in output(seat, capsys, "attention")
+    assert stopped in " ".join(output(seat, capsys, "overview").split())
+    assert stopped_cards_on_the_dashboard(seat) == [stopped]
+
+
+def test_a_postponed_card_stays_postponed_for_the_same_question_over_new_starts(seat, capsys):
+    block_for_good(seat)
+    seat.patch.undo()
+    item = postpone(seat, capsys)
+    seat.patch.setattr(obligations, "_process_liveness", lambda pid: obligations.PROC_DEAD)
+    seat.patch.setattr(obligations, "MAX_OPERATION_INFRA_ATTEMPTS", 2)
+    refuse_listing(seat, seat.store.dir / "quarantine")    # the obstacle is still there
+
+    seat.start()    # a new program start looks again, tries again, and blocks the same question again
+    seat.start()
+    seat.patch.undo()
+
+    assert [card["item_id"] for card in cards(seat)] == [item]
+    assert "nothing needs the operator" in output(seat, capsys, "attention")
+    assert stopped_cards_on_the_dashboard(seat) == []
+    assert gate_status(seat, capsys)["open_obligations"] == 1
+
+
+def test_a_postponed_card_shows_again_when_the_same_question_has_another_reason(seat, capsys):
+    block(seat)
+    postpone(seat, capsys)
+    path = seat.store.state_dir / "owed-action" / "ledger.json"
+    ledger = json.loads(path.read_text(encoding="utf-8"))
+    next(iter(ledger["obligations"].values()))["blocked_reason"] = "something else is wrong"
+    path.write_text(json.dumps(ledger), encoding="utf-8")
+
+    assert "something else is wrong" in output(seat, capsys, "attention")
+
+
+def test_two_stuck_questions_under_one_number_are_two_cards():
+    rows = [{"agent": "beta", "request_id": "q-1", "requester": asker, "inbound_id": message, "reason": "why"}
+            for asker, message in (("alpha", "m-1"), ("lead", "m-2"))]
+
+    items = A.stuck_question_items(rows)
+
+    assert len({item["item_id"] for item in items}) == len({item["dedupe_key"] for item in items}) == 2
