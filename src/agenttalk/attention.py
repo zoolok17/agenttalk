@@ -72,12 +72,14 @@ SOURCE_LEAD_UNARMED = "lead_unarmed"
 SOURCE_CAPACITY = "capacity"
 SOURCE_COORDINATION_STALL = "coordination_stall"
 SOURCE_ERROR = "source_error"
+SOURCE_STUCK_QUESTION = "stuck_question"
 
 # rank weight per source (higher = more urgent to a human)
 _SOURCE_WEIGHT = {
     SOURCE_NEEDS_OPERATOR: 100,
     SOURCE_PROCESS_TREE_HOLD: 95,
     SOURCE_CONFIG_BLOCKED: 90,
+    SOURCE_STUCK_QUESTION: 90,
     SOURCE_COORDINATION_STALL: 85,
     SOURCE_USAGE_LIMIT_PARK: 82,
     SOURCE_DEAD_LETTER: 80,
@@ -768,6 +770,33 @@ def config_blocked_items(holds: list[dict]) -> list[dict]:
     return out
 
 
+def stuck_question_items(rows: list[dict]) -> list[dict]:
+    """#1314: each row: {agent, request_id, requester, inbound_id, reason}. One card per blocked question; a
+    number that is used again is another question, so a postponed card never hides it."""
+    out = []
+    for row in rows:
+        ag, rid, asker, reason = (str(row.get(k)) for k in ("agent", "request_id", "requester", "reason"))
+        asked = str(row.get("inbound_id"))
+        # #1329: after a failed publishing no start clears the question; only a new one does.
+        do = f"Put that right and start {ag} again, or {asker} withdraws the question."
+        if reason.startswith("operation_infra exhaustion"):
+            reset = pc.cmd("agenttalk commit-gate --for {a} reset --from <lead> --reason <why>", a=ag)
+            do = (f"If {ag}'s compliance breaker is still tripped, first run {reset}. "
+                  f"{asker} withdraws the question and asks it again under a new request id.")
+        it = _mk_item(SOURCE_STUCK_QUESTION, item_id(SOURCE_STUCK_QUESTION, ag, rid, asked),
+                      title=f"{ag} is stopped at question {rid} from {asker}",
+                      ident_content={"agent": ag, "request_id": rid, "reason": reason},
+                      human_can_unblock_now=True,
+                      fields={"why_it_matters": reason, "priority": "high", "risk_severity": "high",
+                              "age_unknown": True,
+                              "recommendation": f"Reason: {pc.line(reason)}." if row.get("answered") else
+                                                f"Reason: {pc.line(reason)}. {do}"},
+                      source_refs=[{"kind": "stuck_question", "agent": ag, "request_id": rid}])
+        it["dedupe_key"] = dedupe_key(SOURCE_STUCK_QUESTION, identity=f"{ag}:{rid}:{asked}")
+        out.append(it)
+    return out
+
+
 def usage_limit_park_items(views: list[dict]) -> list[dict]:
     """Each view: {agent, state, window, reset_epoch, wake_epoch, message_id, age_seconds}
     (``usage_park.park_view`` plus the agent). A seat parked on a provider usage limit is
@@ -808,7 +837,8 @@ def _usage_limit_park_item(v: dict) -> dict:
     item_age = max(0.0, time.time() - parked_at_epoch) if parked_at_epoch is not None \
         else float(v.get("age_seconds") or 0)
     if kind != usage_park.KIND_USAGE_LIMIT:
-        cause = ("its AI provider looks overloaded" if kind == usage_park.KIND_OVERLOADED
+        cause = ("its AI provider refused the sign-in (sign in again)" if kind == usage_park.KIND_SIGN_IN
+                 else "its AI provider looks overloaded" if kind == usage_park.KIND_OVERLOADED
                  else "its provider returned an error that looks like a usage limit but could not be confirmed")
         if stale:
             why = (f"{ag} is waiting because {cause}, and its wrapper has not refreshed that status "

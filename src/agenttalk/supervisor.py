@@ -2051,6 +2051,8 @@ def restart_request_progress(
 def _usage_limit_park_row(view: object, *, consulted: bool = True) -> dict:
     """The closed, number-and-word-only row the supervisor report carries for a seat parked
     on a provider usage limit. Absent park -> ``{"present": False}``."""
+    from agenttalk.wrapper import usage_park
+
     if not isinstance(view, dict) or not view.get("present"):
         return {"present": False}
     return {
@@ -2061,7 +2063,7 @@ def _usage_limit_park_row(view: object, *, consulted: bool = True) -> dict:
         "wake_epoch": view.get("wake_epoch") if isinstance(view.get("wake_epoch"), int) else None,
         # Additive, closed: the kind (an older view has none and reads as a usage limit) and the
         # park's own saved next try (a number or null).
-        "kind": view.get("kind") if view.get("kind") in ("usage_limit", "overloaded", "throttled") else "usage_limit",
+        "kind": view.get("kind") if view.get("kind") in usage_park.PARK_KINDS else "usage_limit",
         "next_try_epoch": view.get("next_try_epoch") if isinstance(view.get("next_try_epoch"), int)
         and not isinstance(view.get("next_try_epoch"), bool) else None,
         "supervisor_consulted": consulted,

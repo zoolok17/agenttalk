@@ -2610,6 +2610,7 @@ _ATTENTION_SOURCE_MAP: dict[str, tuple[str, str, str]] = {
     # A seat parked on a provider usage limit: alive and waiting, needs a person only when
     # no reset time is known or its wrapper stopped answering. Never a config block.
     _attention.SOURCE_USAGE_LIMIT_PARK: ("usage_limit_park", "PARKED", "med"),
+    _attention.SOURCE_STUCK_QUESTION: ("supervisor", "STOPPED", "high"),
     _attention.SOURCE_GATE_HOLD: ("gate", "GATE HOLD", "high"),
     _attention.SOURCE_CLOSE_HOLD: ("gate", "GATE HOLD", "high"),
     _attention.SOURCE_DEAD_LETTER: ("deadletter", "DEAD LETTER", "med"),
@@ -2863,6 +2864,12 @@ def _collect_web_attention_items(store: Store, roster: list[str],
         items += A.config_blocked_items(holds)
     except Exception as e:  # noqa: BLE001
         items.append(A.source_error_item("config_blocked", str(e)))
+    try:
+        from agenttalk.wrapper.obligations import read_stuck_questions
+
+        items += A.stuck_question_items(read_stuck_questions(store))
+    except Exception as e:  # noqa: BLE001
+        items.append(A.source_error_item("stuck_question", str(e)))
     try:
         now_epoch = time.time()
         views = []

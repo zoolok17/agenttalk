@@ -147,14 +147,14 @@ def cross_disk_message(team, monkeypatch):
     message = team.send(sender="lead", recipient="alice", kind="note", body="archive me")
     tail = finish(team)
     source = team.messages_dir / f"{message.id}.json"
-    rename = Path.rename
+    rename = os.rename
 
     def across_disks(src, dst):
         if src == source:
             raise OSError(errno.EXDEV, "different disks", src)
         return rename(src, dst)
 
-    monkeypatch.setattr(Path, "rename", across_disks)
+    monkeypatch.setattr(os, "rename", across_disks)
     return source, tail
 
 
@@ -173,7 +173,7 @@ def test_cross_disk_archive_preserves_message_and_time(team, cross_disk_message)
 def test_cross_disk_failure_keeps_only_original_and_retries(team, cross_disk_message, monkeypatch, capsys, failure):
     source, tail = cross_disk_message
     contents = source.read_bytes()
-    unlink = Path.unlink
+    unlink = os.unlink
 
     def refuse_delete(path, **kwargs):
         if path == source:
@@ -186,7 +186,7 @@ def test_cross_disk_failure_keeps_only_original_and_retries(team, cross_disk_mes
 
     with monkeypatch.context() as fault:
         if failure == "delete":
-            fault.setattr(Path, "unlink", refuse_delete)
+            fault.setattr(os, "unlink", refuse_delete)
         else:
             fault.setattr(shutil, "copy2", partial_copy)
         assert cli.main(["--root", str(team.root), "compact", "--keep-count", "0", "--keep-age-days", "0"]) == 2

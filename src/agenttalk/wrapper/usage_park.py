@@ -53,11 +53,13 @@ KIND_USAGE_LIMIT = "usage_limit"
 KIND_OVERLOADED = "overloaded"
 KIND_THROTTLED = "throttled"
 KIND_OUTAGE = "outage"
-COOLDOWN_KINDS = (KIND_OVERLOADED, KIND_THROTTLED, KIND_OUTAGE)
+KIND_SIGN_IN = "sign_in"
+COOLDOWN_KINDS = (KIND_OVERLOADED, KIND_THROTTLED, KIND_OUTAGE, KIND_SIGN_IN)
 PARK_KINDS = (KIND_USAGE_LIMIT,) + COOLDOWN_KINDS
 FACT_OVERLOADED = KIND_OVERLOADED
 FACT_THROTTLED = KIND_THROTTLED
 FACT_OUTAGE = KIND_OUTAGE
+FACT_SIGN_IN = KIND_SIGN_IN
 COOLDOWN_FACTS = COOLDOWN_KINDS
 
 # The cool-down: step ``n`` waits ``COOLDOWN_SECONDS[min(n, 2)]`` (15 minutes, 30, then 60 for
@@ -879,7 +881,8 @@ def park_text(view: dict | None) -> str | None:
     if kind in COOLDOWN_KINDS:
         # A cool-down is a wait for the provider, never "a usage limit" for an overload; the only time
         # shown is the park's own saved next try.
-        what = ("an unavailable AI provider" if kind == KIND_OUTAGE else
+        what = ("a new AI sign-in (sign in again)" if kind == KIND_SIGN_IN else
+                "an unavailable AI provider" if kind == KIND_OUTAGE else
                 "an overloaded AI provider" if kind == KIND_OVERLOADED else "a possible usage limit")
         verb = "waiting for" if kind == KIND_OVERLOADED else "waiting on"
         if view.get("state") == VIEW_STALE:
