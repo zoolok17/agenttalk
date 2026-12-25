@@ -1400,6 +1400,19 @@ Common cases:
   agenttalk from inside its sandbox.
 - Corrupt or invalid messages. Run `agenttalk prune --invalid --dry-run`, then
   `agenttalk prune --invalid` if the selection is correct.
+- Damaged cancellation history. A repeat, replacement, or later broadcast copy
+  may be refused if a newer message-shaped file cannot be parsed or might hide
+  a rescind. An answer is sent with a warning naming the affected files.
+  Inspect the named files and ask the sender before moving or repairing them.
+  Doctor also names valid rescinds missing a request ID; `prune --invalid` does
+  not move these valid files. In a signed store, editing the ID normally breaks
+  the signature and the invalid-file report lists it instead.
+  Known limits remain when both an older request and its rescind are unreadable
+  and a later request or broadcast copy is readable: an answer to that later
+  request or another broadcast copy can still go out. A pinned rescind that
+  cannot be read can also be missed if its opener was moved to dead letters.
+  A damaged file dated after a readable request may conservatively block a
+  repeat, replacement, or later copy even if unrelated to that request.
 - Supervisor disabled. Remove `.agenttalk/supervisor.kill` after you are ready
   for automation to mutate state again.
 

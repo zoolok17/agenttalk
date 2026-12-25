@@ -31,6 +31,7 @@ from test_1069_tagged_reask import _team
         ("task_broadcast", 15),
         ("review_broadcast", 15),
         ("replacement", 15),
+        ("replacement_older", 15),
         # A first untagged requeue takes no extra full read in this setup.
         ("requeue", 0),
     ],
@@ -38,6 +39,10 @@ from test_1069_tagged_reask import _team
 @pytest.mark.parametrize("wrapped", [False, True], ids=["fresh", "wrapped"])
 def test_message_file_reads_during_publication(tmp_path, monkeypatch, case, expected, wrapped):
     store = _team(tmp_path)
+    if case == "replacement_older":
+        for index in range(5):
+            damaged = store.send(sender="lead", recipient="alpha", body=f"damaged {index}")
+            (store.messages_dir / f"{damaged.id}.json").write_text("{broken", encoding="utf-8")
     task = store.send(
         sender="lead",
         recipient="alpha",
@@ -59,9 +64,10 @@ def test_message_file_reads_during_publication(tmp_path, monkeypatch, case, expe
     )
     for index in range(8):
         store.send(sender="lead", recipient="alpha", body=f"good {index}")
-    for index in range(5):
-        damaged = store.send(sender="lead", recipient="alpha", body=f"damaged {index}")
-        (store.messages_dir / f"{damaged.id}.json").write_text("{broken", encoding="utf-8")
+    if case != "replacement_older":
+        for index in range(5):
+            damaged = store.send(sender="lead", recipient="alpha", body=f"damaged {index}")
+            (store.messages_dir / f"{damaged.id}.json").write_text("{broken", encoding="utf-8")
     names = {path.name for path in store.messages_dir.glob("*.json")}
     assert len(names) == 15 and len(store.valid_messages()) == 10
     if case == "repair_order":
@@ -95,7 +101,7 @@ def test_message_file_reads_during_publication(tmp_path, monkeypatch, case, expe
     elif case in ("task_broadcast", "review_broadcast"):
         kind = "task" if case == "task_broadcast" else "review-request"
         meta["broadcast_id"] = "new-request"
-    elif case == "replacement":
+    elif case in ("replacement", "replacement_older"):
         kind = "task"
         meta.update(supersedes="old-task", work_item="item", stage="build")
     elif case == "requeue":
@@ -155,6 +161,15 @@ def test_message_file_reads_during_publication(tmp_path, monkeypatch, case, expe
         monkeypatch.setattr(pathlib._NormalAccessor, "open", staticmethod(watched_io_open))
     monkeypatch.setattr(builtins, "open", watched_builtin_open)
     monkeypatch.setattr(os, "open", watched_os_open)
+    #1136: a replacement after newer damaged files is refused (maintainers' rule)
+    if case == "replacement":
+        with pytest.raises(ValueError, match="prune --invalid") as refusal:
+            store.send(sender=sender, recipient=recipient, kind=kind, body="new", meta=meta, **extra)
+        assert {path.name for path in store.messages_dir.glob("*.json")} == names
+        for path in store.messages_dir.glob("*.json"):
+            if path.read_text(encoding="utf-8") == "{broken":
+                assert path.name in str(refusal.value)
+        return
     store.send(sender=sender, recipient=recipient, kind=kind, body="new", meta=meta, **extra)
     assert len(reads) == expected, (case, reads)
     if expected:

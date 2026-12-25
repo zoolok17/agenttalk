@@ -1686,14 +1686,71 @@ def _clean_relay_buckets(value: object) -> dict:
     return out
 
 
+def _unclassifiable_messages(rows) -> set[str]:
+    """Find schema-invalid rows without treating roster or signature failures as damage."""
+    damaged = set()
+    for message, path in rows:
+        try:
+            message.validate([])
+        except ValueError:
+            damaged.add(path.stem)
+    return damaged
+
+
 class _MessageReadSnapshot(list[Message]):
     """Validated messages and the names successfully read by the same scan."""
 
     def __init__(self, messages, names, failures, rows):
         super().__init__(messages)
-        unreadable = {path.stem for path, _, reason in failures if reason.startswith("cannot read file:")}
-        self.read_names = names - unreadable
+        unreadable = {path.stem for path, _, reason in failures if not reason.startswith("filename stem ")}
+        self.read_names = names - unreadable - _unclassifiable_messages(rows)
         self.raw_scan = (rows, failures)
+
+
+def _possible_rescind_files(history: _MessageReadSnapshot) -> tuple[list[str], set[str]]:
+    """Names whose contents cannot establish whether they cancelled a request."""
+    damaged = {path.stem for path, _, reason in history.raw_scan[1]
+               if not reason.startswith(("filename stem ", "cannot read file:")) and _ID_RE.fullmatch(path.stem)}
+    damaged.update(name for name in _unclassifiable_messages(history.raw_scan[0]) if _ID_RE.fullmatch(name))
+    idless = {message.id for message in history if message.kind == "rescind"
+              and not message.meta.get("request_id") and _ID_RE.fullmatch(message.id)}
+    return sorted(damaged | idless), idless
+
+
+def _uncertain_rescind_refusal(what: str, names: list[str], outcome: str, idless: set[str], *, answer=False) -> str:
+    if not idless.intersection(names):
+        return _unread_refusal(what, names, outcome, answer=answer)
+    named = ", ".join(f"{ident}.json" for ident in sorted(names)[-5:])
+    more = f" and {len(names) - 5} older" if len(names) > 5 else ""
+    return (f"Cannot check {what}; inspect these files in {DIRNAME}/messages: {named}{more}; {outcome}. "
+            "A valid rescind lacks a request id. Ask the sender and inspect the history before moving any file; "
+            "do not quarantine a valid message as invalid.")
+
+
+def _damaged_after_opener(history, rid, sender, *, opener_id=None, kind=None, broadcast_id=None):
+    requests = [m for m in history if m.kind in OPENER_KINDS and m.sender == sender
+                and m.meta.get("request_id") == rid]
+    if not rid or not requests:
+        return [], set()
+    matching = [m for m in requests if m.kind == kind
+                and (not broadcast_id or m.meta.get("broadcast_id") == broadcast_id)]
+    if matching:
+        requests = matching
+    first = opener_id or min(m.id for m in requests)
+    names, idless = _possible_rescind_files(history)
+    return [name for name in names if name[:22] > first[:22]], idless
+
+
+def _damaged_advice(names, idless, *, warning=False, broadcast=False):
+    files = ", ".join(f"{name}.json" for name in names)
+    idless_note = (
+        " A valid rescind without a request id must not be pruned as invalid." if idless.intersection(names) else ""
+    )
+    prefix = ("agenttalk: warning: " if warning else
+              "Cannot check cancellation history; copy not sent: " if broadcast else
+              "Cannot check cancellation history; nothing was published: ")
+    return (f"{prefix}inspect damaged message files {files}; run agenttalk prune --invalid."
+            f"{idless_note}")
 
 
 class CompactMoveError(OSError):
@@ -4304,6 +4361,10 @@ class Store:
                 "New work needs a new request id"
             )
 
+        damaged, idless = _damaged_after_opener(history, rid, sender, opener_id=first.id if first else None)
+        if first is not None and damaged:
+            raise ValueError(_damaged_advice(damaged, idless, broadcast=True))
+
     @staticmethod
     def _refuse_rescinded_task(
         history: list[Message], task: Message, before: set[str], broadcast_copy: bool = False,
@@ -4617,6 +4678,7 @@ class Store:
                 ) from None
             raise
         previous_pending = None
+        damaged_warning = None
         try:
             lock = contextlib.nullcontext() if _config_locked else self._send_lock(single_wait=_single_wait)
             with lock, self._message_publication_lock():
@@ -4735,6 +4797,18 @@ class Store:
                     self._refuse_unread(
                         history, opener_kind, recipient, sender, response_rid, refuse_cancelled, answer=True,
                         reply_to=meta.get("in_reply_to"))
+                    damaged, idless = _damaged_after_opener(history, response_rid, recipient)
+                    if damaged:
+                        damaged_warning = _damaged_advice(damaged, idless, warning=True)
+                elif meta.get("in_reply_to"):
+                    reply_history = self.valid_messages()
+                    anchor = next((m for m in reply_history if m.id == meta.get("in_reply_to")
+                                   and m.kind in OPENER_KINDS), None)
+                    if anchor is not None:
+                        damaged, idless = _damaged_after_opener(
+                            reply_history, anchor.meta.get("request_id"), anchor.sender)
+                        if damaged:
+                            damaged_warning = _damaged_advice(damaged, idless, warning=True)
                 rid = meta.get("request_id")
                 if _refuse_live_request and kind in work_tags.OPENERS and rid:
                     copies = [
@@ -4755,8 +4829,9 @@ class Store:
                             "vendor stamp; "
                             "nothing was published. Review it and resend by hand."
                         )
+                original_request = None
                 if "supersedes" in meta and kind in work_tags.OPENERS:
-                    work_tags.validate_replacement(
+                    original_request = work_tags.validate_replacement(
                         meta, sender, self.valid_messages(), (self.sole_lead(), self.operator_facing()),
                         kind=kind, recipient=recipient, body=body, subject=subject,
                     )
@@ -4804,6 +4879,17 @@ class Store:
                         if not isinstance(refusal, tagged_reask.TaggedReaskRefused):
                             # Before #1102 and #1104 a failed order write stopped this send: let it fail as itself.
                             self._reserve_message_publication_sequence(None, opener_history)
+                        if (isinstance(refusal, (tagged_reask.TaggedReaskRefused, work_tags.AmbiguousOpenersRefused))
+                                and not any(reason.startswith("cannot read file:")
+                                            for _, _, reason in opener_history.raw_scan[1])):
+                            target = meta.get("supersedes") or rid
+                            target_sender = original_request.sender if original_request is not None else sender
+                            damaged, idless = _damaged_after_opener(
+                                opener_history, target, target_sender,
+                                opener_id=original_request.id if original_request else None,
+                                kind=kind, broadcast_id=meta.get("broadcast_id"))
+                            if damaged:
+                                raise PreparedMessageRefused(_damaged_advice(damaged, idless)) from None
                         raise
                 elif kind in OPENER_KINDS:
                     self._refuse_rescinded_task(opener_history, msg, before, _broadcast_copy)
@@ -4813,6 +4899,15 @@ class Store:
                         lambda messages: self._refuse_rescinded_task(messages, msg, before, _broadcast_copy),
                         batch=meta.get("broadcast_id"),
                     )
+                if kind in OPENER_KINDS:
+                    target = meta.get("supersedes") or rid
+                    target_sender = original_request.sender if original_request is not None else sender
+                    damaged, idless = _damaged_after_opener(
+                        opener_history, target, target_sender,
+                        opener_id=original_request.id if original_request else None,
+                        kind=kind, broadcast_id=meta.get("broadcast_id"))
+                    if damaged:
+                        raise PreparedMessageRefused(_damaged_advice(damaged, idless))
                 if refreshed is None:
                     try:
                         refreshed = self._hook_snapshot(prelock, prelock_fingerprints, None)
@@ -4877,6 +4972,11 @@ class Store:
                 _unlink_if_same_file(pending, pending_identity)
             except OSError:
                 pass
+        if damaged_warning:
+            try:
+                _write_waiting_warning(damaged_warning)
+            except (OSError, ValueError):
+                pass  # Publication succeeded even if stderr is unavailable.
         request_id = (msg.meta or {}).get("request_id")
         if isinstance(request_id, str) and request_id and kind not in CONTROL_KINDS:
             # Observational cleanup only. The validated thread remains the

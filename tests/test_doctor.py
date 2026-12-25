@@ -1982,7 +1982,7 @@ def test_store_hygiene_states(tmp_path: Path) -> None:
     s.init(["alpha", "beta"])
     # clean
     c = doctor._check_store_hygiene(s)
-    assert c.status == "ok" and c.data == {"invalid": 0, "quarantined": 0}
+    assert c.status == "ok" and c.data == {"invalid": 0, "quarantined": 0, "idless_rescinds": []}
     # invalid present: warn, --dry-run named FIRST in the fix
     (tmp_path / ".agenttalk" / "messages" / "junk.json").write_text(
         "{not json", encoding="utf-8")
@@ -1994,7 +1994,7 @@ def test_store_hygiene_states(tmp_path: Path) -> None:
     s.quarantine_invalid()
     c = doctor._check_store_hygiene(s)
     assert c.status == "ok"
-    assert c.data == {"invalid": 0, "quarantined": 1}
+    assert c.data == {"invalid": 0, "quarantined": 1, "idless_rescinds": []}
     assert "recoverable" in c.details
     # NOTE: no doctor EXIT-CODE assertions on an unpinned host (the
     # 0.14.0 red-matrix CI lesson) - this test pins nothing because it
@@ -2019,7 +2019,7 @@ def test_store_hygiene_combined_invalid_and_quarantined(tmp_path: Path) -> None:
         "{also not json", encoding="utf-8")
     c = doctor._check_store_hygiene(s)
     assert c.status == "warn"                      # live invalid dominates
-    assert c.data == {"invalid": 1, "quarantined": 1}
+    assert c.data == {"invalid": 1, "quarantined": 1, "idless_rescinds": []}
     assert "already quarantined" in c.details      # both facts surfaced
     assert "--dry-run" in c.fix
 

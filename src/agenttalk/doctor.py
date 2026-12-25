@@ -2283,7 +2283,12 @@ def _check_store_hygiene(store: Store) -> Check:
     invalid_files = store._invalid_file_entries()
     invalid = len(invalid_files)
     quarantined = store.quarantined_count()
-    data = {"invalid": invalid, "quarantined": quarantined}
+    idless = [f"{message.id}.json" for message in store.valid_messages()
+              if message.kind == "rescind" and not message.meta.get("request_id")]
+    data = {"invalid": invalid, "quarantined": quarantined, "idless_rescinds": idless}
+    idless_details = (f"{len(idless)} rescind(s) without a request id: "
+                      + ", ".join(pc.line(name) for name in idless)) if idless else ""
+    idless_fix = "inspect the sender and history before moving a valid rescind; do not prune it as invalid"
     if invalid:
         details = f"{invalid} INVALID message file(s) in messages/"
         details += ": " + ", ".join(pc.line(path.name) for path, _, _ in invalid_files[:3])
@@ -2292,16 +2297,26 @@ def _check_store_hygiene(store: Store) -> Check:
         moved = signed_elsewhere(reason for _, _, reason in invalid_files)
         if moved:
             details += f"; {moved} of them were signed for another folder: {MOVED_HINT}"
+        if idless:
+            details += f"; {idless_details}"
+        fix = MOVED_FIX if moved else (
+            "inspect with `agenttalk prune --invalid --dry-run`, then "
+            "run it without --dry-run to quarantine (recoverable - "
+            "restore by moving the file back into messages/)")
+        if idless:
+            fix += f"; {idless_fix}"
         return Check(
             name="store_hygiene",
             status="warn",
             details=details,
-            fix=MOVED_FIX if moved else (
-                "inspect with `agenttalk prune --invalid --dry-run`, then "
-                "run it without --dry-run to quarantine (recoverable - "
-                "restore by moving the file back into messages/)"),
+            fix=fix,
             data=data,
         )
+    if idless:
+        details = idless_details
+        if quarantined:
+            details += f" (+{quarantined} already quarantined)"
+        return Check(name="store_hygiene", status="warn", details=details, fix=idless_fix, data=data)
     if quarantined:
         return Check(
             name="store_hygiene",
