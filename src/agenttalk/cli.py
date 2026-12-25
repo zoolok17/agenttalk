@@ -16284,11 +16284,17 @@ def _dead_letter_notifier(store, agent: str):
                          + ". To resend it deliberately when allowed, add --again --reason TEXT.")
             else:
                 # #1342: not set aside yet, so `dead-letter show` finds nothing. `recv` is refused for a managed lead.
+                # Only the file is sure: sync lists the newest unread messages, and either command reads from the
+                # read position as it is when the person runs it.
+                shown = pc.line((store.messages_dir / f"{mid}.json").relative_to(store.root).as_posix())
+                body += (f"To read exactly this message, open its file {shown} in the project folder (opening it "
+                         "moves nothing). Quicker, but it shows the first unread message, which can be another one "
+                         "by now: ")
                 if store.is_managed_lead_loop(str(ag)):
-                    body += "To see it listed: " + pc.cmd("agenttalk sync --for {a}", a=ag)
+                    body += pc.cmd("agenttalk sync --for {a}", a=ag)
                 else:
-                    body += ("To read it now (the first message shown; do not run the ack command it suggests, "
-                             "that would skip it): " + pc.cmd("agenttalk recv --for {a} --limit 1", a=ag))
+                    body += ("do not run the ack command it suggests, that would skip it: "
+                             + pc.cmd("agenttalk recv --for {a} --limit 1", a=ag))
                 body += ("  Do not send it again: repair what makes it fail, and if a later notice says "
                          "DEAD-LETTERED, follow that one.")
             store.send(sender=agent, recipient=target, kind="question",

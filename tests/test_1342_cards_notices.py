@@ -9,6 +9,7 @@ from agenttalk import cli
 from agenttalk.store import Store
 from agenttalk.wrapper import recv_api
 from agenttalk.wrapper.loop import CLASS_POISON, DriveOutcome
+from test_1342_first_three import failing_notice
 from test_dead_letter import _always, _runloop
 
 
@@ -129,3 +130,36 @@ def test_the_list_tip_can_be_copied(tmp_path, capsys, monkeypatch, liaison):
     argv = argv.replace("--reason ...", "--reason handled").split()
     assert _run(tmp_path, *argv) == 0
     assert store.list_dead_letters("beta")  # resolving keeps the message
+
+
+# part 5: the "repeatedly FAILING" notice names the message's own file, the sure way to read exactly that message
+
+
+def _named_file(tmp_path, body: str, message) -> str:
+    path = re.search(r"open its file (\S+) in the project folder", body)
+    assert path, body
+    assert path[1] == f".agenttalk/messages/{message.id}.json"
+    assert "the first unread message, which can be another one by now" in body
+    return (tmp_path / path[1]).read_text(encoding="utf-8")
+
+
+def test_a_managed_lead_with_a_backlog_can_still_read_the_failing_message(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(Store, "is_managed_lead_loop", lambda store, agent: agent == "beta")
+    monkeypatch.setattr(Store, "lead_loop_active_owner", lambda store, agent: {"owner_pid": 1, "lease_id": "x"})
+    store, message, body = failing_notice(tmp_path, disposed=False)
+    for n in range(10):  # sync lists only the ten newest unread messages, so the failing one drops out
+        store.send(sender="lead", recipient="beta", body=f"later {n}")
+    assert _run(tmp_path, *re.search(r"agenttalk (sync --for beta)", body)[1].split()) == 0
+    assert message.id not in capsys.readouterr().out
+
+    assert "the work to do" in _named_file(tmp_path, body, message)
+    assert store.cursor("beta") == ""  # reading the file moved nothing
+
+
+def test_after_the_read_position_moved_the_file_still_holds_this_message(tmp_path, capsys):
+    store, message, body = failing_notice(tmp_path, disposed=False)
+    store.advance_cursor("beta", message.id)  # by the time the person reads the notice
+    assert _run(tmp_path, *re.search(r"agenttalk (recv --for beta --limit 1)", body)[1].split()) == 0
+    assert "the one after" in capsys.readouterr().out
+
+    assert "the work to do" in _named_file(tmp_path, body, message)
