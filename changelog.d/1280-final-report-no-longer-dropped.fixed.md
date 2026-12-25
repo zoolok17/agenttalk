@@ -3,5 +3,5 @@
   message without linking it as a reply and also writes a final report, the requester may receive both.
   The reply command an agent is shown for a task now marks the task done. A reply without that mark leaves the task
   open, so a saved final report is sent even if it has the same text. Once a task has a final answer, a different
-  saved report stays on disk with a note saying it was superseded, unless the turn has to be run again; it is not
+  saved report stays on disk with a note saying it was superseded; it is not
   sent as another final answer.

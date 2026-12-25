@@ -1295,7 +1295,7 @@ class _HarnessStdin:
 
 
 class _HarnessProc:
-    def __init__(self, stream_blocked, pipe_release, child_killed) -> None:
+    def __init__(self, pipe_release, child_killed) -> None:
         self.pid = ROOT
         self.stdin = _HarnessStdin()
         read_fd, write_fd = os.pipe()
@@ -1308,7 +1308,6 @@ class _HarnessProc:
         self._stdout_writer = os.fdopen(write_fd, "wb", buffering=0)
         self.returncode = None
         self._child_killed = child_killed
-        stream_blocked.set()
         self._writer_closer = threading.Thread(
             target=self._close_writer_after_release,
             args=(pipe_release,),
@@ -1317,7 +1316,7 @@ class _HarnessProc:
         self._writer_closer.start()
 
     def _close_writer_after_release(self, pipe_release) -> None:
-        if pipe_release.wait(10.0):
+        if pipe_release.wait(120.0):  # longer than the start limit plus every later one
             self._stdout_writer.close()
 
     def poll(self):
@@ -1361,9 +1360,14 @@ def _run_held_pipe_wrapper(
             "beta",
             generation,
         )
-        proc = _HarnessProc(stream_blocked, pipe_release, child_killed)
+        proc = _HarnessProc(pipe_release, child_killed)
+
+        def launch(*_args, **_kwargs):
+            stream_blocked.set()  # ready: the wrapper is set up and is starting its program
+            return proc
+
         run.subprocess = SimpleNamespace(
-            Popen=lambda *_args, **_kwargs: proc,
+            Popen=launch,
             PIPE=subprocess.PIPE,
             STDOUT=subprocess.STDOUT,
             CREATE_NO_WINDOW=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -1503,6 +1507,8 @@ def test_watchdog_kill_held_pipe_wrapper_state(
     )
     wrapper.start()
     try:
+        # Starting a second Python on a busy machine can take seconds (#1303), so it has its own limit.
+        assert stream_blocked.wait(60.0), "the wrapper did not get as far as starting its program"
         assert child_killed.wait(5.0), "watchdog did not fire"
         assert wake_callback_reached.wait(5.0), "watchdog result was not published"
         assert wrapper.is_alive()

@@ -13278,6 +13278,8 @@ def _print_requester_terminal(terminal: dict) -> int:
         print("AGENTTALK :: REQUESTER TERMINAL")
         code = 7
     print(json.dumps(terminal, ensure_ascii=False, sort_keys=True))
+    for path in terminal.get("kept_reports", []):
+        print(f"Kept report: {pc.line(path)}")
     return code
 
 

@@ -334,16 +334,23 @@ def _with_reply_draft(store, agent: str, record: dict) -> dict:
         # second gate the ledger read is always empty for one-shot and the draft is
         # unconditionally deleted, even while the rejoin still says "prefer resuming".
         prev = store.attempt_record(agent, inbound_id) or {}
-        previously_interrupted = bool(prev.get("last_interrupted")) or isinstance(
-            record.get("interrupted_redelivery"), dict)
-        if previously_interrupted and path.is_file():
-            # Keep the interruption warning. The rejoin checks proof before naming the saved draft.
-            reply_transport.preserve_interrupted_draft(path)
+        # #1302: only a watchdog stop uses .interrupted.md, which is removed once the message is done. A stopped
+        # wrapper may have left a finished report, so that one is kept under the .earlier name.
+        watchdog = "turn_watchdog" in (prev.get("last_interrupted") and prev.get("last_interruption_kind"),
+                                       (record.get("interrupted_redelivery") or {}).get("kind"))
+        # The interruption warning stays on the record: the rejoin checks proof before it names a saved draft.
+        if path.is_file() and not (watchdog and reply_transport.preserve_interrupted_draft(path)):
+            if not reply_transport.keep_earlier_draft(path):  # #1302: never at the cost of the new answer
+                print(f"agenttalk wrap: could not keep the earlier draft {pc.line(str(path))}", file=sys.stderr)
         path.unlink(missing_ok=True)
     except OSError:
         return record
     decorated = dict(record)
     decorated["reply_draft"] = {"path": str(path)}
+    for kept in sorted(path.parent.glob(f"{inbound_id}.earlier*.md")):  # the file carries the notice until done
+        digest = reply_transport._draft_hash(kept)
+        if digest and draft_proof.offerable(store, agent, path, digest):  # #1076: only bytes a good turn wrote
+            decorated["earlier_draft"] = str(kept)
     return decorated
 
 
@@ -1317,7 +1324,9 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                  infra_exhausted: bool = False,
                  child_output_tail: dict | None = None,
                  summary: str | None = None,
-                 preserve_interrupted_draft: bool = False) -> None:
+                 preserve_interrupted_draft: bool = False,
+                 moved: bool = False,
+                 recovery: bool = False) -> None:
         """Dead-letter the head record (store advances the cursor past it), then stamp
         progress: DL is PROGRESS, not a failed turn, so the heartbeat goes FRESH and
         the failure backoff resets - the supervisor sees progress + never restarts.
@@ -1335,7 +1344,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         budget - GC'ing it here (as every other dispose does) destroys it exactly
         when the operator most needs it to inspect/requeue with context. The remedy
         (built by the caller) already names its path."""
-        nonlocal last_hb, fail_sleep
+        nonlocal last_hb, fail_sleep, unfinished
         rec = store.attempt_record(agent, record.get("id")) or {}
         resolve_note = attention.is_recorded_resolve_note(store, agent, record)
 
@@ -1347,30 +1356,74 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 store.dead_letter(agent, record, reason=reason, failure_class=failure_class,
                                   at=now_iso(), child_output_tail=child_output_tail)
 
-        _guard_advance()                      # dead-letter ADVANCES the cursor - verify
-        #                                       lease ownership first (lead-loop), else a
-        #                                       lost-lease controller could dispose unguarded
-        if commit_gate is not None and legacy_gate_resolution is not None:
-            authority = commit_gate.validate_no_admission_authority(
-                record,
-                legacy_gate_resolution,
-                side_effect=_put_aside,
-            )
-            if not authority.allows_legacy_commit:
-                stamp()
-                if on_health_idle is not None:
-                    on_health_idle()
-                last_hb = clock()
-                sleep(fail_sleep)
-                fail_sleep = min(max_idle_interval, fail_sleep * 2.0)
+        inbox = store.messages_dir / f"{record.get('id')}.json"
+        tried = [recovery]
+
+        def _step() -> bool:
+            later, tried[0] = tried[0], True
+
+            def _put_aside_if_owned() -> None:     # under the publication lock, on either path
+                if later and wrapper_generation and store.wrapper_wait_generation(agent) != wrapper_generation:
+                    raise RuntimeError(f"this program could not confirm that it still owns the seat {agent}; it stops")
+                _put_aside()
+
+            _guard_advance()                  # dead-letter ADVANCES the cursor - verify
+            #                                   lease ownership first (lead-loop), also on every retry
+            if commit_gate is None or moved or legacy_gate_resolution is None:   # moved: no inbound to check
+                with store._message_publication_lock():
+                    _put_aside_if_owned()
+                return True
+            return _gate_step(commit_gate.validate_no_admission_authority)(
+                record, legacy_gate_resolution, side_effect=_put_aside_if_owned).allows_legacy_commit
+
+        unfinished = True                     # until it is through, a restart or the next poll finishes it
+        try:
+            allowed = _await_lock(LOCK_CONTENTION_PHASE_FINALIZATION, _step)
+        except OSError as exc:                # file in use, disk full: it stays put and is tried again (#1294)
+            if not inbox.is_file():
+                if not moved:
+                    raise                     # moved just now: end here, the next start finishes it
+                unfinished = None             # it failed again: go on, never end at every start; the mark stays
+                try:
+                    left = store.marked_dead_letter(agent, inbox.stem)
+                except OSError:
+                    left = store.dead_letter_dir / agent / f"{inbox.stem}.unfinished"
+                _cannot_read(left, exc)
                 return
-        else:
-            _put_aside()
+            allowed = False
+            unfinished = (record, {"failure_class": failure_class, "reason": reason, "summary": summary,
+                                   "infra_exhausted": infra_exhausted, "child_output_tail": child_output_tail,
+                                   "preserve_interrupted_draft": preserve_interrupted_draft})
+            if on_health_parked is not None:
+                try:
+                    on_health_parked(record, "dead_letter_write_failed")
+                except Exception:  # noqa: BLE001, S110 - advisory health  # nosec B110
+                    pass
+            if record.get("id") not in set_aside_reported:
+                set_aside_reported.add(record.get("id"))
+                try:
+                    sys.stderr.write(f"agenttalk wrap: {agent} could not set aside message file {pc.line(str(inbox))}: "
+                                     f"another program holds it, or the disk refuses ({pc.line(str(exc.strerror))}). "
+                                     "Close that program or free space; agenttalk tries again by itself.\n")
+                except (OSError, ValueError, AttributeError):
+                    pass
+        if not allowed:
+            try:
+                stamp()
+                if on_health_idle is not None and record.get("id") not in set_aside_reported:
+                    on_health_idle()
+            except OSError:                   # a full disk can refuse the heartbeat too
+                pass
+            last_hb = clock()
+            sleep(fail_sleep)
+            fail_sleep = min(max_idle_interval, fail_sleep * 2.0)
+            return
         if not recv_api.consume_boundary_complete(store, agent, record):
             stamp()
             sleep(fail_sleep)
             fail_sleep = min(max_idle_interval, fail_sleep * 2.0)
             return
+        unfinished = True                     # look again: it may not have been the only one
         if resolve_note:
             try:
                 sys.stderr.write(f"agenttalk wrap: {agent} could not read the note that dead letter "
@@ -1429,9 +1482,14 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 if on_escalate is not None else False
         except Exception:  # noqa: BLE001 - a notification must never crash the loop
             routed = False                            # unrouted -> retried + doctor LOUD
-        store.mark_attempt_escalated(agent, record.get("id"), routed=routed)
+        try:
+            store.mark_attempt_escalated(agent, record.get("id"), routed=routed)
+        except OSError:                  # full disk: not noted; the set-aside step comes next and waits (#1294)
+            pass
 
     config_blocked_ids: set[str] = set()
+    set_aside_reported: set[str] = set()
+    unfinished: tuple | bool | None = True    # True: look for a set-aside cut short; a tuple: one to retry
     gateway_held_escalated: set[str] = set()
 
     # ---- the usage-limit park (usage_park). The attempt record is the truth; the small
@@ -1766,6 +1824,13 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         except Exception:  # noqa: BLE001 - a doubt never stands the wrapper down
             return False
 
+    def _cannot_read(path: Path, exc: Exception) -> None:   # also: a write that failed again
+        if path not in set_aside_reported:
+            set_aside_reported.add(path)
+            sys.stderr.write(f"agenttalk wrap: {agent} cannot finish with {pc.line(str(path))} "
+                             f"({pc.line(str(exc))}); "
+                             "a set-aside that was cut short stays there, unfinished\n")
+
     from . import unsent_drafts
 
     reminder_scan = unsent_drafts.ReminderScan(store, agent)
@@ -1795,6 +1860,31 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         record = _await_lock(
             LOCK_CONTENTION_PHASE_ADMISSION, recv_api.next_record, store, agent)
         now = clock()
+        if unfinished:                        # a set-aside that failed, or (at start) may have been cut short
+            failed, again = unfinished if unfinished is not True else (None, None)
+            cut = None if again else store.unfinished_dead_letter(agent, _cannot_read)
+            stuck = None
+            if cut is not None and (record is None or record["id"] > cut.id):
+                stuck = recv_api.to_record(cut, mode=recv_api.GLOBAL, cursor_before=store.cursor(agent),
+                                           cursor_after=cut.id)
+            elif again and record is not None and record["id"] == failed["id"]:
+                stuck = failed
+            if stuck is None:
+                unfinished = None if cut is None else True
+                try:
+                    store.gc_attempts_below(agent, store.cursor(agent))
+                except OSError:
+                    pass
+            elif again and _stand_down_behind_held_head(stuck):
+                return turns                  # a release behind a message that cannot be set aside
+            else:  # retried here, ahead of the gate's admission: that writes too, and a full disk would end us
+                last = store.attempt_record(agent, stuck["id"]) or {}
+                again = again or {"failure_class": last.get("last_failure_class") or CLASS_AMBIGUOUS,
+                                  "reason": last.get("last_failure_summary"), "preserve_interrupted_draft": True}
+                if last.get("escalated"):     # an undelivered warning keeps its retry
+                    _escalate_once(stuck, again["failure_class"], summary=again.get("summary"))
+                _dispose(stuck, moved=cut is not None, recovery=True, **again)
+                continue
         if not reminder_started:
             current = record.get("id") if isinstance(record, dict) else None
             if reply_transport.stray_reply_drafts(store, agent, exclude_id=current):
@@ -2124,8 +2214,8 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 waits = (limit and resolution.state == ResolverState.OWED_UNSATISFIED
                          and not post_budget_composing)
                 # An unused turn is set back FIRST, then the wait is saved: a crash between the two costs one early try.
-                attempted = outcome.bus_action_attempted
-                if waits and settled_gate.release_unused_dispatch(permit, action_attempted=attempted):
+                sent = outcome.bus_action_attempted
+                if waits and settled_gate.release_unused_dispatch(permit, action_attempted=sent):
                     _save_limit_wait(record, outcome)
                     continue
                 action_rejected = outcome.bus_action_rejected or (
@@ -2140,11 +2230,15 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                     action_infra=action_infra,
                     refused=_refused_write(outcome) if action_infra else None,
                 )
-                # #1257: a bus write refused before it saved anything has no operation to retry; it is an ordinary
-                # failed turn, bounded below like any other.
-                retry_capture = action_infra and not pre_write
-                if limit and settled_gate.captured_operation(key) is None and settled_gate.nothing_saved(permit):
-                    retry_capture = False           # proof that nothing was saved: there is no operation to retry
+                # #1257, #1285: a failed send with proof that nothing was saved has no operation to publish again:
+                # an ordinary failed turn, bounded below like any other, also when the turn was cut off: stopping would
+                # only delay a reply still on its way. Not for a provider outage, which would use up the queue (#1260).
+                # A known refusal (#1257) and #1258's limit are handled as before.
+                send_failed_alone = outcome.bus_action_infra and outcome.failure_class != CLASS_INFRA
+                unsaved = (action_infra and (limit or send_failed_alone)
+                           and settled_gate.captured_operation(key) is None and settled_gate.nothing_saved(permit))
+                retry_capture = action_infra and not (pre_write or unsaved)
+                if limit and unsaved:
                     if waits and not settled_gate.dispatch_exhausted(key):
                         _save_limit_wait(record, outcome)    # a used turn counts; the next turn waits
                         continue
@@ -2156,7 +2250,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 if (
                     resolution.state == ResolverState.OWED_UNSATISFIED
                     and outcome.bus_action_attempted
-                    and not action_infra
+                    and not action_infra and not post_budget_composing    # the expiry has already classified it
                 ):
                     settled_gate.mark_unsatisfied_attempt(
                         permit,
@@ -3265,7 +3359,7 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
                 if (
                     resolved.state == ResolverState.OWED_UNSATISFIED
                     and outcome.bus_action_attempted
-                    and not action_infra
+                    and not action_infra and not post_budget_composing    # the expiry has already classified it
                 ):
                     commit_gate.mark_unsatisfied_attempt(
                         permit,

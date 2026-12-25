@@ -536,6 +536,9 @@ class _AfterDrive(_Gate):
     def mark_dispatch_result(self, permit, **kw):
         pass
 
+    def nothing_saved(self, permit):
+        return False  # absence of a saved operation is not proven, so the retry route is taken
+
     def cleanup_permit(self, permit):
         pass
 

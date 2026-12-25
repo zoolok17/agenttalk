@@ -3366,7 +3366,7 @@ def test_classify_bus_execution_contract_matrix() -> None:
          "usage: agenttalk reply [-h]\nerror: unrecognized arguments: --bad-flag", 2,
          run.BUS_KIND_SEMANTIC_FAILURE),
         ("python -m agenttalk send --to ghost",
-         "agenttalk validation failed: retired recipient", 2,
+         "agenttalk send: 'ghost' is retired (a tombstone) and cannot receive", 2,
          run.BUS_KIND_SEMANTIC_FAILURE),
         ("python -m agenttalk check --for beta --to-request rq-1", "superseded", 3,
          run.BUS_KIND_SEMANTIC_FAILURE),
