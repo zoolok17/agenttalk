@@ -3,12 +3,13 @@ works a person is told. Real wrapper loop and real commands; only the model and 
 import errno
 import json
 import os
+import threading
 from pathlib import Path
 
 import pytest
 
 from agenttalk import web
-from agenttalk.store import Store
+from agenttalk.store import LockContention, Store
 from agenttalk.wrapper import loop, obligations
 from test_1310_blocked_answer import Seat, run_cli
 from test_1314_stopped_agent_visible import cards, gate_status, output
@@ -329,3 +330,152 @@ def test_an_unreadable_position_is_not_overwritten_to_try_it(held, monkeypatch):
 
     assert cursor.read_bytes() == before
     assert hold(held)["reason"] == obligations.CURSOR_ACCOUNTING_UNAVAILABLE
+
+
+FOREIGN = "another reason"
+
+
+class Writer:
+    """Another agent's wrapper writing its stop, from its own thread, at a chosen moment."""
+
+    def __init__(self, seat, reason: str = FOREIGN) -> None:
+        gate = obligations.DetectionCommitGate(Store(seat.root), "gamma", None, fence="other")
+        self.thread = threading.Thread(target=lambda: gate._record_disposition_block(reason=reason))
+
+    def arrive(self) -> None:
+        if self.thread.ident is None:
+            self.thread.start()
+            self.thread.join(1.0)    # it waits where the file is locked; that is the point
+
+    def done(self) -> None:
+        self.thread.join(30)
+        assert not self.thread.is_alive()
+
+
+def lift(seat) -> None:
+    gate = obligations.DetectionCommitGate(seat.store, "beta", None, fence="x")
+    gate._lift_position_block(gate._load(), {"id": seat.question.id})
+
+
+@pytest.mark.parametrize("moment", ["before", "during the save", "between the save and the delete"])
+def test_another_stop_arriving_around_the_lift_is_kept(held, moment):
+    held.full = False
+    writer = Writer(held)
+    real_save, real_unlink = Store.set_cursor, Path.unlink
+
+    def save(store, agent, value):
+        if moment == "during the save":
+            writer.arrive()
+        return real_save(store, agent, value)
+
+    def unlink(path, *args, **kwargs):
+        if moment == "between the save and the delete" and path.name == "proof-health.json":
+            writer.arrive()
+        return real_unlink(path, *args, **kwargs)
+
+    if moment == "before":
+        writer.arrive()
+    held.patch.setattr(Store, "set_cursor", save)
+    held.patch.setattr(Path, "unlink", unlink)
+
+    lift(held)
+    writer.done()
+
+    assert hold(held)["reason"] == FOREIGN
+
+
+@pytest.mark.parametrize("moment", ["before", "between the look and the write", "during the write"])
+def test_another_stop_arriving_around_the_writing_of_a_position_hold_is_kept(seat, moment, monkeypatch):
+    (seat.store.state_dir / "owed-action" / "proof-health.json").unlink()
+    writer = Writer(seat)
+    real_read, real_write = Path.read_text, obligations._atomic_write_text
+    mine = threading.current_thread()
+
+    def read(path, *args, **kwargs):
+        try:
+            return real_read(path, *args, **kwargs)
+        finally:
+            if (moment, path.name, threading.current_thread()) == (
+                    "between the look and the write", "proof-health.json", mine):
+                writer.arrive()
+
+    def write(path, text, **kwargs):
+        if moment == "during the write" and threading.current_thread() is mine:
+            writer.arrive()
+        return real_write(path, text, **kwargs)
+
+    if moment == "before":
+        writer.arrive()
+    monkeypatch.setattr(Path, "read_text", read)
+    monkeypatch.setattr(obligations, "_atomic_write_text", write)
+    gate = obligations.DetectionCommitGate(seat.store, "beta", None, fence="x")
+
+    gate._record_disposition_block(reason=obligations.CURSOR_PROJECTION_EXHAUSTED)
+    writer.done()
+
+    assert hold(seat)["reason"] == FOREIGN
+
+
+def test_a_position_hold_of_another_agent_written_during_the_lift_is_kept(held):
+    held.full = False
+    writer = Writer(held, obligations.CURSOR_PROJECTION_EXHAUSTED)
+    real = Store.set_cursor
+
+    def save(store, agent, value):
+        writer.arrive()
+        return real(store, agent, value)
+
+    held.patch.setattr(Store, "set_cursor", save)
+
+    lift(held)
+    writer.done()
+
+    assert hold(held)["agent"] == "gamma"
+
+
+def test_a_busy_lock_leaves_the_hold_for_the_next_look(held):
+    held.full = False
+    real, busy = Store._exclusive_lock, [True]
+
+    def lock(store, path, **kwargs):
+        if busy and path.name == "proof-health.lock":
+            raise LockContention("busy")
+        return real(store, path, **kwargs)
+
+    held.patch.setattr(Store, "_exclusive_lock", lock)
+    with pytest.raises(LockContention):
+        lift(held)
+    assert hold(held)["reason"] == obligations.CURSOR_ACCOUNTING_UNAVAILABLE
+
+    busy.clear()
+    lift(held)
+
+    assert hold(held) is None
+
+
+@pytest.mark.parametrize("content", ["not json", "[]"], ids=["unreadable", "not a record"])
+def test_a_position_fault_does_not_write_over_a_hold_it_cannot_read(seat, content):
+    put_hold(seat, content)
+    gate = obligations.DetectionCommitGate(seat.store, "beta", None, fence="x")
+
+    gate._record_disposition_block(reason=obligations.CURSOR_PROJECTION_EXHAUSTED)
+
+    assert (seat.store.state_dir / "owed-action" / "proof-health.json").read_text(encoding="utf-8") == content
+
+
+def test_clearing_a_replay_failure_does_not_delete_a_stop_written_meanwhile(seat):
+    put_hold(seat, '{"state": "blocked"}')    # a failed replay, no stop
+    writer = Writer(seat)
+    real = Path.unlink
+
+    def unlink(path, *args, **kwargs):
+        if path.name == "proof-health.json":
+            writer.arrive()
+        return real(path, *args, **kwargs)
+
+    seat.patch.setattr(Path, "unlink", unlink)
+
+    obligations.DetectionCommitGate(seat.store, "beta", None, fence="x").clear_proof_failure()
+    writer.done()
+
+    assert hold(seat)["reason"] == FOREIGN

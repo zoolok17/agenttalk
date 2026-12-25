@@ -2250,16 +2250,16 @@ class DetectionCommitGate:
             return health
 
     def clear_proof_failure(self) -> None:
-        try:
-            health = json.loads(self.proof_health_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError, json.JSONDecodeError):
-            health = None
-        if isinstance(health, dict) and health.get("disposition_block") is True:
+        if not self.proof_health_path.exists():
             return
-        try:
-            self.proof_health_path.unlink(missing_ok=True)
-        except OSError:
-            pass
+        lock = self.proof_health_path.with_suffix(".lock")    # no stop may be written between the look and the delete
+        with contextlib.suppress(OSError), self.store._exclusive_lock(lock, timeout=10.0):
+            try:
+                health = json.loads(self.proof_health_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError, json.JSONDecodeError):
+                health = None
+            if not (isinstance(health, dict) and health.get("disposition_block") is True):
+                self.proof_health_path.unlink(missing_ok=True)
 
     def _holds_me(self, health: dict) -> bool:
         """#1327: a hold that one agent's unsaved position caused stops that agent only."""
@@ -5159,15 +5159,17 @@ class DetectionCommitGate:
 
     def _lift_position_block(self, ledger: dict, record: dict) -> None:
         """#1327: at a start, allow one more try to save a read position that failed until it was given up."""
-        health = None
-        with contextlib.suppress(OSError, ValueError):
-            health = json.loads(self.proof_health_path.read_text(encoding="utf-8"))
-        if isinstance(health, dict) and health.get("reason") in POSITION_HOLDS and self._holds_me(health):
-            # The hold ends only if the position, rewritten as it stands, can be saved. An unreadable one is left.
-            try:
-                saved = self.store.state_dir / f"{self.agent}.cursor"
-                self.store.set_cursor(self.agent, saved.read_text(encoding="utf-8").strip() if saved.exists() else "")
-                self.proof_health_path.unlink()
+        if self.proof_health_path.exists():
+            try:    # read, tried and removed under the file's lock, so no other stop can arrive in between
+                with self.store._exclusive_lock(self.proof_health_path.with_suffix(".lock"), timeout=10.0):
+                    health = json.loads(self.proof_health_path.read_text(encoding="utf-8"))
+                    if isinstance(health, dict) and health.get("reason") in POSITION_HOLDS and self._holds_me(health):
+                        saved = self.store.state_dir / f"{self.agent}.cursor"    # rewritten as it stands
+                        position = saved.read_text(encoding="utf-8").strip() if saved.exists() else ""
+                        self.store.set_cursor(self.agent, position)
+                        self.proof_health_path.unlink()
+            except LockContention:
+                raise    # a busy lock says nothing about the hold: the next look tries again
             except (OSError, ValueError):
                 return
         inbound = (ledger["cursor_dispositions"].get(self.agent) or {}).get("inbound_id")    # what could not be saved
@@ -5479,9 +5481,13 @@ class DetectionCommitGate:
                 health = json.loads(
                     self.proof_health_path.read_text(encoding="utf-8")
                 )
-            except (OSError, ValueError, json.JSONDecodeError):
+            except FileNotFoundError:
                 health = {}
+            except (OSError, ValueError):
+                health = None
             if not isinstance(health, dict):
+                if reason in POSITION_HOLDS:
+                    return    # what cannot be read may be another stop
                 health = {}
             if reason in POSITION_HOLDS:
                 if health.get("disposition_block") and health.get("reason") not in POSITION_HOLDS:
