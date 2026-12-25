@@ -429,9 +429,10 @@ checked by hand.
 Doctor does not look through the files inside the task folders of the scratch
 root (`<scratch root>/<agent>/<task>`); on a large team folder that took many
 minutes. It opens each task folder once, and says so if the scratch root, an
-agent folder or a task folder cannot be opened. A problem deeper inside a task
+agent folder or a task folder cannot be opened. A problem inside an old task
 folder (a subfolder that cannot be listed, or a `.git` entry of another clone,
 also one directly in the task folder) is reported only by `agenttalk janitor`.
+Neither command reports it for a task folder that was used recently.
 
 **A list of checkouts that Git could not give is unknown, never zero (#901).**
 The report, the sweep and doctor read one list of the registered checkouts,
