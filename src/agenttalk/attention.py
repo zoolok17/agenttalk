@@ -777,6 +777,12 @@ def stuck_question_items(rows: list[dict]) -> list[dict]:
     for row in rows:
         ag, rid, asker, reason = (str(row.get(k)) for k in ("agent", "request_id", "requester", "reason"))
         asked = str(row.get("inbound_id"))
+        # #1329: after a failed publishing no start clears the question; only a new one does.
+        do = f"Put that right and start {ag} again, or {asker} withdraws the question."
+        if reason.startswith("operation_infra exhaustion"):
+            reset = pc.cmd("agenttalk commit-gate --for {a} reset --from <lead> --reason <why>", a=ag)
+            do = (f"If {ag}'s compliance breaker is still tripped, first run {reset}. "
+                  f"{asker} withdraws the question and asks it again under a new request id.")
         it = _mk_item(SOURCE_STUCK_QUESTION, item_id(SOURCE_STUCK_QUESTION, ag, rid, asked),
                       title=f"{ag} is stopped at question {rid} from {asker}",
                       ident_content={"agent": ag, "request_id": rid, "reason": reason},
@@ -784,8 +790,7 @@ def stuck_question_items(rows: list[dict]) -> list[dict]:
                       fields={"why_it_matters": reason, "priority": "high", "risk_severity": "high",
                               "age_unknown": True,
                               "recommendation": f"Reason: {pc.line(reason)}." if row.get("answered") else
-                                                f"Reason: {pc.line(reason)}. Put that right and start {ag} "
-                                                f"again, or {asker} withdraws the question."},
+                                                f"Reason: {pc.line(reason)}. {do}"},
                       source_refs=[{"kind": "stuck_question", "agent": ag, "request_id": rid}])
         it["dedupe_key"] = dedupe_key(SOURCE_STUCK_QUESTION, identity=f"{ag}:{rid}:{asked}")
         out.append(it)

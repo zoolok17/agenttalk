@@ -3528,34 +3528,9 @@ class DetectionCommitGate:
             landed_evidence_id=replayed.landed_evidence_id,
         )
 
-    def _reopen_unsent(self, record: dict) -> None:
-        """#1329: at a start, reopen a question an older wrapper blocked although none of its turns saved anything."""
-        health = None
-        with contextlib.suppress(OSError, ValueError):
-            health = json.loads(self.proof_health_path.read_text(encoding="utf-8"))
-        held = isinstance(health, dict) and health.get("disposition_block") is True and self._holds_me(health)
-        if held or not self.path.exists():    # #1327 lifts its hold first; a hold that stays keeps the card
-            return
-        with self.store._exclusive_lock(self.path.with_suffix(".lock"), timeout=10.0):
-            ledger = self._load()
-            digest = ledger["inbound_index"].get(record.get("id"))
-            row = ledger["obligations"].get(digest, {})
-            if (row.get("state") == "blocked" and not row.get("terminal_state")
-                    and str(row.get("blocked_reason")).startswith("operation_infra exhaustion")
-                    and all(map(self._nothing_saved_under, row["reservations"]))):
-                key = self._key_from(row["key"])
-                if any(m.sender == self.agent and m.recipient == key.requester and m.kind in _ANSWER_KINDS
-                       and m.id > key.inbound_id and _correlation(m.meta) == key.correlation_id
-                       for m in self.store.publication_ordered_messages()):
-                    return    # someone answered it, by hand or otherwise: a turn now would answer it twice
-                row.update(state="open", fence=self.fence)
-                self._append(ledger, "OBLIGATION_REOPENED", scope=record.get("id"), key_digest=digest)
-                self._write(ledger)
-
     def admit_or_finalize(self, record: dict) -> Resolution:
         if record.get("id") not in self._seen:    # the first sight of a message since this program started
             self._look_again(record)
-            self._reopen_unsent(record)
             self._seen.add(record.get("id"))    # only now: a busy lock must leave the next try looking
         observed_policy = self._current_policy()
         eligibility, detail, rid = self._eligibility(
