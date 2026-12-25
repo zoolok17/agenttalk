@@ -99,7 +99,8 @@ def test_an_operator_question_to_a_stopped_agent_waits_until_the_stop_clears(tmp
 @pytest.mark.parametrize("park", ["usage_resume", "config_reprobe"])
 def test_a_parked_operator_question_waits_for_the_stop_and_is_answered_after(tmp_path, monkeypatch, park):
     """The question is parked (a usage limit, or a launch that never started), the agent is stopped, and the wrapper
-    is started again: no turn while stopped; after the stop clears, the next start (a usage park) or the same wrapper
+    is started again with the earlier wrapper's process gone, so the new start lifts the park and only the stop can
+    hold the question: no turn while stopped; after the stop clears, the next start (a usage park) or the same wrapper
     (a launch to probe again) gives the turn, and the operator's answer goes out."""
     store = _store(tmp_path)
     store.set_operator_facing("beta")
@@ -154,21 +155,21 @@ def test_a_parked_operator_question_waits_for_the_stop_and_is_answered_after(tmp
             never_started_consecutive=2,
             promoted_by_generation="gen-1",
         )
-    gate = _gate(store, fence="gen-2")
+    # every later start is a real restart: the earlier wrapper's process is gone, so a new start lifts the park and
+    # only the stop can hold the question
+    monkeypatch.setattr(obligations, "_process_liveness", lambda _: obligations.PROC_DEAD)
+    gone = {"producer_alive": lambda *_: False}
+    gate = _gate(store, fence="gen-2", **gone)
     with store._exclusive_lock(gate.path.with_suffix(".lock"), timeout=10):
         ledger = gate._load()
         ledger["breakers"]["beta"] = tripped
         gate._write(ledger)
-    assert run("gen-2", 5)[1] == 0
+    assert run("gen-2", 5, **gone)[1] == 0
     before = [question.id] if park == "usage_resume" else []
     assert calls == before and store.cursor("beta") != question.id
     gate.reset_compliance_breaker(actor="beta", reason="repaired")
     should_answer = True
-    if park == "usage_resume":  # the park is lifted by a new start; the earlier wrapper's process is gone
-        monkeypatch.setattr(obligations, "_process_liveness", lambda _: obligations.PROC_DEAD)
-        assert run("gen-3", 5, producer_alive=lambda *_: False)[1] == 1
-    else:
-        assert run("gen-2", 5)[1] == 1
+    assert run("gen-3" if park == "usage_resume" else "gen-2", 5, **gone)[1] == 1
     assert calls == before + [question.id]
     assert _answered(store, question) == (["Proceed"], "answered", [])
 

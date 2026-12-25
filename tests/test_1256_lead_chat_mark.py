@@ -1,4 +1,6 @@
-"""#1256: the lead's chat on the dashboard shows every operator question that the list of open decisions shows."""
+"""#1256: the lead's chat on the dashboard reads the operator mark as the list of open decisions does, whatever form it
+has. This covers questions that agenttalk numbered itself (request numbers that start with "esc-"); a question under
+another request number is still only in the list (left for later in #1256)."""
 
 import pytest
 
