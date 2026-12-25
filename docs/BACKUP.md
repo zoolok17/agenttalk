@@ -27,7 +27,8 @@ agenttalk backup [--json]
 Prints the destination directory, the manifest path, and the manifest
 hash. `--json` emits a machine-readable equivalent (`project_id`,
 `destination`, `manifest_path`, `manifest_hash`, `file_count`,
-`total_bytes`, `hardlink_used`, `sequence_at_snapshot`, `fence_seconds`).
+`total_bytes`, `hardlink_used`, `sequence_at_snapshot`, `fence_seconds`, `sign_in_files_left_out`).
+The `left out:` line, and `sign_in_files_left_out`, say how many Codex sign-in files were not copied.
 
 The `mode:` line says how the files were made. Only the messages are linked; every other
 file is always copied (see below), so a usual store shows something like
@@ -37,6 +38,24 @@ failed is counted as `copied because a link failed` (if every link failed, the
 line says `copy (every link failed: ...)`, not "no hardlink support"). In `--json`, `hardlink_used` is true
 only when every file in the snapshot was linked; copying the other files on purpose makes it
 false, so in practice it is false.
+
+## Codex sign-ins are left out
+
+An agent can have its own Codex settings folder, `.agenttalk/codex-home/<agent>/`. Its sign-in file, `auth.json`,
+is never put in a backup: not copied, not linked and not in the manifest. This also holds when the file is a link,
+even a broken one. Every other file is still copied. That includes the rest of each Codex folder, such as its
+settings and session records, so keep a backup private.
+
+A backup made by an older agenttalk can contain a sign-in. Protect it like a password, or delete it.
+
+After a restore the agent has no sign-in file:
+
+- **With the supervisor:** you do nothing if you are signed in to Codex on this machine. At the agent's next start
+  the supervisor makes the file again, as a link or a copy of the `auth.json` in its own Codex folder (`CODEX_HOME`,
+  or `%USERPROFILE%\.codex` when that is not set). If there is no file there, the supervisor does not start the
+  agent and warns that the folder is missing auth: run `codex login`, and it tries again.
+- **If the agent used another account than yours,** or you start it without the supervisor: before it starts, set
+  `CODEX_HOME` to the agent's folder and run `codex login`.
 
 ## Where backups live
 

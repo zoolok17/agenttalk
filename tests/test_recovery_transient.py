@@ -925,6 +925,7 @@ def test_json_output_keeps_exactly_its_keys(
         "hardlink_used",
         "sequence_at_snapshot",
         "fence_seconds",
+        "sign_in_files_left_out",  # #1347
     }
 
 

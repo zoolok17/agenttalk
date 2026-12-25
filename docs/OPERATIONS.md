@@ -1195,6 +1195,13 @@ Windows.
    `.agenttalk/gateway/gateway.kill` too; create any that is missing. Keep
    `supervisor.kill` until you resume at step 6, and `gateway.kill` until you have
    checked the gateway's restored state (`gateway start` removes it).
+   A backup holds no Codex sign-in. An agent with its own Codex folder
+   (`.agenttalk/codex-home/<agent>/`) has no `auth.json` after the restore. The supervisor
+   makes it again at the agent's next start, from the `auth.json` in its own Codex folder
+   (`CODEX_HOME`, or `%USERPROFILE%\.codex`): sign in there with `codex login` if you are
+   not. If the agent used another account, or you start it without the supervisor, first set
+   `CODEX_HOME` to the agent's folder and run `codex login`. A backup made by an older
+   agenttalk can contain a sign-in: protect it like a password, or delete it.
 4. Restore into the original absolute project path. With message signing on this is a
    must ([#1249](https://github.com/zoolok17/agenttalk/issues/1249)). In another folder, with the key at its usual place, signing is off
    without a warning, and the messages stay visible until you switch it on again, which
