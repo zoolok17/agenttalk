@@ -396,7 +396,7 @@ def test_an_infrastructure_failure_without_a_refused_bus_write_is_an_ordinary_fa
     tmp_path: Path, summary: str
 ) -> None:
     """No bus write was made, so nothing was refused. Nothing was saved either, so the question gets its second turn
-    and is then set aside openly (#9999); the summary's words do not make it a refusal."""
+    and is then set aside openly (#1329); the summary's words do not make it a refusal."""
     store = _store(tmp_path)
     inbound = _question(store)
     gate = _gate(store)

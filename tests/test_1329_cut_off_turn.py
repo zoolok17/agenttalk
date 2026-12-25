@@ -1,4 +1,4 @@
-"""#9999: a failed turn that saved nothing is an ordinary failed turn, whatever made it fail.
+"""#1329: a failed turn that saved nothing is an ordinary failed turn, whatever made it fail.
 
 For a provider-side failure the loop does not wait for, it took "publish the saved answer again" although nothing was
 saved: the program ended, or, when the agent had been stopped during the turn, the question stayed blocked for good.
@@ -171,14 +171,18 @@ def test_a_question_gets_its_turn_after_the_stop_is_reset(tmp_path, monkeypatch,
     assert turns == ["initial", "recovery"] and answers() == ["Proceed"]
 
 
-@pytest.mark.parametrize("case", ["nothing saved", "something may be saved", "blocked for another reason"])
+@pytest.mark.parametrize("case", ["nothing saved", "started while stopped", "something may be saved",
+                                  "blocked for another reason"])
 def test_a_question_an_older_wrapper_left_blocked_is_freed_only_if_nothing_was_saved(tmp_path, monkeypatch, case):
     start, turns, answers = _stopped_during_a_failed_turn(tmp_path, send_failed=False, operator_question=False)
     with monkeypatch.context() as older:  # it asked to publish again whatever the proof said
         older.setattr(obligations.DetectionCommitGate, "nothing_saved", lambda self, permit: False)
         gate = start("gen-1")
-    gate.reset_compliance_breaker(actor="beta", reason="repaired")
     monkeypatch.setattr(obligations, "_process_liveness", lambda _: obligations.PROC_DEAD)
+    if case == "started while stopped":
+        start("gen-1b")
+        assert turns == ["initial"]
+    gate.reset_compliance_breaker(actor="beta", reason="repaired")
     if case == "something may be saved":
         monkeypatch.setattr(obligations.DetectionCommitGate, "_nothing_saved_under", lambda self, nonce: False)
     elif case == "blocked for another reason":
@@ -191,5 +195,5 @@ def test_a_question_an_older_wrapper_left_blocked_is_freed_only_if_nothing_was_s
 
     start("gen-2")
 
-    freed = case == "nothing saved"
+    freed = case in ("nothing saved", "started while stopped")
     assert (turns, answers()) == ((["initial", "recovery"], ["Proceed"]) if freed else (["initial"], []))

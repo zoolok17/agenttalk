@@ -204,7 +204,7 @@ def test_a_later_different_failure_is_not_treated_as_an_outage(tmp_path):
     model = OutageModel(tmp_path, clock, 500, 0, "limit")
     model.limit.append({"type": "result", "is_error": True, "api_error_status": 400})
 
-    serve(store, model, clock, "wrapper-1", polls=10)  # #9999: nothing saved, so an ordinary failed turn
+    serve(store, model, clock, "wrapper-1", polls=10)  # #1329: nothing saved, so an ordinary failed turn
 
     assert len(model.turns) == 2 and replies(store, question.id) == []
     assert not (store.attempt_record(SEAT, question.id) or {}).get("park_state")

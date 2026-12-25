@@ -3508,9 +3508,25 @@ class DetectionCommitGate:
             landed_evidence_id=replayed.landed_evidence_id,
         )
 
+    def _reopen_unsent(self, record: dict) -> None:
+        """#1329: at a start, reopen a question an older wrapper blocked although none of its turns saved anything."""
+        if not self.path.exists():
+            return
+        with self.store._exclusive_lock(self.path.with_suffix(".lock"), timeout=10.0):
+            ledger = self._load()
+            digest = ledger["inbound_index"].get(record.get("id"))
+            row = ledger["obligations"].get(digest, {})
+            if (row.get("state") == "blocked" and not row.get("terminal_state")
+                    and str(row.get("blocked_reason")).startswith("operation_infra exhaustion")
+                    and all(map(self._nothing_saved_under, row["reservations"]))):
+                row.update(state="open", fence=self.fence)
+                self._append(ledger, "OBLIGATION_REOPENED", scope=record.get("id"), key_digest=digest)
+                self._write(ledger)
+
     def admit_or_finalize(self, record: dict) -> Resolution:
         if record.get("id") not in self._seen:    # the first sight of a message since this program started
             self._look_again(record)
+            self._reopen_unsent(record)
             self._seen.add(record.get("id"))    # only now: a busy lock must leave the next try looking
         observed_policy = self._current_policy()
         eligibility, detail, rid = self._eligibility(
@@ -5117,23 +5133,20 @@ class DetectionCommitGate:
     def _look_again(self, record: dict) -> None:    # #1310: at a start, judge a blocked question again; never send
         ledger = self._load(create=False) if self.path.exists() else _new_ledger()
         admission = ledger["obligations"].get(ledger["inbound_index"].get(record.get("id")), {})
-        if not (admission.get("state") == "blocked" and not admission.get("terminal_state")):
+        if not (admission.get("state") == "blocked" and not admission.get("terminal_state")
+                and str(admission.get("blocked_reason")).startswith("head-local")):
             return
         key = self._key_from(admission["key"])
-        reason = str(admission.get("blocked_reason"))
-        # An older wrapper also blocked a failed turn that had saved nothing: reopening it can resend nothing.
-        if not (reason.startswith("operation_infra exhaustion")
-                and all(map(self._nothing_saved_under, admission["reservations"]))):
-            if not (reason.startswith("head-local") and self.retry_bound_exhausted(key, category="operation_infra")):
-                return    # only past the retry bound can reopening never lead to another send
-            try:
-                for nonce, row in admission["reservations"].items():
-                    if row.get("state") == "action_infra" and self._record_sent_copy(key.digest, nonce):
-                        return    # answered; the normal path releases it
-            except LockContention:
-                raise             # a busy ledger says nothing about the answer: look again (it is an OSError too)
-            except OSError:
-                pass              # unreadable: the rule below says which path
+        if not self.retry_bound_exhausted(key, category="operation_infra"):
+            return    # only then can reopening never lead to another send
+        try:
+            for nonce, row in admission["reservations"].items():
+                if row.get("state") == "action_infra" and self._record_sent_copy(key.digest, nonce):
+                    return    # answered; the normal path releases it
+        except LockContention:
+            raise             # a busy ledger says nothing about the answer: look again (it is an OSError too)
+        except OSError:
+            pass              # unreadable: the rule below says which path
         with self.store._exclusive_lock(self.path.with_suffix(".lock"), timeout=10.0):
             ledger = self._load()
             ledger["obligations"][key.digest].update(state="open", fence=self.fence)

@@ -806,7 +806,7 @@ def test_the_admitted_path_and_both_one_shot_sites_ignore_the_fact_byte_for_byte
 @pytest.mark.parametrize("word", ["usage_limit", "throttled"])
 def test_the_admitted_path_of_the_long_running_loop_waits_on_a_usage_limit(tmp_path, word):
     """#1258: a checked question waits on a usage limit or Codex's limit sentence (an overload stays with #1260);
-    the same failure without the fact uses its two tries (#9999; the rest: tests/test_1258_allowance_stop_waits.py)."""
+    the same failure without the fact uses its two tries (#1329; the rest: tests/test_1258_allowance_stop_waits.py)."""
     with_fact, without = _with_and_without(tmp_path, gate=True, scoped=False, word=word)
     assert without["raised"] is None and without["spawns"] == 2
     assert with_fact["raised"] is None and with_fact["spawns"] == 1

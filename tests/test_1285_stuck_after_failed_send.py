@@ -4,7 +4,7 @@ The loop took "publish the saved operation again" for every infrastructure failu
 That step then refused and the loop raised. After a restart the question got its second turn, and when that failed too
 it took a second restart to set it aside. When the agent tried to send, the send failed and nothing was saved (no
 captured operation and no operation marker), the turn is now an ordinary failed turn: a second turn, then set aside
-openly. A marker that is there, damaged or not, is no such proof and keeps the old handling. Since #9999 the same holds
+openly. A marker that is there, damaged or not, is no such proof and keeps the old handling. Since #1329 the same holds
 for a turn that the provider broke off, with or without a failed send; only a failure #1260 recognises waits.
 """
 
@@ -326,7 +326,7 @@ def test_a_failed_send_then_a_broken_turn_gets_its_second_turn(tmp_path, mistake
 
 
 def test_a_failed_send_during_a_failure_nobody_recognises_is_an_ordinary_failed_turn(tmp_path):
-    """#9999: only a failure #1260 recognises waits; any other with nothing saved uses its two tries."""
+    """#1329: only a failure #1260 recognises waits; any other with nothing saved uses its two tries."""
     store, inbound, later = _asked(tmp_path, "missing_file")
 
     def outage(record):
