@@ -125,10 +125,16 @@ def test_package_acquisition_site_inventory():
     # lease lock (190) on its own, with no other store lock held, to check whether the lease it asked for landed;
     # inside it are only a lease file read and, if the lease is this start-up's, the health write, which takes no
     # lock. The release that follows takes 190 and then 200, as LOCK-ORDER.md describes.
+    # store.py 72 -> 73 (#1311, #1312): `_finish_stopped_reset_guarded` finishes a reset that was cut short, under
+    # acceptance-writer (110, from its decorator) and then publication (160). Its one caller is
+    # `finish_stopped_reset`, called only by the start of `wrap` (`_cmd_wrap_with_logging`), which holds no ordered
+    # lock. `reset` does not come through here: it already holds 110 and 160 and calls the unguarded
+    # `_finish_stopped_reset_locked` itself, so neither lock is asked for twice. Inside, no lock is taken (config
+    # read, folder renames and removals, the new session and cursor files). 110 -> 160 is ascending.
     assert found == {
         "assurance.py": 7, "attention.py": 2, "checkpoint.py": 1, "cli.py": 36,
         "close.py": 3, "doctor.py": 1, "gates.py": 1, "knowledge.py": 2, "knowledge_pack.py": 2, "lanes.py": 1,
-        "lead_routine.py": 2, "lesson_context.py": 1, "onboarding.py": 2, "recovery.py": 1, "store.py": 72,
+        "lead_routine.py": 2, "lesson_context.py": 1, "onboarding.py": 2, "recovery.py": 1, "store.py": 73,
 
         "supervisor.py": 4, "supervisor_lifecycle.py": 14, "work_board_facts.py": 2, "worktree_release.py": 1,
         # Unsent draft state is protected by the rank 95 lock at six sites.
@@ -137,7 +143,17 @@ def test_package_acquisition_site_inventory():
         # ledger read and write and one lstat of the operation marker, which takes no lock.
         # 66 -> 67 (#1194): delivery_failed takes the config lock (rank 130) for an operator question, before the
         # publication (160) and ledger (170) locks.
-        "wrapper/obligations.py": 67, "wrapper/turn_watchdog.py": 1, "wrapper/unsent_drafts.py": 6,
+        # 67 -> 69 (#1310, #1313): two more places take the owed-action ledger lock (rank 170), each alone.
+        # `_record_sent_copy` notes that the answer was already published; the operation marker read and the message
+        # search come before the lock. It is called by `_look_again` (below) and by `retry_captured_operation`, after
+        # that method's first ledger block has ended; the wrapper loop, its callers, holds no ordered lock.
+        # `_look_again` reopens a blocked question. It runs at the top of `admit_or_finalize`, before that method
+        # takes anything. `admit_or_finalize` is called by the wrapper loop (also again from `_await_lock` after a
+        # busy lock), by `resolve`, and by `validate_no_admission_authority` and `authorize_no_admission_drive` after
+        # they have left their publication and ledger locks. The two ledger uses before this one in `_look_again`
+        # (`retry_bound_exhausted`, `_record_sent_copy`) have ended by then. Inside both places: only the ledger read
+        # and write, no other lock. So each is alone and nothing can be out of order.
+        "wrapper/obligations.py": 69, "wrapper/turn_watchdog.py": 1, "wrapper/unsent_drafts.py": 6,
         "wrapper/draft_proof.py": 1,
         # wrapper/loop.py 0 -> 1 (#1294): `_dispose` sets a message aside under the publication lock (rank 160) when
         # no commit gate has to check it (no gate, a move that is already under way, or no resolution). Every
