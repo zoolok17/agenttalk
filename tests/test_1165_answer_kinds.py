@@ -8,8 +8,14 @@ from agenttalk.store import Store
 
 RID = "q-1165"
 SENT_BACK = [("question", None), ("proposal", None), ("review-request", None), ("task", None)]
-# Typed responses that promise more: the task was taken on, the review waits for information.
-NOT_FINAL = [("task-response", "accepted"), ("review-result", "needs-info")]
+# Typed responses that promise more: the task was taken on, the review waits for information; or with no status.
+NOT_FINAL = [
+    ("task-response", "accepted"),
+    ("review-result", "needs-info"),
+    ("review-result", None),
+    ("proposal-response", None),
+    ("task-response", None),
+]
 ANSWERS = [
     ("message", None),
     ("note", None),

@@ -6,8 +6,8 @@
   and final review, proposal or task responses count as answers as before. What was sent back is not missed: until
   the asker has read it, its list (`agenttalk sync`, `agenttalk threads`) says that a reply landed and should be read
   first, as before; after that the asker waits for the answer again.
-  For a question to a group, a member that only accepted a task or asked for more information in a review result no
-  longer counts as having answered. Before, it did, and when a set number of answers was enough, another member could
+  For a question to a group, a member that only accepted a task, asked for more information in a review result, or
+  sent a review result, proposal response or task response with no status no longer counts as having answered. Before, it did, and when a set number of answers was enough, another member could
   be excused although one answer was still missing. A question to one member already worked this way.
   Technical details: the rule is applied when the history is read, so an older question that got only such a message
   back is shown as open again after the update. A wrapped turn that asks back and ends normally is finished as before;
