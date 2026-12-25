@@ -6,7 +6,6 @@ program. They now take the wait #1258 has. The card for a question stuck after a
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
@@ -145,7 +144,8 @@ def test_an_unchecked_message_is_handled_as_before(tmp_path):
 
 @pytest.mark.parametrize("reason,says,not_said", [
     ("operation_infra exhaustion: compliance breaker tripped",
-     ["agenttalk commit-gate --for beta reset", "alpha withdraws the question and asks it again under a new request id"],
+     ["agenttalk commit-gate --for beta reset",
+      "alpha withdraws the question and asks it again under a new request id"],
      "start beta again"),
     ("failed-delivery disposition unavailable: OSError",
      ["Put that right and start beta again, or alpha withdraws the question."], "commit-gate"),
