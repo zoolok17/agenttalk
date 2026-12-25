@@ -148,3 +148,45 @@ def test_the_signing_check_still_ignores_a_read_error_when_the_shared_read_fails
     monkeypatch.setattr(doctor, "_read_history", lambda _store: None)
     monkeypatch.setattr(Store, "valid_messages", unreadable)
     assert doctor._check_hmac(store, store.root, None).status != "error"
+
+
+def busy(monkeypatch, store, pattern, times):
+    """The newest message that matches ``pattern`` cannot be read ``times`` times, from the hygiene check on."""
+    target = sorted(store.messages_dir.glob(pattern))[-1].name
+    left = [0]
+    identity = doctor._check_identity_registry
+    read = type(store.messages_dir).read_text
+
+    def arm(checked):  # the check just before store_hygiene, so every doctor run starts afresh
+        result = identity(checked)
+        left[0] = times
+        return result
+
+    def read_text(path, *args, **kwargs):
+        if left[0] and path.name == target:
+            left[0] -= 1
+            raise PermissionError("the file is busy")
+        return read(path, *args, **kwargs)
+
+    monkeypatch.setattr(doctor, "_check_identity_registry", arm)
+    monkeypatch.setattr(type(store.messages_dir), "read_text", read_text)
+
+
+@pytest.mark.parametrize("times,warned", [(1, 1), (10**6, 0)], ids=["for one read", "the whole time"])
+def test_a_busy_message_file_is_reported_as_with_one_read_per_check(tmp_path, capsys, monkeypatch, times, warned):
+    store = idless(tmp_path)[0]
+    busy(monkeypatch, store, "*.json", times)
+    shared = printed(capsys, store)
+    data = next(c for c in json.loads(shared[1][1])["checks"] if c["name"] == "store_hygiene")["data"]
+    assert (data["invalid"], len(data["idless_rescinds"])) == (1, warned)
+    monkeypatch.setattr(doctor, "_read_history", lambda _store: None)
+    assert printed(capsys, store) == shared
+
+
+@pytest.mark.parametrize("times", [1, 10**6], ids=["for one read", "the whole time"])
+def test_the_signing_check_counts_as_before_when_a_file_was_busy(tmp_path, capsys, monkeypatch, times):
+    store = moved(tmp_path)[0]
+    busy(monkeypatch, store, "*.json", times)
+    shared = printed(capsys, store)
+    monkeypatch.setattr(doctor, "_read_history", lambda _store: None)
+    assert printed(capsys, store) == shared

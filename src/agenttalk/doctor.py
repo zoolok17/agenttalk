@@ -2292,6 +2292,8 @@ def _read_history(store: Store):
         valid, _, _, rows, failures = store._validated_message_snapshot(collect_problems=True)
     except (OSError, ValueError, RecursionError):
         return None  # each check then reads for itself and handles the failure its own way
+    if any(reason.startswith("cannot read file: ") for _, _, reason in failures):
+        valid = None  # a file was busy: keep this scan for the invalid report, read again for everything else
     return valid, (rows, failures)
 
 
@@ -2748,7 +2750,7 @@ def _check_hmac(store: Store, project_root: Path, history=None) -> Check:
     project_id = store.project_id()  # always returns (path-derived)
     health = _signing.inspect_key(project_id, project_root)
     if not health.exists:
-        moved = (signed_elsewhere_unchecked(store) if history is None
+        moved = (signed_elsewhere_unchecked(store) if history is None or history[0] is None
                  else _signed_elsewhere(store, lambda: history[0]))
         if moved:
             return Check(
