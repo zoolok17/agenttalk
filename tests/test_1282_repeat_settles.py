@@ -10,8 +10,10 @@ sending line held for setup (for example the agenttalk module missing) stays hel
 
 Only a line that #1288's helper calls one single agenttalk command settles (#1282 point 1). PowerShell reports only
 how the last command of a line ended, so a line with two commands that works on the second try can still hide a
-refused first command. A line the helper cannot judge (another shell, a command given as a list of parts, a Claude
-event) never settles either.
+refused first command. A line the helper cannot judge (a Claude event, a form it does not know) never settles either.
+Since #1257 the helper also proves a bare line, a bash or sh -c line and a command given as a list of parts to be one
+command (the maintainers' decision for the join onto #1318): the same one, letter by letter or part by part, then
+settles; a line that differs in one letter does not.
 """
 
 from __future__ import annotations
@@ -47,7 +49,7 @@ NOTE_AND_CHECK = _recorded_form(
     + CALL
     + "check --for beta --to-request q-1 --epoch --gates"
 )
-# Lines the helper cannot judge: not the recorded Windows form.
+# Not the recorded Windows form, but proven one command since #1257: bash and sh lines are split as bash does.
 BARE = "agenttalk send --from beta --to alpha -m 'hello 1282-marker'"
 BASH = "/bin/bash -lc 'agenttalk send --from beta --to alpha -m hello'"
 
@@ -67,8 +69,9 @@ HOLD = ("HOLD: a gate is closed", 3)
 HOLD_IN_LINE = ("HOLD: a gate is closed", 1)  # the check's stop, as PowerShell reports it
 GO = ("GO", 0)
 MISSING = ("ModuleNotFoundError: No module named 'agenttalk'", 1)  # a setup hold, not a busy store
-# A command recorded as a list of parts (#1282 round 3): joined with spaces, these two would read the same. The
-# helper cannot judge a list, so neither settles (point 1); the parts are still never joined.
+# A command recorded as a list of parts (#1282 round 3): joined with spaces, these two would read the same. A list is
+# one command since #1257 (no shell reads it), so the same list settles; the parts are still never joined, so the
+# other list, which only reads the same joined, does not.
 PARTS = ["agenttalk", "send", "--from", "beta", "--to", "alpha", "--file", "C:/scratch/1282-marker/a.md --to other"]
 OTHER_PARTS = ["agenttalk", "send", "--from", "beta", "--to", "alpha", "--file", "C:/scratch/1282-marker/a.md", "--to",
                "other"]  # fmt: skip
@@ -158,11 +161,12 @@ def test_a_sending_line_held_for_setup_stays_held_when_it_later_works(tmp_path, 
 @pytest.mark.parametrize(
     ("steps", "clean"),
     [
-        pytest.param([(PARTS, FAIL), (PARTS, OK)], False, id="same-parts"),
+        # the same list, part by part, is one proven command since #1257: it settles (the maintainers' decision)
+        pytest.param([(PARTS, FAIL), (PARTS, OK)], True, id="same-parts"),
         pytest.param([(PARTS, FAIL), (OTHER_PARTS, OK)], False, id="parts-that-only-read-the-same-joined"),
     ],
 )
-def test_a_command_given_as_parts_never_settles(tmp_path, resumed, steps, clean):
+def test_a_command_given_as_parts_settles_only_part_by_part(tmp_path, resumed, steps, clean):
     _store, result = _turn(tmp_path, steps, resumed=resumed)
     assert result.ok is clean and result.bus_action_attempted
 
@@ -176,12 +180,41 @@ def test_a_command_given_as_parts_never_settles(tmp_path, resumed, steps, clean)
     [
         pytest.param([(TWO_REPLIES, REFUSED), (TWO_REPLIES, OK)], id="two-replies-first-refused"),
         pytest.param([(NOTE_AND_CHECK, HOLD_IN_LINE), (NOTE_AND_CHECK, OK)], id="note-and-check-that-said-stop"),
-        pytest.param([(BARE, FAIL), (BARE, OK)], id="cannot-tell-bare"),
-        pytest.param([(BASH, FAIL), (BASH, OK)], id="cannot-tell-bash"),
     ],
 )
 def test_a_line_that_is_not_surely_one_command_never_settles(tmp_path, resumed, steps):
     _store, result = _turn(tmp_path, steps, resumed=resumed)
+    assert not result.ok and result.bus_action_attempted and result.bus_action_infra
+
+
+# The two rows that were "cannot tell" before #1257: the helper now proves them one command (bash's own split), so the
+# same line run again without an error settles, as the recorded Windows form does (the maintainers' decision).
+@RESUMED
+@pytest.mark.parametrize(
+    "steps",
+    [
+        pytest.param([(BARE, FAIL), (BARE, OK)], id="cannot-tell-bare"),
+        pytest.param([(BASH, FAIL), (BASH, OK)], id="cannot-tell-bash"),
+    ],
+)
+def test_a_bare_or_bash_line_proven_one_command_settles(tmp_path, resumed, steps):
+    _store, result = _turn(tmp_path, steps, resumed=resumed)
+    assert result.ok and result.bus_action_attempted
+
+
+# One letter changed in the later line: it is a command of its own (also proven one), so it settles nothing.
+ONE_LETTER = [
+    pytest.param(PARTS, [*PARTS[:-1], PARTS[-1].replace("a.md", "b.md")], id="parts"),
+    pytest.param(BARE, BARE.replace("hello", "hellp"), id="bare"),
+    pytest.param(BASH, BASH.replace("hello", "hellp"), id="bash"),
+]
+
+
+@RESUMED
+@pytest.mark.parametrize(("failed", "later"), ONE_LETTER)
+def test_a_proven_line_that_differs_in_one_letter_settles_nothing(tmp_path, resumed, failed, later):
+    assert run._is_one_agenttalk_call(failed) is True and run._is_one_agenttalk_call(later) is True
+    _store, result = _turn(tmp_path, [(failed, FAIL), (later, OK)], resumed=resumed)
     assert not result.ok and result.bus_action_attempted and result.bus_action_infra
 
 
@@ -288,11 +321,11 @@ def test_a_checked_agent_whose_settled_line_left_nothing_in_the_log_is_not_count
         pytest.param([(VARIABLE, OK), (VARIABLE, FAIL)], False, id="failure-after-success"),
         pytest.param([(CHECK, HOLD), (CHECK, GO)], False, id="check-stays-failed"),
         pytest.param([(VARIABLE, MISSING), (VARIABLE, OK)], False, id="setup-hold-stays"),
-        pytest.param([(PARTS, FAIL), (PARTS, OK)], False, id="same-parts"),
+        pytest.param([(PARTS, FAIL), (PARTS, OK)], True, id="same-parts"),  # one proven command since #1257
         pytest.param([(PARTS, FAIL), (OTHER_PARTS, OK)], False, id="parts-that-only-read-the-same-joined"),
         pytest.param([(TWO_REPLIES, REFUSED), (TWO_REPLIES, OK)], False, id="two-replies-first-refused"),
         pytest.param([(NOTE_AND_CHECK, HOLD_IN_LINE), (NOTE_AND_CHECK, OK)], False, id="note-and-check"),
-        pytest.param([(BARE, FAIL), (BARE, OK)], False, id="cannot-tell-bare"),
+        pytest.param([(BARE, FAIL), (BARE, OK)], True, id="cannot-tell-bare"),  # one proven command since #1257
         pytest.param([(SEEN_FORMS[0], FAIL), (SEEN_FORMS[0], OK)], False, id="unwrapped-real-form"),
         pytest.param(
             [(_recorded_form(SEEN_FORMS[0]), FAIL), (_recorded_form(SEEN_FORMS[0]), OK)], True, id="real-form-recorded"
