@@ -16275,11 +16275,12 @@ def _dead_letter_notifier(store, agent: str):
                     f"{info.get('from')} (kind={info.get('kind')}, "
                     f"attempts={info.get('attempts')}, class={info.get('failure_class')}). "
                     + (f"Reason: {pc.line(reason)}  " if reason else ""))
+            kept = (info.get("dl_id") if disposed else None) or mid    # #1342: a second copy has a dated name
             if disposed:
-                body += "Inspect: " + pc.cmd("agenttalk dead-letter show --agent {a} --id {i}", a=ag, i=mid)
+                body += "Inspect: " + pc.cmd("agenttalk dead-letter show --agent {a} --id {i}", a=ag, i=kept)
                 body += ("  If it still makes sense to send it again (the requeue command refuses, and says why, "
                          "when the message cannot be retried), requeue it once: "
-                         + pc.cmd("agenttalk dead-letter requeue --agent {a} --id {i}", a=ag, i=mid)
+                         + pc.cmd("agenttalk dead-letter requeue --agent {a} --id {i}", a=ag, i=kept)
                          + ". To resend it deliberately when allowed, add --again --reason TEXT.")
             else:
                 # #1342: not set aside yet, so `dead-letter show` finds nothing. `recv` is refused for a managed lead.
@@ -16293,7 +16294,7 @@ def _dead_letter_notifier(store, agent: str):
             store.send(sender=agent, recipient=target, kind="question",
                        subject="dead-letter notice", body=body, _single_wait=True,
                        meta={"needs_operator": "true", "dead_letter": "true",
-                             "dl_msg_id": str(mid),
+                             "dl_msg_id": str(kept),
                              "dl_disposed": "true" if disposed else "false",
                              "request_id": request_id})
             with contextlib.suppress(Exception):

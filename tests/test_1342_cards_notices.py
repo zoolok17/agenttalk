@@ -1,9 +1,12 @@
 """#1342, "Cards and notices for a person": the commands that a card or a notice gives work when copied."""
 
+import json
 import re
 
 from agenttalk import cli
 from agenttalk.store import Store
+from agenttalk.wrapper.loop import CLASS_POISON, DriveOutcome
+from test_dead_letter import _always, _runloop
 
 
 def _team(tmp_path) -> Store:
@@ -64,3 +67,31 @@ def test_another_hold_says_to_repair_it_and_start_the_agent_again(tmp_path, caps
     command = found[1]
     assert _run(tmp_path, *command.replace("<lead>", "lead").split()) == 0
     assert store.read_config_blocked_hold("beta")  # restarting is what clears it; nothing is deleted here
+
+
+# part 3: with two copies in the dead letters, the notice points at the one it just set aside
+
+
+def test_the_set_aside_notice_brings_back_the_copy_it_set_aside(tmp_path, capsys):
+    store = _team(tmp_path)
+    message = store.send(sender="lead", recipient="beta", body="the newer copy")
+    older = store.dead_letter_dir / "beta" / f"{message.id}.json"
+    older.parent.mkdir(parents=True)
+    older.write_text(json.dumps({**message.to_dict(), "body": "the older copy"}), encoding="utf-8")
+    notifier = cli._dead_letter_notifier(store, "beta")
+
+    _runloop(
+        store,
+        drive=_always(DriveOutcome(ok=False, failure_class=CLASS_POISON, summary="bad")),
+        on_dead_letter=lambda info: notifier(info, disposed=True),
+    )
+
+    (notice,) = [m for m in store.messages_for("lead") if m.subject == "dead-letter notice"]
+    kept = re.search(r"agenttalk dead-letter show --agent beta --id (\S+)", notice.body)[1]
+    assert kept != message.id and kept.startswith(message.id)
+    assert f"dead-letter requeue --agent beta --id {kept}" in notice.body
+    assert notice.meta["dl_msg_id"] == kept
+    capsys.readouterr()
+    assert _run(tmp_path, "dead-letter", "show", "--agent", "beta", "--id", kept) == 0
+    shown = capsys.readouterr().out
+    assert "the newer copy" in shown and "the older copy" not in shown
