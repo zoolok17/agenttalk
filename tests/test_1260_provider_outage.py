@@ -272,3 +272,32 @@ def test_unrouted_outage_notice_is_retried_after_restart(tmp_path, monkeypatch):
     assert len(calls) == 2
     assert replies(store, question.id) == [ANSWER]
     assert store.list_unrouted_usage_notices() == []
+
+
+# --- the join onto #1318: a failed resumed turn reports both its send facts (#1267) and its allowance facts (#1260)
+
+
+def test_a_failed_resumed_turn_of_a_checked_agent_keeps_send_and_allowance_facts(tmp_path):
+    from agenttalk.wrapper import run, session
+
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    said = "You've hit your usage limit. Try again at Dec 12th, 2026 10:23 AM."
+    # the send went through, then Codex stopped on the allowance (a refused send would make the failure unknown)
+    sent = {"type": "command_execution", "command": "agenttalk send --from beta --to alpha -m x", "exit_code": 0,
+            "status": "completed", "aggregated_output": "sent\n"}  # fmt: skip
+    events = [{"type": "turn.started"}, {"type": "item.completed", "item": sent},
+              {"type": "error", "message": said}, {"type": "turn.failed", "error": {"message": said}}]  # fmt: skip
+    drive = run.make_drive(
+        store, "beta", "codex", session.SessionState(cli="codex", codex_thread_id="old"), ["codex"],
+        spawn=lambda _argv, _stdin: [json.dumps(e) for e in events], clock=lambda: 0.0, render=False,
+        usage_limit_park=True,
+    )  # fmt: skip
+    checked = {"draft_path": "x", "operation": {}}  # a checked agent's turn carries what it owes
+    record = {"id": "m1", "from": "alpha", "kind": "message", "body": "hi", "correlation_id": None,
+              "request_id": None, "broadcast_id": None, "owed_action": checked}  # fmt: skip
+    result = drive(record)
+    assert not result.ok and result.failure_class == loop.CLASS_INFRA  # the resumed turn failed, not the session
+    assert result.bus_action_attempted and not result.bus_action_infra and not result.bus_action_rejected
+    assert result.bus_refusal is None
+    assert (result.limit_fact, result.limit_provider) == ("throttled", "codex")
