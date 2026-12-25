@@ -247,8 +247,9 @@ def test_not_surely_one_command(script):
     ("agenttalk send --to alpha -m x", True),
     ("/bin/bash -lc 'agenttalk send --to alpha -m x'", True),
     ("/bin/bash -lc 'agenttalk send -m x; agenttalk send -m y'", False),
-    (["agenttalk", "send", "--to", "alpha", "-m", "x"], None),
-    (["agenttalk", "send", "--to", "alpha", "-m", "x;y"], None),
+    # these two were unknown: no shell reads a plain argument list, so each is one call (a ; in it is plain text)
+    (["agenttalk", "send", "--to", "alpha", "-m", "x"], True),
+    (["agenttalk", "send", "--to", "alpha", "-m", "x;y"], True),
     (["pwsh", "-Command", SEND + "; " + SEND], None),
 ])
 def test_one_command_outside_the_recorded_windows_form(command, one):
@@ -354,7 +355,8 @@ def test_unix_powershell_relay_keeps_the_base_result(exit_code, settled):
     [
         ("agenttalk send --from worker --to nobody -m x", True),
         ("/usr/bin/pwsh -Command 'agenttalk send --from worker --to nobody -m x'", True),
-        (["agenttalk", "send", "--from", "worker", "--to", "nobody", "-m", "x"], None),
+        # unknown before: no shell reads a plain argument list, so it is one call (#1257 keeps its second turn)
+        (["agenttalk", "send", "--from", "worker", "--to", "nobody", "-m", "x"], True),
     ],
 )
 def test_non_windows_forms_can_prove_one_call(command, one):

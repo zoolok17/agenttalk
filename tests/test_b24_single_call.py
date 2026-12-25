@@ -12,7 +12,8 @@ from agenttalk.wrapper import run
 @pytest.mark.parametrize("shape", ["one", "python", "quoted", "quoted-double", "semicolon", "and", "cd", "redirect",
                                    "newline", "trailing-newline", "substitution", "backtick", "variable",
                                    "wildcard", "heredoc", "eval", "env", "alias", "agenttalk-py",
-                                   "agenttalk-py-isolated", "other-variable-py", "single-quoted-dollar"])
+                                   "agenttalk-py-isolated", "other-variable-py", "single-quoted-dollar",
+                                   "here-string-quote", "escaped-double-quote"])
 @pytest.mark.parametrize("exit_code", [1, 2])
 @pytest.mark.parametrize("kind,output", [
     ("unknown_request",
@@ -44,6 +45,9 @@ def test_refusal_requires_one_proven_call(form, shape, exit_code, kind, output):
         "agenttalk-py-isolated": '"$AGENTTALK_PY" -I -m ' + call + "hello",
         "other-variable-py": '"$OTHER_PY" -m ' + call + "hello",  # only that one name may be the program
         "single-quoted-dollar": call + "'costs $5 and `date`'",  # plain text inside single quotes in bash and sh
+        # one call for PowerShell, two for bash and sh: @' is a plain single quote there, and \" does not end "..."
+        "here-string-quote": call + "@'\nfirst'; " + call + "'\n'@",
+        "escaped-double-quote": call + '"x\\" "; ' + call + '" "y\\"',
     }
     script = scripts[shape]
     if form == "recorded":
@@ -67,10 +71,12 @@ def test_refusal_requires_one_proven_call(form, shape, exit_code, kind, output):
     result = run.classify_bus_execution(command, output, exit_code)
     pwsh_forms = ("recorded", "other-pwsh", "other-case", "unix-pwsh")
     posix_single = ("python", "agenttalk-py", "agenttalk-py-isolated", "single-quoted-dollar")
-    single = shape in ("one", "quoted", "quoted-double") or (shape in posix_single and form not in pwsh_forms)
+    single = shape in ("one", "quoted", "quoted-double") or (shape in posix_single and form not in pwsh_forms) or (
+        shape in ("here-string-quote", "escaped-double-quote") and form in pwsh_forms)
     # no agenttalk command found in the line: out of scope, the same as 0.108.0 (the turn is not stopped here)
-    no_verb = shape in ("cd", "variable", "eval", "env", "alias", "other-variable-py")
-    expected = single and (exit_code == 2 or form == "recorded")
+    # escaped-double-quote: the verb parser reads its quotes the POSIX way in every form and finds no agenttalk verb
+    no_verb = shape in ("cd", "variable", "eval", "env", "alias", "other-variable-py", "escaped-double-quote")
+    expected = single and not no_verb and (exit_code == 2 or form == "recorded")
     assert (run._is_one_agenttalk_call(command) is True) == single
     assert (result.get("refusal") or {}).get("kind") == (kind if expected else None)
     assert (result["subtype"] == "out_of_scope") == no_verb
@@ -111,3 +117,22 @@ def test_everyday_lines_stay_as_in_0_108_0(command, exit_code):
     result = run.classify_bus_execution(command, output, exit_code)
     assert (result["kind"], result["subtype"], result.get("refusal")) == (run.BUS_KIND_OK_OR_NO_SIGNAL, "out_of_scope",
                                                                           None)
+
+
+@pytest.mark.parametrize("command", [
+    ["agenttalk", "send", "--from", "worker", "--to", "nobody", "-m", "x; y"],
+    ["python3", "-m", "agenttalk", "send", "--from", "worker", "--to", "nobody", "-m", "x"],
+    ["/usr/bin/python3", "-I", "-m", "agenttalk", "send", "--from", "worker", "--to", "nobody", "-m", "x"],
+    ["C:\\Python\\python.exe", "-m", "agenttalk", "send", "--from", "worker", "--to", "nobody", "-m", "x"],
+])
+def test_a_plain_argument_list_is_one_call(command):
+    """No shell reads a recorded argument list, so it is one call and an honest refused send keeps its second turn."""
+    assert run._is_one_agenttalk_call(command) is True
+    output = "agenttalk: peer agent 'nobody' is not in the project roster ['liaison', 'worker'].\n"
+    assert (run.classify_bus_execution(command, output, 2).get("refusal") or {}).get("kind") == "unknown_recipient"
+    assert run.classify_bus_execution(command, output, 1).get("refusal") is None
+
+
+@pytest.mark.parametrize("command", [["git", "status"], ["python3", "-c", "print(1)"], ["python3", "-m", "pip"]])
+def test_a_plain_argument_list_of_another_program_stays_unknown(command):
+    assert run._is_one_agenttalk_call(command) is None

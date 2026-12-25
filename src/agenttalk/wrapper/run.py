@@ -1382,6 +1382,9 @@ _ONE_PS_CALL = re.compile(  # program, then each argument: word, $variable, quot
     r"""@'(?:\r\n|\r(?!\n)|\n)(?:(?!['\u2018-\u201b]@)[^\r\n]*(?:\r\n|\r(?!\n)|\n))*'@))+""")
 
 
+_POSIX_OPERATORS = ";&|<>()\n\r"
+
+
 def _is_one_agenttalk_call(command: object, raw_event: object = None) -> bool | None:
     """Accept only command forms whose script proves a single call."""
     if isinstance(raw_event, dict) and raw_event.get("type") in ("user", "assistant", "stream_event"):
@@ -1400,10 +1403,16 @@ def _is_one_agenttalk_call(command: object, raw_event: object = None) -> bool | 
         script = argv[2]
     elif isinstance(command, str):
         script = command
-    else:
-        return None
-    try:
-        shlex.split(script)
+    else:  # a plain argument list: no shell reads it (#1257)
+        module = argv[1:3] == ["-m", "agenttalk"] or argv[1:4] == ["-I", "-m", "agenttalk"]
+        program = argv[0] if argv else ""
+        python = _python_program_kind(program) == "python" and module
+        return True if _is_agenttalk_program(program) or python else None
+    try:  # split as bash and sh do: an operator or a line break outside quotes means a second command
+        lexer = shlex.shlex(script, posix=True, punctuation_chars=_POSIX_OPERATORS)
+        lexer.whitespace, lexer.whitespace_split, lexer.commenters = " \t", True, ""
+        if any(token and set(token) <= set(_POSIX_OPERATORS) for token in lexer):
+            return False
     except ValueError:
         return False
     script = re.sub(r'^(?:"\$AGENTTALK_PY"|(?:/[\w./-]+/)?python(?:3(?:\.\d+)?)?) (?:-I )?-m agenttalk(?=\s)',
