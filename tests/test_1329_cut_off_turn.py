@@ -102,7 +102,8 @@ def test_a_refusal_about_every_question_is_waited_for_and_then_answered_once(tmp
 
     assert provider.calls == 1 and gate.delivery_status("q-1", "alpha") is None
     assert len(told) == 1 and told[0].startswith("[provider-wait-parked]")
-    assert ("sign in again" in told[0]) is ("sign in again" in card) is (refusal in ("claude sign-in", "claude bare 401"))
+    signed_out = refusal in ("claude sign-in", "claude bare 401")
+    assert ("sign in again" in told[0]) is ("sign in again" in card) is signed_out
 
     working = True
     clock.sleep(4000)
