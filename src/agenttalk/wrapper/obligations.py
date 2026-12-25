@@ -5527,10 +5527,10 @@ class DetectionCommitGate:
         durable operation proof.
         """
         proof: dict | None = None
-        pre_read = self._pre_read_replay()
         ruled_out: dict = {}    # #1310: the long search happens here, before the lock that every send needs
         with contextlib.suppress(OSError):
             self.store.find_operation_copy(self.agent, permit.nonce, ruled_out, ahead=True)
+        pre_read = self._pre_read_replay()    # after the search, which can take minutes
         with ExitStack() as locks:
             locks.enter_context(self.store._message_publication_lock())
             try:

@@ -7,7 +7,7 @@ import pytest
 
 from agenttalk import store as store_module
 from agenttalk.store import LockContention, Store
-from agenttalk.wrapper.obligations import DetectionCommitGate, PolicySnapshot
+from agenttalk.wrapper.obligations import DetectionCommitGate, DispatchPermit, PolicySnapshot
 
 
 def test_landed_replay_reads_old_files_before_publication_lock(tmp_path, monkeypatch):
@@ -304,6 +304,58 @@ def test_changed_file_unreadable_on_refresh_falls_back_to_full_read(tmp_path, mo
     assert full_reads == [True]
 
 
+def _permit(key, tmp_path):
+    return DispatchPermit(key.digest, "0" * 32, "composing", "initial", 1, tmp_path / "draft")
+
+
+def test_a_message_that_arrives_during_the_long_search_is_not_replayed_under_the_guard(tmp_path, monkeypatch):
+    """#1310: the search for a sent answer can take minutes, so the pre-read comes after it, not before."""
+    from test_owed_action_detection import _gate, _question, _record, _store
+
+    store = _store(tmp_path)
+    _question(store)
+    gate = _gate(store)
+    record = _record(store)
+    key = gate.admit_or_finalize(record).key
+
+    class ReachedReplay(Exception):
+        pass
+
+    original_search = Store.find_operation_copy
+    original_replay = DetectionCommitGate._validated_messages
+    original_read = Path.read_text
+    arrived, opened = [], []
+    replaying = False
+
+    def search(self, *args, **kwargs):
+        result = original_search(self, *args, **kwargs)
+        if kwargs.get("ahead"):
+            sent = store.send(sender="alpha", recipient="beta", body="arrived during the search")
+            arrived.append(store.messages_dir / f"{sent.id}.json")
+        return result
+
+    def replay(self, *args, **kwargs):
+        nonlocal replaying
+        replaying = True
+        original_replay(self, *args, **kwargs)
+        raise ReachedReplay
+
+    def read(path, *args, **kwargs):
+        if replaying and path in arrived:
+            opened.append(path)
+        return original_read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Store, "find_operation_copy", search)
+    monkeypatch.setattr(DetectionCommitGate, "_validated_messages", replay)
+    monkeypatch.setattr(Path, "read_text", read)
+    with pytest.raises(ReachedReplay):
+        gate.fail_head_local_corruption_or_block(
+            record, key, _permit(key, tmp_path), reason="test", expected_revision=0
+        )
+    assert len(arrived) == 1
+    assert opened == []
+
+
 @pytest.mark.parametrize(
     "site",
     [
@@ -423,7 +475,7 @@ def test_each_guarded_replay_reuses_the_pre_read(tmp_path, monkeypatch, site):
             key, category="operation_infra", expected_revision=resolution.scoped_revision
         ),
         "fail_head_local_corruption_or_block": lambda: gate.fail_head_local_corruption_or_block(
-            record, key, None, reason="test", expected_revision=resolution.scoped_revision
+            record, key, _permit(key, tmp_path), reason="test", expected_revision=resolution.scoped_revision
         ),
         "validate_no_admission_authority": lambda: gate.validate_no_admission_authority(record, legacy),
         "authorize_no_admission_drive": lambda: gate.authorize_no_admission_drive(record, legacy),
