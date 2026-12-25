@@ -61,11 +61,14 @@ def test_one_refusal_while_a_lock_is_taken_is_tried_again(store, monkeypatch, ca
 def test_a_refusal_that_stays_while_a_lock_is_taken_is_still_an_error_and_leaves_no_lock(store, monkeypatch):
     path = store.state_dir / "x.lock"
     refused = refuse(monkeypatch, 999, names=2)
+    waited: list[float] = []
+    monkeypatch.setattr(store_mod.time, "sleep", waited.append)
 
     with pytest.raises(OSError, match="hardlink count is 2"):
         store_mod._publish_text_no_replace(path, "x", prepare_token=uuid.uuid4().hex)
 
     assert len(refused) > 1 and not path.exists()
+    assert 0 < sum(waited) <= 0.41    # two copies, 0.2 s each: another program's 10 seconds run while this one tries
 
 
 def test_a_crashed_publication_is_finished_despite_one_refusal(store, monkeypatch):

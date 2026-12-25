@@ -871,8 +871,9 @@ def _unlink_if_same_file(path: Path, expected: os.stat_result) -> bool:
     moved = os.lstat(quarantine)
     if _same_file(moved, expected):
         # #1334: moved aside is gone, so a copy that stays is no error. A copy that is still a second name of a file
-        # in use (a lock being taken) is tried for a second: readers refuse a lock file that has two names.
-        for more in range(50 if moved.st_nlink > 1 else 0, -1, -1):
+        # in use (a lock being taken) is tried again for about 0.2 s: readers refuse a lock file that has two names. Not
+        # longer, because others wait for the same lock meanwhile and their time runs.
+        for more in range(10 if moved.st_nlink > 1 else 0, -1, -1):
             try:
                 os.unlink(quarantine)
                 break

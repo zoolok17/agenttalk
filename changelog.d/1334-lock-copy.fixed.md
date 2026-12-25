@@ -5,5 +5,5 @@
   program ended with an error, although the lock had been given back. Now it writes one warning that names the copy,
   and goes on. A copy left after a lock was given back does no harm and can be deleted later. One case can still end with
   an error, as before: agenttalk is creating a file that must not overwrite another one (it takes a lock, or it saves a
-  launch request or a delivery record), and the computer refuses the deletion for longer than about a second. A new file
+  launch request or a delivery record), and the computer refuses the deletion for longer than about 0.2 seconds. A new file
   that still has two names is not safe to use.
