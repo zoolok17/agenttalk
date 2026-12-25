@@ -747,9 +747,9 @@ def refuse_second_answer(store, sender: str, kind: str, meta: dict, messages: li
     for row in rows:
         turns, escalation = row.get("reservations", {}), row["obligation_class"] == "human_escalation"
         field, inbound = "origin_inbound_id" if escalation else "in_reply_to", row["key"]["inbound_id"]
-        for m in messages:
-            if (meta["operation_nonce"] in turns and (kind == "question") is escalation and meta.get(field) == inbound
-                    and (m.meta or {}).get("operation_nonce") in turns and m.meta.get(field) == inbound
+        mine = meta["operation_nonce"] in turns and (kind == "question") is escalation and meta.get(field) == inbound
+        for m in messages if mine else ():    # a turn's number is one question's, so at most one row reads them
+            if ((m.meta or {}).get("operation_nonce") in turns and m.meta.get(field) == inbound
                     and (m.kind == "question") is escalation    # a question asked back is not the answer
                     and (escalation or threads._classify_event("question", m, m.recipient, sender, sender))):
                 raise ValueError(f"this question was already answered at {m.ts} by message {m.id}; "

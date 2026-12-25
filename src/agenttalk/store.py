@@ -5349,7 +5349,7 @@ class Store:
             # an exact rerun resolves to the existing publication BEFORE the prechecks: they validate state that only
             # a NEW send depends on (for a relay, the result may have been compacted away since)
             match = None
-            for existing in self.valid_messages():
+            for existing in (messages := self.valid_messages()):
                 existing_meta = existing.meta or {}
                 if (
                     existing.sender != sender
@@ -5362,7 +5362,7 @@ class Store:
                 raise ValueError("operation nonce was already used with a different payload")
             if match is None:
                 from agenttalk.wrapper.obligations import refuse_second_answer    # here: that module imports this one
-                refuse_second_answer(self, sender, kind, supplied, self.valid_messages())    # #1295
+                refuse_second_answer(self, sender, kind, supplied, messages)    # #1295
             if match is None and precheck is not None:
                 precheck()
             intent_path, intent = self._record_operation_intent_locked(

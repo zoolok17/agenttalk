@@ -351,3 +351,30 @@ def test_only_answers_to_this_question_count_and_are_refused(tmp_path, monkeypat
     seat.serve()
     assert [code for code, _ in [*seat.late, *seat.second]] == [0, 0], (seat.late, seat.second)
     assert seat.question_state() == "finalized"
+
+
+def test_the_messages_are_read_only_for_the_question_that_owns_the_number(tmp_path, monkeypatch):
+    """The look runs inside the send's lock, so other questions must not each cost a pass through every message."""
+    seat = Seat(tmp_path, monkeypatch, late_at="never")
+    seat.store.send(sender="alpha", recipient="beta", kind="question", body=QUESTION, meta={"request_id": "q-2"})
+    seat.serve()
+    path = seat.store.dir / "state" / "owed-action" / "ledger.json"
+    assert len(json.loads(path.read_text(encoding="utf-8"))["obligations"]) == 2
+    reads: list[int] = []
+
+    class Counted(list):
+        def __iter__(self):
+            reads.append(1)
+            return super().__iter__()
+
+    messages = Counted(seat.store.valid_messages())
+    command = seat.commands[0]    # the first turn of q-1, which the second turn answered
+    number = command[command.index("--operation-nonce") + 1]
+    meta = {"operation_nonce": number, "in_reply_to": seat.question.id}
+    reads.clear()
+    with pytest.raises(ValueError, match="already answered"):
+        obligations.refuse_second_answer(seat.store, "beta", "message", meta, messages)
+    assert len(reads) == 1
+    reads.clear()
+    obligations.refuse_second_answer(seat.store, "beta", "message", {**meta, "operation_nonce": "0" * 32}, messages)
+    assert not reads
