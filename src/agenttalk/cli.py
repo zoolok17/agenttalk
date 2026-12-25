@@ -18483,9 +18483,11 @@ def cmd_dead_letter(args: argparse.Namespace) -> int:
         # A `requeue` re-injects a FRESH copy but PRESERVES the original here, so a handled
         # dead-letter keeps showing until you `resolve` it. We deliberately do NOT auto-quiet
         # (that could hide a real unhandled poison) - we point at the flow instead (fable-max #2).
-        if not show_resolved:
+        if not show_resolved:   # #1342: only the liaison or the sole lead may resolve, so the tip names who
+            actor = store.operator_facing() or store.sole_lead()
+            actor = pc.meta_text(actor) if actor else "<liaison>"
             print("  tip: `requeue` leaves the original listed; run `agenttalk dead-letter "
-                  "resolve --agent A --id ID --reason ...` once handled to quiet it.")
+                  f"resolve --from {actor} --agent A --id ID --reason ...` once handled to quiet it.")
         return 0
     if action == "show":
         if not (getattr(args, "agent", None) and getattr(args, "id", None)):

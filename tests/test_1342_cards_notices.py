@@ -3,8 +3,11 @@
 import json
 import re
 
+import pytest
+
 from agenttalk import cli
 from agenttalk.store import Store
+from agenttalk.wrapper import recv_api
 from agenttalk.wrapper.loop import CLASS_POISON, DriveOutcome
 from test_dead_letter import _always, _runloop
 
@@ -95,3 +98,34 @@ def test_the_set_aside_notice_brings_back_the_copy_it_set_aside(tmp_path, capsys
     assert _run(tmp_path, "dead-letter", "show", "--agent", "beta", "--id", kept) == 0
     shown = capsys.readouterr().out
     assert "the newer copy" in shown and "the older copy" not in shown
+
+
+# part 4: the tip under `dead-letter list` names who may resolve
+
+
+@pytest.mark.parametrize("liaison", [True, False], ids=["liaison", "sole-lead"])
+def test_the_list_tip_can_be_copied(tmp_path, capsys, monkeypatch, liaison):
+    monkeypatch.delenv("AGENTTALK_SELF", raising=False)
+    store = Store(tmp_path)
+    store.init(["lead", "beta"])
+    if liaison:
+        store.set_operator_facing("lead")
+    else:
+        store.set_role("lead", "lead")
+    message = store.send(sender="lead", recipient="beta", body="poison")
+    store.dead_letter(
+        "beta",
+        recv_api.next_record(store, "beta"),
+        reason="failed",
+        failure_class="poison_eligible",
+        at="2026-12-25T00:00:00Z",
+    )
+    capsys.readouterr()
+    assert _run(tmp_path, "dead-letter", "list") == 0
+    tip = next(line for line in capsys.readouterr().out.splitlines() if "tip:" in line)
+
+    command = re.search(r"`agenttalk (dead-letter resolve [^`]*)`", tip)[1]
+    argv = command.replace("--agent A", "--agent beta").replace("--id ID", f"--id {message.id}")
+    argv = argv.replace("--reason ...", "--reason handled").split()
+    assert _run(tmp_path, *argv) == 0
+    assert store.list_dead_letters("beta")  # resolving keeps the message
