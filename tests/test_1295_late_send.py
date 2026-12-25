@@ -263,6 +263,16 @@ def test_a_damaged_record_never_refuses_the_only_answer(tmp_path, monkeypatch, d
     assert seat.sent() == ["from the first turn"]
 
 
+def test_an_answer_whose_own_turn_is_damaged_refuses_nothing(tmp_path, monkeypatch):
+    """agenttalk itself does not count that answer any more, so the next one must go out."""
+    seat = Seat(tmp_path, monkeypatch, late_at="never").serve()
+    answered = seat.commands[1][seat.commands[1].index("--operation-nonce") + 1]
+    _in_the_row(lambda row: {**row, "reservations": {**row["reservations"], answered: "x"}})(
+        seat.store.dir / "state" / "owed-action")
+    _args, code, text = seat.command(seat.commands[0], "reply", "from the first turn")
+    assert code == 0, text
+
+
 @pytest.mark.parametrize("verb", ["question back", "escalate"])
 def test_an_old_question_does_not_take_the_place_of_an_escalation(tmp_path, monkeypatch, verb):
     """Where the answer is an escalation, a question asked back to the asker is not one: the escalation still goes."""

@@ -755,7 +755,8 @@ def refuse_second_answer(store, sender: str, kind: str, meta: dict, messages: li
 def _first_answer(store, sender: str, kind: str, meta: dict, messages: list[Message]) -> Message | None:
     """The answer that another turn of ``sender`` already gave to the question that owns this turn's number."""
     for row in DetectionCommitGate(store, sender, None, fence="read-only")._load()["obligations"].values():
-        turns, escalation = row.get("reservations", {}), row["obligation_class"] == "human_escalation"
+        turns = {number for number, turn in row.get("reservations", {}).items() if isinstance(turn, dict)}
+        escalation = row["obligation_class"] == "human_escalation"
         field, inbound = "origin_inbound_id" if escalation else "in_reply_to", row["key"]["inbound_id"]
         rid, asker = row["key"]["correlation_id"], row["key"]["requester"]
         mine = meta["operation_nonce"] in turns and (kind == "question") is escalation and meta.get(field) == inbound
