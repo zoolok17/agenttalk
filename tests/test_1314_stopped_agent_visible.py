@@ -1,10 +1,11 @@
 """#1314: an agent that is stopped at one question is shown to a person, and only while it is stopped."""
 import json
+import os
 
 import pytest
 
 from agenttalk import attention as A, cli, web
-from agenttalk.wrapper import obligations
+from agenttalk.wrapper import loop, obligations
 from test_1310_blocked_answer import Seat, block, block_for_good, half_saved, refuse_listing, run_cli, start_again
 
 
@@ -150,7 +151,11 @@ def test_only_a_blocked_question_that_never_ended_is_stuck():
     rows = [row("open"), row("finalized", "satisfied"), row("delivery_failed"), row("blocked", "superseded"),
             row("blocked")]
 
-    stuck = obligations.stuck_questions({"obligations": dict(enumerate(rows))})
+    class NothingRead:
+        def cursor(self, agent):
+            return ""
+
+    stuck = obligations.stuck_questions({"obligations": dict(enumerate(rows))}, NothingRead())
 
     assert stuck == [{"agent": "beta", "request_id": "blocked", "requester": "alpha", "inbound_id": "m-blocked",
                       "reason": "why"}]
@@ -226,3 +231,50 @@ def test_two_stuck_questions_under_one_number_are_two_cards():
     items = A.stuck_question_items(rows)
 
     assert len({item["item_id"] for item in items}) == len({item["dedupe_key"] for item in items}) == 2
+
+
+def test_the_card_goes_once_the_agent_has_moved_past_the_question(seat, capsys, monkeypatch):
+    block(seat)
+    assert len(cards(seat)) == 1
+    monkeypatch.delenv("AGENTTALK_COMMIT_GATE_POLICY", raising=False)
+
+    def run_without_the_gate():
+        seat.store.write_waiting("beta", {"mode": "wrapper-loop", "wrapper_generation": "x", "wait_token": "x",
+                                          "pid": os.getpid()})
+        loop.run_loop(seat.store, "beta", lambda record: loop.DriveOutcome(ok=True), clock=lambda: 0.0,
+                      sleep=lambda _seconds: None, max_polls=10)
+
+    run_without_the_gate()
+
+    assert seat.store.cursor("beta") >= seat.question.id
+    assert cards(seat) == []
+    assert "stopped at question" not in output(seat, capsys, "doctor")
+    monkeypatch.setenv("AGENTTALK_COMMIT_GATE_POLICY", str(seat.root / "policy.json"))
+    assert gate_status(seat, capsys)["stuck_questions"] == []
+    before = [message.id for message in seat.store.valid_messages()]
+    seat.start(lambda seat: pytest.fail("the model was called for a question already handled"))
+    assert cards(seat) == []
+    assert [message.id for message in seat.store.valid_messages()] == before
+
+
+def test_one_damaged_position_file_hides_no_card(seat, capsys, monkeypatch):
+    block(seat)
+    real = obligations.DetectionCommitGate._load
+
+    def with_a_second_stopped_agent(gate, *args, **kwargs):
+        ledger = real(gate, *args, **kwargs)
+        (row,) = ledger["obligations"].values()
+        key = {**row["key"], "responder": "alpha", "requester": "lead", "correlation_id": "q-2"}
+        ledger["obligations"]["second"] = {**row, "key": key}
+        return ledger
+
+    monkeypatch.setattr(obligations.DetectionCommitGate, "_load", with_a_second_stopped_agent)
+    commands = (["doctor"], ["commit-gate", "--for", "alpha", "status"], ["commit-gate", "--for", "beta", "status"])
+    before = [run_cli(seat.root, command) for command in commands]
+
+    (seat.store.state_dir / "beta.cursor").write_bytes(b"\xff\xfe not text")
+
+    assert sorted(card["title"] for card in cards(seat)) == [
+        "alpha is stopped at question q-2 from lead", "beta is stopped at question q-1 from alpha"]
+    assert [run_cli(seat.root, command) for command in commands] == before
+    assert "stopped at question q-1" in output(seat, capsys, "doctor")

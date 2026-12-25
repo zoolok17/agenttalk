@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from agenttalk import cli
+from agenttalk import store as store_module
 from agenttalk.store import LockContention, Store
 from agenttalk.wrapper import loop, obligations
 
@@ -140,14 +141,16 @@ def sent_then(seat: Seat, where: str | None, *, noted: bool = True) -> Path | No
 
 def refuse_listing(seat: Seat, folder: Path) -> None:
     folder.mkdir(parents=True, exist_ok=True)
-    real = os.scandir
+    def deny(real):
+        def listing(path="."):
+            if str(path) == str(folder):
+                raise PermissionError(13, "denied", str(path))
+            return real(path)
 
-    def scandir(path="."):
-        if str(path) == str(folder):
-            raise PermissionError(13, "denied", str(path))
-        return real(path)
+        return listing
 
-    seat.patch.setattr(os, "scandir", scandir)
+    for name in ("listdir", "scandir"):    # whichever the code lists a folder with
+        seat.patch.setattr(os, name, deny(getattr(os, name)))
 
 
 def refuse_reading(seat: Seat, file: Path) -> None:
@@ -213,7 +216,21 @@ def test_an_unfinished_file_of_a_killed_send_does_not_count(seat):
     assert seat.admission()["state"] == "delivery_failed"
 
 
-def test_files_older_than_the_send_are_not_opened(seat):
+def test_a_stray_file_or_folder_does_not_keep_a_question_blocked(seat):
+    def strays(seat):
+        half_saved(seat)
+        for name in ("dead-letter/note.txt", "dead-letter-archive/note.txt", "archived/note.txt"):
+            (seat.store.dir / name).parent.mkdir(parents=True, exist_ok=True)
+            (seat.store.dir / name).write_text("left by a person", encoding="utf-8")
+        (seat.store.dir / "messages" / "a-folder").mkdir()
+
+    seat.start(strays)
+
+    assert seat.admission()["state"] == "delivery_failed"
+
+
+def test_a_file_dated_long_before_the_send_is_still_read(seat):
+    """A clock set back or a restored folder gives an answer an old date, so no date may rule a file out."""
     def with_an_old_file(seat):
         half_saved(seat)
         old = seat.store.compacted_dir / "old.json"
@@ -224,7 +241,7 @@ def test_files_older_than_the_send_are_not_opened(seat):
 
     seat.start(with_an_old_file)
 
-    assert seat.admission()["state"] == "delivery_failed"
+    assert_stays_blocked(seat)
 
 
 @pytest.mark.parametrize("where", MOVED)
@@ -320,6 +337,47 @@ def test_a_hand_written_reply_does_not_count_as_the_answer(seat):
 
     # the seat's own answer was never sent: the next start says so, and does not call the question answered
     assert seat.admission()["state"] == "delivery_failed"
+    # the asker did get something: the notice names it, so it is not overlooked behind "not delivered"
+    (by_hand,) = [m for m in seat.store.valid_messages() if m.body == "by hand"]
+    assert by_hand.id in obligations.delivery_failed_for(seat.store, "q-1", "alpha")["reason"]
+
+
+# every place a command can put a message file in; a file's date (days from now) is no proof of anything
+PLACES = ["messages", "messages.reset-keep.20260101T000000Z-aaaa", "messages.reset-drop.20260101T000000Z-aaaa", *MOVED]
+DATES = {"normal": 0, "old": -400, "future": 400}
+
+
+@pytest.mark.parametrize("moment", ["before the retry", "when blocked", "at a start"])
+@pytest.mark.parametrize("date", DATES)
+@pytest.mark.parametrize("where", PLACES)
+def test_a_sent_answer_is_found_in_every_place_whatever_its_date(seat, where, date, moment):
+    def put(seat, moved):
+        target = seat.store.dir / where / moved.name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        os.rename(moved, target)
+        when = target.stat().st_mtime + DATES[date] * 86400
+        os.utime(target, (when, when))
+
+    def sent(seat):
+        put(seat, sent_then(seat, "messages", noted=False))
+
+    if moment == "before the retry":
+        seat.start(sent)
+        seat.start()
+        assert seat.admission()["terminal_state"] == "satisfied"
+    elif moment == "when blocked":
+        seat.start(lambda seat: (sent(seat), seat.no_retry()))
+        assert seat.admission()["state"] in ("blocked", "finalized")
+    else:
+        # blocked while the answer lay where it could not be looked for; then it turns up in `where`
+        held = []
+        block_for_good(seat, lambda seat: held.append(sent_then(seat, "quarantine", noted=False)))
+        put(seat, held[0])
+        start_again(seat)
+        assert seat.admission()["terminal_state"] == "satisfied"
+
+    assert obligations.delivery_failed_for(seat.store, "q-1", "alpha") is None
+    assert len(seat.answers()) == 1
 
 
 @pytest.mark.parametrize("where", ["messages", *MOVED])
@@ -348,7 +406,13 @@ def test_the_retry_does_not_send_again_when_the_mark_says_sent_and_the_file_is_g
 def test_the_retry_does_not_send_when_it_cannot_look(seat, what, caplog):
     searches = []
     real = Store.find_operation_copy
-    seat.patch.setattr(Store, "find_operation_copy", lambda *args: searches.append(1) or real(*args))
+
+    def counted(*args, **kwargs):
+        if not kwargs:    # the read ahead judges nothing
+            searches.append(1)
+        return real(*args, **kwargs)
+
+    seat.patch.setattr(Store, "find_operation_copy", counted)
 
     def cannot_look(seat):
         moved = sent_then(seat, "messages" if what == "live file" else "archived/compacted")
@@ -545,3 +609,258 @@ def test_a_busy_ledger_elsewhere_in_the_look_is_looked_at_again_in_the_same_star
     assert seat.admission()["state"] == "delivery_failed"
     notice = obligations.delivery_failed_for(seat.store, "q-1", "alpha")
     assert notice["reason"] == "the answer was saved and never sent"
+
+
+# The long search runs before the send lock; under the lock only new or changed files are read again.
+
+
+def between_the_two_searches(seat: Seat, action) -> list[tuple[bool, bool]]:
+    """Run ``action`` after the search ahead and before the one under the send lock. Returns, per search, whether it
+    was the one ahead and whether the send lock was held."""
+    real_find, real_lock = Store.find_operation_copy, Store._message_publication_lock
+    held, calls = [], []
+
+    @contextlib.contextmanager
+    def lock(store, *args, **kwargs):
+        with real_lock(store, *args, **kwargs):
+            held.append(1)
+            try:
+                yield
+            finally:
+                held.pop()
+
+    def find(store, *args, ahead=False, **kwargs):
+        calls.append((ahead, bool(held)))
+        result = real_find(store, *args, ahead=ahead, **kwargs)
+        if ahead:
+            action()
+        return result
+
+    seat.patch.setattr(Store, "_message_publication_lock", lock)
+    seat.patch.setattr(Store, "find_operation_copy", find)
+    return calls
+
+
+@pytest.mark.parametrize("how", ["arrives", "is moved"])
+def test_an_answer_that_turns_up_between_the_two_searches_is_found(seat, how):
+    calls = []
+
+    def first(seat):
+        moved = sent_then(seat, "quarantine", noted=False)
+        if how == "arrives":    # not in the store at all during the search ahead
+            moved = moved.replace(seat.root / moved.name)
+        target = seat.store.compacted_dir / moved.name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        calls.append(between_the_two_searches(seat, lambda: os.replace(moved, target)))
+        seat.no_retry()
+
+    seat.start(first)
+
+    assert_stays_blocked(seat)
+    assert calls == [[(True, False), (False, True)]]
+
+
+def test_a_file_half_written_during_the_search_ahead_is_read_again(seat):
+    """A send writes the file in place where a rename is refused. Size and date are made equal here, so that only
+    "half a record is never ruled out" can find it."""
+    def first(seat):
+        answer = sent_then(seat, "archived/compacted", noted=False)
+        whole, dated = answer.read_bytes(), answer.stat().st_mtime_ns
+
+        def write(data):
+            answer.write_bytes(data)
+            os.utime(answer, ns=(dated, dated))
+
+        write(whole[:20].ljust(len(whole)))
+        between_the_two_searches(seat, lambda: write(whole))
+        seat.no_retry()
+
+    seat.start(first)
+
+    assert_stays_blocked(seat)
+
+
+@pytest.mark.parametrize("still", [False, True], ids=["readable again", "still unreadable"])
+def test_a_file_that_cannot_be_read_ahead_is_decided_under_the_lock(seat, still):
+    def first(seat):
+        answer = sent_then(seat, "archived/compacted", noted=False)
+        real = Path.read_bytes
+        refused = []
+
+        def read_bytes(path):
+            if path == answer and (still or not refused):
+                refused.append(1)
+                raise PermissionError(13, "denied", str(path))
+            return real(path)
+
+        seat.patch.setattr(Path, "read_bytes", read_bytes)
+        seat.no_retry()
+
+    seat.start(first)
+
+    assert_stays_blocked(seat)
+    assert ("denied" in seat.admission()["blocked_reason"]) is still
+
+
+def test_under_the_lock_only_new_and_unread_files_are_read(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    kept = store.compacted_dir
+    kept.mkdir(parents=True)
+    for name in ("a", "b", "c", "d"):
+        (kept / f"{name}.json").write_text('{"id": "x"}', encoding="utf-8")
+    real = Path.read_bytes
+    read, denied = [], {kept / "b.json"}
+
+    def read_bytes(path):
+        if path.parent == kept:
+            read.append(path.name)
+        if path in denied:
+            raise PermissionError(13, "denied", str(path))
+        return real(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    ruled_out: dict = {}
+    assert store.find_operation_copy("beta", "no-such-number", ruled_out, ahead=True) is None
+    assert sorted(read) == ["a.json", "b.json", "c.json", "d.json"]    # one that fails does not end it
+
+    denied.clear()
+    read.clear()
+    (kept / "c.json").write_text('{"id": "changed"}', encoding="utf-8")
+    (kept / "e.json").write_text('{"id": "new"}', encoding="utf-8")
+    assert store.find_operation_copy("beta", "no-such-number", ruled_out) is None
+    assert sorted(read) == ["b.json", "c.json", "e.json"]
+
+
+def test_a_file_whose_size_cannot_be_asked_leaves_the_question_blocked(seat):
+    """Linux or macOS: a folder that can be listed but not entered. It must not end the agent's program."""
+    bad = seat.store.quarantine_dir / "x.json"
+    bad.parent.mkdir(parents=True, exist_ok=True)
+    bad.write_text("{}", encoding="utf-8")
+    real = os.scandir
+
+    class Entry:
+        def __init__(self, entry):
+            self.entry, self.name, self.path = entry, entry.name, entry.path
+
+        def stat(self, **kwargs):
+            raise PermissionError(13, "denied", self.path)
+
+        def __getattr__(self, name):
+            return getattr(self.entry, name)
+
+    class Listing(list):    # what scandir returns: a list that can be used in a "with"
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def scandir(folder="."):
+        if str(folder) != str(bad.parent):
+            return real(folder)
+        with real(folder) as listed:
+            return Listing(Entry(entry) for entry in listed)
+
+    seat.patch.setattr(os, "scandir", scandir)
+
+    seat.start(half_saved)
+    seat.start()
+    seat.start()
+
+    assert_stays_blocked(seat)
+    assert len(obligations.read_stuck_questions(seat.store)) == 1
+
+
+@pytest.mark.parametrize("kind", ["composing", "progress", "question"])
+def test_the_notice_names_only_what_can_be_read_as_an_answer(seat, kind):
+    def with_another_message(seat):
+        half_saved(seat)
+        seat.store.send(sender="beta", recipient="alpha", kind=kind, body="working on it", meta={"request_id": "q-1"})
+
+    seat.start(with_another_message)
+
+    notice = obligations.delivery_failed_for(seat.store, "q-1", "alpha")
+    assert notice["reason"] == "the answer was saved and never sent"
+
+
+def test_a_long_search_keeps_giving_a_sign_of_life(tmp_path, monkeypatch):
+    """The supervisor restarts an agent that has been silent for some minutes, and the search would start again."""
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    for _ in range(5):
+        store.send(sender="alpha", recipient="beta", body="x")
+    clock = [0.0]
+    monkeypatch.setattr(store_module.time, "monotonic", lambda: clock[0])
+    real = Path.read_bytes
+
+    def slow(path):
+        clock[0] += 4
+        return real(path)
+
+    monkeypatch.setattr(Path, "read_bytes", slow)
+    beats = []
+    monkeypatch.setattr(Store, "write_heartbeat", lambda self, agent: beats.append((agent, clock[0])))
+
+    store.find_operation_copy("beta", "no-such-number", {}, ahead=True)
+
+    assert beats == [("beta", 12.0)]
+
+
+def test_a_damaged_answer_restored_between_the_two_searches_is_found(seat):
+    """docs/BACKUP.md: a damaged message file is restored by copying it back. Same length, old date."""
+    def first(seat):
+        answer = sent_then(seat, "archived/compacted", noted=False)
+        whole, dated = answer.read_bytes(), answer.stat().st_mtime_ns
+        nonce = json.loads(whole)["meta"]["operation_nonce"].encode()
+
+        def write(data):
+            answer.write_bytes(data)
+            os.utime(answer, ns=(dated, dated))
+
+        write(whole.replace(nonce, nonce[::-1].replace(nonce[-1:], b"0")))
+        assert len(answer.read_bytes()) == len(whole) and nonce not in answer.read_bytes()
+        between_the_two_searches(seat, lambda: write(whole))
+        seat.no_retry()
+
+    seat.start(first)
+
+    assert_stays_blocked(seat)
+
+
+@pytest.mark.parametrize(
+    "request_id", ['q "quoted"', "q-back\\slash", "vraag-\u00e9\u00e9n", "broken-\ud800-character"],
+    ids=["quoted", "backslash", "not-ascii", "broken-character"])
+def test_a_file_under_the_request_number_is_not_ruled_out(tmp_path, request_id):
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    broken = "\ud800" in request_id    # no writer can save one; only a file made by hand, with it spelled out, has it
+    theirs = None if broken else store.send(sender="beta", recipient="alpha", body="x", meta={"request_id": request_id})
+    other = store.send(sender="beta", recipient="alpha", body="x", meta={"request_id": "q-other"})
+    ruled_out: dict = {}
+
+    store.find_operation_copy("beta", "no-such-number", ruled_out, ahead=True, request_id=request_id)
+
+    assert [Path(path).stem for path in ruled_out] == [other.id] and (broken or theirs.id != other.id)
+
+
+def test_under_the_lock_only_the_files_under_this_request_number_are_read_again(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    store.compacted_dir.mkdir(parents=True)
+    for index in range(2003):
+        request_id = "q-1" if index >= 2000 else f"q-1{index}"    # near numbers must not count
+        (store.compacted_dir / f"{index}.json").write_text(
+            json.dumps({"meta": {"request_id": request_id}}), encoding="utf-8")
+    ruled_out: dict = {}
+    store.find_operation_copy("beta", "no-such-number", ruled_out, ahead=True, request_id="q-1")
+    real, read = Path.read_bytes, []
+
+    def read_bytes(path):
+        read.append(path.name)
+        return real(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+
+    assert store.find_operation_copy("beta", "no-such-number", ruled_out) is None
+    assert sorted(read) == ["2000.json", "2001.json", "2002.json"]

@@ -698,18 +698,28 @@ def _refused_write_facts(refused: object) -> dict | None:
     return {"command": command, "kind": kind}
 
 
-def stuck_questions(ledger: dict) -> list[dict]:
-    """#1314: the questions an agent is stopped at: blocked, and never ended."""
+# what an asker can read as an answer: not a working-on-it note, a question back, or a stop signal
+_ANSWER_KINDS = ("message", "note", "review-result", "proposal-response", "task-response")
+
+
+def stuck_questions(ledger: dict, store) -> list[dict]:
+    """#1314: the questions an agent is stopped at: blocked, never ended, and not yet passed by its read position."""
+    def position(agent):
+        try:
+            return store.cursor(agent)
+        except UnicodeError:    # a damaged file is "not passed": its card shows, and no other card is lost
+            return ""
     return [{"agent": row["key"]["responder"], "request_id": row["key"]["correlation_id"],
              "requester": row["key"]["requester"], "reason": str(row.get("blocked_reason")),
              "inbound_id": row["key"]["inbound_id"]}    # the question's own message: one per question, never changed
             for row in ledger["obligations"].values()
-            if isinstance(row, dict) and row.get("state") == "blocked" and not row.get("terminal_state")]
+            if isinstance(row, dict) and row.get("state") == "blocked" and not row.get("terminal_state")
+            and position(row["key"]["responder"]) < row["key"]["inbound_id"]]    # a run without the gate passes it
 
 
 def read_stuck_questions(store) -> list[dict]:
     """Every agent's stuck questions, from the ledger. Needs no policy and writes nothing."""
-    return stuck_questions(DetectionCommitGate(store, "", None, fence="read-only")._load())
+    return stuck_questions(DetectionCommitGate(store, "", None, fence="read-only")._load(), store)
 
 
 class DetectionCommitGate:
@@ -5533,7 +5543,11 @@ class DetectionCommitGate:
         durable operation proof.
         """
         proof: dict | None = None
-        pre_read = self._pre_read_replay()
+        ruled_out: dict = {}    # #1310: the long search happens here, before the lock that every send needs
+        with contextlib.suppress(OSError):
+            self.store.find_operation_copy(
+                self.agent, permit.nonce, ruled_out, ahead=True, request_id=key.correlation_id)
+        pre_read = self._pre_read_replay()    # after the search, which can take minutes
         with ExitStack() as locks:
             locks.enter_context(self.store._message_publication_lock())
             try:
@@ -5664,14 +5678,19 @@ class DetectionCommitGate:
                 # #1310: a fine report. Failed delivery if the mark, the index and the folders all say never sent.
                 noted = any(seen.get("operation_nonce") == permit.nonce for seen in ledger["messages"].values())
                 try:
-                    elsewhere, unreadable = self.store.find_operation_copy(self.agent, permit.nonce) is not None, ""
+                    elsewhere, why = self.store.find_operation_copy(self.agent, permit.nonce, ruled_out) is not None, ""
                 except OSError as exc:
-                    elsewhere, unreadable = True, f": {exc}"
+                    elsewhere, why = True, f": {exc}"
                 if marker.get("state") != "prepared" or noted or elsewhere:
                     return block_locked(
-                        f"head-local artifact corruption is not proven{unreadable}",
+                        f"head-local artifact corruption is not proven{why}",
                     )
                 reason = "the answer was saved and never sent"
+                other = [m.id for m in messages if m.sender == self.agent and m.recipient == key.requester
+                         and _correlation(m.meta) == key.correlation_id and m.id > key.inbound_id
+                         and m.kind in _ANSWER_KINDS]
+                if other:    # #1310: e.g. sent by hand; it is not this answer, but the asker did get it
+                    reason += f"; another message from {self.agent} under this request arrived: {', '.join(other)}"
             proof = {
                 "kind": "HEAD_LOCAL_PROOF_FAILURE",
                 "inbound_id": key.inbound_id,
@@ -8883,7 +8902,7 @@ class DetectionCommitGate:
             self._reconcile_compliance_breaker_alert()
         elif isinstance(breaker, dict) and breaker.get("config_blocked") is False:
             self._clear_compliance_breaker_hold()
-        stuck = stuck_questions(ledger)
+        stuck = stuck_questions(ledger, self.store)
         result["open_obligations"] = len(stuck) + sum(
             1 for row in ledger["obligations"].values()
             if isinstance(row, dict) and row.get("state") == "open"

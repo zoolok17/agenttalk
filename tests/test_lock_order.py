@@ -158,13 +158,12 @@ def test_package_acquisition_site_inventory():
         # wrapper/loop.py 0 -> 1 (#1294): `_dispose` sets a message aside under the publication lock (rank 160) when
         # no commit gate has to check it (no gate, a move that is already under way, or no resolution). Every
         # `_dispose` call is in the body of `_run_continuous`, also the one that finishes a set-aside at the next poll
-        # or start; it is reached only through `run_loop`, and `run_loop`'s one caller (`_wrap_loop_mode`) holds no
-        # ordered lock there; the lead-loop
-        # ownership check just before takes its lease lock (190) and lets it go. A contended try leaves the lock before
-        # `_await_lock` sleeps and runs `_step` again. Inside, no ordered lock is taken: an ownership read, then the
-        # dead-letter move and the cursor, or (a resolve note) the cursor and the attempt record. So it is alone,
-        # and nothing can be out of order. The other branch adds no site here: the gate takes publication (160),
-        # then the ledger (170), and runs the same function inside them.
+        # or start, and neither it nor its callers (`run_loop`, `_wrap_loop_mode`) hold an ordered lock there; the
+        # lead-loop ownership check just before takes its lease lock (190) and lets it go. A contended try leaves the
+        # lock before `_await_lock` sleeps and runs `_step` again. Inside, no ordered lock is taken: an ownership
+        # read, then the dead-letter move and the cursor, or (a resolve note) the cursor and the attempt record. So it
+        # is alone, and nothing can be out of order. The other branch adds no site here: the gate takes publication
+        # (160), then the ledger (170), and runs the same function inside them.
         "wrapper/loop.py": 1,
     }
 

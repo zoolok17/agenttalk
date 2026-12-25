@@ -37,7 +37,7 @@ import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, field, asdict, replace
 from datetime import datetime, timedelta, timezone
-from functools import wraps
+from functools import partial, wraps
 from pathlib import Path
 
 from agenttalk import health as _health
@@ -6263,50 +6263,97 @@ class Store:
             )
         return state
 
-    def find_operation_copy(self, sender: str, operation_nonce: str) -> str | None:
-        """#1310: the id of this operation's message, wherever it was moved since; None = there is none. A read that
-        fails, or a damaged file holding the number, raises OSError naming the path: proof of neither."""
-        def refuse(error: OSError) -> None:
-            if not isinstance(error, FileNotFoundError):
-                raise error
-
-        needle = operation_nonce.encode("ascii")
-        # Older files than the "on its way" mark are not opened. messages/ first: moves go into a later folder.
-        started = (self.read_operation_intent(sender, operation_nonce) or {}).get("prepared_at")
-        since = datetime.fromisoformat(started.replace("Z", "+00:00")).timestamp() - 3600 if started else 0
-        for name in ("messages", "quarantine", "dead-letter", "archived", "dead-letter-archive"):
-            for folder, _, files in os.walk(self.dir / name, onerror=refuse):
-                for file in files:
-                    path = Path(folder, file)
-                    try:
-                        if file.endswith(".pending") or path.stat().st_mtime < since:    # pending: never delivered
-                            continue
-                        raw = path.read_bytes()
-                    except FileNotFoundError:
-                        continue
-                    if needle not in raw:
-                        continue
-                    try:
-                        data = json.loads(raw)
-                        if data["from"] == sender and data["meta"]["operation_nonce"] == operation_nonce:
-                            return data["id"]
-                    except (KeyError, TypeError):
-                        pass    # another record that only quotes the number
-                    except (ValueError, RecursionError) as exc:
-                        raise OSError(errno.EIO, "damaged file holds this answer's number", str(path)) from exc
-        return None
-
-    def _find_message(self, agent: str, msg_id: str) -> str | None:
-        """Where a message is now, looking in the order messages move so one mid-move is still found; None = nowhere.
-
-        An exact name is one stat. Only a miss lists a folder, to find a copy renamed after a name collision. Only a
-        missing path counts as "not there": any other read error is raised, never read as an absent copy."""
+    def _message_folders(self):
+        """(place, seat, folder, names) for every folder that a command can put a message file in; ``seat`` only for
+        a seat's own folder, ``names()`` lists it. Files only move to a later place, so a search in this order also
+        meets one on the move. A missing folder, or a file where a folder would be, holds nothing; any other failure
+        to list raises its OSError."""
 
         def names(folder: Path) -> list[str]:
             try:
                 return os.listdir(folder)
             except (FileNotFoundError, NotADirectoryError):
                 return []
+
+        def at(place: str, folder: Path, seat: str | None = None):
+            return place, seat, folder, partial(names, folder)
+
+        yield at("live", self.messages_dir)
+        for name in names(self.dir):    # where a stopped reset leaves messages/; read now, after messages/
+            if name.startswith("messages.reset-"):
+                yield at("set aside by a reset", self.dir / name)
+        yield at("quarantined", self.quarantine_dir)
+        for seat in names(self.dead_letter_dir):
+            yield at("dead-lettered", self.dead_letter_dir / seat, seat)
+        yield at("compacted away", self.compacted_dir)
+        archived = self.dir / "archived"  # `reset --archive` moves messages/ whole: archived/<session>/messages[.time]
+        for session in (n for n in names(archived) if n != "compacted"):
+            for folder in (f for f in names(archived / session) if f.startswith("messages")):
+                yield at("archived by a reset", archived / session / folder)
+        purged = self.dir / "dead-letter-archive"
+        for stamp in names(purged):
+            for seat in names(purged / stamp):
+                yield at("purged", purged / stamp / seat, seat)
+
+    def find_operation_copy(
+        self, sender: str, operation_nonce: str, ruled_out=None, *, ahead=False, request_id: str | None = None
+    ) -> str | None:
+        """#1310: the id of this operation's message, wherever it was moved since; None = there is none. A read that
+        fails, or a damaged file holding the number, raises OSError naming the path: proof of neither.
+
+        Too slow to do under a lock, so first call it ``ahead`` without one: it judges nothing and notes in
+        ``ruled_out`` the whole records holding neither the number nor ``request_id``; under the lock they are not read
+        again while unchanged, so a file under this question always is. The limit: a file whose damage changed both
+        and kept its length and date, restored between the two calls."""
+        needle = operation_nonce.encode("ascii")
+        theirs = json.dumps(request_id, ensure_ascii=False).encode(errors="surrogatepass") if request_id else needle
+        beat = time.monotonic()
+        # No file's date or name rules it out. Except .pending, which no reader takes as a message.
+        for _, _, folder, _ in self._message_folders():
+            try:
+                with os.scandir(folder) as listed:
+                    entries = list(listed)    # on Windows the listing already holds each file's size and date
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            for entry in entries:
+                if entry.name.endswith(".pending"):
+                    continue
+                if time.monotonic() - beat >= 10:    # minutes of searching must not look like a hung agent
+                    with contextlib.suppress(OSError):
+                        self.write_heartbeat(sender)
+                    beat = time.monotonic()
+                path = folder / entry.name
+                try:
+                    if ruled_out is not None:
+                        mark = (entry.stat().st_size, entry.stat().st_mtime_ns)
+                        if ruled_out.get(entry.path) == mark:
+                            continue
+                    raw = path.read_bytes()
+                except OSError as exc:
+                    if ahead or isinstance(exc, FileNotFoundError) or path.is_dir():
+                        continue
+                    raise
+                if ahead:
+                    with contextlib.suppress(ValueError, RecursionError):
+                        if needle not in raw and theirs not in raw and json.loads(raw):    # half a record fails here
+                            ruled_out[entry.path] = mark
+                    continue
+                if needle not in raw:
+                    continue
+                try:
+                    data = json.loads(raw)
+                    if data["from"] == sender and data["meta"]["operation_nonce"] == operation_nonce:
+                        return data["id"]
+                except (KeyError, TypeError):
+                    pass    # another record that only quotes the number
+                except (ValueError, RecursionError) as exc:
+                    raise OSError(errno.EIO, "damaged file holds this answer's number", str(path)) from exc
+        return None
+
+    def _find_message(self, agent: str, msg_id: str) -> str | None:
+        """Where a message is now; None = nowhere. An exact name is one stat. Only a miss lists a folder, to find a
+        copy renamed after a name collision. Only a missing path counts as "not there": any other read error is
+        raised, never read as an absent copy."""
 
         def present(path: Path) -> bool:
             try:
@@ -6315,35 +6362,16 @@ class Store:
                 return False
             return True
 
-        def at(folder: Path, collided) -> bool:
-            return present(folder / f"{msg_id}.json") or any(
-                name.startswith(msg_id) and collided(name) for name in names(folder)
-            )
-
+        # the places where a taken name makes a command add to it, and what such a copy looks like
+        renamed = {"dead-lettered": _is_dead_letter_payload, "purged": _is_dead_letter_payload,
+                   "compacted away": lambda name: ".json" in name, "quarantined": lambda name: ".json" in name}
         seat = validate_agent_name(agent)
-        if present(self.messages_dir / f"{msg_id}.json"):
-            return "live"
-        if at(self.dead_letter_dir / seat, _is_dead_letter_payload):
-            return "dead-lettered"
-        if at(self.compacted_dir, lambda name: ".json" in name):
-            return "compacted away"
-        if at(self.quarantine_dir, lambda name: ".json" in name):  # `prune --invalid`: X.json, or X.json.<timestamp>
-            return "quarantined"
-        archive = self.dir / "dead-letter-archive"
-        if any(at(archive / stamp / seat, _is_dead_letter_payload) for stamp in names(archive)):
-            return "purged"
-        archived = self.dir / "archived"  # `reset --archive` moves messages/ whole: archived/<session>/messages[.time]
-        # Only a folder named like a session id holds a reset's messages: `archived/compacted` (listed above) and
-        # anything else that is not session-shaped is skipped, so no folder is listed twice.
-        for session in (n for n in names(archived) if _SESSION_ID_RE.match(n)):
-            if any(
-                f.startswith("messages") and present(archived / session / f / f"{msg_id}.json")
-                for f in names(archived / session)
-            ):
-                return "archived by a reset"
-        if any(present(self.dir / f"{folder}.reset-{tag}.{of}" / f"{msg_id}.json")       # a reset that was cut short
-               for _, folder, tag, of in self._reset_asides() if folder == "messages"):
-            return "set aside by a reset"
+        for place, owner, folder, names in self._message_folders():
+            if owner not in (None, seat):
+                continue
+            if present(folder / f"{msg_id}.json") or (place in renamed and any(
+                    name.startswith(msg_id) and renamed[place](name) for name in names())):
+                return place
         return None
 
     def _requeue_block(self, agent: str, dead_letter_id: str, session_id: str) -> tuple[str, str | None] | None:
