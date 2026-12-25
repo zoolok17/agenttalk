@@ -23,7 +23,9 @@ def damaged_barrier_steps(ask_again: str = ASK_AGAIN) -> str:
         "agenttalk doctor. Then try to repair the damaged file or put a good copy back into messages/ (from a backup, "
         "or from .agenttalk/quarantine/); agenttalk doctor and agenttalk prune --invalid --dry-run show what is wrong. "
         "When agenttalk doctor lists no invalid message file, nothing else is needed.\n"
-        "3. If that is not possible: first set a new reset marker with agenttalk barrier bump --from <agent>, always "
-        "(a damaged file may have been one). If that fails, stop here. If it worked, run agenttalk prune --invalid to "
-        f"set the damaged files aside, then {ask_again}."
+        "3. If that is not possible: the lead must first set a new reset marker, always, with agenttalk barrier "
+        "bump --from <agent>, where <agent> is the lead's own name (a damaged file may have been one, or a "
+        "cancellation: the new marker keeps cancelled work from looking current again when checked with --epoch "
+        "--gates). If that fails, stop here. If it worked, run agenttalk prune --invalid to set the damaged files "
+        f"aside, then {ask_again}."
     )

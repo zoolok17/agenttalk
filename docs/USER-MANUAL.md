@@ -1398,8 +1398,29 @@ Common cases:
   `agenttalk status`, and `agenttalk doctor`. Put `--root` before the
   subcommand. Check that Codex has the project sandbox block if it must call
   agenttalk from inside its sandbox.
-- Corrupt or invalid messages. `agenttalk prune --invalid --dry-run` lists them.
-  Run `agenttalk prune --invalid` only when the steps that `agenttalk doctor` shows tell you to; a damaged reset marker set aside too early brings old work back.
+- Corrupt or invalid messages. `agenttalk prune --invalid --dry-run` lists them;
+  repair or restore the file first if possible. Otherwise follow the steps that `agenttalk doctor` shows,
+  and set files aside only when they say so: if the project may have been moved or copied, stop and keep
+  every message. If not, the lead runs `agenttalk barrier bump --from <lead>` first; if that fails, stop.
+  If it worked, then `agenttalk prune --invalid` quarantines; a damaged reset marker set aside too early
+  brings old work back. A damaged file may be a cancellation or barrier: re-ask only work that is still
+  wanted, under the new barrier, and check with `--epoch --gates`.
+- Damaged cancellation history. A request under a number you already used, a replacement, or a later broadcast copy
+  may be refused if a newer message-shaped file cannot be parsed or might hide
+  a rescind. An answer is sent with a warning naming the affected files.
+  Inspect the named files and ask the sender before moving or repairing them.
+  Doctor also names valid rescinds missing a request ID; `prune --invalid` does
+  not move these valid files. If your own valid cancellation has no request ID,
+  check whether you meant to cancel the request; if not, use a new request ID
+  and omit `supersedes` when sending new work.
+  In a signed store, editing the ID normally breaks
+  the signature and the invalid-file report lists it instead.
+  Known limits remain when both an older request and its rescind are unreadable
+  and a later request or broadcast copy is readable: an answer to that later
+  request or another broadcast copy can still go out. A pinned rescind that
+  cannot be read can also be missed if its opener was moved to dead letters.
+  A damaged file dated after a readable request may conservatively block a
+  repeat, replacement, or later copy even if unrelated to that request.
 - Supervisor disabled. Remove `.agenttalk/supervisor.kill` after you are ready
   for automation to mutate state again.
 

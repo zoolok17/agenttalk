@@ -1,0 +1,1 @@
+- **Damaged-message advice keeps cancelled work blocked (#1241).** Doctor, cleanup, the guides and the agent skills now say to repair the file if possible, or have the lead set a new barrier before moving invalid files aside. A damaged file may be a cancellation, so an epoch check uses the barrier to keep old work from looking current again.

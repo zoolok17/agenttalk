@@ -666,6 +666,7 @@ def _validate_ledger(raw: object) -> dict:
 # #1257: why a bus write was refused, as one fixed text per known kind. Never the command's own output: it can quote
 # what the agent typed (a malformed --meta value comes back word for word), and this text reaches the next prompt.
 REFUSED_WRITE_REASONS = {
+    "wrong_acting_name": "the acting name was not your own; use your own name",
     "unknown_request": "no message addressed to you carries that request id",
     "unknown_recipient": "that agent is not in the project roster",
     "empty_body": "the answer was empty",
@@ -5164,7 +5165,8 @@ class DetectionCommitGate:
             completed = subprocess.run(  # noqa: S603  # nosec B603
                 argv,
                 cwd=self.store.root,
-                env={**os.environ, LOCK_WAIT_UNTIL_ENV: repr(wait_until)},
+                env={**os.environ, "AGENTTALK_SELF": self.agent, "AGENTTALK_ROOT": str(self.store.root),
+                     "AGENTTALK_TURN_STORE": str(self.store.dir), LOCK_WAIT_UNTIL_ENV: repr(wait_until)},
                 capture_output=True,
                 text=True,
                 encoding="utf-8",

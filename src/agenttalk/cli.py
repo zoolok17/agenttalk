@@ -110,6 +110,38 @@ def _get_store(args: argparse.Namespace, *, must_exist: bool = True) -> Store:
     return store
 
 
+def _guard_turn_identity(args: argparse.Namespace) -> None:
+    """Catch a mistaken acting name in the store that started this turn."""
+    turn_store = os.environ.get("AGENTTALK_TURN_STORE")
+    self_name = os.environ.get("AGENTTALK_SELF")
+    if not turn_store or not self_name:
+        return
+    cmd = getattr(args, "cmd", None)
+    if not isinstance(cmd, str):
+        cmd = None
+    if getattr(args, "hook", False) and (cmd == "heartbeat" or
+            (cmd == "checkpoint" and getattr(args, "checkpoint_mode", None) == "save")):
+        return
+    read_only_relay = cmd == "relay" and getattr(args, "relay_cmd", None) == "waiting"
+    acting_for = (cmd in {"recv", "drain", "wait", "ack", "heartbeat"}
+                  or (cmd == "lead-routine" and getattr(args, "lr_cmd", None) == "complete")
+                  or (cmd == "checkpoint" and getattr(args, "checkpoint_mode", None) == "save"))
+    if acting_for:
+        flag, name = "--for", getattr(args, "agent", None)
+    elif not read_only_relay:
+        flag = "--from"
+        name = next((getattr(args, key, None) for key in ("sender", "actor", "from_agent")
+                     if getattr(args, key, None) is not None), None)
+    else:
+        return
+    if not name or name == self_name:
+        return
+    root = Path(args.root).resolve() if getattr(args, "root", None) else find_root()
+    if (root / store_mod.DIRNAME).resolve() == Path(turn_store).resolve():
+        raise ValueError(f"{flag} names {name!r}, but this turn is running as {self_name!r}; "
+                         f"use {flag} {self_name} instead")
+
+
 def _inherited_root(args: argparse.Namespace) -> Path | None:
     """The root this command takes from the inherited AGENTTALK_ROOT, or None when a flag
     names it, the current folder supplies it, or a store fence confines this shell (a
@@ -1542,15 +1574,47 @@ def _compute_keep_floor(store: Store, cfg: dict, *, keep_count: int,
         withdrawn = {rid for rid, group in groups.items() if any(m.kind == "rescind" for m in group)}
         protected: set[str] = set()
         protected.update(t.request_id for t in th.pending_operator_questions(store, msgs, now=now))
+        closed_by_agent = {a: _closed_rids(store, a) for a in active}
         for a in active:
             for t in th.derive_threads(msgs, agent=a, cursor=store.cursor(a),
-                                       now=now, closed_rids=_closed_rids(store, a),
+                                       now=now, closed_rids=closed_by_agent[a],
                                        retired=retired):
                 if t.state in _COMPACT_PROTECTED_STATES:
                     protected.add(t.request_id)
                     unfinished.setdefault(t.request_id, {})[t.state] = a
+        for rid, group in th.group_messages_by_request_id(msgs).items():
+            openers = [m for m in group if m.kind in OPENER_KINDS]
+            owners = {}
+            for m in group:
+                parent = (m.meta or {}).get("in_reply_to")
+                owners[m.id] = m.id if m.kind in OPENER_KINDS else owners.get(parent)
+            for opener in (openers if len(openers) > 1 else ()):
+                copies = {m.id for m in openers if
+                          (m.kind, m.sender, m.recipient) == (opener.kind, opener.sender, opener.recipient)}
+                pair = [m for m in group if {m.sender, m.recipient} == {opener.sender, opener.recipient} and
+                        (m.id == opener.id or (m.id > opener.id and m.kind not in OPENER_KINDS and
+                         (not (m.meta or {}).get("in_reply_to") or owners[m.id] in copies)))]
+                for a in dict.fromkeys(a for a in (opener.sender, opener.recipient) if a in active):
+                    closed = closed_by_agent[a]
+                    boundary = closed.get(rid)
+                    closed = {} if isinstance(boundary, str) and opener.id > boundary else closed
+                    for t in th.derive_threads(pair, agent=a, cursor=store.cursor(a), now=now,
+                                               closed_rids=closed, retired=retired):
+                        if t.state in _COMPACT_PROTECTED_STATES:
+                            protected.add(rid)
+                            unfinished.setdefault(rid, {})[t.state] = a
         floor_ids = {m.id for m in msgs if isinstance(m.meta.get("request_id"), str)
                      and m.meta["request_id"] in protected}
+        by_id = {m.id: m for m in parsed}
+        pending = list(floor_ids)
+        while pending:
+            child = pending.pop()
+            anchor = (by_id[child].meta or {}).get("in_reply_to")
+            if isinstance(anchor, str) and anchor in by_id and anchor not in floor_ids:
+                links.setdefault(child, []).append(anchor)
+                links.setdefault(anchor, []).append(child)
+                floor_ids.add(anchor)
+                pending.append(anchor)
         if withdrawn:
             linked = {m.id for rid in withdrawn for m in groups[rid]}
             known = {m.id for m in parsed}
@@ -22969,6 +23033,7 @@ def main(argv: list[str] | None = None) -> int:
                     pass
         parser = build_parser()
         args = parser.parse_args(argv)
+        _guard_turn_identity(args)
         # Handle --here on init
         if getattr(args, "cmd", None) == "init" and getattr(args, "here", False) and not args.path:
             args.path = str(Path.cwd())
