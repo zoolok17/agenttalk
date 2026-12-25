@@ -747,6 +747,17 @@ the installer's `--fallback-for`. A wrapped Claude agent therefore checkpoints
 as itself through `AGENTTALK_SELF`; the fallback binds only an interactive
 window that lacks that environment variable.
 
+The checkpoint's conversation figures (`context.pct`, `limit`, `used` and
+`source`) come from the conversation of whoever runs the save, so they are
+recorded only for a save by the agent itself: `AGENTTALK_SELF` names the
+checkpoint's agent, or, for a hook with no `--for` and no `AGENTTALK_SELF`, its
+`--fallback-for` does. A save for another agent, a save with `--for` but no
+`AGENTTALK_SELF`, or a malformed `AGENTTALK_SELF` records them as null:
+`checkpoint resume` and `checkpoint show` print unknown, and `--json` keeps the
+nulls. The agent's own wrapper reading (`context.conversation`) is kept either
+way. To save your own checkpoint from a plain terminal, set `AGENTTALK_SELF` to
+your name.
+
 For rollout safety, each installed checkpoint command falls back to the silent
 heartbeat hook when the `checkpoint` subcommand is unavailable. A bounded
 legacy-PATH residual remains: the neutral heartbeat fallback requires roughly

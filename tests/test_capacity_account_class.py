@@ -216,16 +216,27 @@ def test_account_isolation(case, world):
     _check(case, world)
 
 
-@pytest.mark.xfail(strict=True, reason="#408: checkpoint borrows the caller's status line",
-                   raises=AssertionError)
 def test_checkpoint_for_another_seat_never_borrows_callers_context(world):
+    """#408: the caller `beta` is not the target `alpha`, so beta's status line is not alpha's fill."""
     root, mp, _ = world
     home = root / "caller-claude"
     statusline(home, OTHER, "caller-session")
     mp.setenv("CLAUDE_CONFIG_DIR", str(home))
     mp.setenv("AGENTTALK_SELF", "beta")
-    context = checkpoint.collect_context("alpha", source="claude")
+    context = checkpoint.collect_context("alpha", source="claude", caller="beta")
     assert context == {"pct": None, "limit": None, "used": None, "source": None}
+
+
+def test_checkpoint_for_own_seat_keeps_its_context(world):
+    """Control for #408: a proven self save still records the caller's own figure, so an
+    implementation that returns unknown for everyone cannot pass."""
+    root, mp, _ = world
+    home = root / "own-claude"
+    statusline(home, OTHER, "own-session")
+    mp.setenv("CLAUDE_CONFIG_DIR", str(home))
+    mp.setenv("AGENTTALK_SELF", "alpha")
+    context = checkpoint.collect_context("alpha", source="claude", caller="alpha")
+    assert context["pct"] is not None and context["source"] == "sidecar"
 
 
 FAULTS = (

@@ -253,8 +253,15 @@ def collect_context(
     session_id: str | None = None,
     session_scoped: bool = False,
     hook_session_id: str | None = None,
+    caller: str | None = None,
 ) -> dict:
-    """Project Phase-1's capacity snapshot into the checkpoint contract."""
+    """Project Phase-1's capacity snapshot into the checkpoint contract.
+
+    Every local reading here (the status line, the caller's own thread, a hook sidecar) belongs
+    to whoever runs the command, not to ``agent`` (#408). It is read only for a proven self save,
+    ``caller == agent``; any other or unproven caller gets unknown, before anything is read."""
+    if caller is None or caller != agent:
+        return {"pct": None, "limit": None, "used": None, "source": None}
     try:
         if session_scoped:
             snapshot = (
@@ -580,6 +587,7 @@ def build_checkpoint(
     trigger: str = "manual",
     capacity_source: str = "auto",
     session_scoped_context: bool = False,
+    caller: str | None = None,
 ) -> dict:
     validate_agent_name(agent)
     hook_payload = hook_payload if isinstance(hook_payload, dict) else {}
@@ -611,6 +619,7 @@ def build_checkpoint(
         session_id=session_id,
         session_scoped=session_scoped_context,
         hook_session_id=hook_session_id,
+        caller=caller,
     )
     try:  # W1: the wrapper's own reading of this conversation; absent when it has none
         reading = convsize.reading_view(store.read_wrapper_runtime(agent, for_session=hook_session_id))

@@ -7864,7 +7864,7 @@ class Store:
         p = self.usage_limit_park_path(agent)
         try:
             data = json.loads(p.read_text(encoding="utf-8").strip() or "null")
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return None
         if not isinstance(data, dict) or data.get("agent") != expected \
                 or data.get("state") != "usage_limit_parked":
@@ -8770,7 +8770,7 @@ class Store:
             return None
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, ValueError, OSError):
+        except (json.JSONDecodeError, ValueError, OSError, RecursionError):
             return None
         return data if isinstance(data, dict) and data else None
 
@@ -9106,7 +9106,7 @@ class Store:
             return None
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, ValueError, OSError):
+        except (json.JSONDecodeError, ValueError, OSError, RecursionError):
             return None
         if not isinstance(data, dict) or data.get("request_id") != request_id:
             return None
@@ -9238,7 +9238,7 @@ class Store:
                     existing = json.loads(
                         archive_path.read_text(encoding="utf-8-sig")
                     )
-                except (OSError, ValueError) as exc:
+                except (OSError, ValueError, RecursionError) as exc:
                     raise ValueError(
                         f"launch request archive {request_id!r} is unreadable"
                     ) from exc
@@ -9390,7 +9390,7 @@ class Store:
             return None
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
-        except (ValueError, OSError):
+        except (ValueError, OSError, RecursionError):
             return None
         if not isinstance(data, dict) or data.get("intent_id") != intent_id:
             return None
@@ -9470,7 +9470,7 @@ class Store:
                     raw = p.read_bytes()
                     try:
                         data = json.loads(raw.decode("utf-8"))
-                    except (UnicodeDecodeError, ValueError) as e:
+                    except (UnicodeDecodeError, ValueError, RecursionError) as e:
                         invalid = True
                         parse_error = f"{type(e).__name__}: {e}"
                     else:
@@ -9680,7 +9680,7 @@ class Store:
             return "invalid", None, f"unreadable marker: {exc}"
         try:
             data = json.loads(raw)
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, RecursionError) as exc:
             return "invalid", None, f"malformed marker JSON: {exc}"
         if not isinstance(data, dict):
             return "invalid", None, "marker is not a JSON object"

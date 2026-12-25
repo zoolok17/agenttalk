@@ -3,8 +3,7 @@
 The pilot read the send, listen and lead skills (both assistants), the shared devkit holder and the
 evidence reference against the real commands. What it found and what these tests keep from coming back:
 
-* a message body with non-ASCII text must go through `--file <path>`; piping it into `--file -` is read in the
-  Windows code page and stored garbled (the README says the same);
+* a UTF-8 file is the safest way to send non-ASCII text; invalid UTF-8 piped input is refused;
 * the roster check is not proof of who sent a message; an unmarked `end` does not end the loop;
 * the lead's "is the worktree clean?" check must see new files (`--untracked-files=all`) and quote the path (#93);
 * reply examples name the sender; longer bodies go in a file; `na_reason` is a bus requirement.
@@ -61,7 +60,9 @@ def test_the_send_skills_teach_a_utf8_file_and_say_why(path: Path) -> None:
     text = flat(path)
     assert "UTF-8 text file" in text
     assert re.search(r'--file "?\$BODYFILE"?', text)
-    assert "Windows code page" in text and "garbled" in text
+    assert "piped input is read as UTF-8" in text
+    assert "invalid UTF-8 is refused" in text
+    assert "PowerShell 5.1" in text and '"?"' in text
 
 
 def test_the_readme_windows_note_teaches_a_file_not_a_pipe() -> None:
@@ -403,11 +404,11 @@ def test_the_powershell_body_file_block_really_writes_a_utf8_file_without_a_bom(
 
 
 @pytest.mark.parametrize("path", [*SEND, README], ids=ids([*SEND, README]))
-def test_the_windows_warning_says_when_it_happens_and_that_a_utf8_stdin_is_exact(path: Path) -> None:
+def test_the_send_guides_say_piped_input_is_read_as_utf8_and_invalid_utf8_is_refused(path: Path) -> None:
     text = flat(path)
-    assert CONDITIONAL_WARNING in text
-    assert "A UTF-8 standard input is exact" in text
-    assert "On Windows the CLI reads piped text" not in text
+    assert "piped input is read as UTF-8" in text
+    assert "invalid UTF-8 is refused" in text
+    assert "PowerShell 5.1" in text and '"?"' in text
 
 
 def test_the_changelog_warning_says_when_it_happens() -> None:
