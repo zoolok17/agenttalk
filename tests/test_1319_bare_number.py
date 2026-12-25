@@ -267,3 +267,60 @@ def test_row_19_the_same_operator_question_sent_again_stays_refused(bus, capsys,
     assert (code, sent) == (2, []) and "2 operator questions are open" in said
     commands = printed(said, "relay operator-answer" if command == "relay" else "reply")
     assert [argv[argv.index("--to-id") + 1] for argv in commands] == [first.id, again.id]
+
+
+# #1335: answers by the number alone, with what master 6421310f does. Steps: "ask x" (Alice asks an ordinary question;
+# x' is the same question sent again), "op x" (Alice asks the operator), "back x y" (the liaison answers x with question
+# y), "again x y" (Alice answers the liaison's x with question y; "again+op" marks it for the operator), "id x" (the
+# liaison answers x by its message id), "reply"/"relay" (the number alone; the last one is checked). Each row: the
+# steps, the question the answer is linked to here (None: refused, nothing sent), and the same on master. They differ
+# in one row only: two operator questions are open there, which #1319 refuses on purpose (row 31).
+MASTER_ROWS = {
+    "a copy answered by number, then a new question": ("ask q1|ask q1'|reply|ask q2|reply", "q2", "q2"),
+    "a copy sent after the answer, then a new question": ("ask q1|reply|ask q1'|ask q2|reply", "q1'", "q1'"),
+    "a question that answers the liaison's question": ("ask q1|back q1 l1|again l1 a1|reply", "a1", "a1"),
+    "the same with operator questions, by reply": ("op q1|back q1 l1|again+op l1 a1|reply", None, None),
+    "the same with operator questions, by relay": ("op q1|back q1 l1|again+op l1 a1|relay", None, "q1"),
+    "the first of two answered by its id": ("ask q1|ask q2|id q1|reply", "q1", "q1"),
+    "the second of two operator questions answered first": ("op q1|op q2|id q2|relay", None, None),
+}
+
+
+@pytest.mark.parametrize("steps,receiver,on_master", MASTER_ROWS.values(), ids=MASTER_ROWS.keys())
+def test_the_number_alone_answers_as_on_master(bus, capsys, steps, receiver, on_master):
+    sent = {}
+    for step in steps.split("|"):
+        word, *names = step.split()
+        if word in ("ask", "op"):
+            sent[names[0]] = ask(bus, capsys, "alice", f"Question {names[0].rstrip(chr(39))}", operator=word == "op")
+            continue
+        if word in ("reply", "relay"):
+            code, said, out = bare(bus, capsys, word)
+            continue
+        who, target = ("liaison" if word in ("back", "id") else "alice"), sent[names[0]]
+        words = ["relay", "operator-answer", "--to-request", RID] if word == "id" and target.meta.get(
+            "needs_operator") else ["reply"]  # fmt: skip
+        kind = (
+            [] if word == "id" else ["--kind", "question", *(["--meta", "needs_operator=true"] if "op" in word else [])]
+        )
+        code, said = run(bus, capsys, *words, "--from", who, "--to-id", target.id, *kind, "-m", f"Question {names[-1]}",
+                         "--quiet")  # fmt: skip
+        assert code == 0, said
+        sent.setdefault(names[-1], bus.valid_messages()[-1])
+    label = {m.id: name for name, m in sent.items()}
+    expected = (0, [receiver]) if receiver else (2, [])
+    assert (code, [label.get(m.meta.get("in_reply_to")) for m in out]) == expected, said
+
+
+def test_after_the_second_operator_question_is_answered_first_the_number_alone_is_refused(bus, capsys):
+    """As on master: only the first question is open, but the relay refuses the number alone ("the question changed")
+    and prints the command with the first question's id (the operator relay sentence of docs/AGENT-MANUAL.md)."""
+    first = ask(bus, capsys, "alice", "Question 1: choose blue")
+    second = ask(bus, capsys, "alice", "Question 2: choose red")
+    assert run(bus, capsys, "relay", "operator-answer", "--from", "liaison", "--to-request", RID,
+               "--to-id", second.id, "-m", "red", "--quiet")[0] == 0  # fmt: skip
+    code, said, sent = bare(bus, capsys, "relay")
+    assert (code, sent) == (2, []) and "the question changed" in said
+    argv = shlex.split(said.rstrip("\n").rsplit(": ", 1)[1])
+    assert argv[argv.index("--to-id") + 1] == first.id
+    copied_works(bus, capsys, argv, first)

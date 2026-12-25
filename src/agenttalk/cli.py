@@ -14904,11 +14904,12 @@ def _unnamed_question(history: list[Message], sender: str, rid: str, asker: str,
     (an ``anchor``) 2+ direct ordinary questions, equal subject and text counting as one (#1319); else None."""
     part = th.asker_part([m for m in history if (m.meta or {}).get("request_id") == rid], asker)
     owed = [q.id for q in th._open_operator_questions(part, sender)]
-    answered = {(m.meta or {}).get("in_reply_to"): m.id for m in sorted(part, key=lambda m: m.id) if m.sender == sender}
-    done = {(e.subject, e.body): answered[e.id] for e in part if e.id in answered}  # a copy answered after this one
+    answered = {(m.meta or {}).get("in_reply_to") for m in part if m.sender == sender and m.kind != "question"}
+    done = {(e.subject, e.body) for e in part if e.id in answered}  # one copy answered answers every equal copy
     asked = owed or anchor and list({(q.subject, q.body): q.id for q in th._open_operator_questions(
         part, sender, marked=False) if q.kind == "question" and not (q.meta or {}).get("broadcast_id")
-        and done.get((q.subject, q.body), "") < q.id}.values()) or []  # was sent answers it too (#1319 follow-up)
+        and (q.subject, q.body) not in done and not (q.meta or {}).get("in_reply_to")}.values()) or []  # a question
+    # that replies belongs to the question it answers, so it is not counted beside it (#1335)
     if len(asked) < 2 or owed and anchor not in (None, *owed):
         return None
     return (f"--to-request {pc.meta_text(rid)}: {len(asked)} {'operator questions' if owed else 'questions'} are open "
