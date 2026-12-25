@@ -132,7 +132,9 @@ def _refused_status(subtype: str, status: int) -> dict:
     {"started": True, "terminal": True, "terminal_text": "429 too many requests"},
     {"started": False, "discarded_output_tail": {"lines": [{"text": "getaddrinfo ENOTFOUND"}]}},
     {**_refused_status("authentication_error", 401), "watchdog": {"summary": "killed"}},
-], ids=["no permission", "no proof of a sign-in", "words of an answer", "offline", "a local cause"])
+    {"started": True, "discarded_output_tail": {"lines": [{"text": "Error: 429 too many requests"}]}},
+], ids=["no permission", "no proof of a sign-in", "words of an answer", "offline", "a local cause",
+        "a limit message after the start"])
 def test_nothing_else_is_taken_for_a_refusal(sig):
     assert wrap_run._stopping_fact(sig, loop.CLASS_INFRA) is None
 
