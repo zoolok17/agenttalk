@@ -2033,12 +2033,9 @@ not remove the per-user items above.
 - Inline `-m "..."` bodies are fragile for multi-line text,
   apostrophes, backslashes, and Windows paths. Write the body to a UTF-8
   file and pass `--file <path>` for `send`, `reply`, `propose`, and
-  `broadcast` bodies. Do not pipe text that has non-ASCII characters
-  (accented letters, an em dash, Japanese text) into `--file -` on
-  Windows: when standard input uses the Windows code page (the usual case)
-  it is read in that code page instead of UTF-8 and is stored garbled, with
-  no warning. A UTF-8 standard input is exact; a file given by path is read
-  as UTF-8 on every setup.
+  `broadcast` bodies. Do not pipe non-UTF-8 text into `--file -`: piped input is read as UTF-8 and
+  invalid UTF-8 is refused. Windows PowerShell 5.1 may replace characters with "?" before agenttalk
+  sees them; a UTF-8 file passed by path is the safest choice for non-ASCII text.
 - Supervised agents launch hidden by default on Windows so an
   unattended fleet doesn't open one console per agent. Set
   `"window_style": "minimized"` or `"normal"` in `supervisor.json`

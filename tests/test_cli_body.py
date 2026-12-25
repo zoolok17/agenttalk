@@ -1,10 +1,80 @@
 """Body-source selection through the public CLI, using isolated stores."""
 
 import io
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
 
 from agenttalk import cli
 from agenttalk.store import Store
+
+
+def _pipe_command(store, command, data, options=()):
+    src = str(Path(__file__).resolve().parents[1] / "src")
+    code = ("import sys; sys.path.insert(0, sys.argv.pop(1)); "
+            "sys.stdin.reconfigure(encoding='cp1252', errors='strict'); "
+            "from agenttalk.cli import main; sys.exit(main(sys.argv[1:]))")
+    env = {key: os.environ[key] for key in (
+        "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "PATH", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA"
+    ) if key in os.environ}
+    return subprocess.run(
+        [sys.executable, "-I", "-c", code, src, "--root", str(store.root), *command, *options],
+        input=data, capture_output=True, env=env, timeout=60,
+    )
+
+
+@pytest.mark.parametrize("options", [["--file", "-"], []], ids=["file-dash", "implicit"])
+@pytest.mark.parametrize("command", [["send", "--from", "alpha", "--to", "beta"],
+                                      ["propose", "--from", "alpha", "--to", "beta"]],
+                         ids=["send", "propose"])
+def test_piped_utf8_preserves_text_and_translates_newlines(store, options, command):
+    body = "Grüße € Ж\nsecond\nthird\n"
+    data = "Grüße € Ж\r\nsecond\rthird\n".encode("utf-8")
+    result = _pipe_command(store, command, data, options)
+    assert result.returncode == 0, result.stderr
+    assert store.messages_for("beta")[-1].body == body
+
+
+@pytest.mark.parametrize("options", [["--file", "-"], []], ids=["file-dash", "implicit"])
+def test_piped_ascii_newlines_keep_existing_translation(store, options):
+    result = _pipe_command(store, ["send", "--from", "alpha", "--to", "beta"], b"a\r\nb\rc\n", options)
+    assert result.returncode == 0, result.stderr
+    assert store.messages_for("beta")[-1].body == "a\nb\nc\n"
+
+
+@pytest.mark.parametrize("options", [["--file", "-"], []], ids=["file-dash", "implicit"])
+def test_invalid_utf8_pipe_refuses_without_sending(store, options):
+    result = _pipe_command(store, ["send", "--from", "alpha", "--to", "beta"], b"secret-body\xff", options)
+    assert result.returncode == 2
+    assert result.stderr.decode("utf-8").strip() == (
+        "agenttalk: standard input is not valid UTF-8; save the text as UTF-8 and pass --file <path>"
+    )
+    assert b"secret-body" not in result.stdout + result.stderr
+    assert store.messages_for("beta") == []
+
+
+@pytest.mark.parametrize("source", ["pipe", "file"])
+def test_utf8_bom_is_kept_in_pipe_and_file(store, tmp_path, source):
+    data = b"\xef\xbb\xbfhello\r\n"
+    path = tmp_path / "body.txt"
+    path.write_bytes(data)
+    options = ["--file", "-" if source == "pipe" else str(path)]
+    result = _pipe_command(store, ["send", "--from", "alpha", "--to", "beta"], data, options)
+    assert result.returncode == 0, result.stderr
+    assert store.messages_for("beta")[-1].body == "\ufeffhello\n"
+
+
+@pytest.mark.parametrize("options", [["--file", "-"], []], ids=["file-dash", "implicit"])
+@pytest.mark.parametrize("allow_empty", [False, True])
+def test_empty_piped_body_keeps_existing_rules(store, options, allow_empty):
+    if allow_empty:
+        options = [*options, "--allow-empty"]
+    result = _pipe_command(store, ["send", "--from", "alpha", "--to", "beta"], b"", options)
+    assert result.returncode == (0 if allow_empty else 2)
+    assert [m.body for m in store.messages_for("beta")] == ([""] if allow_empty else [])
 
 
 @pytest.fixture
