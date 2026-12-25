@@ -304,6 +304,9 @@ def test_the_wrapper_knows_every_refusal_of_a_reply_by_number() -> None:
     function = ast.parse(inspect.getsource(cli._resolve_reply_anchor))
     reasons = [text(node.value.elts[1]) for node in ast.walk(function)
                if isinstance(node, ast.Return) and isinstance(node.value, ast.Tuple)]
+    shared = ast.parse(inspect.getsource(cli._unnamed_question))  # reply's check, shared with the relay (#1319)
+    reasons += [text(node.value) for node in ast.walk(shared)
+                if isinstance(node, ast.Return) and not isinstance(node.value, ast.Constant)]
     refusals = [r for r in reasons if r.startswith("--to-request")]
     assert len(refusals) >= 5  # the walk still finds them
     unknown = [r for r in refusals

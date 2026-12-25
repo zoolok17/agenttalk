@@ -236,16 +236,27 @@ def _prompt_args(store, question):
 
 def _changed_question_args(store, capsys, one, two):
     root = str(store.root)
-    assert cli.main(["--root", root, "relay", "operator-answer", "--from", "liaison",
-                     "--to-request", "esc-two", "-m", "blue", "--quiet"]) == 0
-    store.send(sender="worker", recipient="liaison", kind="question", body="Third?",
-               meta={"request_id": "esc-two", "needs_operator": "true"})
+    for question in (one, two):  # both answered: the asker then asks once more, and only that question is open
+        assert cli.main(["--root", root, "relay", "operator-answer", "--from", "liaison",
+                         "--to-request", "esc-two", "--to-id", question.id, "-m", "blue", "--quiet"]) == 0
+    third = store.send(sender="worker", recipient="liaison", kind="question", body="Third?",
+                       meta={"request_id": "esc-two", "needs_operator": "true"})
     capsys.readouterr()
     assert cli.main(["--root", root, "relay", "operator-answer", "--from", "liaison",
                      "--to-request", "esc-two", "-m", "yes", "--quiet"]) == 2
     error = capsys.readouterr().err
-    command = error.rsplit(": ", 1)[1].rstrip(".\n")
-    return shlex.split(command.removeprefix("agenttalk ")) + ["-m", "yes"], two
+    command = error.rsplit(": ", 1)[1].removesuffix("\n")  # copied as it stands (#1319)
+    return shlex.split(command.removeprefix("agenttalk ")) + ["-m", "yes"], third
+
+
+def _two_open_args(store, capsys, one, two, question):
+    """The refusal of the bare number while both questions are open: the command it prints for ``question``."""
+    capsys.readouterr()
+    assert cli.main(["--root", str(store.root), "relay", "operator-answer", "--from", "liaison",
+                     "--to-request", "esc-two", "-m", "yes", "--quiet"]) == 2
+    error = capsys.readouterr().err
+    line = next(line for line in error.splitlines() if line.endswith(f"--to-id {question.id}"))
+    return shlex.split(line.strip().removeprefix("agenttalk ")) + ["-m", "yes"], question
 
 
 def _several_askers_args(store, capsys, one, two):
@@ -255,7 +266,7 @@ def _several_askers_args(store, capsys, one, two):
     assert cli.main(["--root", str(store.root), "relay", "operator-answer", "--from", "liaison",
                      "--to-request", "esc-two", "-m", "yes", "--quiet"]) == 2
     error = capsys.readouterr().err
-    command = error.rsplit(": ", 1)[1].rstrip(".\n").replace("<message id>", one.id)
+    command = error.rsplit(": ", 1)[1].removesuffix("\n").replace("<message id>", one.id)  # no full stop (#1319)
     return shlex.split(command.removeprefix("agenttalk ")) + ["-m", "yes"], one
 
 
@@ -266,6 +277,8 @@ def _several_askers_args(store, capsys, one, two):
 RELAY_COMMAND_PLACES = {
     "changed-question-refusal": _changed_question_args,
     "several-askers-refusal": _several_askers_args,
+    "two-open-refusal-first": lambda store, capsys, one, two: _two_open_args(store, capsys, one, two, one),
+    "two-open-refusal-second": lambda store, capsys, one, two: _two_open_args(store, capsys, one, two, two),
     "sync-json-thread": lambda store, capsys, one, two: (
         _sync_hint_args(store.root, capsys, lambda result: result["threads"]),
         one,
@@ -289,9 +302,10 @@ def test_relay_command_places_are_all_listed():
         for line in path.read_text(encoding="utf-8").splitlines()
         if printed.search(line)
     )
-    # One sync hint with a question, one without (no open question: nothing to name), one wrapped-turn command.
+    # One sync hint with a question, one without (no open question: nothing to name), the bare-number refusal (#1319),
+    # one wrapped-turn command.
     # A new printer must be added to RELAY_COMMAND_PLACES above.
-    assert printers == ["cli.py", "cli.py", "store.py", "threads.py", "wrapper/prompt.py"]
+    assert printers == ["cli.py", "cli.py", "cli.py", "store.py", "threads.py", "wrapper/prompt.py"]
 
 
 @pytest.mark.parametrize("place", sorted(RELAY_COMMAND_PLACES))

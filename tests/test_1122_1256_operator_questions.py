@@ -134,10 +134,11 @@ def test_the_refusal_of_a_bare_number_prints_the_complete_command_and_that_comma
     _, (later, last) = asked_again(bus, capsys)
     code, said, newest = by_bare_number(bus, capsys)
     assert code == 2 and newest.id == last.id  # nothing was sent
-    command = f"agenttalk relay operator-answer --to-request {RID} --to-id {later.id}"
-    assert said == ("agenttalk relay operator-answer: the question changed; answer it by its message id: "
-                    f"{command}.\n")  # fmt: skip
-    copied = shlex.split(said.rsplit(": ", 1)[1].rstrip(".\n"))
+    commands = [f"agenttalk relay operator-answer --to-request {RID} --to-id {q.id}" for q in (later, last)]
+    assert said == (f"agenttalk relay operator-answer: --to-request {RID}: 2 operator questions are open under this "
+                    "number, so name the one you answer, in place of the number alone:"
+                    + "".join(f"\n  {command}" for command in commands) + "\n")  # fmt: skip
+    copied = shlex.split(said.splitlines()[1])  # copied as it stands (#1319)
     assert copied[:3] == ["agenttalk", "relay", "operator-answer"]
     assert cli.main(["--root", str(bus.root), *copied[1:], "--from", "liaison", "-m", "copied", "--quiet"]) == 0
     answer = bus.valid_messages()[-1]

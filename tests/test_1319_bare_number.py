@@ -1,0 +1,129 @@
+"""#1319 and #1320: an answer by the request number alone, while two operator questions are open under it.
+
+``relay operator-answer`` refuses it through the same check as ``reply`` and prints a complete command per question.
+A single open question still takes the bare number. Every command that a refusal of ``reply`` or ``relay`` prints can
+be copied as it stands: no full stop right after an id.
+"""
+
+from __future__ import annotations
+
+import re
+import shlex
+
+import pytest
+
+from agenttalk import cli
+from agenttalk.store import Store
+
+RID = "esc-1319"
+# a full stop right after an id or a file name in a printed command, which a copy would take along
+STOP_AFTER_VALUE = re.compile(r"(?:--to-id|--to-request|--file) \S+\.(?:\s|$)")
+
+
+@pytest.fixture
+def bus(tmp_path):
+    store = Store(tmp_path)
+    store.init(["alice", "bob", "liaison"])
+    store.set_role("liaison", "lead")
+    store.set_operator_facing("liaison")
+    return store
+
+
+def run(bus, capsys, *args):
+    capsys.readouterr()
+    code = cli.main(["--root", str(bus.root), *args])
+    return code, capsys.readouterr().err
+
+
+def ask(bus, capsys, sender, text, *, operator=True):
+    """``sender`` asks the liaison with the real ``send`` command; the question as stored."""
+    marks = ["--meta", "needs_operator=true"] if operator else []
+    code, said = run(bus, capsys, "send", "--from", sender, "--to", "liaison", "--kind", "question",
+                     "--meta", f"request_id={RID}", *marks, "-m", text, "--quiet")  # fmt: skip
+    assert code == 0, said
+    return bus.valid_messages()[-1]
+
+
+def bare(bus, capsys, command):
+    """The liaison answers with the request number alone: exit code, what was said, and whether anything was sent."""
+    before = len(bus.valid_messages())
+    words = ["relay", "operator-answer"] if command == "relay" else ["reply"]
+    code, said = run(bus, capsys, *words, "--from", "liaison", "--to-request", RID, "-m", "bare answer", "--quiet")
+    return code, said, bus.valid_messages()[before:]
+
+
+def printed(said, program):
+    """The command lines a refusal prints, each split as a shell would split it when copied as it stands."""
+    lines = [line.split("   #")[0] for line in said.splitlines() if line.startswith(f"  agenttalk {program} ")]
+    return [shlex.split(line) for line in lines]
+
+
+def copied_works(bus, capsys, argv, question):
+    """A printed command, copied, with only the sender and the answer added: it answers ``question``."""
+    assert argv[0] == "agenttalk"
+    code, said = run(bus, capsys, *argv[1:], "--from", "liaison", "-m", f"answer to {question.body}", "--quiet")
+    answer = bus.valid_messages()[-1]
+    assert code == 0, said
+    assert (answer.recipient, answer.meta["in_reply_to"]) == (question.sender, question.id)
+
+
+@pytest.mark.parametrize("command", ["relay", "reply"])
+def test_row_31_two_open_operator_questions_refuse_the_bare_number_with_a_command_for_each(bus, capsys, command):
+    first = ask(bus, capsys, "alice", "Question 1: choose blue")
+    second = ask(bus, capsys, "alice", "Question 2: choose red")
+    code, said, sent = bare(bus, capsys, command)
+    assert (code, sent) == (2, [])
+    assert "2 operator questions are open under this number" in said
+    commands = printed(said, "relay operator-answer" if command == "relay" else "reply")
+    assert [argv[argv.index("--to-id") + 1] for argv in commands] == [first.id, second.id]
+    assert not STOP_AFTER_VALUE.search(said)
+    for argv, question in zip(commands, (first, second), strict=True):
+        copied_works(bus, capsys, argv, question)
+
+
+@pytest.mark.parametrize("command", ["relay", "reply"])
+def test_a_single_operator_question_still_takes_the_bare_number(bus, capsys, command):
+    question = ask(bus, capsys, "alice", "Question 1: choose blue")
+    code, said, sent = bare(bus, capsys, command)
+    assert code == 0, said
+    assert [(m.recipient, m.meta["in_reply_to"]) for m in sent] == [("alice", question.id)]
+
+
+def test_after_the_first_is_answered_the_one_open_question_takes_the_bare_number(bus, capsys):
+    first = ask(bus, capsys, "alice", "Question 1: choose blue")
+    assert run(bus, capsys, "relay", "operator-answer", "--from", "liaison", "--to-request", RID,
+               "--to-id", first.id, "-m", "blue", "--quiet")[0] == 0  # fmt: skip
+    later = ask(bus, capsys, "alice", "Question 2: choose red")
+    code, said, sent = bare(bus, capsys, "reply")
+    assert code == 0, said
+    assert [(m.recipient, m.meta["in_reply_to"]) for m in sent] == [("alice", later.id)]
+
+
+def test_the_relay_refusal_for_a_question_asked_again_prints_a_command_to_copy(bus, capsys):
+    """The relay answers its earliest question, and the asker asked again: its own refusal, a complete command."""
+    first = ask(bus, capsys, "alice", "Question 1: choose blue")
+    assert bare(bus, capsys, "relay")[0] == 0
+    again = ask(bus, capsys, "alice", "Question 2: choose red")
+    code, said, sent = bare(bus, capsys, "relay")
+    assert (code, sent) == (2, []) and "the question changed" in said and first.id not in said
+    assert not STOP_AFTER_VALUE.search(said)
+    argv = shlex.split(said.rstrip("\n").rsplit(": ", 1)[1])
+    copied_works(bus, capsys, argv, again)
+
+
+def test_the_relay_refusal_for_several_askers_has_no_full_stop_after_the_command(bus, capsys):
+    ask(bus, capsys, "alice", "Question 1: choose blue")
+    ask(bus, capsys, "bob", "Question 2: choose red")
+    code, said, sent = bare(bus, capsys, "relay")
+    assert (code, sent) == (2, []) and "agents asked the operator" in said
+    assert said.rstrip("\n").endswith("--to-id <message id>")
+
+
+def test_the_typed_answer_refusal_prints_a_command_to_copy(bus, capsys):
+    question = ask(bus, capsys, "alice", "Is this ready?", operator=False)
+    code, said = run(bus, capsys, "reply", "--from", "liaison", "--to-request", RID, "--kind", "task-response",
+                     "--meta", "status=done", "--meta", "verdict=done", "-m", "done", "--quiet")  # fmt: skip
+    assert code == 2 and "leave out --kind" in said
+    assert not STOP_AFTER_VALUE.search(said)
+    (argv,) = printed(said, "reply")
+    copied_works(bus, capsys, argv, question)

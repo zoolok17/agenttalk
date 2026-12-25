@@ -1534,7 +1534,7 @@ def several(**askers):
     return 2, [], (
         f"agenttalk relay operator-answer: {len(askers)} agents asked the operator under request id 'q-1122': "
         + ", ".join(f"'{asker}' ({question})" for asker, question in sorted(askers.items()))
-        + "; answer one with: agenttalk relay operator-answer --to-request q-1122 --to-id <message id>.\n")
+        + "; answer one with: agenttalk relay operator-answer --to-request q-1122 --to-id <message id>\n")
 
 
 def pending_askers(bus):
@@ -1633,7 +1633,7 @@ def test_one_asker_who_asks_again_needs_the_message_id(tmp_path, capsys):
     again = newest_question(bus, "alice")
     assert relay_answer(bus, capsys) == (2, [], (
         "agenttalk relay operator-answer: the question changed; answer it by its message id: "
-        f"agenttalk relay operator-answer --to-request q-1122 --to-id {again}.\n"))
+        f"agenttalk relay operator-answer --to-request q-1122 --to-id {again}\n"))
     assert pending_askers(bus) == ["alice"]
     assert relay_answer(bus, capsys, "--to-id", again) == (0, ["alice"], "")
     code, sent, said = relay_answer(bus, capsys)
