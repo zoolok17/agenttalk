@@ -61,6 +61,7 @@ PROJECT = "proj-browser"
 #   worst case, one full scenario ............................................ 263.5s
 # 280s leaves ~16s of headroom above that computed worst case of a scenario that RUNS. (A second attempt after a
 # network-buffer error or an exit-86 start, see run_browser_check, is a separate subprocess with its own timeout.)
+# The phone case (#1121) is shorter: start-up 90, settle 3.5, first draw 60 (the same constant) and the tap 0.6.
 # #944: the start-up steps also have their own limits now (30 s each; 120 s for the session start). A step that
 # never answers ends the check with exit 86 after its own limit; this sum is not changed by them, and slow-but-
 # answering steps could in theory add up to more than any one limit (120 + 4 x 30 s), which this note does not bound.
@@ -796,10 +797,11 @@ def one_shot_query_error_page(tmp_path: Path):
 
 
 @pytest.fixture
-def slow_first_draw_page(tmp_path: Path):
-    """The same page, but its data arrives 6 seconds late, longer than the check's fixed settle sleep."""
+def slow_first_draw_page(tmp_path: Path, request: pytest.FixtureRequest):
+    """The same page, but its data arrives 6 seconds late (or as long as the test asks for), longer than the check's
+    fixed settle sleep."""
     _require_real_browser()
-    handler = _handler(api_delay_s=6.0)
+    handler = _handler(api_delay_s=getattr(request, "param", 6.0))
     srv = _serve(handler)
     try:
         with _profile_removed_at_end(tmp_path / "profile") as profile:
@@ -994,6 +996,16 @@ def test_the_conversation_opens_at_the_newest_message_when_a_phone_taps_lead(pag
     assert phone["client"] > 0 and phone["messages"] == 30, shown
     assert phone["newestInView"] is True and phone["oldestInView"] is False, shown
     assert phone["top"] + phone["client"] >= phone["height"] - 2, shown  # scrolled to the end
+
+
+@pytest.mark.parametrize("slow_first_draw_page", [26.0], indirect=True)
+def test_the_phone_case_waits_for_a_late_first_draw(slow_first_draw_page) -> None:
+    """The phone case gave up after 20 s on a slow runner while the desktop case waits 60 s (#315). The data here
+    arrives 26 s late, past the old limit: the case must wait for the draw and then measure it."""
+    url, profile = slow_first_draw_page
+    result = _run_check_once(url, profile, "phone")
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["phone"]["newestInView"] is True, result.stdout
 
 
 def test_check_catches_a_page_that_is_not_ours(page) -> None:

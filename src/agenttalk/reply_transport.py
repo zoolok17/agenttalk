@@ -420,8 +420,22 @@ def preserve_interrupted_draft(draft_path: Path) -> Path | None:
     can never publish.
     """
     target = draft_path.with_suffix(".interrupted.md")
+    if os.path.lexists(target) and keep_earlier_draft(target) is None:
+        return None
     try:
-        target.unlink(missing_ok=True)
+        draft_path.rename(target)
+    except OSError:
+        return None
+    return target
+
+
+def keep_earlier_draft(draft_path: Path) -> Path | None:
+    """#1302: rename to the first free ``.earlier.md`` name; no wrapper step sends or removes that file."""
+    target, n = draft_path.with_suffix(".earlier.md"), 1
+    while os.path.lexists(target):
+        n += 1
+        target = draft_path.with_suffix(f".earlier-{n}.md")
+    try:
         draft_path.rename(target)
     except OSError:
         return None

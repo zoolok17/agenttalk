@@ -3045,7 +3045,9 @@ def test_post_budget_composing_is_durably_missing_and_cannot_escape_paid_cap(
     ] == 2
 
 
-def test_post_budget_composing_outranks_child_infra_in_loop(tmp_path: Path) -> None:
+@pytest.mark.parametrize("one_shot", [False, True], ids=["continuous", "one-shot"])
+@pytest.mark.parametrize("attempted", [False, True], ids=["no-send", "failed-send"])
+def test_post_budget_composing_outranks_child_infra_in_loop(tmp_path: Path, attempted: bool, one_shot: bool) -> None:
     current = {"value": "2026-01-01T00:00:00Z"}
     store = _store(tmp_path)
     _question(store)
@@ -3069,6 +3071,7 @@ def test_post_budget_composing_outranks_child_infra_in_loop(tmp_path: Path) -> N
         return loop.DriveOutcome(
             ok=False,
             failure_class=loop.CLASS_INFRA,
+            bus_action_attempted=attempted,
             bus_action_infra=True,
         )
 
@@ -3080,6 +3083,7 @@ def test_post_budget_composing_outranks_child_infra_in_loop(tmp_path: Path) -> N
         clock=lambda: 0.0,
         sleep=lambda _delay: None,
         max_polls=1,
+        **({"only_request_id": admitted.key.correlation_id} if one_shot else {}),
     ) == 0
 
     ledger = _ledger(gate)
