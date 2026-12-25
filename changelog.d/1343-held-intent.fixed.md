@@ -2,6 +2,10 @@
   program such as a virus scanner or a backup tool can hold a work order's file open for a moment, so that
   agenttalk cannot read it. Before this, agenttalk could move the valid work order to `control-audit/intents-invalid`
   and never carry it out, or warn that the file was damaged and advise deleting it. Now the work order stays in the
-  queue, the warning says that the file is in use and that agenttalk tries again later, and once the other program
-  lets go it is carried out exactly once. A file that can be read but holds damaged content is still put aside as
-  before. Nothing to do.
+  queue, the warning says that the file may be in use, agenttalk tries it again on its next pass, and once the other
+  program lets go it is carried out exactly once. A file that can be read but holds damaged content is still put
+  aside as before. If agenttalk can never read a work order, for example because it has no permission to the file,
+  the work order stays in the queue and the supervisor shows the warning again on every pass; the other work orders
+  are carried out as usual. If the warning keeps coming back, check which program holds the file and whether
+  agenttalk may read it. Rarely, a work order that is finished and removed at the very moment agenttalk looks at it
+  gives one such warning; this is harmless and does not come back.
