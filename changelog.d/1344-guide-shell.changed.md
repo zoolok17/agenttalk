@@ -1,0 +1,1 @@
+- **Installing and upgrading on macOS and Linux:** the operations guide now has commands for bash and zsh, beside the PowerShell ones, for installing, backing up, switching to another version and going back. Going back also has commands for putting a backup in place, in both. The bash commands were run on Linux. They were not tried on macOS, with zsh or with a real paid gateway.
