@@ -258,7 +258,6 @@ def test_rescinded_request_identified_by_in_reply_to(bus):
         ("question", {}),
         ("question", {"consult": "true", "round": "1"}),
         ("question", {"challenge": "true"}),
-        ("proposal", {}),
     ],
 )
 def test_other_answer_kinds_remain_allowed(bus, kind, metadata):
@@ -266,10 +265,8 @@ def test_other_answer_kinds_remain_allowed(bus, kind, metadata):
         sender="lead", recipient="worker", kind=kind, body="request", meta={"request_id": "rq-other", **metadata}
     )
     bus.send(sender="lead", recipient="worker", kind="rescind", body="cancel", meta={"request_id": "rq-other"})
-    response = "proposal-response" if kind == "proposal" else "message"
+    response = "message"
     meta = {"request_id": "rq-other", "in_reply_to": old.id}
-    if response == "proposal-response":
-        meta["status"] = "accepted"
     result = bus.send(sender="worker", recipient="lead", kind=response, body="answer", meta=meta)
     assert result.kind == response
 

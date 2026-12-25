@@ -1,0 +1,1 @@
+- **Withdrawn proposals:** The dashboard and command line now refuse answers to a proposal after its sender withdraws it, so an old decision cannot be mistaken for approval.

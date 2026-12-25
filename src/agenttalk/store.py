@@ -4916,7 +4916,7 @@ class Store:
                         refreshed[0] if refreshed is not None and (kind != "task" or self._known_roster(cfg))
                         else self._live_history(prelock, prelock_names, cfg)
                     )
-                if kind in ("task-response", "review-result"):
+                if kind in ("task-response", "review-result", "proposal-response"):
                     from agenttalk import threads as _threads
 
                     history = self.valid_messages()
@@ -4927,7 +4927,8 @@ class Store:
 
                         if tagged_reask.ambiguous(tagged_reask.grouped_history(history).get(response_rid, [])):
                             raise tagged_reask.TaggedReaskRefused(tagged_reask.WARNING)
-                    opener_kind = {"task-response": "task", "review-result": "review-request"}[kind]
+                    opener_kind = {"task-response": "task", "review-result": "review-request",
+                                   "proposal-response": "proposal"}[kind]
 
                     def refuse_cancelled(messages: list[Message]) -> None:
                         cancelled = _threads.cancelled_request(messages, opener_kind, recipient, sender, response_rid)
