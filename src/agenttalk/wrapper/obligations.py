@@ -739,6 +739,29 @@ def read_stuck_questions(store) -> list[dict]:
     return stuck_questions(DetectionCommitGate(store, "", None, fence="read-only")._load(), store)
 
 
+def refuse_second_answer(store, sender: str, kind: str, meta: dict, messages: list[Message]) -> None:
+    """#1295: the first answer closes the question, so an answer under another turn's number is then refused."""
+    rows = ()
+    with contextlib.suppress(GateError):    # an unreadable ledger refuses nothing: this may be the only answer
+        rows = DetectionCommitGate(store, sender, None, fence="read-only")._load()["obligations"].values()
+    for row in rows:
+        turns, escalation = row.get("reservations", {}), row["obligation_class"] == "human_escalation"
+        field, inbound = "origin_inbound_id" if escalation else "in_reply_to", row["key"]["inbound_id"]
+        rid, asker = row["key"]["correlation_id"], row["key"]["requester"]
+        mine = meta["operation_nonce"] in turns and (kind == "question") is escalation and meta.get(field) == inbound
+        for m in messages if mine else ():    # a turn's number is one question's, so at most one row reads them
+            if ((m.meta or {}).get("operation_nonce") in turns and m.meta.get(field) == inbound
+                    and (m.kind == "question") is escalation    # a question asked back is not the answer
+                    # the rest as _resolve_replay counts an answer; repeated, as sharing it would move 40 lines
+                    and _message_operation_valid(m, operation="terminal", nonce=m.meta["operation_nonce"])
+                    and (m.meta.get("origin_request_id") == rid and isinstance(m.meta.get("roster_revision"), str)
+                         and m.recipient in (m.meta.get("authorized_liaisons") or []) if escalation
+                         else _correlation(m.meta) == rid
+                         and threads._classify_event("question", m, asker, sender, sender))):
+                raise ValueError(f"this question was already answered at {m.ts} by message {m.id}; "
+                                 "nothing more to send")
+
+
 class DetectionCommitGate:
     """One wrapper-process view of the detection-grade commit authority."""
 
