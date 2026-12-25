@@ -52,10 +52,12 @@ REASON_PROVIDER_WAIT = "provider_wait_parked"
 KIND_USAGE_LIMIT = "usage_limit"
 KIND_OVERLOADED = "overloaded"
 KIND_THROTTLED = "throttled"
-COOLDOWN_KINDS = (KIND_OVERLOADED, KIND_THROTTLED)
+KIND_OUTAGE = "outage"
+COOLDOWN_KINDS = (KIND_OVERLOADED, KIND_THROTTLED, KIND_OUTAGE)
 PARK_KINDS = (KIND_USAGE_LIMIT,) + COOLDOWN_KINDS
 FACT_OVERLOADED = KIND_OVERLOADED
 FACT_THROTTLED = KIND_THROTTLED
+FACT_OUTAGE = KIND_OUTAGE
 COOLDOWN_FACTS = COOLDOWN_KINDS
 
 # The cool-down: step ``n`` waits ``COOLDOWN_SECONDS[min(n, 2)]`` (15 minutes, 30, then 60 for
@@ -332,6 +334,7 @@ def note_soft_event(state: dict, raw: object, *, status: object = None) -> None:
             state["suspect_at"] = position
     elif kind == "result":
         flag = raw.get("is_error")
+        state["provider_outage"] = position if flag is True and type(status) is int and 500 <= status <= 599 else 0
         if flag is False:
             state["success_at"] = position
         elif flag is True and type(status) is int:
@@ -876,7 +879,8 @@ def park_text(view: dict | None) -> str | None:
     if kind in COOLDOWN_KINDS:
         # A cool-down is a wait for the provider, never "a usage limit" for an overload; the only time
         # shown is the park's own saved next try.
-        what = "an overloaded AI provider" if kind == KIND_OVERLOADED else "a possible usage limit"
+        what = ("an unavailable AI provider" if kind == KIND_OUTAGE else
+                "an overloaded AI provider" if kind == KIND_OVERLOADED else "a possible usage limit")
         verb = "waiting for" if kind == KIND_OVERLOADED else "waiting on"
         if view.get("state") == VIEW_STALE:
             text = f"{verb} {what}, wrapper not responding"

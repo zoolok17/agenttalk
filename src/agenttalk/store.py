@@ -5912,6 +5912,10 @@ class Store:
             for mid, rec in messages:
                 if cursor and mid <= cursor:
                     continue                    # the message was consumed: no active park to fix
+                if (isinstance(rec, dict) and rec.get("park_kind") == usage_park.KIND_OUTAGE
+                        and isinstance((outage := self.dead_letter_attempts(p.stem).get("provider_outage")), dict)
+                        and (_safe_int(outage.get("tries")) < 3 or outage.get("notice_routed"))):
+                    continue
                 if (isinstance(rec, dict) and rec.get("park_state") in usage_park.PARK_STATES
                         and rec.get("notice_key") and not rec.get("notice_routed")):
                     out.append({"agent": p.stem, "message_id": mid,

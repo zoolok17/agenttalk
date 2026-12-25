@@ -1,0 +1,1 @@
+- **Checked Claude agents wait through provider outages that report a server error.** When the provider answers with a server error number from 500 to 599, questions stay waiting while the provider recovers. The first new try comes after 15 minutes, and the lead is told if the outage continues.
