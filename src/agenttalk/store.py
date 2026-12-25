@@ -339,6 +339,65 @@ def refuse_unplaced(what: str) -> None:
         _refuse(what, what, allowed, why="unplaced")
 
 
+def move_one_file(src: Path, dst: Path) -> None:
+    """Move one file, contents and times; ``dst`` is free (#1164, #1276, #1294, #1311).
+
+    Afterwards the file is at ``dst`` only. If this raises, it is still at ``src`` and no copy is left behind; only a
+    program killed in between, or a disk that also refuses to remove the copy, leaves a copy beside the original."""
+    try:
+        os.rename(src, dst)
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+        try:                      # two drives: copy, and take that copy back if the original stays
+            shutil.copy2(src, dst)
+            if dst.read_bytes() != src.read_bytes():
+                raise OSError(errno.EIO, "the copy does not read back equal", str(src)) from None
+            os.unlink(src)
+        except OSError:
+            with contextlib.suppress(OSError):
+                os.chmod(dst, stat.S_IREAD | stat.S_IWRITE)    # a read-only mark would pin the copy
+            dst.unlink(missing_ok=True)
+            raise
+
+
+_RESET_FOLDERS = ("messages", "state", "checkpoints", "sessions")     # a plain reset leaves the last one alone
+_RESET_ASIDE_RE = re.compile(r"(messages|state|checkpoints|sessions)\.reset-(keep|drop)\.(.+)")
+
+
+class ResetRefused(OSError):
+    """Reset could not move something (#1312). ``left``: folders that could not be put back, usually none."""
+
+    def __init__(self, cause: OSError, held: Path, left: list[Path]) -> None:
+        super().__init__(cause.errno, cause.strerror, str(held))
+        self.left = left
+        winerror = getattr(cause, "winerror", None)    # 32: held open. 5: also what a folder with an open file gives
+        self.in_use = cause.errno == errno.EBUSY or winerror == 32 or (winerror == 5 and held.is_file())
+
+    def explain(self) -> str:
+        used = "This file is in use" if self.in_use else "The system would not move this"
+        used = f"{used}: {pc.line(str(self.filename))} ({pc.line(str(self.strerror))})."
+        remedy = "Close the program that has it open" if self.in_use else "Put that right"
+        if not self.left:
+            return f"nothing was changed. {used} {remedy}, then run the same command again."
+        aside = ", ".join(pc.line(str(p)) for p in self.left)
+        return (f"refused. {used} These folders could not be put back and still lie aside: {aside}. Nothing was "
+                f"deleted. {remedy}, then start an agent: it finishes the reset and keeps the old session "
+                "under archived/. `agenttalk reset` finishes it too, but also ends the session that runs then.")
+
+
+def _held_file(folder: Path) -> Path:
+    """The first file in ``folder`` that another program holds, else the folder. Renaming a file onto itself changes
+    nothing, and Windows refuses it for an open file."""
+    for path in sorted(folder.rglob("*")):
+        if path.is_file():
+            try:
+                os.rename(path, path)
+            except OSError:
+                return path
+    return folder
+
+
 def _acceptance_mutation(method):
     """Serialize administrative/direct writers that do not use config.lock."""
     @wraps(method)
@@ -1704,8 +1763,9 @@ class _MessageReadSnapshot(list[Message]):
 class CompactMoveError(OSError):
     """A failed archive move, with the moves already completed in this run."""
 
-    def __init__(self, source: Path, error: OSError, records: list[dict]):
-        super().__init__(str(error))
+    def __init__(self, source: Path, error: OSError, records: list[dict], step: str):
+        detail = error.strerror or str(error) or type(error).__name__
+        super().__init__(f"could not archive {pc.line(source.name)}: {step} failed: {pc.line(detail)}.")
         self.source = source
         self.error = error
         self.records = records
@@ -1903,33 +1963,53 @@ class Store:
             raise FileNotFoundError(
                 f"agenttalk not initialized in {self.root}. Nothing to reset."
             )
+        self._finish_stopped_reset_locked(keep=archive)
         cfg = self.load_config()  # validates session_id format
-        old_session_id = cfg.get("session_id", "unknown")
-
-        archive_path: Path | None = None
+        old_session_id = cfg.get("session_id") or _new_session_id()
+        validate_session_id(old_session_id)  # it becomes part of folder names: fail closed against traversal
+        self._reset_set_aside(old_session_id, keep=archive)    # all of them or none
+        cfg = self._reset_new_session({**cfg, "session_id": old_session_id})    # from here on it is over
+        archive_path = None
         if archive:
-            # Archive everything including past transcripts
-            archive_path = self._archive_session(
-                old_session_id,
-                subdirs=("messages", "state", "checkpoints", "sessions"),
-            )
-        else:
-            # Default delete: active bus + resume state only. sessions/ holds
-            # exported transcripts (a user-visible artifact) — keep them.
-            for sub in (
-                self.messages_dir,
-                self.state_dir,
-                self.dir / "checkpoints",
-            ):
-                if sub.exists():
-                    shutil.rmtree(sub)
+            archive_path = self.dir / "archived" / old_session_id
+            archive_path.mkdir(parents=True, exist_ok=True)
+        self._reset_dispose()
+        return cfg, archive_path
 
-        # Recreate active-state dirs + cursor files so the bus is
-        # immediately usable
+    def _reset_asides(self) -> list[tuple[Path, str, str, str]]:
+        """Folders a reset renamed and has not dealt with yet: (path, folder, keep|drop, session)."""
+        found = [(path, _RESET_ASIDE_RE.fullmatch(path.name)) for path in sorted(self.dir.glob("*.reset-*"))]
+        return [(path, *match.groups()) for path, match in found if match and _SESSION_ID_RE.match(match[3])]
+
+    def _reset_set_aside(self, session_id: str, *, keep: bool) -> None:
+        """Rename every folder this reset touches to a name beside it, or none of them (#1312)."""
+        done: list[tuple[Path, Path]] = []
+        have = {folder for _, folder, _, of in self._reset_asides() if of == session_id}
+        for folder in _RESET_FOLDERS if keep else _RESET_FOLDERS[:3]:
+            src = self.dir / folder
+            if folder in have or not src.exists():
+                continue
+            dst = self.dir / f"{folder}.reset-{'keep' if keep else 'drop'}.{session_id}"
+            try:
+                os.rename(src, dst)     # Windows refuses this when a file inside is open: nothing has happened
+            except OSError as exc:
+                held = _held_file(src)
+                for was, now in reversed(done):
+                    with contextlib.suppress(OSError):      # try every one; what stays aside is named below
+                        os.rename(now, was)
+                raise self._reset_refused(exc, held, session_id) from exc
+            done.append((src, dst))
+
+    def _reset_refused(self, cause: OSError, held: Path, session_id: str) -> ResetRefused:
+        return ResetRefused(cause, held, [path for path, _, _, of in self._reset_asides() if of == session_id])
+
+    def _reset_new_session(self, cfg: dict) -> dict:
+        # Recreate active-state dirs + cursor files so the bus is immediately usable
         for d in (self.messages_dir, self.state_dir):
             d.mkdir(parents=True, exist_ok=True)
         self.sessions_dir.mkdir(parents=True, exist_ok=True)
 
+        cfg["replaced_session_id"] = cfg.get("session_id")    # saved with the new id: what may now be deleted
         cfg["session_id"] = _new_session_id()
         cfg["created_at"] = _now_iso()
         _atomic_write_text(self.config_path, json.dumps(cfg, indent=2))
@@ -1938,34 +2018,64 @@ class Store:
             cur = self.state_dir / f"{a}.cursor"
             if not cur.exists():
                 _atomic_write_text(cur, "")
-        return cfg, archive_path
+        return cfg
 
-    def _archive_session(self, session_id: str,
-                         subdirs: tuple[str, ...] = ("messages", "state", "sessions")) -> Path:
-        """Move named subdirs into archived/<session_id>/.
+    def reset_leftovers(self) -> list[Path]:
+        current = self.load_config().get("session_id")
+        return [path for path, _, _, of in self._reset_asides() if of != current]
 
-        Validates ``session_id`` as a safe path fragment before
-        constructing the archive path, so a corrupt
-        ``config.json[session_id]`` cannot escape ``archived/``.
+    def _reset_dispose(self, *, keep_all: bool = False) -> list[Path]:
+        """Delete only what the saved session says it replaced; archive everything else. Returns what was archived."""
+        cfg = self.load_config()
+        current, replaced = cfg.get("session_id"), cfg.get("replaced_session_id")
+        kept: list[Path] = []
+        for path, folder, tag, of in self._reset_asides():
+            if of == current:
+                continue
+            try:
+                if tag == "drop" and of == replaced and not keep_all:
+                    shutil.rmtree(path)
+                    continue
+                target = self.dir / "archived" / of
+                target.mkdir(parents=True, exist_ok=True)
+                dst = target / folder
+                if dst.exists():        # never destroy archived data
+                    dst = target / f"{folder}.{_now_iso().replace(':', '-')}"
+                os.rename(path, dst)
+                kept.append(dst)
+            except OSError as exc:
+                sys.stderr.write(f"agenttalk reset: {pc.line(str(path))} is still there ({pc.line(str(exc))}); "
+                                 "starting an agent finishes this.\n")
+        return kept
 
-        Uses ``shutil.move`` (same-filesystem rename) so the operation
-        is fast even on large message dirs. The archive is read-only
-        once moved — agenttalk never writes into ``archived/``.
-        """
-        validate_session_id(session_id)  # fail-closed against traversal
-        archive_dir = self.dir / "archived" / session_id
-        archive_dir.mkdir(parents=True, exist_ok=True)
-        for sub in subdirs:
-            src = self.dir / sub
-            if src.exists():
-                dst = archive_dir / sub
-                # If a previous archive collision exists, move into a
-                # sub-subdir tagged with a timestamp to never destroy
-                # archived data.
-                if dst.exists():
-                    dst = archive_dir / f"{sub}.{_now_iso().replace(':', '-')}"
-                shutil.move(str(src), str(dst))
-        return archive_dir
+    def finish_stopped_reset(self) -> None:
+        """Finish a reset that was cut short, if there is one. Called at a wrapper's start and by the next reset."""
+        if self._reset_asides():
+            self._finish_stopped_reset_guarded()
+
+    @_acceptance_mutation
+    def _finish_stopped_reset_guarded(self) -> None:
+        with self._message_publication_lock():
+            self._finish_stopped_reset_locked()
+
+    def _finish_stopped_reset_locked(self, *, keep: bool = False) -> None:
+        cfg = self.load_config()
+        session_id = cfg.get("session_id")
+        unsaved = [(path, folder, tag) for path, folder, tag, of in self._reset_asides() if of == session_id]
+        if unsaved:                     # cut short or refused before the new session was saved: go on, delete nothing
+            keep_folders = keep or any(tag == "keep" for _, _, tag in unsaved)
+            self._reset_set_aside(session_id, keep=keep_folders)
+            for path, folder, tag, of in self._reset_asides():      # all marked "keep", also if this run is cut short
+                if of == session_id and tag == "drop":
+                    try:
+                        os.rename(path, self.dir / f"{folder}.reset-keep.{session_id}")
+                    except OSError as exc:
+                        raise self._reset_refused(exc, _held_file(path), session_id) from exc
+            self._reset_new_session(cfg)
+        kept = self._reset_dispose(keep_all=keep)
+        if kept and not self.reset_leftovers():
+            sys.stderr.write("agenttalk: a stopped reset is now finished; kept under: "
+                             f"{', '.join(pc.line(str(p)) for p in kept)}\n")
 
     def load_config(self) -> dict:
         if not self.config_path.exists():
@@ -4631,9 +4741,12 @@ class Store:
             except FileNotFoundError:
                 session_changed = False
             if session_changed or not self.messages_dir.exists():
+                why = "The store was reset; send it again."
+                if not session_changed and self._reset_asides():
+                    why = "A reset is under way or was cut short. If none runs, start an agent: that finishes it."
                 raise PreparedMessageRefused(
                     "The prepared message is missing or has changed while waiting to be published; "
-                    "nothing was published. The store was reset; send it again."
+                    f"nothing was published. {why}"
                 ) from None
             raise
         previous_pending = None
@@ -5553,7 +5666,7 @@ class Store:
 
         Returns one record per selected file:
         ``{"id", "reason", "from", "to"}``. Collisions in the quarantine
-        dir get a timestamp suffix (the ``_archive_session`` precedent):
+        dir get a timestamp suffix (as in the session archive):
         the tool NEVER overwrites and NEVER deletes. Valid files are
         untouched by construction — the selection is the path-paired
         gate walk itself, never an ident lookup.
@@ -5569,7 +5682,7 @@ class Store:
                             "from": str(src), "to": str(dst)})
             if not dry_run:
                 self.quarantine_dir.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(src), str(dst))
+                move_one_file(src, dst)
         return records
 
     # ------------------------------------------------- dead-letter (poison)
@@ -6043,17 +6156,7 @@ class Store:
                 suffix = _now_iso().replace(":", "-")
                 dst = sink / f"{mid}.{suffix}.json"
             mark.write_text(dst.name, encoding="utf-8")   # before the move: a disk that refuses this has moved nothing
-            try:
-                os.rename(src, dst)       # never a copy that stays while the message stays in the inbox (#1294)
-            except OSError as exc:
-                if exc.errno != errno.EXDEV:
-                    raise
-                try:                      # two drives: copy, and take that copy back if the original stays
-                    shutil.copyfile(src, dst)   # content only: a read-only mark would pin the copy
-                    os.unlink(src)
-                except OSError:
-                    dst.unlink(missing_ok=True)
-                    raise
+            move_one_file(src, dst)       # never a copy that stays while the message stays in the inbox (#1294)
         else:                  # replay of a cut-short disposition: the mark says which file holds the bytes (#1294)
             try:
                 dst = self.marked_dead_letter(agent, mid)
@@ -6160,6 +6263,39 @@ class Store:
             )
         return state
 
+    def find_operation_copy(self, sender: str, operation_nonce: str) -> str | None:
+        """#1310: the id of this operation's message, wherever it was moved since; None = there is none. A read that
+        fails, or a damaged file holding the number, raises OSError naming the path: proof of neither."""
+        def refuse(error: OSError) -> None:
+            if not isinstance(error, FileNotFoundError):
+                raise error
+
+        needle = operation_nonce.encode("ascii")
+        # Older files than the "on its way" mark are not opened. messages/ first: moves go into a later folder.
+        started = (self.read_operation_intent(sender, operation_nonce) or {}).get("prepared_at")
+        since = datetime.fromisoformat(started.replace("Z", "+00:00")).timestamp() - 3600 if started else 0
+        for name in ("messages", "quarantine", "dead-letter", "archived", "dead-letter-archive"):
+            for folder, _, files in os.walk(self.dir / name, onerror=refuse):
+                for file in files:
+                    path = Path(folder, file)
+                    try:
+                        if file.endswith(".pending") or path.stat().st_mtime < since:    # pending: never delivered
+                            continue
+                        raw = path.read_bytes()
+                    except FileNotFoundError:
+                        continue
+                    if needle not in raw:
+                        continue
+                    try:
+                        data = json.loads(raw)
+                        if data["from"] == sender and data["meta"]["operation_nonce"] == operation_nonce:
+                            return data["id"]
+                    except (KeyError, TypeError):
+                        pass    # another record that only quotes the number
+                    except (ValueError, RecursionError) as exc:
+                        raise OSError(errno.EIO, "damaged file holds this answer's number", str(path)) from exc
+        return None
+
     def _find_message(self, agent: str, msg_id: str) -> str | None:
         """Where a message is now, looking in the order messages move so one mid-move is still found; None = nowhere.
 
@@ -6205,6 +6341,9 @@ class Store:
                 for f in names(archived / session)
             ):
                 return "archived by a reset"
+        if any(present(self.dir / f"{folder}.reset-{tag}.{of}" / f"{msg_id}.json")       # a reset that was cut short
+               for _, folder, tag, of in self._reset_asides() if folder == "messages"):
+            return "set aside by a reset"
         return None
 
     def _requeue_block(self, agent: str, dead_letter_id: str, session_id: str) -> tuple[str, str | None] | None:
@@ -8447,8 +8586,13 @@ class Store:
           validity alone is NOT enough — a roster/HMAC-invalid file parses
           cleanly but must remain reportable as tamper.)
         - ``keep_floor`` falsy ("") is a no-op (a fail-safe fired upstream).
-        - Rename atomically on one disk. Across disks, undo the copy on error.
-          Name collisions get a timestamp suffix. Each retry recomputes ``keep_floor``.
+        - Each file is moved by ``move_one_file``, on one disk and across two;
+          a failed move leaves the original only. A collision in the cold dir is
+          timestamp-suffixed, never overwritten, unless a file of that name
+          already holds the same bytes: then only the original is removed
+          (#1290). Partial progress is safe and the
+          caller recomputes ``keep_floor`` each run, so a crashed run is
+          simply re-runnable — never cumulatively wrong.
         """
         if not keep_floor:
             return []
@@ -8469,28 +8613,27 @@ class Store:
             dst = self.compacted_dir / src.name
             record = {"id": m.id, "from": str(src), "to": str(dst)}
             if not dry_run:
+                step = "preparing the archive"
                 try:
                     if not made_dir:
                         self.compacted_dir.mkdir(parents=True, exist_ok=True)
                         made_dir = True
-                    if dst.exists():
-                        dst = self.compacted_dir / (
-                            f"{src.name}.{_now_iso().replace(':', '-')}")
+                    held = None
+                    if dst.exists():      # a stopped clean-up may have left this very message here
+                        step = "reading the archive"
+                        content = src.read_bytes()
+                        held = next((p for p in (dst, *self.compacted_dir.glob(f"{src.name}.*"))
+                                     if p.is_file() and not p.samefile(src) and p.read_bytes() == content), None)
+                        dst = held or self.compacted_dir / f"{src.name}.{_now_iso().replace(':', '-')}"
                         record["to"] = str(dst)
-                    try:
-                        src.rename(dst)
-                    except OSError as exc:
-                        if exc.errno != errno.EXDEV:
-                            raise
-                        # shutil.move can leave two copies if deleting the original fails (#1164).
-                        try:
-                            shutil.copy2(src, dst)
-                            src.unlink()
-                        except OSError:
-                            dst.unlink(missing_ok=True)
-                            raise
+                    if held:
+                        step = "removing the original (the archive already holds it)"
+                        os.unlink(src)
+                    else:
+                        step = "moving it to the archive"
+                        move_one_file(src, dst)
                 except OSError as exc:
-                    raise CompactMoveError(src, exc, records) from exc
+                    raise CompactMoveError(src, exc, records, step) from exc
             records.append(record)
         return records
 
@@ -9146,10 +9289,18 @@ class Store:
                 break
         if dst is None or sidecar is None:
             return None
+        told = self.control_audit_dir / "intents-refused" / path.name   # one line per file, not one per check
         try:
-            shutil.move(str(path), str(dst))
-        except OSError:
+            move_one_file(path, dst)
+        except OSError as exc:
+            if not told.exists():
+                told.parent.mkdir(parents=True, exist_ok=True)
+                told.touch()
+                sys.stderr.write(f"agenttalk supervise: cannot move the damaged request file {pc.line(str(path))}: "
+                                 f"another program holds it, or the disk refuses ({pc.line(str(exc.strerror))}). "
+                                 "Close that program or delete the file.\n")
             return None
+        told.unlink(missing_ok=True)
         meta = {
             "original_name": path.name,
             "quarantined_name": dst.name,

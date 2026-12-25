@@ -14,7 +14,6 @@ import os
 import re
 import secrets
 import shlex
-import shutil
 import stat
 import subprocess  # nosec B404
 import sys
@@ -1785,9 +1784,7 @@ def _maybe_auto_compact(store: Store, *, now_epoch: float) -> None:
                                   keep_age_days=float(cc["keep_age_days"]),
                                   dry_run=False)
         except store_mod.CompactMoveError as exc:
-            detail = exc.error.strerror or str(exc.error) or type(exc.error).__name__
-            res = {"archived": exc.records,
-                   "reason": f"could not move {pc.line(exc.source.name)}: {pc.line(detail)}."}
+            res = {"archived": exc.records, "reason": str(exc)}
         if res["reason"]:
             try:
                 if not stamp_path.exists():
@@ -1830,7 +1827,8 @@ def cmd_compact(args: argparse.Namespace) -> int:
         res = _run_compaction(store, cfg, keep_count=keep_count,
                               keep_age_days=keep_age, dry_run=args.dry_run)
     except store_mod.CompactMoveError as exc:
-        raise exc.error from exc
+        sys.stderr.write(f"agenttalk compact: {exc}\n")
+        return 2
     # A stopped manual run permits retry; a completed one starts the interval.
     if not args.dry_run and res["reason"]:
         _clear_compact_wait(store)
@@ -10887,6 +10885,13 @@ def _collect_attention_items(store: Store, *, for_agent: str | None, roster: lis
         items += A.config_blocked_items(holds)
     except Exception as e:  # noqa: BLE001
         items.append(A.source_error_item("config_blocked", str(e)))
+    # questions an agent is stopped at (#1314)
+    try:
+        from agenttalk.wrapper.obligations import read_stuck_questions
+
+        items += A.stuck_question_items(read_stuck_questions(store))
+    except Exception as e:  # noqa: BLE001
+        items.append(A.source_error_item("stuck_question", str(e)))
     # usage-limit parks (per roster agent): a seat parked on a provider usage limit
     try:
         items += A.usage_limit_park_items(_usage_limit_park_views(store, roster))
@@ -14024,6 +14029,8 @@ def cmd_commit_gate(args: argparse.Namespace) -> int:
         print(f"commit-gate {agent}: {status['status']}")
         if status.get("reason"):
             print(f"  reason: {status['reason']}")
+        for q in status.get("stuck_questions") or []:
+            print(f"  stopped at question {pc.line(q['request_id'])} from {q['requester']}: {pc.line(q['reason'])}")
         if status.get("breaker"):
             print(f"  breaker: {json.dumps(status['breaker'], sort_keys=True)}")
         if status.get("legacy_broadcast"):
@@ -15262,8 +15269,16 @@ def cmd_reset(args: argparse.Namespace) -> int:
                 f"({', '.join(key for key, _ln in active)}); lane "
                 "coordination state does not survive reset (delivery artifacts under "
                 ".agenttalk/lane-deliveries/ are NOT touched).\n")
-        cfg, archive_path = store.reset(archive=args.archive)
-    if archive_path is not None:
+        try:
+            cfg, archive_path = store.reset(archive=args.archive)
+        except store_mod.ResetRefused as exc:
+            sys.stderr.write(f"agenttalk reset: {exc.explain()}\n")
+            return 2
+    left = ", ".join(pc.line(str(p)) for p in store.reset_leftovers())
+    if left:
+        how = f"archived to: {archive_path}" if archive_path is not None else "deleted"
+        print(f"previous session only partly {how}; still left: {left}. Starting an agent finishes this.")
+    elif archive_path is not None:
         print(f"archived previous session to: {archive_path}")
     else:
         print("previous session deleted (no archive — pass --archive to keep it)")
@@ -17447,6 +17462,12 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
         sys.stderr.write(f"{parsed_wrap.message}\n")
         return 2
     argv = list(parsed_wrap.child_argv)
+    try:
+        store.finish_stopped_reset()
+    except OSError as exc:
+        why = exc.explain() if isinstance(exc, store_mod.ResetRefused) else pc.line(str(exc))
+        sys.stderr.write(f"agenttalk wrap: a stopped reset cannot be finished yet: {why}\n")
+        return 2
     lead_loop = parsed_wrap.lead_loop
     # v0.75.0: model/effort injection + fingerprinting live in the --loop path only
     # (D2). Warn (don't fail) so an operator's --model/--effort isn't silently dropped
@@ -18266,7 +18287,7 @@ def _cmd_dead_letter_purge(store: Store, args: argparse.Namespace) -> int:
             dst = dst_dir / src.name
             if dst.exists():
                 dst = dst_dir / f"{src.stem}.{uuid.uuid4().hex[:8]}{src.suffix}"
-            shutil.move(str(src), str(dst))
+            store_mod.move_one_file(src, dst)
             dst_files.append(str(dst))
         moved.append({"agent": agent, "message_id": msg_id, "files": dst_files})
 

@@ -282,8 +282,12 @@ def test_728_reset_failure_releases_locks(tmp_path, monkeypatch, failure):
     with monkeypatch.context() as patch:
         patch.setattr(module.shutil if failure == "delete" else module,
                       "rmtree" if failure == "delete" else "_atomic_write_text", fail)
-        with pytest.raises(OSError, match="injected reset failure"):
+        if failure == "delete":   # the new session is saved by then: what is left is deleted by the next reset (#1312)
             s.reset()
+            assert list(s.dir.glob("messages.reset-drop.*"))
+        else:
+            with pytest.raises(OSError, match="injected reset failure"):
+                s.reset()
     with close._acceptance_writer_lock(s, timeout=0.1), s._message_publication_lock(timeout=0.1):
         pass
 
@@ -3029,7 +3033,10 @@ def _706_crash_at_publish(monkeypatch, s):
 def _706_interrupt_reset(s, archive):
     """The first half of reset: live messages cleared or archived, the new session id not yet saved."""
     if archive:
-        s._archive_session(s.load_config()["session_id"], subdirs=("messages",))
+        kept = s.dir / "archived" / s.load_config()["session_id"]
+        kept.mkdir(parents=True, exist_ok=True)
+        taken = (kept / "messages").exists()                # as an older release named its second folder
+        os.rename(s.messages_dir, kept / ("messages.2026-01-01T00-00-00Z" if taken else "messages"))
     else:
         shutil.rmtree(s.messages_dir)
     s.messages_dir.mkdir(exist_ok=True)
@@ -3456,7 +3463,8 @@ def _725_unmarked_copy(tmp_path, monkeypatch, s):
     return original, copy
 
 
-@pytest.mark.parametrize("where", ["live", "compacted", "quarantined", "reset-archive", "reset-archive-collision"])
+@pytest.mark.parametrize(
+    "where", ["live", "compacted", "quarantined", "reset-archive", "reset-archive-collision", "reset-stopped"])
 def test_725_a_crash_after_the_publish_but_before_the_mark_refuses(tmp_path, monkeypatch, capsys, where):
     s = _requeue_store(tmp_path, monkeypatch, False)
     original, copy = _725_unmarked_copy(tmp_path, monkeypatch, s)
@@ -3470,6 +3478,9 @@ def test_725_a_crash_after_the_publish_but_before_the_mark_refuses(tmp_path, mon
             (s.dir / "archived" / s.load_config()["session_id"] / "messages").mkdir(parents=True)
         _706_interrupt_reset(s, True)
         assert not (s.messages_dir / f"{copy.id}.json").exists()
+    elif where == "reset-stopped":  # cut short after the rename (#1312), and something made messages/ again
+        os.rename(s.messages_dir, s.dir / f"messages.reset-keep.{s.load_config()['session_id']}")
+        s.messages_dir.mkdir()
     capsys.readouterr()
 
     assert _requeue(s, original) == 2

@@ -10124,23 +10124,32 @@ def test_operation_infra_elapsed_ceiling_survives_restart_without_another_attemp
         reason="operation elapsed ceiling exhausted",
         permit=permit,
     )
-    assert settled.state == ResolverState.BLOCKED
-    assert restarted.delivery_status("q-1", "alpha") is None
+    # #1310: nothing was ever sent, so it ends as not delivered; the limit itself sends no answer.
+    assert settled.state == ResolverState.DELIVERY_EXHAUSTED
+    assert restarted.delivery_status("q-1", "alpha")["reason"] == "the answer was saved and never sent"
+    assert [m for m in store.valid_messages() if m.sender == "beta"] == []
 
 
+@pytest.mark.parametrize("sent", [False, True], ids=["never-sent", "sent-then-moved"])
 @pytest.mark.parametrize("only_request_id", [None, "q-loop-infra-bound"])
-def test_loop_operation_infra_bound_requires_proven_head_local_failure(
+def test_loop_operation_infra_bound_fails_delivery_only_when_nothing_was_sent(
     tmp_path: Path,
     only_request_id: str | None,
+    sent: bool,
 ) -> None:
     store = _store(tmp_path)
     inbound = _question(store, "q-loop-infra-bound")
     gate = _gate(store)
-    record, admitted, _permit, _dispatched = _captured_infra_attempt(
+    record, admitted, permit, _dispatched = _captured_infra_attempt(
         store,
         gate,
         rid=only_request_id,
     )
+    if sent:  # the answer went out, only the mark was not updated; its file has since been archived
+        answer = store.send(sender="beta", recipient="alpha", kind="message", body="sent",
+                            meta={"operation_nonce": permit.nonce})
+        store.compacted_dir.mkdir(parents=True, exist_ok=True)
+        (store.messages_dir / f"{answer.id}.json").rename(store.compacted_dir / f"{answer.id}.json")
     ledger = _ledger(gate)
     admission = ledger["obligations"][admitted.key.digest]
     admission["operation_infra_attempts"] = 16
@@ -10158,13 +10167,19 @@ def test_loop_operation_infra_bound_requires_proven_head_local_failure(
     )
 
     assert turns == 0
-    assert store.cursor("beta") == ""
     assert any(message.id == inbound.id for message in store.valid_messages())
-    assert gate.delivery_status("q-loop-infra-bound", "alpha") is None
     admission = _ledger(gate)["obligations"][admitted.key.digest]
-    assert admission["state"] == "blocked"
-    assert "not proven" in admission["blocked_reason"]
-    assert gate.resolve(record).state == ResolverState.BLOCKED
+    assert [m for m in store.valid_messages() if m.sender == "beta"] == []  # the bound never sends
+    if sent:  # it may have reached the asker: no "not delivered" notice, and the question stays put
+        assert store.cursor("beta") == ""
+        assert gate.delivery_status("q-loop-infra-bound", "alpha") is None
+        assert admission["state"] == "blocked"
+        assert "not proven" in admission["blocked_reason"]
+        assert gate.resolve(record).state == ResolverState.BLOCKED
+    else:
+        # a run scoped to one request never moves the position
+        assert store.cursor("beta") == ("" if only_request_id else inbound.id)
+        assert admission["state"] == "delivery_failed"
 
 
 def test_finalization_elapsed_ceiling_survives_restart_and_replays_terminal(

@@ -189,7 +189,9 @@ def test_missing_roster_during_history_scan_stops_compaction(bus, monkeypatch):
 
 def test_interrupted_batch_then_retry_keeps_withdrawn_group(bus, monkeypatch):
     old, first, _, rescind, newer, _, _ = seed(bus, prefix=3)
-    real_move = Path.rename
+    from agenttalk import store as store_module
+
+    real_move = store_module.move_one_file
     moved = []
 
     def interrupt(src, dst):
@@ -200,7 +202,7 @@ def test_interrupted_batch_then_retry_keeps_withdrawn_group(bus, monkeypatch):
         return result
 
     with monkeypatch.context() as fault:
-        fault.setattr(Path, "rename", interrupt)
+        fault.setattr(store_module, "move_one_file", interrupt)
         with pytest.raises(OSError, match="simulated interruption"):
             compact(bus, dry=False)
     assert moved and not (bus.messages_dir / f"{old[0].id}.json").exists()

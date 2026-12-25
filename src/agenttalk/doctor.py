@@ -230,6 +230,15 @@ def run(project_root: Path | None = None) -> Report:
         dl_check = _check_dead_letter(store)
         if dl_check is not None:  # additive: absent unless dead-letters exist
             report.checks.append(dl_check)
+        if any(store.dir.glob("*.reset-*")):      # status shows nothing of this by itself (#1312)
+            report.checks.append(Check(
+                name="reset", status="warn",
+                details=f"a reset was cut short; folders it set aside still lie in {store.dir}",
+                fix="Start an agent: it finishes the reset. `agenttalk reset` finishes it too, but also ends "
+                    "the session that runs now."))
+        ir_check = _check_invalid_requests(store)
+        if ir_check is not None:  # additive: absent unless damaged dashboard requests were put aside
+            report.checks.append(ir_check)
         rr_check = _check_reply_refused(store)
         if rr_check is not None:  # additive: absent unless unresolved reply-refusals exist
             report.checks.append(rr_check)
@@ -673,6 +682,7 @@ def _check_detection_commit_gate(store: Store) -> Check:
         has_error = has_error or policy.status == ResolverState.BLOCKED_POLICY
         has_warn = has_warn or status.get("breaker", {}).get("tripped") is True
         legacy = status.get("legacy_broadcast", {})
+        has_warn = has_warn or bool(status.get("stuck_questions"))
         has_legacy_broadcast = has_legacy_broadcast or int(
             legacy.get("unenforced_total", 0)
         ) > 0
@@ -683,6 +693,10 @@ def _check_detection_commit_gate(store: Store) -> Check:
             f" legacy_unenforced={row['legacy_broadcast']['unenforced_total']}"
             if int(row.get("legacy_broadcast", {}).get("unenforced_total", 0)) > 0
             else ""
+        )
+        + "".join(
+            pc.line(f" stopped at question {q['request_id']} from {q['requester']} ({q['reason']})")
+            for q in row.get("stuck_questions") or []
         )
         for row in rows
     )
@@ -1760,6 +1774,17 @@ def _drop_resolved_dead_letters(store, items: list) -> list:
         return items
     return [m for m in items
             if (m.get("agent"), m.get("message_id")) not in resolved]
+
+
+def _check_invalid_requests(store) -> Check | None:
+    """Damaged dashboard requests that were put aside; absent when there are none (#1311)."""
+    folder = store.control_audit_dir / "intents-invalid"
+    n = sum(1 for p in folder.glob("*.json") if not p.name.endswith(".meta.json"))
+    if not n:
+        return None
+    return Check(name="invalid_requests", status="warn",
+                 details=f"{n} damaged dashboard request file(s) lie in {folder}",
+                 fix="Open them if you want to know what they were, then delete them.")
 
 
 def _check_dead_letter(store) -> Check | None:
