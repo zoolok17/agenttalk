@@ -1897,9 +1897,13 @@ def _damaged_advice(names, idless, *, warning=False, broadcast=False):
     prefix = ("agenttalk: warning: answer was sent; " if warning else
               "Cannot check cancellation history; copy not sent: " if broadcast else
               "Cannot check cancellation history; nothing was published: ")
-    invalid = (" A damaged file may be the withdrawal (rescind) of this very request: look into it, or ask the "
-               "sender whether the request was withdrawn. Only when it was not, set damaged files aside with "
-               "agenttalk prune --invalid.") if set(names) - idless else ""
+    invalid = ""
+    if set(names) - idless:  # prune moves EVERY damaged file, so another request's withdrawal would be lost too (#1354)
+        invalid = (" Each damaged file may be a withdrawal (rescind), of this request or of another one: "
+                   "agenttalk prune --invalid --dry-run lists them; look into each, or ask the senders.")
+        if not warning:
+            invalid += " If one is a withdrawal, leave the files and send work that is still wanted as a new request."
+        invalid += " Only when none is, set them aside with agenttalk prune --invalid."
     valid = ""
     if idless.intersection(names):
         valid = " A valid rescind (cancellation) has no request id; "

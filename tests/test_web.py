@@ -239,12 +239,12 @@ def test_api_messages_scan_failure_is_not_swallowed_into_empty_list(
         with pytest.raises(urllib.error.HTTPError) as exc:
             _get(f"{base}/api/messages")
         assert exc.value.code == 500
-        assert logged.wait(timeout=15.0), "the server's error handler never finished"
+        assert logged.wait(timeout=15.0), "the server's error handler did not finish within 15 seconds"
     finally:
         srv.shutdown()
         srv.server_close()
 
-    assert "UnicodeDecodeError" in capfd.readouterr().err
+    assert "injected scan failure" in capfd.readouterr().err
 
 
 def test_message_detail_routes_scan_failure_is_not_swallowed_into_404(
@@ -269,8 +269,8 @@ def test_message_detail_routes_scan_failure_is_not_swallowed_into_404(
             with pytest.raises(urllib.error.HTTPError) as exc:
                 _get(base + path)
             assert exc.value.code == 500
-            assert logged.wait(timeout=15.0), "the server's error handler never finished"
-            assert "UnicodeDecodeError" in capfd.readouterr().err
+            assert logged.wait(timeout=15.0), "the server's error handler did not finish within 15 seconds"
+            assert "injected scan failure" in capfd.readouterr().err
     finally:
         srv.shutdown()
         srv.server_close()

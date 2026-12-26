@@ -138,10 +138,10 @@ def test_a_damaged_withdrawal_is_named_before_the_command_that_would_set_it_asid
     err = capsys.readouterr().err
     assert _files(store) == before and f"{rescind.id}.json" in err, err
     steps = [
-        "may be the withdrawal (rescind) of this very request",
-        "look into it, or ask the sender whether the request was withdrawn",
-        "Only when it was not",
-        "agenttalk prune --invalid",
+        "may be a withdrawal (rescind), of this request or of another one",
+        "agenttalk prune --invalid --dry-run lists them",
+        "If one is a withdrawal, leave the files and send work that is still wanted as a new request",
+        "Only when none is, set them aside with agenttalk prune --invalid.",
         "Then send it again",
     ]
     places = [err.find(step) for step in steps]

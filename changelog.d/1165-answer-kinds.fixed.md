@@ -8,8 +8,9 @@
   and for questions to the operator.
 
   What you will notice: what was sent back is not missed. Until you have read it, your list (`agenttalk sync`,
-  `agenttalk threads`) says that a reply landed and should be read first; after that, it says that you wait for the
-  answer again. In a question to a group, a member counts as having answered only when it sends a real answer. Before,
+  `agenttalk threads`) says that a reply landed and should be read first. After that, it says that the next move is yours
+  when the one agent you asked sent a question back; in every other case it says that you still wait for the answer. In
+  a question to a group, a member counts as having answered only when it sends a real answer. Before,
   when a set number of answers was enough, another member could be excused although one answer was still missing. A
   question to one agent already worked this way. An older question that got only such a reply back shows as open again
   after the update. When `agenttalk ack --to-request` cannot record a close, it says so, closes nothing and exits with
