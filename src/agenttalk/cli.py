@@ -3109,6 +3109,26 @@ def cmd_progress(args: argparse.Namespace) -> int:
     return 0
 
 
+def _failed_request_hint(store: Store, args: argparse.Namespace, sender: str) -> str:
+    """#1360: how to close a request `rescind` cannot find because it failed; "" unless that is certain."""
+    closer, commands = store.operator_facing() or store.sole_lead(), []
+    wanted = (sender, args.to_request)
+    live = {(m.sender, (m.meta or {}).get("request_id")) for m in store.valid_messages() if m.kind in OPENER_KINDS}
+    for entry in store.list_dead_letters() if closer and wanted not in live else []:
+        with contextlib.suppress(Exception):  # one unreadable dead letter must not turn the refusal into an error
+            agent, kept = entry["agent"], entry["message_id"]
+            orig, problem = _requeue_payload(store, store.read_dead_letter_payload(agent, kept) or b"")
+            if (not problem and (orig["from"], orig["meta"].get("request_id")) == wanted
+                    and orig["kind"] in OPENER_KINDS and args.to_id in (None, orig["id"])
+                    and store._read_requeue_state(agent, kept) is None  # not sent again
+                    and _recorded_dead_letter_resolution(store, agent=agent, msg_id=kept) is None):  # not closed
+                commands.append("\n  " + _cmd_here(args, "agenttalk dead-letter resolve --agent {a} --id {i} "
+                                                    "--reason withdrawn --from {f}", a=agent, i=kept, f=closer))
+    who = "Close it with" if closer == sender else f"Only {closer} can close it; ask {closer} to run"
+    return ("\nThis request lies among the failed messages (the dead letters) and nobody works on it now. "
+            f"{who}:{''.join(commands)}") if commands else ""
+
+
 def cmd_rescind(args: argparse.Namespace) -> int:
     """Mark one of your own tracked requests as no-longer-current (#12).
 
@@ -3128,7 +3148,11 @@ def cmd_rescind(args: argparse.Namespace) -> int:
     try:
         openers = validate_rescind(store, sender, rid, target_msg_id=args.to_id)
     except ValueError as e:
-        sys.stderr.write(f"agenttalk rescind: {e}\n")
+        try:
+            hint = _failed_request_hint(store, args, sender)
+        except Exception:  # noqa: BLE001 - the extra advice never replaces the refusal
+            hint = ""
+        sys.stderr.write(f"agenttalk rescind: {e}{hint}\n")
         return 2
     # Idempotent audit semantics: rescinding an already-superseded thread
     # still writes the message (the transcript is the provenance), but the
