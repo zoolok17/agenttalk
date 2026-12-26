@@ -2759,20 +2759,27 @@ def _validate_response_status_with_guidance(kind, meta, *, messages=None, anchor
             review = next((m for m in copies if m is not None and m.kind == "review-request"
                            and m.recipient == sender and m.sender == requester), None)
             if review is not None:
-                # a rescinded request refuses every answer (exit 3): offer no form to follow (#1040)
+                # a rescinded request refuses every typed answer (exit 3): offer only the plain reply (#1040)
                 group = [m for m in messages or [] if m.meta.get("request_id") == review.meta.get("request_id")]
                 rescind = th._find_superseding_rescind(group, review.sender, review.id)
                 if rescind is not None:
-                    raise ValueError(
-                        f"{exc}\nThis review request was rescinded by {pc.meta_text(rescind.sender)}: there is "
-                        "nothing to answer, and any answer to it is refused."
-                    ) from None
+                    raise ValueError(f"{exc}\n{_rescinded_hint('review request', rescind.sender, review)}") from None
                 raise ValueError(f"{exc}\n{_review_request_hint()}") from None
         raise ValueError(
             f"{exc}\nA task reply takes status accepted, declined or done. For a review task, "
             "answer --meta status=done --meta verdict=FIX (or GO or HOLD); "
             "for design, build or fix, verdict=done."
         ) from None
+
+
+def _rescinded_hint(what: str, by: str, opener) -> str:
+    """Advice for a typed answer to a rescinded request (#1040): it is refused (exit 3), a plain reply is not."""
+    rid = (opener.meta or {}).get("request_id")
+    return (
+        f"This {what} was rescinded by {pc.meta_text(by)}: a task response or review result to it is refused "
+        "(exit 3), so there is no work to answer. A plain reply still goes through, for example to say you saw "
+        f"the withdrawal: `{pc.cmd('agenttalk reply --to-request {r} --file <message-file>', r=rid)}`."
+    )
 
 
 def _review_request_hint() -> str:
@@ -15030,19 +15037,20 @@ def _resolve_reply_anchor(
             kinds = [m.kind for m in inbox if (m.meta or {}).get("request_id") == to_request]
             sent = next((k for k in reversed(kinds) if k in th.RESPONSE_TO_OPENER.values()), None)
             fits = next((r for r, o in th.RESPONSE_TO_OPENER.items() if o == sent), None)
-            # a rescinded request refuses every answer (exit 3): name no kind to follow (#1040)
+            # a rescinded request refuses every typed answer (exit 3): name no kind, only the plain reply (#1040)
             opener = next((m for m in reversed(inbox) if m.kind == sent
                            and (m.meta or {}).get("request_id") == to_request), None)
             group = [m for m in history if (m.meta or {}).get("request_id") == to_request]
             rescind = th._find_superseding_rescind(group, opener.sender, opener.id) if opener else None
             hint = (
-                f"This {sent} was rescinded by {pc.meta_text(rescind.sender)}: there is nothing to answer, "
-                "and any answer to it is refused." if rescind is not None
+                _rescinded_hint(sent.replace("-", " "), rescind.sender, opener) if rescind is not None
                 else _review_request_hint() if sent == "review-request" else f"This {sent} needs --kind {fits}."
             )
             asked = "".join(f"\n  from {pc.line(who)}:\n  {pc.cmd(command, m=m.id)}"
                             for who, m in waiting.items())
             asked = "To answer a question, leave out --kind" + (":" + asked if asked else ".")
+            if rescind is not None and not waiting:  # the hint already names the plain reply
+                asked = ""
             tail = " ".join(filter(None, [hint if fits else "", asked]))
             if not any(k in OPENER_KINDS for k in kinds):  # e.g. its opener was archived by hand: no advice
                 tail = "No matching work in the live history; ask for a new request."

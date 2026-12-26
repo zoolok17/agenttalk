@@ -479,7 +479,7 @@ def test_a_rescinded_review_request_gets_no_form_to_follow(task, capsys, command
     )
     assert _main(task, *target, "--kind", "task-response", "--meta", "status=rejected") == 2
     error = capsys.readouterr().err
-    assert "was rescinded" in error and "nothing to answer" in error
+    assert "was rescinded" in error and "no work to answer" in error
     assert "--kind review-result" not in error and "A task reply takes" not in error
     assert not task.messages_for("lead")
     # the hint is right: a review-result to it is refused too (exit 3), checked here rather than assumed
@@ -534,7 +534,7 @@ def test_send_by_in_reply_to_to_another_seat_keeps_the_task_line(tmp_path, capsy
 )
 def test_wrong_kind_to_a_rescinded_request_offers_no_kind_to_follow(task, capsys, opener_kind, wrong, named):
     # #1040 at the #1145 caller: `reply --to-request` with the wrong --kind names the kind that fits; for a rescinded
-    # request that kind is refused too (exit 3), so the hint says there is nothing to answer instead
+    # request that kind is refused too (exit 3), so the hint says there is no work to answer instead
     meta = {"request_id": "rq-wrong-kind", "work_item": "sample", "stage": "read"}
     task.send(sender="lead", recipient="worker", kind=opener_kind, body="work", meta=meta)
     assert (
@@ -546,8 +546,38 @@ def test_wrong_kind_to_a_rescinded_request_offers_no_kind_to_follow(task, capsys
     capsys.readouterr()
     assert _main(task, *target, *wrong) == 2
     error = capsys.readouterr().err
-    assert "was rescinded by lead" in error and "nothing to answer" in error
+    assert "was rescinded by lead" in error and "no work to answer" in error
     assert "--kind review-result" not in error and "needs --kind" not in error
     # the hint is right: the kind that would fit is refused as well, and nothing is stored either time
     assert _main(task, *target, *named) == 3
     assert len(task.valid_messages()) == stored
+
+
+@pytest.mark.parametrize("refused_by", ["reply-to-id", "send", "reply-wrong-kind"])
+def test_a_rescinded_request_refusal_offers_a_plain_reply_that_goes_through(task, capsys, tmp_path, refused_by):
+    # #1040 review: only a typed answer to a rescinded request is refused; the refusal says so and prints the plain
+    # reply, and following that printed command is not refused
+    opener = _review_request(task, "rq-plain")
+    assert cli.main(["--root", str(task.root), "rescind", "--from", "lead", "--to-request", "rq-plain", "--quiet"]) == 0
+    target = {
+        "reply-to-id": ["reply", "--from", "worker", "--to-id", opener.id],
+        "send": ["send", "--from", "worker", "--to", "lead", "--meta", "request_id=rq-plain"],
+        "reply-wrong-kind": ["reply", "--from", "worker", "--to-request", "rq-plain"],
+    }[refused_by]
+    status = "status=done" if refused_by == "reply-wrong-kind" else "status=rejected"
+    typed = ["--kind", "task-response", "--meta", status]
+    stored = len(task.valid_messages())
+    capsys.readouterr()
+    assert _main(task, *target, *typed) == 2
+    error = capsys.readouterr().err
+    assert "any answer to it is refused" not in error
+    assert "a task response or review result to it is refused" in error
+    printed = re.findall(r"`(agenttalk reply [^`]*)`", error)
+    assert printed == ["agenttalk reply --to-request rq-plain --file <message-file>"], error
+    body = tmp_path / "message.md"
+    body.write_text("I saw that this review was withdrawn.\n", encoding="utf-8")
+    command = printed[0].replace("<message-file>", str(body)).split()[1:]
+    assert cli.main(["--root", str(task.root), *command, "--from", "worker", "--quiet"]) == 0
+    assert len(task.valid_messages()) == stored + 1
+    (sent,) = task.messages_for("lead")
+    assert sent.sender == "worker" and sent.meta.get("request_id") == "rq-plain"
