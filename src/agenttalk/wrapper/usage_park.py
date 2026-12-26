@@ -537,8 +537,8 @@ def apply_limit_result(rec: dict, *, at: str, generation: str, window: str,
     replaces) the wake; the same or an earlier reset leaves any existing wake as it is
     (an unused one stays; a consumed one is never re-armed).
 
-    A quota retry that a cool-down set aside (``quota_wake_epoch``, see :func:`apply_cooldown_result`)
-    comes back when the SAME limit returns from the cool-down, it is exactly the reset's own wake
+    A quota retry that was set aside unused (``quota_wake_epoch``, see :func:`apply_cooldown_result`
+    and :func:`apply_park_close`) comes back when the SAME limit returns, it is exactly the reset's own wake
     (:func:`quota_wake_matches_reset`), it is not the wake a probe used, and it is still ahead of the
     clock. Otherwise nothing is armed (the rule above); a strictly later reset replaces it; the field
     goes either way."""
@@ -553,7 +553,7 @@ def apply_limit_result(rec: dict, *, at: str, generation: str, window: str,
         # wake belongs to the old kind, so it is cleared first; ``last_reset_epoch`` is kept.
         for key in ("wake_epoch", "reset_epoch", "park_kind", "cooldown_step", "park_detail"):
             rec.pop(key, None)
-    kept = whole_seconds(rec.pop("quota_wake_epoch", None)) if from_cooldown else None
+    kept = whole_seconds(rec.pop("quota_wake_epoch", None))
     rec["park_state"] = PARKED
     rec["probe_marker"] = False
     rec["parked_generation"] = generation
@@ -599,13 +599,18 @@ _PARK_KEYS = ("park_state", "probe_marker", "parked_generation", "reset_epoch", 
 def apply_park_close(rec: dict, *, at_epoch: float | None) -> None:
     """The park is over (a probe met another class, or the switch is off and the head is
     driven): the time spent parked is added to the total, the park fields go. The
-    lifetime counters, the excluded count and the latest reset seen stay."""
+    lifetime counters, the excluded count and the latest reset seen stay, and so does a quota
+    retry that was planned and never used (``quota_wake_epoch``, #351)."""
     parked_at = iso_epoch(rec.get("parked_at"))
     if parked_at is not None and at_epoch is not None and at_epoch > parked_at:
         rec["parked_seconds_total"] = parked_seconds(rec) + (at_epoch - parked_at)
     rec.pop("parked_at", None)
+    kept = (quota_wake_matches_reset(rec, rec.get("quota_wake_epoch"))
+            or quota_wake_matches_reset(rec, unused_wake(rec)))
     for key in _PARK_KEYS:
         rec.pop(key, None)
+    if kept is not None:
+        rec["quota_wake_epoch"] = kept
 
 
 def cooldown_step(rec: dict | None) -> int:
