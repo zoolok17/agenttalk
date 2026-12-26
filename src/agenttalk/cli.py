@@ -20472,9 +20472,12 @@ class _OneReceiver(argparse.Action):
         if first is not self.default:   # parsing comes first, so nothing has been sent yet
             group = "--to-group NAME" if "--to-group" in parser._option_string_actions else (
                 "agenttalk broadcast --to-group NAME")
+            advice = self.advice or (
+                f"To reach several agents, use a group ({group}) or run one command for each receiver.")
+            if "--to-group" in advice:  # a group has to be made before it can be used (#1363)
+                advice += " Make a group first with: agenttalk roster set-group NAME AGENT,AGENT"
             parser.error(f"--to was given twice ({pc.meta_text(first, source=pc.SUPPLIED_SOURCE)} and "
-                         f"{pc.meta_text(values, source=pc.SUPPLIED_SOURCE)}); nothing was sent. " + (self.advice or (
-                             f"To reach several agents, use a group ({group}) or run one command for each receiver.")))
+                         f"{pc.meta_text(values, source=pc.SUPPLIED_SOURCE)}); nothing was sent. " + advice)
         setattr(namespace, self.dest, values)
 
 

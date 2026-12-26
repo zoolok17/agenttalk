@@ -81,3 +81,12 @@ def test_doctor_names_three_waiting_questions_and_counts_the_rest(tmp_path, caps
     assert check["details"].count("stopped at question") == 3
     assert (f"and {count - 3} more waiting questions: agenttalk doctor --json" in check["details"]) is (count > 3)
     assert len(check["data"]["agents"][0]["stuck_questions"]) == count
+
+
+def test_the_group_advice_shows_how_to_make_one(tmp_path, capsys):
+    Store(tmp_path).init(["lead", "beta", "gamma"])
+    capsys.readouterr()
+    assert _run(tmp_path, "send", "--from", "lead", "--to", "beta", "--to", "gamma", "-m", "x") == 2
+    err = capsys.readouterr().err
+    command = re.search(r"Make a group first with: agenttalk (roster set-group NAME AGENT,AGENT)", err)[1]
+    assert _run(tmp_path, *command.replace("NAME", "devs").replace("AGENT,AGENT", "beta,gamma").split()) == 0
