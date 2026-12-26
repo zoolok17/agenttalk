@@ -2,6 +2,7 @@
 
 import json
 import re
+from datetime import datetime, timezone
 
 import pytest
 
@@ -171,6 +172,53 @@ def test_with_no_liaison_and_no_lead_the_card_says_to_name_a_liaison_first(tmp_p
     assert store.read_restart_request("beta")["requested_by"] == "desk"
 
 
+# round 13: the web page gets the card's advice too, and the older notices' restart command works when copied
+
+
+@pytest.mark.parametrize("actions", [False, True], ids=["read-only", "actions-on"])
+def test_the_web_page_shows_what_to_do_for_a_held_back_agent(tmp_path, capsys, actions):
+    from agenttalk import web
+
+    store = _team(tmp_path)
+    store.write_config_blocked_hold("beta", summary="python not found")
+
+    wire = web.build_attention(web.RootDescriptor(store, "team"), actions_enabled=actions)["items"]
+    [card] = [item for item in wire if item["title"] == "config-blocked hold: beta"]
+    advice = " ".join(str(card.get("recommendation", "")).split())
+    command = re.search(r"agenttalk (request-restart --for beta --from lead)(?! --force)", advice)
+    assert command and "without one, start beta again the way it was started" in advice, card
+    stored = len(store.valid_messages())
+    assert _run(tmp_path, *command[1].split()) == 0
+    assert store.read_restart_request("beta")["authority_result"] == "authorized"
+    assert len(store.valid_messages()) == stored
+
+
+def _restart_command(body: str) -> list[str]:
+    """The request-restart command a notice prints, as typed in a plain terminal (no agent identity set)."""
+    found = re.search(r"agenttalk (request-restart(?: --[a-z-]+(?: [A-Za-z0-9_.-]+)?)+)", body)
+    assert found, body
+    return found[1].split()
+
+
+def test_the_older_notices_give_a_restart_command_that_works_when_copied(tmp_path, capsys, monkeypatch):
+    store = _team(tmp_path)
+    monkeypatch.setattr(cli, "_supervisor_running", lambda store: True)  # the launch notice gives the command then
+    info = {"msg_id": "20990101-000000-000000-AbCd", "agent": "beta", "from": "lead", "kind": "message"}
+    assert cli._dead_letter_notifier(store, "beta")(
+        {**info, "attempts": 3, "failure_class": "config_blocked", "summary": "python not found"}, disposed=False
+    )
+    assert cli._launch_config_blocked_notifier(store, "beta")("python not found")
+    bodies = {m.subject: m.body for m in store.messages_for("lead")}
+    for subject in ("wrapper config-blocked", "wrapper launch config-blocked"):
+        if earlier := store.read_restart_request("beta"):
+            assert store.clear_restart_request("beta", earlier["request_id"])
+        stored = len(store.valid_messages())
+        capsys.readouterr()
+        assert _run(tmp_path, *_restart_command(bodies[subject])) == 0, (subject, capsys.readouterr().err)
+        assert store.read_restart_request("beta")["requested_by"] == "lead", subject
+        assert len(store.valid_messages()) == stored
+
+
 # part 3: with two copies in the dead letters, the notice points at the one it just set aside
 
 
@@ -302,6 +350,7 @@ def test_resolving_the_second_copy_closes_the_failing_question_before_it(tmp_pat
         store,
         drive=_always(DriveOutcome(ok=False, failure_class=CLASS_POISON, summary="bad")),
         on_dead_letter=lambda info: notifier(info, disposed=True),
+        now_iso=_utc_now,
     )
     assert _open_notices(store) == ["false", "true"]
     (kept,) = [d["message_id"] for d in store.list_dead_letters("beta") if d["message_id"] != message.id]
@@ -313,6 +362,59 @@ def test_resolving_the_second_copy_closes_the_failing_question_before_it(tmp_pat
         == 0
     )
     assert _open_notices(store) == []
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+# round 13: a question sent after that copy was set aside is about a later failure and stays open
+
+
+def test_a_failing_question_sent_after_the_second_copy_was_set_aside_stays_open(tmp_path, capsys):
+    from agenttalk import threads as th
+
+    store = _team(tmp_path)
+    message = store.send(sender="lead", recipient="beta", body="the newer copy")
+    older = store.dead_letter_dir / "beta" / f"{message.id}.json"  # set aside once before, then sent again
+    older.parent.mkdir(parents=True)
+    older.write_text(json.dumps({**message.to_dict(), "body": "the older copy"}), encoding="utf-8")
+    notifier = cli._dead_letter_notifier(store, "beta")
+    info = {
+        "msg_id": message.id,
+        "agent": "beta",
+        "from": "lead",
+        "kind": "message",
+        "attempts": 20,
+        "failure_class": "known_global_infra",
+        "summary": "the service did not answer",
+    }
+    assert notifier(info, disposed=False)  # the second time: "repeatedly FAILING"
+    _runloop(
+        store,
+        drive=_always(DriveOutcome(ok=False, failure_class=CLASS_POISON, summary="bad")),
+        on_dead_letter=lambda info: notifier(info, disposed=True),
+        now_iso=_utc_now,
+    )
+    (kept,) = [d["message_id"] for d in store.list_dead_letters("beta") if d["message_id"] != message.id]
+    assert notifier({**info, "requeue_generation": "third"}, disposed=False)  # it came back and fails again
+    (third,) = [m for m in store.valid_messages() if m.subject == "dead-letter notice"][-1:]
+    assert _open_notices(store) == ["false", "false", "true"]
+    stored = len(store.valid_messages())
+
+    assert (
+        _run(
+            tmp_path, "dead-letter", "resolve", "--agent", "beta", "--id", kept, "--from", "lead", "--reason", "handled"
+        )
+        == 0
+    )
+    assert _open_notices(store) == ["false"]
+    messages = store.valid_messages()
+    rows = th.derive_threads(
+        messages, agent="lead", cursor=messages[-1].id, closed_rids=cli._closed_rids(store, "lead")
+    )
+    assert {t.request_id: t.operator_state for t in rows}[third.meta["request_id"]] == "pending"
+    assert len(store.valid_messages()) == stored + 2  # one answer each to the two questions it closed
 
 
 # part 9: that closes only the "repeatedly FAILING" notice, never a config-blocked question with the same flags;
@@ -338,6 +440,7 @@ def test_resolving_either_copy_leaves_a_config_blocked_question_open(tmp_path, c
         store,
         drive=_always(DriveOutcome(ok=False, failure_class=CLASS_POISON, summary="bad")),
         on_dead_letter=lambda info: notifier(info, disposed=True),
+        now_iso=_utc_now,
     )
     (newer,) = [d["message_id"] for d in store.list_dead_letters("beta") if d["message_id"] != message.id]
     kept = newer if copy == "newer" else message.id

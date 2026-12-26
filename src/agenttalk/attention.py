@@ -773,7 +773,8 @@ def config_blocked_items(holds: list[dict], protected: set[str] | frozenset[str]
                 restart = ("name a liaison, because only a liaison may ask when there is no single lead: "
                            + pc.cmd("agenttalk roster set-operator-facing <agent>") + ", then run "
                            + pc.cmd("agenttalk request-restart --for {a} --from <agent>" + flag, a=ag))
-            do = "Repair what it names, then " + restart + " (a restart request needs a running supervisor)."
+            do = ("Repair what it names, then " + restart + " (a restart request needs a running supervisor; "
+                  f"without one, start {ag} again the way it was started).")
         it = _mk_item(SOURCE_CONFIG_BLOCKED, item_id(SOURCE_CONFIG_BLOCKED, ag),
                       title=f"config-blocked hold: {ag}",
                       ident_content={"agent": ag, "summary": h.get("summary")},

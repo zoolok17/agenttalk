@@ -3149,9 +3149,11 @@ def build_attention(desc: RootDescriptor,
                 # Context label only (design §1/§2) - never a reason to move,
                 # demote, or uncount this HOLD; see docs/DESIGN-attention-history.md.
                 entry["supervisor_state"] = _envelope_str(it["supervisor_state"])
-            if src == _attention.SOURCE_USAGE_LIMIT_PARK and it.get("recommendation"):
+            advised = (_attention.SOURCE_USAGE_LIMIT_PARK, _attention.SOURCE_CONFIG_BLOCKED)
+            if src in advised and it.get("recommendation"):
                 # The two ways to act (restart it, or skip the parked message) travel on the
-                # ordinary card: this park has no mutation action in the dashboard.
+                # ordinary card: this park has no mutation action in the dashboard. A held-back
+                # agent's card (#1342) carries its repair-and-restart advice the same way.
                 # (the complete shared text, bounded like an operator command: it is a closed
                 # instruction, and cutting it at the short envelope limit loses the flags)
                 entry["recommendation"] = _operator_command_str(it.get("recommendation"))

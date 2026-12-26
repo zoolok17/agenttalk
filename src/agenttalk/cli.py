@@ -16256,7 +16256,8 @@ def _dead_letter_notifier(store, agent: str):
                     f"attempts={info.get('attempts')}). Cursor is unchanged; the message "
                     "was NOT committed or disposed. "
                     f"Command/error/remediation: {pc.line(summary)}. After repairing the child "
-                    f"bus invocation/config, run: {pc.cmd('agenttalk request-restart --for {n}', n=ag)}"
+                    "bus invocation/config, run: "
+                    + pc.cmd("agenttalk request-restart --for {n} --from {f}", n=ag, f=target)
                 )
                 store.send(sender=agent, recipient=target, kind="question",
                            subject="wrapper config-blocked", body=body, _single_wait=True,
@@ -16384,7 +16385,7 @@ def _launch_config_blocked_notifier(store, agent: str):
             # the agent, so without one it would do nothing.
             if _supervisor_running(store):
                 next_step = ("After repairing the launch config, run: "
-                             + pc.cmd("agenttalk request-restart --for {n}", n=agent))
+                             + pc.cmd("agenttalk request-restart --for {n} --from {f}", n=agent, f=target))
             else:
                 next_step = (
                     "No supervisor is running, so agenttalk request-restart would "
@@ -18198,8 +18199,9 @@ def _pending_dead_letter_notices(
     rows_by_recipient = {}
     notices = {}
     # #1342: a copy set aside a second time has a dated name; a notice sent before it was set aside names the original
-    original = next((d.get("original_message_id") for d in store.list_dead_letters(agent)
-                     if d.get("message_id") == msg_id), None)
+    from agenttalk.attention import parse_iso_dt
+    entry = next((d for d in store.list_dead_letters(agent) if d.get("message_id") == msg_id), {})
+    original, set_aside = entry.get("original_message_id"), parse_iso_dt(entry.get("deadlettered_at"))
     for m in msgs:
         meta = m.meta or {}
         rid = meta.get("request_id")
@@ -18214,7 +18216,8 @@ def _pending_dead_letter_notices(
         named = str(meta.get("dl_msg_id") or "")
         if meta.get("config_blocked") == "true":  # a held-back agent's question: resolving a copy never closes it
             continue
-        failing = meta.get("dl_disposed") == "false"
+        sent = parse_iso_dt(m.ts)  # a notice sent after this copy was set aside is about a later failure
+        failing = meta.get("dl_disposed") == "false" and set_aside and sent and sent < set_aside
         if named != msg_id and not (original and named == original and failing):
             continue
         if m.recipient not in rows_by_recipient:
