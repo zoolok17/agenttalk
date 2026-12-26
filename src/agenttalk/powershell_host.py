@@ -16,6 +16,7 @@ import math
 import os
 import re
 import subprocess  # nosec B404 - argv-only executable probe
+import sys
 from ctypes import wintypes
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -52,6 +53,25 @@ _PROBE_COMMAND = (
     "patch=[int]$v.Patch;pre_release=$pre};"
     f"Write-Output ('{PROBE_SENTINEL}'+($o|ConvertTo-Json -Compress))"
 )
+
+
+_PROBE_BOOTSTRAP = """import os
+import subprocess
+import sys
+
+gate = sys.stdin.buffer.readline().strip()
+if not gate:
+    raise SystemExit(125)
+if gate != str(os.getpid()).encode():
+    print("the probe's starter is not the process placed in the job", file=sys.stderr)
+    raise SystemExit(126)
+try:
+    code = subprocess.run(sys.argv[1:], stdin=subprocess.DEVNULL, check=False).returncode
+except OSError as exc:
+    print(f"could not start: {exc}", file=sys.stderr)
+    code = 127
+raise SystemExit(code)
+"""
 
 
 class PowerShellHostError(ValueError):
@@ -470,11 +490,44 @@ def _attach_kill_on_close_job(proc: subprocess.Popen) -> tuple[object, Callable[
     return job, close
 
 
+def _bootstrap_argv(argv: list[str]) -> list[str]:
+    """Our own small program, which starts ``argv`` only once it is told to (#652).
+
+    The base interpreter, not ``sys.executable``: a virtual environment's python.exe is a launcher that has already
+    started the real interpreter by the time the launcher joins the job, so the candidate would run outside it."""
+    interpreter = getattr(sys, "_base_executable", None) or sys.executable
+    return [interpreter, "-I", "-S", "-c", _PROBE_BOOTSTRAP, *argv]
+
+
+def _open_probe_gate(proc: subprocess.Popen, job: object, kernel32=None) -> None:
+    """Release the candidate only if the waiting bootstrap is the process this job holds (#652).
+
+    This job's own handle, not "in any job": CI may already run everything inside another one. The gate carries the
+    process number, and the bootstrap refuses any number but its own, so a launcher's child never starts anything."""
+    if kernel32 is None:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.IsProcessInJob.argtypes = (wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL))
+    inside = wintypes.BOOL()
+    process_handle = wintypes.HANDLE(int(proc._handle))  # type: ignore[attr-defined]
+    if not kernel32.IsProcessInJob(process_handle, job, ctypes.byref(inside)):
+        raise OSError(ctypes.get_last_error(), "IsProcessInJob failed")
+    if not inside.value:
+        raise OSError("the probe's starter is not in its job")
+    try:
+        proc.stdin.write(f"{proc.pid}\n")  # type: ignore[union-attr]
+        proc.stdin.close()  # type: ignore[union-attr]
+    except OSError as exc:
+        raise OSError(f"the probe's start gate could not be opened: {exc}") from exc
+
+
 def _run_probe(path: str, *, timeout: float) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     env["POWERSHELL_UPDATECHECK"] = "Off"
+    argv = probe_argv(path)
+    gated = os.name == "nt"  # the candidate must not run until the job holds what starts it (#652)
     proc = subprocess.Popen(  # noqa: S603  # nosec B603
-        probe_argv(path),
+        _bootstrap_argv(argv) if gated else argv,
+        stdin=subprocess.PIPE if gated else None,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -486,7 +539,9 @@ def _run_probe(path: str, *, timeout: float) -> subprocess.CompletedProcess[str]
     close_job: Callable[[], None] = _noop
     try:
         try:
-            _, close_job = _attach_kill_on_close_job(proc)
+            job, close_job = _attach_kill_on_close_job(proc)
+            if job is not None:  # None: not Windows, so there is no gate
+                _open_probe_gate(proc, job)
         except OSError as exc:
             # kill() can itself raise (PermissionError on Windows,
             # ProcessLookupError if the child already exited) - unguarded,
@@ -529,7 +584,7 @@ def _run_probe(path: str, *, timeout: float) -> subprocess.CompletedProcess[str]
                     with contextlib.suppress(subprocess.TimeoutExpired):
                         proc.wait(timeout=25.0)
             raise PowerShellHostError(f"probe timed out after {timeout:g}s") from None
-        return subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
+        return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
     except BaseException:
         if proc.poll() is None:
             # kill() can itself raise - unguarded, that secondary error
