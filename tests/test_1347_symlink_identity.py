@@ -32,5 +32,5 @@ def test_sign_in_link_into_store_without_file_number_is_not_published(tmp_path, 
     backups = tmp_path / "backups"
     with pytest.raises(recovery.BackupLinkRefused) as error:
         recovery.create_backup(store, dest_root=backups)
-    assert "auth.json" in str(error.value) and "remove" in str(error.value).lower()
+    assert "auth.json" in str(error.value) and "do not delete it" in str(error.value).lower()
     assert not list(backups.rglob("manifest.json"))

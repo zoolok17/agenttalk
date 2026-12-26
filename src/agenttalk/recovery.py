@@ -235,7 +235,9 @@ def _identity(path: str | Path) -> tuple[tuple[int, int] | None, int | None, int
     try:
         found = os.stat(path)
     except FileNotFoundError:
-        return None if os.path.lexists(path) else (None, None, None, None)
+        if os.path.lexists(path):
+            return None
+        raise _Vanished(str(path)) from None
     except OSError:
         return (None, None, None, None)
     if stat.S_ISREG(found.st_mode):
@@ -243,10 +245,19 @@ def _identity(path: str | Path) -> tuple[tuple[int, int] | None, int | None, int
                 found.st_nlink if found.st_nlink and found.st_nlink > 0 else None, found.st_size, found.st_mtime_ns)
 
 
+def _unchecked(file: str | Path) -> BackupLinkRefused:
+    """The refusal for a file that could not be compared with a sign-in. It must never ask anyone to delete a file."""
+    return BackupLinkRefused(
+        f"Backup stopped; nothing was written. agenttalk could not check whether {file} is another name of a sign-in "
+        "file. Close the programs that use it and run the backup again. Do not delete it.")
+
+
 def _same_file(src: Path, name: Path, key: tuple) -> bool:
     before, other, after = _identity(name), _identity(src), _identity(name)
-    if not before or not before[0] or not other or not other[0]:
-        raise BackupLinkRefused(f"Cannot identify {name}: remove its second name and try again.")
+    if not before or not other:
+        raise _Vanished(str(name))
+    if not before[0] or not other[0]:
+        raise _unchecked(name)
     if before != after or before[0] != key:
         raise _Vanished(str(name))
     return (before[0] == other[0] and before[2:] == other[2:]
@@ -388,13 +399,15 @@ def _clone_tree(store_dir: Path, staging: Path, *, use_hardlinks: bool) -> _Clon
             (staging / folder).mkdir(exist_ok=True)
     # A left-out file is also left out under another name. Asking who a file is costs a call, so all are asked only
     # when a left-out one has a second name or is a link into the store; else only those behind a link.
-    secrets, anywhere, inside = {}, False, os.path.join(os.path.realpath(store_dir), "")
+    # ``left``: the real path of each left-out name, so a link leading to one is left out without any file number.
+    secrets, left, anywhere, inside = {}, set(), False, os.path.join(os.path.realpath(store_dir), "")
     for path in (p for p in files if _is_codex_secret(p.relative_to(store_dir))):
         for name in (path, *path.rglob("*")):  # a linked secret folder is listed as one entry; its files count
+            left.add(os.path.realpath(name))
             if known := _identity(name):
                 behind = not links.isdisjoint((path, *path.parents))
                 if not known[0] and (known[1] != 1 or (behind and os.path.realpath(name).startswith(inside))):
-                    raise BackupLinkRefused(f"Cannot identify {name}: remove its second name and try again.")
+                    raise _unchecked(name)
                 if known[0]:
                     secrets.setdefault(known[0], []).append(name)
                 anywhere |= known[1] != 1 or (behind and os.path.realpath(name).startswith(inside))
@@ -402,10 +415,14 @@ def _clone_tree(store_dir: Path, staging: Path, *, use_hardlinks: bool) -> _Clon
         if _is_lock_artifact(src.name):
             continue
         rel = src.relative_to(store_dir)
-        ask = secrets and not _is_codex_secret(rel) and (anywhere or not links.isdisjoint((src, *src.parents)))
-        if ask and (not (known := _identity(src)) or not known[0]):
-            raise BackupLinkRefused(f"Cannot identify {rel}: remove its second name and try again.")
-        if _is_codex_secret(rel) or (ask and known[0] in secrets and any(
+        behind = not links.isdisjoint((src, *src.parents))
+        out = _is_codex_secret(rel) or (os.path.realpath(src) if behind else os.path.join(inside, rel)) in left
+        ask = secrets and not out and (anywhere or behind)
+        if ask and not (known := _identity(src)):
+            raise _Vanished(rel.as_posix())  # a link whose target just went away
+        if ask and not known[0]:
+            raise _unchecked(rel)
+        if out or (ask and known[0] in secrets and any(
             _same_file(src, name, known[0]) for name in secrets[known[0]]
         )):
             clone.left_out += 1

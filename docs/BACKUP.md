@@ -53,8 +53,11 @@ not copied, not linked and not in the manifest:
 | `.sandbox-secrets/`, with everything in it | the secrets of the Windows sandbox |
 
 This also holds when one of them is a link, even a broken one, and for a second name (a hard link or a link) of
-the same file anywhere in the store. If agenttalk cannot check a possible second name, it stops the backup and tells
-you what to fix. A **copy** is a file of its own and is not recognised. Every other file is still copied.
+the same file anywhere in the store. If agenttalk cannot check a possible second name, it stops the backup and names
+the file; do not delete it. On a drive that gives no file numbers, closing programs does not help: there only a drive
+that gives them does. A **copy** is a file of its own and is not recognised. An older second name of a sign-in that was
+later replaced or removed (a hard link to the old file) is not recognised either and is copied. Every other file is
+still copied.
 **Other files can hold secrets too, so a backup stays private:** settings such as `config.toml`, the
 full conversations of agents with their own Codex folder, and copies of the `skills`, `plugins` and `rules` folders
 that are only linked there.

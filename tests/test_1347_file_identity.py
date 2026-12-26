@@ -41,7 +41,7 @@ def test_unreadable_identity_for_linked_sign_in_stops_without_publishing(tmp_pat
     with pytest.raises(recovery.BackupLinkRefused) as exc:
         recovery.create_backup(store, dest_root=backups)
     message = str(exc.value).lower()
-    assert "auth.json" in message and "name" in message and "remove" in message
+    assert "auth.json" in message and "name" in message and "do not delete it" in message and "remove" not in message
     assert not list(backups.rglob("manifest.json"))
 
 
@@ -146,5 +146,5 @@ def test_unreadable_sign_in_stat_refuses_without_publishing(tmp_path, monkeypatc
     backups = tmp_path / "backups"
     with pytest.raises(recovery.BackupLinkRefused) as exc:
         recovery.create_backup(store, dest_root=backups)
-    assert "auth.json" in str(exc.value) and "remove" in str(exc.value).lower()
+    assert "auth.json" in str(exc.value) and "do not delete it" in str(exc.value).lower()
     assert not list(backups.rglob("manifest.json"))
