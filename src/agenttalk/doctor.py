@@ -764,6 +764,9 @@ def _check_detection_commit_gate(store: Store) -> Check:
     what = broken and damaged_records_text(store, broken.get("ledger_files"), busy=busy)
     damaged = broken and (f"{what}; " if busy else f"{what} ({broken['ledger_error']}); ")
     has_warn = has_warn or bool(damaged)
+    waiting = [q for row in rows for q in row.get("stuck_questions") or []]
+    named = {id(q) for q in waiting[:3]}  # --json keeps them all (#1363)
+    more = f"; and {len(waiting) - 3} more waiting questions: agenttalk doctor --json lists them all"
     details = (damaged or "") + "; ".join(
         f"{row['agent']}={row['status']}"
         + (
@@ -773,12 +776,12 @@ def _check_detection_commit_gate(store: Store) -> Check:
         )
         + "".join(
             pc.line(f" stopped at question {q['request_id']} from {q['requester']} ({q['reason']})")
-            for q in row.get("stuck_questions") or []
+            for q in row.get("stuck_questions") or [] if id(q) in named
         )
         + "".join(pc.line(f" stopped at message {m.id} from {m.sender} ({row['reason']})")
                   for m in row.pop("stuck_messages", []))
         for row in rows
-    )
+    ) + (more if len(waiting) > 3 else "")
     return Check(
         name="wrapped_commit_gate",
         status="error" if has_error else ("warn" if has_warn else "ok"),

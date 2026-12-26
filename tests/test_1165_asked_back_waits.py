@@ -58,8 +58,9 @@ def hint(bus, capsys, who, peer) -> str:
 
 def follow(bus, command, who):
     """Run a printed reply command as ``who``; return what the sent message answers."""
-    words = shlex.split(command)[1:]
-    assert run(bus, *words, "--from", who, "-m", "the red one", "--quiet") == 0
+    assert f" --from {who} " in command  # the printed command says who answers (#1363)
+    words = shlex.split(command.replace(" --file <answer-file>", ""))[1:]
+    assert run(bus, *words, "-m", "the red one", "--quiet") == 0
     return bus.valid_messages()[-1].meta["in_reply_to"]
 
 
@@ -77,7 +78,7 @@ def test_each_step_names_one_agent_to_move(bus, capsys):
     assert dashboard(bus) == [("bob", "owed-inbound", "carol")]
     assert hint(bus, capsys, "bob", "carol") == f"agenttalk wait --to-request {RID}"
     command = hint(bus, capsys, "carol", "bob")
-    assert command == f"agenttalk reply --to-id {back}"
+    assert command == f"agenttalk reply --to-id {back} --from carol --file <answer-file>"
     assert follow(bus, command, "carol") == back
     read(bus)
     assert (state(bus, "carol", "bob"), state(bus, "bob", "carol")) == ("open-outbound", "owed-inbound")

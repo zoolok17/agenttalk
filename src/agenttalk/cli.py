@@ -14101,8 +14101,10 @@ def cmd_sync(args: argparse.Namespace) -> int:
             other = next((m.sender for m in reversed(group) if m.recipient == agent and m.sender in asked), None)
         anchor = th.pair_anchor(group, agent, t.request_id, other) if other else None
         if anchor is None:
-            return pc.cmd("agenttalk reply --to-request {r}", r=t.request_id, lookup=_THREAD_LOOKUP)
-        return pc.cmd("agenttalk reply --to-id {m}", m=anchor.id, lookup=_THREAD_LOOKUP)
+            return pc.cmd("agenttalk reply --to-request {r} --from {f} --file <answer-file>",
+                          r=t.request_id, f=agent, lookup=_THREAD_LOOKUP)
+        return pc.cmd("agenttalk reply --to-id {m} --from {f} --file <answer-file>",
+                      m=anchor.id, f=agent, lookup=_THREAD_LOOKUP)
 
     def _hint(t) -> str:
         opener = next((m for m in by_rid.get(t.request_id, []) if m.kind == t.opener_kind
@@ -14698,7 +14700,8 @@ def cmd_backup(args: argparse.Namespace) -> int:
     print(f"  hash:       {result.manifest_hash}")
     print(f"  files:      {result.file_count} ({result.total_bytes} bytes)")
     print(f"  mode:       {recovery_mod.mode_summary(result)}")
-    print(f"  left out:   {result.secrets_left_out} Codex sign-in and secret item(s); a linked folder is one")
+    if result.secrets_left_out:
+        print(f"  left out:   {result.secrets_left_out} Codex sign-in and secret item(s); a linked folder is one")
     print(f"  sequence:   {result.sequence_at_snapshot}")
     print(f"  fence:      {result.fence_seconds:.3f}s")
     return 0
@@ -16286,13 +16289,17 @@ def cmd_request_restart(args: argparse.Namespace) -> int:
     if agent in store.protected_agents() and not args.force_protected and not clear_budget:
         # #1342: the supervisor refuses such a request on every poll, so it is never stored
         live = bool(getattr(args, "acknowledge_live_protected_kill", False))
-        kept = (" --acknowledge-live-protected-kill" if live else "") + (" --reason {reason}" if args.reason else "")
+        word = _shell_word(args.reason) if args.reason else None  # quoted for PowerShell and bash alike
+        kept = (" --acknowledge-live-protected-kill" if live else "") + (f" --reason {word}" if word else "")
         again = pc.cmd("agenttalk request-restart --for {a} --from {f} --force-protected" + kept,
-                       a=agent, f=requested_by, **({"reason": args.reason} if args.reason else {}))
+                       a=agent, f=requested_by)
+        unsaid = "" if word or not args.reason else (
+            "Your reason is not in this command, because it cannot be pasted safely; add it yourself with --reason "
+            "(plain English letters, digits, spaces and . _ - : are safe). ")
         sys.stderr.write(f"agenttalk request-restart: {pc.line(agent)} is protected (a lead or the operator-facing "
                          f"agent), and the supervisor restarts it only with --force-protected; nothing was queued. "
                          + ("" if live else "While it still runs, the operator-facing agent also adds "
-                            "--acknowledge-live-protected-kill. ") + f"Run: {again}\n")
+                            "--acknowledge-live-protected-kill. ") + unsaid + f"Run: {again}\n")
         return 2
     rid = "rr-" + uuid.uuid4().hex[:12]
     marker = {
@@ -16608,6 +16615,8 @@ def _dead_letter_notifier(store, agent: str):
                 else:
                     body += ("do not run the ack command it suggests, that would skip it: "
                              + pc.cmd("agenttalk recv --for {a} --limit 1", a=ag))
+                body += ("  If that file is gone, the message has been put aside since. This lists what was put aside: "
+                         + pc.cmd("agenttalk dead-letter list --agent {a}", a=ag))
                 body += ("  Do not send it again: repair what makes it fail, and if a later notice says "
                          "DEAD-LETTERED, follow that one.")
             store.send(sender=agent, recipient=target, kind="question",
@@ -20620,9 +20629,12 @@ class _OneReceiver(argparse.Action):
         if first is not self.default:   # parsing comes first, so nothing has been sent yet
             group = "--to-group NAME" if "--to-group" in parser._option_string_actions else (
                 "agenttalk broadcast --to-group NAME")
+            advice = self.advice or (
+                f"To reach several agents, use a group ({group}) or run one command for each receiver.")
+            if "--to-group" in advice:  # a group has to be made before it can be used (#1363)
+                advice += " Make a group first with: agenttalk roster set-group NAME AGENT,AGENT"
             parser.error(f"--to was given twice ({pc.meta_text(first, source=pc.SUPPLIED_SOURCE)} and "
-                         f"{pc.meta_text(values, source=pc.SUPPLIED_SOURCE)}); nothing was sent. " + (self.advice or (
-                             f"To reach several agents, use a group ({group}) or run one command for each receiver.")))
+                         f"{pc.meta_text(values, source=pc.SUPPLIED_SOURCE)}); nothing was sent. " + advice)
         setattr(namespace, self.dest, values)
 
 
