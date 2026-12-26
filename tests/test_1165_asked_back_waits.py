@@ -8,6 +8,7 @@ import shlex
 import sys
 
 import pytest
+from test_owed_action_detection import _record
 
 from agenttalk import cli, threads, web
 from agenttalk.store import Store
@@ -189,3 +190,16 @@ def test_a_wrapped_turn_that_asked_back_is_not_run_again(bus, monkeypatch):
                   commit_gate=DetectionCommitGate.from_environment(bus, "bob", fence="w1"))
     assert turns == [question]
     assert [m.body for m in bus.valid_messages() if m.sender == "bob"] == ["Which one?"]
+
+
+@pytest.mark.parametrize("group", [False, True], ids=["two-agents", "group-unchanged"])
+def test_only_a_two_agent_question_back_counts_as_the_turns_work(bus, monkeypatch, group):
+    monkeypatch.delenv("AGENTTALK_COMMIT_GATE_POLICY", raising=False)
+    meta = {"request_id": "R", **({"broadcast_id": "R"} if group else {})}
+    inbound = bus.send(sender="carol", recipient="bob", kind="question", body="Which?", meta=meta)
+    bus.send(sender="bob", recipient="carol", kind="question", body="Which one?",
+             meta={"request_id": "R", "in_reply_to": inbound.id})
+    gate = DetectionCommitGate.from_environment(bus, "bob", fence="w1")
+    result = gate.resolve_landed_response(_record(bus, "R", agent="bob"))
+    assert result.unavailable_reason is None
+    assert (result.proof is None) == group

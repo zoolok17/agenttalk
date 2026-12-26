@@ -2585,8 +2585,9 @@ class DetectionCommitGate:
                     return proof(message, evidence_index, opener_kind)
                 continue
             ball = str(who)
-            # a question sent back did the turn's work too: it must not run again and ask twice (#1165)
-            if opener_kind == "question" and ball == requester and exact_anchor(message):
+            # a question sent back did the turn's work too: it must not run again and ask twice (#1165; not for groups)
+            grouped = "broadcast_id" in (record.get("meta") or {})
+            if opener_kind == "question" and not grouped and ball == requester and exact_anchor(message):
                 return proof(message, evidence_index, opener_kind)
         return LandedResponseResult()
 
