@@ -312,3 +312,47 @@ def test_resolving_the_second_copy_closes_the_failing_question_before_it(tmp_pat
         == 0
     )
     assert _open_notices(store) == []
+
+
+# part 9: that closes only the "repeatedly FAILING" notice, never a config-blocked question with the same flags
+
+
+def test_resolving_the_second_copy_leaves_a_config_blocked_question_open(tmp_path, capsys):
+    from agenttalk import threads as th
+
+    store = _team(tmp_path)
+    message = store.send(sender="lead", recipient="beta", body="the newer copy")
+    older = store.dead_letter_dir / "beta" / f"{message.id}.json"
+    older.parent.mkdir(parents=True)
+    older.write_text(json.dumps({**message.to_dict(), "body": "the older copy"}), encoding="utf-8")
+    notifier = cli._dead_letter_notifier(store, "beta")
+    info = {"msg_id": message.id, "agent": "beta", "from": "lead", "kind": "message", "attempts": 3}
+    assert notifier({**info, "failure_class": "known_global_infra", "summary": "no answer"}, disposed=False)
+    store.write_config_blocked_hold("beta", summary="python not found")
+    assert notifier({**info, "failure_class": "config_blocked", "summary": "python not found"}, disposed=False)
+    _runloop(
+        store,
+        drive=_always(DriveOutcome(ok=False, failure_class=CLASS_POISON, summary="bad")),
+        on_dead_letter=lambda info: notifier(info, disposed=True),
+    )
+    (kept,) = [d["message_id"] for d in store.list_dead_letters("beta") if d["message_id"] != message.id]
+
+    assert (
+        _run(
+            tmp_path, "dead-letter", "resolve", "--agent", "beta", "--id", kept, "--from", "lead", "--reason", "handled"
+        )
+        == 0
+    )
+    messages = store.valid_messages()
+    rows = {
+        t.request_id: t
+        for t in th.derive_threads(
+            messages, agent="lead", cursor=messages[-1].id, closed_rids=cli._closed_rids(store, "lead")
+        )
+    }
+    states = {
+        m.subject: rows[m.meta["request_id"]].operator_state
+        for m in messages
+        if m.meta.get("dead_letter") == "true" and m.meta.get("dl_disposed") == "false"
+    }
+    assert states == {"dead-letter notice": "answered", "wrapper config-blocked": "pending"}, states

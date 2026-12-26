@@ -18208,7 +18208,8 @@ def _pending_dead_letter_notices(
         if str(meta.get("dead_letter", "")).lower() != "true":
             continue
         named = str(meta.get("dl_msg_id") or "")
-        if named != msg_id and not (original and named == original and meta.get("dl_disposed") == "false"):
+        failing = meta.get("dl_disposed") == "false" and meta.get("config_blocked") != "true"  # not a hold's question
+        if named != msg_id and not (original and named == original and failing):
             continue
         if m.recipient not in rows_by_recipient:
             rows_by_recipient[m.recipient] = {
