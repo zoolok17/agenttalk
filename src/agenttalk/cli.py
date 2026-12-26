@@ -16365,6 +16365,23 @@ def _dead_letter_notifier(store, agent: str):
             kept = (info.get("dl_id") if disposed else None) or mid    # #1342: a second copy has a dated name
             if disposed:
                 body += "Inspect: " + pc.cmd("agenttalk dead-letter show --agent {a} --id {i}", a=ag, i=kept)
+            unchecked = None
+            try:  # a withdrawn request is closed, never requeued (#1354)
+                problem = _retry_problem(store, str(ag), str(kept)) if disposed else None
+            except Exception as e:  # a failed check costs the advice, never the notice
+                problem, unchecked = None, e
+            if isinstance(problem, store_mod.PreparedMessageRefused):  # its withdrawal cannot be read (#1354)
+                unchecked = problem
+            if unchecked is not None:
+                body += (f"  Whether it can be sent again could not be checked ({pc.line(str(unchecked))}). "
+                         "Inspect it with the command above before you decide.")
+            elif isinstance(problem, store_mod.RescindedResponseRefused):
+                body += (f"  It cannot be sent again as it is ({pc.line(str(problem))}). If it is no longer needed, "
+                         "close it: "
+                         + pc.cmd("agenttalk dead-letter resolve --agent {a} --id {i} --reason TEXT --from {t}",
+                                  a=ag, i=kept, t=target)
+                         + ". Work that is still wanted goes out as new work under a new request id.")
+            elif disposed:
                 body += ("  If it still makes sense to send it again (the requeue command refuses, and says why, "
                          "when the message cannot be retried), requeue it once: "
                          + pc.cmd("agenttalk dead-letter requeue --agent {a} --id {i}", a=ag, i=kept)
@@ -18785,7 +18802,7 @@ def cmd_dead_letter(args: argparse.Namespace) -> int:
             sys.stderr.write(f"agenttalk dead-letter requeue: {pc.line(str(e))} {advice}\n")
             return 2
         except store_mod.RescindedResponseRefused as e:
-            sys.stderr.write(f"agenttalk dead-letter requeue: {pc.line(str(e))}\n")
+            sys.stderr.write(f"agenttalk dead-letter requeue: {pc.line(str(e))}. {_requeue_route(args, orig)}\n")
             return 3
         except (ValueError, FileNotFoundError) as e:
             sys.stderr.write(f"agenttalk dead-letter requeue: {pc.line(str(e))}\n")
@@ -18861,8 +18878,9 @@ def _requeue_send_args(orig: dict, dead_letter_id: str) -> tuple[dict, bool]:
     }, shape_ok
 
 
-def _retry_problem(store: Store, agent: str, copy_id: str) -> str | None:
-    """Why `dead-letter requeue` on this copy would stop before publishing, or None when it would get that far."""
+def _retry_problem(store: Store, agent: str, copy_id: str) -> str | Exception | None:
+    """Why `dead-letter requeue` on this copy would stop before publishing (the send's own refusal when its checks
+    refuse), or None when it would get that far."""
     raw = store.read_dead_letter_payload(agent, copy_id) if _is_listed_dead_letter(store, agent, copy_id) else None
     if raw is None:
         return "its stored message cannot be read"
@@ -18873,9 +18891,9 @@ def _retry_problem(store: Store, agent: str, copy_id: str) -> str | None:
     if not shape_ok:
         return "its vendor stamp or frozen audience has an unsupported shape"
     try:  # the real checks (roster, kind, vendor map against the audience, work metadata), without publishing
-        store.send(**sendargs, _validate_only=True)
+        store.send(**sendargs, _validate_only=True, _requeue_source=(agent, copy_id))
     except (ValueError, FileNotFoundError) as e:
-        return str(e)
+        return e
     return None
 
 
