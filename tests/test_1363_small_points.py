@@ -53,3 +53,14 @@ def test_a_reason_that_cannot_be_pasted_is_said_in_plain_words(tmp_path, capsys)
     err = capsys.readouterr().err.strip()
     assert "Your reason is not in this command" in err and "\\u00" not in err and "<reason>" not in err
     assert err.endswith("--force-protected")
+
+
+@pytest.mark.skipif(os.name != "nt" or not shutil.which("powershell"), reason="Windows PowerShell only")
+@pytest.mark.parametrize("folder", ["a b", "ab"])
+def test_the_run_by_hand_line_runs_in_powershell(tmp_path, folder):
+    tool = tmp_path / folder / "tool.cmd"
+    tool.parent.mkdir()
+    tool.write_text("@echo ran %1\n", encoding="ascii")
+    line = assurance._unsaved("ended", "", [str(tool), "detect"]).split("run by hand: ")[1].strip()
+    done = subprocess.run(["powershell", "-NoProfile", "-Command", line], capture_output=True, text=True, timeout=120)
+    assert done.stdout.strip() == "ran detect", done.stderr
