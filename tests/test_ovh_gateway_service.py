@@ -2099,7 +2099,6 @@ kernel.OpenProcess.restype = wintypes.HANDLE
 kernel.IsProcessInJob.argtypes = [wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL)]
 kernel.CloseHandle.argtypes = [wintypes.HANDLE]
 kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
-kernel.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
 
 def wait_for(path):
     deadline = time.monotonic() + 15
@@ -2113,7 +2112,7 @@ def observe(job):
     try:
         wait_for(candidate_ready)
         pid = int(candidate_ready.read_text())
-        handle = kernel.OpenProcess(0x100000 | 0x1000 | 0x1, False, pid)
+        handle = kernel.OpenProcess(0x100000 | 0x1000, False, pid)  # SYNCHRONIZE | QUERY_LIMITED: look and wait only
         assert handle, ctypes.get_last_error()
         member = wintypes.BOOL()
         assert kernel.IsProcessInJob(handle, job, ctypes.byref(member)), ctypes.get_last_error()
@@ -2121,11 +2120,12 @@ def observe(job):
     except BaseException as exc:
         errors.append(repr(exc))
     finally:
-        release.touch()
+        release.touch()  # asks the candidate to leave
         if handle:
+            # #859: the candidate is known by a number from a file, so it is waited for, never stopped. One that has
+            # not left is reported; the probe's own kill-on-close job ends a real member when it is closed.
             if kernel.WaitForSingleObject(handle, 5000) != 0:
-                kernel.TerminateProcess(handle, 1)
-                kernel.WaitForSingleObject(handle, 5000)
+                errors.append(f"candidate {pid} has not left within 5 s of its release; it was not stopped")
             kernel.CloseHandle(handle)
 
 attach = service._attach_kill_on_close_job

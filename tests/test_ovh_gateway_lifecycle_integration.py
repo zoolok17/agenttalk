@@ -288,7 +288,7 @@ def _wait_process(process: subprocess.Popen[str], timeout: float = 15.0) -> None
     try:
         stdout, stderr = process.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        _kill_tree(process)
+        _stop_child(process)
         stdout, stderr = process.communicate(timeout=5)
         raise AssertionError(
             f"child pid {process.pid} did not exit: stdout={stdout!r}, stderr={stderr!r}"
@@ -296,17 +296,12 @@ def _wait_process(process: subprocess.Popen[str], timeout: float = 15.0) -> None
     assert process.returncode == 0, (stdout, stderr)
 
 
-def _kill_tree(process: subprocess.Popen[str]) -> None:
+def _stop_child(process: subprocess.Popen[str]) -> None:
+    """Stop the test's own child through the process object the test holds (#859): the object holds the process, so
+    its number cannot have been handed to another program. The child's own children are not stopped by number."""
     if process.poll() is not None:
         return
-    subprocess.run(  # noqa: S603,S607 - bounded cleanup of the exact test process tree
-        ["taskkill", "/PID", str(process.pid), "/T", "/F"],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        timeout=10,
-        check=False,
-    )
+    process.kill()
 
 
 def _read_result(path: Path) -> dict:
@@ -433,9 +428,9 @@ def test_real_process_rebind_serializes_reconfigure_without_stale_manifest_write
         ).hexdigest()
     finally:
         probe_release.write_text("release\n", encoding="ascii")
-        _kill_tree(rebind)
+        _stop_child(rebind)
         if reconfigure is not None:
-            _kill_tree(reconfigure)
+            _stop_child(reconfigure)
 
 
 def test_real_process_service_startup_excludes_rebind_until_sockets_are_owned(
@@ -530,6 +525,6 @@ def test_real_process_service_startup_excludes_rebind_until_sockets_are_owned(
     finally:
         allow_bind.write_text("bind\n", encoding="ascii")
         stop_serving.write_text("stop\n", encoding="ascii")
-        _kill_tree(runner)
+        _stop_child(runner)
         if rebind is not None:
-            _kill_tree(rebind)
+            _stop_child(rebind)

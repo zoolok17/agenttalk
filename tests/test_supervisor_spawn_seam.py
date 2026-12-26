@@ -13,6 +13,7 @@ import pytest
 
 from agenttalk import cli, lifecycle_lock, supervisor, wrapper_runtime
 from agenttalk.store import Store
+from process_test_helpers import ask_wait_report
 
 
 STUB_CLI = Path(__file__).parent / "support" / "stub_cli.py"
@@ -173,25 +174,86 @@ def _wait_identity_gone(pid: int, *, timeout: float = 15.0) -> bool:
     return lifecycle_lock.process_identity(pid) is None
 
 
-def _stop_exact_process_tree(
+def _wrapper_state(pid: int, identity: lifecycle_lock.ProcessIdentity) -> str:
+    """ "ended" only on positive evidence: the number is confirmed dead, or a live process with a positively observed
+    different identity now holds it. The same identity is "alive"; a process that could not be inspected is "unknown",
+    which keeps it in the wait and is reported, never taken for gone (`process_identity` would say None for both)."""
+    status, seen = lifecycle_lock.process_observation(pid)
+    if status == "dead":
+        return "ended"
+    if status == "alive" and seen is not None:
+        return "alive" if seen == identity else "ended"
+    return "unknown"
+
+
+def _wait_for_wrapper_to_leave(
     pid: int | None,
     identity: lifecycle_lock.ProcessIdentity | None,
+    problems: list[str] | None = None,
 ) -> None:
+    """The wrapper is known to the test only by its number and identity, so it is never stopped (#859): it is asked to
+    leave with the release message, and this waits until no process with that number and that identity is left, and
+    reports one that has not left. A number now held by another process (another identity) is not the wrapper. The
+    wrapper has no lifetime cap of its own (it is the real product), so the report says what is true for it."""
     if not pid or identity is None:
+        assert not problems, "; ".join(problems or [])
         return
-    if lifecycle_lock.process_identity(pid) != identity:
-        return
-    taskkill = shutil.which("taskkill") or str(
-        Path(os.environ.get("SystemRoot", r"C:\Windows"))
-        / "System32"
-        / "taskkill.exe"
+    ask_wait_report(
+        [pid],
+        None,
+        problems=problems or (),
+        look=lambda number: _wrapper_state(number, identity),
+        what="(the wrapper the test launched)",
+        then="it stays until it handles its release message",
     )
-    subprocess.run(
-        [taskkill, "/PID", str(pid), "/T", "/F"],
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=False,
+
+
+_RECORDED = lifecycle_lock.ProcessIdentity("test-scheme", "the-recorded-wrapper")
+
+
+@pytest.mark.parametrize(
+    ("observed", "gone"),
+    [
+        (("dead", None), True),  # confirmed dead
+        (("alive", lifecycle_lock.ProcessIdentity("test-scheme", "another-process")), True),  # the number is reused
+        (("alive", _RECORDED), False),  # still the wrapper
+        (("unknown", None), False),  # could not be inspected: never taken for gone
+    ],
+    ids=["dead", "different", "same", "unknown"],
+)
+def test_the_wrapper_counts_as_gone_only_on_positive_evidence(monkeypatch, observed, gone) -> None:
+    # The maintainers' reader: process_identity says None both for a dead process and for one it could not inspect,
+    # so an uninspectable live wrapper was taken for gone. Only "dead" or a positively observed different identity is.
+    import types
+
+    import process_test_helpers as helpers
+
+    ticks = iter(range(100_000))
+    fast = types.SimpleNamespace(monotonic=lambda: next(ticks), sleep=lambda seconds: None)
+
+    def fast_wait(*args, **kwargs):
+        return helpers.ask_wait_report(*args, clock=fast, **kwargs)
+
+    monkeypatch.setattr(sys.modules[__name__], "ask_wait_report", fast_wait)
+    monkeypatch.setattr(lifecycle_lock, "process_observation", lambda pid: observed)
+    if gone:
+        _wait_for_wrapper_to_leave(4242, _RECORDED)
+    else:
+        with pytest.raises(AssertionError, match="4242.*has not left.*it stays until it handles its release message"):
+            _wait_for_wrapper_to_leave(4242, _RECORDED)
+
+
+def _release_worker(store: Store) -> None:
+    store.send(
+        sender="lead",
+        recipient="worker",
+        kind="release",
+        body="increment-1 spawn-seam test complete",
+        meta={
+            "release_authority": "human",
+            "operator_decision": "true",
+            "authority_reason": "targeted spawn-seam cleanup",
+        },
     )
 
 
@@ -636,6 +698,7 @@ def test_spawn_seam_real_wrapper_reaches_readiness_with_one_exact_identity(
     target_pid: int | None = None
     target_identity: lifecycle_lock.ProcessIdentity | None = None
     guard_identity: lifecycle_lock.ProcessIdentity | None = None
+    released = False
     try:
         _wait_until(guard_ready.exists)
         guard_identity = lifecycle_lock.process_identity(guard.pid)
@@ -673,25 +736,24 @@ def test_spawn_seam_real_wrapper_reaches_readiness_with_one_exact_identity(
         assert rows == [str(target_pid)]
         assert lifecycle_lock.process_identity(guard.pid) == guard_identity
 
-        store.send(
-            sender="lead",
-            recipient="worker",
-            kind="release",
-            body="increment-1 spawn-seam test complete",
-            meta={
-                "release_authority": "human",
-                "operator_decision": "true",
-                "authority_reason": "targeted spawn-seam cleanup",
-            },
-        )
+        _release_worker(store)
+        released = True
         assert _wait_identity_gone(target_pid, timeout=120)
         assert lifecycle_lock.process_identity(guard.pid) == guard_identity
     finally:
-        _stop_exact_process_tree(target_pid, target_identity)
-        guard_release.write_text("release", encoding="utf-8")
+        problems: list[str] = []
+        if target_pid and target_identity is not None and not released:
+            try:  # ask the wrapper to leave, as the test does once its checks are done
+                _release_worker(store)
+            except Exception as exc:  # noqa: BLE001 - recorded, so the rest of the clean-up still runs
+                problems.append(f"the release message could not be sent ({exc!r})")
         try:
-            guard.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            if lifecycle_lock.process_identity(guard.pid) == guard_identity:
-                guard.terminate()
-            guard.wait(timeout=10)
+            _wait_for_wrapper_to_leave(target_pid, target_identity, problems)
+        finally:
+            guard_release.write_text("release", encoding="utf-8")
+            try:
+                guard.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                if lifecycle_lock.process_identity(guard.pid) == guard_identity:
+                    guard.terminate()  # the test's own process object
+                guard.wait(timeout=10)

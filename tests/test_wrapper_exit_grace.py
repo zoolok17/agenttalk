@@ -2,7 +2,8 @@
 the wrapper's output pipe must not keep `agenttalk wrap` (plain or --loop) waiting for end of output.
 
 Every test runs the wrapper in a thread with its own hard timeout, so a regression fails instead of
-hanging, and ends every process it started by its exact process id.
+hanging. Afterwards it asks every process it started to leave and waits for each to end; one that does not is
+reported, never stopped by its number (#749).
 
 Stated limit: a model that exits WITHOUT finishing its turn (no turn-end event) while a leftover process
 holds the pipe still keeps the wrapper waiting, as before; the supervisor's stuck-turn recovery is its bound.
@@ -12,6 +13,7 @@ record without its line ending, while a leftover process holds the pipe, still w
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import gc
 import os
@@ -31,6 +33,8 @@ from agenttalk.store import Store
 from agenttalk.wrapper import run, session
 from agenttalk.wrapper.events import EventType
 from agenttalk.wrapper.turn_watchdog import TurnWatchdogConfig
+from process_test_helpers import LEAVE_WAIT, ask_wait_report
+from process_test_helpers import state as _state
 
 pytestmark = pytest.mark.subprocess
 
@@ -38,17 +42,45 @@ pytestmark = pytest.mark.subprocess
 GRACE = getattr(run, "OUTPUT_GRACE_AFTER_EXIT_SECONDS", 2.0)
 HARD_TIMEOUT = GRACE + 10.0
 SLOW = GRACE + 2.0  # longer than the grace, so a grace started too early ends the read too soon
+# #749: the two long-running helpers look for the "please leave" file (their argument) ten times a second and leave
+# when it appears; each keeps its lifetime cap of about two minutes. The clean-up never stops them: it asks and waits.
+SLEEPER_CODE = """\
+import os, sys, time
+for _ in range(1200):  # about 120 s, as before
+    if os.path.exists(sys.argv[1]):
+        break
+    time.sleep(0.1)
+"""
+# Logs a line every 0.3 s, like a dev server. Once nobody reads its output it ignores the failed writes and keeps
+# running, so a test can see that the wrapper did not stop it. The logging runs in a side thread; the main thread only
+# watches for the leave file and then ends the whole helper at once, even while the side thread is stuck in a write
+# to a full pipe whose reading side is open (#749, condition 1).
+WRITER_CODE = """\
+import os, sys, threading, time
+def log():
+    for i in range(400):
+        try:
+            print('GET /', i, flush=True)
+        except OSError:
+            pass
+        time.sleep(0.3)
+    os._exit(0)
+threading.Thread(target=log, daemon=True).start()
+deadline = time.monotonic() + 125  # the cap holds even while the side thread is stuck in a write
+while not os.path.exists(sys.argv[1]) and time.monotonic() < deadline:
+    time.sleep(0.1)
+os._exit(0)
+"""
 # A stand-in model: it prints a `codex exec --json` turn, then does what its mode asks.
-MODEL = textwrap.dedent(r"""
+MODEL = (
+    textwrap.dedent(r"""
     import json, os, subprocess, sys, time
 
     mode, pidfile, slow = sys.argv[1], sys.argv[2], float(sys.argv[3])
     KEPT = []  # a started helper's stdin pipe closes when its Popen object is dropped, so keep them
-    SLEEPER = [sys.executable, "-c", "import time; time.sleep(120)"]
-    # Logs a line every 0.3 s, like a dev server. Once nobody reads its output it ignores the failed
-    # writes and keeps running, so a test can see that the wrapper did not stop it.
-    WRITER = [sys.executable, "-c", "import time\nfor i in range(400):\n    try:\n"
-              "        print('GET /', i, flush=True)\n    except OSError:\n        pass\n    time.sleep(0.3)"]
+    LEAVE = pidfile + ".leave"  # the test's clean-up writes it to ask every long-running helper to leave (#749)
+    SLEEPER = [sys.executable, "-c", __SLEEPER_CODE__, LEAVE]
+    WRITER = [sys.executable, "-c", __WRITER_CODE__, LEAVE]
     NULL = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def say(obj):
@@ -133,11 +165,12 @@ MODEL = textwrap.dedent(r"""
         open(pidfile + ".ready", "w").close()
         sys.stdin.read()              # returns when the model has exited
         time.sleep(0.3)
+        began = time.monotonic()
         try:
             message("late")
-        finally:                      # when the line was written, on the clock the wrapper's grace also uses
+        finally:                      # when the write began and ended, on the clock the wrapper's grace also uses
             with open(pidfile + ".late.tmp", "w") as handle:
-                handle.write(repr(time.monotonic()))
+                handle.write(repr(began) + " " + repr(time.monotonic()))
             os.replace(pidfile + ".late.tmp", pidfile + ".late")
     elif mode == "quiet-then-tail":   # the model finishes its turn but keeps running, quietly
         turn()
@@ -151,6 +184,9 @@ MODEL = textwrap.dedent(r"""
     if mode not in ("handoff", "claude-handoff", "tail-after"):  # those hand the turn on; the rest end it here
         open(pidfile + ".finished", "w").close()  # the test judges how long the wrapper takes from this point
 """)
+    .replace("__SLEEPER_CODE__", repr(SLEEPER_CODE))
+    .replace("__WRITER_CODE__", repr(WRITER_CODE))
+)
 
 SURVIVORS = [
     "survivor-nofds-null",  # close_fds=False, stdio on null: shares the pipe on Windows
@@ -257,44 +293,6 @@ def _pids(pidfile: Path) -> list[int]:
     return [int(line) for line in pidfile.read_text(encoding="utf-8").split()] if pidfile.exists() else []
 
 
-def _state(pid: int) -> str:
-    """ "alive", "ended" or "unknown". A process counts as ended only on positive evidence; a probe that could not
-    look (access denied, a failed query) says "unknown", and the clean-up never takes that for stopped."""
-    if os.name == "nt":
-        import ctypes
-
-        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
-        kernel.OpenProcess.restype = ctypes.c_void_p
-        kernel.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
-        kernel.CloseHandle.argtypes = [ctypes.c_void_p]
-        handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-        if not handle:
-            # ERROR_INVALID_PARAMETER (87) is Windows saying that no process has this id: it has ended (unless the id
-            # was handed to a new process, which the handle-based check below then reports as alive).
-            return "ended" if ctypes.get_last_error() == 87 else "unknown"
-        try:
-            code = ctypes.c_ulong()
-            if not kernel.GetExitCodeProcess(handle, ctypes.byref(code)):
-                return "unknown"
-            return "alive" if code.value == 259 else "ended"  # 259 = STILL_ACTIVE
-        finally:
-            kernel.CloseHandle(handle)
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return "ended"
-    except PermissionError:  # the process exists; it is only not ours to signal
-        return "alive"
-    except OSError:
-        return "unknown"
-    try:  # a zombie has ended: a container's PID 1 may never reap the helpers it adopts
-        with open(f"/proc/{pid}/stat", encoding="ascii", errors="replace") as stat:
-            return "ended" if stat.read().rsplit(")", 1)[1].split()[0] == "Z" else "alive"
-    except (OSError, IndexError):
-        return "alive"
-
-
 def _alive(pid: int) -> bool:
     return _state(pid) == "alive"
 
@@ -368,42 +366,28 @@ def _proven_unused_pid(candidates=range(4_000_000, 4_000_040, 4)) -> int | None:
 
 
 def _end_all(pidfile: Path) -> None:
-    """Stop every process the stand-in started, by its exact id, and prove each one has ended."""
-    for pid in _pids(pidfile):
-        if _state(pid) != "ended":
+    """Ask every helper the stand-in started to leave, wait for each one to show that it has ended, and fail the test
+    for any that has not (#749; the shared `ask_wait_report`, #859). Nothing is ever stopped: a number read from a file
+    may belong to another program by now, so it is only looked at (`_state`, which says "ended" only on positive
+    evidence). A helper that has not left is reported with its number; it still ends by itself within its lifetime."""
+    pids, problems = [], []
+    if pidfile.exists():
+        for row in pidfile.read_text(encoding="utf-8").split():
             try:
-                os.kill(pid, signal.SIGTERM)  # TerminateProcess on Windows
-            except ProcessLookupError:  # it ended between the check and the kill: nothing is left to stop
-                pass
-            except OSError as exc:
-                # Windows says the same thing as WinError 87 (no such process id), or WinError 5 (access denied)
-                # while a handle to the ended process is still open. Accept that only when the process is now
-                # positively ended; anything else, or a process still running or not inspectable, fails.
-                if getattr(exc, "winerror", None) not in (5, 87) or _state(pid) != "ended":
-                    raise
-        deadline = time.monotonic() + 10.0
-        while _state(pid) != "ended" and time.monotonic() < deadline:
-            time.sleep(0.05)
-        assert _state(pid) == "ended", f"process {pid} started by the test is still running or cannot be inspected"
+                pids.append(int(row))
+            except ValueError:
+                problems.append(f"a row of the process number file cannot be read: {row!r}")
+    # The probe and the clock are looked up here, at call time, so a test can stand in for either of them.
+    ask_wait_report(
+        pids, pidfile.with_name(pidfile.name + ".leave"), problems=problems, look=lambda pid: _state(pid), clock=time
+    )
 
 
 def _fast_clock(monkeypatch):
-    """A clock that jumps, so the 10 second wait in _end_all does not take 10 seconds."""
+    """A clock that jumps, so the wait in _end_all does not take its full time."""
     ticks = iter(range(1000))
     clock = types.SimpleNamespace(monotonic=lambda: next(ticks), sleep=lambda seconds: None)
     monkeypatch.setattr(sys.modules[__name__], "time", clock)
-
-
-def _states(monkeypatch, first, then):
-    """_state says `first` once (the check before the kill), then `then`, which may be a name or the real probe."""
-    real, seen = _state, []
-
-    def state(pid):
-        seen.append(pid)
-        return first if len(seen) == 1 else (real(pid) if then is None else then)
-
-    monkeypatch.setattr(sys.modules[__name__], "_state", state)
-    return seen
 
 
 def _kill_raises(monkeypatch, error):
@@ -411,73 +395,6 @@ def _kill_raises(monkeypatch, error):
         raise error
 
     monkeypatch.setattr(os, "kill", kill)
-
-
-@pytest.mark.parametrize("handle", ["open", "closed"])
-def test_end_all_treats_a_process_that_ended_before_the_kill_as_stopped(tmp_path, monkeypatch, handle):
-    # The race: the process is alive when checked and gone when killed. Windows reports that as access denied while a
-    # handle to the ended process is still open, and as "parameter is incorrect" once none is; Linux as no such process.
-    child = subprocess.Popen([sys.executable, "-c", "pass"])
-    child.wait()
-    pidfile = tmp_path / "pids"
-    pidfile.write_text(str(child.pid), encoding="utf-8")
-    if handle == "closed":
-        del child
-        gc.collect()
-    seen = _states(monkeypatch, "alive", None)
-
-    _end_all(pidfile)  # must not raise
-
-    assert len(seen) >= 3  # the check said "alive" once, then the wait loop and the final check ran
-
-
-def test_end_all_still_fails_for_a_process_that_is_really_still_running(tmp_path, monkeypatch):
-    pidfile = tmp_path / "pids"
-    pidfile.write_text("4242", encoding="utf-8")
-    _states(monkeypatch, "alive", "alive")
-    _kill_raises(monkeypatch, ProcessLookupError())  # the kill finds nothing, yet the process is reported alive
-    _fast_clock(monkeypatch)
-
-    with pytest.raises(AssertionError, match="still running"):
-        _end_all(pidfile)
-
-
-@pytest.mark.parametrize("kill", ["denied", "works"])
-def test_end_all_never_takes_a_process_it_cannot_inspect_for_stopped(tmp_path, monkeypatch, kill):
-    # The probe is denied after the first look (WinError 5 on Windows). Whether the kill is refused too or goes through,
-    # "could not look" is not "gone": the clean-up must not return normally.
-    pidfile = tmp_path / "pids"
-    pidfile.write_text("4242", encoding="utf-8")
-    _states(monkeypatch, "alive", "unknown")
-    if kill == "denied":
-        _kill_raises(monkeypatch, PermissionError(13, "Access is denied", None, 5))
-    else:
-        monkeypatch.setattr(os, "kill", lambda pid, sig: None)
-    _fast_clock(monkeypatch)
-
-    with pytest.raises(PermissionError if kill == "denied" else AssertionError):
-        _end_all(pidfile)
-
-
-def test_end_all_lets_an_unlisted_error_escape_even_when_the_process_is_confirmed_gone(tmp_path, monkeypatch):
-    pidfile = tmp_path / "pids"
-    pidfile.write_text("4242", encoding="utf-8")
-    _states(monkeypatch, "alive", "ended")
-    _kill_raises(monkeypatch, OSError(errno.EIO, "Input/output error"))  # neither "no such process" nor a listed code
-
-    with pytest.raises(OSError, match="Input/output error"):
-        _end_all(pidfile)
-
-
-@pytest.mark.skipif(os.name != "nt", reason="the access-denied and invalid-parameter codes are Windows errors")
-def test_end_all_does_not_swallow_a_windows_error_while_the_process_is_still_alive(tmp_path, monkeypatch):
-    pidfile = tmp_path / "pids"
-    pidfile.write_text("4242", encoding="utf-8")
-    _states(monkeypatch, "alive", "alive")
-    _kill_raises(monkeypatch, PermissionError(13, "Access is denied", None, 5))
-
-    with pytest.raises(PermissionError):
-        _end_all(pidfile)
 
 
 def test_the_probe_tells_running_and_ended_processes_apart():
@@ -627,6 +544,198 @@ def test_the_posix_probe_reads_a_permission_error_as_alive_and_any_other_error_a
     _kill_raises(monkeypatch, error)
 
     assert _state(1) == expected
+
+
+# --- #749: the clean-up asks the helpers to leave, waits, and reports; it never stops a process by its number ---------
+
+
+@pytest.fixture
+def no_stops(monkeypatch):
+    """Every call that could stop a process is recorded instead of made, for the whole test. `os.kill` with signal 0
+    only looks (the POSIX probe in `_state`) and goes through."""
+    stops: list = []
+    real_kill = os.kill
+
+    def kill(pid, sig):
+        if sig == 0:
+            return real_kill(pid, sig)
+        stops.append(("os.kill", pid, sig))
+
+    monkeypatch.setattr(os, "kill", kill)
+    if hasattr(os, "killpg"):
+        monkeypatch.setattr(os, "killpg", lambda group, sig: stops.append(("os.killpg", group, sig)))
+    if hasattr(signal, "pidfd_send_signal"):
+        monkeypatch.setattr(signal, "pidfd_send_signal", lambda fd, sig, *rest: stops.append(("pidfd", fd, sig)))
+    for name in ("terminate", "kill", "send_signal"):
+        monkeypatch.setattr(subprocess.Popen, name, lambda self, *rest, _name=name: stops.append((_name, self.pid)))
+    return stops
+
+
+def _leave_file(pidfile: Path) -> Path:
+    return pidfile.with_name(pidfile.name + ".leave")
+
+
+def _states_by_pid(monkeypatch, states: dict) -> list:
+    seen: list = []
+
+    def state(pid):
+        seen.append(pid)
+        return states[pid]
+
+    monkeypatch.setattr(sys.modules[__name__], "_state", state)
+    return seen
+
+
+def test_749_a_recorded_process_still_in_use_is_reported_and_never_stopped(tmp_path, monkeypatch, no_stops):
+    # The number in the file may belong to an unrelated program by now: the clean-up asks and waits, and a number that
+    # is still in use is reported, never stopped.
+    pidfile = tmp_path / "pids"
+    pidfile.write_text("4242\n", encoding="utf-8")
+    _states_by_pid(monkeypatch, {4242: "alive"})
+    _fast_clock(monkeypatch)
+
+    with pytest.raises(AssertionError, match=r"4242 .*has not left.*it was not stopped"):
+        _end_all(pidfile)
+
+    assert no_stops == []
+    assert _leave_file(pidfile).is_file()
+
+
+def test_749_only_the_processes_that_have_not_left_are_reported(tmp_path, monkeypatch, no_stops):
+    pidfile = tmp_path / "pids"
+    pidfile.write_text("1111\n2222\n", encoding="utf-8")
+    _states_by_pid(monkeypatch, {1111: "ended", 2222: "unknown"})  # "could not look" is never taken for ended
+    _fast_clock(monkeypatch)
+
+    with pytest.raises(AssertionError) as failed:
+        _end_all(pidfile)
+
+    assert "2222" in str(failed.value) and "1111" not in str(failed.value)
+    assert no_stops == []
+
+
+def test_749_a_leave_file_that_cannot_be_written_is_reported_after_the_wait(tmp_path, monkeypatch, no_stops):
+    pidfile = tmp_path / "pids"
+    pidfile.write_text("4242\n", encoding="utf-8")
+    seen = _states_by_pid(monkeypatch, {4242: "ended"})
+    real_write = Path.write_text
+
+    def refused(self, *args, **kwargs):
+        if self == _leave_file(pidfile):
+            raise PermissionError(13, "injected: the leave file cannot be written")
+        return real_write(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", refused)
+
+    with pytest.raises(AssertionError, match="could not be written"):
+        _end_all(pidfile)
+
+    assert 4242 in seen and no_stops == []  # it still waited for the helper
+
+
+def test_749_a_bad_row_in_the_number_file_is_reported_and_the_others_are_still_waited_for(
+    tmp_path, monkeypatch, no_stops
+):
+    pidfile = tmp_path / "pids"
+    pidfile.write_text("not-a-number\n4242\n", encoding="utf-8")
+    seen = _states_by_pid(monkeypatch, {4242: "ended"})
+
+    with pytest.raises(AssertionError, match="not-a-number"):
+        _end_all(pidfile)
+
+    assert 4242 in seen and no_stops == []
+
+
+@pytest.mark.parametrize("mode", ["survivor-default-null", "writing"])
+def test_749_a_real_helper_leaves_when_asked(model: Path, tmp_path: Path, no_stops, mode) -> None:
+    # A real helper started by the stand-in, which has ended: only the leave file can end the helper early here.
+    pidfile = tmp_path / "pids"
+    subprocess.run(_argv(model, mode, pidfile), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+    [pid] = _pids(pidfile)
+    assert _state(pid) == "alive"
+
+    _end_all(pidfile)
+
+    assert _state(pid) == "ended" and no_stops == []
+
+
+def _writer_argv(leave: Path) -> list[str]:
+    """The stand-in's writer helper, taken from MODEL itself, with the leave file as its argument."""
+    import ast
+
+    tree = ast.parse(MODEL)
+    values = {
+        node.targets[0].id: node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+    }
+    code = values["WRITER"].elts[2]
+    if isinstance(code, ast.Name):  # the code is kept in a constant of its own
+        code = values[code.id]
+    return [sys.executable, "-c", ast.literal_eval(code), str(leave)]
+
+
+def _full_pipe():
+    """A pipe whose reading side stays open and is never read, made so that a writer on it is stuck in a write.
+    Returns (read end, write end, a filler thread or None, how many bytes are waiting in it or None).
+
+    Windows: a pipe with a one-byte buffer, which the writer's own first line fills. (A large blocked write from
+    this process would not do: Windows lets only one synchronous operation at a time use a pipe end, so every other
+    handle to it, even the child's start-up, would wait behind that write.) POSIX: one large write from a side thread
+    fills the pipe and blocks there; it ends when the reading side is closed."""
+    if os.name == "nt":
+        import _winapi
+        import msvcrt
+
+        read_handle, write_handle = _winapi.CreatePipe(None, 1)
+        return (
+            msvcrt.open_osfhandle(read_handle, 0),
+            msvcrt.open_osfhandle(write_handle, 0),
+            None,
+            lambda: _winapi.PeekNamedPipe(read_handle)[0],
+        )
+    read_end, write_end = os.pipe()
+
+    def fill() -> None:  # more than any pipe holds: this write blocks with the pipe full until the reader closes
+        with contextlib.suppress(OSError):
+            os.write(write_end, b"x" * (1 << 20))
+
+    filler = threading.Thread(target=fill, daemon=True)
+    filler.start()
+    time.sleep(0.5)
+    return read_end, write_end, filler, None
+
+
+def test_749_a_writer_stuck_on_a_full_pipe_still_leaves_when_asked(tmp_path: Path) -> None:
+    # Condition 1 of the maintainers' read: a writer whose output pipe is full (the reading side is open, nobody reads)
+    # is stuck in a write. It must still see the leave file and end within the clean-up's wait.
+    leave = tmp_path / "leave"
+    read_end, write_end, filler, waiting = _full_pipe()
+    writer = subprocess.Popen(
+        _writer_argv(leave), stdin=subprocess.DEVNULL, stdout=write_end, stderr=subprocess.DEVNULL
+    )
+    try:
+        time.sleep(2.0)  # the writer has started; unblocked it would have written about seven lines by now
+        assert writer.poll() is None
+        if waiting is not None:  # Windows: the pipe holds no more than the first line, so the writer is stuck
+            assert waiting() < 20, f"the writer is not stuck: {waiting()} bytes are waiting in the pipe"
+        leave.write_text("leave\n", encoding="utf-8")
+        deadline = time.monotonic() + LEAVE_WAIT
+
+        def ended() -> bool:  # Windows: the look-only probe; POSIX: our own child is collected
+            return _state(writer.pid) == "ended" if os.name == "nt" else writer.poll() is not None
+
+        while not ended() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert ended(), "the writer stuck on a full pipe did not leave when asked"
+    finally:
+        if writer.poll() is None:
+            writer.kill()  # the test's own process object: allowed (#749's rule), and only after a failure
+        writer.wait(timeout=30)
+        os.close(read_end)
+        os.close(write_end)
+        if filler is not None:
+            filler.join(timeout=10)
 
 
 class _Attempt(NamedTuple):
@@ -937,10 +1046,16 @@ STALL = 0.5  # a separate process that went this long without ticking shows the 
 
 # It writes the time every 50 ms, from a process of its own, so nothing the wrapper does in the test's process
 # (a wait, a wait that holds the GIL) can stop it. Both sides read time.monotonic(), which is one system-wide clock.
+#
+# A test can stop it on purpose: while the file "<ticks file>.pause" exists, it does not tick. Plain file checks work
+# the same on Windows, Linux and macOS; suspending a process needs a different call on each of them.
 _TICKER = textwrap.dedent("""
-    import sys, time
+    import os, sys, time
+    pause = sys.argv[1] + ".pause"
     with open(sys.argv[1], "w") as out:
         while True:
+            while os.path.exists(pause):
+                time.sleep(0.01)
             out.write(repr(time.monotonic()) + chr(10))
             out.flush()
             time.sleep(0.05)
@@ -981,6 +1096,13 @@ class _Ticker:
         self._proc.kill()
         self._proc.wait(10.0)
 
+    def pause(self) -> None:
+        """Stop the ticks on purpose, until resume()."""
+        Path(str(self.path) + ".pause").touch()
+
+    def resume(self) -> None:
+        Path(str(self.path) + ".pause").unlink(missing_ok=True)
+
     def times(self) -> list[float]:
         lines = self.path.read_text().split("\n")[:-1] if self.path.exists() else []  # the last line may be partial
         return [float(line) for line in lines]
@@ -1010,6 +1132,22 @@ class _Ticker:
         return False
 
 
+def _read_late_record(path: Path) -> tuple[float, float]:
+    """When the late helper began and finished writing its line (the stand-in's monotonic clock)."""
+    began, finished = path.read_text().split()
+    return float(began), float(finished)
+
+
+def _skip_unless_the_grace_was_exercised(since: float | None, began_writing: float) -> None:
+    """A kept line shows the grace works only if the helper began writing it after the wrapper saw the exit. A helper
+    that was run before the OS reported the model's exit wrote while no grace was running, so even a grace of zero
+    would have kept the line: that is no verdict, not a pass."""
+    if since is None:
+        pytest.skip("the wrapper never saw the exit: the grace was not exercised, no verdict")
+    if began_writing < since:
+        pytest.skip("the helper wrote before the wrapper saw the exit: the grace was not exercised, no verdict")
+
+
 def test_output_still_arriving_after_the_model_exits_is_kept(model: Path, tmp_path: Path, output_waits) -> None:
     """Whether the helper really wrote within the grace is established, not assumed: the helper records when it
     wrote, on the same clock as the wrapper's grace. A missing line is no verdict on the wrapper in two cases only:
@@ -1023,14 +1161,21 @@ def test_output_still_arriving_after_the_model_exits_is_kept(model: Path, tmp_pa
         timed_out, box = _read_lines(model, "late-tail", pidfile, settle=wrote)
         assert not timed_out
         if any('"late"' in line for line in box["result"]):
+            (grace,) = output_waits.graces
+            _skip_unless_the_grace_was_exercised(grace._since, _read_late_record(wrote)[0])
             return
         # A ticker stalled right up to the reader's end shows it only by ticking again: do not stop it before that.
         ticker.wait_for_tick_after(box["done_at"])
     assert wrote.exists(), "the helper never wrote its line"
     (grace,) = output_waits.graces
     assert grace._since is not None, "the grace never started"
-    delay = float(wrote.read_text()) - grace._since
-    silent = _longest_silence(ticker.times(), grace._since, box["done_at"])
+    _judge_a_missing_line(grace._since, box["done_at"], _read_late_record(wrote)[1], ticker.times())
+
+
+def _judge_a_missing_line(since: float, reader_ended: float, finished_writing: float, ticks: list[float]) -> None:
+    """The verdict for a late line the reader did not return: a skip (no verdict on the wrapper) or a failure."""
+    delay = finished_writing - since
+    silent = _longest_silence(ticks, since, reader_ended)
     if delay > LATE_WINDOW:
         pytest.skip(f"the helper wrote {delay:.2f} s after the wrapper saw the exit: no verdict on the wrapper")
     if silent > STALL:
