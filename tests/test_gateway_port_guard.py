@@ -24,7 +24,7 @@ from xml.etree import ElementTree
 import experiment_record
 import gateway_port_guard as guard
 import pytest
-from process_test_helpers import ask_wait_report_for_pid_file
+from process_test_helpers import ask_wait_report_for_pid_file, read_pid_file
 
 pytest_plugins = ["pytester"]
 
@@ -2288,9 +2288,13 @@ def test_a_listener_handed_to_a_running_helper_is_not_the_senders_leftover(proje
 
 # -- round 13: a listener is the test's only if it was born during that test, from that test ---------------------------
 
-LISTENER_SOURCE = (
+LISTENER_SOURCE = (  # #859: like LISTENER above, it writes its whole number and leaves when asked, or after 120 s
     "import os, socket, sys, time; s = socket.socket(); s.bind(('127.0.0.1', int(sys.argv[1]))); s.listen(1); "
-    "open(sys.argv[2], 'w').write(str(os.getpid())); time.sleep(120)"
+    "open(sys.argv[2], 'w').write(str(os.getpid()) + '\\n')\n"
+    "for _ in range(1200):\n"
+    "    if os.path.exists(sys.argv[2] + '.leave'):\n"
+    "        break\n"
+    "    time.sleep(0.1)\n"
 )
 LAUNCHER_SOURCE = (
     "import subprocess, sys; subprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2], sys.argv[3]])"
@@ -2310,6 +2314,25 @@ def _listener_env(project, monkeypatch):
     monkeypatch.setenv("P1_ADDRESSES", json.dumps([["127.0.0.1", port]]))
     monkeypatch.setenv("P1_REAL_PROBE", "1")
     return port, pid_file
+
+
+def test_the_round_13_listener_writes_its_whole_number_and_leaves_when_asked(tmp_path):
+    """Review round 2 (#859): its clean-up knows it only by the number in its file, so it must write that number with
+    its line ending and leave when asked. A number without its line ending is reported as unresolved at the end of the
+    wait, because the clean-up cannot tell whether the listener has left."""
+    pid_file = tmp_path / "listener.pid"
+    listener = subprocess.Popen([sys.executable, "-c", LISTENER_SOURCE, str(_free_port()), str(pid_file)])
+    try:
+        deadline = time.monotonic() + 30
+        while read_pid_file(pid_file) is None and listener.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert read_pid_file(pid_file) is not None  # on Windows a virtual environment's python.exe may start a child
+        _stop_listener(pid_file)
+        assert listener.wait(timeout=30) == 0
+    finally:
+        if listener.poll() is None:
+            listener.kill()  # this test's own process object, which the rule allows, and only after a failure
+            listener.wait(timeout=30)
 
 
 EARLIER_UNGUARDED_TESTS = (

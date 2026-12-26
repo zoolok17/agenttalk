@@ -121,6 +121,26 @@ def test_a_number_file_that_holds_something_else_is_reported(tmp_path, stops_by_
     assert stops_by_number == []
 
 
+@pytest.mark.parametrize("text", ["4242", "not-a-pid"], ids=["digits", "not-a-number"])
+def test_a_number_file_still_incomplete_at_the_end_of_the_wait_is_reported(tmp_path, stops_by_number, text):  # noqa: F811
+    # Review round 2: a helper can stall while it writes its number, so a row still without its line ending at the end
+    # of the wait is no proof that it never started. It is reported with the test, the file and its length; no number
+    # is taken from it, and no process is looked at or stopped.
+    pid_file, leave = tmp_path / "pid", tmp_path / "leave"
+    pid_file.write_text(text, encoding="utf-8")
+    looked = []
+
+    with pytest.raises(AssertionError) as failed:
+        helpers.ask_wait_report_for_pid_file(
+            pid_file, leave, look=lambda pid: looked.append(pid) or "ended", clock=_fast_clock()
+        )
+
+    said = str(failed.value)
+    assert "test_a_number_file_still_incomplete_at_the_end_of_the_wait_is_reported" in said
+    assert str(pid_file) in said and f"{len(text)} characters" in said and "not-a-pid" not in said
+    assert leave.is_file() and looked == [] and stops_by_number == []
+
+
 def test_the_leave_file_is_written_before_the_number_is_waited_for(tmp_path, stops_by_number):  # noqa: F811
     # A helper that starts late finds the leave file at its first look and leaves at once.
     pid_file, leave = tmp_path / "pid", tmp_path / "leave"

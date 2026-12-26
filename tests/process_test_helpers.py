@@ -132,8 +132,10 @@ def ask_wait_report_for_pid_file(
 ) -> None:
     """For a helper that writes its own number to `pid_file` once it runs. The leave file is written first, so a helper
     that starts late leaves at its first look. Then its number is waited for, read again while the file is empty or half
-    written, and then the helper itself (see `ask_wait_report`). No number by the end of the wait means the helper never
-    started: nothing is left to wait for. A complete row that is not a number is reported."""
+    written, and then the helper itself (see `ask_wait_report`). No file, or an empty one, by the end of the wait means
+    the helper never started: nothing is left to wait for. A complete row that is not a number is reported, and so is a
+    row still without its line ending: the helper may have started and stalled while writing it, so its exit is unknown.
+    That report names the test, the file and the length of the row, and no number is taken from it."""
     problems: list[str] = []
     _ask(leave_file, problems)
     deadline = clock.monotonic() + wait
@@ -145,4 +147,11 @@ def ask_wait_report_for_pid_file(
         text = Path(pid_file).read_text(encoding="utf-8")
         if text.endswith("\n") and text.strip():
             problems.append(f"the process number file {pid_file} holds {text.strip()!r}, not a process number")
+        elif text and not text.endswith("\n"):
+            test = os.environ.get("PYTEST_CURRENT_TEST", "this test").split(" ")[0]
+            problems.append(
+                f"in {test}, the process number file {pid_file} still holds an incomplete row ({len(text)} characters "
+                f"without a line ending) after {wait:.0f} s: its helper may have started, its exit is unknown, and no "
+                "number was taken from it"
+            )
     ask_wait_report([] if pid is None else [pid], None, problems=problems, wait=wait, look=look, clock=clock, what=what)
