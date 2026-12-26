@@ -8,3 +8,4 @@
   the work order stays in the queue and the supervisor shows the warning again on every pass; the other work orders
   are carried out as usual. If the warning keeps coming back, check which program holds the file and whether
   agenttalk may read it.
+  If another program prevents a work order from being claimed, agenttalk skips it for now and carries out the others.
