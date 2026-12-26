@@ -235,7 +235,7 @@ def test_paths_without_dotdot_keep_original_abspath_behavior(monkeypatch, name) 
         assert interpreter_path.launch_path(name, windows=False) == posixpath.abspath(name)
 
 
-@pytest.mark.parametrize("error", [errno.EPERM, errno.EACCES, errno.EOPNOTSUPP])
+@pytest.mark.parametrize("error", [errno.EPERM, errno.EACCES, errno.ENOSYS, errno.EOPNOTSUPP])
 def test_link_helper_skips_known_capability_errors(tmp_path, monkeypatch, error) -> None:
     def denied(*args, **kwargs):
         raise OSError(error, "link capability unavailable")
@@ -250,8 +250,9 @@ def test_link_helper_does_not_hide_other_errors(tmp_path, monkeypatch) -> None:
         raise FileNotFoundError(errno.ENOENT, "target setup error")
 
     monkeypatch.setattr(Path, "symlink_to", broken)
-    with pytest.raises(FileNotFoundError, match="target setup error"):
+    with pytest.raises((FileNotFoundError, pytest.skip.Exception)) as caught:
         _make_directory_link(tmp_path / "link", tmp_path / "target")
+    assert isinstance(caught.value, FileNotFoundError), caught.value
 
 
 def test_link_helper_skips_windows_missing_symlink_privilege(tmp_path, monkeypatch) -> None:

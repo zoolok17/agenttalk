@@ -1,1 +1,1 @@
-- **Interpreter paths** containing `..` after a linked folder now keep the path you gave on Linux and macOS, so the wrapper runs the Python it checked.
+- **A Python path with `..` now starts the Python that agenttalk checked (#500).** On Linux and macOS, an `AGENTTALK_PY` path with `..` after a linked folder could previously start a different Python or fail to start. Agenttalk now leaves `..` for the operating system to follow. Windows is unchanged, and no setup changes are needed.
