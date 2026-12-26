@@ -104,3 +104,12 @@ def test_the_printed_answer_command_says_who_answers_and_where_the_text_goes(tmp
     answer.write_text("March.", encoding="utf-8")
     assert _run(tmp_path, *hint.replace("<answer-file>", answer.as_posix()).split()) == 0
     assert [m.body.strip() for m in store.messages_for("lead")] == ["March."]
+
+
+def test_a_backup_with_nothing_to_leave_out_prints_no_such_line(tmp_path, capsys, monkeypatch):
+    for name in ("LOCALAPPDATA", "XDG_CONFIG_HOME"):  # where a backup goes by default: Windows, Linux
+        monkeypatch.setenv(name, str(tmp_path / "local"))
+    Store(tmp_path / "project").init(["lead", "beta"])
+    capsys.readouterr()
+    assert cli.main(["--root", str(tmp_path / "project"), "backup"]) == 0
+    assert "left out" not in capsys.readouterr().out

@@ -145,7 +145,8 @@ def test_the_command_says_how_many_were_left_out(tmp_path, monkeypatch, capsys, 
         if extra:
             assert json.loads(out)["secret_files_left_out"] == sign_ins
         else:
-            assert f"  left out:   {sign_ins} Codex sign-in and secret item(s); a linked folder is one\n" in out
+            line = f"  left out:   {sign_ins} Codex sign-in and secret item(s); a linked folder is one\n"
+            assert line in out if sign_ins else "left out" not in out  # nothing left out, no line (#1363)
 
 
 def verify(tmp_path, result):
