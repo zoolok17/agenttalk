@@ -14080,7 +14080,7 @@ def cmd_transcript(args: argparse.Namespace) -> int:
 def cmd_doctor(args: argparse.Namespace) -> int:
     """Health check: did the user wire everything up correctly?"""
     root = Path(args.root).resolve() if getattr(args, "root", None) else None
-    report = dr.run(root, settings_file=Path(args.settings_file) if args.settings_file is not None else None)
+    report = dr.run(root) if args.settings_file is None else dr.run(root, settings_file=Path(args.settings_file))
     if args.json:
         print(json.dumps(report.to_dict(), indent=2))
     else:
