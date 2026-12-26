@@ -3956,6 +3956,12 @@ def _git_write(root, argv: list[str], *, timeout: float = 30.0) -> tuple[int, st
             if not present and not absolute:
                 raise ValueError("missing relative worktree path")
             if present:
+                entry = _removal_target_entry(target)  # #790: the entry itself, never what it points to
+                if _entry_names_another_place(entry):
+                    return 1, "", (
+                        f"the worktree folder {pc.line(str(target))} is a link or junction, so it was not followed and "
+                        "nothing was removed; look at where it points, remove the link itself (not what it points "
+                        "to), then run the cleanup again")
                 rc, toplevel = _git(target, ["rev-parse", "--show-toplevel"])
                 toplevel = toplevel.strip()
                 if (
@@ -3986,6 +3992,16 @@ def _git_write(root, argv: list[str], *, timeout: float = 30.0) -> tuple[int, st
                 return 1, "", "could not look inside the worktree for a store or a link; the worktree was not removed"
             if hazard is not None:
                 return 1, "", _lane_checkout_hazard_text(hazard)
+            # #790: the checks above take time; just before Git runs, the folder must still be the one they read.
+            try:
+                again = _removal_target_entry(target)
+            except OSError:
+                again = None
+            if (again is None or _entry_names_another_place(again)
+                    or (again.st_dev, again.st_ino) != (entry.st_dev, entry.st_ino)):
+                return 1, "", (
+                    f"the worktree folder {pc.line(str(target))} changed while it was being checked (it was replaced, "
+                    "or it is now a link or junction); nothing was removed; run the cleanup again")
         # Git gets its own final untracked-file check; callers still submit only the narrow allowed shape.
         execution_argv = ["-c", "status.showUntrackedFiles=all", *argv[:3], str(target)]
     env = dict(os.environ)
@@ -6689,6 +6705,20 @@ def _lane_path_present(path: Path) -> bool:
     raise OSError(f"{path.name}: a link whose target is missing")
 
 
+def _removal_target_entry(path: Path):
+    """The removal target's own entry (a link is never followed). Kept apart as a seam for tests (#790)."""
+    return os.lstat(path)
+
+
+def _entry_names_another_place(info) -> bool:
+    """A symbolic link, or a Windows reparse point whose tag is a name surrogate (bit 0x20000000: junctions and
+    symbolic links). Other reparse points, such as a cloud-storage placeholder, are ordinary folders here (#790)."""
+    if stat.S_ISLNK(getattr(info, "st_mode", 0)):
+        return True
+    reparse = getattr(info, "st_file_attributes", 0) & 0x400  # FILE_ATTRIBUTE_REPARSE_POINT
+    return bool(reparse and getattr(info, "st_reparse_tag", 0) & 0x20000000)
+
+
 def _lane_entry_present(path: Path) -> bool:
     """True when the entry is there (a link counts, even one that points at nothing); False only when it is truly
     absent. Any other failure to look raises OSError. (`os.path.lexists` and `Path.exists` answer False for those.)"""
@@ -8273,6 +8303,8 @@ def _lane_deliver_cleanup(store, lane_id: str, pending: dict, cleanup_lane: dict
                 store, lane_id, pending, success=False,
                 error=err.strip() or f"git worktree remove rc={rc}",
             )
+            sys.stderr.write("agenttalk lane deliver: the lane is delivered, but its worktree cleanup is pending: "
+                             f"{err.strip()}.\n")
             return artifact, True, delivered_head
     except (lane_mod.LaneError, GitWriteError) as exc:
         _lane_checkpoint_cleanup(store, lane_id, pending, success=False, error=str(exc))
