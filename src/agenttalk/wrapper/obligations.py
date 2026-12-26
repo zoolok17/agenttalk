@@ -157,13 +157,6 @@ class LedgerUnreadable(GateError):
         self.files = files
 
 
-# #1351: the system refused a read of a record file (another program may hold it for a moment). Only ack and doctor
-# tell it apart ("busy, run it again"); elsewhere it is the LedgerUnreadable, with the words, it was in 0.109.0, so the
-# wrapper never waits for it as for a busy lock.
-class LedgerBusy(LedgerUnreadable):
-    """A read of a record file that the system refused (#1351)."""
-
-
 class LedgerContended(LedgerUnreadable):
     """#154: replay indexing timed out on store lock contention, not unreadability.
 
@@ -1770,8 +1763,8 @@ class DetectionCommitGate:
             return _new_ledger()
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
-        except PermissionError as exc:  # #1351: busy, not damaged (ack and doctor only)
-            raise LedgerBusy(f"obligation ledger unreadable: {type(exc).__name__}", files=ledger_file) from exc
+        # #1351: a read the system refused stays this very error, as in 0.109.0; only ack and doctor tell it apart
+        # (by its cause, a PermissionError) and call the file busy
         except (OSError, ValueError, json.JSONDecodeError) as exc:
             raise LedgerUnreadable(f"obligation ledger unreadable: {type(exc).__name__}", files=ledger_file) from exc
         try:
@@ -1786,8 +1779,6 @@ class DetectionCommitGate:
                 anchored = int(anchor.get("append_sequence", 0)), int(anchor.get("revision", 0))
                 if min(anchored) < 0:  # #1351: written only from the ledger's own counters, which are never negative
                     raise ValueError("negative counter")
-            except PermissionError as exc:
-                raise LedgerBusy("obligation epoch anchor unreadable", files=anchor_file) from exc
             # #1165, #1351: a value that is no number, or one far too big (1e999, Infinity), damages it too
             except (OSError, ValueError, TypeError, OverflowError) as exc:
                 raise LedgerUnreadable("obligation epoch anchor unreadable", files=anchor_file) from exc
@@ -9130,7 +9121,7 @@ class DetectionCommitGate:
                 result["reason"] = str(exc)
             result["ledger_error"] = str(exc)
             result["ledger_files"] = [_shown_path(self.store, path) for path in exc.files]
-            result["ledger_busy"] = isinstance(exc, LedgerBusy)
+            result["ledger_busy"] = isinstance(exc.__cause__, PermissionError)  # #1351: the system refused the read
             return result
         result["store_epoch"] = ledger["store_epoch"]
         result["append_sequence"] = ledger["append_sequence"]

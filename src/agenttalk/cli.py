@@ -13817,10 +13817,11 @@ def cmd_ack(args: argparse.Namespace) -> int:
         try:
             unread = store.close_thread(agent, rid, seen_msg_id=seen, reason="manual")
         except (OSError, ValueError, RuntimeError) as e:
-            from agenttalk.wrapper.obligations import LedgerBusy, LedgerContended, LedgerUnreadable, damaged_records
+            from agenttalk.wrapper.obligations import LedgerContended, LedgerUnreadable, damaged_records
 
             where = f"agenttalk ack: could not record the close of thread[{agent}:{pc.meta_text(rid)}]"
-            if isinstance(e, LedgerBusy):  # #1351: the system refused the read; it is free again soon
+            # #1351: the system refused the read (the error's cause); the file is free again soon
+            if isinstance(e, LedgerUnreadable) and isinstance(e.__cause__, PermissionError):
                 sys.stderr.write(f"{where}: {pc.line(damaged_records(store, e, busy=True))}; nothing was closed. "
                                  "Run the same command again.\n")
             elif isinstance(e, LedgerUnreadable) and not isinstance(e, LedgerContended):  # #1165: again never helps

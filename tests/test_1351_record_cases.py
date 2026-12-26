@@ -14,6 +14,7 @@ import pytest
 
 from agenttalk import cli
 from agenttalk.store import Store
+from agenttalk.wrapper.obligations import DetectionCommitGate
 from test_1165_answer_kinds import ANCHOR_FILE, LEDGER_FILE, RID, send, setup_bus
 
 
@@ -199,6 +200,7 @@ class _WaitedOnARefusedRead(BaseException):
 def _wrapped_start_with_a_lasting_refusal(tmp_path, monkeypatch, after: int) -> dict:
     """One wrapped start with a question to answer; from the ledger read after ``after`` good ones on, every read is
     refused and stays refused."""
+    import test_1258_held_file_table as held
     from test_1258_held_file_table import SEAT, Model, _paid, _start
     from test_usage_park_loop import T0, Clock
 
@@ -222,8 +224,24 @@ def _wrapped_start_with_a_lasting_refusal(tmp_path, monkeypatch, after: int) -> 
             raise PermissionError(13, "Access is denied")
         return real(self, *args, **kwargs)
 
+    # the exact texts a start shows: the error it stopped with and every block reason the gate wrote
+    texts, run_loop, block = [], held.loop.run_loop, DetectionCommitGate._block_retry_exhaustion
+
+    def noted_run_loop(*args, **kwargs):
+        try:
+            return run_loop(*args, **kwargs)
+        except Exception as exc:
+            texts.append(f"stopped: {type(exc).__name__}: {exc}")
+            raise
+
+    def noted_block(self, key, *, reason):
+        texts.append(f"blocked: {reason}")
+        return block(self, key, reason=reason)
+
     with monkeypatch.context() as patch:
         patch.setattr(Path, "read_text", read_text)
+        patch.setattr(held.loop, "run_loop", noted_run_loop)
+        patch.setattr(DetectionCommitGate, "_block_retry_exhaustion", noted_block)
         try:
             died = _start(store, model, clock, "run", polls=5)
         except _WaitedOnARefusedRead:
@@ -234,6 +252,7 @@ def _wrapped_start_with_a_lasting_refusal(tmp_path, monkeypatch, after: int) -> 
         "paid": _paid(store) - paid,
         "stored": len(store.valid_messages()) - stored,
         "refused_reads": min(len(refused), 201),
+        "texts": texts,
     }
 
 
@@ -267,12 +286,58 @@ RESULTS_0109 = {
     23: (None, 1, 1, 1, 0),
     24: (None, 1, 1, 1, 0),
 }
+# The exact texts those starts showed on 052c772b, word for word; a start not listed showed none.
+TEXTS_0109 = {
+    after: ["stopped: LedgerUnreadable: obligation ledger unreadable: PermissionError"]
+    for after in (2, 3, *range(9, 17))
+}
 
 
 @pytest.mark.parametrize("after", sorted(RESULTS_0109))
 def test_a_lasting_refused_read_in_a_wrapped_turn_gives_the_0_109_result(tmp_path, monkeypatch, after):
     result = _wrapped_start_with_a_lasting_refusal(tmp_path / "store", monkeypatch, after)
-    # a LedgerBusy is a LedgerUnreadable, so a start that stops with it stops as in 0.109.0
-    died = "LedgerUnreadable" if result["died"] == "LedgerBusy" else result["died"]
-    got = (died, result["turns"], result["paid"], result["stored"], result["refused_reads"])
+    got = (result["died"], result["turns"], result["paid"], result["stored"], result["refused_reads"])
     assert got == RESULTS_0109[after], (after, result)
+    assert result["texts"] == TEXTS_0109.get(after, []), (after, result)
+
+
+def _gate_with_a_refused_read(tmp_path, monkeypatch, held: str):
+    from test_owed_action_detection import _gate, _question, _record, _store
+
+    store = _store(tmp_path)
+    _question(store)
+    gate, record = _gate(store), _record(store)
+    admitted = gate.admit_or_finalize(record)
+    _refuse_reads_of(monkeypatch, gate.path if held == LEDGER_FILE else gate.epoch_anchor_path)
+    return gate, record, admitted
+
+
+# Measured on 052c772b (0.109.0). Every place that prints the error (its class name, its words or its repr) gets this
+# very error, so it prints what 0.109.0 printed.
+REFUSED_0109 = {
+    LEDGER_FILE: "LedgerUnreadable('obligation ledger unreadable: PermissionError')",
+    ANCHOR_FILE: "LedgerUnreadable('obligation epoch anchor unreadable')",
+}
+
+
+@pytest.mark.parametrize("held", [LEDGER_FILE, ANCHOR_FILE], ids=["ledger", "anchor"])
+def test_a_refused_read_raises_the_0_109_error_exactly(tmp_path, monkeypatch, held):
+    gate, _record, _admitted = _gate_with_a_refused_read(tmp_path, monkeypatch, held)
+    with pytest.raises(Exception) as caught:
+        gate._load()  # noqa: SLF001 - the one read every gate step goes through
+    assert repr(caught.value) == REFUSED_0109[held]
+    assert type(caught.value).__name__ == "LedgerUnreadable"
+
+
+def test_a_refused_read_during_a_failed_delivery_gives_the_0_109_block_text(tmp_path, monkeypatch):
+    # the reviewer's place: fail_delivery_or_block names the error's class in its block reason, which is written down
+    from agenttalk.wrapper.obligations import ResolverState
+
+    gate, record, admitted = _gate_with_a_refused_read(tmp_path, monkeypatch, LEDGER_FILE)
+    monkeypatch.setattr(gate, "resolve", lambda _record: gate._load())  # a replay whose read is refused
+    blocked = gate.fail_delivery_or_block(
+        record, admitted.key, reason="delivery failed", expected_revision=admitted.scoped_revision
+    )
+    text = "failed-delivery disposition unavailable: LedgerUnreadable"  # measured on 052c772b (0.109.0)
+    assert (blocked.state, blocked.reason) == (ResolverState.BLOCKED, text)
+    assert text in gate.proof_health_path.read_text(encoding="utf-8")
