@@ -2885,17 +2885,17 @@ def _rescinded_hint(what: str, by: str, opener) -> str:
         f"the withdrawal: `{pc.cmd('agenttalk reply --to-id {m} --file <message-file>', m=opener.id)}`."
     )
 
-
 def _validate_review_evidence(store, kind, meta, sender, recipient):
-    if kind == "review-result":
+    try:
+        gate_mod.validate_review_result_evidence(kind, meta)
+    except ValueError:
         from agenttalk import work_tags
         history = store.valid_messages()
         rid = work_tags.answer_request(meta, next((m for m in history if m.id == meta.get("in_reply_to")), None))
         if cancelled := th.cancelled_request(history, "review-request", recipient, sender, rid):
             raise store_mod.RescindedResponseRefused(f"request {pc.meta_text(rid)} was rescinded by "
-                f"{pc.meta_text(cancelled[1].sender)} at {pc.meta_text(cancelled[1].ts)}; nothing was published")
-    gate_mod.validate_review_result_evidence(kind, meta)
-
+            f"{pc.meta_text(cancelled[1].sender)} at {pc.meta_text(cancelled[1].ts)}; nothing was published") from None
+        raise
 
 def _review_request_hint() -> str:
     from agenttalk import work_tags

@@ -5,9 +5,72 @@ from agenttalk import printed_commands as pc
 from agenttalk.store import Store
 
 
+EVIDENCE = [
+    "--meta",
+    "status=approved",
+    "--meta",
+    "risk_class=quality",
+    "--meta",
+    "release_blocker=no",
+    "--meta",
+    "tests_referenced=tests",
+    "--meta",
+    "tests_executed=tests",
+    "--meta",
+    "residual_risk=minimal",
+    "--meta",
+    "evidence=tests",
+]
+
+
+def test_normal_approval_history_reads_match_base(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    store.init(["lead", "reviewer"])
+    store.set_role("lead", "lead")
+    request = store.send(
+        sender="lead", recipient="reviewer", kind="review-request", body="read", meta={"request_id": "rq-count"}
+    )
+    reads = []
+    original = Store.valid_messages
+
+    def counted(self, *args, **kwargs):
+        reads.append(1)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Store, "valid_messages", counted)
+    assert (
+        cli.main(
+            [
+                "--root",
+                str(tmp_path),
+                "reply",
+                "--from",
+                "reviewer",
+                "--to-id",
+                request.id,
+                "--kind",
+                "review-result",
+                *EVIDENCE,
+                "-m",
+                "approved",
+            ]
+        )
+        == 0
+    )
+    assert len(reads) == 3  # 1ebe97b4: the same public reply path reads history three times
+
+
 @pytest.mark.parametrize("command", ["reply", "send", "send-id"])
-@pytest.mark.parametrize("status", ["approved", "rejected", "needs-info"])
-def test_withdrawn_review_refuses_with_full_details(tmp_path, capsys, command, status):
+@pytest.mark.parametrize(
+    ("status", "extra"),
+    [
+        ("approved", []),
+        ("approved", EVIDENCE[2:]),
+        ("rejected", []),
+        ("needs-info", []),
+    ],
+)
+def test_withdrawn_review_refuses_with_full_details(tmp_path, capsys, command, status, extra):
     store = Store(tmp_path)
     store.init(["lead", "reviewer"])
     store.set_role("lead", "lead")
@@ -34,7 +97,18 @@ def test_withdrawn_review_refuses_with_full_details(tmp_path, capsys, command, s
         ]
     )
     result = cli.main(
-        ["--root", str(tmp_path), *target, "--kind", "review-result", "--meta", f"status={status}", "-m", "response"]
+        [
+            "--root",
+            str(tmp_path),
+            *target,
+            "--kind",
+            "review-result",
+            "--meta",
+            f"status={status}",
+            *extra,
+            "-m",
+            "response",
+        ]
     )
     error = capsys.readouterr().err
     assert result == 3
