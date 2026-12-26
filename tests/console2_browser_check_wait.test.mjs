@@ -11,6 +11,7 @@ import {
   startDevToolsSession, PER_REQUEST_CAP_MS, withNoAnswerLimit, NO_ANSWER_MARK, NO_ANSWER_EXIT,
   ISOLATION_SWITCHES, unexpectedTargets, classifyOpenPages, openPagesProblem, redactedOutput, makePrivateProfile,
   stopBrowser, sendBrowserClose, blankPageProblem, phoneStartProblem, finishCode, ISOLATION_EXIT, NO_PERMISSION_EXIT, ENDED_LINE, realBrowserRefusal, REAL_BROWSER_VAR,
+  waitForExtraPage, EXTRA_PAGE_URL,
 } from './console2_browser_check.mjs';
 
 const { test, run } = createRunner('console2 browser check: deadline/page-target waits');
@@ -644,6 +645,16 @@ test('withNoAnswerLimit: a step that never settles rejects with the marker; one 
   assert.equal(NO_ANSWER_EXIT, 86);
   assert.equal(await withNoAnswerLimit(Promise.resolve('up'), 1000, 'x', timers), 'up');
   await assert.rejects(withNoAnswerLimit(Promise.reject(new Error('boom')), 1000, 'x', timers), /boom/);
+});
+
+test('#1352: the extra page is waited for until the list shows its address, with a time limit', async () => {
+  const clock = fakeClock();
+  const opts = () => ({ deadline: makeDeadline(1000, clock), sleep: clock.sleep });
+  const lists = [[{ type: 'page', url: '' }], [{ type: 'page', url: EXTRA_PAGE_URL }]];
+  await waitForExtraPage(async () => lists.shift(), opts());
+  assert.equal(lists.length, 0);
+  await assert.rejects(waitForExtraPage(async () => [{ type: 'page', url: '' }], opts()),
+    (e) => !e.isolation && /extra page showing its address/.test(e.message));
 });
 
 run();
