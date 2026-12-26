@@ -5,8 +5,10 @@
     to a group. The refusal says who withdrew the request and when, and shows how to send the work as new work under a new
     request id.
   - The command also refuses when it cannot check, and names the file. When another program holds the file, run the same
-    command again once the file can be read. A damaged file may itself be the withdrawal: look into it, or ask the sender.
-    Only when the request was not withdrawn, set the file aside with `agenttalk prune --invalid` and run the command again.
+    command again once the file can be read. A damaged file may itself be a withdrawal, of this request or of another one:
+    `agenttalk prune --invalid --dry-run` lists all damaged files. If one is a withdrawal, leave the files and send work
+    that is still wanted as a new request. Only when none is, set them aside with `agenttalk prune --invalid` and run the
+    command again.
   - The notice about a failed message suggests `agenttalk dead-letter resolve` for a withdrawn request, with `--from`
     already filled in, and says why. When the withdrawal cannot be read, it says that it could not check.
   - A refusal of a repeated requeue no longer tells you to try an earlier copy that would be refused too. It shows the way
