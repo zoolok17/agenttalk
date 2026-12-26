@@ -234,6 +234,42 @@ def test_relative_dotdot_path_resolves_parent(monkeypatch) -> None:
         assert interpreter_path.launch_path("bin/../python", windows=False) == "/work/probe/python"
 
 
+def test_dotdot_preserves_the_following_directory_link(monkeypatch) -> None:
+    seen = []
+
+    def realpath(path):
+        seen.append(path)
+        return "/resolved"
+
+    with monkeypatch.context() as m:
+        m.setattr(interpreter_path.os, "path", posixpath)
+        m.setattr(posixpath, "realpath", realpath)
+        assert interpreter_path.launch_path("/venv/lib/../bin/python", windows=False) == "/resolved/bin/python"
+    assert seen == ["/venv/lib/.."]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="real virtual environment regression requires Linux")
+def test_linked_bin_after_dotdot_keeps_both_python_generations_in_the_venv(tmp_path) -> None:
+    import json
+
+    home = tmp_path / "venv"
+    try:
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(home)],
+                       check=True, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        pytest.skip(f"cannot create a real virtual environment: {exc}")
+    moved_bin = tmp_path / "moved-bin"
+    (home / "bin").rename(moved_bin)
+    _make_directory_link(home / "bin", moved_bin)
+    named = str(home / "lib") + "/../bin/python"
+    handed = interpreter_path.launch_path(named, windows=False)
+    code = ("import json, subprocess, sys; "
+            "child = subprocess.check_output([sys.executable, '-c', 'import sys; print(sys.prefix)'], text=True); "
+            "print(json.dumps([sys.prefix, child.strip()]))")
+    result = subprocess.run([handed, "-c", code], check=True, capture_output=True, text=True, timeout=30)
+    assert json.loads(result.stdout) == [str(home), str(home)]
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="real virtual environment regression requires Linux")
 def test_linked_parent_dotdot_keeps_both_python_generations_in_the_right_venv(tmp_path) -> None:
     import json
