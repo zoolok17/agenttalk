@@ -446,6 +446,33 @@ def _after_durable_write(written: bool, id_value: str | None = None,
     return id_value
 
 
+def _replacement_notice(store: Store, kind: str, meta: dict) -> str | None:
+    """The one not-cancelled sentence that task and broadcast print once a replacement task is stored (#1036).
+
+    Its command runs as printed from any folder: it names the store folder and the old request's own sender, the
+    only seat that may rescind it (a lead can replace another seat's request). The folder is quoted as the
+    dead-letter retry command quotes it, in single quotes that bash and PowerShell read alike; a folder outside
+    that set of characters, or a value that is not a plain word, becomes a placeholder with a note."""
+    from agenttalk import work_tags
+
+    rid = meta.get("supersedes")
+    if kind != "task" or not rid:
+        return None
+    try:
+        requester = work_tags._opener(store.valid_messages(), rid)[0].sender
+    except (TypeError, ValueError):
+        requester = None
+    root = str(store.root)
+    ready = not root.startswith("-") and re.fullmatch(r"[A-Za-z0-9_./:\\ -]+", root)
+    command = pc.cmd("agenttalk --root " + (shlex.quote(root) if ready else "<root>")
+                     + " rescind --from {requester} --to-request {r}", requester=requester, r=rid,
+                     lookup="the requester is the sender of the old request")
+    if not ready:
+        command += (f"  (not a ready command: <root> is "
+                    f"{pc.shown(root, pc.PATH_SHOWN_MAX_CHARACTERS, source='is the store folder this command used')})")
+    return f"Replacing a request does not cancel it. If the old work must stop, its requester should run `{command}`.\n"
+
+
 def _warn_missing_request_id(kind: str, meta: dict) -> None:
     """Soft stderr warning when a response carries no request_id.
 
@@ -635,28 +662,41 @@ def _replacement_notes(messages, agent):
             openers.setdefault(rid, []).append(message)
         target = message.meta.get("supersedes")
         if isinstance(target, str):
-            children.setdefault(target, []).append(message)
+            children.setdefault(target, set()).add(rid if isinstance(rid, str) else None)
     rows_by_recipient = {}
 
+    def dispatch(rid):
+        try:
+            return work_tags._opener(openers.get(rid, []), rid)
+        except (TypeError, ValueError):
+            return []
+
     def is_open(opener):
-        recipient = opener.recipient
-        if recipient not in rows_by_recipient:
-            rows_by_recipient[recipient] = {
+        recipient, rid = opener.recipient, opener.meta.get("request_id")
+        copies = openers.get(rid, [])
+        key = (recipient, rid if len(copies) > 1 else None)
+        if key not in rows_by_recipient:
+            view = ([m for m in messages if m not in copies or m.id == opener.id]
+                    if len(copies) > 1 else messages)
+            rows_by_recipient[key] = {
                 row.request_id: row for row in th.derive_threads(
-                    messages, agent=recipient, cursor="\uffff", closed_rids=set())
+                    view, agent=recipient, cursor="\uffff", closed_rids=set())
             }
-        row = rows_by_recipient[recipient].get(opener.meta.get("request_id"))
+        row = rows_by_recipient[key].get(rid)
         return row is not None and row.state in ("owed-inbound", "open-outbound")
 
     notes = {}
-    for rid, copies in openers.items():
-        if (rid not in children or len(copies) != 1
-                or agent not in (copies[0].sender, copies[0].recipient) or not is_open(copies[0])):
+    for rid in openers:
+        copies = dispatch(rid)
+        if not copies or rid not in children:
+            continue
+        visible = copies if agent == copies[0].sender else [m for m in copies if m.recipient == agent]
+        if not any(is_open(m) for m in visible):
             continue
         ancestor, ancestors = copies[0], {rid}
         while ancestor.meta.get("supersedes") is not None:
             parent = ancestor.meta["supersedes"]
-            if (not isinstance(parent, str) or parent in ancestors or len(openers.get(parent, [])) != 1
+            if (not isinstance(parent, str) or parent in ancestors or not dispatch(parent)
                     or len(children.get(parent, [])) != 1):
                 break
             try:
@@ -674,10 +714,11 @@ def _replacement_notes(messages, agent):
             successors = children[node]
             if len(successors) != 1:
                 break
-            next_opener = successors[0]
-            next_id = next_opener.meta.get("request_id")
-            if not isinstance(next_id, str) or next_id in seen or len(openers.get(next_id, [])) != 1:
+            next_id = next(iter(successors))
+            next_copies = dispatch(next_id) if isinstance(next_id, str) else []
+            if not next_copies or next_id in seen:
                 break
+            next_opener = next_copies[0]
             try:
                 work_tags.replacement_target(next_opener.meta, openers.get(node, []))
             except (TypeError, ValueError):
@@ -685,16 +726,18 @@ def _replacement_notes(messages, agent):
             node = next_id
             seen.add(node)
         else:
-            if node != rid and is_open(openers[node][0]):
-                end = openers[node][0]
+            ends = [m for m in dispatch(node) if is_open(m)]
+            if node != rid and ends:
+                end = next((m for m in ends if m.recipient == agent), ends[0])
+                recipients = pc.line(", ".join(sorted(m.recipient for m in ends)))
                 if copies[0].sender == agent:
-                    notes[rid] = (f"replaced by {pc.meta_text(node)} for {pc.line(end.recipient)} "
+                    notes[rid] = (f"replaced by {pc.meta_text(node)} for {recipients} "
                                   "(not cancelled; rescind it if the old work must stop)")
                 elif end.recipient == agent:
                     notes[rid] = (f"replaced by {pc.meta_text(node)} "
                                   "(not cancelled; ask the requester or answer the new request)")
                 else:
-                    notes[rid] = (f"replaced by {pc.meta_text(node)} for {pc.line(end.recipient)} "
+                    notes[rid] = (f"replaced by {pc.meta_text(node)} for {recipients} "
                                   "(not cancelled; ask the requester)")
     return notes
 
@@ -2157,9 +2200,10 @@ def cmd_threads(args: argparse.Namespace) -> int:
     cfg = store.load_config()
     agent = _resolve_self(args.agent, roster=cfg.get("agents") or [])
     messages = store.valid_messages()
+    closed_rids = _closed_rids(store, agent)
     all_rows = th.derive_threads(
         messages, agent=agent, cursor=store.cursor(agent),
-        closed_rids=_closed_rids(store, agent),
+        closed_rids=closed_rids,
         retired=set(store.retired_agents()),
     )
     cnts = th.counts(all_rows)
@@ -2187,7 +2231,11 @@ def cmd_threads(args: argparse.Namespace) -> int:
 
     summary = " ".join(f"{k}={v}" for k, v in cnts.items())
     print(f"threads for {agent}:  ({summary})")
-    if not shown:
+    replacement_notes = _replacement_notes(messages, agent)
+    visible_rids = {t.request_id for t in all_rows}
+    missing_notes = {rid: note for rid, note in replacement_notes.items()
+                     if rid not in closed_rids and rid not in visible_rids}
+    if not shown and not missing_notes:
         scope = "threads" if args.all else "actionable threads"
         print(f"  (no {scope})")
         return 0
@@ -2198,7 +2246,6 @@ def cmd_threads(args: argparse.Namespace) -> int:
         "closed": "closed       ",
         "closed-superseded": "SUPERSEDED   ",
     }
-    replacement_notes = _replacement_notes(messages, agent)
     for t in shown:
         age = _format_age(t.age_seconds) if t.age_seconds is not None else "?"
         flag = " (unread)" if t.unread else ""
@@ -2229,6 +2276,8 @@ def cmd_threads(args: argparse.Namespace) -> int:
             f"  [{label.get(t.state, t.state)}] {pc.meta_text(t.request_id):<16} "
             f"{t.opener_kind:<15} peer={pc.line(t.peer):<10} age={age:<8}{subj}{flag}{bcast}{extra}"
         )
+    for rid, note in missing_notes.items():
+        print(f"  {pc.meta_text(rid)}  {note}")
     return 0
 
 
@@ -3314,6 +3363,9 @@ def cmd_check(args: argparse.Namespace) -> int:
         else:
             shown_rid = rid if pc.is_plain(rid) else pc.shown(rid, source=pc.SUPPLIED_SOURCE)
             print(f"unknown     {shown_rid}")
+            note = _replacement_notes(messages, agent).get(rid)
+            if note:
+                print(f"  {note}")
             sys.stderr.write(
                 f"agenttalk check: no thread {rid!r} is visible to {agent} — "
                 f"check the id (`{pc.cmd('agenttalk threads --for {n} --all', n=agent)}`) and "
@@ -12051,11 +12103,7 @@ def cmd_task(args: argparse.Namespace) -> int:
         subject=args.subject or "",
         meta=meta,
     )
-    replacement_notice = (
-        f"Replacing a request does not cancel it. If the old work must stop, its requester should run "
-        f"rescind --to-request {pc.meta_text(meta['supersedes'])}.\n"
-        if meta.get("supersedes") else None
-    )
+    replacement_notice = _replacement_notice(store, "task", meta)
     minted_id = _after_durable_write(True, minted_id, force_notice, replacement_notice)
     _print_autogen_request_id("task", minted_id, quiet=args.quiet)
     if not args.quiet:
@@ -12372,6 +12420,7 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
     # recast) - it is deferred through `_after_durable_write`, below, once
     # the fan-out this notice describes has actually written at least one copy.
     force_notice = check_task_dispatch(args.kind, audience=recipients)
+    replacement_notice = _replacement_notice(store, args.kind, meta_base)
     # broadcast OWNS the correlation id: request_id and broadcast_id are
     # always the SAME value, so the id we print is exactly what recipients
     # echo with `reply --to-request`. Pop any user-supplied keys (a stale
@@ -12491,7 +12540,7 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
         # refused/failed fan-out (delivered empty) must not carry a freshly
         # minted id that reads as proof of an existing, resumable request.
         # Partial delivery keeps its id (it IS resumable with `--resume`).
-        manifest_id = _after_durable_write(bool(delivered), bid, force_notice)
+        manifest_id = _after_durable_write(bool(delivered), bid, force_notice, replacement_notice)
         if getattr(args, "json", False):
             print(json.dumps({"batch_id": manifest_id, "delivered": delivered,
                               "missed": missed}, indent=2))
@@ -12519,7 +12568,7 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
                 f"broadcast.\n"
             )
         return 5
-    bid = _after_durable_write(True, bid, force_notice)
+    bid = _after_durable_write(True, bid, force_notice, replacement_notice)
     if not args.quiet:
         print(
             f"(broadcast {bid} [{args.kind}] {sender} -> @{audience_label}: "
