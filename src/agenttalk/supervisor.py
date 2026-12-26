@@ -16491,6 +16491,24 @@ def resolve_interactive_activity_hook_target(store: Store, agent: str) -> str:
     )
 
 
+def _named_settings_link_reason(p: Path) -> str | None:
+    """Why a named settings file must not be written in place, or None (#1024). The installer writes exactly the
+    file named: a symbolic link or junction (followed, also when it dangles) or a file with a second name (a hard
+    link) would change another file too, which can be another project's settings."""
+    try:
+        info = os.lstat(p)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return f"cannot be checked for links ({exc.strerror or type(exc).__name__}); merge by hand"
+    link_tags = (getattr(stat, "IO_REPARSE_TAG_SYMLINK", None), getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None))
+    if stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) in link_tags:
+        return "a symbolic link; name the real file or merge by hand"
+    if info.st_nlink > 1:
+        return f"{info.st_nlink} names share it; merge by hand"
+    return None
+
+
 def install_activity_hook(store: Store, *, claude: bool = True,
                           codex: bool = False,
                           interactive_for: str | None = None,
@@ -16513,12 +16531,16 @@ def install_activity_hook(store: Store, *, claude: bool = True,
         p = Path(settings_file) if settings_file is not None else store.root / ".claude" / "settings.json"
         settings: object = {}
         unreadable = False
-        if p.exists():
+        # a named file is written only where it has one name: a link would change another file too (#1024)
+        linked = _named_settings_link_reason(p) if settings_file is not None else None
+        if linked is None and p.exists():
             try:
                 settings = json.loads(p.read_text(encoding="utf-8-sig"))
             except (ValueError, OSError):
                 unreadable = True
-        if unreadable:
+        if linked is not None:
+            out[str(p)] = dict.fromkeys(claude_events, f"skipped (linked file - {linked})")
+        elif unreadable:
             out[str(p)] = dict.fromkeys(
                 claude_events,
                 "skipped (unreadable - merge by hand)",

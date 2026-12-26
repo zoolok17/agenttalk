@@ -324,3 +324,118 @@ def test_control_default_doctor_hook_result_is_unchanged(tmp_path, capsys) -> No
     assert check["status"] == "warn"
     assert "neutral Claude activity heartbeat hook needs AGENTTALK_SELF" in check["details"]
     assert "AGENTTALK_SELF" in check["fix"] and "--interactive-for lead" in check["fix"]
+
+
+# ------------------------------------------------------------------ a linked target (review, P2)
+# The option writes exactly the file named. A file that has another name too (a hard link) or is a symbolic link
+# would change another file if it were written in place, so it is skipped and every name keeps its bytes.
+
+ORIGINAL_BYTES = b'{\n  "permissions": {"allow": []}\n}\n'
+
+
+def _symlink_or_skip(target: Path, link: Path) -> None:
+    try:
+        os.symlink(target, link)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(
+            f"this machine cannot make a symbolic link here ({exc.__class__.__name__}): Windows needs "
+            "Developer Mode or the symbolic-link privilege"
+        )
+
+
+def test_a_hard_linked_target_is_skipped_and_both_names_keep_their_bytes(tmp_path, capsys) -> None:
+    root = tmp_path / "project"
+    _team(root)
+    original = tmp_path / "shared" / "original.json"
+    original.parent.mkdir()
+    original.write_bytes(ORIGINAL_BYTES)
+    linked = tmp_path / "linked.json"
+    os.link(original, linked)
+
+    assert _install(root, "--settings-file", str(linked)) == 0
+
+    out = capsys.readouterr().out
+    assert f"skipped (linked file - 2 names share it; merge by hand): {linked} [PostToolUse]" in out
+    assert original.read_bytes() == ORIGINAL_BYTES and linked.read_bytes() == ORIGINAL_BYTES
+    assert not (root / ".claude" / "settings.json").exists()
+
+
+@pytest.mark.parametrize("target_exists", [True, False], ids=["to-a-file", "dangling"])
+def test_a_symbolic_link_target_is_skipped_and_its_target_is_untouched(tmp_path, capsys, target_exists) -> None:
+    root = tmp_path / "project"
+    _team(root)
+    original = tmp_path / "shared" / "original.json"
+    original.parent.mkdir()
+    if target_exists:
+        original.write_bytes(ORIGINAL_BYTES)
+    linked = tmp_path / "linked.json"
+    _symlink_or_skip(original, linked)
+
+    assert _install(root, "--settings-file", str(linked)) == 0
+
+    out = capsys.readouterr().out
+    assert (
+        f"skipped (linked file - a symbolic link; name the real file or merge by hand): {linked} [PostToolUse]" in out
+    )
+    assert os.path.islink(linked)
+    if target_exists:
+        assert original.read_bytes() == ORIGINAL_BYTES
+    else:
+        assert not original.exists()
+    assert not (root / ".claude" / "settings.json").exists()
+
+
+def test_a_single_name_target_is_still_merged(tmp_path) -> None:
+    # the control for the two tests above: an ordinary file with one name is merged as before
+    root = tmp_path / "project"
+    _team(root)
+    named = tmp_path / "named.json"
+    named.write_bytes(ORIGINAL_BYTES)
+
+    assert _install(root, "--settings-file", str(named)) == 0
+
+    merged = json.loads(named.read_text(encoding="utf-8"))
+    assert merged["permissions"] == {"allow": []} and set(MANAGED_EVENTS) <= set(merged["hooks"])
+
+
+def _fake_lstat_for(monkeypatch, path: Path, answer) -> None:
+    """``os.lstat`` answers ``answer`` (a result, or an error to raise) for ``path`` only; every other path is real."""
+    real = os.lstat
+
+    def lstat(candidate, *args, **kwargs):
+        if Path(candidate) == path:
+            if isinstance(answer, BaseException):
+                raise answer
+            return answer
+        return real(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", lstat)
+
+
+@pytest.mark.parametrize("kind", ["symbolic-link-mode", "windows-junction-tag", "unreadable-link-check"])
+def test_a_link_reported_by_the_system_is_skipped_on_every_machine(tmp_path, capsys, monkeypatch, kind) -> None:
+    # the symbolic-link tests above skip where links cannot be made; this one runs the same check on a faked answer
+    root = tmp_path / "project"
+    _team(root)
+    named = tmp_path / "named.json"
+    named.write_bytes(ORIGINAL_BYTES)
+    fields = (0, 0, 0, 1, 0, 0, len(ORIGINAL_BYTES), 0, 0, 0)
+    if kind == "symbolic-link-mode":
+        answer = os.stat_result((stat.S_IFLNK | 0o777, *fields[1:]))
+        expected = "skipped (linked file - a symbolic link; name the real file or merge by hand)"
+    elif kind == "windows-junction-tag":
+        if os.name != "nt":
+            pytest.skip("only Windows reports a reparse tag")
+        answer = os.stat_result(
+            (stat.S_IFREG | 0o666, *fields[1:]), {"st_reparse_tag": stat.IO_REPARSE_TAG_MOUNT_POINT}
+        )
+        expected = "skipped (linked file - a symbolic link; name the real file or merge by hand)"
+    else:
+        answer = PermissionError(13, "Access is denied")
+        expected = "skipped (linked file - cannot be checked for links (Access is denied); merge by hand)"
+    _fake_lstat_for(monkeypatch, named, answer)
+
+    assert _install(root, "--settings-file", str(named)) == 0
+
+    assert f"{expected}: {named} [PostToolUse]" in capsys.readouterr().out
+    assert named.read_bytes() == ORIGINAL_BYTES

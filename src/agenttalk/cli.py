@@ -22552,7 +22552,8 @@ def build_parser() -> argparse.ArgumentParser:
                       help="(--install-activity-hook) install ONLY the Codex hook.")
     psup.add_argument("--settings-file", metavar="PATH",
                       help="(--install-activity-hook) use this Claude settings file; relative to the current folder. "
-                           "It writes exactly the file you name; choosing your user-level settings file runs the hooks "
+                           "It writes exactly the file you name (a link, or a file with a second name, is skipped); "
+                           "choosing your user-level settings file runs the hooks "
                            "in every Claude project on this machine.")
     psup.add_argument("--interactive-for", dest="interactive_for",
                       help="(--install-activity-hook) install a Claude hook "

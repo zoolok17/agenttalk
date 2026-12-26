@@ -402,8 +402,9 @@ resumes the checkpoint. The `--codex` and `--codex-only` paths add only the
 heartbeat `PostToolUse` hook to `.codex/hooks.json`; wrapped Codex checkpoint
 integration is separate. To use another Claude file, the person setting up the team can add
 `--settings-file PATH`; a relative path starts at the current folder. It writes exactly the file you name; choosing your
-user-level settings file runs the hooks in every Claude project on this machine. The default is project-scoped and the
-installer preserves unrelated settings. The hooks use `AGENTTALK_SELF`, so supervised/manual
+user-level settings file runs the hooks in every Claude project on this machine. A named file that is a symbolic link,
+or that has a second name (a hard link), is skipped, because writing it would change another file too. The default is
+project-scoped and the installer preserves unrelated settings. The hooks use `AGENTTALK_SELF`, so supervised/manual
 agents launched with that environment act as themselves. Then set
 `"activity_hook": true` on a manual-listen agent's block to enable
 stuck-recovery.
