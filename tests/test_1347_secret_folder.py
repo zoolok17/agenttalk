@@ -4,7 +4,10 @@
 """
 
 import os
+import stat
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -88,3 +91,102 @@ def test_a_secret_folder_without_inner_links_is_left_out_as_before(tmp_path, lin
     result = recovery.create_backup(store, dest_root=tmp_path / "backups")
     assert _holding(result.destination) == [] and "config.json" in result.files
     assert "state/key-alias.json" not in result.files
+
+
+class _AsJunction:
+    """A folder link as Windows lists a junction: not a symbolic link, but a folder."""
+
+    def __init__(self, entry):
+        self.name, self.path = entry.name, entry.path
+
+    def __fspath__(self):
+        return self.path
+
+    def is_symlink(self):
+        return False
+
+    def is_dir(self, follow_symlinks=True):
+        return True
+
+    def is_file(self, follow_symlinks=True):
+        return False
+
+
+class _Listing(list):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _watch(monkeypatch, *junctions, limit=20.0):
+    """Fail a listing that goes on past ``limit`` seconds. Outside Windows, also show each folder link with one of
+    the names in ``junctions`` as a Windows junction (the stand-in)."""
+    scandir, lstat, end = os.scandir, os.lstat, time.monotonic() + limit
+    tag = 0xA0000003
+
+    def stands_in(path):
+        return os.name != "nt" and os.path.basename(path) in junctions and stat.S_ISLNK(lstat(path).st_mode)
+
+    def watched_scandir(path="."):
+        assert time.monotonic() < end, f"the backup did not end within {limit} s"
+        if isinstance(path, int):
+            return scandir(path)
+        with scandir(path) as entries:
+            found = list(entries)
+        return _Listing(_AsJunction(e) if e.is_symlink() and stands_in(e.path) else e for e in found)
+
+    def tagged_lstat(path, *args, **kwargs):
+        found = lstat(path, *args, **kwargs)
+        if isinstance(path, int) or kwargs or not stat.S_ISLNK(found.st_mode):
+            return found
+        if os.path.basename(path) not in junctions:
+            return found
+        fields = {name: getattr(found, name) for name in dir(found) if name.startswith("st_")}
+        fields["st_mode"] = stat.S_IFDIR | stat.S_IMODE(found.st_mode)  # a junction is not a symbolic link
+        return SimpleNamespace(**fields, st_reparse_tag=tag)
+
+    monkeypatch.setattr(os, "scandir", watched_scandir)
+    if os.name != "nt":
+        monkeypatch.setattr(recovery, "_JUNCTION_TAG", tag)
+        monkeypatch.setattr(os, "lstat", tagged_lstat)
+
+
+@pytest.mark.parametrize("case", ["two point back", "one points back", "empty target", "filled target",
+                                  "secret folder is itself a junction"])
+def test_a_junction_inside_a_secret_folder_stops_the_backup_and_the_backup_ends(tmp_path, monkeypatch, case):
+    store = _store(tmp_path / "project")
+    secrets = store.dir / "codex-home" / "alpha" / ".sandbox-secrets"
+    secrets.parent.mkdir(parents=True)
+    other = tmp_path / "other"
+    other.mkdir()
+    if case == "secret folder is itself a junction":
+        real = tmp_path / "elsewhere"
+        real.mkdir()
+        _dir_link(secrets, real)
+    else:
+        secrets.mkdir()
+    (secrets / "key.json").write_bytes(SECRET)
+    if case == "filled target":
+        (other / "token.json").write_bytes(SECRET)
+        os.link(other / "token.json", store.dir / "state" / "alias.json")
+    for name in ("j", "k") if case == "two point back" else ("j",):
+        _dir_link(secrets / name, secrets if "back" in case else other)
+    _watch(monkeypatch, "j", "k", ".sandbox-secrets")
+    _stops(store, tmp_path, str(secrets / "j")[:-1])
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows lets this test make no symbolic link to a folder")
+def test_a_junction_inside_a_symlinked_secret_folder_stops_the_backup(tmp_path, monkeypatch):
+    # The listing of the store does not go through a symbolic link, so only the walk of the secret folder sees this.
+    store = _store(tmp_path / "project")
+    secrets = store.dir / "codex-home" / "alpha" / ".sandbox-secrets"
+    secrets.parent.mkdir(parents=True)
+    real, other = tmp_path / "elsewhere", tmp_path / "other"
+    real.mkdir()
+    other.mkdir()
+    os.symlink(real, secrets, target_is_directory=True)
+    _dir_link(secrets / "inner", other)
+    _watch(monkeypatch, "inner")
+    _stops(store, tmp_path, str(secrets / "inner"))

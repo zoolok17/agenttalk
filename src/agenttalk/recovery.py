@@ -336,6 +336,9 @@ def _iter_files(root: Path, links: set[Path] | None = None):
                     # #1286: a Windows junction is followed; one whose target is gone (a disk not plugged in) or
                     # that loops is named, instead of looking like a store that kept changing.
                     if getattr(os.lstat(path), "st_reparse_tag", 0) == _JUNCTION_TAG:
+                        rel = path.relative_to(root)
+                        if len(rel.parts) > 3 and _is_codex_secret(rel):
+                            _unlisted(path)  # before any walk into it: two that point back would never end
                         links.add(path)
                         try:
                             os.stat(path)
