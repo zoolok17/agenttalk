@@ -79,6 +79,9 @@ def test_the_second_read_before_the_lock_is_not_made_any_more(tmp_path, monkeypa
     ({"assignee_model_vendor": "openai"}, "publisher-owned"),
     ({"work_cycle": "invalid"}, "work_cycle must be a positive decimal integer"),
     ({"supersedes": "other"}, "supersedes belongs on a replacement dispatch"),
+    # Two wrong fields: the first check in the old order still gives the refusal.
+    ({"assignee_model_vendor": "openai", "work_cycle": "invalid"}, "publisher-owned"),
+    ({"work_cycle": "invalid", "supersedes": "other"}, "work_cycle must be a positive decimal integer"),
 ])
 def test_invalid_metadata_is_refused_before_a_failing_history_read(
     tmp_path, monkeypatch, kind, callback, invalid, reason,
