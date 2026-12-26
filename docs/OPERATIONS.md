@@ -482,7 +482,42 @@ supervisor, the values named in "Switch the team's tool runtime".
    A gateway schema migration may deliberately make older code refuse the ledger:
    do not bypass that, edit version fields or restore an older spend balance.
 4. With everything still stopped, account for later cancellations, completed work
-   and charges. Keep the current spend ledger.
+   and charges. Keep the current spend ledger. If you restored an older copy, these commands
+   list every message file that only the newer copy from step 2 has. They look in all folders,
+   because agenttalk moves finished work out of `messages`:
+
+   ```powershell
+   $Newer = '<folder of the newer copy>'
+   $Number = '^\d{8}-\d{6}-\d{6}-\w{4}(?=\.)'
+   $Had = @{}
+   Get-ChildItem -LiteralPath "$Project/.agenttalk" -Recurse -File -Force |
+       ForEach-Object { if ($_.Name -match $Number) { $Had[$Matches[0]] = 1 } }
+   Get-ChildItem -LiteralPath $Newer -Recurse -File -Force |
+       Where-Object { $_.Name -match $Number -and -not $Had[$Matches[0]] } |
+       ForEach-Object FullName
+   ```
+
+   ```bash
+   Newer='<folder of the newer copy>'
+   numbers() { find "$1" -type f | sed -nE 's|.*/([0-9]{8}-[0-9]{6}-[0-9]{6}-[A-Za-z0-9]{4})\..*|\1|p' | sort -u; }
+   comm -13 <(numbers "$Project/.agenttalk") <(numbers "$Newer") |
+       while read -r n; do find "$Newer" -type f -name "$n.*"; done
+   ```
+
+   Read the listed files and note what to do, but **do it only after step 6**, with the old
+   version and before anything starts. Cancel again anything cancelled since then. Work finished
+   since then can show as open again; its sender withdraws it:
+
+   ```powershell
+   & $ToolPy -I -m agenttalk --root $Project rescind --from <sender> --to-request <number> -m "already done"
+   ```
+
+   ```bash
+   "$ToolPy" -I -m agenttalk --root "$Project" rescind --from <sender> --to-request <number> -m "already done"
+   ```
+
+   A request that somebody only closed with `ack` since then is not in the list, because `ack`
+   writes no message; it shows as open again too.
 5. Put the old setup back: set `$ToolPy` to the old Python (bash or zsh:
    `ToolPy='<runtime-root>/v<old-version>/bin/python'`), restore launchers,
    permission rules, skills and scheduled jobs (leave the jobs switched off). With
@@ -1447,7 +1482,8 @@ computer as it is until the owner says otherwise.
 - **Never run the team on both computers.** From step 2 on, nothing starts on the old one.
 - **Check the format of the new drive before you copy**: in PowerShell `Get-Volume`, on Linux
   `df -T <folder>`, on macOS Disk Utility. exFAT, the usual format of external USB drives, has no hard links (a second
-  name for one file), and agenttalk up to 0.109.0 cannot keep a team folder there: `init` and every send fail
+  name for one file), which agenttalk needs: do not keep a team folder there. `init`, changes to the team and the
+  start of an agent's wrapper fail, although a `send` can still work on a copied folder
   ([#1346](https://github.com/zoolok17/agenttalk/issues/1346)). exFAT also keeps no journal, so a power cut can
   damage files.
 - **Signed messages can rule out a move.** Settle that [before step 1](#before-step-1-can-this-team-move).
@@ -1511,7 +1547,7 @@ for yourself and tick:
 | ☐ | Launch files and variables | your shortcuts, scripts and shell profile; variables that start with `AGENTTALK_` |
 | ☐ | Scheduled jobs, the supervisor | command below |
 | ☐ | Paid gateway | `.agenttalk/gateway` exists, and `gateway status` |
-| ☐ | The agenttalk wheel file | `direct_url.json` in `agenttalk-*.dist-info`, under the runtime's `site-packages`, names it |
+| ☐ | The agenttalk wheel file | `direct_url.json` in `agenttalk-*.dist-info`, under the runtime's `site-packages`, names it and its SHA-256; check the file you take against that number |
 | ☐ | Programs and files in temporary folders | your temporary folder, and every path the handover notes name |
 
 The team does not need these to work, and the list leaves them out: the supervisor's wrapper logs, the turn journal
@@ -1789,7 +1825,8 @@ Choose the same path if you can. On Windows "same" includes the drive letter and
    `doctor`. Pick one old message in `transcript-old.md` and find it in `transcript-new.md`.
    For a signed team at the same path the `hmac` line of `doctor-new.txt` must say `enabled`; the transcript also lists
    messages that fail the check, so it does not prove this.
-6. Start **one** agent. Send it a message that asks for a reply, and wait for the answer. Then the next agent.
+6. Start **one** agent, by hand and not through the supervisor: the kill switch stays until step 7. Send it a
+   message that asks for a reply, and wait for the answer. Then the next agent.
 7. When every agent has answered, remove `supervisor.kill`. If the team uses the supervisor, then write its
    scripts again for this computer and, on Windows, choose its PowerShell; both refuse while the file exists. Do not edit the
    generated scripts.
