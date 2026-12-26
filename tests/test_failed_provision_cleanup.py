@@ -99,12 +99,14 @@ def test_printed_base_recovery_explains_unreferenced_commit(tmp_path, monkeypatc
     assert _real_git(repo, "rev-parse", "refs/tags/saved-tag").stdout.strip() == base
     listed = _printed_git(note, repo, "lane/retained", "branch --contains")
     assert listed.returncode == 0 and "saved-tag" not in listed.stdout, listed.stdout
+    assert "(HEAD detached" in listed.stdout, listed.stdout  # the detached line is still shown, so empty output fails
     assert all("(HEAD detached" in line for line in listed.stdout.splitlines()), listed.stdout
     _real_git(repo, "tag", "-d", "saved-tag")
     _real_git(repo, "update-ref", "refs/remotes/origin/saved", base)
     assert _real_git(repo, "rev-parse", "refs/remotes/origin/saved").stdout.strip() == base
     listed = _printed_git(note, repo, "lane/retained", "branch --contains")
     assert listed.returncode == 0 and "origin/saved" not in listed.stdout, listed.stdout
+    assert "(HEAD detached" in listed.stdout, listed.stdout  # the detached line is still shown, so empty output fails
     assert all("(HEAD detached" in line for line in listed.stdout.splitlines()), listed.stdout
 
 
