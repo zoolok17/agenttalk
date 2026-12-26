@@ -4065,6 +4065,30 @@ def test_install_activity_hook_repairs_managed_hook_types(
     assert settings.read_text(encoding="utf-8") == repaired
 
 
+@pytest.mark.parametrize("content", ["{broken", "[]"], ids=["not-json", "not-an-object"])
+@pytest.mark.parametrize(
+    ("flag", "name"),
+    [([], ".claude/settings.json"), (["--codex-only"], ".codex/hooks.json")],
+    ids=["claude", "codex"],
+)
+def test_install_activity_hook_fails_and_names_a_settings_file_it_cannot_read(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture,
+    flag: list[str],
+    name: str,
+    content: str,
+) -> None:
+    s = _team(tmp_path)
+    settings = s.root / name
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(content, encoding="utf-8")
+
+    assert _run(["supervise", "--install-activity-hook", *flag], tmp_path) == 1
+
+    assert f"repair {settings}, which cannot be read" in capsys.readouterr().err
+    assert settings.read_text(encoding="utf-8") == content
+
+
 def test_claude_hook_snippet_includes_all_managed_hooks() -> None:
     hooks = json.loads(sup.claude_hook_snippet())["hooks"]
 
