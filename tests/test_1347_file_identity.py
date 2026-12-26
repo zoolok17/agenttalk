@@ -51,7 +51,7 @@ def test_missing_identity_with_one_name_still_allows_a_safe_backup(tmp_path, mon
     monkeypatch.setattr(recovery, "_identity", lambda path: (None, 1, 0, 0) if Path(path) == auth else real(path))
     result = recovery.create_backup(store, dest_root=tmp_path / "backups")
     assert_safe(result, other)
-    assert result.secrets_left_out == 1
+    assert result.items_left_out == 1
 
 
 def test_constant_file_number_keeps_unrelated_restore_files(tmp_path, monkeypatch):
@@ -64,7 +64,7 @@ def test_constant_file_number_keeps_unrelated_restore_files(tmp_path, monkeypatc
     result = recovery.create_backup(store, dest_root=tmp_path / "backups")
     assert_safe(result, other)
     assert "state/second.json" not in result.files
-    assert result.secrets_left_out == 2
+    assert result.items_left_out == 2
 
 
 @pytest.mark.parametrize("difference", ["size", "date", "names"])
@@ -85,7 +85,7 @@ def test_same_number_with_different_details_is_a_distinct_file(tmp_path, monkeyp
     result = recovery.create_backup(store, dest_root=tmp_path / "backups")
     assert_safe(result, other)
     assert "state/second.json" not in result.files
-    assert result.secrets_left_out == 2
+    assert result.items_left_out == 2
 
 
 def test_a_secret_changed_since_first_look_is_checked_again(tmp_path, monkeypatch):
@@ -104,7 +104,7 @@ def test_a_secret_changed_since_first_look_is_checked_again(tmp_path, monkeypatc
     result = recovery.create_backup(store, dest_root=tmp_path / "backups")
     assert changed
     assert_safe(result, other)
-    assert result.secrets_left_out == 2
+    assert result.items_left_out == 2
 
 
 def test_changed_secret_does_not_hide_a_different_old_match(tmp_path, monkeypatch):
@@ -130,7 +130,7 @@ def test_changed_secret_does_not_hide_a_different_old_match(tmp_path, monkeypatc
     assert changed
     assert_safe(result, other)
     assert "state/needed-second.json" in result.files
-    assert result.secrets_left_out == 2
+    assert result.items_left_out == 2
 
 
 def test_unreadable_sign_in_stat_refuses_without_publishing(tmp_path, monkeypatch):
