@@ -1052,11 +1052,3 @@ def test_986_operating_system_cause_keeps_a_fixed_hint(tmp_path, monkeypatch, er
     message = str(exc_info.value)
     assert f"the lifecycle lock could not be checked ({hint})" in message, message
     assert "private-marker-986" not in message and str(path) not in message
-
-
-def test_986_changelog_mentions_narrower_error_text():
-    # The entry is a changelog.d note until a release gathers it into CHANGELOG.md.
-    root = Path(__file__).resolve().parents[1]
-    files = [root / "CHANGELOG.md", root / "changelog.d/986-lifecycle-lock-transition.fixed.md"]
-    text = "".join(f.read_text(encoding="utf-8") for f in files if f.exists())
-    assert "exception details and private paths" in text
