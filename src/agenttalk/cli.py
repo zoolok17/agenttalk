@@ -20246,8 +20246,8 @@ def cmd_dev_gate(args: argparse.Namespace) -> int:
 
 # --------------------------------------------------------------------- parser
 
-_TO_ADVICE = {  # #1324: the commands for which a group or one command for each receiver is not the way
-    "send": "For message, note, question, task or review-request, use a group "
+_TO_ADVICE = {  # #1324: commands where the general group or individual advice is wrong or incomplete
+    "send": "For message, note or question, use a group "
             "(agenttalk broadcast --to-group NAME) with the same --kind; otherwise run one command for each receiver.",
     "task": "To reach several agents, use a group (agenttalk broadcast --to-group NAME --kind task) "
             "or run one command for each receiver.",
@@ -20262,7 +20262,7 @@ _TO_ADVICE = {  # #1324: the commands for which a group or one command for each 
 
 class _OneReceiver(argparse.Action):
     """``--to`` names one receiver. A second one used to replace the first without a word (#1324): refuse it, with
-    ``advice`` where a group or one command for each receiver does not work for this command."""
+    ``advice`` where the general group or individual advice is wrong or incomplete for this command."""
 
     def __init__(self, *args, advice: str | None = None, **kwargs):
         super().__init__(*args, **kwargs)

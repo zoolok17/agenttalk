@@ -116,8 +116,7 @@ def test_follow_group_advice_preserves_kind_and_obligations(tmp_path, capsys, co
     for seat in ("bob", "carol"):
         store.write_health(seat, {"state": "running", "agenttalk_version": "0.88.0"})
     extra = ["--kind", kind] if command == "send" else []
-    err = _refused(tmp_path, capsys, command, "--from", "alice", *extra,
-                   "--to", "bob", "--to", "carol", "-m", "work")
+    err = _refused(tmp_path, capsys, command, "--from", "alice", *extra, "--to", "bob", "--to", "carol", "-m", "work")
     assert "with the same --kind" in err if command == "send" else "--kind task" in err
     match = re.search(r"agenttalk broadcast --to-group NAME(?: --kind task)?", err)
     assert match
@@ -128,18 +127,45 @@ def test_follow_group_advice_preserves_kind_and_obligations(tmp_path, capsys, co
     messages = store.valid_messages()
     assert sorted((m.recipient, m.kind) for m in messages) == [("bob", kind), ("carol", kind)]
     from agenttalk import threads
+
     for seat in ("bob", "carol"):
         rows = threads.derive_threads(messages, agent=seat, cursor="", retired=set())
         assert any(row.state == "owed-inbound" for row in rows)
 
 
-@pytest.mark.parametrize("kind", ["proposal", "review-result", "task-response", "wake", "end"])
+@pytest.mark.parametrize(
+    "kind", ["proposal", "review-result", "task-response", "wake", "end", "review-request", "task"]
+)
 @pytest.mark.parametrize("position", ["before", "after"])
-def test_non_broadcast_kinds_are_directed_to_individual_sends(kind, position, capsys):
+def test_other_send_kinds_are_directed_to_individual_sends(kind, position, capsys):
     args = ["send", "--kind", kind] if position == "before" else ["send"]
     suffix = [] if position == "before" else ["--kind", kind]
     with pytest.raises(SystemExit):
         cli.build_parser().parse_args([*args, "--to", "bob", "--to", "carol", *suffix])
     err = " ".join(capsys.readouterr().err.split())
     assert "one command for each receiver" in err
-    assert "message, note, question, task or review-request" in err
+    assert "For message, note or question, use a group" in err
+
+
+@pytest.mark.parametrize("position", ["before", "after"])
+def test_review_request_follows_individual_send_advice(tmp_path, capsys, position):
+    from agenttalk import threads
+
+    store = _team(tmp_path)
+    prefix = ["--kind", "review-request"] if position == "before" else []
+    suffix = [] if position == "before" else ["--kind", "review-request"]
+    err = _refused(
+        tmp_path, capsys, "send", "--from", "alice", *prefix, "--to", "bob", "--to", "carol", *suffix, "-m", "review"
+    )
+    assert "For message, note or question, use a group" in err
+    assert "otherwise run one command for each receiver" in err
+    assert store.valid_messages() == []
+    for seat in ("bob", "carol"):
+        argv = ["--root", str(tmp_path), "send", "--from", "alice", "--to", seat, "--kind", "review-request"]
+        assert cli.main([*argv, "-m", "review"]) == 0
+    messages = store.valid_messages()
+    assert sorted((m.recipient, m.kind) for m in messages) == [("bob", "review-request"), ("carol", "review-request")]
+    assert len({m.meta["request_id"] for m in messages}) == 2
+    for seat in ("bob", "carol"):
+        rows = threads.derive_threads(messages, agent=seat, cursor="", retired=set())
+        assert sum(row.state == "owed-inbound" for row in rows) == 1
