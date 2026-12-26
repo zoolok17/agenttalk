@@ -4853,8 +4853,8 @@ class Store:
                 history = self.valid_messages()
                 if kind == "task":
                     tagged_reask.refuse(self, cfg, sender, {recipient}, meta, history=history)
-                self._refuse_rescinded_task(history, msg, {f"{m.id}.json" for m in history},
-                                            requeued_from=_requeue_source[1])
+                self._refuse_rescinded_task(history, msg, {f"{m.id}.json" for m in history}, False,
+                                            _requeue_source[1])
             return msg
         # Resolve signing policy: explicit kwarg > "key file exists"
         # rule. Default (sign=None + no key file) = no signature.
@@ -5092,7 +5092,7 @@ class Store:
                         # #1102: a broadcast's first copy answers for its whole audience
                         work_tags.refuse_ambiguous(opener_history, [replace(msg, recipient=r) for r in audience])
                         self._refuse_rescinded_task(opener_history, msg, before, _broadcast_copy,
-                                                    requeued_from=_requeue_source and _requeue_source[1])
+                                                    _requeue_source and _requeue_source[1])
                     except (
                         tagged_reask.TaggedReaskRefused, work_tags.AmbiguousOpenersRefused, RescindedResponseRefused,
                     ) as refusal:

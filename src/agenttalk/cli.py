@@ -16349,12 +16349,12 @@ def _dead_letter_notifier(store, agent: str):
                     + (f"Reason: {pc.line(reason)}  " if reason else ""))
             if disposed:
                 body += "Inspect: " + pc.cmd("agenttalk dead-letter show --agent {a} --id {i}", a=ag, i=mid)
-            try:  # never advise a requeue that would be refused, e.g. of a withdrawn request (#1354)
+            try:  # a withdrawn request is closed, never requeued (#1354)
                 problem = _retry_problem(store, str(ag), str(mid)) if disposed else None
             except Exception:  # a failed check costs the advice, never the notice
                 problem = None
-            if problem:
-                body += (f"  It cannot be sent again as it is ({pc.line(problem)}). If it is no longer needed, "
+            if isinstance(problem, store_mod.RescindedResponseRefused):
+                body += (f"  It cannot be sent again as it is ({pc.line(str(problem))}). If it is no longer needed, "
                          "close it: "
                          + pc.cmd("agenttalk dead-letter resolve --agent {a} --id {i} --reason TEXT", a=ag, i=mid)
                          + ". Work that is still wanted goes out as new work under a new request id.")
@@ -18838,8 +18838,9 @@ def _requeue_send_args(orig: dict, dead_letter_id: str) -> tuple[dict, bool]:
     }, shape_ok
 
 
-def _retry_problem(store: Store, agent: str, copy_id: str) -> str | None:
-    """Why `dead-letter requeue` on this copy would stop before publishing, or None when it would get that far."""
+def _retry_problem(store: Store, agent: str, copy_id: str) -> str | Exception | None:
+    """Why `dead-letter requeue` on this copy would stop before publishing (the send's own refusal when its checks
+    refuse), or None when it would get that far."""
     raw = store.read_dead_letter_payload(agent, copy_id) if _is_listed_dead_letter(store, agent, copy_id) else None
     if raw is None:
         return "its stored message cannot be read"
@@ -18852,7 +18853,7 @@ def _retry_problem(store: Store, agent: str, copy_id: str) -> str | None:
     try:  # the real checks (roster, kind, vendor map against the audience, work metadata), without publishing
         store.send(**sendargs, _validate_only=True, _requeue_source=(agent, copy_id))
     except (ValueError, FileNotFoundError) as e:
-        return str(e)
+        return e
     return None
 
 
