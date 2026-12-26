@@ -1,6 +1,8 @@
 """A group review has one live obligation per delivered reviewer."""
 
+import itertools
 import json
+import shlex
 
 import pytest
 
@@ -194,3 +196,77 @@ def test_pending_group_question_names_no_one_waiting_on_the_sender(tmp_path, cap
     (row,) = [t for t in json.loads(run("threads", "--for", "alice", "--json"))["threads"]
               if t["request_id"] == "q-1349"]
     assert row["state"] == "open-outbound" and row["pending"] == ["bob", "carol"] and "waiting_on_sender" not in row
+
+
+def _group_review(tmp_path, capsys, *answers):
+    """A group review to bob, carol and dave; ``answers`` are (reviewer, status) in the order they arrive."""
+    store = Store(tmp_path)
+    store.init(["alice", "bob", "carol", "dave"])
+    store.set_role("alice", "lead")
+
+    def run(*argv, rc=0):
+        assert cli.main(["--root", str(tmp_path), *argv]) == rc
+        out, err = capsys.readouterr()
+        return out + err
+
+    run("roster", "set-group", "crew", "bob,carol,dave")
+    run("broadcast", "--from", "alice", "--to-group", "crew", "--kind", "review-request",
+        "--meta", "request_id=rv", "-m", "Please review", "--quiet")
+    for who, status in answers:
+        run("reply", "--from", who, "--to-request", "rv", "--kind", "review-result", "--meta", f"status={status}",
+            *(EVIDENCE if status == "approved" else []), "-m", status)
+    run("drain", "--for", "alice")
+    return store, run
+
+
+def _alice_row(run):
+    (row,) = [t for t in json.loads(run("sync", "--for", "alice", "--json"))["threads"] if t["request_id"] == "rv"] \
+        or [None]
+    return row
+
+
+@pytest.mark.parametrize("order", list(itertools.permutations(["bob", "carol", "dave"])), ids="-".join)
+@pytest.mark.parametrize("asking", ["bob", "carol", "dave", "bob,carol", "bob,dave", "carol,dave"])
+def test_printed_command_answers_the_reviewer_who_waited_longest(tmp_path, capsys, order, asking):
+    store, run = _group_review(
+        tmp_path, capsys, *((who, "needs-info" if who in asking.split(",") else "approved") for who in order))
+    left = [who for who in order if who in asking.split(",")]
+    while left:
+        row = _alice_row(run)
+        assert row["state"] == "owed-inbound" and row["waiting_on_sender"] == sorted(left), row
+        command = shlex.split(row["hint"], comments=True)
+        assert command[:3] == ["agenttalk", "reply", "--to-id"], row["hint"]
+        run(*command[1:], "--from", "alice", "-m", "Version 2")
+        sent = store.valid_messages()[-1]
+        assert (sent.sender, sent.recipient) == ("alice", left.pop(0)), row["hint"]
+    row = _alice_row(run)
+    assert row["state"] == "open-outbound" and "waiting_on_sender" not in row and "reply" not in row["hint"], row
+    assert row["pending"] == sorted(asking.split(","))  # each asked reviewer owes the review again
+
+
+def test_reply_by_request_id_goes_to_the_one_reviewer_who_waits(tmp_path, capsys):
+    store, run = _group_review(tmp_path, capsys, ("bob", "approved"), ("carol", "needs-info"), ("dave", "approved"))
+    run("reply", "--from", "alice", "--to-request", "rv", "-m", "Version 2")
+    assert store.valid_messages()[-1].recipient == "carol"
+
+
+def test_reply_by_request_id_still_asks_when_an_approver_wrote_again(tmp_path, capsys):
+    store, run = _group_review(tmp_path, capsys, ("bob", "approved"), ("carol", "needs-info"))
+    store.send(sender="bob", recipient="alice", body="one more thing", meta={"request_id": "rv"})
+    count = len(store.valid_messages())
+    text = run("reply", "--from", "alice", "--to-request", "rv", "-m", "Version 2", rc=2)
+    assert "from bob:" in text and "from carol:" in text and len(store.valid_messages()) == count, text
+
+
+@pytest.mark.parametrize("to, expected", [([], "carol"), (["--to", "carol"], "carol"), (["--to", "bob"], "bob")])
+def test_composing_goes_to_a_reviewer_who_waits(tmp_path, capsys, to, expected):
+    store, run = _group_review(tmp_path, capsys, ("carol", "needs-info"), ("bob", "needs-info"), ("dave", "approved"))
+    run("composing", "--from", "alice", "--to-request", "rv", "--quiet", *to)
+    assert (store.valid_messages()[-1].kind, store.valid_messages()[-1].recipient) == ("composing", expected)
+
+
+def test_withdrawn_review_names_no_one_waiting(tmp_path, capsys):
+    store, run = _group_review(tmp_path, capsys, ("carol", "needs-info"))
+    run("rescind", "--from", "alice", "--to-request", "rv", "-m", "stop", "--quiet")
+    line = next(x for x in run("threads", "--for", "alice", "--all").splitlines() if "rv" in x)
+    assert "waiting-on-you" not in line, line

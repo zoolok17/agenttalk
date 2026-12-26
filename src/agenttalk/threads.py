@@ -824,7 +824,7 @@ def _derive_broadcast(
         responded=sorted(responded),
         pending=pending,
         audience_retired=audience_retired,
-        waiting_on_sender=sorted(waiting) if agent == sender else [],
+        waiting_on_sender=sorted(waiting) if agent == sender and not state.startswith("closed") else [],
         rescind_msg_id=superseding.id if superseding else None,
         rescinded_by=superseding.sender if superseding else None,
         rescind_at=superseding.ts if superseding else None,
@@ -961,7 +961,9 @@ def waiting_answers(messages: list[Message], agent: str, request_id: str,
         return [t for t in derive_threads(history, agent=agent, cursor="\uffff", closed_rids=closed_rids)
                 if t.request_id == request_id]  # everything read
 
-    shown = {t.peer for t in rows(messages) if t.state == "owed-inbound"}
+    whole = rows(messages)
+    shown = {t.peer for t in whole if t.state == "owed-inbound"}
+    finished = {who for t in whole if t.waiting_on_sender for who in t.responded}  # their verdict asks nothing (#1349)
     found, wrote = {}, {}
     for other in sorted({m.sender for m in messages if m.recipient == agent and m.sender != agent
                          and (m.meta or {}).get("request_id") == request_id}):
@@ -974,7 +976,8 @@ def waiting_answers(messages: list[Message], agent: str, request_id: str,
             said = [m for m in pair if (m.meta or {}).get("request_id") == request_id
                     and m.kind not in CONTROL_KINDS and m.kind != "rescind"
                     and (request_id not in (closed_rids or {}) or (isinstance(boundary, str) and m.id > boundary))]
-            if said and said[-1].sender == other and any(m.sender == agent for m in said):
+            if (said and said[-1].sender == other and any(m.sender == agent for m in said)
+                    and not (other in finished and said[-1].kind == "review-result")):
                 wrote[other] = said[-1]
     return {**found, **wrote} if found else found
 
