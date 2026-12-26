@@ -156,3 +156,21 @@ def test_control_the_failed_message_notice_still_suggests_requeue(tmp_path, monk
     body = _notice(store, task)
     assert f"agenttalk dead-letter requeue --agent beta --id {task.id}" in body, body
     assert "dead-letter resolve" not in body, body
+
+
+def test_a_failed_withdrawal_check_keeps_the_notice_and_never_advises_requeue(tmp_path, monkeypatch):
+    """The check itself fails (a passing disk error): the notice still goes out, says it could not check, and gives an
+    inspection step, never the requeue command as if a retry were safe."""
+    store = _requeue_store(tmp_path, monkeypatch, False)
+    task, _ = _withdrawn_dead_letter(store)
+
+    def unreadable(*_args, **_kwargs):
+        raise OSError("the disk did not answer")
+
+    monkeypatch.setattr(cli, "_retry_problem", unreadable)
+    before = len(_files(store))
+    body = _notice(store, task)
+    assert len(_files(store)) == before + 1  # the notice, and nothing else
+    assert "dead-letter requeue" not in body, body
+    assert "could not be checked" in body and "the disk did not answer" in body, body
+    assert f"agenttalk dead-letter show --agent beta --id {task.id}" in body, body

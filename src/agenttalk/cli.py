@@ -16349,11 +16349,15 @@ def _dead_letter_notifier(store, agent: str):
                     + (f"Reason: {pc.line(reason)}  " if reason else ""))
             if disposed:
                 body += "Inspect: " + pc.cmd("agenttalk dead-letter show --agent {a} --id {i}", a=ag, i=mid)
+            unchecked = None
             try:  # a withdrawn request is closed, never requeued (#1354)
                 problem = _retry_problem(store, str(ag), str(mid)) if disposed else None
-            except Exception:  # a failed check costs the advice, never the notice
-                problem = None
-            if isinstance(problem, store_mod.RescindedResponseRefused):
+            except Exception as e:  # a failed check costs the advice, never the notice
+                problem, unchecked = None, e
+            if unchecked is not None:
+                body += (f"  Whether it can be sent again could not be checked ({pc.line(str(unchecked))}). "
+                         "Inspect it with the command above before you decide.")
+            elif isinstance(problem, store_mod.RescindedResponseRefused):
                 body += (f"  It cannot be sent again as it is ({pc.line(str(problem))}). If it is no longer needed, "
                          "close it: "
                          + pc.cmd("agenttalk dead-letter resolve --agent {a} --id {i} --reason TEXT", a=ag, i=mid)
