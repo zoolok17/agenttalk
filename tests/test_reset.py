@@ -295,13 +295,13 @@ def test_init_force_does_NOT_clear_messages(store_root: Path) -> None:
 def test_reset_help_tells_the_user_to_stop_the_agents_and_how_long_a_send_waits(
     capsys: pytest.CaptureFixture,
 ) -> None:
-    """While reset runs every send waits for the publication lock, and one that waits longer than 10 seconds fails:
-    the help says so. Argparse wraps lines to the terminal width, so collapse whitespace before checking."""
+    """While reset holds publication, a send waiting there fails after 10 seconds: the help says so.
+    Argparse wraps lines to the terminal width, so collapse whitespace before checking."""
     with pytest.raises(SystemExit):
         cli.main(["reset", "--help"])
     normalized = " ".join(capsys.readouterr().out.split())
     assert (
-        "Stop the agents first: while reset runs, every send waits, and one that waits longer than 10 seconds fails."
+        "Stop the agents first: while reset holds publication, a send waiting there fails after 10 seconds."
         in normalized
     )
 
