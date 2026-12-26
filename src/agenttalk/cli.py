@@ -2891,9 +2891,9 @@ def _validate_review_evidence(store, kind, meta, sender, recipient):
         from agenttalk import work_tags
         history = store.valid_messages()
         rid = work_tags.answer_request(meta, next((m for m in history if m.id == meta.get("in_reply_to")), None))
-        cancelled = th.cancelled_request(history, "review-request", recipient, sender, rid)
-        if cancelled:
-            raise store_mod.RescindedResponseRefused(f"request {pc.meta_text(rid)} was rescinded")
+        if cancelled := th.cancelled_request(history, "review-request", recipient, sender, rid):
+            raise store_mod.RescindedResponseRefused(f"request {pc.meta_text(rid)} was rescinded by "
+                f"{pc.meta_text(cancelled[1].sender)} at {pc.meta_text(cancelled[1].ts)}; nothing was published")
     gate_mod.validate_review_result_evidence(kind, meta)
 
 
