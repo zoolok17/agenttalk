@@ -3129,9 +3129,9 @@ def _failed_request_hint(store: Store, args: argparse.Namespace, sender: str) ->
         who = ("To close it" if closer == sender else f"Only {closer} can close it; ask {closer} to") + (
             " use this pattern; replace the placeholders safely")
     return (f"\nThis request, or a copy of it, lies among the failed messages (the dead letters). {who}:"
-            f"{''.join(commands)}\nSuch a command closes only the failed copy it names. If another copy of the request "
-            f"is still open, it stays open: {_cmd_here(args, 'agenttalk threads --for {a}', a=sender)}"
-            " shows it.") if commands else ""
+            f"{''.join(commands)}\nSuch a command closes only the failed copy it names. Another copy of the request "
+            f"may still be open: {_cmd_here(args, 'agenttalk threads --for {a}', a=sender)}"
+            " shows it, if its message file can be read.") if commands else ""
 
 
 def cmd_rescind(args: argparse.Namespace) -> int:
