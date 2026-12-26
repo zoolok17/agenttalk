@@ -1732,8 +1732,8 @@ lines with that path). Leave other teams' jobs alone.
    `agenttalk backup` holds only the folder `.agenttalk`: not your source code, Git data, Claude conversations or
    signing key. It is your safety net, not the move. It is written to agenttalk's recovery folder on the **old**
    computer, not to `$Move`; the command prints where. Keep it private: it holds every message and, for agents with
-   their own folder in `.agenttalk/codex-home`, their Codex conversations. It can also contain their Codex sign-ins
-   ([#1347](https://github.com/zoolok17/agenttalk/issues/1347)).
+   their own folder in `.agenttalk/codex-home`, their Codex conversations. When the old computer runs
+   0.109.0 or older, it can also contain their Codex sign-ins ([#1347](https://github.com/zoolok17/agenttalk/issues/1347)).
 
 ### 3. What you never copy
 
