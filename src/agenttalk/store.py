@@ -4756,14 +4756,15 @@ class Store:
             meta["authorized_liaisons"] = sorted(authorized)
         from agenttalk import work_tags
 
-        def read_before_lock():  # the file dates first, then the read: the lock rechecks against these
+        def read_before_lock(first=False):  # the file dates first, then the read: the lock rechecks against these
             prelock_names = (
                 {path.stem for path in self.messages_dir.iterdir() if path.suffix == ".json"}
                 if self.messages_dir.exists() else set()
             )
             prelock_fingerprints = self._message_file_fingerprints()
+            prelock = self.valid_messages() if first else None  # the read the work-tag check rests on: never retried
             try:
-                prelock = self.valid_messages()
+                prelock = self.valid_messages() if prelock is None else prelock
                 if _on_history is not None:
                     _on_history(prelock)
             except Exception:
@@ -4774,7 +4775,7 @@ class Store:
             return prelock_names, prelock_fingerprints, prelock
 
         # #1105: an answer reads once, before the work-tag check; a new request still reads after its epoch stamp
-        early = read_before_lock() if kind in work_tags.REPLIES and not _validate_only else None
+        early = read_before_lock(first=True) if kind in work_tags.REPLIES and not _validate_only else None
         meta = work_tags.normalize(self, sender, recipient, kind, meta, history=early[2] if early else None)
         if kind in work_tags.OPENERS:
             if _dispatch_vendors is None:
