@@ -7,4 +7,5 @@
   - A saved folder path holding a character that cannot be saved: `lane deliver` could stop with an unreadable
     encoding error. It now names the field to correct.
   - A record stored under one lane's name but holding another's: every lane command refuses it, so `lane status`
-    now shows only the warning and no next step.
+    now shows only the warning and no next step, and with `--json` it also gives the name the record is stored under
+    and why it is damaged (`record_key`, `identity_problem`).
