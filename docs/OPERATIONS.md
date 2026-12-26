@@ -1587,7 +1587,13 @@ Get-ChildItem $env:TEMP | Sort-Object LastWriteTime -Descending | Select-Object 
 ```
 
 ```bash
-crontab -l 2>/dev/null | grep -nF -e agenttalk -e "$Project" | cut -d: -f1
+if jobs=$(crontab -l); then
+  printf '%s\n' "$jobs" | grep -nF -e agenttalk -e "$Project" | cut -d: -f1
+  echo "cron: list read; the numbers above, if any, are its lines"
+else
+  echo "cron: NO LIST, see the message above"
+fi
+unset jobs
 grep -rlF -- "$Project" ~/.config/systemd/user ~/Library/LaunchAgents 2>/dev/null
 env | grep -o '^AGENTTALK_[A-Za-z0-9_]*'
 ls -lt "${TMPDIR:-/tmp}" | head -30
@@ -1595,8 +1601,10 @@ ls -lt "${TMPDIR:-/tmp}" | head -30
 
 Run these in a new shell of your own, not inside an agent. They show variable names only; read a value in the
 launch file. For cron they show only the numbers of the lines that name agenttalk or this project. Read those lines
-yourself with `crontab -e`; they can hold secrets, so do not paste them anywhere. A job belongs to this team if its
-action names this project's folder (`ThisProject`, the files `grep` names, the cron lines with that path). Leave
+yourself with `crontab -e`; they can hold secrets, so do not paste them anywhere. After `NO LIST` go on only if the
+message says that you have no crontab, or that this computer has no `crontab` command. Any other message means that
+a job may be hidden: a job that stays on can start the team on the old computer again. A job belongs to this team if
+its action names this project's folder (`ThisProject`, the files `grep` names, the cron lines with that path). Leave
 other teams' jobs alone.
 
 ### 2. Stop everything
