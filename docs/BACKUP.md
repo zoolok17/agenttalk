@@ -28,7 +28,9 @@ Prints the destination directory, the manifest path, and the manifest
 hash. `--json` emits a machine-readable equivalent (`project_id`,
 `destination`, `manifest_path`, `manifest_hash`, `file_count`,
 `total_bytes`, `hardlink_used`, `sequence_at_snapshot`, `fence_seconds`, `secret_files_left_out`).
-The `left out:` line, and `secret_files_left_out`, say how many Codex sign-in and secret files were not copied.
+The `left out:` line, and `secret_files_left_out`, count the Codex sign-in and secret items that were not copied:
+each file, each further name of such a file, and each linked `.sandbox-secrets` folder (one item, however many
+files it holds).
 
 The `mode:` line says how the files were made. Only the messages are linked; every other
 file is always copied (see below), so a usual store shows something like
@@ -50,13 +52,16 @@ not copied, not linked and not in the manifest:
 | `.credentials.json` | sign-ins to connected tool servers (MCP servers) |
 | `.sandbox-secrets/`, with everything in it | the secrets of the Windows sandbox |
 
-This also holds when one of them is a link, even a broken one. Every other file is still copied. **So a backup stays
-private:** it holds the full conversations of agents with their own Codex folder, and copies of the `skills`,
-`plugins` and `rules` folders that are only linked there.
+This also holds when one of them is a link, even a broken one, and for a second name (a hard link or a link) of
+the same file anywhere in the store. A **copy** is a file of its own and is not recognised. Every other file is
+still copied. **Other files can hold secrets too, so a backup stays private:** settings such as `config.toml`, the
+full conversations of agents with their own Codex folder, and copies of the `skills`, `plugins` and `rules` folders
+that are only linked there.
 
-A backup made by an older agenttalk can contain all three. Protect it like a password, or delete it.
+A backup made by an older agenttalk can contain all three. Protect it like a password, or delete it. If you restore
+one, remove them before anything starts ([Restore manually](OPERATIONS.md#restore-manually), step 3).
 
-After a restore:
+After restoring a new backup:
 
 - **Codex sign-in, with the supervisor:** you do nothing if you are signed in to Codex on this machine. At the
   agent's next start the supervisor makes `auth.json` again, as a link or a copy of the one in its own Codex folder
