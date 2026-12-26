@@ -14281,7 +14281,7 @@ def cmd_transcript(args: argparse.Namespace) -> int:
 def cmd_doctor(args: argparse.Namespace) -> int:
     """Health check: did the user wire everything up correctly?"""
     root = Path(args.root).resolve() if getattr(args, "root", None) else None
-    report = dr.run(root)
+    report = dr.run(root) if args.settings_file is None else dr.run(root, settings_file=Path(args.settings_file))
     if args.json:
         print(json.dumps(report.to_dict(), indent=2))
     else:
@@ -19416,6 +19416,10 @@ def cmd_supervise(args: argparse.Namespace) -> int:
         print("task action matches selected PowerShell host and checkout")
         return 0
     if args.install_activity_hook:
+        if args.settings_file is not None and args.codex_only:
+            sys.stderr.write("agenttalk supervise --install-activity-hook: --settings-file "
+                             "cannot be combined with --codex-only\n")
+            return 2
         interactive_for = getattr(args, "interactive_for", None)
         if interactive_for and (args.codex or args.codex_only):
             sys.stderr.write(
@@ -19436,12 +19440,14 @@ def cmd_supervise(args: argparse.Namespace) -> int:
             claude=True if interactive_for else not args.codex_only,
             codex=False if interactive_for else args.codex or args.codex_only,
             interactive_for=interactive_for,
+            settings_file=Path(args.settings_file) if args.settings_file is not None else None,
         )
         for path, event_statuses in res.items():
             for event, status in event_statuses.items():
                 print(f"  {status}: {path} [{event}]")
-        print("install-activity-hook: PROJECT config only (never global, never "
-              "clobbered); the per-hook results above are authoritative. "
+        scope = ("selected Claude settings file; unrelated settings preserved"
+                 if args.settings_file is not None else "PROJECT config only (never global, never clobbered)")
+        print(f"install-activity-hook: {scope}; the per-hook results above are authoritative. "
               "Now set activity_hook=true for the instrumented agents in "
               "supervisor.json to enable stuck-recovery.")
         return 0
@@ -22852,6 +22858,11 @@ def build_parser() -> argparse.ArgumentParser:
                       help="(--install-activity-hook) ALSO install the Codex hook.")
     psup.add_argument("--codex-only", dest="codex_only", action="store_true",
                       help="(--install-activity-hook) install ONLY the Codex hook.")
+    psup.add_argument("--settings-file", metavar="PATH",
+                      help="(--install-activity-hook) use this Claude settings file; relative to the current folder. "
+                           "It writes exactly the file you name (a link, or a file with a second name, is skipped); "
+                           "choosing your user-level settings file runs the hooks "
+                           "in every Claude project on this machine.")
     psup.add_argument("--interactive-for", dest="interactive_for",
                       help="(--install-activity-hook) install a Claude hook "
                            "bound to the operator-facing liaison identity.")
@@ -23067,6 +23078,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     pd.add_argument("--json", action="store_true",
                     help="Emit structured JSON instead of human-readable text.")
+    pd.add_argument("--settings-file", metavar="PATH",
+                    help="Check this Claude settings file for the activity hook; relative to the current folder.")
     pd.set_defaults(func=cmd_doctor)
 
     pgw = sub.add_parser(
