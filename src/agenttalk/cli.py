@@ -776,7 +776,7 @@ def cmd_init(args: argparse.Namespace) -> int:
     # each other. Refuse to create a nested store unless --force says the
     # nesting is deliberate. A store at the target itself keeps the
     # existing re-init behavior (idempotent without --force).
-    if not store.initialized() and not args.force:
+    if not store._init_config_exists() and not args.force:
         found = find_stores_upward(root.parent)
         if found:
             stores = "\n".join(f"    {p / '.agenttalk'}" for p in found)
@@ -789,7 +789,7 @@ def cmd_init(args: argparse.Namespace) -> int:
             return 2
     # store.init() validates the roster (safe names + uniqueness) and
     # raises ValueError on bad input; main() converts that to exit 2.
-    created = not store.initialized()
+    created = not store._init_config_exists()
     cfg = store.init(agents, force=args.force)
     print(f"agenttalk initialized at {store.dir}")
     print(f"  agents:     {', '.join(cfg['agents'])}")

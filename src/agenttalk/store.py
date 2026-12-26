@@ -1849,11 +1849,21 @@ class Store:
     def initialized(self) -> bool:
         return self.config_path.exists()
 
+    def _init_config_exists(self) -> bool:
+        try:
+            self.config_path.stat()
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+        except OSError as exc:
+            raise OSError(f"cannot inspect {exc.filename or self.config_path}; "
+                          "the system returned an error; nothing was changed; check rights first") from exc
+        return True
+
     def init(self, agents: list[str], *, force: bool = False) -> dict:
         # Initialization is also a supported new-project operation. Create only
         # its root before acquiring the writer marker; all state stays locked.
         validate_agent_roster(agents)
-        if not self.initialized() or force:
+        if not self._init_config_exists() or force:
             for agent in agents:
                 refuse_reserved_new_agent_name(agent)
         self.root.mkdir(parents=True, exist_ok=True)
@@ -1862,8 +1872,12 @@ class Store:
     @_acceptance_mutation
     def _initialize(self, agents: list[str], *, force: bool = False) -> dict:
         validate_agent_roster(agents)
-        if self.initialized() and not force:
-            return self.load_config()
+        if self._init_config_exists() and not force:
+            try:
+                return self.load_config()
+            except OSError as exc:
+                raise OSError(f"cannot read {exc.filename or self.config_path}; "
+                              "the system returned an error; nothing was changed; check rights first") from exc
         # #19: retired tombstones are PERMANENT and non-rebindable (FR-002) —
         # by EVERY registry operation, including `init --force`. Preserve the
         # existing `retired` list across a force re-init and refuse a new roster
@@ -1881,10 +1895,13 @@ class Store:
         # nothing recoverable to carry.
         retired_carry: list = []
         external_carry: set[str] = set()
-        if self.initialized():
+        if self._init_config_exists():
             try:
                 raw = json.loads(self.config_path.read_text(encoding="utf-8"))
-            except (ValueError, OSError, RecursionError):
+            except OSError as exc:
+                raise OSError(f"cannot read {exc.filename or self.config_path}; "
+                              "the system returned an error; nothing was changed; check rights first") from exc
+            except (ValueError, RecursionError):
                 raw = None
             raw_list = raw.get("retired") if isinstance(raw, dict) else None
             if isinstance(raw_list, list):
