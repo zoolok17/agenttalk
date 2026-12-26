@@ -18330,16 +18330,23 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
             source=runtime_mode == "source",
             turn_events=_turn_events_wanted(args),
         )
+    from .wrapper import draft_proof
+
     try:
-        rc = wrapper_run.run_wrapper(
-            cli=args.cli,
-            agent=agent,
-            argv=argv,
-            store=store,
-            sender=sender,
-            min_interval=args.min_interval,
-            render=not args.no_render,
-        )
+        with draft_proof.registration(store, agent) as (_, _, registered):
+            if not registered:
+                sys.stderr.write(
+                    "agenttalk wrap: cannot register draft overlap; check folder access and disk space, then retry.\n")
+                return 2
+            rc = wrapper_run.run_wrapper(
+                cli=args.cli,
+                agent=agent,
+                argv=argv,
+                store=store,
+                sender=sender,
+                min_interval=args.min_interval,
+                render=not args.no_render,
+            )
     except ValueError as e:
         sys.stderr.write(f"agenttalk wrap: {e}\n")
         return 2
@@ -22612,6 +22619,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     pwrap = sub.add_parser(
         "wrap",
+        description=("Run an agent CLI under the progress-adapter wrapper. "
+                     "A plain wrap refuses to start if it cannot register draft overlap; check folder access or disk "
+                     "space and retry. Unverified drafts from overlapping looping turns go to the lead."),
         help="Run an agent CLI under the progress-adapter wrapper: launch it in "
              "structured-stream mode, stamp heartbeat on real progress events "
              "(throttled), render readable output, and detect degraded output. "
