@@ -475,8 +475,8 @@ supervisor, the values named in "Switch the team's tool runtime".
    version could go on with the project. The safe way back is still the copy made before the upgrade;
    what was written since then is lost. Going back also brings back the faults that the newer one repairs.
    From 0.110.0, first get a real answer to each question that got only a question, proposal, task or
-   review request back: 0.109.0 shows it as closed, in a group too, and `sync` no longer lists it. 0.109.0
-   also lets `dead-letter requeue` send a withdrawn request again and lets a withdrawn proposal be
+   review request back: 0.109.0 can show it as closed, in a group too, and `sync` then no longer lists it.
+   0.109.0 also lets `dead-letter requeue` send a withdrawn request again and lets a withdrawn proposal be
    accepted; some printed commands lack `--from` again. A message you marked resolved stays resolved.
    Clean-up can go on holding a question that was sent back and then answered; `ack --to-request` by
    both agents releases it. From 0.109.0, finish a cut-off `reset` with 0.109.0 first (starting an agent
