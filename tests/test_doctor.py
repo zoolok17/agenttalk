@@ -738,7 +738,7 @@ def test_parent_config_stat_permission_error_is_not_mistaken_for_missing(
             return genericpath.exists(path)
         return real_exists(path, *args, **kwargs)
 
-    monkeypatch.setattr(os, "stat", stat)
+    monkeypatch.setattr(Path, "stat", stat)
     monkeypatch.setattr(Path, "exists", exists)
     check = doctor._check_init(child_store)
 
