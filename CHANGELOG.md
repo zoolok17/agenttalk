@@ -10,6 +10,340 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.109.0] - 2026-12-26
+
+### Changed
+
+- **Upgrade every agent and program of a project at once.** An agent on an older version still has the faults that this release repairs. To go back, the safe way is to restore the backup made before the upgrade ("Roll a runtime or release back" in `docs/OPERATIONS.md`); what was written since then is lost, and the repaired faults come back. Never run a version older than 0.108.0 on a project that 0.108.0 or later has opened. After upgrading, preview the skill updates with `agenttalk install-skills --dry-run --force`, back up any local edits you want to keep, run `agenttalk install-skills --force`, and start a new session.
+
+- **The features page now also covers what 0.107.0 and 0.108.0 added.** `docs/FEATURES.md` has it in the
+  section where you would look for it, instead of listing it at the top as not yet described.
+
+- **The security page now describes the program as it is today.** `SECURITY.md` was last brought up to date at 0.22.0.
+  It now says who may give out work and release a team member, that the web pages can be given two write actions, what
+  happens to message signing when a project is moved or copied, and where each automated check runs. Delivered plans are gone.
+
+- **`agenttalk compact` now says why old messages stay (#1215).** It names what holds them back, such as a
+  withdrawn or unfinished request or an agent that has never read anything, says how many messages that keeps
+  and what you can do, if anything. It archives the same messages as before.
+
+- **The operations guide gives two hints where you first need them** (#1253). "Install a fixed runtime" now says
+  to use `--copies` for a Linux runtime that will run a paid gateway, and "Restore manually" now starts by
+  setting `$ToolPy`, with the form for macOS and Linux.
+
+- **Answer each operator question separately.** Answering a later question leaves earlier ones waiting, and accepted operator answers name the question they answer. When several questions from one person are open under one request number and a reply by number would land on one of them, the reply stops and lists their message IDs. Use `reply --to-id` with the question's own ID, even after another question has been answered: once one of them has been answered, a reply by number can be linked to that answered question instead. Before this, `reply --to-request` linked such a reply to the first question, even when it answered the second; the first question then dropped off the list and its real answer was refused. A reply by number to another message under that number, such as an ordinary question or the reply to a reviewer's request for more information, still works when the reply is unambiguous. So does a reply by number to a task, proposal or review request marked as needing the operator when it is that request's own kind of answer (a task response, a proposal response or a review result): it answers that request, not a later question. If two or more people asked the operator under the same number, a plain reply by number is refused even if only one question is still open, and the refusal lists the questions still waiting. A task, proposal or review request marked as needing the operator still gets its card and takes only its own kind's answer, as before: a plain reply or note such as "still working" leaves it waiting. When such a marked request went to several people, it counts as answered for each person only after an answer to that person's own copy; until then it waits, as before. A request someone sent to themselves waits too. When an older answer cannot be matched safely, use `relay operator-answer --to-id` with the question message ID. A wrapped agent is shown the reply command with its question's own message ID from the start, so it answers the right question the first time. If it sends the plain reply anyway, it is told in a fixed sentence to use `--to-id`, and an agent whose answers are checked gets its second turn instead of the wrapper stopping. A request with only one question works as before. An answer by request number after the same person asked again is refused when it would select ambiguously; use the complete command with --to-id.
+
+- **Installing and upgrading on macOS and Linux:** the operations guide now has commands for bash and zsh, beside the PowerShell ones, for installing, backing up, switching to another version and going back. Going back also has commands for putting a backup in place, in both. The bash commands were run on Linux. They were not tried on macOS, with zsh or with a real paid gateway.
+
+### Fixed
+
+- **A wrong folder setting for the turn journal is now reported (#352).** The turn journal is an optional record of
+  what each assistant did in a turn, and `AGENTTALK_TURN_EVENTS_DIR` chooses its folder. Before, a value that was not
+  a full folder path (empty, for example, or a relative path) was silently ignored and the journal went to the shared
+  per-user folder, mixed with other data. Now the journal is off and nothing is written there: the wrapper says so
+  when the journal is switched on, and `agenttalk status` and `agenttalk doctor` warn. The agent keeps working.
+  `status` and `doctor` also show a journal that failed to start, for example because the folder is a file; on macOS
+  they cannot tell. If you have such a value today, set a full folder path or remove the setting. `status` and
+  `doctor` judge the setting of the window you run them in, which can differ from the one the agents were started
+  with.
+
+- **Fewer wrong-name messages:** When an agent is working in a turn started by agenttalk, it is now stopped from sending messages or handling a mailbox under another agent's name in its own team's store. The message says which name to use; work in a separate test store still works as before. This does not cover a lead working in an ordinary window or an agent that removes its own name from its settings.
+
+- **A checkpoint saved for another agent no longer records your own conversation's fill (#408).** A checkpoint is the
+  note an agent reads after a restart, including how full its conversation was. Before, `agenttalk checkpoint save
+  --for <other agent>` stored the figure of whoever ran the command under the other agent's name. Now the figure is
+  recorded only when an agent saves its own checkpoint; otherwise it shows as unknown. This also applies when you save
+  from a plain terminal that does not say who you are: to save your own checkpoint there, set `AGENTTALK_SELF` to your
+  agent's name. The installed automatic saves work as before.
+
+- **A message text that comes through a pipe is now read as UTF-8, exactly like a text file (#779).** Before, on Windows and
+  under non-UTF-8 language settings on Linux and macOS, "Grüße €" piped into a command such as `send` or `reply` could arrive
+  garbled, with no warning. Now UTF-8 text arrives as written. Piped text that is not valid UTF-8 is now
+  refused with a message and nothing is sent, also where a Windows code page arrived correctly before. Text in
+  another encoding can sometimes look like valid UTF-8 and is then not refused, so save it as UTF-8 and pass `--file <path>`. Windows PowerShell 5.1 may still turn
+  characters into "?" before agenttalk receives them; agenttalk cannot detect or repair that.
+
+- **A state file with too many nested levels now counts as damaged (#959, #969).** Before, some of agenttalk's own files, if
+  they held data nested too deeply for Python to read, ended a command or the supervisor with a program error. Now they are
+  treated like any other unreadable file of the same kind. This covers launch request files and their archived copies, work
+  orders waiting to be carried out (intents), the supervisor's "I am running" marker, the usage-limit pause record and the
+  last-compaction record. A damaged work order is moved aside so you can inspect it.
+
+- **A rejected delivery file set aside during recovery can now be found on the next try (#1111).** Before, if saving the lane record failed after the file was moved, the record did not say where it went. Now the planned place is saved before the move. After a failed or interrupted move, the noted place can be empty until the next try; a place is named in the recovered lane only when the file is there. If the file is at neither place, recovery says where it looked. If a place cannot be checked, recovery stops so you can try again. Files set aside without a note before this change remain where they were.
+
+- **Questions from different people stay separate (#1122, #1174, #1216, #1217).** When people used the same request number, answers, cancellations and checks could be attributed to the wrong person. Questions, review follow-ups and waits now stay with the right person, and a safety check stops when a received request was withdrawn. Someone who received a later copy of a withdrawn request now hears superseded instead of unknown. A request the check called unknown before can now be called current, and your own withdrawal does not stop a request that you received, though a question asked back by the person you sent it to does not count as received. Every reply command that agenttalk shows now names one message, so it still reaches the right person when someone else asks under the same number later, for example when you are asked for details about work you sent. A typed answer to a task, review or proposal by its number goes to the person who sent that work, or it is refused; it no longer goes to someone who only asked a question. A plain answer by number alone no longer guesses: it goes to the one person who waits for your answer under that number, and if several people wait, nothing is sent and agenttalk shows a ready command for each of them. While someone waits, a person you gave work that is still open, and who wrote to you last, counts as waiting too. A question asked after you closed its number by hand (`ack --to-request`) waits again, also when it was asked to you directly. If the person who asked then withdraws the request (`rescind`), it no longer shows as waiting for your answer. On the dashboard, an answer typed on one person's row now goes to that person, also from Active threads and the archive, and the stall check now sees a wait on your own question when someone else asked you under the same number. If several people ask under one number, use `--to-id` to select the question you mean. Otherwise, no action is needed. For the detailed behavior and limitations, see the shared request IDs section of the agent manual.
+
+- **Damaged cancellations:** Warn when sending an answer if a newer message file could hide a cancellation. A request under a number you already used, a repeat, a replacement, or a later broadcast copy that version 0.108.0 sent is now refused because a damaged file may be the order's withdrawal; doing work twice costs more than one refused command. Doctor lists valid rescinds missing a request ID, which remain outside `prune --invalid`. The named limits for earlier hidden requests and rescinds, and for a missing pinned opener, remain.
+
+- **A plain answer under a shared request number is refused when it could be meant for either of two people:** somebody waits for your answer, and somebody you wrote to has written back. agenttalk then shows a ready command for each. When only one person waits, it goes to that person unless the number has been used by multiple people to ask the operator; in that case, choose a waiting message by ID. A wrapped agent whose answers are checked and that sends a refused reply by number gets a second turn instead of the wrapper stopping.
+
+- **An undone delivery now says where it put the rejected delivery file (#1151).** When a delivery is undone, the lane becomes active again. If a finished delivery file was set aside, the command and lane status name its place. If the file cannot be checked, the command stops so you can try again. When another lane was waiting during the undone delivery, its next delivery is refused once and its finished delivery file is also set aside. Run its delivery again to make the file again. An earlier file set aside by recovery stays where it was, although the new recovery note replaces the old one.
+
+- **Invalid epoch barriers stop action checks:** `check --epoch` now names a barrier that cannot be validated and asks you to repair it or create a replacement before removing it. (#1156) If signing is switched on later, an older unsigned barrier stops epoch checks until a new barrier is bumped and the invalid one is pruned; requests made before the new barrier must be asked again. The 0.108.0 note for #1155 said that a file rejected only for its team, signature or unknown kind does not stop a check yet. That stays true for a file that is not a barrier (run `agenttalk doctor` to find it), but an invalid barrier now stops `check --epoch`.
+
+- **Recovery keeps a finished delivery when its evidence cannot be read (#1158).** If a delivery file or its verification data cannot be checked, recovery stops and names the problem instead of setting the delivery aside. Restore access before retrying; if the integrity secret is missing, restore it from a backup. A new secret cannot validate old deliveries.
+
+- **Lane clean-up no longer treats live lanes as gone when the file that lists the lanes cannot be read (#1159).** Clean-up and recovery now stop and report the problem instead of treating the lanes as missing. If the list file is absent, it still means there are no lanes. Lane status now reports an unreadable delivery file as unknown.
+
+- **A damaged barrier now holds lanes back (#1186).** `lane check` and `lane deliver` ignored a barrier file that could not be validated, so work from before the barrier could still be delivered. They now stop with `epoch_unreadable`, name the file and say what to do, by the same rule as `check --epoch`: a message file that cannot be read at all also stops them, because it may be a barrier. `lane status` marks the active lanes; its exit code and JSON output do not change.
+
+- **Operator questions now show the relay command in sync and, for the operator's contact, in wrapped turns.** Use it to send the operator's answer with its audit details. A wrapped turn shows it only to the operator's contact and only while the relay accepts that exact question; group and role messages and every other agent keep the ordinary reply command. The command names the question the turn is about, so when one request has two open questions, the answer goes to the right one and the other stays open; if that question's id is not safe to put in a command line, the turn explains the steps in words and shows no command. A question answered or withdrawn before the turn says so in the turn. (#1193)
+
+- **Codex agents whose answers are not checked retry a failed operator relay.** When the single `relay operator-answer` command printed in the turn reports that the question was already answered or withdrawn, the turn finishes. Checked agents continue to answer through their fixed reply. (#1193)
+
+- **A question waiting for you usually no longer counts toward stopping an agent.** When agenttalk is set to make sure an agent answers every question, three unanswered ones in a row stop that agent. A question that your contact agent is holding for you normally no longer counts toward those three. When two questions share one request number, only the first gets this exception; an unanswered later question can count toward the limit. An excepted question still gets two turns and is then set aside with the reason "waiting for the operator". It stays on your list, and your answer still reaches the person who asked.
+
+- **An operator answer given before the operator's contact gets its turn is no longer answered a second time (#1202).** Operator answers now name the question they answer. For an agent whose answers are checked, this lets the check see an answer that was already given and skip the turn that could send a second one. An agent whose answers are not checked still gets the turn, which now says the question is already answered. The relay still checks that the question is waiting and stamps the answer. Dashboard answers use the same question link; the asking lead still receives the operator's answer as an incoming message.
+
+- **Stopped-agent notices:** When the operator's contact stops, a single other lead now receives the warning. If no available lead can be chosen, a stop warning remains waiting and the hold stays visible; warnings about an agent that cannot start or is parked are not kept for retry.
+
+- **The supervisor no longer prepares a temporary reviewer in another lane's folder (#1206).** A lane record names
+  its lane inside, and that name must match the name it is saved under; if they differ, or the name is empty or not
+  text, the record may be a copy of another lane's record and point at that lane's folder. Since #834 every lane
+  command refuses such a record, and now the supervisor does too: its list of lane folders leaves the record out and
+  says why once, and a queued temporary reviewer for that lane is refused before the reviewer is added, sent its
+  review request or started. The request is closed as denied with the reason recorded, like every other refused lane
+  launch, and the record is not changed. A record from an older version, with no lane name inside at all, still
+  starts in the supervisor as before, but only when its branch is exactly `lane/<the lane's name>` and its folder
+  belongs to no other lane. A branch that is missing, empty, not text or any other name, or a folder that another
+  lane holds, makes it a possible copy, and it is refused in the same way. `wrap --lane-id` is unchanged: as in 0.108.0, it
+  refuses a record whose lane name is missing or does not match. Before, the seat's own start caught the mismatch,
+  but only after the reviewer had been added and sent its request.
+
+- **Another agent's question under the same number is no longer mistaken for a question asked back (#1234).** Before, when Carol had asked Dave a question and Alice then asked Carol something under the same number, agenttalk took Alice's question for a question asked back about Carol's own: Carol was never shown that she owed Alice an answer, and once Carol's question was answered or withdrawn, Alice's request could look finished. Now a question counts as asked back only when its sender received the asker's own question before, so Alice's question waits for Carol's answer like any new one; and on the operator's card, an answer to the explanation clears the question. Nothing to do.
+
+- **Damaged-message advice keeps cancelled work blocked (#1241).** Doctor, cleanup, the guides and the agent skills now say to repair the file if possible, or have the lead set a new barrier before moving invalid files aside. A damaged file may be a cancellation, so an epoch check uses the barrier to keep old work from looking current again.
+
+- **Backups now copy every included file except messages, which can still be linked (#1243).** Before this, a backup shared most files with the live project instead of copying them (a hard link: one file under two names). A file that was later edited in place, such as `config.json` or `supervisor.json` edited by hand or by a tool, or a log that agenttalk adds lines to, such as `knowledge/lesson-exposures.jsonl`, then changed inside the backup too, and its check code in the backup's list no longer matched. Now only the messages are shared, because agenttalk writes each message once and never changes it; every other file is copied, also a file the backup does not know. The `mode:` line counts the other files, which are copied, not linked, for example `hardlink (150 other files copied, not linked)`, and `hardlink_used` in `--json` is now practically always false, because it means every file was linked. Copying takes a little longer: on a store with 20,000 messages and 3,000 other files (220 MB) the backup kept new messages waiting about 2 seconds longer (it held the message lock for 29.96 s instead of 27.94 s, median of 5 runs). Nothing to do. The one rule is `store.is_copy_only_backup_path`; see docs/BACKUP.md. The backup guide now warns that settings, read positions and health files can be copied half-written while other programs are writing them; the backup's check codes can still match. Stopping the other writers first, as the upgrade steps do, prevents such a new half-written copy, if the files were whole before. It cannot repair a file that was already damaged before the backup started: that file is copied as it is. The check codes prove that the backup holds exactly the bytes that were copied, not that those files are healthy. A message can change inside a finished backup only when a person or a tool changes it in place, and messages are shared with the live project only when the messages folder is a plain folder and the disk supports it.
+
+- **agenttalk now warns when a signed project seems to have been moved or copied (#1249).** With signing on, every message carries a signature tied to the project's folder. In another folder agenttalk does not recognise those signatures, and the old messages could seem to be gone, without a word about why. Before, `doctor` called signing that had gone off "ok", and `status` and `doctor` suggested setting the refused messages aside with `prune --invalid`, which would have put the whole history away. Now `doctor` and `status` say that the project was probably moved or copied, and that you can see the messages again by using the project from its original folder, with its key, for example by restoring its backup there. They no longer suggest setting those messages aside. `doctor` also warns when signing is off here but stored messages carry signatures from another folder, and `hmac-init` says that turning signing on would hide those earlier messages. The only sign of a move is what the message files say about themselves, and anyone who can write them can fake that, so this is a warning and never stops anything. `threads`, `sync`, how messages are read and checked, and which key is used stay as they were. A project that was never moved prints exactly what it printed before. Nothing to do; until a signed project can be moved safely, restore a backup into its original folder.
+
+- **Know when a message was not sent.** If another program is using the message store, a failed single-message send now says nothing was sent and you can try again in a minute. Partial group sends say which copies were sent and how to handle the rest.
+
+- **Keep dashboard answers with the question shown.** Each operator question has its own card and draft. If the question changes before an answer is sent, the dashboard refuses it and keeps the draft available to copy or discard. A draft whose question card is gone stays on screen so you can copy its text, but it is hidden while either list cannot be loaded. A missing card does not prove that the question is closed, so discarding the text asks once more: "This question may still be open. Discard the text?"
+
+  Answers queued before the upgrade without a question ID are not sent; their text is shown so you can answer again.
+
+- **The lead's chat on the dashboard now reads the operator mark on a question the same way as the list of open decisions (#1256).** An agent can mark a question for the operator with the value true or with the text "true" in any letter case. The list of open decisions accepted every form, but the chat beside it showed the question only when the mark was exactly the lower-case text "true". Before, a question marked in another form appeared as an open decision but was missing from the conversation, so someone who read only the chat did not see that a decision was waiting. Now the chat reads the mark the same way as the list. The chat shows such a marked question when its request number starts with "esc-" or is the chat's own number (the one number under which the operator and the lead write to each other in the chat); a question under any other request number still appears only in the list of open decisions, as before. Like every message in the chat, the question is shown only while it is among the chat's latest 100 messages. Nothing to do.
+
+- **A Codex agent whose answers are checked usually no longer stops after one refused reply or send (#1257).** Before this, a small mistake such as a mistyped request number, an unknown recipient or an empty text made the wrapper of such an agent stop with "captured operation retry is not durably reserved" after the first turn; the agent stayed silent until it was started again. Now that turn counts as an ordinary failed turn: it is recorded, the agent gets its usual second turn and is told which command was refused and why, in a fixed sentence per kind of mistake (an unknown request number, an unknown recipient, an empty text, a `--meta` value that is not `key=value`, or a reply that names only the request number when two or more questions for the operator are open under it). It never sees the command's own error message, because that message can repeat what the agent typed, such as part of its answer. And if that turn fails too, the existing limit gives the question up in the open instead of answering it. The reason is given only when the agent's adapter reports the command and its result. A Codex turn that starts a new conversation does. Two cases do not yet: a Codex turn that continued an earlier conversation and failed, and every Claude turn, because the Claude adapter reports neither the command nor its exit status. In those cases the wrapper does not learn which command was refused, so the agent is not told the reason and the turn keeps the existing handling (#1267). This applies only when the turn really ran a reply or send that agenttalk refused for one of those mistakes before saving anything; the wrapper reads that from the command's real exit status and the start of its own output, so text inside the output cannot imitate it. It also counts only when the recorded line is exactly one agenttalk command, for example the form the agenttalk skills give for Linux and macOS, `"$AGENTTALK_PY" -m agenttalk reply ...`, or a command that the agent's tool recorded as a plain list of words, which no shell reads; a line that first changes folder or runs another command keeps the existing handling, as in 0.108.0. Everything else keeps its existing handling: a turn that failed for another reason, such as an outage at the model provider; a reply or send that failed for a reason agenttalk does not recognise as such a mistake, such as a full disk; and a saved, damaged or possibly already sent answer. Agents without answer checking keep their current behaviour. If the saved record of a refusal is damaged (a field holds something other than text), it is left out and the agent gets its next turn without the reason. Nothing to do.
+
+- **An agent whose answers are checked now waits when its usage allowance runs out, instead of stopping (#1258).** Before this, when such an agent ran out of allowance on a question it had to answer (Codex's own sentence that its usage limit is reached, or Claude's five-hour limit), its wrapper stopped with "captured operation retry is not durably reserved". After the first restart the wrapper tried once more when one of the question's two paid turns was left; if the allowance was still gone, that try met the limit too and the wrapper stopped again. After the next restart the question was marked as failed without being tried again, and the person who asked got no answer. Now the question stays open and unread, and the wrapper uses the wait that agents without answer checking already have: the lead is told that the agent is waiting; for Codex the wrapper tries again after 15, 30 and then 60 minutes, normally no sooner, including after a restart when the wait was saved; for Claude it tries again at the reset time Claude stated, and once after every restart, which is the only way out when Claude gave no usable reset time. When the allowance is back, the question is answered once. A turn that met the limit is not counted against the agent's two paid turns for that question when nothing came of it: the answer is not in the message log, no answer was saved for sending, and no send was seen. Such a turn is set back and used again, so the count of paid turns never goes down and never goes up for it. This needs the file that keeps the paid-turn counts: while another program, such as a virus scanner or a backup, holds that file, a turn that met the limit cannot be set back and stays counted, and the wrapper start that cannot read the file stops with an error, as before this change. The question can then use both of its paid turns, and when both are used it fails without an answer, as before this change. An answer the turn had written but not sent yet is kept and sent later. One thing can repeat: work the agent did in a turn before it met the limit, such as another message it sent, can happen again after the wait. Messages without answer checking accept the same today. A stop request during the wait still stands the agent down without another turn, and a question that is answered or withdrawn during the wait ends without another turn. If both paid turns were really used, the question gives up in the open as before. A reply that was already saved for sending but is damaged, or whose text is gone, keeps its current handling at the limit too: the wrapper stops before anything else is sent, and the question stays open and unread. Another program, such as a virus scanner or a backup, can hold the small helper file in which the wrapper keeps a saved wait. That file only serves the waiting; it never decides whether a question gets its turn. If it cannot be written when a turn starts, the turn starts anyway, as before this change; if the file is free before the limit comes back, no wait is written and a restart tries again at once; if it cannot be written after a turn that met the limit, the wrapper keeps that wait in memory and goes on. What this costs: while the file is held, a saved wait can be cut short by one early try, and a try that meets the limit then keeps its wait only in memory, so a restart before the file is free can bring one more early try; nothing is lost, and no paid turn is used unless the file with the paid-turn counts is held as well. Claude reporting that it is overloaded keeps its current handling, unless it comes with a server error number (see the note for #1260). Nothing to do.
+
+- **Checked Claude agents wait through provider outages that report a server error.** When the provider answers with a server error number from 500 to 599, questions stay waiting while the provider recovers. The first new try comes after 15 minutes, and the lead is told if the outage continues. If waiting is switched off, the program stops at such an outage as before and has to be started again. Other provider failures, Codex's included, are handled as before.
+
+- **With message signing on, the note that a failed message was dealt with is recognised (#1261).** A failed message is one that agenttalk gave up on (a dead letter). The note telling an agent it was dealt with was not recognised in a project that signs its messages, so an agent that still failed could turn the note into a new failed message and send more alerts. The signature fields are now left out of the comparison; everything else must still match the saved decision exactly. Nothing to do.
+
+- **The lead now logs a long wait to renew its hold on the mailbox (#1262).** Before, messages could sit unanswered
+  while the lead kept trying without leaving a record of the delay. If the lock is still busy on the sixth try,
+  the lead logs one warning and keeps trying. The busy status clears when the lead can continue.
+
+- **A one-time agent still gets a warning when it retries an interrupted turn (#1264).** Before, if agenttalk could
+  neither verify its unfinished reply nor move it aside on the first try, it could miss the warning and repeat work.
+  Now it still gets the reminder to check what it already did. The reminder names the saved reply only when
+  agenttalk can verify it.
+
+- **Failed continued Codex turns keep their send details.** When a continued conversation fails, the wrapper remembers whether the agent tried to send a message and what happened, making the failure easier to handle.
+
+- **A message that gave up waiting now names the right reason on Windows** (#1268). With Python 3.10 to 3.12,
+  an answer stopped by its time limit could instead say that nothing had moved for 20 seconds. It now says it
+  stopped at the time limit. Nothing was lost either way, and no wait is longer than before.
+
+- **`doctor` now warns about an agent stuck waiting for a busy lock (#1270).** Before, it only reported that the
+  agent was alive. Once the wrapper has reported the wait for 30 seconds, `doctor` names the agent, how long, and
+  the lock when the wrapper reports its name (today: a lead waiting to renew its hold on the mailbox).
+
+- **After a damaged reset marker, `doctor`, `check` and the lane commands now give the same steps, in the safe order (#1271).** A reset marker (a barrier) tells every agent that older orders no longer count. When a message file may be a damaged marker, these commands now all say the same thing, one step per line. First, if the project may have been moved or copied, stop and keep the messages. Second, if another program holds a file open, close it and look again with `agenttalk doctor`; otherwise try to repair or restore the damaged file. When `doctor` lists no invalid message file, nothing else is needed. Third, if that is not possible: always set a new marker first. If that fails, stop there. If it worked, set the damaged files aside and ask again for work that is still wanted. Before, `doctor` suggested only setting the files aside, and whoever followed it could see an old order count as current again. Exit codes stay the same, and no command stops in more or fewer cases than before. Nothing to do.
+
+- **Backups now include linked message and archive folders.** The saved copy has normal folders where those links were. A backup that used to report success may now be refused if another symbolic link to a folder is present anywhere inside the project's `.agenttalk` folder, or if a link is broken, also a broken link to a single file (see #1286 for what to do in each case). A working Windows junction is followed and copied, not refused. (#1272)
+
+- **Clean-up keeps a conversation together when it cannot read a message (#1276).** A locked file could leave a
+  finished task looking unanswered because only the answer went to the archive. Clean-up now says how many
+  conversations it kept, archives the others and tries again next time.
+
+- **`agenttalk serve --enable-actions` no longer says it is serving a read-only page (#1277).** With that option the page can send messages and queue actions, and the line in the terminal now says that actions are switched on. Without the option the line is as before. Nothing to do.
+
+- **A wrapped agent's final report is no longer dropped after a question during the work (#1280).** An agent can
+  ask a question, send a note, report progress or accept a task and still send its final report. If it sends a plain
+  message without linking it as a reply and also writes a final report, the requester may receive both.
+  The reply command an agent is shown for a task now marks the task done. A reply without that mark leaves the task
+  open, so a saved final report is sent even if it has the same text. Once a task has a final answer, a different
+  saved report stays on disk with a note saying it was superseded; it is not
+  sent as another final answer.
+
+- **A successful retry can now settle an earlier failed send in the same Codex turn (#1282).** If the agent repeats the exact same line and it succeeds, the agent can finish without repeating its work. This also applies to replies and escalations. It works only when the wrapper can recognize the line as one single agenttalk command. On Windows, Codex records the line through PowerShell. Recognized forms, in PowerShell 7 or in Windows PowerShell, include running agenttalk directly or through Python, including with the interpreter in the `AGENTTALK_PY` environment variable, written as `& "$env:AGENTTALK_PY"`, or without the quotes as `& $env:AGENTTALK_PY` or `& ${env:AGENTTALK_PY}` (#1299). One `2>&1` at the end only joins the two outputs, so such a line is still one command. A line run by bash or sh, directly or as `bash -lc '...'`, is recognized too, written as `agenttalk ...` or `"$AGENTTALK_PY" -m agenttalk ...`, and so is a command given as a list of parts when the same parts are repeated exactly. A line with two commands; in a bash or sh line, any other redirection or a `$` or backtick outside single quotes; a list of parts that only reads the same when joined; a line that differs in even one letter; and any form the wrapper cannot judge do not settle the failure. PowerShell reports only how the last command on a line ended, so this keeps an earlier refusal or a check that said stop from being overlooked. Other failures and setup blocks still count: a send held because of a setup problem, such as agenttalk missing from the agent's Python, stays held. Changing a file or variable can change who receives the message or what they get, even when the line is identical. Claude is unchanged.
+
+- **Printed replies:** The suggested reply to a question or task now names that message, so it reaches the right person when several people share a request number.
+
+- **For an agent whose answers are checked: if a reply fails before it is saved, the agent can now try again, also when that turn was cut off.** If both
+  tries fail, the person waiting can check that delivery failed. A first reply that was still on its way when the turn was
+  cut off can arrive as a second answer. **The provider's usage allowance no longer fails a question:** if it stops the last try and no answer was saved, the agent waits for
+  the allowance and tries again. If the stopped try had sent another message, it gets one such extra try, once, and that
+  message may be sent twice (three times if every try sent it). A Claude agent cannot yet tell whether it sent something, so its messages can repeat
+  after every wait. Claude agents are not covered by the failed-send change yet. ([#1285](https://github.com/zoolok17/agenttalk/issues/1285))
+
+- **A backup stopped by a broken link now names the link and says what to do.** Before this, on Windows a folder link (a junction) whose folder was gone, for example on a disk that is not plugged in, made `agenttalk backup` try three times and then say that the store kept changing and that you should run the backup again, which could never help; a junction that looped ended with a raw Windows error. The first message did not name the link. Now the message names the link inside the store. For a link to a folder it says to replace the link with a normal folder before retrying, or to save that folder separately. For a broken link it says that the link points nowhere, and for a looping one that it loops back on itself; for both it says to put back the file or folder it pointed to, to replace the link with a normal copy of it, or to remove the link if nothing is left to copy. For a link that cannot be read, for example because you may not read what it points to, it says so and asks you to check that you may read the link and what it points to; it does not call such a link broken. On a disk that tells upper and lower case apart (Linux), a working link spelled `Messages` with no real `messages` folder gets the folder advice, not the broken-link advice. What is refused and the exit code stay the same (see the entry for #1272), no backup is made in these cases, and the project is not changed. Nothing to do. (#1286)
+
+- **On Windows, a Codex agent's refused command is now recognised.** An agent whose answers are checked is now told why its command was refused. An agent whose answers are not checked no longer gets an extra turn when the question it relays an answer to was already answered or withdrawn. This applies when the recorded line contains exactly one agenttalk call; a line with multiple commands is not treated as a known refusal (#1288).
+
+- **Cleaning up old messages no longer stores a message twice (#1290).** If a clean-up stops halfway, or a
+  message file cannot be removed, running it again does not add a second copy to the archive. The error now says
+  which message it was and which step failed. Copies that are already there stay; you can delete them by hand in the
+  folder `.agenttalk/archived/compacted`.
+
+- **An agent's program no longer ends when it cannot put a failed message aside.** After too many failed
+  tries, agenttalk moves a message out of the way so the agent can go on. If the shared store was busy just
+  then, or the message file was in use, the whole program could stop. Now it waits and tries again, without
+  spending another model turn. The message stays first in line until it has been put aside, and the
+  program's own error output says what is wrong. If a write fails after the message was already moved (a full
+  disk), the program still stops; the next start finishes the move, oldest first. Only a move that was cut short
+  is finished this way: older set-aside messages are left alone, also after a reset or a restored backup,
+  and also an older copy of the very same message that already lies in the folder. If that
+  next start cannot finish it, agenttalk names the message and goes on, and tries again at a later start. A disk that is full while a failed turn is being recorded
+  can still stop the program
+  ([#1294](https://github.com/zoolok17/agenttalk/issues/1294)).
+
+- **A late reply from an earlier attempt no longer becomes a second answer (#1295).** Before: an agent's attempt could fail while its reply command was still running; agenttalk gave the question a second attempt, both commands sent, and the asker got two answers. Now the first answer that agenttalk counts as the answer closes the question, whichever attempt it comes from. The other attempt is told when the question was answered and by which message, and nothing more is sent; the question then counts as answered, not as failed. An answer is never refused unless another attempt's answer is already there. A question asked back, and a reply typed without the attempt's number, work as before. Two limits, both as before: when agenttalk cannot read its record of attempts at that moment, or finds it damaged, or when the first answer was already moved out of the message folder, both answers still go out.
+
+- **`agenttalk compact` no longer gives advice about a damaged reset marker that can bring old work back.** It now
+  shows the same steps as `doctor` and `check`: see first whether the project was moved, then repair, and
+  otherwise set a new marker before the damaged file is set aside. While a marker is damaged it no longer says
+  "nothing to do", and when it could not check the markers it says so and points to `doctor`. What it keeps and
+  archives is unchanged. The manuals and skills now say to set invalid files aside only when the steps `doctor`
+  shows tell you to ([#1298](https://github.com/zoolok17/agenttalk/issues/1298)).
+
+- **A failure after a message was already sent is no longer read as "nothing was sent".** The wrapper now recognises a refused command by the opening words the command itself prints, not by a word anywhere in its output, and knows more of today's refusals. It says so only when the line was surely one command, also for Codex on Windows; a line with a second command, or with `;`, `|`, `&`, `<` or `>` in it on other systems, is treated as an unknown failure. A single `2>&1` at the end of the line does not count. ([#1299](https://github.com/zoolok17/agenttalk/issues/1299))
+
+- **A saved report is no longer deleted when its turn has to be run again (#1302).** If the wrapper is stopped, or
+  the turn fails, before a saved report is sent, the next try first renames it to a file ending in `.earlier.md` next
+  to the other reply drafts. It is not sent from there, and nothing removes it. For an agent whose answers are not
+  checked, every later try of the same message also says where the file is, but only if the try that wrote it ran to
+  its end, or was stopped by the provider (a usage limit; for Claude also an outage). After a try that failed, was cut
+  off or was killed with the program, the file is kept and not mentioned. If the file cannot be renamed, it is removed
+  as before, so that the new answer is not lost, and the wrapper's log names it.
+
+- **A test for stopping hung agents no longer fails just because the machine is busy (#1303).** It starts a second
+  program first, and that start now has its own 60-second limit. The 5 seconds for the watchdog begin when the program
+  under test is started. This changes a test only.
+
+- **Open work stays during clean-up:** When several pieces of work share a request number, clean-up now keeps their messages while any of the work is still open. Finished work can be archived when it is safe to do so. If the same request is sent more than once, one answer finishes all the copies sent before that answer.
+
+- **A finished report is no longer deleted when agenttalk gives up on the answer (#1307).** This is about agents
+  whose answers are checked. Each try saves its report in its own file, and the file of the last try was removed when
+  the question was recorded as not delivered. Now a report file is removed only when the answer went out. When you
+  wait on a question that was not delivered (`agenttalk wait --to-request`), the notice lists each report file of it
+  that is still there, so you can open it. agenttalk never sends these files and never removes them, so they stay until
+  you delete them. A try made after a used-up allowance can still write over the earlier report.
+
+- **A half-saved answer no longer leaves an agent stuck for good (#1310).** This is about agents whose answers are
+  checked. If agenttalk had noted that an answer was on its way, but the answer never arrived and every new try failed,
+  the agent stopped handling its messages and nobody was told. Now, when agenttalk can show that nothing was sent, it
+  records the question as not delivered, tells the person who asked where the report is, and goes on with the next
+  message. It sends nothing itself. A question that stays blocked is also let go when the answer turns up after all or
+  when the person who asked withdraws it. Each time the agent's program starts, it also looks once more at a question
+  that is still blocked, so one blocked before this upgrade, or by a problem that has since passed, is settled then.
+  A copy of the answer counts as answered, also when a clean-up, a reset or quarantine has moved it. It stays blocked
+  when agenttalk cannot tell, for example because a folder or file cannot be read. An answer that somebody sends by
+  hand does not count as the agent's: the person who asked is still told the question was not delivered, and that
+  notice gives the number of the message that did arrive. One case cannot be seen: if the answer did go out, agenttalk
+  stopped before noting it, and someone then deleted the message outright, the person who asked is told it was not
+  delivered.
+
+- **A damaged dashboard request that another program keeps open no longer fills the disk.** Every 15 seconds
+  agenttalk made one more copy of it. Now a move that is refused leaves nothing behind, the supervisor names the
+  file once, and `doctor` mentions the folder where damaged requests are put. `prune --invalid` and
+  `dead-letter purge` no longer leave an extra copy either, when a file is held open
+  ([#1311](https://github.com/zoolok17/agenttalk/issues/1311)).
+
+- **`reset` no longer leaves a session half deleted.** When another program had one message file open, `reset` stopped
+  halfway: part of the old session was deleted and the rest stayed. Now what was already moved is put back, and the error names
+  the file in use, or only its folder when agenttalk cannot tell which file it is; close that program and run the
+  same command again. If something could not be put back, the error names it: nothing is deleted then, and
+  starting an agent finishes the reset and keeps the old session in the archive. A stopped reset (by a killed program or a power cut) is finished when the next agent starts,
+  and `doctor` says so until then. Another `reset` finishes it too, but also ends the session that runs then. A
+  stopped reset that had not reached the new session yet
+  keeps everything in the archive when it is finished
+  ([#1312](https://github.com/zoolok17/agenttalk/issues/1312)).
+  A stopped reset only deletes when the new session had already been saved; then starting an agent
+  deletes what a plain reset was asked to delete. In every other case the old messages are kept.
+
+- **A sent answer is no longer sent again after its message was moved (#1313).** This is about agents whose answers are
+  checked. If the answer went out but agenttalk could not write that down, its automatic new try looked only among the
+  current messages. When the answer had meanwhile been archived, set aside or quarantined, or its file could not be
+  read, the person who asked got it a second time. Now every one of those places is searched first. A copy found counts
+  as sent. If something cannot be read, nothing is sent and the warning names the file or folder. What stays: if someone
+  deleted the message outright before agenttalk wrote down that it was sent, it can still be sent again.
+
+- **An agent that is stopped at one question is now shown as needing a person.** Before, it looked healthy:
+  nothing on the screen said that it had stopped. `agenttalk attention` and the dashboard now name the agent,
+  the question and who asked it, the reason, and the file or folder that could not be read; the overview shows
+  the agent and the question. `agenttalk commit-gate status` counts the question as still open, and
+  `agenttalk doctor` names it. No message is sent, and the entry goes away by itself once the question is
+  released, or once the agent has moved past it (for example in a run with the commit gate switched off). One limit: if the whole quarantine folder cannot be read, `status` and `doctor` still stop with an
+  error naming that folder; use `attention` then. (#1314)
+
+- **An answer by the request number alone no longer goes to the wrong question when one agent has two open (#1319,
+  #1320).** One agent can ask two questions under the same request number before the first is answered. Before: an
+  answer with only that number could go to the first question without a word, even when it was meant for the newer
+  one. Now `reply` and `relay operator-answer` send nothing in that case. They print one complete command per open
+  question, with that question's message id, ready to copy. For `reply` this also holds for two different ordinary
+  questions, and for an ordinary question followed by one for the operator. When only one question was asked, the
+  number alone still works. An ordinary question sent again with the same subject and text counts as one question,
+  and a question that an agent sends as its reply to you is not counted beside the question it answers. Two
+  questions for the operator always count as two, because each has its own card on the dashboard. In three cases
+  `reply` with the number alone still goes where it went before, which may not be the question you mean: you
+  answered the first of two questions by its message id (it goes to that first one again); the agent asked the same
+  question again after your answer and then a new one (it goes to the repeated one); the agent sent you two
+  questions as replies (it goes to the first of them). To be sure, answer with `reply --to-id` and the message id.
+  Nothing to do.
+
+- **An agent no longer stays stopped for good after a short problem with the disk (#1327).** This is about agents
+  whose answers are checked. After sending an answer, such an agent records how far it has read. If that could not be
+  saved, for example because the disk was full or another program held the file, the agent stopped handling messages,
+  also after the problem had gone, and nobody was told. With a full disk, and sometimes with a held file, every other
+  checked agent of the project stopped with it. Now the agent tries once more each time its program starts: if saving works, it goes on with the next
+  message. The answer is not sent again. The other agents are no longer stopped by it. Until then `agenttalk
+  attention`, the overview, the dashboard, `commit-gate status` and `doctor` show the agent as stopped at that question
+  and say what to do: free the disk or close the program that holds the file, then start the agent again. Agents that
+  are already stuck from this are repaired when one is next started after the upgrade. One limit: when the message the
+  agent stopped at was not a question, only `commit-gate status` gives the reason; `doctor` just shows the agent as
+  blocked.
+
+- **A refused sign-in or an early "too many requests" message no longer stops an agent (#1329).** This is about agents whose answers are checked. A Claude sign-in that the provider refuses (it answers with error number 401, or with 403 and says that the sign-in is the reason), or a "too many requests" message before the model program starts, used to stop the agent's program or to mark its waiting questions "not delivered". The long-running agent program now waits and tries again after 15, then 30, then every 60 minutes, its questions stay waiting, and the lead is told. What to do: for a refused sign-in, sign in again. The next try can then be up to 60 minutes away; to try at once, stop the agent and start it once with `AGENTTALK_STOP_RETRIES_AT_LIMIT=0`, then start it normally again after it has answered. With waiting switched off, the program stops. Sign in first, then start it again: each start while the provider still refuses uses one of a question's two tries, and the next start marks it not delivered. An agent whose answers are not checked now also holds a message longer before giving it up after a refused sign-in. A Codex sign-in refusal is handled as before.
+
+- **A command or an agent's program no longer ends because a leftover copy of a lock file could not be deleted
+  (#1334).** agenttalk uses small lock files so that two programs do not write the same data at once. To give one back,
+  it first moves the file aside and then deletes that copy. Before: if the computer refused the deletion even once, for
+  example because a virus scanner was reading the file or the project is on a shared folder, the command or the agent's
+  program ended with an error, although the lock had been given back. Now it writes one warning that names the copy,
+  and goes on. A copy left after a lock was given back does no harm and can be deleted later. One case can still end with
+  an error, as before: agenttalk is creating a file that must not overwrite another one (it takes a lock, or it saves a
+  launch request or a delivery record), and the computer refuses the deletion for longer than about 0.2 seconds. A new file
+  that still has two names is not safe to use.
+
+- **The commands that agenttalk prints for an answer can be copied as they stand (#1335).** When a request number
+  could mean more than one question, agenttalk prints one command per question. When different agents asked, the name
+  of each stands on its own line above the command. So a copied line holds only the command; add your answer to it.
+  The dashboard shows the same text. When an agent's own program had given the refused answer a number for its try
+  (`--operation-nonce`), each printed command carries that number too, so the answer counts for that try and the
+  agent is not asked to answer again. Nothing to do.
+
+- **`agenttalk doctor` no longer takes hours on a project with large task folders (#1336).** Before: `doctor` went
+  through everything inside each old task folder of the scratch folder (the folder where agents do their temporary
+  work) and used very little of what it found. One team stopped it after 2 hours and 20 minutes. Now it does not go
+  into those folders: on that team's project this check took 26 seconds, on ours 55 seconds. It still reports
+  checkouts and leftover folders outside the scratch folder, and it says when the scratch folder or a task folder in
+  it cannot be opened; for a recently used task folder that warning is new. One thing is now reported only by the
+  command `agenttalk janitor`, which works as before: a problem deeper inside an old task folder, such as a
+  subfolder that cannot be opened or another project's Git copy kept there. One limit: `doctor` still goes through
+  old test folders in the computer's temporary folder, which can take a minute.
+
+- **A message text saved in another encoding is now refused in plain words (#1337).** An encoding is the way letters
+  are stored in a file; agenttalk reads UTF-8. Before: piped text that was not UTF-8 when it reached agenttalk was
+  refused with words about "standard input", and a file given with `--file` in another encoding ended with a Python
+  message about a "codec" and a "byte". Now both say that the text is not UTF-8, that nothing was sent, and what to
+  do; for a file the message names it. What you do: save the text as UTF-8 and pass `--file <path>`.
+
 ## [0.108.0] - 2026-12-24
 
 ### Added
