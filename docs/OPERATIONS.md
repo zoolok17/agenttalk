@@ -1212,7 +1212,8 @@ Windows.
    ls -d .agenttalk/codex-home/*/auth.json .agenttalk/codex-home/*/.credentials.json .agenttalk/codex-home/*/.sandbox-secrets 2>/dev/null
    ```
 
-   Delete what it lists. The restore is then like one from a new backup.
+   Delete what it lists. An old backup can also hold a sign-in under another name that these commands do not find, so
+   sign the agent out and in again if the old backup may have been seen by others, and keep the backup private.
 
    **After restoring a new backup** those files are not there. The supervisor makes `auth.json` again at the
    agent's next start, from its own Codex folder (`CODEX_HOME`, or `%USERPROFILE%\.codex`):

@@ -231,12 +231,26 @@ def _is_codex_secret(rel: Path) -> bool:
     return parts[2] == ".sandbox-secrets" or (len(parts) == 3 and parts[2] in ("auth.json", ".credentials.json"))
 
 
-def _identity(path: str | Path) -> tuple[tuple[int, int], int] | None:
-    """The file ``path`` leads to, as ((drive, file number), how many names it has); None for anything else."""
-    with contextlib.suppress(OSError):
+def _identity(path: str | Path) -> tuple[tuple[int, int] | None, int | None, int | None, int | None] | None:
+    """The file number, name count, size and date; unknown details stay unknown."""
+    try:
         found = os.stat(path)
-        if stat.S_ISREG(found.st_mode) and found.st_ino:
-            return (found.st_dev, found.st_ino), found.st_nlink
+    except FileNotFoundError:
+        return None if os.path.lexists(path) else (None, None, None, None)
+    except OSError:
+        return (None, None, None, None)
+    if stat.S_ISREG(found.st_mode):
+        return ((found.st_dev, found.st_ino) if found.st_ino else None,
+                found.st_nlink if found.st_nlink and found.st_nlink > 0 else None, found.st_size, found.st_mtime_ns)
+
+
+def _same_file(src: Path, name: Path, key: tuple) -> bool:
+    before, other, after = _identity(name), _identity(src), _identity(name)
+    if not before or not before[0] or not other or not other[0]:
+        raise BackupLinkRefused(f"Cannot identify {name}: remove its second name and try again.")
+    if before != after or before[0] != key:
+        raise _Vanished(str(name))
+    return before[0] == other[0] and before[2:] == other[2:] and (not before[1] or not other[1] or before[1] == other[1])
 
 
 class _Vanished(Exception):
@@ -374,19 +388,25 @@ def _clone_tree(store_dir: Path, staging: Path, *, use_hardlinks: bool) -> _Clon
             (staging / folder).mkdir(exist_ok=True)
     # A left-out file is also left out under another name. Asking who a file is costs a call, so all are asked only
     # when a left-out one has a second name or is a link into the store; else only those behind a link.
-    secrets, anywhere, inside = set(), False, os.path.join(os.path.realpath(store_dir), "")
+    secrets, anywhere, inside = {}, False, os.path.join(os.path.realpath(store_dir), "")
     for path in (p for p in files if _is_codex_secret(p.relative_to(store_dir))):
         for name in (path, *path.rglob("*")):  # a linked secret folder is listed as one entry; its files count
             if known := _identity(name):
-                secrets.add(known[0])
                 behind = not links.isdisjoint((path, *path.parents))
-                anywhere |= known[1] > 1 or (behind and os.path.realpath(name).startswith(inside))
+                if not known[0] and (known[1] != 1 or (behind and os.path.realpath(name).startswith(inside))):
+                    raise BackupLinkRefused(f"Cannot identify {name}: remove its second name and try again.")
+                if known[0]: secrets.setdefault(known[0], []).append(name)
+                anywhere |= known[1] != 1 or (behind and os.path.realpath(name).startswith(inside))
     for src in files:
         if _is_lock_artifact(src.name):
             continue
         rel = src.relative_to(store_dir)
-        ask = secrets and (anywhere or not links.isdisjoint((src, *src.parents)))
-        if _is_codex_secret(rel) or (ask and (_identity(src) or (None,))[0] in secrets):
+        ask = secrets and not _is_codex_secret(rel) and (anywhere or not links.isdisjoint((src, *src.parents)))
+        if ask and (not (known := _identity(src)) or not known[0]):
+            raise BackupLinkRefused(f"Cannot identify {rel}: remove its second name and try again.")
+        if _is_codex_secret(rel) or (ask and known[0] in secrets and any(
+            _same_file(src, name, known[0]) for name in secrets[known[0]]
+        )):
             clone.left_out += 1
             continue
         posix = rel.as_posix()
