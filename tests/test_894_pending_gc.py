@@ -103,6 +103,16 @@ def test_active_lane_keeps_its_existing_reason():
     assert "still active" in reason
 
 
+def test_kept_reason_preserves_other_wording_and_completed_sentences():
+    assert cli._lane_kept_text("an active lane names this worktree") == (
+        "an active lane names this worktree; the worktree was not removed"
+    )
+    assert cli._lane_kept_text("Delivery needs attention.") == "Delivery needs attention. The worktree was not removed"
+    assert cli._lane_kept_text("The worktree was not removed.") == "The worktree was not removed"
+    reason = cli._lane_publication_hold({"publish_pending": {}})
+    assert "damaged. Run `lane status`" in reason
+
+
 def test_gc_removes_finished_lane_but_keeps_pending_lane(tmp_path):
     root, base = _repo(tmp_path)
     held = _assign_worktree(root, base, "held894")
@@ -169,6 +179,7 @@ def test_janitor_and_gc_keep_a_real_interrupted_delivery(tmp_path, monkeypatch, 
     assert checkout.exists() and "lane" in release_output.lower()
     assert _run_raw(["lane", "gc", "--delete"], root) == 0
     reason = capsys.readouterr().err
+    assert "lane deliver --id" not in reason
     assert "then run `lane gc` again" not in reason
     assert "`lane status`" in reason
     assert _run_raw(shlex.split("lane status"), root) == 0
