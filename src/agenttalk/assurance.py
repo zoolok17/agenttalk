@@ -439,7 +439,9 @@ def build_plan(
         spec = dict(spec)
         tool_cfg = _tool_config(manifest, spec["tool_id"])
         if tool_cfg.get("enabled") is False:
-            return
+            if spec["tool_id"] not in SECURITY_TOOLS:
+                return
+            spec["skip_reason"] = f"{spec['tool_id']} is disabled"
         if isinstance(tool_cfg.get("command"), list):
             command = tool_cfg["command"]
             if all(isinstance(part, str) and part for part in command):
@@ -535,35 +537,6 @@ def build_plan(
             )
         add({"tool_id": "complexity", "dimension": "complexity", "built_in": "complexity"})
         add({"tool_id": "bandit", "dimension": "security", "executable": "bandit", "args": "-q -r . -f json".split()})
-        if _semgrep_applicable(root_path, manifest):
-            add(
-                {
-                    "tool_id": "semgrep",
-                    "dimension": "security",
-                    "executable": "semgrep",
-                    "args": ["--config", _semgrep_config(root_path, manifest), "--json", "."],
-                    "network_required": _semgrep_requires_network(root_path, manifest),
-                }
-            )
-        add(
-            {
-                "tool_id": "gitleaks",
-                "dimension": "secrets",
-                "executable": "gitleaks",
-                "args": ["detect", "--source", ".", "--no-git", "--report-format", "json",
-                         "--report-path", "-", "--redact", "--no-banner"],
-            }
-        )
-        add(
-            {
-                "tool_id": "osv-scanner",
-                "dimension": "deps",
-                "executable": "osv-scanner",
-                "args": ["--format", "json", "."],
-                "network_required": True,
-                "install_hint": "Install osv-scanner or allow pip-audit fallback.",
-            }
-        )
         add(
             {
                 "tool_id": "pip-audit",
@@ -579,6 +552,17 @@ def build_plan(
             add({"tool_id": "twine-check", "dimension": "packaging", "built_in": "twine_check"})
             add({"tool_id": "install-smoke", "dimension": "packaging", "built_in": "install_smoke"})
             add({"tool_id": "import-smoke", "dimension": "packaging", "built_in": "import_smoke"})
+
+    add({"tool_id": "semgrep", "dimension": "security", "executable": "semgrep",
+         "args": ["--config", _semgrep_config(root_path, manifest), "--json", "."],
+         "network_required": _semgrep_requires_network(root_path, manifest),
+         "skip_reason": None if _semgrep_applicable(root_path, manifest) else "semgrep is not configured"})
+    add({"tool_id": "gitleaks", "dimension": "secrets", "executable": "gitleaks",
+         "args": ["detect", "--source", ".", "--no-git", "--report-format", "json",
+                  "--report-path", "-", "--redact", "--no-banner"]})
+    add({"tool_id": "osv-scanner", "dimension": "deps", "executable": "osv-scanner",
+         "args": ["--format", "json", "."], "network_required": True,
+         "install_hint": "Install osv-scanner or allow pip-audit fallback."})
 
     for language in ("js_ts", "go", "rust"):
         if language in stack_ids:
@@ -651,6 +635,14 @@ def _run_plan(
 
     for spec in plan.tools:
         tool_id = spec["tool_id"]
+        if spec.get("skip_reason"):
+            skipped = _skipped(tool_id, "skipped-not-applicable", spec["skip_reason"], spec)
+            tools_skipped.append(skipped)
+            if spec.get("required"):
+                required_missing.append({"tool_id": tool_id, "reason": skipped["reason"]})
+            else:
+                residual.append(_risk(spec["dimension"], skipped["reason"], "medium", tool_id=tool_id))
+            continue
         if spec.get("network_required") and not spec.get("network_allowed", False):
             skipped = _skipped(tool_id, "skipped-network-disabled", "network disabled by default", spec)
             tools_skipped.append(skipped)
@@ -1536,8 +1528,35 @@ def _run_external(
 
     raw = raw_stdout + ("\n" if raw_stdout and stderr else "") + stderr
     log = "" if private else stderr  # a scanner's complaint is never read as a finding
-    findings = [] if is_coverage_command else _parse_tool_findings(spec, stdout, log)
-    if findings:
+    if is_coverage_command or spec["tool_id"] in {"ruff", "mypy", "pyright"}:
+        findings = []
+    else:
+        findings = _parse_tool_findings(spec, stdout, log)
+    unread = private and not _readable_report(spec["tool_id"], stdout)
+    unexpected = private and completed.returncode not in (0, 1)
+    try:
+        report = json.loads(stdout) if spec["tool_id"] in {"bandit", "semgrep", "pip-audit"} else {}
+        report_errors = spec["tool_id"] in {"bandit", "semgrep"} and bool(report.get("errors"))
+        skipped = []
+        if spec["tool_id"] == "pip-audit":
+            skipped = [str(row.get("name") or "<unknown>") for row in report.get("dependencies", [])
+                       if isinstance(row, dict) and "vulns" not in row]
+    except (ValueError, TypeError, AttributeError, RecursionError):
+        report_errors, skipped = False, []
+    reason = None
+    if unread or unexpected:
+        status = "error-required-tool" if spec.get("required") else "error-optional-tool"
+        if skipped:
+            reason = f"skipped {len(skipped)} package(s): {', '.join(skipped)}"
+        elif spec["tool_id"] == "osv-scanner" and completed.returncode == 128:
+            reason = "nothing to check here"
+        elif report_errors:
+            reason = "reported errors; scan incomplete"
+        elif unread:
+            reason = "ended with an error: report could not be read"
+        else:
+            reason = "ended with an error: unrecognized exit code"
+    elif findings:
         status = _pre_baseline_status(
             findings,
             required=bool(spec.get("required")),
@@ -1559,6 +1578,8 @@ def _run_external(
         exit_code=completed.returncode,
         raw_log_pending=bool(raw),
     )
+    if reason:
+        run["report_reason"] = reason
     return run, findings, raw, stdout
 
 
@@ -1570,11 +1591,18 @@ def _unsaved(how: str, stderr: str, command: list[str]) -> str:
 def _readable_report(tool_id: str, stdout: str) -> bool:
     """Whether the output is a report in the scanner's own shape; only then can "nothing found" be said."""
     try:
-        rows = json.loads(stdout) if tool_id == "gitleaks" else json.loads(stdout)["results"]
+        data = json.loads(stdout)
+        if tool_id == "osv-scanner" and data["results"] is None:
+            return True
+        if tool_id in {"bandit", "semgrep"} and isinstance(data, dict) and data.get("errors"):
+            return False
+        rows = data if tool_id == "gitleaks" else data["dependencies" if tool_id == "pip-audit" else "results"]
     except (ValueError, TypeError, KeyError):
         rows = None
-    readable = isinstance(rows, list) and all(isinstance(row, dict) for row in rows)
-    return readable or tool_id not in {"gitleaks", "bandit", "semgrep"}
+    readable = isinstance(rows, list) and all(
+        isinstance(row, dict) and (tool_id != "pip-audit" or "vulns" in row) for row in rows
+    )
+    return readable or tool_id not in SECURITY_TOOLS
 
 
 def _process_output_text(output: str | bytes | None) -> str:
@@ -2793,7 +2821,9 @@ def _parse_tool_findings(spec: dict[str, Any], stdout: str, stderr: str) -> list
     tool_id = spec["tool_id"]
     dimension = spec["dimension"]
     findings: list[dict[str, Any]] = []
-    if isinstance(data, dict) and isinstance(data.get("findings"), list):
+    if tool_id == "pip-audit" and isinstance(data, dict) and isinstance(data.get("dependencies"), list):
+        findings.extend(_pip_audit_findings(data))
+    elif isinstance(data, dict) and isinstance(data.get("findings"), list):
         for raw in data["findings"]:
             if isinstance(raw, dict):
                 findings.append(_finding_from_generic(tool_id, dimension, raw))
@@ -2808,7 +2838,7 @@ def _parse_tool_findings(spec: dict[str, Any], stdout: str, stderr: str) -> list
                     findings.append(_finding_from_generic(tool_id, dimension, raw))
     elif isinstance(data, dict) and isinstance(data.get("vulnerabilities"), list):
         findings.extend(_pip_audit_findings(data))
-    elif isinstance(data, list):
+    elif isinstance(data, list) and tool_id != "pip-audit":
         for raw in data:
             if isinstance(raw, dict):
                 findings.append(_finding_from_generic(tool_id, dimension, raw))
@@ -3287,8 +3317,19 @@ def _scan_notes(artifact: dict[str, Any]) -> list[str]:
     notes = ["Passwords or keys found: " + ", ".join(dict.fromkeys(found))] if found else [
         "No passwords or keys found by gitleaks." if clean else "Passwords and keys were NOT checked by gitleaks."]
     missed = [r if (t := i["tool_id"]) in (r := str(i.get("reason"))) else f"{t} ({r})" for i in tools["skipped"]]
-    missed += [run["tool_id"] + (" did not finish in time" if "timeout" in run["status"] else " ended with an error")
-               for run in tools.get("run", []) if run["status"].startswith(("error-", "timeout-", "skipped-"))]
+    for run in tools.get("run", []):
+        if not run["status"].startswith(("error-", "timeout-", "skipped-")):
+            continue
+        if run.get("report_reason"):
+            detail = " " + run["report_reason"]
+        elif run["tool_id"] in {"ruff", "mypy", "pyright"} and run.get("exit_code"):
+            detail = " reported problems; the scan does not read them; run by hand: "
+            detail += subprocess.list2cmdline(run["command"])
+        elif "timeout" in run["status"]:
+            detail = " did not finish in time"
+        else:
+            detail = " ended with an error"
+        missed.append(run["tool_id"] + detail)
     return notes + (["Not checked, or result not read (see raw/): " + "; ".join(missed)] if missed else [])
 
 

@@ -126,9 +126,17 @@ REPORTS = {
     "semgrep": SEMGREP,
     "osv-scanner": {"results": [{"packages": [{"package": {"name": "libx", "ecosystem": "PyPI"}, "version": "1.0",
                     "vulnerabilities": [{"id": "OSV-1", "summary": f"leaks {SECRET}"}]}]}]},
-    "pip-audit": {"vulnerabilities": [{"id": "PY-1", "description": f"leaks {SECRET}"}]},
+    "pip-audit": {"dependencies": [{"name": "libx", "version": "1", "vulns": [
+        {"id": "PY-1", "description": f"leaks {SECRET}"}]}], "fixes": []},
 }
 NOISE = f'error near password = "{SECRET}"\nsecond line\n'
+
+
+def test_a_skipped_package_names_the_package_without_saving_its_reason(tmp_path, capsys, no_scanners):
+    report = {"dependencies": [{"name": "skipped-package", "skip_reason": SECRET}], "fixes": []}
+    screen, summary, artifact = scan(tmp_path, capsys, **{"pip-audit": (json.dumps(report), "", 0)})
+    assert status(artifact, "pip-audit")[0].startswith("error-")
+    assert "skipped 1 package(s): skipped-package" in screen and "skipped-package" in summary
 
 
 @pytest.mark.parametrize("tool", sorted(assurance.SECURITY_TOOLS))
@@ -139,7 +147,8 @@ def test_nothing_a_security_scanner_prints_is_saved_or_shown(tmp_path, capsys, n
     screen, summary, artifact = scan(tmp_path, capsys, **{tool: stand_in})     # scan() searches every file
     raw = (next((tmp_path / "project" / "runs").iterdir()) / "raw" / f"{tool}.txt").read_text(encoding="utf-8")
     if ending == "found":
-        assert found(artifact, tool) and status(artifact, tool) == ["fail-blocking"]
+        assert found(artifact, tool)
+        assert status(artifact, tool) == ["fail-blocking"]
         assert "error output" not in raw
     else:
         how = "ended with exit code 2" if ending == "failed" else "did not finish in time"
