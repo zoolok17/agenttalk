@@ -7146,6 +7146,17 @@ def _lane_branch_delete_safe(root, lane_id: str, target: str) -> tuple[bool, str
     return True, "branch tip is ancestor of target"
 
 
+def _lane_publication_hold(lane: dict) -> str | None:
+    if "publish_pending" not in lane or lane["publish_pending"] is False:
+        return None
+    lane_id = lane.get("lane_id", "<lane>")
+    recover = f"`lane recover --id {lane_id} --reason <why>`"
+    if isinstance(lane["publish_pending"], dict):
+        return (f"the lane's delivery is unfinished; finish it with `lane deliver --id {lane_id} --from <agent>` "
+                f"or roll it back with {recover}, then run `lane gc` again")
+    return f"the lane's publication marker is damaged; repair it with {recover}, then run `lane gc` again"
+
+
 def _lane_branch_gc_allowed(lane: dict | None) -> tuple[bool, str]:
     if lane is None:
         return False, "no lane record; branch deletion needs manual review"
@@ -7159,6 +7170,8 @@ def _lane_branch_gc_allowed(lane: dict | None) -> tuple[bool, str]:
         lane_mod.STATUS_CLEANUP_PENDING,
     }
     if lane.get("status") in removable_states or lane.get("worktree_state") in removable_states:
+        if (reason := _lane_publication_hold(lane)) is not None:
+            return False, reason
         return True, "lane is retired or cleanup-pending"
     return False, "lane is still active or not in a cleanup state"
 
@@ -7188,6 +7201,8 @@ def _lane_worktree_remove_safe(store, lane_id: str, lane: dict | None,
     }
     if lane is not None and status not in removable_states and wt_state not in removable_states:
         return False, "lane is not delivered, abandoned, or cleanup-pending"
+    if lane is not None and (reason := _lane_publication_hold(lane)) is not None:
+        return False, reason
     in_use = _lane_worktree_launch_use(store, probe)
     if in_use is not None:
         return False, in_use
