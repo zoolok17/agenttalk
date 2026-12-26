@@ -27,3 +27,9 @@ def test_the_failing_notice_still_helps_after_the_message_was_put_aside(tmp_path
     command = re.search(r"agenttalk (dead-letter list --agent beta)", body)[1].split()
     assert _run(tmp_path, *command) == 0
     assert message.id in capsys.readouterr().out
+
+
+def test_a_folder_that_is_not_a_project_counts_nothing_it_cannot_list(tmp_path):
+    answer = web.build_attention(web.RootDescriptor(Store(tmp_path), "not a project"))
+    assert answer["count"] == 0 and answer["items"] == [] and not answer.get("active_count")
+    assert "not initialized" in answer["errors"][0]

@@ -3111,6 +3111,8 @@ def build_attention(desc: RootDescriptor,
     store = desc.store
     now = datetime.now(timezone.utc)
     try:
+        if not store.initialized():  # nothing to count and nothing to list: one error, not a number (#1363)
+            raise FileNotFoundError(f"agenttalk not initialized in {store.root}")
         cfg = _safe_load_config(store)
         roster = cfg.get("agents", []) or []
         try:
