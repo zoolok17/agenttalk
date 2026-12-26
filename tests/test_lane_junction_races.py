@@ -201,3 +201,81 @@ def test_lane_deliver_says_why_when_a_link_stands_where_the_checkout_was(tmp_pat
     row = lane_mod.load_lanes(Store(root))["lanes"]["moved"]
     assert row["cleanup_pending"] is True and LINK_REFUSED in row["worktree_cleanup_error"]
     assert (moved / "src" / "core" / "a.py").is_file() and os.path.lexists(lane)
+
+
+# ---- round 2: after a refusal nothing advises a removal of that folder ---------------------------------------------
+
+REMOVAL_ADVICE = ("save or move any work", "only after removal succeeds", "remove it yourself (`git worktree remove")
+
+
+def _link_before_removal(monkeypatch, moved: list):
+    """After the caller's own checks, move the checkout away and leave a link to it: only the guard is left."""
+    real = cli._git_write
+
+    def git_write(repo, argv, **kwargs):
+        if argv[:2] == ["worktree", "remove"]:
+            lane = Path(argv[-1])
+            moved.append(lane.with_name(lane.name[:8] + "-moved"))
+            os.rename(lane, moved[-1])
+            _link(lane, moved[-1])
+        return real(repo, argv, **kwargs)
+
+    monkeypatch.setattr(cli, "_git_write", git_write)
+
+
+def test_a_failed_assign_shows_only_the_guards_words_after_a_refusal(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    root, base = _lane_repo(tmp_path)
+    moved: list = []
+
+    def failing_save(store, data):
+        raise lane_mod.LaneError("injected save failure")
+
+    monkeypatch.setattr(lane_mod, "save_lanes", failing_save)
+    _link_before_removal(monkeypatch, moved)
+    with pytest.raises(AssertionError):
+        _assign_worktree(root, base, "refused")
+    err = capsys.readouterr().err
+    assert LINK_REFUSED in err and "branch kept: the worktree was not removed" in err
+    assert "git -C" not in err and not any(advice in err for advice in REMOVAL_ADVICE), err
+    assert moved[0].is_dir()
+
+
+def test_lane_gc_delete_shows_the_guards_words_and_no_removal_advice(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    root, base = _lane_repo(tmp_path)
+    lane = Path(_assign_worktree(root, base, "swept")["worktree_path"])
+    _commit(lane, "src/core/a.py", "base\nwork\n")
+    real = cli._git_write
+    with monkeypatch.context() as held:
+        held.setattr(cli, "_git_write", lambda r, a, **kw: (1, "", "held") if a[0] == "worktree" else real(r, a))
+        assert _run_raw(["lane", "deliver", "--id", "swept", "--from", "dev"], root) == 0
+    _git(root, "merge", "-q", "--no-edit", "lane/swept")
+    moved: list = []
+    _link_before_removal(monkeypatch, moved)
+    capsys.readouterr()
+    assert _run_raw(["lane", "gc", "--delete", "--target", _git(root, "branch", "--show-current").strip()], root) == 0
+    shown = capsys.readouterr()
+    text = shown.out + shown.err
+    assert "branch kept: the worktree was not removed: the worktree folder" in shown.err, text
+    assert LINK_REFUSED in shown.err and not any(advice in text for advice in REMOVAL_ADVICE), text
+    assert moved[0].is_dir()
+
+
+def test_lane_deliver_says_why_when_its_cleanup_is_stopped_by_an_error(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    root, base = _lane_repo(tmp_path)
+    lane = Path(_assign_worktree(root, base, "stopped")["worktree_path"])
+    _commit(lane, "src/core/a.py", "base\nwork\n")
+    real = cli._git_write
+
+    def git_cannot_start(repo, argv, **kwargs):
+        if argv[:2] == ["worktree", "remove"]:
+            raise cli.GitWriteError("mutating git failed to start: injected")
+        return real(repo, argv, **kwargs)
+
+    monkeypatch.setattr(cli, "_git_write", git_cannot_start)
+    capsys.readouterr()
+    assert _run_raw(["lane", "deliver", "--id", "stopped", "--from", "dev"], root) == 0
+    assert "cleanup is pending: mutating git failed to start: injected." in capsys.readouterr().err
+    assert lane.is_dir()

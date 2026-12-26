@@ -118,3 +118,11 @@ def test_a_removal_that_reports_success_is_checked(tmp_path, monkeypatch, capsys
 
     monkeypatch.setattr(cli, "_git_write", removal_says_done)
     _assert_pending(root, _retry(root, capsys))
+
+
+def test_a_deleted_folder_with_special_letters_that_git_still_lists_stays_pending(tmp_path, monkeypatch, capsys):
+    """The listing is read line by line; this keeps it true that real Git names such a folder plainly there."""
+    (tmp_path / "lane-é ü ж").mkdir()
+    root, worktree = _delivered_with_cleanup_pending(tmp_path / "lane-é ü ж", monkeypatch)
+    shutil.rmtree(worktree)
+    _assert_pending(root, _retry(root, capsys))
