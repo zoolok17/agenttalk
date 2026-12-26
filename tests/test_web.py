@@ -4168,6 +4168,7 @@ let timers = [];
 let nextTimer = 0;
 const open = [];          // requests still waiting for an answer
 const asked = [];         // every address asked for
+const doubled = [];       // asked for while the same address was still waiting
 const ctx = {
   console,
   document: { readyState: 'loading', addEventListener() {}, getElementById() { return null; },
@@ -4179,6 +4180,7 @@ const ctx = {
   setInterval() {}, clearInterval() {},
   fetch(url) {
     asked.push(String(url));
+    if (open.some((r) => r.url === String(url))) doubled.push(String(url));
     return new Promise((resolve, reject) => open.push({ url: String(url), resolve, reject }));
   },
   __agenttalkConsoleTestHooks: null,
@@ -4230,14 +4232,13 @@ const scenarios = {
     await answer('/api/state', state(3));
     assert(count('/api/state') === 3 && onlyWait(), 'more than one further request');
   },
-  async 'a click while waiting starts now and restarts the wait'() {
+  async 'a click while waiting starts now'() {
     hooks.startEndpointPoll(hooks.fetchState);
     await answer('/api/state', state(1));
-    const old = timers[0].id;
     hooks.refreshNow();
-    assert(count('/api/state') === 2 && timers.length === 0, 'the old wait was not cancelled');
+    assert(count('/api/state') === 2, 'the click waited for the next regular update');
     await answer('/api/state', state(2));
-    assert(onlyWait() && timers[0].id !== old, 'the next wait is not a full new one');
+    assert(onlyWait(), 'not exactly one wait');
     timers.shift().fn();
     assert(count('/api/state') === 3, 'the regular update stopped');
   },
@@ -4269,22 +4270,103 @@ const scenarios = {
     assert(asked[asked.length - 1].includes('root=new') && count('/api/attention?root=old') === 1,
       'the new project is not asked for');
   },
+  async 'a click during a directly started request gives one more'() {
+    hooks.state.view = 'gates';
+    hooks.startEndpointPoll(hooks.fetchGates);
+    await answer('/api/gates', null);
+    hooks.fetchGates();
+    clickThrice();
+    assert(count('/api/gates') === 2, 'a second request beside the running one');
+    await answer('/api/gates', null);
+    assert(count('/api/gates') === 3, 'the click was dropped');
+    await answer('/api/gates', null);
+    assert(count('/api/gates') === 3 && onlyWait(), 'not exactly one follow-up and then the full wait');
+  },
+  async 'after a switch the old request ends first'() {
+    await switchProject();
+    clickThrice();
+    await answer('/api/attention?root=old', null);
+    assert(count('/api/attention?root=new') === 1 && count('/api/attention?root=old') === 1,
+      'the old end started something');
+    await answer('/api/attention?root=new', null);
+    assert(count('/api/attention?root=new') === 2, 'no follow-up for the project on screen');
+    await answer('/api/attention?root=new', null);
+    assert(count('/api/attention?root=new') === 2, 'more than one follow-up');
+  },
+  async 'after a switch the old request ends last'() {
+    await switchProject();
+    clickThrice();
+    await answer('/api/attention?root=new', null);
+    assert(count('/api/attention?root=new') === 2, 'the click waited behind the old project');
+    await answer('/api/attention?root=new', null);
+    assert(timers.length === 2, 'the regular updates still wait for the old project');
+    const before = asked.length;
+    await answer('/api/attention?root=old', null);
+    assert(asked.length === before && count('/api/attention?root=new') === 2, 'the old end started something');
+  },
+  async 'a click before a switch counts for nothing'() {
+    await firstProject();
+    clickThrice();
+    hooks.selectProject('new');
+    await answer('/api/attention?root=old', null);
+    await answer('/api/attention?root=new', null);
+    assert(count('/api/attention?root=old') === 1 && count('/api/attention?root=new') === 1,
+      'a click for the old project started a request');
+  },
+  async 'a failed direct request still gives one follow-up and no retry'() {
+    hooks.state.view = 'risk-register';
+    hooks.startEndpointPoll(hooks.fetchRiskRegister);
+    await answer('/api/risk-register', null);
+    hooks.fetchRiskRegister();
+    clickThrice();
+    await fail('/api/risk-register');
+    assert(count('/api/risk-register') === 3, 'no follow-up after a failure');
+    await fail('/api/risk-register');
+    assert(count('/api/risk-register') === 3 && onlyWait(), 'a failed request was retried at once');
+  },
+  async 'a view without regular updates gets its follow-up too'() {
+    hooks.state.view = 'ownership';
+    clickThrice();
+    await answer('/api/ownership', null);
+    await answer('/api/ownership', null);
+    assert(count('/api/ownership') === 2 && timers.length === 0, 'not exactly one follow-up');
+  },
 };
-scenarios[process.argv[3]]().catch((error) => { console.error(error); process.exitCode = 1; });
+function clickThrice() { hooks.refreshNow(); hooks.refreshNow(); hooks.refreshNow(); }
+async function firstProject() {
+  hooks.startEndpointPoll(hooks.fetchState);
+  hooks.startEndpointPoll(hooks.fetchAttention);
+  await answer('/api/attention', null);
+  await answer('/api/state', { ...state(1), roots: [{ project_id: 'old' }, { project_id: 'new' }] });
+  assert(hooks.state.selectedRootId === 'old' && count('/api/attention?root=old') === 1, 'setup');
+}
+async function switchProject() {
+  await firstProject();
+  hooks.selectProject('new');
+  assert(count('/api/attention?root=new') === 1, 'the switch did not ask for the new project');
+}
+scenarios[process.argv[3]]().then(() => assert(doubled.length === 0, `asked twice at once ${doubled}`))
+  .catch((error) => { console.error(error); process.exitCode = 1; });
 """
 
 
 @pytest.mark.parametrize("scenario", [
     "clicks during a request give one more",
     "a click during the follow-up gives a further one",
-    "a click while waiting starts now and restarts the wait",
+    "a click while waiting starts now",
     "a failed request still gives one follow-up and no retry",
     "the open view has its own follow-up",
     "a project switch during a slow request does not stop updates",
+    "a click during a directly started request gives one more",
+    "after a switch the old request ends first",
+    "after a switch the old request ends last",
+    "a click before a switch counts for nothing",
+    "a failed direct request still gives one follow-up and no retry",
+    "a view without regular updates gets its follow-up too",
 ])
 def test_console_refresh_click_is_not_lost(tmp_path: Path, scenario: str) -> None:
     """#370: a click on "Refresh live data" while a request runs gives exactly one more request when it ends; a click
-    while the page waits starts one at once. The wait between updates starts when the last request ends."""
+    while the page waits starts one at once. A request that a project switch replaced is not waited for."""
     if shutil.which("node") is None:
         pytest.skip("node is required for console refresh test")
 
@@ -4292,7 +4374,8 @@ def test_console_refresh_click_is_not_lost(tmp_path: Path, scenario: str) -> Non
     marker = "  // ------------------------------------------------------------ boot\n"
     assert marker in src
     hooks = ("startEndpointPoll: startEndpointPoll, refreshNow: refreshNow, state: state, fetchState: fetchState, "
-             "fetchGates: fetchGates, fetchAttention: fetchAttention, lastState: function () { return lastState; }")
+             "fetchGates: fetchGates, fetchAttention: fetchAttention, fetchRiskRegister: fetchRiskRegister, "
+             "selectProject: selectProject, lastState: function () { return lastState; }")
     instrumented = tmp_path / "console-refresh.instrumented.js"
     exposed = f"  globalThis.__agenttalkConsoleTestHooks = {{ {hooks} }};\n\n{marker}"
     instrumented.write_text(src.replace(marker, exposed, 1), encoding="utf-8")
@@ -11018,7 +11101,8 @@ for (const [view, editing] of [['lead-chat', false], ['overview', true]]) {
 hooks.actionSession.enabled = false;
 document.activeElement = null;
 
-// "Refresh live data" also fetches the live feeds of the view on screen, once, whatever the number of clicks.
+// "Refresh live data" also fetches the live feeds of the view on screen: once, and once more when that request
+// ends if there was a further click during it, whatever the number of clicks.
 hang = [];
 const feeds = {
   'lead-chat': ['/api/lead-chat', '/api/intents'], sessions: ['/api/intents'], gates: ['/api/gates'],
@@ -11036,6 +11120,13 @@ for (const [view, endpoints] of Object.entries(feeds)) {
   for (const endpoint of endpoints) {
     assert(fetched.filter((u) => u.startsWith(endpoint)).length === 1,
       `${view}: expected one ${endpoint} request, got ${JSON.stringify(fetched)}`);
+  }
+  fetched.length = 0;
+  hang.splice(0).forEach((resolve) => resolve({ ok: false }));
+  await flush();
+  for (const endpoint of endpoints) {
+    assert(fetched.filter((u) => u.startsWith(endpoint)).length === 1,
+      `${view}: expected one ${endpoint} follow-up, got ${JSON.stringify(fetched)}`);
   }
   hang.splice(0).forEach((resolve) => resolve({ ok: false }));
   await flush();
@@ -11064,6 +11155,8 @@ refreshButton().fn();
 refreshButton().fn();
 assert(!fetched.some((u) => u.startsWith('/api/threads')), `the archive was requested: ${JSON.stringify(fetched)}`);
 assert(fetched.some((u) => u.startsWith('/api/intents')), `the live feeds of Sessions were skipped: ${fetched}`);
+hang.splice(0).forEach((resolve) => resolve({ ok: false }));
+await flush();
 hang.splice(0).forEach((resolve) => resolve({ ok: false }));
 await flush();
 assert(!fetched.some((u) => u.startsWith('/api/threads')), `the archive was requested later: ${fetched}`);

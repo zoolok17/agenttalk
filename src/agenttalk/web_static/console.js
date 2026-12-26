@@ -1287,28 +1287,27 @@
     banner.textContent = note.text;
   }
   // "Refresh live data": the same read-only GETs the poll makes, on demand, plus the live feeds of
-  // the view on screen. A feed that has a polling loop is asked through it, so a click during a request is not lost.
-  function refreshEndpoint(fetcher) {
-    if (fetcher.refreshLoop) fetcher.refreshLoop();
-    else fetcher();   // Ownership, Learning and Onboarding have no loop: a click during their request does nothing
-  }
+  // the view on screen. A click during a feed's request gives one more request when it ends (#370).
+  var clicked = false;
   function refreshNow() {
-    refreshEndpoint(fetchState);
-    refreshEndpoint(fetchAttention);
+    clicked = true;
+    fetchState();
+    fetchAttention();
     // Each view lists the live feeds it draws from; the button asks for all of them. Overview,
     // flow and agent are fed by /api/state alone. Sessions also shows the open transcript
     // (refreshed by every state answer, one request at a time). The Sessions archive is not live
     // data: it loads when it is opened and is left alone here.
     switch (state.view) {
-      case 'lead-chat': refreshEndpoint(fetchLeadChat); refreshEndpoint(fetchIntents); break;
-      case 'sessions': refreshEndpoint(fetchIntents); break;
-      case 'gates': refreshEndpoint(fetchGates); break;
-      case 'risk-register': refreshEndpoint(fetchRiskRegister); break;
+      case 'lead-chat': fetchLeadChat(); fetchIntents(); break;
+      case 'sessions': fetchIntents(); break;
+      case 'gates': fetchGates(); break;
+      case 'risk-register': fetchRiskRegister(); break;
       case 'ownership': fetchOwnership(); break;
       case 'learning': fetchLearning(); break;
       case 'onboarding': fetchOnboarding(); break;
       default: break;
     }
+    clicked = false;
   }
   function serverClockText() {
     var now = serverNow();
@@ -4929,7 +4928,7 @@
     if (learningPending === requestKey) return;
     var url = rootUrl('/api/learning?status=active&limit=100', projectId);
     learningPending = requestKey;
-    fetch(url).then(function (r) {
+    return fetch(url).then(function (r) {
       if (!r.ok) return null;
       return r.json();
     }).then(function (data) {
@@ -4951,7 +4950,7 @@
     if (onboardingPending === requestKey) return;
     var url = rootUrl('/api/onboarding?limit=50', projectId);
     onboardingPending = requestKey;
-    fetch(url).then(function (r) {
+    return fetch(url).then(function (r) {
       if (!r.ok) return null;
       return r.json();
     }).then(function (data) {
@@ -5029,7 +5028,7 @@
     var requestKey = rootRequestKey(projectId, generation);
     if (ownershipPending === requestKey) return;
     ownershipPending = requestKey;
-    fetch(rootUrl('/api/ownership', projectId)).then(function (r) {
+    return fetch(rootUrl('/api/ownership', projectId)).then(function (r) {
       if (!r.ok) return null;
       return r.json();
     }).then(function (data) {
@@ -5183,32 +5182,48 @@
     refreshHealthIfChanged();
   }
 
+  // One request at a time for each feed and project, whoever starts it. Nobody waits for one that a project switch
+  // replaced. /api/state covers every project, so it is never keyed by one.
+  function tracked(fetcher, anyProject) {
+    var flight = null;
+    function screen() { return anyProject ? '' : rootRequestKey(currentRootId(), rootGeneration); }
+    function call() {
+      if (flight && flight.key === screen()) { flight.again = flight.again || clicked; return flight.done; }
+      if (flight) flight.release();
+      var mine = flight = { key: screen(), again: false };
+      mine.done = new Promise(function (release) {
+        function end() {
+          if (flight === mine) flight = null;
+          release(mine.again && mine.key === screen() ? call() : null);
+        }
+        mine.release = release;
+        new Promise(function (resolve) { resolve(fetcher()); }).then(end, end);
+      });
+      return mine.done;
+    }
+    return call;
+  }
+  fetchState = tracked(fetchState, true);
+  fetchAttention = tracked(fetchAttention);
+  fetchLeadChat = tracked(fetchLeadChat);
+  fetchIntents = tracked(fetchIntents);
+  fetchGates = tracked(fetchGates);
+  fetchRiskRegister = tracked(fetchRiskRegister);
+  fetchLearning = tracked(fetchLearning);
+  fetchOnboarding = tracked(fetchOnboarding);
+  fetchOwnership = tracked(fetchOwnership);
+
   function startEndpointPoll(fetcher) {
     // One independent completion-driven loop per endpoint. A 9-second scan
     // therefore produces one request, then waits POLL_MS before the next; it
     // never queues four interval ticks behind the slow request (#207).
-    // #370: a click during a request sets ``again`` (any number of clicks gives one follow-up); a click while the loop
-    // waits ends the wait. The full wait always starts when the last request ends.
-    var timer = null;
-    var running = false;
-    var again = false;
-    function done() {
-      running = false;
-      if (again) { again = false; run(); return; }
-      timer = setTimeout(run, POLL_MS);
-    }
+    function scheduleNext() { setTimeout(run, POLL_MS); }
     function run() {
-      running = true;
       var request;
       try { request = fetcher(); }
-      catch (e) { done(); return; }
-      Promise.resolve(request).then(done, done);
+      catch (e) { scheduleNext(); return; }
+      Promise.resolve(request).then(scheduleNext, scheduleNext);
     }
-    fetcher.refreshLoop = function () {
-      if (running) { again = true; return; }
-      clearTimeout(timer);
-      run();
-    };
     run();
   }
 
