@@ -316,13 +316,12 @@ def test_resolving_the_second_copy_closes_the_failing_question_before_it(tmp_pat
 
 
 # part 9: that closes only the "repeatedly FAILING" notice, never a config-blocked question with the same flags;
-# part 11: whichever copy is resolved, while the hold exists; once it is gone, the older copy closes it as before
+# part 11 and 12: whichever copy is resolved, with or without a hold marker
 
 
-@pytest.mark.parametrize(
-    "copy, hold, blocked", [("newer", True, "pending"), ("older", True, "pending"), ("older", False, "answered")]
-)
-def test_resolving_either_copy_leaves_a_config_blocked_question_open(tmp_path, capsys, copy, hold, blocked):
+@pytest.mark.parametrize("copy", ["newer", "older"])
+@pytest.mark.parametrize("hold", [True, False])
+def test_resolving_either_copy_leaves_a_config_blocked_question_open(tmp_path, capsys, copy, hold):
     from agenttalk import threads as th
 
     store = _team(tmp_path)
@@ -363,7 +362,50 @@ def test_resolving_either_copy_leaves_a_config_blocked_question_open(tmp_path, c
         for m in messages
         if m.meta.get("dead_letter") == "true" and m.meta.get("dl_disposed") == "false"
     }
-    assert states == {"dead-letter notice": "answered", "wrapper config-blocked": blocked}, states
+    assert states == {"dead-letter notice": "answered", "wrapper config-blocked": "pending"}, states
+
+
+def test_a_wrapper_parked_on_its_setup_keeps_its_question_when_the_older_copy_is_resolved(tmp_path, capsys):
+    """A running wrapper parks on a config denial without writing a hold marker (#1342 part 12)."""
+    from agenttalk import threads as th
+    from agenttalk.wrapper.loop import CLASS_CONFIG_BLOCKED
+
+    store = _team(tmp_path)
+    message = store.send(sender="lead", recipient="beta", body="the message")
+    older = store.dead_letter_dir / "beta" / f"{message.id}.json"
+    older.parent.mkdir(parents=True)
+    older.write_text(json.dumps({**message.to_dict(), "body": "the older copy"}), encoding="utf-8")
+    notifier = cli._dead_letter_notifier(store, "beta")
+    _runloop(
+        store,
+        drive=_always(DriveOutcome(ok=False, failure_class=CLASS_CONFIG_BLOCKED, summary="exec denied")),
+        on_escalate=lambda info: notifier(info, disposed=False),
+        max_polls=3,
+    )
+    (question,) = [m for m in store.valid_messages() if m.meta.get("config_blocked") == "true"]
+    assert question.meta["dl_msg_id"] == message.id and store.read_config_blocked_hold("beta") is None
+
+    assert (
+        _run(
+            tmp_path,
+            "dead-letter",
+            "resolve",
+            "--agent",
+            "beta",
+            "--id",
+            message.id,
+            "--from",
+            "lead",
+            "--reason",
+            "handled",
+        )
+        == 0
+    )
+    messages = store.valid_messages()
+    rows = th.derive_threads(
+        messages, agent="lead", cursor=messages[-1].id, closed_rids=cli._closed_rids(store, "lead")
+    )
+    assert {t.request_id: t.operator_state for t in rows}[question.meta["request_id"]] == "pending"
 
 
 # part 10: the refusal's command keeps the options the person gave
