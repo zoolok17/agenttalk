@@ -5846,6 +5846,8 @@ def _cleanup_failed_provision(
             + f"the base commit {pc.line(base_sha)} remains reachable by its id"
         )
 
+    if add_timed_out and (kept := _lane_by_hand(str(created_path), "")):
+        return "branch kept: setup timed out; automatic folder cleanup was skipped; " + kept
     if add_timed_out:
         # Killing Git does not establish that a hook stopped or that checkout finished its index.
         commands, command_note = pc.cmds(
@@ -6017,6 +6019,9 @@ def _cleanup_failed_provision(
         )
     elif cleanup_branch and guard_refused:
         notes.append("branch kept: the worktree was not removed")  # the reason above is the only advice (#790)
+    elif cleanup_branch and not worktree_removed and (kept := _lane_by_hand(str(created_path), "")):
+        notes.append("branch kept: the worktree was not removed; " + kept
+                     + ("; Git still has a locked record of this checkout" if checkout_locked else ""))
     elif cleanup_branch and not worktree_removed:
         steps = [
             "git -C {repo} -c status.showUntrackedFiles=all worktree remove -- {folder}",
@@ -6308,6 +6313,19 @@ def _lane_checkout_hazard(folder: str) -> tuple[str, str] | None:
     return None
 
 
+def _lane_by_hand(folder: str, advice: str) -> str:
+    """`advice` to remove `folder` by hand, only if a look now finds nothing that would be lost with it (#790)."""
+    try:
+        if not _lane_entry_present(Path(folder)):
+            return advice
+        link = _entry_names_another_place(_removal_target_entry(Path(folder)))
+        found = ("link", folder) if link else _lane_checkout_hazard(folder)
+    except (OSError, ValueError):
+        found = ("folder that could not be looked into", folder)
+    return advice if found is None else (
+        f"do not remove {pc.line(folder)} by hand: it is, or holds, a {found[0]}: {pc.line(found[1])}")
+
+
 def _lane_checkout_holds_a_store(folder: str) -> str | None:
     """The first `.agenttalk` folder (a real one, not a link) at the checkout's root or anywhere below it, or None."""
     hazard = _lane_checkout_hazard(folder)
@@ -6321,26 +6339,25 @@ def _lane_checkout_hazard_text(hazard: tuple[str, str]) -> str:
     return (
         f"this checkout holds a directory link, {pc.line(found)}, that points out of it (or cannot be followed) and "
         "that removing the checkout can follow, deleting what it points at, so it was left alone. If the checkout is "
-        "no longer needed: inspect where the link leads, remove the link itself (not what it points at), remove the "
-        "checkout with `git worktree remove` (naming that folder), then retire the lane with "
-        "`lane abandon --acknowledge-missing-worktree`")
+        "no longer needed: inspect where the link leads, remove the link itself (not what it points at), then "
+        "run the cleanup again")
 
 
 def _lane_checkout_holds_a_store_text(found: str) -> str:
     return (
         f"this checkout holds a store of its own, {pc.line(found)}, which Git ignores and which would be deleted with "
         "the checkout, so it was left alone. If the checkout is no longer needed: inspect that store, save what you "
-        "need, remove the store folder yourself, remove the checkout with `git worktree remove` (naming that "
-        "folder), then retire the lane with `lane abandon --acknowledge-missing-worktree`")
+        "need, remove the store folder yourself, then run the cleanup again")
 
 
 def _lane_checkout_not_ours_text(store, folder: str) -> str:
     return (
         f"this checkout, {pc.line(folder)}, is not inside this store's folder {pc.line(str(store.root))}, so this "
         "store cannot show that it made it (a lane checkout is always made inside its own store's folder; this one "
-        "may belong to another store that shares the repository), and it was left alone. If it really is this lane's: "
-        "inspect it, save any ignored files, remove it yourself with `git worktree remove` (naming that folder), then "
-        "retire the lane with `lane abandon --acknowledge-missing-worktree`")
+        "may belong to another store that shares the repository), and it was left alone; " + _lane_by_hand(
+            folder, "if it really is this lane's: inspect it, save any ignored files, remove it yourself with `git "
+            "worktree remove` (naming that folder), then retire the lane with "
+            "`lane abandon --acknowledge-missing-worktree`"))
 
 
 def _lane_checkout_unexamined_text(store, folder: str, detail: str) -> str:
@@ -7138,10 +7155,12 @@ def _same_folder(a: str, b: str) -> bool:
 def _other_checkouts_text(paths: list[str]) -> str:
     """Why a branch is kept while another registered worktree has it checked out."""
     where = ", ".join(repr(path) for path in paths)
+    blocked = next(filter(None, (_lane_by_hand(path, "") for path in paths)), "")
+    step = "Check out another branch in each folder named here" if blocked else (
+        "For each folder named here, remove the worktree (`git worktree remove`) or check out another branch there")
     return (
         f"branch is also checked out in another registered worktree ({where}); deleting it would leave that checkout "
-        "without a branch. Remove that worktree (`git worktree remove`) or check out another branch there, then run "
-        "`lane gc --delete` again")
+        f"without a branch. {step}, then run `lane gc --delete` again" + (f"; {blocked}" if blocked else ""))
 
 
 def _lane_changed(store, lane_id: str, seen: dict | None) -> bool:
@@ -7166,8 +7185,8 @@ def _lane_unlisted_checkout_evidence(store, lane_id: str, lane: dict | None) -> 
         if _lane_entry_present(Path(stored)):
             return (f"the lane's stored worktree folder {stored!r} still exists, but Git does not list it as a "
                     "worktree of this branch (its Git record was pruned or the folder was moved). Check the folder "
-                    "by hand; once it is finished with, remove it yourself, and `lane gc --delete` can then delete "
-                    "the branch")
+                    "by hand; " + _lane_by_hand(stored, "once it is finished with, remove it yourself, and "
+                    "`lane gc --delete` can then delete the branch"))
     except OSError:
         return (f"the lane's stored worktree folder {stored!r} cannot be checked, so it is not known whether a "
                 "checkout of this branch is still there; check it by hand")
@@ -9248,8 +9267,9 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                                 marker = next((k for k in ("prunable", "locked") if k in record), "registered")
                                 raise lane_mod.LaneError(
                                     f"Git registers its checkout at {pc.line(record['worktree'])!r} ({marker}); "
-                                    "inspect and save its work, then repair worktree_path or remove its registration "
-                                    "with git worktree remove or git worktree prune if gone; nothing was acknowledged")
+                                    "inspect and save its work; " + _lane_by_hand(record["worktree"],
+                                        "then repair worktree_path or remove its registration with git worktree remove "
+                                        "or git worktree prune if gone") + "; nothing was acknowledged")
                     # Launches are matched by the registry key just validated, never by a `lane_id` written inside
                     # the (possibly damaged) record, which can name another lane or none.
                     keyed = {**lane, "lane_id": lane_id}
@@ -9356,7 +9376,8 @@ def _cmd_lane(args: argparse.Namespace) -> int:
         if kept_reason is not None:
             sys.stderr.write(
                 f"agenttalk lane abandon: lane {lane_id} is abandoned, but its worktree cleanup is not finished: "
-                f"{_lane_kept_text(kept_reason)}.\n")
+                f"{_lane_kept_text(kept_reason)}.\n" + ("" if os.path.lexists(str(lane.get("worktree_path"))) else
+                f"If the folder is gone: `lane abandon --id {lane_id} --acknowledge-missing-worktree`.\n"))
         print(f"abandoned lane {lane_id}" + ("; branch deleted" if deleted else ""))
         return 0
 
@@ -9436,7 +9457,7 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                 safe, reason = False, wt_reason
             # A registered worktree that gc did not remove keeps the branch, whether or not its folder exists: a missing
             # folder can also mean it was moved or redirected, and Git then still lists the old path.
-            kept_reason = (
+            hand_advice = kept_reason = (
                 "branch is checked out in a registered worktree that was kept. If its folder was moved, "
                 "`git worktree repair <new folder>` only mends Git's record; it does not change the path stored in the "
                 "lane, so gc will keep it still. Check the checkout by hand; once it is finished with, remove it "
@@ -9533,6 +9554,8 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                                 "whether the branch still exists could not be established after Git did not delete it; "
                                 "check the branch with `git show-ref` in the store before trying again"
                             )
+            if item["reason"] is hand_advice:  # only the text above tells a person to remove the folder
+                item["reason"] = _lane_by_hand(wt_path, item["reason"])
             items.append(item)
         claims.close()
         if getattr(args, "json", False):
