@@ -592,12 +592,13 @@ def test_352_invalid_setting_unused_is_silent(tmp_path, monkeypatch, capsys):
     assert not (tmp_path / "xdg" / "agenttalk").exists()
 
 
-@pytest.mark.parametrize("no_identity", [False, True])
-def test_352_unusable_absolute_wrapper_remains_live(tmp_path, monkeypatch, no_identity):
+@pytest.mark.parametrize(("token", "label"), [("start-1", "off (start_failed)"), (None, None)])
+def test_352_unusable_absolute_wrapper_remains_live(tmp_path, monkeypatch, token, label):
     from agenttalk import doctor
 
-    if no_identity:  # as on macOS today, on every platform
-        monkeypatch.setattr(store_module, "_process_start_token", lambda pid: None)
+    # None = no process start token, as on macOS today: which wrapper's start failed cannot be proven,
+    # so nothing is shown (a stated limit, see README). Both cases run on every platform.
+    monkeypatch.setattr(store_module, "_process_start_token", lambda pid: token)
     blocked = tmp_path / "regular-file"
     blocked.write_text("not a directory")
     monkeypatch.setenv(te.ENV_TURN_EVENTS_DIR, str(blocked))
@@ -614,12 +615,11 @@ def test_352_unusable_absolute_wrapper_remains_live(tmp_path, monkeypatch, no_id
     _, rc = _wrap(tmp_path, monkeypatch, turn_events=True, fake_spawn=lambda a, s: _claude_turn(),
                   run_loop=fake_run_loop)
     assert rc == 0 and seen["ok"]
-    if wr_module.process_start_token(os.getpid()) is None:
-        # which wrapper's start failed cannot be proven, so nothing is shown (a stated limit, see README)
-        assert seen["label"] is None and seen["doctor"] is None
-        return
-    assert seen["label"] == "off (start_failed)"
-    assert seen["doctor"].status == "warn" and "off (start_failed)" in seen["doctor"].details
+    assert seen["label"] == label
+    if label is None:
+        assert seen["doctor"] is None
+    else:
+        assert seen["doctor"].status == "warn" and label in seen["doctor"].details
 
 
 def test_a_lead_loop_stream_says_cadence_turns_are_unmanaged(tmp_path, monkeypatch):
