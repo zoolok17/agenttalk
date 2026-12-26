@@ -1,2 +1,4 @@
-- **Questions:** a direct question that would be hidden after a member answered
-  the same-numbered group question is refused; send it under a new request ID.
+- **A direct question can no longer hide behind an answered group question (#1132).** Before, a direct
+  question under the number of a group question that the member had already answered was published but never
+  shown as open, so nobody answered it. Now `send`, `escalate` and a wrapper operation refuse it with exit 3, publish
+  no message and say why; send it under a new request ID instead.
