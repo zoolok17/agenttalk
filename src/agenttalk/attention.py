@@ -753,11 +753,12 @@ def needs_operator_items(pending: list[dict]) -> list[dict]:
 
 
 def config_blocked_items(holds: list[dict], protected: set[str] | frozenset[str] = frozenset(),
-                         requester: str | None = None) -> list[dict]:
+                         requester: str | None = None, liaison: str | None = None) -> list[dict]:
     """Each hold: {agent, summary, at}. Content-bound on the summary, so a DIFFERENT
     config fault for the same agent resurfaces despite a prior disposition (gate 1). ``protected`` agents (a lead
     or the operator-facing agent) are restarted only with --force-protected; ``requester`` is the one agent that may
-    ask for a restart (the liaison, else the only lead), or None when there is none."""
+    ask for a restart (the liaison, else the only lead), or None when there is none. ``liaison`` is the
+    operator-facing agent, the only one who may acknowledge the kill of a protected agent that still runs."""
     out = []
     for h in holds:
         ag = h.get("agent", "")
@@ -775,6 +776,9 @@ def config_blocked_items(holds: list[dict], protected: set[str] | frozenset[str]
                            + pc.cmd("agenttalk request-restart --for {a} --from <agent>" + flag, a=ag))
             do = ("Repair what it names, then " + restart + " (a restart request needs a running supervisor; "
                   f"without one, start {ag} again the way it was started).")
+            if ag in protected:  # #1342: running, it also needs an acknowledgement only a liaison may give
+                how = "" if requester == liaison else pc.cmd(" None yet: agenttalk roster set-operator-facing <agent>")
+                do += f" While {ag} runs, a liaison must add --acknowledge-live-protected-kill or it is refused.{how}"
         it = _mk_item(SOURCE_CONFIG_BLOCKED, item_id(SOURCE_CONFIG_BLOCKED, ag),
                       title=f"config-blocked hold: {ag}",
                       ident_content={"agent": ag, "summary": h.get("summary")},

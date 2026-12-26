@@ -7,11 +7,13 @@ from datetime import datetime, timezone
 import pytest
 
 from agenttalk import cli
+from agenttalk import supervisor as sup
 from agenttalk.store import Store
 from agenttalk.wrapper import recv_api
 from agenttalk.wrapper.loop import CLASS_POISON, DriveOutcome
 from test_1342_first_three import failing_notice
 from test_dead_letter import _always, _runloop
+from test_supervisor import _plan, _ready, _report, _snap
 
 
 def _team(tmp_path) -> Store:
@@ -528,3 +530,69 @@ def test_the_refusal_keeps_the_acknowledgement_and_the_reason(tmp_path, capsys):
     [stored] = list(store.state_dir.glob("*.restart-request"))
     marker = store.read_restart_request("chief")
     assert marker["acknowledge_live_protected_kill_authorized"] is True and marker["reason"] == "repaired"
+
+
+# While a protected agent's program runs, the supervisor also wants the live-kill acknowledgement (#1342).
+
+KILL = "--acknowledge-live-protected-kill"
+
+
+def _card_command(tmp_path, capsys, held, asker):
+    capsys.readouterr()
+    assert _run(tmp_path, "attention", "--for", asker) == 0
+    out = " ".join(capsys.readouterr().out.split())
+    found = re.search(rf"agenttalk (request-restart --for {held} --from {asker}(?: --force-protected)?)", out)
+    assert found, out
+    return found[1].split(), out
+
+
+def _decides(store, held, *, stale):
+    """The supervisor's own decision on the request now stored for ``held``."""
+    marker = sup._restart_request_with_live_authority(store, store.read_restart_request(held))
+    report = _report(protected=held in store.protected_agents(), heartbeat_stale=stale, restart_request=marker)
+    state = {"agents": {"worker": _ready(backoff_next_epoch=0)}}
+    plan = _plan(report, state, snapshot=_snap())
+    return plan["action"], plan["state"]
+
+
+@pytest.mark.parametrize("held", ["chief", "lead"], ids=["lead", "liaison"])
+def test_the_card_names_the_acknowledgement_that_a_running_protected_agent_needs(tmp_path, capsys, held):
+    store = _protected_team(tmp_path)
+    store.write_config_blocked_hold(held, summary="python not found")
+
+    command, card = _card_command(tmp_path, capsys, held, "lead")
+
+    assert f"While {held} runs, a liaison must add {KILL} or it is refused." in card, card
+    assert KILL not in command and "None yet" not in card
+    assert _run(tmp_path, *command) == 0
+    assert _decides(store, held, stale=False) == (sup.REFUSE_PROTECTED, "LIVE_PROTECTED_REFUSED")
+    assert _decides(store, held, stale=True)[0] == sup.RELAUNCH
+    assert _run(tmp_path, *command, KILL) == 0
+    assert _decides(store, held, stale=False)[0] == sup.RELAUNCH
+
+
+def test_the_card_of_an_ordinary_agent_has_no_acknowledgement(tmp_path, capsys):
+    store = _protected_team(tmp_path)
+    store.write_config_blocked_hold("beta", summary="python not found")
+
+    command, card = _card_command(tmp_path, capsys, "beta", "lead")
+
+    assert KILL not in card
+    assert _run(tmp_path, *command) == 0
+    assert _decides(store, "beta", stale=False)[0] == sup.RELAUNCH
+
+
+def test_a_sole_lead_is_told_to_name_a_liaison_because_it_may_not_acknowledge(tmp_path, capsys):
+    store = Store(tmp_path)
+    store.init(["chief", "beta"])
+    store.set_role("chief", "lead")
+    store.write_config_blocked_hold("chief", summary="python not found")
+
+    command, card = _card_command(tmp_path, capsys, "chief", "chief")
+
+    assert card.count("None yet: agenttalk roster set-operator-facing <agent>") == 1, card
+    assert _run(tmp_path, *command, KILL) == 0
+    assert _decides(store, "chief", stale=False) == (sup.REFUSE_PROTECTED, "LIVE_PROTECTED_REFUSED")
+    assert _run(tmp_path, "roster", "set-operator-facing", "chief") == 0
+    assert _run(tmp_path, *command, KILL) == 0
+    assert _decides(store, "chief", stale=False)[0] == sup.RELAUNCH
