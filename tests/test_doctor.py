@@ -712,6 +712,150 @@ def test_doctor_below_a_store_outside_the_store_fence_reports_it_without_opening
     assert len(init) == 1 and "does not let doctor open safely" in init[0]["details"]
 
 
+def test_parent_config_stat_permission_error_is_not_mistaken_for_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import genericpath
+    import os
+
+    Store(tmp_path).init(["claude-dev", "codex-rev"])
+    child = tmp_path / "sub"
+    child.mkdir()
+    parent_config = Store(tmp_path).config_path
+    child_store = Store(child)
+    real_stat = os.stat
+    real_exists = Path.exists
+    seen = []
+
+    def stat(path, *args, **kwargs):
+        if Path(path) == parent_config:
+            seen.append(True)
+            raise PermissionError("private system wording")
+        return real_stat(path, *args, **kwargs)
+
+    def exists(path, *args, **kwargs):
+        if path == parent_config:
+            return genericpath.exists(path)
+        return real_exists(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat)
+    monkeypatch.setattr(Path, "exists", exists)
+    check = doctor._check_init(child_store)
+
+    assert seen
+    assert "doctor could not look inside it" in check.details
+    assert "has no config.json" not in check.details
+    assert "private system wording" not in check.details + check.fix
+
+
+def test_parent_store_construction_error_does_not_claim_a_config_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    Store(tmp_path).init(["claude-dev", "codex-rev"])
+    child = tmp_path / "sub"
+    child.mkdir()
+    child_store = Store(child)
+
+    def refuse_parent(root):
+        assert root == tmp_path
+        raise OSError("private system wording")
+
+    monkeypatch.setattr(doctor, "Store", refuse_parent)
+    check = doctor._check_init(child_store)
+
+    assert "doctor could not look inside it" in check.details
+    assert "checked for its config.json" not in check.details
+    assert "private system wording" not in check.details + check.fix
+
+
+def _refuse_parent_config_exists_check(
+    monkeypatch: pytest.MonkeyPatch, parent_config: Path, *, from_call: int, error: type[OSError] = PermissionError
+) -> list[int]:
+    """Refuse the first stat or a later existence check for one config, on every supported Python version."""
+    real_exists = Path.exists
+    real_stat = Path.stat
+    seen: list[int] = []
+
+    def maybe_refuse(self: Path):
+        if self == parent_config:
+            seen.append(len(seen) + 1)
+            if len(seen) >= from_call:
+                raise error(13, "refused for the test")
+
+    def stat(self: Path, *args, **kwargs):
+        maybe_refuse(self)
+        return real_stat(self, *args, **kwargs)
+
+    def exists(self: Path, *args, **kwargs):
+        if self == parent_config:
+            maybe_refuse(self)
+            return real_stat(self, *args, **kwargs) is not None
+        return real_exists(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat)
+    monkeypatch.setattr(Path, "exists", exists)
+    return seen
+
+
+@pytest.mark.parametrize(
+    ("from_call", "says"),
+    [
+        (1, "but doctor could not look inside it"),  # the first existence check refuses
+        (2, "but its config.json cannot be read or is not valid"),  # the check inside reading the file refuses
+        (3, "a team folder already exists above it"),  # a refusal after the file was read changes nothing
+    ],
+    ids=["first-check", "check-while-reading", "after-reading"],
+)
+@pytest.mark.parametrize("error", [PermissionError, OSError], ids=["permission", "other-oserror"])
+def test_doctor_below_a_team_folder_whose_existence_check_is_refused_still_gives_advice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, from_call: int, says: str, error: type[OSError]
+) -> None:
+    """An error while checking that the config.json above exists must give doctor's advice, not escape and hide the
+    report. Only what happened is claimed: a refused existence check is not called an invalid file."""
+    Store(tmp_path).init(["claude-dev", "codex-rev"])
+    child = tmp_path / "sub"
+    child.mkdir()
+    parent_config = Store(tmp_path).config_path
+    seen = _refuse_parent_config_exists_check(monkeypatch, parent_config, from_call=from_call, error=error)
+
+    check = doctor._check_init(Store(child))
+
+    assert seen  # the existence check of that file was reached, so the injection was not bypassed
+    assert (check.name, check.status) == ("store.initialized", "error")
+    assert says in check.details
+    assert f"at {tmp_path}" in check.details
+    if from_call == 1:
+        assert "cannot be read or is not valid" not in check.details  # the file was never read
+        assert "refuses to start a team folder here while that one exists" in check.fix
+    for text in (check.details, check.fix):
+        assert "init --here" not in text and "--force" not in text and "re-init" not in text.lower()
+        assert "refused for the test" not in text  # the system's own words are not repeated
+
+
+def test_doctor_report_is_still_printed_when_the_team_folder_above_refuses_the_existence_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The permission error hid the whole report (human and --json, exit 2, no report at all)."""
+    Store(tmp_path).init(["claude-dev", "codex-rev"])
+    child = tmp_path / "sub"
+    child.mkdir()
+    for name in ("AGENTTALK_ROOT", "AGENTTALK_SELF", "AGENTTALK_PEER"):
+        monkeypatch.delenv(name, raising=False)
+    seen = _refuse_parent_config_exists_check(monkeypatch, Store(tmp_path).config_path, from_call=1)
+
+    capsys.readouterr()
+    assert cli.main(["--root", str(child), "doctor"]) == 2
+    human = capsys.readouterr().out
+    assert "store.initialized" in human and "but doctor could not look inside it" in human
+    assert "overall: ERROR" in human
+    assert cli.main(["--root", str(child), "doctor", "--json"]) == 2
+    report = json.loads(capsys.readouterr().out)
+    init = [c for c in report["checks"] if c["name"] == "store.initialized"]
+    assert len(init) == 1 and "but doctor could not look inside it" in init[0]["details"]
+    assert report["overall"] == "error"
+    assert len(seen) >= 2  # reached by both runs
+
+
 def test_doctor_partly_set_up_folder_names_the_missing_config_file(tmp_path: Path) -> None:
     """Store.initialized() is true only when .agenttalk/config.json exists, so a folder that has a
     .agenttalk/ but no config.json is still "not set up", and the text must say which file is missing

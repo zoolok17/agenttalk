@@ -2476,15 +2476,40 @@ def _check_init(store: Store) -> Check:
                         f"{refusal}"
                     ),
                 )
-            unreadable = False
-            if Store(above[0]).initialized():
+            # Look at the folder above once, and keep what happened: an error here (a permission refusal, say) must
+            # not escape and hide doctor's whole report. "Could not look" is kept apart from "looked, and the file
+            # cannot be read", so neither is described as the other.
+            state = "bare"  # a .agenttalk folder with no config.json
+            try:
+                parent = Store(above[0])
                 try:
-                    Store(above[0]).load_config()
-                except (ValueError, OSError):  # the same errors _check_init reports for a store's own config
-                    # the reason is not repeated here: some reasons carry their own init advice, which is meant for
-                    # that folder, not this one; doctor run there shows it in the right place
-                    unreadable = True
-            if unreadable:
+                    parent.config_path.stat()
+                except (FileNotFoundError, NotADirectoryError):
+                    has_config = False
+                else:
+                    has_config = True
+            except OSError:  # the reason is not repeated: it is the system's wording, and may carry a path
+                state = "not examined"
+            else:
+                if has_config:
+                    state = "team"
+                    try:
+                        parent.load_config()
+                    except (ValueError, OSError):  # the same errors _check_init reports for a store's own config
+                        # the reason is not repeated here: some reasons carry their own init advice, which is meant
+                        # for that folder, not this one; doctor run there shows it in the right place
+                        state = "unreadable"
+            if state == "not examined":
+                found = (
+                    f"a .agenttalk folder exists above it, at {pc.line(str(above[0]))}, but doctor could not look "
+                    "inside it: the system returned an error while doctor tried to inspect that folder"
+                )
+                fix = (
+                    "check that you are allowed to read that folder, then run `agenttalk doctor` with that folder as "
+                    "its root (the --root option, or the AGENTTALK_ROOT setting; --root wins over AGENTTALK_ROOT) "
+                    f"to see what is there. {refusal}"
+                )
+            elif state == "unreadable":
                 found = (
                     f"a team folder exists above it, at {pc.line(str(above[0]))}, but its config.json cannot be "
                     "read or is not valid"
@@ -2494,7 +2519,7 @@ def _check_init(store: Store) -> Check:
                     "with that folder as its root (the --root option, or the AGENTTALK_ROOT setting; --root wins "
                     f"over AGENTTALK_ROOT) to see what is wrong there. {refusal}"
                 )
-            elif Store(above[0]).initialized():
+            elif state == "team":
                 found = f"a team folder already exists above it, at {pc.line(str(above[0]))}"
                 fix = (
                     "to use that team, give agenttalk that folder as its root: the --root option, or the "
