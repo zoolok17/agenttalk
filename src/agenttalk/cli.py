@@ -16002,10 +16002,14 @@ def cmd_request_restart(args: argparse.Namespace) -> int:
         return 2
     if agent in store.protected_agents() and not args.force_protected and not clear_budget:
         # #1342: the supervisor refuses such a request on every poll, so it is never stored
-        again = pc.cmd("agenttalk request-restart --for {a} --from {f} --force-protected", a=agent, f=requested_by)
+        live = bool(getattr(args, "acknowledge_live_protected_kill", False))
+        kept = (" --acknowledge-live-protected-kill" if live else "") + (" --reason {reason}" if args.reason else "")
+        again = pc.cmd("agenttalk request-restart --for {a} --from {f} --force-protected" + kept,
+                       a=agent, f=requested_by, **({"reason": args.reason} if args.reason else {}))
         sys.stderr.write(f"agenttalk request-restart: {pc.line(agent)} is protected (a lead or the operator-facing "
                          f"agent), and the supervisor restarts it only with --force-protected; nothing was queued. "
-                         f"Run: {again}\n")
+                         + ("" if live else "While it still runs, the operator-facing agent also adds "
+                            "--acknowledge-live-protected-kill. ") + f"Run: {again}\n")
         return 2
     rid = "rr-" + uuid.uuid4().hex[:12]
     marker = {

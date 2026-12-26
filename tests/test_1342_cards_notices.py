@@ -107,7 +107,8 @@ def test_a_restart_of_a_protected_agent_without_the_flag_is_refused_at_once(tmp_
     capsys.readouterr()
     assert _run(tmp_path, "request-restart", "--for", target, "--from", "lead") == 2
     err = " ".join(capsys.readouterr().err.split())
-    assert f"agenttalk request-restart --for {target} --from lead --force-protected" in err and "nothing" in err, err
+    assert err.endswith(f"Run: agenttalk request-restart --for {target} --from lead --force-protected"), err
+    assert "nothing was queued" in err
     assert store.read_restart_request(target) is None
     # re-arming only the restart budget kills nothing, so it needs no flag
     assert _run(tmp_path, "request-restart", "--for", target, "--from", "lead", "--clear-restart-budget") == 0
@@ -356,3 +357,31 @@ def test_resolving_the_second_copy_leaves_a_config_blocked_question_open(tmp_pat
         if m.meta.get("dead_letter") == "true" and m.meta.get("dl_disposed") == "false"
     }
     assert states == {"dead-letter notice": "answered", "wrapper config-blocked": "pending"}, states
+
+
+# part 10: the refusal's command keeps the options the person gave
+
+
+def test_the_refusal_keeps_the_acknowledgement_and_the_reason(tmp_path, capsys):
+    store = _protected_team(tmp_path)
+    capsys.readouterr()
+    given = ["request-restart", "--for", "chief", "--from", "lead", "--acknowledge-live-protected-kill"]
+    assert _run(tmp_path, *given, "--reason", "repaired") == 2
+    err = " ".join(capsys.readouterr().err.split())
+    command = re.search(r"agenttalk (request-restart --for chief --from lead --force-protected\S*(?: \S+)*?)$", err)
+    assert command, err
+    argv = command[1].split()
+    assert "--acknowledge-live-protected-kill" in argv and argv[argv.index("--reason") + 1] == "repaired", err
+    assert _run(tmp_path, *argv) == 0
+    [stored] = list(store.state_dir.glob("*.restart-request"))
+    marker = store.read_restart_request("chief")
+    assert marker["acknowledge_live_protected_kill_authorized"] is True and marker["reason"] == "repaired"
+
+
+def test_a_reason_with_spaces_is_shown_to_fill_in(tmp_path, capsys):
+    _protected_team(tmp_path)
+    capsys.readouterr()
+    assert _run(tmp_path, "request-restart", "--for", "chief", "--from", "lead", "--reason", "config repaired") == 2
+    err = " ".join(capsys.readouterr().err.split())
+    assert "--force-protected --reason <reason>" in err and '"config repaired"' in err, err
+    assert "--acknowledge-live-protected-kill" in err  # said how to add it while the agent still runs
