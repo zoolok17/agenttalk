@@ -1582,9 +1582,10 @@ def _run_external(
 
 
 def _by_hand(command: list[str]) -> str:
-    """``command`` as a line to run by hand: PowerShell runs a quoted program name only after ``&`` (#1363)."""
+    """``command`` as a line to run by hand (#1363): PowerShell, the usual shell on Windows, runs a quoted program name
+    only after ``&``; a Linux or macOS shell refuses a line that starts with it."""
     text = subprocess.list2cmdline(command)
-    return f"& {text}" if text.startswith('"') else text
+    return f"& {text}" if os.name == "nt" and text.startswith('"') else text
 
 
 def _unsaved(how: str, stderr: str, command: list[str]) -> str:

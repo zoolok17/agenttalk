@@ -55,6 +55,18 @@ def test_a_reason_that_cannot_be_pasted_is_said_in_plain_words(tmp_path, capsys)
     assert err.endswith("--force-protected")
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Linux and macOS shells")
+@pytest.mark.parametrize("folder", ["plain", "a b"])
+def test_the_run_by_hand_line_runs_in_a_linux_or_mac_shell(tmp_path, folder):
+    tool = tmp_path / folder / "tool"
+    tool.parent.mkdir()
+    tool.write_text("#!/bin/sh\necho ran $1\n", encoding="utf-8")
+    tool.chmod(0o755)
+    line = assurance._unsaved("ended", "", [str(tool), "detect"]).split("run by hand: ")[1].strip()
+    done = subprocess.run(["sh", "-c", line], capture_output=True, text=True, timeout=30)
+    assert (done.returncode, done.stdout.strip()) == (0, "ran detect"), done.stderr
+
+
 @pytest.mark.skipif(os.name != "nt" or not shutil.which("powershell"), reason="Windows PowerShell only")
 @pytest.mark.parametrize("folder", ["a b", "ab"])
 def test_the_run_by_hand_line_runs_in_powershell(tmp_path, folder):
