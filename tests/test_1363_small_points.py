@@ -33,3 +33,23 @@ def test_a_folder_that_is_not_a_project_counts_nothing_it_cannot_list(tmp_path):
     answer = web.build_attention(web.RootDescriptor(Store(tmp_path), "not a project"))
     assert answer["count"] == 0 and answer["items"] == [] and not answer.get("active_count")
     assert "not initialized" in answer["errors"][0]
+
+
+@pytest.mark.parametrize("reason", ["agent is stuck", "config repaired: run 2"])
+def test_a_refused_restart_shows_the_whole_command_with_the_reason(tmp_path, capsys, reason):
+    store = _protected_team(tmp_path)
+    capsys.readouterr()
+    assert _run(tmp_path, "request-restart", "--for", "chief", "--from", "lead", "--reason", reason) == 2
+    err = capsys.readouterr().err.strip()
+    argv = shlex.split(err.split("Run: agenttalk ")[1])
+    assert _run(tmp_path, *argv) == 0
+    assert store.read_restart_request("chief")["reason"] == reason
+
+
+def test_a_reason_that_cannot_be_pasted_is_said_in_plain_words(tmp_path, capsys):
+    _protected_team(tmp_path)
+    capsys.readouterr()
+    assert _run(tmp_path, "request-restart", "--for", "chief", "--from", "lead", "--reason", 'say "no" & go') == 2
+    err = capsys.readouterr().err.strip()
+    assert "Your reason is not in this command" in err and "\\u00" not in err and "<reason>" not in err
+    assert err.endswith("--force-protected")

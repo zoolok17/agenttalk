@@ -528,12 +528,3 @@ def test_the_refusal_keeps_the_acknowledgement_and_the_reason(tmp_path, capsys):
     [stored] = list(store.state_dir.glob("*.restart-request"))
     marker = store.read_restart_request("chief")
     assert marker["acknowledge_live_protected_kill_authorized"] is True and marker["reason"] == "repaired"
-
-
-def test_a_reason_with_spaces_is_shown_to_fill_in(tmp_path, capsys):
-    _protected_team(tmp_path)
-    capsys.readouterr()
-    assert _run(tmp_path, "request-restart", "--for", "chief", "--from", "lead", "--reason", "config repaired") == 2
-    err = " ".join(capsys.readouterr().err.split())
-    assert "--force-protected --reason <reason>" in err and '"config repaired"' in err, err
-    assert "--acknowledge-live-protected-kill" in err  # said how to add it while the agent still runs

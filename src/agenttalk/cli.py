@@ -16138,13 +16138,17 @@ def cmd_request_restart(args: argparse.Namespace) -> int:
     if agent in store.protected_agents() and not args.force_protected and not clear_budget:
         # #1342: the supervisor refuses such a request on every poll, so it is never stored
         live = bool(getattr(args, "acknowledge_live_protected_kill", False))
-        kept = (" --acknowledge-live-protected-kill" if live else "") + (" --reason {reason}" if args.reason else "")
+        word = _shell_word(args.reason) if args.reason else None  # quoted for PowerShell and bash alike
+        kept = (" --acknowledge-live-protected-kill" if live else "") + (f" --reason {word}" if word else "")
         again = pc.cmd("agenttalk request-restart --for {a} --from {f} --force-protected" + kept,
-                       a=agent, f=requested_by, **({"reason": args.reason} if args.reason else {}))
+                       a=agent, f=requested_by)
+        unsaid = "" if word or not args.reason else (
+            "Your reason is not in this command, because it cannot be pasted safely; add it yourself with --reason "
+            "(plain English letters, digits, spaces and . _ - : are safe). ")
         sys.stderr.write(f"agenttalk request-restart: {pc.line(agent)} is protected (a lead or the operator-facing "
                          f"agent), and the supervisor restarts it only with --force-protected; nothing was queued. "
                          + ("" if live else "While it still runs, the operator-facing agent also adds "
-                            "--acknowledge-live-protected-kill. ") + f"Run: {again}\n")
+                            "--acknowledge-live-protected-kill. ") + unsaid + f"Run: {again}\n")
         return 2
     rid = "rr-" + uuid.uuid4().hex[:12]
     marker = {
