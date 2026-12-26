@@ -1552,7 +1552,7 @@ stays alive and says so. This is on by default.
 | --- | --- |
 | Start the seat again now (one try) | `agenttalk request-restart --for <agent>`. It needs a running supervisor; without one, stop the wrapper and start it again. A protected seat (the operator-facing liaison or a lead) also needs `--force-protected` and, because a parked seat is alive, `--acknowledge-live-protected-kill`. `--clear-restart-budget` alone does not relaunch. |
 | Skip the parked message | `agenttalk ack --for <agent> --id <message id>`. It moves the seat past the message **without processing it and without a dead-letter record**, so it cannot be requeued from the dead-letter sink. It is refused for a managed lead-loop agent. |
-| Get the old behaviour back | Set `AGENTTALK_STOP_RETRIES_AT_LIMIT` to `0`, `false`, `off` or `no` (any capitals, spaces around it are ignored) in the wrapper's environment. It is read once when the wrapper starts. Any other value, or leaving it unset, keeps the park on. The one switch covers all three kinds of park: a usage limit, and the overloaded and throttled cool-downs described below. A message that already carries a park when you switch it off is driven as before, but the attempts and the time it spent parked stay out of its disposal counts. |
+| Get the old behaviour back | Set `AGENTTALK_STOP_RETRIES_AT_LIMIT` to `0`, `false`, `off` or `no` (any capitals, spaces around it are ignored) in the wrapper's environment. It is read once when the wrapper starts. Any other value, or leaving it unset, keeps the park on. The one switch covers all three kinds of park: a usage limit, and the overloaded and throttled cool-downs described below. A message that already carries a park when you switch it off is driven as before, but the attempts and the time it spent parked stay out of its disposal counts. A try that was set aside (see `quota_wake_epoch` below) is forgotten as soon as the switched-off wrapper reaches that message, also when its park had already ended: switching the park on again does not bring it back. |
 
 `agenttalk doctor` warns about a seat parked for more than 24 hours (set
 `AGENTTALK_USAGE_PARK_WARN_AFTER_HOURS` to change it) and lists a park notice that never reached
@@ -1733,6 +1733,7 @@ switch controls it together with the usage-limit park above.
   it is still ahead. It is trusted only when it is exactly the reset's own retry (the latest proven
   reset plus the 30-second margin); any other saved time is dropped and nothing is armed. A later reset
   replaces it; a retry that was already used is never set aside or re-armed.
+  The same unused retry is also kept when an ordinary failure ends the park. Switching the park off forgets it.
 - If a try meets a proven usage limit, the park becomes a usage-limit park (with its marker and its
   rules); if it meets something else that is not a provider wait, the cool-down ends and the message is
   handled as any failure.

@@ -9,7 +9,7 @@ import pytest
 
 from agenttalk.wrapper import usage_park as park
 from test_usage_park_loop import (
-    CASE1_RESET, CASE1_WAKE, T0, Clock, Spawner, case1, failed_turn, go, ledger, parked_run,
+    CASE1_RESET, CASE1_WAKE, T0, Clock, Spawner, case1, failed_turn, go, ledger, make_store, parked_run,
 )
 
 LIMITS = {"attempts": 50}       # the ordinary errors in between never dispose of the message here
@@ -106,3 +106,40 @@ def test_a_damaged_set_aside_time_plans_nothing(damaged):
     park.apply_limit_result(rec, at="2026-09-09T00:00:00Z", generation="g", window="five_hour",
                             reset_epoch=CASE1_RESET, now_epoch=T0)
     assert "wake_epoch" not in rec and "quota_wake_epoch" not in rec
+
+
+# ------------------------------------------------------------------ switched off: nothing set aside survives
+
+
+def run_switched_off(store, step, at):
+    spawner = Spawner(step)
+    go(store, spawner, Clock(at), polls=1, generation="off", park_on=False, k_escalate=LIMITS["attempts"], k_poison=0)
+    assert spawner.calls == 1 and "quota_wake_epoch" not in ledger(store)
+
+
+def limit_again(store, at):
+    run_on(store, Spawner(case1()), at, polls=1, generation="g3")
+    assert ledger(store)["park_state"] == "parked"
+    return park.unused_wake(ledger(store))
+
+
+def test_switched_off_after_an_ordinary_error_had_already_ended_the_wait(tmp_path):
+    store, _ = parked_run(tmp_path)
+    run_on(store, Spawner(failed_turn()), T0 + 100, polls=1, generation="g2")
+    assert ledger(store)["quota_wake_epoch"] == CASE1_WAKE                    # set aside
+    run_switched_off(store, failed_turn(), T0 + 200)
+    assert limit_again(store, T0 + 300) is None
+
+
+def test_switched_off_from_the_start_sets_nothing_aside(tmp_path):
+    store = make_store(tmp_path)
+    run_switched_off(store, case1(), T0)
+    run_switched_off(store, failed_turn(), T0 + 100)
+    assert limit_again(store, T0 + 200) == CASE1_WAKE                         # an ordinary first limit
+
+
+def test_switched_off_during_an_active_wait_forgets_its_try(tmp_path):
+    store, _ = parked_run(tmp_path)
+    run_switched_off(store, failed_turn(), T0 + 100)
+    assert "park_state" not in ledger(store)
+    assert limit_again(store, T0 + 200) is None

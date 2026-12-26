@@ -6123,17 +6123,19 @@ class Store:
         return out
 
     def close_usage_park(self, agent: str, msg_id: str, *, at: str) -> bool:
-        """End a head's usage-limit park without a result (the switch is off and the head
-        is driven): add the parked time to the total and drop the park fields. Returns
-        True if there was a park to close."""
+        """The switch is off and the head is driven. A park ends without a result (its time is added
+        to the total, the park fields go), and no retry stays set aside, park or none (#351). Returns
+        True if there was anything to drop."""
         from agenttalk.wrapper import usage_park
 
         data = self.dead_letter_attempts(agent)
         rec = data["messages"].get(msg_id)
-        if not isinstance(rec, dict) or rec.get("park_state") not in usage_park.PARK_STATES:
+        parked = isinstance(rec, dict) and rec.get("park_state") in usage_park.PARK_STATES
+        if not parked and not (isinstance(rec, dict) and "quota_wake_epoch" in rec):
             return False
-        usage_park.apply_park_close(rec, at_epoch=usage_park.iso_epoch(at))
-        rec["probe_marker"] = False
+        if parked:
+            usage_park.apply_park_close(rec, at_epoch=usage_park.iso_epoch(at))
+            rec["probe_marker"] = False
         rec.pop("quota_wake_epoch", None)        # switched off: no retry is kept for later
         data["messages"][msg_id] = rec
         self._write_attempts(agent, data)
