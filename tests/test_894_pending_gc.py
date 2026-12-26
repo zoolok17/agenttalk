@@ -31,8 +31,8 @@ def test_interrupted_delivery_checkout_survives_gc(tmp_path, monkeypatch, capsys
         row = lanes.load_lanes(store)["lanes"]["pending-894"]
         print(f"recover_exit={recover_code}; status={row['status']}; checkout_exists={worktree.exists()}")
     assert code == 0 and present, "gc removed a checkout while its delivery was unfinished"
-    assert "lane deliver --id pending-894" in output.err
-    assert "lane recover --id pending-894" in output.err
+    assert "lane status --json" in output.err
+    assert "deliver or abandon" in output.err
     assert _git_rc(root, "show-ref", "--verify", "refs/heads/lane/pending-894").returncode == 0
 
 
@@ -82,12 +82,8 @@ def test_pending_or_damaged_marker_keeps_checkout_and_branch(tmp_path, capsys, m
     else:
         reason = output.err
         assert "worktree kept" in reason
-    assert "lane recover --id hold894" in reason
-    if isinstance(marker, dict):
-        assert "lane deliver --id hold894" in reason
-    else:
-        assert "damaged" in reason
-        assert "lane deliver" not in reason
+    assert "lane status --json" in reason
+    assert "unfinished" in reason and "damaged" in reason
 
 
 @pytest.mark.parametrize("marker", [{}, None, 0, True, "broken"])
@@ -96,7 +92,7 @@ def test_branch_gate_independently_holds_all_unfinished_markers(marker):
         {"lane_id": "gate894", "status": lanes.STATUS_DELIVERED, "publish_pending": marker}
     )
     assert not allowed
-    assert "lane recover --id gate894" in reason
+    assert "lane status --json" in reason
 
 
 def test_active_lane_keeps_its_existing_reason():
@@ -124,8 +120,7 @@ def test_gc_removes_finished_lane_but_keeps_pending_lane(tmp_path):
     assert not Path(finished["worktree_path"]).exists()
 
 
-@pytest.mark.parametrize("action", ["deliver", "recover"])
-def test_printed_pending_delivery_command_works(tmp_path, monkeypatch, capsys, action):
+def test_printed_pending_delivery_command_works(tmp_path, monkeypatch, capsys):
     root, base = _repo(tmp_path)
     lane = _assign_worktree(root, base, "command894")
     checkout = Path(lane["worktree_path"])
@@ -137,14 +132,44 @@ def test_printed_pending_delivery_command_works(tmp_path, monkeypatch, capsys, a
     capsys.readouterr()
     assert _run_raw(["lane", "gc", "--delete"], root) == 0
     reason = capsys.readouterr().err
-    match = re.search(r"`(lane " + action + r" --id command894[^`]*)`", reason)
+    match = re.search(r"`(lane status --json)`", reason)
     assert match is not None
-    command = shlex.split(match.group(1).replace("<why>", "repair").replace("<agent>", "dev"))
+    command = shlex.split(match.group(1))
     assert _run_raw(command, root) == 0
     row = lanes.load_lanes(store)["lanes"]["command894"]
-    if action == "recover":
-        assert row["status"] == "active" and checkout.exists()
-        assert _run_raw(["lane", "gc", "--delete"], root) == 0
-        assert checkout.exists()
-    else:
-        assert row["publish_pending"] is False
+    assert row["status"] == "delivered" and checkout.exists()
+
+
+@pytest.mark.parametrize("final_written", [False, True])
+def test_janitor_and_gc_keep_a_real_interrupted_delivery(tmp_path, monkeypatch, capsys, final_written):
+    root, base = _repo(tmp_path)
+    lane = _assign_worktree(root, base, "interrupted428")
+    checkout = Path(lane["worktree_path"])
+    head = _commit(checkout, "src/core/a.py", "base\nreviewed work\n")
+    store, pending = _leave_rebound_publish_pending(
+        root, ["lane", "deliver", "--id", "interrupted428", "--from", "dev", "--head", head],
+        "interrupted428", monkeypatch,
+    )
+    scratch, temp = root / "scratch", root / "temp"
+    scratch.mkdir()
+    temp.mkdir()
+    config = json.loads(store.config_path.read_text())
+    config["scratch"] = {"root": str(scratch), "tmp_root": str(temp)}
+    store.config_path.write_text(json.dumps(config))
+    remote = root / "remote.git"
+    assert _git_rc(root, "clone", "--bare", str(root), str(remote)).returncode == 0
+    assert _git_rc(root, "remote", "add", "origin", str(remote)).returncode == 0
+    branch = _git_rc(root, "symbolic-ref", "--short", "HEAD").stdout.strip()
+    assert _git_rc(root, "--git-dir", str(remote), "update-ref", f"refs/heads/{branch}", head).returncode == 0
+    if final_written:
+        lanes.publish_delivery_artifact(store, pending["publish_pending"])
+    capsys.readouterr()
+    assert _run_raw(["janitor", "--release", str(checkout)], root) == 1
+    release_output = capsys.readouterr().out
+    assert checkout.exists() and "lane" in release_output.lower()
+    assert _run_raw(["lane", "gc", "--delete"], root) == 0
+    reason = capsys.readouterr().err
+    assert "lane recover --id" not in reason and "lane deliver --id" not in reason
+    assert "then run `lane gc` again" not in reason
+    assert "`lane status --json`" in reason
+    assert _run_raw(shlex.split("lane status --json"), root) == 0

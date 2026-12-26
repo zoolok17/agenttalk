@@ -1271,6 +1271,10 @@ def active_lanes(data: dict) -> list[dict]:
             if isinstance(ln, dict) and ln.get("status") == STATUS_ACTIVE]
 
 
+def publication_pending(lane: dict) -> bool:
+    return "publish_pending" in lane and lane["publish_pending"] is not False
+
+
 def delivery_recovery_required(lane: dict) -> bool:
     return bool(
         (lane.get("status") == STATUS_DELIVERED and lane.get("publish_pending") is not False)
