@@ -174,6 +174,13 @@ export async function waitForPageTarget(listTargetsOnce, opts) {
   return found;
 }
 
+// #1352: a new page is listed before it has an address, and a page without one does not count: wait for the address.
+export const EXTRA_PAGE_URL = 'http://extra.invalid/';
+export async function waitForExtraPage(listTargetsOnce, opts) {
+  await waitForDeadline(async (ms) => ((await listTargetsOnce(ms)).some((t) => t.url === EXTRA_PAGE_URL) || undefined),
+    { describe: 'the extra page showing its address in /json/list', ...opts });
+}
+
 export function browserLaunchArgs(profile, extraFlags) {
   // The isolation switches are always added here, so a manual run without launch flags is safe too; one the caller
   // already gave is not repeated. There is no way to leave them out.
@@ -596,8 +603,8 @@ try {
   await sleep(3500);                                   // first poll, feeds, first draw
   if (sabotage === 'extra-page') {                    // negative control: one more page that is not ours
     // The browser is asked to open a page of a reserved name that never resolves; the check must then say "foreign page".
-    await fetch(session.base + '/json/new?http://extra.invalid/', { method: 'PUT' });
-    await sleep(500);
+    await fetch(session.base + '/json/new?' + EXTRA_PAGE_URL, { method: 'PUT' });
+    await waitForExtraPage((ms) => fetchList(session.base + '/json/list', ms), { deadline: makeDeadline(OPEN_PAGES_BUDGET_MS) });
   }
   await checkOnlyOurPage('afterLoad');
 
