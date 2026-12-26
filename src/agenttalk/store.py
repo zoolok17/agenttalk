@@ -17,6 +17,7 @@ the invariant ``messages_for`` / dashboard rendering relies on.
 from __future__ import annotations
 
 import contextlib
+import copy as _copy
 import errno
 import hashlib
 import json
@@ -1878,6 +1879,16 @@ def _damaged_after_opener(history, rid, sender, *, opener_id=None, kind=None, br
     first = opener_id or min(m.id for m in requests)
     names, idless = _possible_rescind_files(history, sender)
     return [name for name in names if name[:22] > first[:22]], idless
+
+
+def _with_dead_letter(history, msg: Message, requeue_source: tuple[str, str] | None):
+    """#1354: the dead letter a requeue sends again has left the store; it stands in for itself (under its own id) in
+    the history every withdrawal check reads, so a requeue is checked like an ordinary send of the same request."""
+    if requeue_source is None:
+        return history
+    known = _copy.copy(history)  # keeps what the scan could not read
+    known[:] = sorted([*history, replace(msg, id=requeue_source[1])], key=lambda m: m.id)
+    return known
 
 
 def _damaged_advice(names, idless, *, warning=False, broadcast=False):
@@ -4567,20 +4578,15 @@ class Store:
     @staticmethod
     def _refuse_rescinded_task(
         history: list[Message], task: Message, before: set[str], broadcast_copy: bool = False,
-        requeued_from: str | None = None,
     ) -> None:
         """#1104: refuse a direct request of any kind when the recipient's `check` calls the sender's earlier request
         cancelled, and any request that was prepared before the rescind. Later broadcast copies keep their rules.
         A direct ``task`` is also refused when the reply check would refuse its answer. The check runs on the history
         with ``task`` already in it, so a rescind that also covers a member's first task counts too. ``before`` holds
         the file names that existed when ``task`` was prepared. A rescind that is not among them came later, whatever
-        its id: the clock can be wrong, and a later id for the task (#1114) must not bring cancelled work back.
-        ``requeued_from`` is the dead letter a requeue sends again: it left the store, so it stands in for itself and a
-        rescind sent after it cancels the copy too (#1354)."""
+        its id: the clock can be wrong, and a later id for the task (#1114) must not bring cancelled work back."""
         from agenttalk import threads as _threads
 
-        if requeued_from:
-            history = sorted([*history, replace(task, id=requeued_from)], key=lambda m: m.id)
         rid = task.meta.get("request_id")
         direct_task = task.kind == "task" and not broadcast_copy
         later = history if direct_task else [m for m in history if m.id > task.id]
@@ -4634,6 +4640,26 @@ class Store:
         except RescindedResponseRefused:
             raise PreparedMessageRefused(_unread_refusal(
                 "cancellation history", unread, "nothing was published", answer=answer)) from None
+
+    def _refuse_withdrawn(self, history, msg: Message, before: set[str], broadcast_copy: bool,
+                          original_request: Message | None = None, *, checked: bool = False) -> None:
+        """The withdrawal checks of every request, a requeue too (#1104, #1354): it was not withdrawn (unless the
+        caller ``checked`` that already), and no message that cannot be read or is damaged may have withdrawn it."""
+        rid, meta = msg.meta.get("request_id"), msg.meta
+        if not checked:
+            self._refuse_rescinded_task(history, msg, before, broadcast_copy)
+        if rid not in _fresh_request_ids:
+            self._refuse_unread(
+                history, msg.kind, msg.sender, msg.recipient, rid,
+                lambda messages: self._refuse_rescinded_task(messages, msg, before, broadcast_copy),
+                batch=meta.get("broadcast_id"),
+            )
+        damaged, idless = _damaged_after_opener(
+            history, meta.get("supersedes") or rid, original_request.sender if original_request else msg.sender,
+            opener_id=original_request.id if original_request else None,
+            kind=msg.kind, broadcast_id=meta.get("broadcast_id"))
+        if damaged:
+            raise PreparedMessageRefused(_damaged_advice(damaged, idless))
 
     def send(
         self,
@@ -4847,14 +4873,14 @@ class Store:
             meta=meta or {},
         )
         if _validate_only:  # every check so far is static: what a requeue would be refused for before it publishes
-            if _requeue_source is not None and kind in work_tags.OPENERS:  # ...and the checks of its history (#706)
+            if _requeue_source is not None and kind in OPENER_KINDS:  # ...and the checks of its history (#706, #1354)
                 from agenttalk import tagged_reask
 
                 history = self.valid_messages()
                 if kind == "task":
                     tagged_reask.refuse(self, cfg, sender, {recipient}, meta, history=history)
-                self._refuse_rescinded_task(history, msg, {f"{m.id}.json" for m in history}, False,
-                                            _requeue_source[1])
+                self._refuse_withdrawn(_with_dead_letter(history, msg, _requeue_source), msg,
+                                       {f"{m.id}.json" for m in history}, False)
             return msg
         # Resolve signing policy: explicit kwarg > "key file exists"
         # rule. Default (sign=None + no key file) = no signature.
@@ -5078,6 +5104,7 @@ class Store:
                         "The prepared message is missing or has changed while waiting to be published; "
                         f"nothing was published. {cause}; send it again."
                     )
+                known = _with_dead_letter(opener_history, msg, _requeue_source) if kind in OPENER_KINDS else None
                 if kind in work_tags.OPENERS:
                     from agenttalk import tagged_reask
 
@@ -5091,8 +5118,7 @@ class Store:
                             tagged_reask.refuse(self, cfg, sender, audience, meta, history=opener_history)
                         # #1102: a broadcast's first copy answers for its whole audience
                         work_tags.refuse_ambiguous(opener_history, [replace(msg, recipient=r) for r in audience])
-                        self._refuse_rescinded_task(opener_history, msg, before, _broadcast_copy,
-                                                    _requeue_source and _requeue_source[1])
+                        self._refuse_rescinded_task(known, msg, before, _broadcast_copy)
                     except (
                         tagged_reask.TaggedReaskRefused, work_tags.AmbiguousOpenersRefused, RescindedResponseRefused,
                     ) as refusal:
@@ -5106,23 +5132,9 @@ class Store:
                             # Before #1102 and #1104 a failed order write stopped this send: let it fail as itself.
                             self._reserve_message_publication_sequence(None, opener_history)
                         raise
-                elif kind in OPENER_KINDS:
-                    self._refuse_rescinded_task(opener_history, msg, before, _broadcast_copy)
-                if kind in OPENER_KINDS and rid not in _fresh_request_ids:
-                    self._refuse_unread(
-                        opener_history, kind, sender, recipient, rid,
-                        lambda messages: self._refuse_rescinded_task(messages, msg, before, _broadcast_copy),
-                        batch=meta.get("broadcast_id"),
-                    )
-                if kind in OPENER_KINDS:
-                    target = meta.get("supersedes") or rid
-                    target_sender = original_request.sender if original_request is not None else sender
-                    damaged, idless = _damaged_after_opener(
-                        opener_history, target, target_sender,
-                        opener_id=original_request.id if original_request else None,
-                        kind=kind, broadcast_id=meta.get("broadcast_id"))
-                    if damaged:
-                        raise PreparedMessageRefused(_damaged_advice(damaged, idless))
+                if kind in OPENER_KINDS:  # the dead letter of a requeue is known to every check (#1354)
+                    self._refuse_withdrawn(known, msg, before, _broadcast_copy, original_request,
+                                           checked=kind in work_tags.OPENERS)
                 if refreshed is None:
                     try:
                         refreshed = self._hook_snapshot(prelock, prelock_fingerprints, None)

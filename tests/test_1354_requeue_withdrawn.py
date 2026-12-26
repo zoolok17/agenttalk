@@ -6,9 +6,12 @@ send new work. No refusal advises a requeue that would then be refused, and the 
 suggests `dead-letter resolve` instead of `requeue` for a withdrawn request.
 """
 
+import pytest
+
 from agenttalk import cli
 from agenttalk.wrapper import recv_api
 from test_1069_tagged_reask import ITEM, RID
+from test_1104_rescinded_resend import _unreadable
 from test_dead_letter import _dead_payload, _requeue, _requeue_store
 
 
@@ -174,3 +177,92 @@ def test_a_failed_withdrawal_check_keeps_the_notice_and_never_advises_requeue(tm
     assert "dead-letter requeue" not in body, body
     assert "could not be checked" in body and "the disk did not answer" in body, body
     assert f"agenttalk dead-letter show --agent beta --id {task.id}" in body, body
+
+
+# Fix round 2: a requeue goes through exactly the checks of an ordinary send of its kind, with the dead letter known
+# to all of them. What an ordinary send refuses, a requeue refuses too, and stores nothing.
+KINDS = [("task", False), ("review-request", False), ("question", False), ("proposal", False), ("task", True)]
+STATES = ["not withdrawn", "withdrawn", "withdrawal held", "withdrawal damaged"]
+CANNOT_CHECK = "Cannot check cancellation history"
+
+
+def _open(store, kind, copy):
+    group = {"broadcast_id": RID, "audience": "all", "audience_kind": "all", "audience_resolved": "beta"}
+    meta = {"request_id": RID, **(group if copy else {})}
+    return store.send(sender="lead", recipient="beta", kind=kind, body="work", _broadcast_copy=copy, meta=meta)
+
+
+def _set_aside(store, kind, copy, state, dead=True):
+    """The request becomes a dead letter (unless ``dead`` is False); the withdrawal, if any, came after it was sent."""
+    sent = _open(store, kind, copy)
+    rescind = None if state == "not withdrawn" else _withdraw(store)
+    if dead:
+        record = next(r for r in recv_api.records(store, "beta") if r["id"] == sent.id)
+        store.dead_letter("beta", record, reason="failed", failure_class="poison", at="2026-12-26T00:00:00Z")
+    if state == "withdrawal damaged":
+        (store.messages_dir / f"{rescind.id}.json").write_text("{", encoding="utf-8")
+    held = [rescind.id] if state == "withdrawal held" else []
+    return sent, rescind, held
+
+
+def _ordinary_send(tmp_path, monkeypatch, kind, copy, state):
+    """The checks the requeue must match: in a second store the request stays where it was (no dead letter), and the
+    lead sends it again by hand under the same number. Returns the refusal, or None when it was sent."""
+    (tmp_path / "control").mkdir()
+    store = _requeue_store(tmp_path / "control", monkeypatch, False)
+    _, _, held = _set_aside(store, kind, copy, state, dead=False)
+    before = _files(store)
+    try:
+        with _unreadable(monkeypatch, held):
+            _open(store, kind, copy)
+    except ValueError as refusal:
+        assert _files(store) == before
+        return str(refusal)
+    return None
+
+
+@pytest.mark.parametrize("state", STATES)
+@pytest.mark.parametrize("kind, copy", KINDS, ids=["task", "review-request", "question", "proposal", "group-copy"])
+def test_a_requeue_refuses_what_an_ordinary_send_refuses(tmp_path, monkeypatch, capsys, kind, copy, state):
+    store = _requeue_store(tmp_path, monkeypatch, False)
+    sent, rescind, held = _set_aside(store, kind, copy, state)
+    before = _files(store)
+    capsys.readouterr()
+    with _unreadable(monkeypatch, held) as failed:
+        rc = _requeue(store, sent)
+    out, err = capsys.readouterr()
+    assert failed or not held  # the held file was really asked for
+    if state == "not withdrawn":
+        assert rc == 0 and "requeued dead-letter" in out, err
+        assert len(_files(store)) == len(before) + 1  # the fresh copy, exactly once
+        return
+    assert not out, out
+    assert _files(store) == before  # nothing stored
+    assert store._read_requeue_state("beta", sent.id) is None
+    if state == "withdrawn":
+        assert rc == 3 and f'was rescinded by lead at "{rescind.ts}"' in err, err
+        assert "new request id" in err, err
+    else:
+        assert rc == 2 and CANNOT_CHECK in err and rescind.id in err, err
+        assert "Retry the same dead letter" in err and f"dead-letter requeue --agent beta --id {sent.id}" in err, err
+    refused = _ordinary_send(tmp_path, monkeypatch, kind, copy, state)  # an ordinary send is refused the same way
+    assert refused and ("Cannot check" in refused) == (state != "withdrawn"), refused  # a group copy says "whether"
+
+
+@pytest.mark.parametrize("state", STATES)
+@pytest.mark.parametrize("kind, copy", KINDS, ids=["task", "review-request", "question", "proposal", "group-copy"])
+def test_the_notice_never_advises_a_requeue_that_is_refused(tmp_path, monkeypatch, kind, copy, state):
+    store = _requeue_store(tmp_path, monkeypatch, False)
+    sent, _, held = _set_aside(store, kind, copy, state)
+    before = len(_files(store))
+    with _unreadable(monkeypatch, held):
+        body = _notice(store, sent)
+    assert len(_files(store)) == before + 1  # the notice, and nothing else
+    requeue = f"agenttalk dead-letter requeue --agent beta --id {sent.id}"
+    resolve = f"agenttalk dead-letter resolve --agent beta --id {sent.id} --reason TEXT --from lead"
+    if state == "not withdrawn":
+        assert requeue in body and "dead-letter resolve" not in body, body
+    elif state == "withdrawn":
+        assert requeue not in body and resolve in body and "was rescinded by lead" in body, body
+    else:
+        assert requeue not in body and "could not be checked" in body and CANNOT_CHECK in body, body
