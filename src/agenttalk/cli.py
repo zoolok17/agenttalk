@@ -7090,14 +7090,10 @@ def _lane_branch_delete_safe(root, lane_id: str, target: str) -> tuple[bool, str
 
 
 def _lane_publication_hold(lane: dict) -> str | None:
-    if "publish_pending" not in lane or lane["publish_pending"] is False:
+    if not lane_mod.publication_pending(lane):
         return None
-    lane_id = lane.get("lane_id", "<lane>")
-    recover = f"`lane recover --id {lane_id} --reason <why>`"
-    if isinstance(lane["publish_pending"], dict):
-        return (f"the lane's delivery is unfinished; finish it with `lane deliver --id {lane_id} --from <agent>` "
-                f"or roll it back with {recover}, then run `lane gc` again")
-    return f"the lane's publication marker is damaged; repair it with {recover}, then run `lane gc` again"
+    return ("the lane's delivery is unfinished or its publication marker is damaged; inspect `lane status --json`; "
+            "after recovery, deliver or abandon the active lane before cleanup")
 
 
 def _lane_branch_gc_allowed(lane: dict | None) -> tuple[bool, str]:

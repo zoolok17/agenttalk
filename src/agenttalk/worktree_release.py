@@ -695,14 +695,16 @@ def _activity(cfg: janitor.JanitorConfig, target: Path) -> dict | None:
     _identities(dataclasses.replace(cfg, scratch_root=state))
     if not state.exists():
         return
-    lanes = _read_record(cfg, state / "lanes.json").get("lanes", {})
-    if not isinstance(lanes, dict) or any(not isinstance(row, dict) for row in lanes.values()):
+    lane_rows = _read_record(cfg, state / "lanes.json").get("lanes", {})
+    if not isinstance(lane_rows, dict) or any(not isinstance(row, dict) for row in lane_rows.values()):
         raise Refused("could not read lane records")
-    for lane_id, row in lanes.items():
-        if row.get("status") not in {"delivered", "abandoned"} or row.get("publish_pending"):
+    for lane_id, row in lane_rows.items():
+        if row.get("status") not in {"delivered", "abandoned"} or lanes.publication_pending(row):
             source = f"lanes.json lane {lane_id}"
             if _names_checkout(row, target, cfg.repo, lane_id=lane_id, source=source, lane=True):
-                raise Refused(f"an active lane names this checkout ({source})")
+                reason = ("a lane with unfinished or damaged delivery" if lanes.publication_pending(row)
+                          else "an active lane")
+                raise Refused(f"{reason} names this checkout ({source})")
     # Retained launch records are conservative blockers even if their process
     # appears stopped: a configured supervisor may restart it at the next tick.
     if _names_checkout(_read_record(cfg, state / "supervisor-state.json"), target, cfg.repo, lane_id=None,
@@ -726,10 +728,10 @@ def _activity(cfg: janitor.JanitorConfig, target: Path) -> dict | None:
                 if _names_checkout(row, target, cfg.repo, lane_id=None, source=f"launch-requests/{path.name}"):
                     raise Refused(f"a launch request names this checkout ({path.name})")
                 source = f"lanes.json lane {lane_id}"
-                if lane_id in lanes and _names_checkout(
-                        lanes[lane_id], target, cfg.repo, lane_id=lane_id, source=source, lane=True):
+                if lane_id in lane_rows and _names_checkout(
+                        lane_rows[lane_id], target, cfg.repo, lane_id=lane_id, source=source, lane=True):
                     raise Refused(f"a launch request names this checkout ({path.name}, {source})")
-    return lanes
+    return lane_rows
 
 
 def check_unused(cfg: janitor.JanitorConfig, targets: list[Path]) -> None:
