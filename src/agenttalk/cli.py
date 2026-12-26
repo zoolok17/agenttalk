@@ -15030,7 +15030,16 @@ def _resolve_reply_anchor(
             kinds = [m.kind for m in inbox if (m.meta or {}).get("request_id") == to_request]
             sent = next((k for k in reversed(kinds) if k in th.RESPONSE_TO_OPENER.values()), None)
             fits = next((r for r, o in th.RESPONSE_TO_OPENER.items() if o == sent), None)
-            hint = _review_request_hint() if sent == "review-request" else f"This {sent} needs --kind {fits}."
+            # a rescinded request refuses every answer (exit 3): name no kind to follow (#1040)
+            opener = next((m for m in reversed(inbox) if m.kind == sent
+                           and (m.meta or {}).get("request_id") == to_request), None)
+            group = [m for m in history if (m.meta or {}).get("request_id") == to_request]
+            rescind = th._find_superseding_rescind(group, opener.sender, opener.id) if opener else None
+            hint = (
+                f"This {sent} was rescinded by {pc.meta_text(rescind.sender)}: there is nothing to answer, "
+                "and any answer to it is refused." if rescind is not None
+                else _review_request_hint() if sent == "review-request" else f"This {sent} needs --kind {fits}."
+            )
             asked = "".join(f"\n  from {pc.line(who)}:\n  {pc.cmd(command, m=m.id)}"
                             for who, m in waiting.items())
             asked = "To answer a question, leave out --kind" + (":" + asked if asked else ".")

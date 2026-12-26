@@ -515,3 +515,31 @@ def test_send_by_in_reply_to_to_another_seat_keeps_the_task_line(tmp_path, capsy
     error = capsys.readouterr().err
     assert "A task reply takes" in error and "--kind review-result" not in error
     assert not store.messages_for("observer")
+
+
+@pytest.mark.parametrize(
+    ("opener_kind", "wrong", "named"),
+    [
+        ("review-request", ["--kind", "task-response", "--meta", "status=done"],
+         ["--kind", "review-result", "--meta", "status=rejected", "--meta", "verdict=FIX"]),
+        ("task", ["--kind", "review-result", "--meta", "status=rejected", "--meta", "verdict=FIX"],
+         ["--kind", "task-response", "--meta", "status=done"]),
+    ],
+)
+def test_wrong_kind_to_a_rescinded_request_offers_no_kind_to_follow(task, capsys, opener_kind, wrong, named):
+    # #1040 at the #1145 caller: `reply --to-request` with the wrong --kind names the kind that fits; for a rescinded
+    # request that kind is refused too (exit 3), so the hint says there is nothing to answer instead
+    meta = {"request_id": "rq-wrong-kind", "work_item": "sample", "stage": "read"}
+    task.send(sender="lead", recipient="worker", kind=opener_kind, body="work", meta=meta)
+    assert cli.main(["--root", str(task.root), "rescind", "--from", "lead", "--to-request", "rq-wrong-kind",
+                     "--quiet"]) == 0
+    stored = len(task.valid_messages())
+    target = ["reply", "--from", "worker", "--to-request", "rq-wrong-kind"]
+    capsys.readouterr()
+    assert _main(task, *target, *wrong) == 2
+    error = capsys.readouterr().err
+    assert "was rescinded by lead" in error and "nothing to answer" in error
+    assert "--kind review-result" not in error and "needs --kind" not in error
+    # the hint is right: the kind that would fit is refused as well, and nothing is stored either time
+    assert _main(task, *target, *named) == 3
+    assert len(task.valid_messages()) == stored
