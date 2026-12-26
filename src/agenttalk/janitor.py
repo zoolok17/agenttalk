@@ -797,6 +797,8 @@ def build_report(cfg: JanitorConfig, listing: tuple[list[Path] | None, str] | No
             failed_candidates[c.path] = failed  # a failure wins over an ordinary keep in the same candidate
         elif reasons := [checked[w][1] for w in targets if checked[w]]:
             in_use[c.path] = reasons[0]
+        if why := _leftover_keep_reason(c, registered):
+            in_use.setdefault(c.path, why)
     return JanitorReport(
         candidates=candidates, registered_worktrees=registered,
         dirty_worktrees=dirty, foreign_kept=foreign, access_errors=access_errors,
@@ -1002,6 +1004,14 @@ def wip_commit_dirty_worktree(path: Path, *, default_branches: list[str]) -> Wip
     if keep:
         return _visibility_refusal(path, branch, keep)
     return WipCommitResult(message=f"  WIP committed on {branch}: {path}", refused=False)
+
+
+def _leftover_keep_reason(c: Candidate, registered: list[Path]) -> str | None:
+    """Why a folder below `.worktrees` that Git does not list is kept: what keeps a listed checkout (#1366)."""
+    if c.reason != "worktrees-dir" or c.link or any(_same_worktree(c.path, w) for w in registered):
+        return None
+    found = _protected_worktree_content(c.path)
+    return found and f"Git does not list this folder; {found}; look inside it before you remove anything"
 
 
 def _visibility_guidance(path, reason):
@@ -1262,7 +1272,7 @@ def apply(cfg: JanitorConfig, report: JanitorReport) -> str:
                     if not c.link:
                         worktrees = [w for w in report.registered_worktrees
                                      if w.exists() and _contains_worktree(c.path, w)]
-                    keep = None
+                    keep = _leftover_keep_reason(c, report.registered_worktrees)
                     for w in report.registered_worktrees:
                         if (not c.link and w.exists() and not _same_worktree(w, cfg.repo)
                                 and not _same_worktree(w, c.path) and _contains_worktree(w, c.path)):
@@ -1365,7 +1375,8 @@ def apply(cfg: JanitorConfig, report: JanitorReport) -> str:
                         # The last look, made at the removal: every record again under the lane writers' lock, and
                         # the set of checkouts that this removal takes with it.
                         with guard.final_window() if guard else contextlib.nullcontext():
-                            keep = _checkouts_changed(c, worktrees, cfg)
+                            keep = (_checkouts_changed(c, worktrees, cfg)
+                                    or _leftover_keep_reason(c, report.registered_worktrees))
                             if keep is None and guard:
                                 guard.reread()  # the very last look, after the comparison above
                             if keep is None:
@@ -1394,7 +1405,10 @@ def apply(cfg: JanitorConfig, report: JanitorReport) -> str:
             summary[result] = summary.get(result, 0) + 1
             if result == "FAILED":
                 report.apply_failed = True
-                (not_checked if unchecked else failed).append((c.path, reason or "unknown"))
+                if not unchecked and (why := _leftover_keep_reason(c, report.registered_worktrees)):
+                    lines.append(f"  FAILED (partly deleted, do not remove it by hand) {c.path}: {reason}. {why}")
+                else:
+                    (not_checked if unchecked else failed).append((c.path, reason or "unknown"))
             if fence_stop is not None:
                 for later in report.candidates[index + 1:]:
                     summary["FAILED"] = summary.get("FAILED", 0) + 1

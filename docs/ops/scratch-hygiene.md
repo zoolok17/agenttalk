@@ -411,7 +411,10 @@ In order:
 
    A refused scan or any `FAILED` item returns a non-zero exit code, including
    a failure reported during apply. Expected keeps (such as ignored work) are
-   reported as `REFUSED (kept)` and are not removal failures.
+   reported as `REFUSED (kept)` and are not removal failures. A folder below
+   `.worktrees/` that Git does not list is kept the same way when it holds an
+   `.agenttalk` or `.env` entry anywhere inside, or a part that cannot be read
+   (#1366).
    Look at each `FAILED` path, then remove it yourself. The command is
    idempotent: re-running after fixing permissions removes what's left.
 
