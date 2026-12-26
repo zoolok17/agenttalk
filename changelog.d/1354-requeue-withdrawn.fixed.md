@@ -14,4 +14,5 @@
   - A refusal of a repeated requeue no longer tells you to try an earlier copy that would be refused too. It shows the way
     to send new work instead.
   - One limit stays (#1360): a request to one agent that is already among the failed messages (the dead letters) cannot be
-    withdrawn. `agenttalk rescind` still refuses it, and now says how to close it instead.
+    withdrawn. `agenttalk rescind` still refuses it; when agenttalk can be certain, it also says how to
+    close it.
