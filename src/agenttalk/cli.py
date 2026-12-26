@@ -16460,6 +16460,8 @@ def _dead_letter_notifier(store, agent: str):
                 else:
                     body += ("do not run the ack command it suggests, that would skip it: "
                              + pc.cmd("agenttalk recv --for {a} --limit 1", a=ag))
+                body += ("  If that file is gone, the message has been put aside since. This lists what was put aside: "
+                         + pc.cmd("agenttalk dead-letter list --agent {a}", a=ag))
                 body += ("  Do not send it again: repair what makes it fail, and if a later notice says "
                          "DEAD-LETTERED, follow that one.")
             store.send(sender=agent, recipient=target, kind="question",

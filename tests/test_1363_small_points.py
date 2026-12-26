@@ -1,0 +1,29 @@
+"""The small points found while trying the next version (#1363)."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+
+import pytest
+
+from agenttalk import assurance, cli, web
+from agenttalk.store import Store
+from agenttalk.wrapper import recv_api
+from test_1342_cards_notices import _protected_team, _run
+from test_1342_first_three import failing_notice
+
+
+def test_the_failing_notice_still_helps_after_the_message_was_put_aside(tmp_path, capsys):
+    store, message, body = failing_notice(tmp_path, disposed=False)
+    store.dead_letter("beta", recv_api.next_record(store, "beta"), reason="failed",
+                      failure_class="poison_eligible", at="2026-12-26T00:00:00Z")
+    capsys.readouterr()
+    assert "If that file is gone" in body
+    command = re.search(r"agenttalk (dead-letter list --agent beta)", body)[1].split()
+    assert _run(tmp_path, *command) == 0
+    assert message.id in capsys.readouterr().out
