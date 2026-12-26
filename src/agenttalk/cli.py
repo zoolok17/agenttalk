@@ -9702,6 +9702,10 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                     lane_mod.require_checkout_paths(row, lane_id=lane_id, root=store.root)
                 except lane_mod.LaneError as exc:
                     found[id(row)] = str(exc)
+                    if lane_mod.row_identity_reason(lane_id, row):  # #793: refused by every command, so no step
+                        field, reason, _ = lane_mod.checkout_issue_advice(row, lane_id=lane_id, root=store.root)
+                        found[id(row)] = (f"lanes.json lane {lane_id!r}: checkout path {field} {reason}; no step until "
+                                          "the record's lane id matches the name it is stored under")
                     damaged.append(row)
 
         # Decided on the record BEFORE text or JSON is chosen, so both say the same thing. A valid committed final
@@ -9809,7 +9813,7 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                 # step named there is `lane deliver` alone. `lane deliver` reads a cleanup marker that is no explicit
                 # true or false as yes or no. Read as no (null, missing, 0, ""), it exits 0 and leaves the marker as it
                 # is, and no other command changes it: the only step that works is to set the field by hand.
-                if recovery_found.get(key):
+                if recovery_found.get(key) or key in identity:
                     # `lane deliver` refuses on a damaged row: its damage message carries the step. A committed final
                     # that cannot be completed has no step at all: its recovery detail is the report.
                     step = None
@@ -9839,7 +9843,7 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                 # for a row the shared damage check does not find damaged.
                 hint = (
                     ""
-                    if id(lane) in found
+                    if id(lane) in found or lane_id in identity
                     else f" (if the worktree is gone: `lane abandon --id {lane_id} --acknowledge-missing-worktree`)"
                 )
                 print(f"  {lane_id}: {state} - {lane.get('worktree_cleanup_error') or 'no reason saved'}{hint}")
