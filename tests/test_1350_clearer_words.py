@@ -16,11 +16,14 @@ NOTE = "Your answer may not have gone out. Check first whether it is stored, and
     [
         prompt.assemble_turn_prompt({"from": "alpha", "kind": "question", "body": "q", "request_id": "q1"}),
         prompt.assemble_cadence_prompt({"agent": "beta"}, [{"kind": "outbound_reminder"}]),
+        prompt.assemble_turn_prompt({"from": "alpha", "kind": "question", "body": "q"}, rules="custom rules"),
+        prompt.assemble_cadence_prompt({"agent": "beta"}, [], rules="custom rules"),
     ],
-    ids=["message-turn", "cadence-turn"],
+    ids=["message-turn", "cadence-turn", "message-turn-custom-rules", "cadence-turn-custom-rules"],
 )
 def test_every_turn_carries_the_wait_rule_and_the_note(rendered):
     assert WAIT in rendered and NOTE in rendered
+    assert rendered.count(WAIT) == rendered.count(NOTE) == 1  # once, also after a caller's own rules
 
 
 def test_an_unknown_failed_answer_is_described_with_the_note():
