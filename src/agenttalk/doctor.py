@@ -188,13 +188,24 @@ def run(project_root: Path | None = None, *, settings_file: Path | None = None) 
     # ValueError and crash `doctor` instead of returning a report. The init
     # error IS the registry-hygiene finding for that case.
     if init_check.status != "error" and store.initialized():
-        report.checks.append(_check_operator_facing(store, settings_file=settings_file))
+        try:
+            report.checks.append(_check_operator_facing(store, settings_file=settings_file))
+        except OSError:
+            report.checks.append(Check(name="operator_facing", status="warn", details="Cannot inspect operator status.",
+                                       fix="Check file access and try again."))
         esc_target = _check_escalation_target(store)
         if esc_target is not None:  # additive: absent for solo/healthy rosters
             report.checks.append(esc_target)
         report.checks.append(_check_identity_registry(store))
         history = _read_history(store)
-        report.checks.append(_check_store_hygiene(store, history))
+        try:
+            report.checks.append(_check_store_hygiene(store, history))
+        except OSError as exc:
+            if exc.filename and Path(exc.filename) != store.messages_dir:
+                raise
+            report.checks.append(Check(name="store_hygiene", status="error",
+                                       details=f"Cannot read message folder {pc.line(str(store.messages_dir))}.",
+                                       fix="Check permissions on the messages folder and try again."))
         deadman_config = _check_deadman_config_source(store)
         if deadman_config is not None:
             report.checks.append(deadman_config)
