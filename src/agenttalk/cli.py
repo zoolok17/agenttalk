@@ -11023,7 +11023,8 @@ def _collect_attention_items(store: Store, *, for_agent: str | None, roster: lis
     # config_blocked holds (per roster agent)
     try:
         holds = [h for a in roster if (h := store.read_config_blocked_hold(a))]
-        items += A.config_blocked_items(holds)
+        items += A.config_blocked_items(holds, store.protected_agents(),
+                                        store.operator_facing() or store.sole_lead())
     except Exception as e:  # noqa: BLE001
         items.append(A.source_error_item("config_blocked", str(e)))
     # questions an agent is stopped at (#1314)
@@ -16073,6 +16074,17 @@ def cmd_request_restart(args: argparse.Namespace) -> int:
         sys.stderr.write("agenttalk request-restart: requester is not authorized "
                          f"({authority.get('authority_reason')}).\n")
         return 2
+    if agent in store.protected_agents() and not args.force_protected and not clear_budget:
+        # #1342: the supervisor refuses such a request on every poll, so it is never stored
+        live = bool(getattr(args, "acknowledge_live_protected_kill", False))
+        kept = (" --acknowledge-live-protected-kill" if live else "") + (" --reason {reason}" if args.reason else "")
+        again = pc.cmd("agenttalk request-restart --for {a} --from {f} --force-protected" + kept,
+                       a=agent, f=requested_by, **({"reason": args.reason} if args.reason else {}))
+        sys.stderr.write(f"agenttalk request-restart: {pc.line(agent)} is protected (a lead or the operator-facing "
+                         f"agent), and the supervisor restarts it only with --force-protected; nothing was queued. "
+                         + ("" if live else "While it still runs, the operator-facing agent also adds "
+                            "--acknowledge-live-protected-kill. ") + f"Run: {again}\n")
+        return 2
     rid = "rr-" + uuid.uuid4().hex[:12]
     marker = {
         "agent": agent,
@@ -16318,7 +16330,8 @@ def _dead_letter_notifier(store, agent: str):
                     f"attempts={info.get('attempts')}). Cursor is unchanged; the message "
                     "was NOT committed or disposed. "
                     f"Command/error/remediation: {pc.line(summary)}. After repairing the child "
-                    f"bus invocation/config, run: {pc.cmd('agenttalk request-restart --for {n}', n=ag)}"
+                    "bus invocation/config, run: "
+                    + pc.cmd("agenttalk request-restart --for {n} --from {f}", n=ag, f=target)
                 )
                 store.send(sender=agent, recipient=target, kind="question",
                            subject="wrapper config-blocked", body=body, _single_wait=True,
@@ -16349,25 +16362,32 @@ def _dead_letter_notifier(store, agent: str):
                     f"{info.get('from')} (kind={info.get('kind')}, "
                     f"attempts={info.get('attempts')}, class={info.get('failure_class')}). "
                     + (f"Reason: {pc.line(reason)}  " if reason else ""))
+            kept = (info.get("dl_id") if disposed else None) or mid    # #1342: a second copy has a dated name
             if disposed:
-                body += "Inspect: " + pc.cmd("agenttalk dead-letter show --agent {a} --id {i}", a=ag, i=mid)
+                body += "Inspect: " + pc.cmd("agenttalk dead-letter show --agent {a} --id {i}", a=ag, i=kept)
                 body += ("  If it still makes sense to send it again (the requeue command refuses, and says why, "
                          "when the message cannot be retried), requeue it once: "
-                         + pc.cmd("agenttalk dead-letter requeue --agent {a} --id {i}", a=ag, i=mid)
+                         + pc.cmd("agenttalk dead-letter requeue --agent {a} --id {i}", a=ag, i=kept)
                          + ". To resend it deliberately when allowed, add --again --reason TEXT.")
             else:
                 # #1342: not set aside yet, so `dead-letter show` finds nothing. `recv` is refused for a managed lead.
+                # Only the file is sure: sync lists the newest unread messages, and either command reads from the
+                # read position as it is when the person runs it.
+                shown = pc.line((store.messages_dir / f"{mid}.json").relative_to(store.root).as_posix())
+                body += (f"To read exactly this message, open its file {shown} in the project folder (opening it "
+                         "moves nothing). Quicker, but it shows the first unread message, which can be another one "
+                         "by now: ")
                 if store.is_managed_lead_loop(str(ag)):
-                    body += "To see it listed: " + pc.cmd("agenttalk sync --for {a}", a=ag)
+                    body += pc.cmd("agenttalk sync --for {a}", a=ag)
                 else:
-                    body += ("To read it now (the first message shown; do not run the ack command it suggests, "
-                             "that would skip it): " + pc.cmd("agenttalk recv --for {a} --limit 1", a=ag))
+                    body += ("do not run the ack command it suggests, that would skip it: "
+                             + pc.cmd("agenttalk recv --for {a} --limit 1", a=ag))
                 body += ("  Do not send it again: repair what makes it fail, and if a later notice says "
                          "DEAD-LETTERED, follow that one.")
             store.send(sender=agent, recipient=target, kind="question",
                        subject="dead-letter notice", body=body, _single_wait=True,
                        meta={"needs_operator": "true", "dead_letter": "true",
-                             "dl_msg_id": str(mid),
+                             "dl_msg_id": str(kept),
                              "dl_disposed": "true" if disposed else "false",
                              "request_id": request_id})
             with contextlib.suppress(Exception):
@@ -16439,7 +16459,7 @@ def _launch_config_blocked_notifier(store, agent: str):
             # the agent, so without one it would do nothing.
             if _supervisor_running(store):
                 next_step = ("After repairing the launch config, run: "
-                             + pc.cmd("agenttalk request-restart --for {n}", n=agent))
+                             + pc.cmd("agenttalk request-restart --for {n} --from {f}", n=agent, f=target))
             else:
                 next_step = (
                     "No supervisor is running, so agenttalk request-restart would "
@@ -18252,6 +18272,10 @@ def _pending_dead_letter_notices(
     retired = set(store.retired_agents())
     rows_by_recipient = {}
     notices = {}
+    # #1342: a copy set aside a second time has a dated name; a notice sent before it was set aside names the original
+    from agenttalk.attention import parse_iso_dt
+    entry = next((d for d in store.list_dead_letters(agent) if d.get("message_id") == msg_id), {})
+    original, set_aside = entry.get("original_message_id"), parse_iso_dt(entry.get("deadlettered_at"))
     for m in msgs:
         meta = m.meta or {}
         rid = meta.get("request_id")
@@ -18263,7 +18287,12 @@ def _pending_dead_letter_notices(
             continue
         if str(meta.get("dead_letter", "")).lower() != "true":
             continue
-        if str(meta.get("dl_msg_id") or "") != msg_id:
+        named = str(meta.get("dl_msg_id") or "")
+        if meta.get("config_blocked") == "true":  # a held-back agent's question: resolving a copy never closes it
+            continue
+        sent = parse_iso_dt(m.ts)  # a notice sent after this copy was set aside is about a later failure
+        failing = meta.get("dl_disposed") == "false" and set_aside and sent and sent < set_aside
+        if named != msg_id and not (original and named == original and failing):
             continue
         if m.recipient not in rows_by_recipient:
             rows_by_recipient[m.recipient] = {
@@ -18556,9 +18585,11 @@ def cmd_dead_letter(args: argparse.Namespace) -> int:
         # A `requeue` re-injects a FRESH copy but PRESERVES the original here, so a handled
         # dead-letter keeps showing until you `resolve` it. We deliberately do NOT auto-quiet
         # (that could hide a real unhandled poison) - we point at the flow instead (fable-max #2).
-        if not show_resolved:
+        if not show_resolved:   # #1342: only the liaison or the sole lead may resolve, so the tip names who
+            actor = store.operator_facing() or store.sole_lead()
+            actor = pc.meta_text(actor) if actor else "<liaison>"
             print("  tip: `requeue` leaves the original listed; run `agenttalk dead-letter "
-                  "resolve --agent A --id ID --reason ...` once handled to quiet it.")
+                  f"resolve --from {actor} --agent A --id ID --reason ...` once handled to quiet it.")
         return 0
     if action == "show":
         if not (getattr(args, "agent", None) and getattr(args, "id", None)):
