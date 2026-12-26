@@ -648,6 +648,10 @@ test('withNoAnswerLimit: a step that never settles rejects with the marker; one 
 });
 
 test('#1352: the extra page is waited for until the list shows its address, with a time limit', async () => {
+  // It loads at once and keeps its address, with no network (a name that never resolves lost it again on a Mac),
+  // and it is still a page that is not ours, so the check names it.
+  assert.match(EXTRA_PAGE_URL, /^data:text\/html,/);
+  assert.deepEqual(unexpectedTargets([{ type: 'page', url: EXTRA_PAGE_URL }], 'http://127.0.0.1:5000'), ['page data']);
   const clock = fakeClock();
   const opts = () => ({ deadline: makeDeadline(1000, clock), sleep: clock.sleep });
   const lists = [[{ type: 'page', url: '' }], [{ type: 'page', url: EXTRA_PAGE_URL }]];
