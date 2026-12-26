@@ -1,9 +1,14 @@
 """Replacement reminders also cover task fan-outs."""
 
 import json
+import os
 import re
 import shlex
+import shutil
+import subprocess
+import sys
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -95,27 +100,87 @@ def test_broadcast_replacement_notice_follows_durable_write(bus, capsys, monkeyp
     assert len(written) == (0 if outcome == "none" else 1)
     assert output.err.count("Replacing a request does not cancel it.") == bool(written)
     if written:
-        assert "`agenttalk rescind --to-request old`." in output.err
+        assert "`agenttalk --root " in output.err and " rescind --from lead --to-request old`." in output.err
 
 
+SRC = str(Path(__file__).resolve().parents[1] / "src")
+RUN_CLI = (
+    "import sys; sys.path.insert(0, sys.argv.pop(1)); from agenttalk.cli import main; sys.exit(main(sys.argv[1:]))"
+)
+
+
+def shells():
+    """The real shells to paste a printed line into: PowerShell 7 where installed, and bash outside Windows (on Windows
+    a bash found on PATH may be WSL's, which cannot run this Python)."""
+    found = shutil.which("pwsh") or next(
+        (p for p in ("C:/Program Files/PowerShell/7/pwsh.exe",) if os.path.isfile(p)), None
+    )
+    if found:
+        yield (
+            found,
+            "ps1",
+            "function agenttalk { & $env:AT_PY -I -c $env:AT_CODE $env:AT_SRC @args }\n{line}\nexit $LASTEXITCODE\n",
+        )
+    if os.name != "nt" and shutil.which("bash"):
+        yield shutil.which("bash"), "sh", 'agenttalk() { "$AT_PY" -I -c "$AT_CODE" "$AT_SRC" "$@"; }\n{line}\n'
+
+
+def paste(line, shell, suffix, script, folder):
+    """Run the printed ``line`` exactly as printed, from ``folder`` (not the project), in an environment built from
+    scratch: no agent identity and no project root, so the line itself must carry both. PATHEXT stays: without it
+    PowerShell hands python.exe to Windows to open, in the background, instead of running it."""
+    path = folder / f"pasted.{suffix}"
+    path.write_text(script.replace("{line}", line), encoding="utf-8", newline="\n")
+    env = {
+        k: os.environ[k]
+        for k in ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "PATH", "TEMP", "TMP", "HOME", "USERPROFILE")
+        if k in os.environ
+    }
+    env.update(AT_PY=sys.executable, AT_CODE=RUN_CLI, AT_SRC=SRC, MADE_UP_SECRET="not-a-real-secret-1036")
+    argv = [shell, "-NoProfile", "-NonInteractive", "-File", str(path)] if suffix == "ps1" else [shell, str(path)]
+    return subprocess.run(argv, cwd=folder, env=env, capture_output=True, text=True, timeout=120)
+
+
+@pytest.mark.parametrize("requester", ["lead", "reviewer"], ids=["own-request", "lead-replaces-reviewer"])
 @pytest.mark.parametrize("sender", ["task", "broadcast"])
-def test_printed_rescind_command_can_cancel_old_request(bus, capsys, monkeypatch, sender):
-    assert task(bus, "old") == 0
-    capsys.readouterr()
-    if sender == "task":
-        assert task(bus, "new", "worker", "--supersedes", "old") == 0
-    else:
-        assert fanout(bus, "new", "--meta", "supersedes=old", "--to-role", "worker") == 0
+def test_printed_rescind_runs_as_printed_in_a_clean_shell(bus, capsys, tmp_path_factory, sender, requester):
+    available = list(shells())
+    if not available:
+        pytest.skip("neither PowerShell 7 nor bash is installed")
+    if requester == "reviewer":
+        bus.set_operator_facing("reviewer")  # the liaison may open a task, and the lead may replace it
+    for shell, suffix, script in available:
+        old = f"old-{suffix}"
+        assert run(bus, "task", "--from", requester, "--to", "worker", "--work-item", "sample", "--stage", "build",
+                   "--meta", "request_id=" + old, "-m", "work", "--quiet") == 0  # fmt: skip
+        capsys.readouterr()
+        if sender == "task":
+            assert task(bus, f"new-{suffix}", "worker", "--supersedes", old) == 0
+        else:
+            assert fanout(bus, f"new-{suffix}", "--meta", "supersedes=" + old, "--to-role", "worker") == 0
+        notice = capsys.readouterr().err
+        match = re.search(r"should run `([^`]+)`\.", notice)
+        assert match and "not a ready command" not in notice, notice
+        line = match.group(1)
+        assert shlex.split(line)[3:] == ["rescind", "--from", requester, "--to-request", old], line
+        stored = len(bus.valid_messages())
+        done = paste(line, shell, suffix, script, tmp_path_factory.mktemp("elsewhere"))
+        assert done.returncode == 0, (line, done.stdout, done.stderr)
+        assert "not-a-real-secret" not in done.stdout + done.stderr
+        assert len(bus.valid_messages()) == stored + 1
+        assert run(bus, "check", "--for", "worker", "--to-request", old, "--json") == 3
+        assert json.loads(capsys.readouterr().out)["state"] == "superseded"
+
+
+def test_a_store_folder_that_cannot_be_quoted_is_a_placeholder(tmp_path, capsys):
+    store = Store(tmp_path / "odd&folder")
+    store.init(["lead", "worker"])
+    store.set_role("lead", "lead")
+    store.write_health("worker", {"state": "running", "agenttalk_version": "0.88.0"})
+    assert task(store, "old") == 0 and task(store, "new", "worker", "--supersedes", "old") == 0
     notice = capsys.readouterr().err
-    match = re.search(r"`([^`]+)`\.", notice)
-    assert match, notice
-    argv = shlex.split(match.group(1))
-    assert argv[0] == "agenttalk" and argv[1:] == ["rescind", "--to-request", "old"]
-    monkeypatch.setenv("AGENTTALK_SELF", "lead")
-    assert cli.main(["--root", str(bus.root), *argv[1:]]) == 0
-    capsys.readouterr()
-    assert run(bus, "check", "--for", "worker", "--to-request", "old", "--json") == 3
-    assert json.loads(capsys.readouterr().out)["state"] == "superseded"
+    assert "`agenttalk --root <root> rescind --from lead --to-request old  (not a ready command: <root> is " in notice
+    assert "odd&folder" not in notice
 
 
 def test_task_and_broadcast_print_one_sentence_from_one_helper(bus, capsys):
@@ -125,12 +190,12 @@ def test_task_and_broadcast_print_one_sentence_from_one_helper(bus, capsys):
     by_task = [line for line in capsys.readouterr().err.splitlines(keepends=True) if "does not cancel" in line]
     assert fanout(bus, "new-b", "--meta", "supersedes=old-b", "--to-role", "worker") == 0
     by_broadcast = [line for line in capsys.readouterr().err.splitlines(keepends=True) if "does not cancel" in line]
-    assert by_task == [cli._replacement_notice("task", {"supersedes": "old-a"})]
-    assert by_broadcast == [cli._replacement_notice("task", {"supersedes": "old-b"})]
+    assert by_task == [cli._replacement_notice(bus, "task", {"supersedes": "old-a"})]
+    assert by_broadcast == [cli._replacement_notice(bus, "task", {"supersedes": "old-b"})]
     by_task, by_broadcast = by_task[0], by_broadcast[0]
     assert by_task.replace("old-a", "old") == by_broadcast.replace("old-b", "old")
-    assert cli._replacement_notice("question", {"supersedes": "old"}) is None
-    assert cli._replacement_notice("task", {}) is None
+    assert cli._replacement_notice(bus, "question", {"supersedes": "old-a"}) is None
+    assert cli._replacement_notice(bus, "task", {}) is None
 
 
 def test_replaced_fanout_reminder_for_each_member_and_requester(bus, capsys):

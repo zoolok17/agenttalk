@@ -430,12 +430,30 @@ def _after_durable_write(written: bool, id_value: str | None = None,
     return id_value
 
 
-def _replacement_notice(kind: str, meta: dict) -> str | None:
-    """The one not-cancelled sentence that task and broadcast print once a replacement task is stored (#1036)."""
+def _replacement_notice(store: Store, kind: str, meta: dict) -> str | None:
+    """The one not-cancelled sentence that task and broadcast print once a replacement task is stored (#1036).
+
+    Its command runs as printed from any folder: it names the store folder and the old request's own sender, the
+    only seat that may rescind it (a lead can replace another seat's request). The folder is quoted as the
+    dead-letter retry command quotes it, in single quotes that bash and PowerShell read alike; a folder outside
+    that set of characters, or a value that is not a plain word, becomes a placeholder with a note."""
+    from agenttalk import work_tags
+
     rid = meta.get("supersedes")
     if kind != "task" or not rid:
         return None
-    command = pc.cmd("agenttalk rescind --to-request {r}", r=rid)
+    try:
+        requester = work_tags._opener(store.valid_messages(), rid)[0].sender
+    except (TypeError, ValueError):
+        requester = None
+    root = str(store.root)
+    ready = not root.startswith("-") and re.fullmatch(r"[A-Za-z0-9_./:\\ -]+", root)
+    command = pc.cmd("agenttalk --root " + (shlex.quote(root) if ready else "<root>")
+                     + " rescind --from {requester} --to-request {r}", requester=requester, r=rid,
+                     lookup="the requester is the sender of the old request")
+    if not ready:
+        command += (f"  (not a ready command: <root> is "
+                    f"{pc.shown(root, pc.PATH_SHOWN_MAX_CHARACTERS, source='is the store folder this command used')})")
     return f"Replacing a request does not cancel it. If the old work must stop, its requester should run `{command}`.\n"
 
 
@@ -11972,7 +11990,7 @@ def cmd_task(args: argparse.Namespace) -> int:
         subject=args.subject or "",
         meta=meta,
     )
-    replacement_notice = _replacement_notice("task", meta)
+    replacement_notice = _replacement_notice(store, "task", meta)
     minted_id = _after_durable_write(True, minted_id, force_notice, replacement_notice)
     _print_autogen_request_id("task", minted_id, quiet=args.quiet)
     if not args.quiet:
@@ -12289,7 +12307,7 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
     # recast) - it is deferred through `_after_durable_write`, below, once
     # the fan-out this notice describes has actually written at least one copy.
     force_notice = check_task_dispatch(args.kind, audience=recipients)
-    replacement_notice = _replacement_notice(args.kind, meta_base)
+    replacement_notice = _replacement_notice(store, args.kind, meta_base)
     # broadcast OWNS the correlation id: request_id and broadcast_id are
     # always the SAME value, so the id we print is exactly what recipients
     # echo with `reply --to-request`. Pop any user-supplied keys (a stale
