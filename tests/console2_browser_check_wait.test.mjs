@@ -10,7 +10,7 @@ import {
   parseDevToolsActivePort, browserLaunchArgs, assertOwnEndpoint, NotThisBrowserError,
   startDevToolsSession, PER_REQUEST_CAP_MS, withNoAnswerLimit, NO_ANSWER_MARK, NO_ANSWER_EXIT,
   ISOLATION_SWITCHES, unexpectedTargets, classifyOpenPages, openPagesProblem, redactedOutput, makePrivateProfile,
-  stopBrowser, sendBrowserClose, blankPageProblem, phoneStartProblem, finishCode, ISOLATION_EXIT, NO_PERMISSION_EXIT, ENDED_LINE, realBrowserRefusal, REAL_BROWSER_VAR,
+  stopBrowser, sendBrowserClose, blankPageProblem, phoneStartProblem, finishCode, ISOLATION_EXIT, NO_PERMISSION_EXIT, ENDED_LINE, noStartReason, realBrowserRefusal, REAL_BROWSER_VAR,
   waitForExtraPage, EXTRA_PAGE_URL,
 } from './console2_browser_check.mjs';
 
@@ -658,3 +658,10 @@ test('#1352: the extra page is waited for until the list shows its address, with
 });
 
 run();
+
+test('#229: a killed browser or a spent start budget is "no start"; a crash is not', () => {
+  assert.match(noStartReason(new FatalExitError('x', { code: null, signal: 'SIGKILL' }), false), /killed before/);
+  assert.match(noStartReason(new Error('x'), true), /not ready within 90 s/);
+  assert.equal(noStartReason(new FatalExitError('x', { code: 1, signal: null }), true), undefined);
+  assert.equal(noStartReason(new Error('x'), false), undefined);
+});
