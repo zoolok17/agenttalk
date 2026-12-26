@@ -1385,8 +1385,9 @@ ToolPy='<runtime-root>/v0.108.0/bin/python'
    Go on only when the last line says `Restored`.
 
    - `NO STORE IN PLACE`: there is no store now. Start nothing. Keep `.agenttalk-restore` and `.agenttalk-displaced`,
-     and do the rename that the message gives. Then check that `.agenttalk/supervisor.kill` exists and, for a project
-     with a gateway, `.agenttalk/gateway/gateway.kill`.
+     and do the rename that the message gives. When it names `.agenttalk-restore`, that finishes the restore with the
+     checked copy; a damaged store that was there before lies in `.agenttalk-displaced`. Then check that
+     `.agenttalk/supervisor.kill` exists and, for a project with a gateway, `.agenttalk/gateway/gateway.kill`.
    - Any other ending: the block replaced nothing. You have what you had before, so a store that was already lost is
      still lost. To try again, first delete the leftover `.agenttalk-restore` folder.
 
