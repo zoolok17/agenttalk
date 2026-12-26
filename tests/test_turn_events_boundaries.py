@@ -12,7 +12,6 @@ the journal starts, so the test builds AND starts it)."""
 from __future__ import annotations
 
 import threading
-import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -21,6 +20,7 @@ import pytest
 from agenttalk import cli
 from agenttalk import turn_events as te
 from agenttalk.store import Message
+from test_turn_events import start_bound_counted_from
 
 PRIVATE = "C:/private/SYNTHETIC-SECRET.txt"
 
@@ -182,7 +182,7 @@ def _blocked_resolve(monkeypatch):
     def blocked_resolve(path, *args, **kwargs):
         threads.append(threading.get_ident())
         entered.set()
-        release.wait(5)
+        release.wait(60)
         return real_resolve(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "resolve", blocked_resolve)
@@ -199,22 +199,22 @@ def test_optional_journal_build_cannot_block_before_start_deadline(tmp_path, mon
         try:
             sink = cli._build_turn_journal(SimpleNamespace(root=tmp_path / "project"), "beta", lead_loop=False)
             outcome["built_without_resolving"] = not entered.is_set()
+            outcome["ack"] = start_bound_counted_from(sink, entered)
             outcome["started"] = sink.start()
+            outcome["returned_while_held"] = not release.is_set()
             outcome["sink"] = sink
             outcome["ident"] = threading.get_ident()
         finally:
             finished.set()
 
     caller = threading.Thread(target=build_and_start, daemon=True)
-    began = time.monotonic()
     caller.start()
     try:
-        assert entered.wait(1)
-        assert finished.wait(te.TURN_EVENTS_START_SECONDS + 0.2)
+        assert finished.wait(30)  # only a start that really blocks is this late: the lookup is held for 60 s
     finally:
         release.set()
         caller.join(5)
-    assert time.monotonic() - began < te.TURN_EVENTS_START_SECONDS + 1.0
+    assert outcome["ack"].timeouts == [te.TURN_EVENTS_START_SECONDS] and outcome["returned_while_held"]
     assert outcome["built_without_resolving"] is True
     assert outcome["started"] is False
     assert outcome["sink"].off_reason == te.OFF_START_TIMEOUT

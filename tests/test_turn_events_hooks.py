@@ -28,6 +28,7 @@ from agenttalk import wrapper_runtime as wr_module
 from agenttalk.store import Store
 from agenttalk.wrapper import loop, run, session
 from agenttalk.wrapper_logs import WrapperLifecycleLog
+from test_turn_events import start_bound_counted_from
 
 SENT_AT = "2026-10-03T00:00:00.000Z"
 USAGE_LINE = {
@@ -654,17 +655,23 @@ def test_d3d_a_failed_start_runs_the_first_message_on_time_and_says_start_failed
         raise OSError("SENTINEL-EXC-REGISTER")
 
     monkeypatch.setattr(te.JournalFiles, "append_line", fail)
-    handled: list[float] = []
+    order, acks, ready, real_start = [], [], threading.Event(), te.TurnEventSink.start
+    ready.set()
+    def start(sink):
+        acks.append(start_bound_counted_from(sink, ready))
+        started = real_start(sink)
+        order.append("start returned")
+        return started
+
+    monkeypatch.setattr(te.TurnEventSink, "start", start)
     lifecycle_stream = io.StringIO()
     lifecycle = WrapperLifecycleLog("beta", stream=lifecycle_stream, enabled=True)
 
     def fake_run_loop(store, agent, drive, **kw):
-        begin = time.monotonic()
+        order.append("first message")
         assert drive(_record()).ok is True
-        handled.append(time.monotonic() - begin)
         return 1
 
-    begin = time.monotonic()
     store, rc = _wrap(
         tmp_path,
         monkeypatch,
@@ -673,7 +680,8 @@ def test_d3d_a_failed_start_runs_the_first_message_on_time_and_says_start_failed
         run_loop=fake_run_loop,
         lifecycle=lifecycle,
     )
-    assert rc == 0 and handled and time.monotonic() - begin < te.TURN_EVENTS_START_SECONDS + 5
+    assert rc == 0 and order == ["start returned", "first message"]
+    assert [ack.timeouts for ack in acks] == [[te.TURN_EVENTS_START_SECONDS]]  # one start, one bounded wait
     assert te.list_segments(_journal_dir(store)) == []
     status = next(Path(_journal_dir(store)).glob("status-*.json"))
     data = json.loads(status.read_text(encoding="ascii"))

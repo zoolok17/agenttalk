@@ -171,8 +171,10 @@ class _AckCountedFrom(threading.Event):
         super().__init__()
         self._ready = ready
         self.bound_began: float | None = None
+        self.timeouts: list[float | None] = []  # what start() asked for (#458)
 
     def wait(self, timeout: float | None = None) -> bool:
+        self.timeouts.append(timeout)
         assert self._ready.wait(10)
         self.bound_began = time.monotonic()
         return super().wait(timeout)
