@@ -158,7 +158,8 @@ def _make_directory_link(link: Path, target: Path) -> None:
     try:
         link.symlink_to(target, target_is_directory=True)
     except OSError as exc:
-        if exc.errno in {errno.EPERM, errno.EACCES, errno.ENOSYS, errno.EOPNOTSUPP} or getattr(exc, "winerror", None) == 1314:
+        unavailable = {errno.EPERM, errno.EACCES, errno.ENOSYS, errno.EOPNOTSUPP}
+        if exc.errno in unavailable or getattr(exc, "winerror", None) == 1314:
             pytest.skip(f"directory symlinks unavailable: {exc}")
         raise
 
@@ -222,15 +223,15 @@ def test_relative_dotdot_path_needs_cwd(monkeypatch) -> None:
 def test_relative_dotdot_path_is_absolute_without_normalizing(monkeypatch) -> None:
     with monkeypatch.context() as m:
         m.setattr(interpreter_path.os, "path", posixpath)
-        m.setattr(interpreter_path.os, "getcwd", lambda: "/tmp/probe")
-        assert interpreter_path.launch_path("bin/../python", windows=False) == "/tmp/probe/bin/../python"
+        m.setattr(interpreter_path.os, "getcwd", lambda: "/work/probe")
+        assert interpreter_path.launch_path("bin/../python", windows=False) == "/work/probe/bin/../python"
 
 
 @pytest.mark.parametrize("name", ["", "python", "bin/./python", "bin//python/", "..hidden/python", "//opt//python"])
 def test_paths_without_dotdot_keep_original_abspath_behavior(monkeypatch, name) -> None:
     with monkeypatch.context() as m:
         m.setattr(interpreter_path.os, "path", posixpath)
-        m.setattr(interpreter_path.os, "getcwd", lambda: "/tmp/probe")
+        m.setattr(interpreter_path.os, "getcwd", lambda: "/work/probe")
         assert interpreter_path.launch_path(name, windows=False) == posixpath.abspath(name)
 
 
