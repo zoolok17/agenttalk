@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess  # nosec B404 - scanner runs fixed argv lists with shell disabled
@@ -1582,10 +1583,13 @@ def _run_external(
 
 
 def _by_hand(command: list[str]) -> str:
-    """``command`` as a line to run by hand (#1363): PowerShell, the usual shell on Windows, runs a quoted program name
-    only after ``&``; a Linux or macOS shell refuses a line that starts with it."""
-    text = subprocess.list2cmdline(command)
-    return f"& {text}" if os.name == "nt" and text.startswith('"') else text
+    """``command`` as a line to run by hand (#1363), quoted for the usual shell of this system. On Windows that is
+    PowerShell: it runs a quoted program name only after ``&``, and reads the four curly single quotes as plain ones."""
+    if os.name != "nt":
+        return shlex.join(command)
+    words = [word if re.fullmatch(r"[\w.:\\/=+-]+", word)
+             else "'" + re.sub("(['\u2018-\u201b])", r"\1\1", word) + "'" for word in command]
+    return ("& " if words[0].startswith("'") else "") + " ".join(words)
 
 
 def _unsaved(how: str, stderr: str, command: list[str]) -> str:
