@@ -20255,6 +20255,39 @@ def cmd_dev_gate(args: argparse.Namespace) -> int:
 
 # --------------------------------------------------------------------- parser
 
+_TO_ADVICE = {  # #1324: commands where the general group or individual advice is wrong or incomplete
+    "send": "For message, note or question, use a group "
+            "(agenttalk broadcast --to-group NAME) with the same --kind; otherwise run one command for each receiver.",
+    "task": "To reach several agents, use a group (agenttalk broadcast --to-group NAME --kind task) "
+            "or run one command for each receiver.",
+    "forward": "A request can be forwarded only once: choose one receiver.",
+    "composing": "Composing is shown to the one agent you are answering: name that agent.",
+    "operator-command": "To relay the operator's words to several agents, run one command for each receiver.",
+    "result": "A result goes to the one seat that waits for it: choose that seat.",
+    "escalate": "An escalation goes to one target: choose one, or leave --to out to reach the liaison.",
+    "propose": "A proposal goes to one agent: run one command for each receiver.",
+}
+
+
+class _OneReceiver(argparse.Action):
+    """``--to`` names one receiver. A second one used to replace the first without a word (#1324): refuse it, with
+    ``advice`` where the general group or individual advice is wrong or incomplete for this command."""
+
+    def __init__(self, *args, advice: str | None = None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.advice = advice
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        first = getattr(namespace, self.dest, self.default)
+        if first is not self.default:   # parsing comes first, so nothing has been sent yet
+            group = "--to-group NAME" if "--to-group" in parser._option_string_actions else (
+                "agenttalk broadcast --to-group NAME")
+            parser.error(f"--to was given twice ({pc.meta_text(first, source=pc.SUPPLIED_SOURCE)} and "
+                         f"{pc.meta_text(values, source=pc.SUPPLIED_SOURCE)}); nothing was sent. " + (self.advice or (
+                             f"To reach several agents, use a group ({group}) or run one command for each receiver.")))
+        setattr(namespace, self.dest, values)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="agenttalk",
@@ -20432,7 +20465,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Forward a specific owed request from a retired identity to a live "
              "agent (single hop; transcript-visible).")
     r_fwd.add_argument("name", help="The retired identity to forward from.")
-    r_fwd.add_argument("--to", required=True, help="The live agent to forward to.")
+    r_fwd.add_argument("--to", action=_OneReceiver, advice=_TO_ADVICE["forward"], required=True,
+                       help="The live agent to forward to.")
     r_fwd.add_argument("--to-request", required=True,
                        help="The request_id owed to/from the retired identity.")
     r_fwd.add_argument("--from", dest="from_agent",
@@ -20539,7 +20573,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     pse = sub.add_parser("send", help="Send a message from one agent to another.")
     pse.add_argument("--from", dest="sender", help="Sender agent name (default: $AGENTTALK_SELF)")
-    pse.add_argument("--to", dest="recipient",
+    pse.add_argument("--to", action=_OneReceiver, advice=_TO_ADVICE["send"], dest="recipient",
                      help="Recipient agent name "
                           "(default: $AGENTTALK_PEER, or the single other agent in the roster)")
     pse.add_argument("--kind", default="message",
@@ -20587,7 +20621,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     pcomp.add_argument("--from", dest="sender",
                        help="Sender agent name (default: $AGENTTALK_SELF)")
-    pcomp.add_argument("--to", dest="recipient",
+    pcomp.add_argument("--to", action=_OneReceiver, advice=_TO_ADVICE["composing"], dest="recipient",
                        help="Recipient agent name (default: $AGENTTALK_PEER, "
                             "or the single other agent in the roster)")
     pcomp.add_argument("--to-request", dest="to_request",
@@ -21259,7 +21293,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Relay a SPONTANEOUS operator instruction to a managed lead-loop "
              "(fail-closed to the operator-facing liaison).")
     roc.add_argument("--from", dest="sender", help="Relaying liaison (default: resolved self).")
-    roc.add_argument("--to", dest="to",
+    roc.add_argument("--to", action=_OneReceiver, advice=_TO_ADVICE["operator-command"], dest="to",
                      help="Target agent: an EXPLICIT --to may be ANY roster agent; --to is "
                           "INFERRED only when exactly one MANAGED lead-loop exists, else required.")
     roc.add_argument("--kind", choices=["question", "message"], default=None,
@@ -21281,7 +21315,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Hand a finished result's decision to a seat that waits for it, exactly once (or record that "
              "nothing is needed, or that the request is no longer in live history).")
     rrs.add_argument("--from", dest="sender", help="The lead handing over (default: resolved self).")
-    rrs.add_argument("--to", dest="to", required=True, help="The waiting seat.")
+    rrs.add_argument("--to", action=_OneReceiver, advice=_TO_ADVICE["result"], dest="to", required=True,
+                     help="The waiting seat.")
     rrs.add_argument("--result-id", dest="result_id",
                      help="Id of the finished result message (the owed-relay block names it).")
     rrs.add_argument("--request-id", dest="request_id", help="With --unresolved: the request id the seat declared.")
@@ -21649,6 +21684,7 @@ def build_parser() -> argparse.ArgumentParser:
     pesc.add_argument("--from", dest="sender",
                       help="Sender agent name (default: $AGENTTALK_SELF)")
     pesc.add_argument("--to",
+                      action=_OneReceiver, advice=_TO_ADVICE["escalate"],
                       help="Explicit target override (default resolution: the "
                            "operator-facing liaison, else the single role=lead "
                            "agent as a fallback).")
@@ -21751,7 +21787,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ppro.add_argument("--from", dest="sender",
                       help="Sender agent name (default: $AGENTTALK_SELF)")
-    ppro.add_argument("--to", dest="recipient",
+    ppro.add_argument("--to", action=_OneReceiver, advice=_TO_ADVICE["propose"], dest="recipient",
                       help="Recipient agent name (default: $AGENTTALK_PEER, "
                            "or the single other agent in the roster)")
     ppro.add_argument("--subject", help="One-line summary")
@@ -21784,7 +21820,7 @@ def build_parser() -> argparse.ArgumentParser:
     ptask.add_argument("--from", dest="sender",
                        help="Sender agent name (default: $AGENTTALK_SELF) — "
                             "must resolve to the lead or liaison.")
-    ptask.add_argument("--to", dest="recipient",
+    ptask.add_argument("--to", action=_OneReceiver, advice=_TO_ADVICE["task"], dest="recipient",
                        help="Recipient agent name (default: $AGENTTALK_PEER, "
                             "or the single other agent in the roster)")
     ptask.add_argument("--subject", help="One-line summary")
@@ -22022,7 +22058,7 @@ def build_parser() -> argparse.ArgumentParser:
              "authorized (fail-closed). Target exactly one of --to/--to-group/--all.",
     )
     prel.add_argument("--from", dest="sender", help="Sender agent name (default: $AGENTTALK_SELF)")
-    prel.add_argument("--to", dest="recipient", help="Release ONE agent (point-to-point).")
+    prel.add_argument("--to", action=_OneReceiver, dest="recipient", help="Release ONE agent (point-to-point).")
     prel.add_argument("--to-group", dest="to_group", help="Release every member of this group.")
     prel.add_argument("--all", action="store_true", help="Release all other active agents.")
     rel_mode = prel.add_mutually_exclusive_group()
