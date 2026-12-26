@@ -471,11 +471,16 @@ supervisor, the values named in "Switch the team's tool runtime".
    step 13 at the latest: step 1 above put the kill switch back, and the agents do not
    start while it is there. Bring back any stopped gateway and check both readiness
    fields before restarting the team.
-   **Going back from 0.109.0 to 0.108.0:** in every case tried, 0.108.0 could go on with a
-   project after 0.109.0 had used it. The safe way back is still the copy made before the
-   upgrade; what was written since then is lost. Going back also brings back the faults
-   that 0.109.0 repairs. If a `reset` was cut off, finish it with 0.109.0 before you
-   go back (starting an agent does this): 0.108.0 does not finish it.
+   **Going back one version** (0.110.0 to 0.109.0, or 0.109.0 to 0.108.0): in every case tried, the older
+   version could go on with the project. The safe way back is still the copy made before the upgrade;
+   what was written since then is lost. Going back also brings back the faults that the newer one repairs.
+   From 0.110.0, first get a real answer to each question that got only a question, proposal, task or
+   review request back: 0.109.0 can show it as closed, in a group too, and `sync` then no longer lists it.
+   0.109.0 also lets `dead-letter requeue` send a withdrawn request again and lets a withdrawn proposal be
+   accepted; some printed commands lack `--from` again. A message you marked resolved stays resolved.
+   Clean-up can go on holding a question that was sent back and then answered; `ack --to-request` by
+   both agents releases it. From 0.109.0, finish a cut-off `reset` with 0.109.0 first (starting an agent
+   does this): 0.108.0 does not finish it.
    **Never run a version older than 0.108.0 on a project that 0.108.0 or later has opened**:
    0.107.0, for example, can deliver work that 0.108.0 cancelled, and accept its answer. To
    go back that far, restore a copy made before 0.108.0 first opened the project; checking

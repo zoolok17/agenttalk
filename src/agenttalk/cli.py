@@ -1619,16 +1619,23 @@ def _compute_keep_floor(store: Store, cfg: dict, *, keep_count: int,
                     unfinished.setdefault(t.request_id, {})[t.state] = a
         for rid, group in th.group_messages_by_request_id(msgs).items():
             openers = [m for m in group if m.kind in OPENER_KINDS]
-            owners = {}
+            owners, earlier = {}, {m.id: m for m in group}
             for m in group:
                 parent = (m.meta or {}).get("in_reply_to")
-                owners[m.id] = m.id if m.kind in OPENER_KINDS else owners.get(parent)
+                if not parent and m.kind == "question":  # sent back by `send`, without a reply link
+                    parent = next((o.id for o in reversed(openers) if o.id < m.id and
+                                   (o.sender, o.recipient) == (m.recipient, m.sender)), None)
+                before = earlier.get(parent)
+                # A question asked back (#1165) still belongs to the request it was sent back on, as does its answer.
+                back = m.kind == "question" and before and (before.sender, before.recipient) == (m.recipient, m.sender)
+                opened = {m.id} if m.kind in OPENER_KINDS else set()
+                owners[m.id] = opened | (owners.get(parent, set()) if back or not opened else set())
             for opener in (openers if len(openers) > 1 else ()):
                 copies = {m.id for m in openers if
                           (m.kind, m.sender, m.recipient) == (opener.kind, opener.sender, opener.recipient)}
                 pair = [m for m in group if {m.sender, m.recipient} == {opener.sender, opener.recipient} and
                         (m.id == opener.id or (m.id > opener.id and m.kind not in OPENER_KINDS and
-                         (not (m.meta or {}).get("in_reply_to") or owners[m.id] in copies)))]
+                         (not (m.meta or {}).get("in_reply_to") or owners[m.id] & copies)))]
                 for a in dict.fromkeys(a for a in (opener.sender, opener.recipient) if a in active):
                     closed = closed_by_agent[a]
                     boundary = closed.get(rid)
