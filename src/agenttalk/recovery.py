@@ -168,7 +168,7 @@ class BackupResult:
     files_copied: int = 0  # eligible for a link but copied without trying: the probe found no hard-link support
     files_link_failed: int = 0  # a link was tried and failed (a store can span mounts); copied instead
     files_copied_on_purpose: int = 0  # every file that is not a message: see store.is_copy_only_backup_path
-    secrets_left_out: int = 0
+    items_left_out: int = 0
 
 
 def mode_summary(result: BackupResult) -> str:
@@ -654,5 +654,5 @@ def create_backup(store, *, dest_root: Path | None = None,
         files_copied=clone.copied,
         files_link_failed=clone.link_failed,
         files_copied_on_purpose=clone.on_purpose,
-        secrets_left_out=clone.left_out,
+        items_left_out=clone.left_out,
     )

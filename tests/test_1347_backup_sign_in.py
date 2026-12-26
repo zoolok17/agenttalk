@@ -91,7 +91,7 @@ def test_a_backup_leaves_the_sign_ins_out(tmp_path, sign_in):
     store = project(tmp_path, sign_in=sign_in)
     result = recovery.create_backup(store, dest_root=tmp_path / "backups")
     holds_no_sign_in(result)
-    assert result.secrets_left_out == (8 if sign_in == "file" else 6)  # a linked folder counts once
+    assert result.items_left_out == (8 if sign_in == "file" else 6)  # a linked folder counts once
 
 
 @pytest.mark.parametrize("kind", ["file", "dangling"], ids=["link", "broken link"])
@@ -101,7 +101,7 @@ def test_a_modeled_link_is_left_out(tmp_path, monkeypatch, kind):
     _model_links(monkeypatch, {store.dir / "codex-home" / a / n: kind for a in ("alpha", "beta") for n in SECRET_FILES})
     result = recovery.create_backup(store, dest_root=tmp_path / "backups")
     holds_no_sign_in(result)
-    assert result.secrets_left_out == 8
+    assert result.items_left_out == 8
 
 
 @pytest.mark.parametrize("gone", [False, True], ids=["folder there", "folder gone"])
@@ -116,7 +116,7 @@ def test_a_linked_sandbox_folder_is_left_out(tmp_path, gone):
     if gone:
         shutil.rmtree(real)
     result = recovery.create_backup(store, dest_root=tmp_path / "backups")
-    assert result.secrets_left_out == 1
+    assert result.items_left_out == 1
     assert not [name for name in result.files if name.startswith("codex-home/")]
     assert not os.path.lexists(result.destination / "codex-home" / "alpha" / SANDBOX)
 
@@ -129,7 +129,7 @@ def test_a_differently_written_name_is_the_same_sign_in(tmp_path):
     for name in ("Auth.JSON", ".CREDENTIALS.json", ".Sandbox-Secrets/Users.json"):
         (home / name).write_text(SECRET, encoding="utf-8")
     result = recovery.create_backup(store, dest_root=tmp_path / "backups")
-    assert result.secrets_left_out == 3
+    assert result.items_left_out == 3
     assert not [name for name in result.files if name.casefold().startswith("codex-home/")]
 
 
@@ -190,7 +190,7 @@ def test_the_supervisor_makes_the_sign_in_again_after_a_restore(tmp_path):
     from agenttalk.store import Store
 
     result = recovery.create_backup(Store(root), dest_root=tmp_path / "backups")
-    assert result.secrets_left_out == 1
+    assert result.items_left_out == 1
     (home / "auth.json").unlink()  # what a restore of this backup holds
     harness = "\n".join([
         helpers,
@@ -233,7 +233,7 @@ def test_a_second_name_of_a_sign_in_is_left_out_too(tmp_path, secret, second):
     result = recovery.create_backup(store, dest_root=tmp_path / "backups")
     assert SECRET.encode() not in backup_bytes(result)
     assert second not in result.files
-    assert result.secrets_left_out == 2
+    assert result.items_left_out == 2
 
 
 def test_a_second_name_beside_a_sign_in_kept_elsewhere_is_left_out(tmp_path):
@@ -289,7 +289,7 @@ def test_a_store_without_second_names_is_not_asked_who_each_file_is(tmp_path, mo
     real = recovery._identity
     monkeypatch.setattr(recovery, "_identity", lambda p: asked.append(p) or real(p))
     result = recovery.create_backup(store, dest_root=tmp_path / "backups")
-    assert len(asked) == result.secrets_left_out
+    assert len(asked) == result.items_left_out
 
 
 def test_an_agent_folder_linked_to_a_place_in_the_store_hides_nothing(tmp_path):
