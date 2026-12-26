@@ -19379,7 +19379,12 @@ def cmd_supervise(args: argparse.Namespace) -> int:
               "clobbered); the per-hook results above are authoritative. "
               "Now set activity_hook=true for the instrumented agents in "
               "supervisor.json to enable stuck-recovery.")
-        return 0
+        unread = ("skipped (unreadable", "skipped (malformed settings root")
+        damaged = [path for path, events in res.items() if any(s.startswith(unread) for s in events.values())]
+        for path in damaged:
+            sys.stderr.write(f"agenttalk supervise --install-activity-hook: repair {path}, which cannot be read as "
+                             "settings, then run the command again (exit 1).\n")
+        return 1 if damaged else 0
     if args.seed_codex_config:
         # Overlay the unattended-auto-mode keys onto a (already-COPIED) config.toml
         # in the isolated CODEX_HOME. --home is the isolated home; the repo abs
