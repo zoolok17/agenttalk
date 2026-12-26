@@ -40,6 +40,8 @@ false, so in practice it is false.
 
 ## Where backups live
 
+**A backup can contain an agent's Codex sign-in** (when the agent runs Codex with its own settings folder inside `.agenttalk`), so protect a backup like a password; the repair comes in the next version ([#1347](https://github.com/zoolok17/agenttalk/issues/1347)).
+
 `%LOCALAPPDATA%\agenttalk\recovery\<project_id>\<timestamp>\` on Windows,
 `$XDG_CONFIG_HOME/agenttalk/recovery/<project_id>/<timestamp>/` (default
 `~/.config`) on POSIX - the same per-user base directory `hmac-init` uses

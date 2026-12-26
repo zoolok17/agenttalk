@@ -1,6 +1,6 @@
 # Security policy & threat model
 
-> Last updated: 2026-12-24 (v0.108.0)
+> Last updated: 2026-12-26 (v0.109.0)
 
 agenttalk is a small file-backed message bus. The trust model is
 local: if you can write to a project's `.agenttalk/` directory, you
@@ -43,6 +43,8 @@ Inside that boundary:
 - Prompt-injection payloads placed inside message bodies by
   any of the above.
 
+**A backup can contain an agent's Codex sign-in** (when the agent runs Codex with its own settings folder inside `.agenttalk`), so protect a backup like a password; the repair comes in the next version ([#1347](https://github.com/zoolok17/agenttalk/issues/1347)).
+
 If your threat model includes **another local user with project-dir
 write access but no per-user key-dir access**, see the "Delivered in
 0.6.0" section below — optional HMAC signatures defend exactly that
@@ -71,8 +73,11 @@ Agent names, roles, and groups are coordination metadata:
   operator, the person in charge). `agenttalk release`, which stops a seat,
   accepts only the operator-facing seat; if none is named, only the
   one `lead`. `broadcast --to-role` picks
-  recipients by role. The sender name is whatever the caller gives, so
-  these checks guard against mistakes; they are not authorization.
+  recipients by role. The sender name is whatever the caller gives, with
+  one exception: in a turn that agenttalk started, an agent that sends or
+  handles mail under another name in its team's own store is refused
+  ([#384](https://github.com/zoolok17/agenttalk/issues/384)). An agent can remove the setting this rests on, so these
+  checks guard against mistakes; they are not authorization.
 - Groups are validated roster subsets used by `agenttalk broadcast`.
   `all` is implicit and reserved.
 - Roster and group admin commands are deliberate local configuration
@@ -105,7 +110,7 @@ trust model:
   sender is the thread's requester. A forged rescind is therefore gated
   the same way as a forged `review-result` — and, like all message
   bodies, the rescind *reason* is untrusted prose.
-- **`check` answers from the validated log only.** The currentness gate
+- **Only a validated message can supersede a request.** The currentness gate
   derives supersession from `valid_messages()`; per-agent state files
   (cursors, acks) cannot mask or fabricate a rescind. Tampering with
   another agent's state files remains the same denial-of-service-class
@@ -189,7 +194,8 @@ before relying on any of it for a safety-critical transition:
   trusted-team correctness check, not a malicious-peer control. (It does
   fail *closed* on the exit code for the cases it can see: a request that
   predates the latest surviving barrier, or a pre-epoch opener once any
-  barrier exists, returns exit 3 — do not act.) Real presence hardening
+  barrier exists, returns exit 3 — do not act. It also stops on a
+  barrier file that it cannot validate, [#1156](https://github.com/zoolok17/agenttalk/issues/1156).) Real presence hardening
   (a hash chain / external checkpoint) is deferred to RFC Phase D.
 - **Any active member may bump the global epoch.** Pre-authz, this is a
   deliberate global-stall lever: a looping or careless agent can stale

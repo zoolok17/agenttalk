@@ -2,7 +2,7 @@
 
 For the person who installs agenttalk, keeps a team running, pays for model
 service and recovers the machine when something fails. This is a collection of
-operating procedures for agenttalk 0.108.0, primarily on Windows.
+operating procedures for agenttalk 0.109.0, primarily on Windows.
 
 ## In plain words
 
@@ -19,7 +19,7 @@ If agenttalk is already installed, start with this check in your operator shell:
 agenttalk --version
 ```
 
-For this guide's release, the expected output is `agenttalk 0.108.0`. If the command is
+For this guide's release, the expected output is `agenttalk 0.109.0`. If the command is
 missing or reports another version, use the explicit Python path below; do not
 assume the first command found on `PATH` is the team's runtime.
 
@@ -83,19 +83,34 @@ Use an attended maintenance window. Tell the team which agents will stop and kee
 one operator in charge. Run one step, inspect its result, then continue. A nonzero
 exit is a stop point unless the procedure explicitly explains it.
 
+Commands are shown for PowerShell and for bash or zsh. The bash commands for installing, backing up, switching
+and going back were run with bash on Linux. They were **not tried** with zsh or on macOS. The gateway commands
+were not tried with a real paid gateway, and the `systemctl` ones were not run at all.
+
 All paths in angle brackets are placeholders. Replace them before pasting. These
 PowerShell variables name the project containing `.agenttalk` and the installed
 tool interpreter; they are not model-service credentials:
 
 ```powershell
 $Project = '<checkout>'
-$ToolPy = '<runtime-root>\v0.108.0\Scripts\python.exe'
+$ToolPy = '<runtime-root>\v0.109.0\Scripts\python.exe'
+```
+
+In bash or zsh:
+
+```bash
+Project='<checkout>'
+ToolPy='<runtime-root>/v0.109.0/bin/python'
 ```
 
 In this guide, the full form of an operating command is:
 
 ```powershell
 & $ToolPy -I -m agenttalk --root $Project status
+```
+
+```bash
+"$ToolPy" -I -m agenttalk --root "$Project" status
 ```
 
 Use a fresh operator shell, not a model child's shell. An inherited
@@ -120,7 +135,7 @@ Windows check that it supplies both `python.exe` and `pythonw.exe`.
    restrictions. These example values select this guide's release:
 
    ```powershell
-   $Version = '0.108.0'
+   $Version = '0.109.0'
    $Source = '<source-checkout>'
    $BuildTree = '<scratch>\agenttalk-release-source'
    $Builder = '<scratch>\agenttalk-wheel-builder'
@@ -129,12 +144,29 @@ Windows check that it supplies both `python.exe` and `pythonw.exe`.
    git -C $Source fetch origin --tags
    ```
 
+   In bash or zsh:
+
+   ```bash
+   Version='0.109.0'
+   Source='<source-checkout>'
+   BuildTree='<scratch>/agenttalk-release-source'
+   Builder='<scratch>/agenttalk-wheel-builder'
+   BasePy='<python-install>/bin/python3'
+   Runtime="<runtime-root>/v$Version"
+   git -C "$Source" fetch origin --tags
+   ```
+
 2. Use a new, empty build location. Check out the tag separately from working
    files and record the commit printed by the second command:
 
    ```powershell
    git -C $Source worktree add --detach $BuildTree "v$Version"
    git -C $BuildTree rev-parse HEAD
+   ```
+
+   ```bash
+   git -C "$Source" worktree add --detach "$BuildTree" "v$Version"
+   git -C "$BuildTree" rev-parse HEAD
    ```
 
    An annotated tag's object ID can differ from this commit. Keep the commit with
@@ -148,8 +180,19 @@ Windows check that it supplies both `python.exe` and `pythonw.exe`.
    & "$Builder\Scripts\python.exe" -m build --wheel $BuildTree
    ```
 
+   ```bash
+   "$BasePy" -m venv "$Builder"
+   "$Builder/bin/python" -m pip install 'build>=1.2'
+   "$Builder/bin/python" -m build --wheel "$BuildTree"
+   ```
+
    Expect `agenttalk-$Version-py3-none-any.whl` in `$BuildTree\dist`. Record its
-   SHA-256 with `Get-FileHash`. Keep the wheel so recovery need not rebuild it.
+   SHA-256 with `Get-FileHash`. On Linux use the command below; on macOS the usual command is `shasum -a 256`
+   in place of `sha256sum` (not tried). Keep the wheel so recovery need not rebuild it.
+
+   ```bash
+   sha256sum "$BuildTree/dist/agenttalk-$Version-py3-none-any.whl"
+   ```
 
 4. Create the new runtime and install that wheel, without an editable install.
 
@@ -167,6 +210,24 @@ Windows check that it supplies both `python.exe` and `pythonw.exe`.
    & $NewPy -I -m agenttalk --version
    & $NewPy -I -c "import agenttalk; print(agenttalk.__file__)"
    Test-Path "$Runtime\Scripts\pythonw.exe"
+   ```
+
+   In bash or zsh (`pythonw.exe` exists only on Windows, so there is no last line):
+
+   ```bash
+   "$BasePy" -m venv "$Runtime"
+   NewPy="$Runtime/bin/python"
+   "$NewPy" -m pip install --no-deps "$BuildTree/dist/agenttalk-$Version-py3-none-any.whl"
+   "$NewPy" -I -m agenttalk --version
+   "$NewPy" -I -c "import agenttalk; print(agenttalk.__file__)"
+   ```
+
+   For a Linux paid gateway, use these two commands instead of the first one above. The second must print a
+   path inside the new runtime:
+
+   ```bash
+   "$BasePy" -m venv --copies "$Runtime"
+   readlink -f "$Runtime/bin/python"
    ```
 
    Expect the chosen version, a package path inside this runtime's `site-packages`,
@@ -211,8 +272,14 @@ step only if it applies to you:
 Install the new runtime first ("Install a fixed runtime"). Set `$Project`,
 `$ToolPy` (the **old** Python) and `$NewPy` (the new one). With a supervisor, also
 set `$Pwsh`, `$TaskHelper` and, if you installed its scheduled task,
-`$SupervisorTask`, as in "Pause, stop and recover". On Linux and macOS, run the
-same agenttalk commands with `<runtime>/bin/python`; there is no supervisor step.
+`$SupervisorTask`, as in "Pause, stop and recover". On Linux and macOS there is no
+supervisor step. In bash or zsh, set the three names like this, with your own two runtime folders:
+
+```bash
+Project='<checkout>'
+ToolPy='<runtime-root>/v<old-version>/bin/python'
+NewPy='<runtime-root>/v<new-version>/bin/python'
+```
 
 **Linux with a gateway:** when you install the new runtime, create its environment
 with `python3 -m venv --copies <runtime>` instead of the command given there. Before
@@ -252,6 +319,17 @@ gateway can start with the wrong Python ([#1246](https://github.com/zoolok17/age
      `~/.config/systemd/user/<task_name>.service` and run
      `systemctl --user daemon-reload`.
 
+     The same commands to copy, one at a time (not tried with a real gateway):
+
+     ```bash
+     "$ToolPy" -I -m agenttalk --root "$Project" gateway status
+     "$ToolPy" -I -m agenttalk --root "$Project" gateway stop --timeout 30
+     systemctl --user disable '<task_name>'
+     systemctl --user status '<task_name>.service'
+     rm "$HOME/.config/systemd/user/<task_name>.service"
+     systemctl --user daemon-reload
+     ```
+
 **Back up**
 
 7. Back up the stopped project ("Make and keep a backup", steps 1, 2 and 4). This
@@ -259,7 +337,18 @@ gateway can start with the wrong Python ([#1246](https://github.com/zoolok17/age
 8. Copy the finished backup to another drive and check the copy with the script in
    "Restore manually", step 2. Do this **before you edit or start anything**: a
    backup on the same drive can share files with the live project
-   ([#1243](https://github.com/zoolok17/agenttalk/issues/1243)).
+   ([#1243](https://github.com/zoolok17/agenttalk/issues/1243)). `<snapshot-directory>` is the `destination`
+   that the backup printed. Copy it, then run the script on the copy:
+
+   ```powershell
+   Copy-Item '<snapshot-directory>' '<other-drive>\<timestamp>' -Recurse
+   & $ToolPy -I verify-backup.py '<other-drive>\<timestamp>' '<saved-manifest_hash>'
+   ```
+
+   ```bash
+   cp -Rp '<snapshot-directory>' '<other-drive>/<timestamp>'
+   "$ToolPy" -I verify-backup.py '<other-drive>/<timestamp>' '<saved-manifest_hash>'
+   ```
 9. Write down the old values of `AGENTTALK_PY`, `AGENTTALK_PYTHON` and each
    `launch.windows_file` that selects the wrapper Python, and each agent's
    `auto_restart` in `supervisor.json`. `AGENTTALK_PY` is the model-side bus
@@ -267,7 +356,11 @@ gateway can start with the wrong Python ([#1246](https://github.com/zoolok17/age
 
 **Switch**
 
-10. From here on, use only the new Python: set `$ToolPy = $NewPy`.
+10. From here on, use only the new Python: set `$ToolPy = $NewPy`. In bash or zsh:
+
+    ```bash
+    ToolPy="$NewPy"
+    ```
 11. Point the launchers and wrapper entries at the new interpreter. Keep workspace
     paths, agent identities and session files, and do not replace the real
     Claude/Codex executable after the wrapper's `--` separator. A Claude agent
@@ -296,6 +389,11 @@ gateway can start with the wrong Python ([#1246](https://github.com/zoolok17/age
     & $ToolPy -I -m agenttalk install-skills --force
     ```
 
+    ```bash
+    "$ToolPy" -I -m agenttalk install-skills --dry-run --force
+    "$ToolPy" -I -m agenttalk install-skills --force
+    ```
+
     For a skills folder that is not the default, add the matching folder option
     (`install-skills --help` lists them) to both commands.
 15. **Paid gateway:** register and start it with the new Python.
@@ -306,6 +404,16 @@ gateway can start with the wrong Python ([#1246](https://github.com/zoolok17/age
       Python and `systemctl --user is-enabled <task_name>.service` says
       `enabled`; if not, keep it stopped and ask ([#1246](https://github.com/zoolok17/agenttalk/issues/1246)). Then run
       `gateway start` and `gateway status`.
+
+      The same commands to copy, one at a time (not tried with a real gateway):
+
+      ```bash
+      "$ToolPy" -I -m agenttalk --root "$Project" gateway task-install
+      systemctl --user show '<task_name>.service' -p ExecStart
+      systemctl --user is-enabled '<task_name>.service'
+      "$ToolPy" -I -m agenttalk --root "$Project" gateway start
+      "$ToolPy" -I -m agenttalk --root "$Project" gateway status
+      ```
 
     Go on only when `ready` and `worker_spend_ready` are both true.
 16. **Scheduled jobs:** point them at the new Python, on Linux too (cron or user
@@ -362,19 +470,25 @@ supervisor, the values named in "Switch the team's tool runtime".
    step 13 at the latest: step 1 above put the kill switch back, and the agents do not
    start while it is there. Bring back any stopped gateway and check both readiness
    fields before restarting the team.
-   **Never run an older version on a project that 0.108.0 has opened**: 0.107.0, for
-   example, can deliver work that 0.108.0 cancelled, and accept its answer. Every step
-   from 0.108.0 to an older version needs the copy made before the upgrade; checking the
-   saved formats alone is not enough. Restore it with "Restore manually", **steps 1 to 5
-   only**, into the same folder as before (with message signing on this is a must,
-   [#1249](https://github.com/zoolok17/agenttalk/issues/1249)); everything written since that backup is lost. For a rollback that does
-   not go back past 0.108.0, check whether the old one can read the current saved formats,
-   and restore the same way if not.
+   **Going back from 0.109.0 to 0.108.0:** in every case tried, 0.108.0 could go on with a
+   project after 0.109.0 had used it. The safe way back is still the copy made before the
+   upgrade; what was written since then is lost. Going back also brings back the faults
+   that 0.109.0 repairs. If a `reset` was cut off, finish it with 0.109.0 before you
+   go back (starting an agent does this): 0.108.0 does not finish it.
+   **Never run a version older than 0.108.0 on a project that 0.108.0 or later has opened**:
+   0.107.0, for example, can deliver work that 0.108.0 cancelled, and accept its answer. To
+   go back that far, restore a copy made before 0.108.0 first opened the project; checking
+   the saved formats alone is not enough.
+   Restore a copy with "Restore manually", **steps 1 to 5 only**, into the same folder as
+   before (with message signing on this is a must, [#1249](https://github.com/zoolok17/agenttalk/issues/1249)). For any other rollback,
+   check whether the old one can read the current saved formats, and restore the same way
+   if not.
    A gateway schema migration may deliberately make older code refuse the ledger:
    do not bypass that, edit version fields or restore an older spend balance.
 4. With everything still stopped, account for later cancellations, completed work
    and charges. Keep the current spend ledger.
-5. Put the old setup back: set `$ToolPy` to the old Python, restore launchers,
+5. Put the old setup back: set `$ToolPy` to the old Python (bash or zsh:
+   `ToolPy='<runtime-root>/v<old-version>/bin/python'`), restore launchers,
    permission rules, skills and scheduled jobs (leave the jobs switched off). With
    a supervisor, set `auto_restart` as in step 12 of the switch and renew its
    scripts as in step 13. With a gateway, remove the new registration if there is
@@ -382,6 +496,16 @@ supervisor, the values named in "Switch the team's tool runtime".
    an existing gateway task to another runtime"; Linux: steps 6 and 15 of the switch).
    Skip every start in those procedures: nothing runs before step 7.
 6. Check the version and import path of the old setup.
+
+   ```powershell
+   & $ToolPy -I -m agenttalk --version
+   & $ToolPy -I -c "import agenttalk; print(agenttalk.__file__)"
+   ```
+
+   ```bash
+   "$ToolPy" -I -m agenttalk --version
+   "$ToolPy" -I -c "import agenttalk; print(agenttalk.__file__)"
+   ```
 7. Start once. With a gateway, first run `gateway start`, then `gateway status`, and
    continue only when `ready` and `worker_spend_ready` are both true. Then do steps
    17 to 19 of the switch, using your own host type.
@@ -1042,6 +1166,10 @@ cancelled work then looks valid again. Run these with your usual prefix
    & $ToolPy -I -m agenttalk --root $Project backup --json
    ```
 
+   ```bash
+   "$ToolPy" -I -m agenttalk --root "$Project" backup --json
+   ```
+
 2. Save its `destination`, `manifest_path`, `manifest_hash` and
    `sequence_at_snapshot`, **somewhere other than the backup itself** (`manifest_hash` is
    the fingerprint of the backup's list of files; the restore procedure checks it). Success publishes a timestamped directory only after
@@ -1086,14 +1214,17 @@ also use `$ToolPy`, the full path of the Python that runs your agenttalk. In a n
 shell, set these again:
 
 ```powershell
-$ToolPy = '<runtime-root>\v0.108.0\Scripts\python.exe'
+$ToolPy = '<runtime-root>\v0.109.0\Scripts\python.exe'
 $SupervisorTask = '<your-task-name>'
 $GatewayTask = '<task_name-from-gateway-status>'
 ```
 
-On macOS and Linux, set `ToolPy='<runtime>/bin/python'` instead, and write
-`"$ToolPy"` where a command below has `& $ToolPy`. The two task names are for
-Windows.
+In bash or zsh (the two task names are for Windows):
+
+```bash
+Project='<checkout>'
+ToolPy='<runtime-root>/v0.109.0/bin/python'
+```
 
 1. Pause dispatch. Stop the supervisor, the wrappers and other bus writers. Skip the
    commands for a scheduled task that you never installed. If the
@@ -1103,12 +1234,12 @@ Windows.
    `runtime.json` there. Use `gateway stop` with the runtime that owns its task.
    Inhibit the automatic restarts of all of them. For the supervisor that means its
    kill switch and also disabling its scheduled task
-   (`Disable-ScheduledTask -TaskName $SupervisorTask`): the swap in step 3 removes the
-   kill switch until you put it back, and the task would still start at your next
-   logon. If the project has a gateway, disable its task too
+   (`Disable-ScheduledTask -TaskName $SupervisorTask`): in the middle of the swap in
+   step 3 no kill switch is in place for a moment, and the task would still start at
+   your next logon. If the project has a gateway, disable its task too
    (`Disable-ScheduledTask -TaskName $GatewayTask`), for the same reason: its logon
-   trigger could start the gateway on the restored state while the swap has removed
-   `gateway.kill`, before step 3 has checked that state. On a Linux gateway host the
+   trigger could start the gateway in that moment, before anybody has checked the
+   restored state. On a Linux gateway host the
    unit starts with your user session instead; disable it with
    `systemctl --user disable <task_name>`. Preserve the damaged installation and any
    newer records in a separate directory.
@@ -1182,23 +1313,95 @@ Windows.
    & $ToolPy -I verify-backup.py '<snapshot-directory>' '<saved-manifest_hash>'
    ```
 
+   ```bash
+   "$ToolPy" -I verify-backup.py '<snapshot-directory>' '<saved-manifest_hash>'
+   ```
+
    Continue only on `OK`. Any other output means the snapshot is not trustworthy: stop
    and ask a maintainer. Do not trust a timestamp alone or restore from a `.tmp-*`
    staging directory.
-3. Copy the verified snapshot's store files into a new staging directory, excluding
-   the backup's own manifest. Use actual copies, not links to the backup. Check
-   permissions and hashes again before replacing the stopped `.agenttalk` folder.
-   Keep the displaced folder. Do not overlay half a snapshot onto a live store. The
-   swap also replaces the kill switches you put in place at step 1, and a snapshot
-   taken in normal operation carries neither. So before anything restarts, check that
-   `.agenttalk/supervisor.kill` exists and, if the project has a gateway,
-   `.agenttalk/gateway/gateway.kill` too; create any that is missing. Keep
-   `supervisor.kill` until you resume at step 6, and `gateway.kill` until you have
-   checked the gateway's restored state (`gateway start` removes it).
+3. Put a checked copy of the snapshot in place of the store. One block per shell does all of it: it checks that
+   `.agenttalk-restore` and `.agenttalk-displaced` do not exist yet, copies the snapshot, checks the copy, makes the
+   stop files inside the copy, and only then swaps the folders. The stop files are `supervisor.kill` and, for a project
+   with a gateway, `gateway/gateway.kill`. The displaced folder is your old store: keep it.
+
+   Set `$Project` first. Then fill in the first two lines and run the whole block. It is one command: nothing runs
+   until you have entered its last line.
+
+   ```powershell
+   $Snapshot = '<verified-snapshot-directory>'
+   $SavedHash = '<saved-manifest_hash>'
+   & {
+     $ErrorActionPreference = 'Stop'
+     $Live = "$Project\.agenttalk"; $Copy = "$Project\.agenttalk-restore"; $Old = "$Project\.agenttalk-displaced"
+     if (-not $Project -or -not (Test-Path $Project)) { throw 'Nothing restored: set $Project first.' }
+     if ((Test-Path $Copy) -or (Test-Path $Old)) { throw "Nothing restored: $Copy or $Old already exists." }
+     Copy-Item $Snapshot $Copy -Recurse
+     & $ToolPy -I verify-backup.py $Copy $SavedHash
+     if ($LASTEXITCODE -ne 0) { throw 'Nothing restored: the copy did not pass the check.' }
+     Remove-Item "$Copy\manifest.json"
+     $Stops = @("$Copy\supervisor.kill")
+     if ((Test-Path "$Copy\gateway") -or (Test-Path "$Live\gateway")) { $Stops += "$Copy\gateway\gateway.kill" }
+     foreach ($Stop in $Stops) {
+       if (-not (Test-Path $Stop)) { New-Item -ItemType File -Force $Stop | Out-Null }
+       if (-not (Test-Path $Stop -PathType Leaf)) { throw "Nothing restored: could not make the stop file $Stop" }
+     }
+     $HadStore = Test-Path "$Live\config.json"
+     if (Test-Path $Live) { Rename-Item $Live '.agenttalk-displaced' }
+     try { Rename-Item $Copy '.agenttalk' } catch {
+       $Why = "$_"; $Lost = "NO STORE IN PLACE. Start nothing. Move any new .agenttalk away, then: Rename-Item"
+       if (-not $HadStore) { throw "$Lost '$Copy' .agenttalk" }
+       try { Rename-Item $Old '.agenttalk' } catch {}
+       if ((Test-Path $Old) -or -not (Test-Path "$Live\config.json")) { throw "$Lost '$Old' .agenttalk" }
+       throw "Nothing restored, the old store is back: $Why"
+     }
+     'Restored. The stop files are in place. Go on with step 4.'
+   }
+   ```
+
+   ```bash
+   Snapshot='<verified-snapshot-directory>'
+   SavedHash='<saved-manifest_hash>'
+   (
+     Live="$Project/.agenttalk" Copy="$Project/.agenttalk-restore" Old="$Project/.agenttalk-displaced"
+     fail() { echo "Nothing restored: $1"; exit 1; }
+     test -n "$Project" && test -d "$Project" || fail 'set Project first.'
+     test ! -e "$Copy" && test ! -e "$Old" || fail "$Copy or $Old already exists."
+     mkdir "$Copy" && cp -Rp "$Snapshot/." "$Copy/" || fail 'the copy failed.'
+     "$ToolPy" -I verify-backup.py "$Copy" "$SavedHash" || fail 'the copy did not pass the check.'
+     rm "$Copy/manifest.json" && touch "$Copy/supervisor.kill" && test -f "$Copy/supervisor.kill" ||
+       fail 'could not make the stop file.'
+     if test -e "$Copy/gateway" || test -e "$Live/gateway"; then
+       mkdir -p "$Copy/gateway" && touch "$Copy/gateway/gateway.kill" && test -f "$Copy/gateway/gateway.kill" ||
+         fail 'could not make the gateway stop file.'
+     fi
+     HadStore=no; test -f "$Live/config.json" && HadStore=yes
+     lost() { echo "NO STORE IN PLACE. Start nothing. Move any new .agenttalk away, then: mv '$1' '$Live'"; exit 1; }
+     if test -e "$Live" || test -L "$Live"; then mv "$Live" "$Old" || fail 'the old store could not be moved aside.'; fi
+     if ! { test ! -e "$Live" && mv "$Copy" "$Live"; }; then
+       test $HadStore = yes || lost "$Copy"
+       test ! -e "$Live" && mv "$Old" "$Live" && test -f "$Live/config.json" || lost "$Old"
+       fail 'the copy could not be put in place; the old store is back.'
+     fi
+     echo 'Restored. The stop files are in place. Go on with step 4.'
+   )
+   ```
+
+   Go on only when the last line says `Restored`.
+
+   - `NO STORE IN PLACE`: there is no store now. Start nothing. Keep `.agenttalk-restore` and `.agenttalk-displaced`,
+     and do the rename that the message gives. When it names `.agenttalk-restore`, that finishes the restore with the
+     checked copy; a damaged store that was there before lies in `.agenttalk-displaced`. Then check that
+     `.agenttalk/supervisor.kill` exists and, for a project with a gateway, `.agenttalk/gateway/gateway.kill`.
+   - Any other ending: the block replaced nothing. You have what you had before, so a store that was already lost is
+     still lost. To try again, first delete the leftover `.agenttalk-restore` folder.
+
+   Never delete `.agenttalk-displaced`. Keep `supervisor.kill` until you resume at step 6, and `gateway.kill` until you
+   have checked the gateway's restored state (`gateway start` removes it).
 4. Restore into the original absolute project path. With message signing on this is a
    must ([#1249](https://github.com/zoolok17/agenttalk/issues/1249)). In another folder, with the key at its usual place, signing is off
-   without a warning, and the messages stay visible until you switch it on again, which
-   hides them; with the key in a file named by `AGENTTALK_HMAC_KEY_FILE`, signing stays on
+   (`doctor` warns that the messages are signed for another folder), and the messages stay
+   visible until you switch it on again, which hides them; with the key in a file named by `AGENTTALK_HMAC_KEY_FILE`, signing stays on
    and the earlier messages are hidden at once. The message files are still there.
    Without signing, still prefer the original path. Project IDs and default signing-key
    locations depend on that path; a move needs an explicit identity/key migration.

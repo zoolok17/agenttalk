@@ -1,1 +1,0 @@
-- **Open work stays during clean-up:** When several pieces of work share a request number, clean-up now keeps their messages while any of the work is still open. Finished work can be archived when it is safe to do so. If the same request is sent more than once, one answer finishes all the copies sent before that answer.

@@ -1,1 +1,0 @@
-- **`agenttalk serve --enable-actions` no longer says it is serving a read-only page (#1277).** With that option the page can send messages and queue actions, and the line in the terminal now says that actions are switched on. Without the option the line is as before. Nothing to do.
