@@ -1493,8 +1493,10 @@ Tried on a throwaway project: the PowerShell commands on Windows and the bash co
 macOS, zsh, a real external drive, a real gateway, scheduled tasks, and resuming a Claude or Codex conversation
 on another computer.
 
-Set these in each new shell. `Move` is a folder on an external drive or a share, outside the project. `ToolPy` is the
-Python that runs your agenttalk ([Install a fixed runtime](#install-a-fixed-runtime)):
+Set these in each new shell. `ToolPy` is the Python that runs your agenttalk
+([Install a fixed runtime](#install-a-fixed-runtime)). `Move` is a folder on an external drive or a share, outside
+the project. **It will hold the full text of every message**, in the copy of the project and in two transcripts, and
+messages can hold secrets. So choose a place that only you can read, on an encrypted drive if it can get lost:
 
 ```powershell
 $Project = '<checkout>'
@@ -1585,15 +1587,17 @@ Get-ChildItem $env:TEMP | Sort-Object LastWriteTime -Descending | Select-Object 
 ```
 
 ```bash
-crontab -l
+crontab -l 2>/dev/null | grep -nF -e agenttalk -e "$Project" | cut -d: -f1
 grep -rlF -- "$Project" ~/.config/systemd/user ~/Library/LaunchAgents 2>/dev/null
 env | grep -o '^AGENTTALK_[A-Za-z0-9_]*'
 ls -lt "${TMPDIR:-/tmp}" | head -30
 ```
 
 Run these in a new shell of your own, not inside an agent. They show variable names only; read a value in the
-launch file. A job belongs to this team if its action names this project's folder (`ThisProject`, the files
-`grep` names, the `crontab` lines with that path). Leave other teams' jobs alone.
+launch file. For cron they show only the numbers of the lines that name agenttalk or this project. Read those lines
+yourself with `crontab -e`; they can hold secrets, so do not paste them anywhere. A job belongs to this team if its
+action names this project's folder (`ThisProject`, the files `grep` names, the cron lines with that path). Leave
+other teams' jobs alone.
 
 ### 2. Stop everything
 
@@ -1642,10 +1646,11 @@ launch file. A job belongs to this team if its action names this project's folde
    "$ToolPy" -I -m agenttalk --root "$Project" backup --json
    ```
 
-   `agenttalk backup` holds only `.agenttalk`: no source code, Git data, conversations, skills or signing keys. It
-   is your safety net, not the move. It is written to agenttalk's recovery folder on the **old** computer, not to
-   `$Move`; the command prints where. It can contain the agents' Codex sign-ins from `.agenttalk/codex-home`
-   ([#1347](https://github.com/zoolok17/agenttalk/issues/1347)): protect it.
+   `agenttalk backup` holds only the folder `.agenttalk`: not your source code, Git data, Claude conversations or
+   signing key. It is your safety net, not the move. It is written to agenttalk's recovery folder on the **old**
+   computer, not to `$Move`; the command prints where. Keep it private: it holds every message and, for agents with
+   their own folder in `.agenttalk/codex-home`, their Codex conversations. It can also contain their Codex sign-ins
+   ([#1347](https://github.com/zoolok17/agenttalk/issues/1347)).
 
 ### 3. What you never copy
 
@@ -1850,7 +1855,8 @@ Choose the same path if you can. On Windows "same" includes the drive letter and
 Keep its files, kill switches and disabled jobs until the team has done real work on the new computer. Then give
 the owner three lists: what was compared and equal, what was carried over without comparison (keys, sign-ins done
 again), and what was left behind or not looked at (with the backup from step 2).
-The owner decides what is deleted, one named piece at a time.
+The owner decides what is deleted, one named piece at a time. The transfer folder `$Move` is one of these pieces: it
+holds every message.
 
 ## Find logs and scheduled tasks
 
