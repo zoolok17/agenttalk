@@ -56,7 +56,7 @@ def test_a_reason_that_cannot_be_pasted_is_said_in_plain_words(tmp_path, capsys)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Linux and macOS shells")
-@pytest.mark.parametrize("folder", ["plain", "a b"])
+@pytest.mark.parametrize("folder", ["plain", "a b", "O'Neil", 'q"r', "a$b `c", "caf\u00e9"])
 def test_the_run_by_hand_line_runs_in_a_linux_or_mac_shell(tmp_path, folder):
     tool = tmp_path / folder / "tool"
     tool.parent.mkdir()
@@ -68,7 +68,7 @@ def test_the_run_by_hand_line_runs_in_a_linux_or_mac_shell(tmp_path, folder):
 
 
 @pytest.mark.skipif(os.name != "nt" or not shutil.which("powershell"), reason="Windows PowerShell only")
-@pytest.mark.parametrize("folder", ["a b", "ab"])
+@pytest.mark.parametrize("folder", ["plain", "a b", "O'Neil", "O\u2019Neil", "a$b `c", "caf\u00e9"])
 def test_the_run_by_hand_line_runs_in_powershell(tmp_path, folder):
     tool = tmp_path / folder / "tool.cmd"
     tool.parent.mkdir()
