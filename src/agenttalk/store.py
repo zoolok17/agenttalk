@@ -6134,6 +6134,7 @@ class Store:
             return False
         usage_park.apply_park_close(rec, at_epoch=usage_park.iso_epoch(at))
         rec["probe_marker"] = False
+        rec.pop("quota_wake_epoch", None)        # switched off: no retry is kept for later
         data["messages"][msg_id] = rec
         self._write_attempts(agent, data)
         return True

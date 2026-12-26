@@ -1630,7 +1630,7 @@ that is not parked has no file.
 | `reset_epoch` | integer or null | When the provider says the allowance comes back: whole seconds since 1970, UTC. See "Reset and window" below. `null` when no reset time is known. |
 | `wake_epoch` | integer or null | When the wrapper will try again by itself, in the same unit (the reset plus 30 seconds). `null` when it will not: no reset known, or that try was already used. |
 | `message_id` | text | The message the seat is holding. |
-| `parked_at` | text or null | When the **current** park began: the moment the wrapper saw the provider's refusal, as an ISO 8601 UTC time that may carry fractional seconds. It does not change when the file is refreshed or when a later try is refused for a usage limit again. If a try fails for another reason, that park ends; a later limit refusal of the same message starts a new park with a new time. |
+| `parked_at` | text or null | When the **current** park began: the moment the wrapper saw the provider's refusal, as an ISO 8601 UTC time that may carry fractional seconds. It does not change when the file is refreshed or when a later try is refused for a usage limit again. If a try fails for another reason, that park ends; a later limit refusal of the same message starts a new park with a new time. A try planned at the reset and never used comes back with it, while it is still ahead. |
 | `wrapper_generation` | text or null | Identifies the wrapper run that wrote the file. |
 | `updated_at_epoch` | integer | When the wrapper last refreshed the file: whole seconds since 1970, UTC. It shows that the wrapper is alive. It is **not** a new observation from the provider. |
 
