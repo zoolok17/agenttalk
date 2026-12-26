@@ -760,7 +760,9 @@ def _check_detection_commit_gate(store: Store) -> Check:
     has_warn = has_warn or has_legacy_broadcast
     # The record file is one for all agents; when it cannot be read, a close by hand closes nothing (#1165).
     broken = next((row for row in rows if row.get("ledger_error")), None)
-    damaged = broken and f"{damaged_records_text(store, broken.get('ledger_files'))} ({broken['ledger_error']}); "
+    busy = bool(broken and broken.get("ledger_busy"))  # #1351: the system refused the read; free again soon
+    what = broken and damaged_records_text(store, broken.get("ledger_files"), busy=busy)
+    damaged = broken and (f"{what}; " if busy else f"{what} ({broken['ledger_error']}); ")
     has_warn = has_warn or bool(damaged)
     details = (damaged or "") + "; ".join(
         f"{row['agent']}={row['status']}"
@@ -784,8 +786,10 @@ def _check_detection_commit_gate(store: Store) -> Check:
         fix=(
             f"repair the operator-owned {POLICY_ENV} snapshot before dispatch"
             if has_error else (
-                "agenttalk does not change the record files; while one cannot be read, "
-                "`agenttalk ack --to-request` closes no thread that has a question"
+                "run `agenttalk doctor` again in a moment" if busy else
+                "agenttalk changes nothing in the record files, on purpose; while one cannot be read, "
+                "`agenttalk ack --to-request` closes no thread that has a question. A good copy can come from a "
+                "backup made with `agenttalk backup`"
                 if damaged else
                 "audit and reset the tripped compliance breaker before paid dispatch"
                 if any(

@@ -664,7 +664,8 @@ def _validate_ledger(raw: object) -> dict:
         row.get("sequence") if isinstance(row, dict) else None
         for row in raw["transitions"]
     ]
-    if transition_sequences != list(range(1, sequence + 1)):
+    # #1351: compare with the transitions themselves, never a list as long as the (untrusted) counter
+    if len(transition_sequences) != sequence or any(n != i for i, n in enumerate(transition_sequences, 1)):
         raise LedgerUnreadable("obligation append sequence is non-contiguous")
     if any(
         not isinstance(row, dict)
@@ -1762,6 +1763,8 @@ class DetectionCommitGate:
             return _new_ledger()
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
+        # #1351: a read the system refused stays this very error, as in 0.109.0; only ack and doctor tell it apart
+        # (by its cause, a PermissionError) and call the file busy
         except (OSError, ValueError, json.JSONDecodeError) as exc:
             raise LedgerUnreadable(f"obligation ledger unreadable: {type(exc).__name__}", files=ledger_file) from exc
         try:
@@ -1773,8 +1776,11 @@ class DetectionCommitGate:
                 anchor = json.loads(self.epoch_anchor_path.read_text(encoding="utf-8"))
                 if not isinstance(anchor, dict):
                     raise ValueError("not an object")
-                anchored = int(anchor.get("append_sequence", -1)), int(anchor.get("revision", -1))
-            except (OSError, ValueError, TypeError) as exc:  # #1165: a value that is no number damages it too
+                anchored = int(anchor.get("append_sequence", 0)), int(anchor.get("revision", 0))
+                if min(anchored) < 0:  # #1351: written only from the ledger's own counters, which are never negative
+                    raise ValueError("negative counter")
+            # #1165, #1351: a value that is no number, or one far too big (1e999, Infinity), damages it too
+            except (OSError, ValueError, TypeError, OverflowError) as exc:
                 raise LedgerUnreadable("obligation epoch anchor unreadable", files=anchor_file) from exc
             if anchor.get("store_epoch") != ledger["store_epoch"]:
                 raise LedgerUnreadable("obligation store epoch mismatch", files=both)
@@ -9115,6 +9121,7 @@ class DetectionCommitGate:
                 result["reason"] = str(exc)
             result["ledger_error"] = str(exc)
             result["ledger_files"] = [_shown_path(self.store, path) for path in exc.files]
+            result["ledger_busy"] = isinstance(exc.__cause__, PermissionError)  # #1351: the system refused the read
             return result
         result["store_epoch"] = ledger["store_epoch"]
         result["append_sequence"] = ledger["append_sequence"]
@@ -9171,18 +9178,20 @@ def _shown_path(store, path: Path) -> str:
         return str(path)
 
 
-def damaged_records_text(store, files: list[str] | None) -> str:
+def damaged_records_text(store, files: list[str] | None, *, busy: bool = False) -> str:
     """Which of the gate's record files a ``LedgerUnreadable`` is about, relative to the project folder, for messages
     (#1165): one damaged file, or the ledger and its epoch anchor when both are whole but do not agree."""
     files = files or [_shown_path(store, store.state_dir / "owed-action" / "ledger.json")]
+    if busy:  # #1351: one file whose read the system refused
+        return f"the record file {files[0]} is busy: the system refused to read it (another program may hold it)"
     if len(files) == 1:
         return f"the record file {files[0]} is damaged"
     return f"the record files {files[0]} and {files[1]} do not agree"
 
 
-def damaged_records(store, exc: LedgerUnreadable) -> str:
+def damaged_records(store, exc: LedgerUnreadable, *, busy: bool = False) -> str:
     """``damaged_records_text`` for the files ``exc`` names."""
-    return damaged_records_text(store, [_shown_path(store, path) for path in getattr(exc, "files", ())])
+    return damaged_records_text(store, [_shown_path(store, path) for path in getattr(exc, "files", ())], busy=busy)
 
 
 def note_manual_close(
