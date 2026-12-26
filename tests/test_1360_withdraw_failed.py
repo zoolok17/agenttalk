@@ -16,7 +16,7 @@ from test_1069_tagged_reask import RID
 from test_dead_letter import _requeue, _requeue_store
 
 HINT = "lies among the failed messages"
-STAYS = "If another copy of the request is still open, it stays open: "
+STAYS = "Another copy of the request may still be open: "
 AT = "2026-12-26T00:00:00Z"
 
 

@@ -1,3 +1,4 @@
-- **`agenttalk doctor` still prints its report when it may not look into a team folder above (#837).** Before, when
-  the system refused even the check for that folder's `config.json` (a permission error, say), that error hid
-  doctor's report. Now doctor says that it could not look inside that folder and still prints its whole report.
+- **`agenttalk --root <folder> doctor` now prints its report when agenttalk may not look into a team folder above (#837).**
+  When the folder has no project of its own, a refused look into such a team folder used to end the command, and the
+  error was all you saw. Now doctor says which folder it could not look into and prints its whole report. Without
+  `--root`, in a folder below such a team folder, the command still stops with the permission error.
