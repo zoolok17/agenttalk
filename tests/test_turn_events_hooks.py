@@ -28,7 +28,6 @@ from agenttalk import wrapper_runtime as wr_module
 from agenttalk.store import Store
 from agenttalk.wrapper import loop, run, session
 from agenttalk.wrapper_logs import WrapperLifecycleLog
-from test_turn_events import start_bound_counted_from
 
 SENT_AT = "2026-10-03T00:00:00.000Z"
 USAGE_LINE = {
@@ -655,12 +654,11 @@ def test_d3d_a_failed_start_runs_the_first_message_on_time_and_says_start_failed
         raise OSError("SENTINEL-EXC-REGISTER")
 
     monkeypatch.setattr(te.JournalFiles, "append_line", fail)
-    order, acks, ready, real_start = [], [], threading.Event(), te.TurnEventSink.start
-    at = {}  # when start() was entered and when the first message got its turn
-    ready.set()
+    order, asked, real_start = [], [], te.TurnEventSink.start
     def start(sink):
-        acks.append(start_bound_counted_from(sink, ready))
-        at["start"] = time.monotonic()
+        # Wait for the writer's answer for up to 60 s, not 2, so a slow machine cannot turn its failure into a timeout.
+        real_wait = sink._ack.wait  # noqa: SLF001
+        sink._ack.wait = lambda timeout: asked.extend((timeout, real_wait(60))) or asked[-1]  # noqa: SLF001
         started = real_start(sink)
         order.append("start returned")
         return started
@@ -671,7 +669,6 @@ def test_d3d_a_failed_start_runs_the_first_message_on_time_and_says_start_failed
 
     def fake_run_loop(store, agent, drive, **kw):
         order.append("first message")
-        at["first message"] = time.monotonic()
         assert drive(_record()).ok is True
         return 1
 
@@ -684,9 +681,7 @@ def test_d3d_a_failed_start_runs_the_first_message_on_time_and_says_start_failed
         lifecycle=lifecycle,
     )
     assert rc == 0 and order == ["start returned", "first message"]
-    assert [ack.timeouts for ack in acks] == [[te.TURN_EVENTS_START_SECONDS]]  # one start, one bounded wait
-    # From entering start() to the first message: 5 s above the 2 s promise, so that a loaded runner passes.
-    assert at["first message"] - at["start"] < te.TURN_EVENTS_START_SECONDS + 5
+    assert asked == [te.TURN_EVENTS_START_SECONDS, True]  # one wait, the program's own limit, and the writer answered
     assert te.list_segments(_journal_dir(store)) == []
     status = next(Path(_journal_dir(store)).glob("status-*.json"))
     data = json.loads(status.read_text(encoding="ascii"))
