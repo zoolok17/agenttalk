@@ -227,16 +227,19 @@ def _alice_row(run):
 
 @pytest.mark.parametrize("order", list(itertools.permutations(["bob", "carol", "dave"])), ids="-".join)
 @pytest.mark.parametrize("asking", ["bob", "carol", "dave", "bob,carol", "bob,dave", "carol,dave"])
-def test_printed_command_answers_the_reviewer_who_waited_longest(tmp_path, capsys, order, asking):
+def test_printed_command_answers_the_reviewer_who_waited_longest(tmp_path, capsys, monkeypatch, order, asking):
     store, run = _group_review(
         tmp_path, capsys, *((who, "needs-info" if who in asking.split(",") else "approved") for who in order))
     left = [who for who in order if who in asking.split(",")]
+    (tmp_path / "answer.md").write_text("Version 2", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
     while left:
         row = _alice_row(run)
         assert row["state"] == "owed-inbound" and row["waiting_on_sender"] == sorted(left), row
-        command = shlex.split(row["hint"], comments=True)
+        command = shlex.split(row["hint"].replace("<answer-file>", "answer.md"), comments=True)
         assert command[:3] == ["agenttalk", "reply", "--to-id"], row["hint"]
-        run(*command[1:], "--from", "alice", "-m", "Version 2")
+        assert command[command.index("--from") + 1] == "alice" and command[command.index("--file") + 1] == "answer.md"
+        run(*command[1:])  # as printed, only the placeholder filled in
         sent = store.valid_messages()[-1]
         assert (sent.sender, sent.recipient) == ("alice", left.pop(0)), row["hint"]
     row = _alice_row(run)
