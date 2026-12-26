@@ -520,10 +520,16 @@ def test_send_by_in_reply_to_to_another_seat_keeps_the_task_line(tmp_path, capsy
 @pytest.mark.parametrize(
     ("opener_kind", "wrong", "named"),
     [
-        ("review-request", ["--kind", "task-response", "--meta", "status=done"],
-         ["--kind", "review-result", "--meta", "status=rejected", "--meta", "verdict=FIX"]),
-        ("task", ["--kind", "review-result", "--meta", "status=rejected", "--meta", "verdict=FIX"],
-         ["--kind", "task-response", "--meta", "status=done"]),
+        (
+            "review-request",
+            ["--kind", "task-response", "--meta", "status=done"],
+            ["--kind", "review-result", "--meta", "status=rejected", "--meta", "verdict=FIX"],
+        ),
+        (
+            "task",
+            ["--kind", "review-result", "--meta", "status=rejected", "--meta", "verdict=FIX"],
+            ["--kind", "task-response", "--meta", "status=done"],
+        ),
     ],
 )
 def test_wrong_kind_to_a_rescinded_request_offers_no_kind_to_follow(task, capsys, opener_kind, wrong, named):
@@ -531,8 +537,10 @@ def test_wrong_kind_to_a_rescinded_request_offers_no_kind_to_follow(task, capsys
     # request that kind is refused too (exit 3), so the hint says there is nothing to answer instead
     meta = {"request_id": "rq-wrong-kind", "work_item": "sample", "stage": "read"}
     task.send(sender="lead", recipient="worker", kind=opener_kind, body="work", meta=meta)
-    assert cli.main(["--root", str(task.root), "rescind", "--from", "lead", "--to-request", "rq-wrong-kind",
-                     "--quiet"]) == 0
+    assert (
+        cli.main(["--root", str(task.root), "rescind", "--from", "lead", "--to-request", "rq-wrong-kind", "--quiet"])
+        == 0
+    )
     stored = len(task.valid_messages())
     target = ["reply", "--from", "worker", "--to-request", "rq-wrong-kind"]
     capsys.readouterr()
