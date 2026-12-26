@@ -13963,8 +13963,10 @@ def cmd_sync(args: argparse.Namespace) -> int:
             other = next((m.sender for m in reversed(group) if m.recipient == agent and m.sender in asked), None)
         anchor = th.pair_anchor(group, agent, t.request_id, other) if other else None
         if anchor is None:
-            return pc.cmd("agenttalk reply --to-request {r}", r=t.request_id, lookup=_THREAD_LOOKUP)
-        return pc.cmd("agenttalk reply --to-id {m}", m=anchor.id, lookup=_THREAD_LOOKUP)
+            return pc.cmd("agenttalk reply --to-request {r} --from {f} --file <answer-file>",
+                          r=t.request_id, f=agent, lookup=_THREAD_LOOKUP)
+        return pc.cmd("agenttalk reply --to-id {m} --from {f} --file <answer-file>",
+                      m=anchor.id, f=agent, lookup=_THREAD_LOOKUP)
 
     def _hint(t) -> str:
         opener = next((m for m in by_rid.get(t.request_id, []) if m.kind == t.opener_kind

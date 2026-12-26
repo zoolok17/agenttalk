@@ -90,3 +90,17 @@ def test_the_group_advice_shows_how_to_make_one(tmp_path, capsys):
     err = capsys.readouterr().err
     command = re.search(r"Make a group first with: agenttalk (roster set-group NAME AGENT,AGENT)", err)[1]
     assert _run(tmp_path, *command.replace("NAME", "devs").replace("AGENT,AGENT", "beta,gamma").split()) == 0
+
+
+def test_the_printed_answer_command_says_who_answers_and_where_the_text_goes(tmp_path, capsys):
+    store = Store(tmp_path)
+    store.init(["lead", "beta"])
+    store.send(sender="lead", recipient="beta", kind="question", body="Which month?", meta={"request_id": "q-1"})
+    capsys.readouterr()
+    assert _run(tmp_path, "sync", "--for", "beta") == 0
+    hint = re.search(r"-> agenttalk (reply [^#]*?) +#", capsys.readouterr().out)[1]
+    assert hint.endswith("--from beta --file <answer-file>"), hint
+    answer = tmp_path / "answer.md"
+    answer.write_text("March.", encoding="utf-8")
+    assert _run(tmp_path, *hint.replace("<answer-file>", answer.as_posix()).split()) == 0
+    assert [m.body.strip() for m in store.messages_for("lead")] == ["March."]
