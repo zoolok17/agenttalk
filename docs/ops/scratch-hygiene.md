@@ -355,10 +355,16 @@ In order:
      a junction. The report names the failed ancestor; no root is scanned and
      no cleanup runs when this check fails. Configure the actual destination
      path if cleanup there is intended, rather than a path through a link.
-     On macOS, `/var` is commonly a link: configure `scratch.tmp_root` with
-     the physical temp path (usually under `/private/var`) and choose physical
-     repo and scratch paths too. A share that supplies no file identity is
-     refused; choose a filesystem that provides stable file identities.
+     The one exception is the temp folder the system names, used when
+     `scratch.tmp_root` is not set. It is first resolved to its real place, so
+     a macOS temp folder under the `/var` link, or a Windows temp folder that
+     is a junction, is scanned there. The system takes that name from `TMPDIR`,
+     `TEMP` or `TMP` when one is set, so a link named by one of those is
+     resolved too. A path saved in `scratch.tmp_root` is checked as written,
+     and so are the repo and scratch paths: give their real places. A link
+     inside the temp folder is still never followed. A share that supplies no
+     file identity is refused; choose a filesystem that provides stable file
+     identities.
      A root that does not exist yet is recorded as absent; if it appears before
      apply, cleanup is refused. The default scratch location is the sibling of
      the physical repository, even when the repository path contains `..`.

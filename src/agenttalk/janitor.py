@@ -119,7 +119,9 @@ class JanitorConfig:
             keep_days=resolve_keep_days(repo),
             tmp_keep_days=tmp_keep_days if isinstance(tmp_keep_days, int) and tmp_keep_days >= 0
             else DEFAULT_TMP_KEEP_DAYS,
-            tmp_root=Path(tmp_root).absolute() if tmp_root else Path(tempfile.gettempdir()).absolute(),
+            # Only the system's own temp folder is resolved (macOS reaches it through the `/var` link). A saved
+            # setting stays as written, so a link in it is still refused.
+            tmp_root=Path(tmp_root).absolute() if tmp_root else Path(tempfile.gettempdir()).resolve(),
             repo_dir_families=list(cfg.get("repo_dir_families") or DEFAULT_REPO_DIR_FAMILIES),
             repo_file_families=list(cfg.get("repo_file_families") or DEFAULT_REPO_FILE_FAMILIES),
             tmp_families=list(cfg.get("tmp_families") or DEFAULT_TMP_FAMILIES),
