@@ -1218,8 +1218,8 @@ KIND_SUPPORT_FLOOR = {
 # can show them for audit), but `agenttalk wait` does not return them
 # as a reply and `agenttalk recv` filters them out of the default view.
 # #164: `progress` joins `composing` here for the SAME structural reason
-# (threads.py's question-opener rule closes a thread on ANY non-control
-# response) — a progress note addressed back to a question's asker must
+# (threads.py's question-opener rule closes a thread on almost any
+# response, see NOT_ANSWER_KINDS) — a progress note addressed back to a question's asker must
 # never be misread as the terminal answer.
 CONTROL_KINDS = frozenset({"composing", "progress"})
 
@@ -1228,6 +1228,9 @@ CONTROL_KINDS = frozenset({"composing", "progress"})
 # (`validate_rescind`) — store.py cannot import threads.py (threads
 # imports store), so the constant lives here and threads re-exports it.
 OPENER_KINDS = frozenset({"review-request", "question", "proposal", "task"})
+
+# Kinds that never answer a question: a new request sent back leaves its asker waiting (#1165).
+NOT_ANSWER_KINDS = CONTROL_KINDS | OPENER_KINDS
 
 # Reply-in-flight marker entries older than this are ignored by readers.
 # Deliberately equal to the wait loop's cumulative composing-extension cap
@@ -9451,7 +9454,7 @@ class Store:
 
     def quarantine_invalid_intents(self, *, now_epoch: float | None = None,
                                    reason: str = "invalid_active_intent") -> dict:
-        """Move corrupt active intent JSON into reset-preserved audit.
+        """Move corrupt active intent JSON into reset-preserved audit; report unreadable files.
 
         The scan is intentionally limited to ``state/intents/active/*.json`` and
         runs only under the executor path, never from dashboard GET/POST routes.
@@ -9463,6 +9466,8 @@ class Store:
         else:
             quarantined_at = _now_iso()
         moved = 0
+        failed = []
+        unreadable = []
         with self._config_lock():
             d = self.intents_active_dir
             if not d.is_dir():
@@ -9494,15 +9499,20 @@ class Store:
                 except FileNotFoundError:
                     continue
                 except OSError:
-                    sys.stderr.write(f"agenttalk supervise: request file {pc.line(str(p))} may be in use "
-                                     "by another program; agenttalk will try again on its next pass.\n")
-                    continue
-                if invalid and self._quarantine_active_intent_locked(
-                    p, reason=reason, quarantined_at=quarantined_at,
-                    parse_error=parse_error,
-                ):
-                    moved += 1
-        return {"quarantined": moved}
+                    if not invalid:
+                        sys.stderr.write(f"agenttalk supervise: request file {pc.line(str(p))} may be in use "
+                                         "by another program; agenttalk will try again on its next pass.\n")
+                        unreadable.append(p.name)
+                        continue
+                if invalid:
+                    if self._quarantine_active_intent_locked(
+                        p, reason=reason, quarantined_at=quarantined_at, parse_error=parse_error,
+                    ):
+                        moved += 1
+                    else:
+                        failed.append(p.name)
+        return {"quarantined": moved, **({"failed": failed} if failed else {}),
+                **({"unreadable": unreadable} if unreadable else {})}
 
     def list_intents(self, *, limit: int = 100,
                      include_terminal: bool = True) -> list[dict]:
@@ -10080,20 +10090,23 @@ class Store:
         Never raises — a missing/corrupt/partially-written file reads as
         ``{}`` (degrade to "no scoped state", same as a fresh agent).
         """
+        return self._threadstate_or_none(agent) or {}
+
+    def _threadstate_or_none(self, agent: str) -> dict | None:
+        """``read_threadstate``, but None when the file is there and cannot be read whole: unreadable, not UTF-8, or
+        not a JSON object, as while another process is still writing it. A missing file is no scoped state (``{}``)."""
         p = self.state_dir / f"{agent}.threadstate.json"
-        if not p.exists():
-            return {}
         try:
             raw = p.read_text(encoding="utf-8").strip()
-        except OSError:
+        except FileNotFoundError:
             return {}
-        if not raw:
-            return {}
+        except (OSError, UnicodeDecodeError):
+            return None
         try:
-            data = json.loads(raw)
-        except (json.JSONDecodeError, ValueError, RecursionError):
-            return {}
-        return data if isinstance(data, dict) else {}
+            data = json.loads(raw) if raw else None
+        except (ValueError, RecursionError):
+            return None
+        return data if isinstance(data, dict) else None
 
     def _write_threadstate(self, agent: str, data: dict) -> None:
         p = self.state_dir / f"{agent}.threadstate.json"
@@ -10124,13 +10137,27 @@ class Store:
 
     def close_thread(self, agent: str, request_id: str, *,
                      seen_msg_id: str | None = None,
-                     reason: str = "manual") -> None:
-        """Explicitly close a thread for ``agent`` (`ack --to-request`).
+                     reason: str = "manual") -> list[str]:
+        """Explicitly close a thread for ``agent`` (`ack --to-request`). Returns the messages it could not read.
 
         Sets ``closed=true`` — the only thing that clears an owed/
         actionable thread in derivation — and advances ``seen_msg_id`` to
         ``seen_msg_id`` (the latest matching id at ack time) if newer.
+
+        The gate's record of the close is written first. If it cannot be written (for example while another
+        process holds a lock it needs), the error goes to the caller and nothing is closed: a closed thread
+        without that record would let a message sent before the close count as an answer (#1165). If that run
+        failed after the record, the thread is still open, and running it again records the close anew.
         """
+        from agenttalk.wrapper.obligations import note_manual_close
+
+        closed_through = max(
+            (m.id for m in self.valid_messages() if (agent in (m.sender, m.recipient)
+                                                    and (m.meta or {}).get("request_id") == request_id)),
+            default="",
+        )
+        unread = note_manual_close(self, agent, request_id, closed_through=closed_through,
+                                   thread_closed=self.thread_closed(agent, request_id))
         data = self.read_threadstate(agent)
         entry = data.get(request_id)
         if not isinstance(entry, dict):
@@ -10139,22 +10166,13 @@ class Store:
             cur = entry.get("seen_msg_id")
             if not isinstance(cur, str) or seen_msg_id > cur:
                 entry["seen_msg_id"] = seen_msg_id
-        entry["closed_through"] = max(
-            (m.id for m in self.valid_messages() if (agent in (m.sender, m.recipient)
-                                                    and (m.meta or {}).get("request_id") == request_id)),
-            default="",
-        )
+        entry["closed_through"] = closed_through
         entry["closed"] = True
         entry["closed_at"] = _now_iso()
         entry["closed_reason"] = reason
         data[request_id] = entry
         self._write_threadstate(agent, data)
-        try:
-            from agenttalk.wrapper.obligations import note_manual_close
-
-            note_manual_close(self, agent, request_id, closed_through=entry["closed_through"])
-        except (OSError, ValueError, RuntimeError):
-            pass
+        return unread
 
     def thread_closed(self, agent: str, request_id: str) -> bool:
         """True iff ``agent`` has explicitly closed this thread.
@@ -10163,6 +10181,22 @@ class Store:
         value in a hand-edited threadstate can't accidentally close a
         thread."""
         entry = self.read_threadstate(agent).get(request_id)
+        return isinstance(entry, dict) and entry.get("closed") is True
+
+    def threadstate_shown_path(self, agent: str) -> str:
+        """Where ``agent``'s thread state is kept, relative to the project folder, for messages (#1165)."""
+        path = self.state_dir / f"{agent}.threadstate.json"
+        try:
+            return path.relative_to(self.root).as_posix()
+        except ValueError:  # a name that leaves the project folder: shown as it is, never raised
+            return str(path)
+
+    def thread_closed_or_unknown(self, agent: str, request_id: str) -> bool | None:
+        """``thread_closed``, but None when ``agent``'s thread state cannot be read whole right now (#1165)."""
+        data = self._threadstate_or_none(agent)
+        if data is None:
+            return None
+        entry = data.get(request_id)
         return isinstance(entry, dict) and entry.get("closed") is True
 
 

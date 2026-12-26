@@ -248,6 +248,9 @@ def run(project_root: Path | None = None) -> Report:
         ad_check = _check_attention_dispositions(store)
         if ad_check is not None:  # additive: absent unless torn disposition lines exist
             report.checks.append(ad_check)
+        thread_state = _check_thread_states(store)
+        if thread_state is not None:  # additive: absent unless a thread-state file cannot be read whole
+            report.checks.append(thread_state)
         esc_check = _check_dead_letter_escalations(store)
         if esc_check is not None:  # additive: absent unless an unrouted backstop exists
             report.checks.append(esc_check)
@@ -663,6 +666,7 @@ def _check_detection_commit_gate(store: Store) -> Check:
         POSITION_UNSAVED,
         DetectionCommitGate,
         ResolverState,
+        damaged_records_text,
     )
 
     roster = store.load_config().get("agents", []) or []
@@ -696,7 +700,11 @@ def _check_detection_commit_gate(store: Store) -> Check:
             legacy.get("unenforced_total", 0)
         ) > 0
     has_warn = has_warn or has_legacy_broadcast
-    details = "; ".join(
+    # The record file is one for all agents; when it cannot be read, a close by hand closes nothing (#1165).
+    broken = next((row for row in rows if row.get("ledger_error")), None)
+    damaged = broken and f"{damaged_records_text(store, broken.get('ledger_files'))} ({broken['ledger_error']}); "
+    has_warn = has_warn or bool(damaged)
+    details = (damaged or "") + "; ".join(
         f"{row['agent']}={row['status']}"
         + (
             f" legacy_unenforced={row['legacy_broadcast']['unenforced_total']}"
@@ -718,6 +726,9 @@ def _check_detection_commit_gate(store: Store) -> Check:
         fix=(
             f"repair the operator-owned {POLICY_ENV} snapshot before dispatch"
             if has_error else (
+                "agenttalk does not change the record files; while one cannot be read, "
+                "`agenttalk ack --to-request` closes no thread that has a question"
+                if damaged else
                 "audit and reset the tripped compliance breaker before paid dispatch"
                 if any(
                     row.get("breaker", {}).get("tripped") is True for row in rows
@@ -1693,6 +1704,25 @@ def _check_turn_journal(store) -> Check | None:
                  fix=("a journal that did not start means turns were not observed; "
                       "see `agenttalk status`, then restart the wrapper") if worrying else "",
                  data={"agents": labels})
+
+
+def _check_thread_states(store: Store) -> Check | None:
+    """A seat's thread-state file that is there but cannot be read whole (#1165). A close by hand that needs it waits
+    until it can. Reported only, never repaired; absent when every such file reads whole or is missing."""
+    try:
+        damaged = [agent for agent in store.load_config().get("agents") or []
+                   if isinstance(agent, str) and store._threadstate_or_none(agent) is None]
+    except Exception as e:  # noqa: BLE001 - doctor never crashes
+        return Check(name="thread_state", status="warn",
+                     details=f"could not check the thread-state files: {type(e).__name__}")
+    if not damaged:
+        return None
+    return Check(name="thread_state", status="warn",
+                 details="; ".join(f"{pc.line(agent)}: {pc.line(store.threadstate_shown_path(agent))} cannot be read "
+                                   "whole, so a close by hand on its threads waits" for agent in damaged),
+                 fix="if no command is writing it right now, restore that file from a copy or remove it "
+                     "(removing it reopens that seat's closed threads)",
+                 data={"agents": damaged})
 
 
 def _check_attention_dispositions(store) -> Check | None:

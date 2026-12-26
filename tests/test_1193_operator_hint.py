@@ -351,7 +351,10 @@ def test_bare_reply_refuses_multiple_operator_questions_without_plain_waiter(tmp
         store._write_threadstate("liaison", {"esc-many": {"closed": True, "seen_msg_id": questions[-1].id}})
     from agenttalk import threads as th
     history_messages = store.valid_messages()
-    assert not th.waiting_answers(history_messages, "liaison", "esc-many", cli._closed_rids(store, "liaison"))
+    # #1165: a question asked back does not answer the worker's question, so after "contact-asked" the worker still
+    # waits for a plain answer; the bare reply is refused all the same, because several operator questions are open
+    waiting = th.waiting_answers(history_messages, "liaison", "esc-many", cli._closed_rids(store, "liaison"))
+    assert bool(waiting) == (history == "contact-asked")
     group = th.group_messages_by_request_id(history_messages)["esc-many"]
     owed = [q.id for q in th._open_operator_questions(group, "liaison")]
     assert len(owed) >= 2

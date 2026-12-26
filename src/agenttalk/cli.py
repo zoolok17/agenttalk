@@ -1841,10 +1841,24 @@ def _clear_compact_wait(store: Store) -> None:
         pass
 
 
+_COMPACT_WAIT_UNSET = "agenttalk: could not set the automatic cleanup wait; it may retry immediately.\n"
+
+
+def _restart_compact_wait(stamp_path: Path) -> bool:
+    """Start the automatic cleanup wait now. A failed attempt can take longer than the interval itself, so its
+    wait counts from when the failure is recorded, not from when the attempt began."""
+    try:
+        os.utime(stamp_path)
+    except OSError:
+        return False
+    return True
+
+
 def _maybe_auto_compact(store: Store, *, now_epoch: float) -> None:
     """Opportunistic compaction at wait-arm: OFF by default, only above the
     threshold, throttled, and totally fail-safe — it must NEVER raise into the
     wait loop."""
+    claimed = False
     try:
         cfg = store.load_config()
         cc = _compact_config(cfg)
@@ -1864,18 +1878,33 @@ def _maybe_auto_compact(store: Store, *, now_epoch: float) -> None:
         if keep_count is None:  # an unusable saved count keeps everything
             return
         try:
+            if not stamp_path.exists():
+                store.write_compact_stamp({})
+            os.utime(stamp_path)
+            claimed = True
+        except OSError:
+            try:
+                sys.stderr.write(_COMPACT_WAIT_UNSET)
+            except Exception:  # noqa: BLE001, S110  # nosec B110 - stderr itself can be unavailable
+                pass
+        try:
             res = _run_compaction(store, cfg, keep_count=keep_count,
                                   keep_age_days=float(cc["keep_age_days"]),
                                   dry_run=False)
+        except store_mod.LockContention:
+            if claimed and _restart_compact_wait(stamp_path):
+                next_time = datetime.fromtimestamp(time.time() + float(cc["min_interval_seconds"]), timezone.utc)
+                # #1166: it runs only when an agent starts to wait, so this is the earliest time, not a promise
+                detail = f"it runs again when an agent waits, not before {next_time:%Y-%m-%d %H:%M:%S} UTC"
+            else:
+                detail = "it may retry immediately"
+            sys.stderr.write(f"agenttalk: automatic cleanup is busy; {detail}.\n")
+            return
         except store_mod.CompactMoveError as exc:
             res = {"archived": exc.records, "reason": str(exc)}
+        if claimed and not _restart_compact_wait(stamp_path):
+            sys.stderr.write(_COMPACT_WAIT_UNSET)
         if res["reason"]:
-            try:
-                if not stamp_path.exists():
-                    store.write_compact_stamp({})
-                os.utime(stamp_path)
-            except OSError:
-                sys.stderr.write("agenttalk: could not set the automatic cleanup wait; it may retry immediately.\n")
             why = res['reason'].replace("\n", " ")  # an automatic warning is one line
             sys.stderr.write(f"agenttalk: auto-compacted {len(res['archived'])} message(s); {why}\n")
         elif res["archived"]:
@@ -1883,8 +1912,13 @@ def _maybe_auto_compact(store: Store, *, now_epoch: float) -> None:
                 f"agenttalk: auto-compacted {len(res['archived'])} message(s) "
                 f"to archived/compacted/ (capped by {res['capped_by']}).\n")
     except Exception as exc:  # noqa: BLE001 — compaction must never break a wait
+        restarted = not claimed or _restart_compact_wait(stamp_path)
         try:
-            sys.stderr.write(f"agenttalk: automatic cleanup failed unexpectedly ({type(exc).__name__}).\n")
+            if not restarted:
+                sys.stderr.write(_COMPACT_WAIT_UNSET)
+            detail = pc.line(str(exc) or type(exc).__name__)
+            sys.stderr.write(f"agenttalk: automatic cleanup failed ({type(exc).__name__}: {detail}); "
+                             "check the archive and run agenttalk compact.\n")
         except Exception:  # noqa: BLE001, S110  # nosec B110 - stderr itself can be unavailable
             pass
 
@@ -1911,6 +1945,8 @@ def cmd_compact(args: argparse.Namespace) -> int:
         res = _run_compaction(store, cfg, keep_count=keep_count,
                               keep_age_days=keep_age, dry_run=args.dry_run)
     except store_mod.CompactMoveError as exc:
+        if not args.dry_run:
+            _clear_compact_wait(store)
         sys.stderr.write(f"agenttalk compact: {exc}\n")
         return 2
     # A stopped manual run permits retry; a completed one starts the interval.
@@ -13756,7 +13792,19 @@ def cmd_ack(args: argparse.Namespace) -> int:
         matches = [m for m in store.messages_for(agent)
                    if (m.meta or {}).get("request_id") == rid]
         seen = matches[-1].id if matches else None
-        store.close_thread(agent, rid, seen_msg_id=seen, reason="manual")
+        try:
+            unread = store.close_thread(agent, rid, seen_msg_id=seen, reason="manual")
+        except (OSError, ValueError, RuntimeError) as e:
+            from agenttalk.wrapper.obligations import LedgerContended, LedgerUnreadable, damaged_records
+
+            where = f"agenttalk ack: could not record the close of thread[{agent}:{pc.meta_text(rid)}]"
+            if isinstance(e, LedgerUnreadable) and not isinstance(e, LedgerContended):  # #1165: again never helps
+                sys.stderr.write(f"{where}: {pc.line(damaged_records(store, e))} ({pc.line(str(e))}); nothing was "
+                                 "closed. Running the command again does not help until that is repaired; "
+                                 "`agenttalk doctor` names the file.\n")
+            else:
+                sys.stderr.write(f"{where} ({pc.line(str(e))}); nothing was closed. Run the same command again.\n")
+            return 2
         if matches:
             print(f"thread[{agent}:{pc.meta_text(rid)}] closed")
         else:
@@ -13764,6 +13812,9 @@ def cmd_ack(args: argparse.Namespace) -> int:
                 f"thread[{agent}:{pc.meta_text(rid)}] closed (note: no messages found for "
                 f"request_id {pc.meta_text(rid)} — recorded closure anyway)"
             )
+        for message_id in unread:
+            print(f"note: could not read {pc.meta_text(message_id)}.json while closing; it does not count as an "
+                  "answer sent after the close. If it was your answer, send it again.")
         return 0
     if args.id is not None:
         store.advance_cursor(agent, args.id)

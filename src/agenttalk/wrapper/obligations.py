@@ -25,8 +25,10 @@ from enum import Enum
 from pathlib import Path
 from typing import Callable
 
+from agenttalk import printed_commands as pc
 from agenttalk import threads
 from agenttalk._atomic import write_text as _atomic_write_text
+from agenttalk.gates import TERMINAL_RESPONSE_STATUSES
 from agenttalk.interpreter_path import launch_path
 from agenttalk.store import (
     CONTROL_KINDS,
@@ -148,7 +150,11 @@ class GateError(RuntimeError):
 
 
 class LedgerUnreadable(GateError):
-    """The canonical journal cannot be read safely."""
+    """The canonical journal cannot be read safely. ``files``: the record files it is about, when known (#1165)."""
+
+    def __init__(self, *args, files: tuple[Path, ...] = ()) -> None:
+        super().__init__(*args)
+        self.files = files
 
 
 class LedgerContended(LedgerUnreadable):
@@ -1737,28 +1743,35 @@ class DetectionCommitGate:
         return Resolution(ResolverState.BLOCKED_POLICY, reason)
 
     def _load(self, *, create: bool = True) -> dict:
+        ledger_file, anchor_file, both = (self.path,), (self.epoch_anchor_path,), (self.path, self.epoch_anchor_path)
         if not self.path.exists():
             if self.epoch_anchor_path.exists():
-                raise LedgerUnreadable("obligation ledger missing while epoch anchor exists")
+                raise LedgerUnreadable("obligation ledger missing while epoch anchor exists", files=ledger_file)
             if not create:
-                raise LedgerUnreadable("obligation ledger missing")
+                raise LedgerUnreadable("obligation ledger missing", files=ledger_file)
             return _new_ledger()
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError, json.JSONDecodeError) as exc:
-            raise LedgerUnreadable(f"obligation ledger unreadable: {type(exc).__name__}") from exc
-        ledger = _validate_ledger(raw)
+            raise LedgerUnreadable(f"obligation ledger unreadable: {type(exc).__name__}", files=ledger_file) from exc
+        try:
+            ledger = _validate_ledger(raw)
+        except LedgerUnreadable as exc:
+            raise LedgerUnreadable(str(exc), files=ledger_file) from exc
         if self.epoch_anchor_path.exists():
             try:
                 anchor = json.loads(self.epoch_anchor_path.read_text(encoding="utf-8"))
-            except (OSError, ValueError, json.JSONDecodeError) as exc:
-                raise LedgerUnreadable("obligation epoch anchor unreadable") from exc
-            if not isinstance(anchor, dict) or anchor.get("store_epoch") != ledger["store_epoch"]:
-                raise LedgerUnreadable("obligation store epoch mismatch")
-            if int(anchor.get("append_sequence", -1)) > int(ledger["append_sequence"]):
-                raise LedgerUnreadable("obligation append sequence rolled back")
-            if int(anchor.get("revision", -1)) > int(ledger["revision"]):
-                raise LedgerUnreadable("obligation ledger revision rolled back")
+                if not isinstance(anchor, dict):
+                    raise ValueError("not an object")
+                anchored = int(anchor.get("append_sequence", -1)), int(anchor.get("revision", -1))
+            except (OSError, ValueError, TypeError) as exc:  # #1165: a value that is no number damages it too
+                raise LedgerUnreadable("obligation epoch anchor unreadable", files=anchor_file) from exc
+            if anchor.get("store_epoch") != ledger["store_epoch"]:
+                raise LedgerUnreadable("obligation store epoch mismatch", files=both)
+            if anchored[0] > int(ledger["append_sequence"]):
+                raise LedgerUnreadable("obligation append sequence rolled back", files=both)
+            if anchored[1] > int(ledger["revision"]):
+                raise LedgerUnreadable("obligation ledger revision rolled back", files=both)
         return ledger
 
     def _write(self, ledger: dict) -> None:
@@ -1995,6 +2008,9 @@ class DetectionCommitGate:
                                 },
                             )
                     else:
+                        # Asked again: close a group that was complete but for an unreadable answer first (#1165).
+                        self._apply_broadcast_policy_locked(
+                            ledger, broadcast_id=bid, broadcast_generation=aggregate.get("generation"), recount=True)
                         prior_for_member = aggregate.get("member_inbounds", {}).get(
                             message.recipient,
                         )
@@ -2713,6 +2729,18 @@ class DetectionCommitGate:
             if transition in ("OBLIGATION_BLOCKED", "OBLIGATION_REOPENED"):
                 blocked_event = event if transition == "OBLIGATION_BLOCKED" else None
                 continue
+            if transition == "MANUAL_CLOSE":
+                held = self._close_held(event)
+                if held is None:  # decided once the thread state can be read whole again (#1165)
+                    agent = event["data"]["agent"]
+                    return Resolution(
+                        ResolverState.INDETERMINATE,
+                        f"the thread state of {pc.line(agent)} cannot be read whole "
+                        f"({pc.line(self.store.threadstate_shown_path(agent))}); its close by hand waits until it can",
+                        key,
+                    )
+                if not held:
+                    continue  # recorded by an ack that then could not close the thread: nothing was closed (#1165)
             state = transition_states.get(transition)
             if state is not None:
                 return Resolution(
@@ -7192,10 +7220,54 @@ class DetectionCommitGate:
             pass
         return resolution
 
+    def _answers_question(self, message_id: str, row: dict, unreadable: bool) -> bool:
+        """``threads.answers_question`` for a ledger row. The ledger keeps no status, so a typed response is read from
+        its own file; ``unreadable`` is the result when that fails (#1165)."""
+        status = None
+        if row.get("kind") in TERMINAL_RESPONSE_STATUSES:
+            scan = self.store._scan_messages_with_paths(
+                paths=[self.store.messages_dir / f"{message_id}.json"], compacted=True)
+            if self.store._invalid_file_entries(scan_result=scan):
+                return unreadable
+            status = (scan[0][0][0].meta or {}).get("status")
+        return threads.answers_question(row.get("kind"), status)
+
+    def _close_held(self, event: dict) -> bool | None:
+        """False for the record of a close by hand that was written before its thread was closed, while that thread is
+        still open: the ack failed after the record, so nothing was closed (#1165). None while that thread's state
+        cannot be read whole (for example while it is being written): then neither reading may be acted on. Every
+        other record holds."""
+        data = event.get("data") if isinstance(event.get("data"), dict) else {}
+        if data.get("requires_closed_thread") is not True:
+            return True
+        agent, request_id = data.get("agent"), data.get("request_id")
+        if not (isinstance(agent, str) and isinstance(request_id, str)):
+            return False
+        return self.store.thread_closed_or_unknown(agent, request_id)
+
+    def _manual_close(self, ledger: dict, inbound_id: str) -> dict:
+        """The event of the close by hand. Such a turn names only the question as its evidence (#1165). Empty when there
+        is none, or while it is not known whether the latest one holds."""
+        for event in reversed(ledger["transitions"]):
+            if event.get("transition") == "MANUAL_CLOSE" and event.get("source_id") == inbound_id:
+                held = self._close_held(event)
+                if held is None:
+                    return {}
+                if held:
+                    return event
+        return {}
+
+    def _finish(self, ledger: dict, admission: dict) -> dict:
+        """What a finished turn ended on: the member's own message, or the event of the close by hand (no sender)."""
+        if (admission.get("state"), admission.get("terminal_state")) != ("finalized", ResolverState.SATISFIED.value):
+            return {}
+        evidence_id, inbound_id = admission.get("terminal_evidence_id"), admission["key"]["inbound_id"]
+        if evidence_id == inbound_id:
+            return self._manual_close(ledger, inbound_id)
+        return ledger["messages"].get(evidence_id) or {}
+
     def _broadcast_qualifying_answers_locked(
-        self,
-        ledger: dict,
-        aggregate: dict,
+        self, ledger: dict, aggregate: dict, *, unreadable: bool = False,
     ) -> list[tuple[int, str, str, str]]:
         """Return canonical answer evidence for the current aggregate generation."""
         descriptor = aggregate.get("descriptor")
@@ -7258,25 +7330,34 @@ class DetectionCommitGate:
                         and claim.get("state") in {"finalization_pending", "finalized"}
                         else None
                     )
-                    evidence = ledger["messages"].get(evidence_id)
-                    if not isinstance(evidence, dict) or any((
-                        int(evidence.get("sequence", 0))
-                        <= int(inbound_row.get("sequence", 0)),
-                        evidence.get("in_reply_to") != inbound_id,
-                        evidence.get("correlation_id") != bid,
-                        evidence.get("sender") != member,
-                        evidence.get("recipient") != requester,
-                        evidence.get("kind") in CONTROL_KINDS,
-                    )):
+                    # An earlier version may have finished on what is no answer; then a later one counts (#1165).
+                    start = self._manual_close(ledger, inbound_id) if evidence_id == inbound_id else inbound_row
+                    if not start:  # closed by hand, but its record is missing: count nothing, not from sequence zero
                         continue
-                    qualifying.append((
-                        int(evidence["sequence"]),
-                        str(evidence_id),
-                        str(member),
-                        inbound_id,
-                    ))
+                    for answer_id in (evidence_id, *ledger["messages"]) if evidence_id else ():
+                        evidence = ledger["messages"].get(answer_id)
+                        if not isinstance(evidence, dict) or any((
+                            int(evidence.get("sequence", 0))
+                            <= int(start.get("sequence", 0)),
+                            answer_id in start.get("data", {}).get("unread", ()),
+                            evidence.get("in_reply_to") != inbound_id,
+                            evidence.get("correlation_id") != bid,
+                            evidence.get("sender") != member,
+                            evidence.get("recipient") != requester,
+                        )) or not self._answers_question(answer_id, evidence, unreadable):
+                            continue
+                        qualifying.append((
+                            int(evidence["sequence"]),
+                            str(answer_id),
+                            str(member),
+                            inbound_id,
+                        ))
+                        break
                     continue
 
+                # An earlier version may have finished this turn on what is no answer too; a later answer has no
+                # reservation, so it counts without one (#1165).
+                finish = self._finish(ledger, admission)
                 for message_id, message_row in ledger["messages"].items():
                     if not isinstance(message_row, dict):
                         continue
@@ -7288,10 +7369,14 @@ class DetectionCommitGate:
                         and message_row.get("correlation_id") == bid
                         and message_row.get("sender") == member
                         and message_row.get("recipient") == requester
-                        and message_row.get("kind") not in CONTROL_KINDS
-                        and message_row.get("operation_payload_valid") is True
-                        and isinstance(nonce, str)
-                        and isinstance(reservations.get(nonce), dict)
+                        and (
+                            message_row.get("operation_payload_valid") is True
+                            and isinstance(nonce, str)
+                            and isinstance(reservations.get(nonce), dict)
+                            or finish and int(message_row.get("sequence", 0)) > int(finish.get("sequence", 0))
+                            and message_id not in finish.get("data", {}).get("unread", ())
+                        )
+                        and self._answers_question(message_id, message_row, unreadable)
                     ):
                         continue
                     qualifying.append((
@@ -7309,6 +7394,7 @@ class DetectionCommitGate:
         *,
         broadcast_id: object,
         broadcast_generation: object,
+        recount: bool = False,
     ) -> None:
         bid = broadcast_id
         if not isinstance(bid, str):
@@ -7331,6 +7417,16 @@ class DetectionCommitGate:
         ):
             return
         qualifying = self._broadcast_qualifying_answers_locked(ledger, aggregate)
+        if recount:  # nobody finishes now: leave an answer after the last finished one to its own sender's finish
+            turns = {
+                answer: ledger["obligations"].get(ledger["inbound_index"].get(answer[3]))
+                or ledger["no_admission_claims"].get(answer[3]) or {} for answer in qualifying
+            }
+            finished = [answer for answer, turn in turns.items() if turn.get("state") == "finalized"]
+            # An answer sent after its own turn had finished counts, but only together with other finished turns.
+            late = any(turns[answer].get("terminal_evidence_id") != answer[1] for answer in finished)
+            last = 0 if late else max((answer[0] for answer in finished), default=0)
+            qualifying = [answer for answer in qualifying if answer in finished or answer[0] <= last]
         threshold = (
             len(members)
             if policy == "each"
@@ -7686,19 +7782,28 @@ class DetectionCommitGate:
 
     def _reconcile_landed_pending_broadcast_close(
         self,
-        key: ObligationKey,
+        key: ObligationKey | None,
+        group: dict | None = None,
     ) -> bool:
-        """Make a landed reserved response informational before replay can classify it."""
+        """Make a landed reserved response informational before replay can classify it.
+        Without a ``key``, only count the open ``group`` again."""
         with self.store._exclusive_lock(self.path.with_suffix(".lock"), timeout=10.0):
             ledger = self._load()
-            admission = ledger["obligations"].get(key.digest)
-            if (
-                not isinstance(admission, dict)
-                or not isinstance(admission.get("broadcast_policy_close_pending"), dict)
-            ):
+            admission = ledger["obligations"].get(key.digest) if key is not None else group
+            if not isinstance(admission, dict):
                 return False
             aggregate = ledger["broadcasts"].get(admission.get("broadcast_id"))
             if not isinstance(aggregate, dict):
+                return False
+            if aggregate.get("state") == "open":
+                # An answer that was unreadable when another member finished may be readable now (#1165).
+                self._apply_broadcast_policy_locked(
+                    ledger, broadcast_id=admission.get("broadcast_id"),
+                    broadcast_generation=admission.get("broadcast_generation"), recount=True)
+                if aggregate.get("state") != "open":
+                    self._write(ledger)
+                    return True
+            if not isinstance(admission.get("broadcast_policy_close_pending"), dict):
                 return False
             landed = any(
                 candidate[3] == key.inbound_id
@@ -8170,6 +8275,16 @@ class DetectionCommitGate:
     def delivery_status(self, request_id: str, requester: str, *, messages=None) -> dict | None:
         try:
             ledger = self._load(create=False)
+            aggregate = ledger["broadcasts"].get(request_id)
+            if (isinstance(aggregate, dict) and aggregate.get("state") == "open"
+                    and (aggregate.get("descriptor") or {}).get("requester") == requester):
+                # Once every member has finished, only the asker still looks at the group (#1165). Try on this copy
+                # first: a group that stays open takes no lock and writes nothing.
+                group = {"broadcast_id": request_id, "broadcast_generation": aggregate.get("generation")}
+                self._apply_broadcast_policy_locked(ledger, **group, recount=True)
+                if aggregate["state"] != "open":
+                    self._reconcile_landed_pending_broadcast_close(None, group)
+                    ledger = self._load(create=False)
         except (LedgerUnreadable, OSError, ValueError, TimeoutError, RuntimeError):
             return None
         rows = ledger["delivery_index"].get(request_id, [])
@@ -8271,6 +8386,7 @@ class DetectionCommitGate:
                 qualifying = self._broadcast_qualifying_answers_locked(
                     ledger,
                     aggregate_state,
+                    unreadable=True,
                 )
                 satisfied_members = {candidate[2] for candidate in qualifying}
                 possible_members: set[str] = set()
@@ -8283,7 +8399,8 @@ class DetectionCommitGate:
                             continue
                         member_rows = by_responder.get(member, [])
                         if not member_rows or any(
-                            row.get("state") == "open" for row in member_rows
+                            row.get("state") == "open" or self._finish(ledger, row).get("sender") == member
+                            for row in member_rows
                         ):
                             possible_members.add(member)
                 # DELIVERY_FAILED is not a qualifying default answer.  The aggregate
@@ -8983,6 +9100,7 @@ class DetectionCommitGate:
                 result["status"] = ResolverState.BLOCKED.value.upper()
                 result["reason"] = str(exc)
             result["ledger_error"] = str(exc)
+            result["ledger_files"] = [_shown_path(self.store, path) for path in exc.files]
             return result
         result["store_epoch"] = ledger["store_epoch"]
         result["append_sequence"] = ledger["append_sequence"]
@@ -9032,8 +9150,35 @@ def note_bus_message(store, message: Message, *, snapshot=None) -> None:
     gate._index_messages(messages, invalid_records=invalid_records)
 
 
-def note_manual_close(store, agent: str, request_id: str, *, closed_through: str | None = None) -> None:
-    """Canonicalize a no-message ACK/manual close for admitted generations."""
+def _shown_path(store, path: Path) -> str:
+    try:
+        return path.relative_to(store.root).as_posix()
+    except ValueError:  # a state folder outside the project folder: shown as it is
+        return str(path)
+
+
+def damaged_records_text(store, files: list[str] | None) -> str:
+    """Which of the gate's record files a ``LedgerUnreadable`` is about, relative to the project folder, for messages
+    (#1165): one damaged file, or the ledger and its epoch anchor when both are whole but do not agree."""
+    files = files or [_shown_path(store, store.state_dir / "owed-action" / "ledger.json")]
+    if len(files) == 1:
+        return f"the record file {files[0]} is damaged"
+    return f"the record files {files[0]} and {files[1]} do not agree"
+
+
+def damaged_records(store, exc: LedgerUnreadable) -> str:
+    """``damaged_records_text`` for the files ``exc`` names."""
+    return damaged_records_text(store, [_shown_path(store, path) for path in getattr(exc, "files", ())])
+
+
+def note_manual_close(
+    store, agent: str, request_id: str, *, closed_through: str | None = None, thread_closed: bool = True,
+) -> list[str]:
+    """Canonicalize a no-message ACK/manual close for admitted generations. Returns the messages it could not read.
+
+    ``thread_closed=False`` says the thread is still open: an earlier record of a close is then from a run that failed
+    before it closed the thread, so this run records its own close, and the newest record counts. Such a record is
+    written before the thread is closed, so it counts only once the thread is closed (#1165)."""
     gate = DetectionCommitGate(
         store, agent, PolicySnapshot.inactive("append service"), fence="append-service",
     )
@@ -9046,17 +9191,21 @@ def note_manual_close(store, agent: str, request_id: str, *, closed_through: str
         and (closed_through is None or message.id <= closed_through)
     ]
     if not inbounds:
-        return
+        return []
     gate._index_messages(messages, invalid_records=store.list_invalid_messages())
-    with store._exclusive_lock(gate.path.with_suffix(".lock"), timeout=10.0):
+    # The publication lock: no message is published between the list below and the record of the close.
+    with store._message_publication_lock(), store._exclusive_lock(gate.path.with_suffix(".lock"), timeout=10.0):
         ledger = gate._load()
         changed = False
+        # Already sent, but the ledger will number them after this close: they are no later answers (#1165).
+        unread = sorted(path.stem for path in store.messages_dir.glob("*.json")
+                        if path.stem > inbounds[0].id and path.stem not in ledger["messages"])
         for inbound in inbounds:
             key_id = ledger["inbound_index"].get(inbound.id)
             admission = ledger["obligations"].get(key_id) if key_id else None
             if isinstance(admission, dict) and admission.get("state") != "open":
                 continue
-            duplicate = any(
+            duplicate = thread_closed and any(
                 event.get("transition") == "MANUAL_CLOSE"
                 and (
                     event.get("key_digest") == key_id
@@ -9078,11 +9227,14 @@ def note_manual_close(store, agent: str, request_id: str, *, closed_through: str
                     "agent": agent,
                     "request_id": request_id,
                     "inbound_id": inbound.id,
+                    "unread": unread,
+                    **({} if thread_closed else {"requires_closed_thread": True}),
                 },
             )
             changed = True
         if changed:
             gate._write(ledger)
+        return unread if changed else []
 
 
 def requester_terminal_for(store, request_id: str, requester: str, *, messages=None) -> dict | None:
