@@ -1681,9 +1681,7 @@ After upgrading, preview the skill update with `agenttalk install-skills --dry-r
   `.agenttalk` folder exists above, `agenttalk init` refuses on purpose, so doctor names that folder
   instead. If it is a set-up team folder, doctor says how to use it (the `--root` option or the
   `AGENTTALK_ROOT` setting, and which one wins); if its `config.json` cannot be read or is not valid,
-  doctor says so and to run `agenttalk doctor` there; if the system refuses even the check for that file
-  (a permission error, say), doctor says it could not look inside and still prints its whole report;
-  if it is not set up either, doctor says to check it.
+  doctor says so and to run `agenttalk doctor` there; if it is not set up either, doctor says to check it.
   On Windows, when a PowerShell 7 file is found where `agenttalk supervise --select-pwsh` looks,
   `powershell_host` no longer says to install it: it says where it found it and gives the one missing
   step, `agenttalk supervise --select-pwsh`, which checks the file and selects it (the supervisor and
