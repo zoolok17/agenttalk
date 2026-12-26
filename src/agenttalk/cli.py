@@ -18333,10 +18333,11 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
     from .wrapper import draft_proof
 
     try:
-        with draft_proof.registration(store, agent) as (_, _, registered):
+        with draft_proof.registration(store, agent) as (mine, _, registered):
             if not registered:
                 sys.stderr.write(
-                    "agenttalk wrap: cannot register draft overlap; check folder access and disk space, then retry.\n")
+                    f"agenttalk wrap: cannot register draft overlap in {pc.line(str(mine.parent))}; "
+                    "check folder access and disk space, then retry.\n")
                 return 2
             rc = wrapper_run.run_wrapper(
                 cli=args.cli,
