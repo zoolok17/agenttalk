@@ -509,6 +509,18 @@ supervisor, the values named in "Switch the team's tool runtime".
        while read -r n; do find "$Newer" -type f -name "$n.*"; done
    ```
 
+   To see what each one is about without opening it, replace the last line, `ForEach-Object FullName` in PowerShell
+   or the `while` line in bash and zsh, with the one below. It prints under each path the message's sender, kind and
+   subject:
+
+   ```powershell
+       ForEach-Object { $_.FullName; Select-String -LiteralPath $_.FullName -Pattern '^  "(from|kind|subject)":' | ForEach-Object Line }
+   ```
+
+   ```bash
+       while read -r n; do find "$Newer" -type f -name "$n.*" -print -exec grep -E '^  "(from|kind|subject)":' {} \; ; done
+   ```
+
    Some listed files are only notes beside a message. A file with a damaged name is not found.
    Read the listed files and note what to do, but **do it only after step 6**, with the old
    version and before anything starts. Cancel again anything cancelled since then. Work finished
@@ -1279,11 +1291,12 @@ ToolPy='<runtime-root>/v0.109.0/bin/python'
    restored state. On a Linux gateway host the
    unit starts with your user session instead; disable it with
    `systemctl --user disable <task_name>`. Preserve the damaged installation and any
-   newer records in a separate directory.
+   newer records in a separate directory outside the project folder: they hold your messages.
 2. Select a complete snapshot and verify it with the `manifest_hash` you saved when
    the backup was made. The manifest inside the snapshot cannot vouch for itself: a
    replaced snapshot can carry a matching manifest. Save this small script as
-   `verify-backup.py` (it uses only Python's standard library):
+   `verify-backup.py` in the folder your terminal is in when you run the commands: every command in this
+   guide that uses it looks for it there. It needs only Python's standard library:
 
    ```python
    import hashlib
@@ -1361,6 +1374,15 @@ ToolPy='<runtime-root>/v0.109.0/bin/python'
    `.agenttalk-restore` and `.agenttalk-displaced` do not exist yet, copies the snapshot, checks the copy, makes the
    stop files inside the copy, and only then swaps the folders. The stop files are `supervisor.kill` and, for a project
    with a gateway, `gateway/gateway.kill`. The displaced folder is your old store: keep it.
+
+   **First keep both folders out of Git.** They can hold your whole message history, and a `.agenttalk/` line
+   in `.gitignore` does not cover them. Before you run the block, add these two lines to the project's
+   `.gitignore`:
+
+   ```text
+   .agenttalk-displaced/
+   .agenttalk-restore/
+   ```
 
    Set `$Project` first. Then fill in the first two lines and run the whole block. It is one command: nothing runs
    until you have entered its last line.

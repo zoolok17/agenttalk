@@ -830,7 +830,8 @@ def test_the_operator_line_for_a_direct_question_names_the_question(tmp_path, ca
     assert follow(bus, hints["alice"]) == "alice"
     assert list(owed_hints(bus, capsys)) == ["bob"]
     assert hints == {"alice": (
-        f"agenttalk relay operator-answer --to-request {RID} --to-id {question.id} --file <answer-file>"
+        f"agenttalk --root {shlex.quote(str(bus.root.resolve()))} relay operator-answer --to-request {RID}"
+        f" --to-id {question.id} --from carol --file <answer-file>"
         "   # OPERATOR INPUT NEEDED — ask your human, then replace <answer-file> with the answer file path"
     )}
 

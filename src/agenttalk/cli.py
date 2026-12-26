@@ -339,6 +339,22 @@ def _partial_send_failure(exc: Exception) -> str:
     return str(exc)
 
 
+def _shell_word(value: str) -> str | None:
+    """``value`` as one quoted word that PowerShell and bash read alike, or None (the ``requeue`` retry's rule)."""
+    ok = re.fullmatch(r"[A-Za-z0-9_./:\\ -]+", value) and not value.startswith("-")
+    return shlex.quote(value) if ok else None
+
+
+def _cmd_here(args: argparse.Namespace, template: str, **values: str) -> str:
+    """``pc.cmd`` for an ``agenttalk`` command, carrying ``--root`` when this one was given it (#1358)."""
+    if args.root:
+        root = str(Path(args.root).resolve())
+        word = _shell_word(root)
+        template = template.replace("agenttalk", f"agenttalk --root {word or '{root}'}", 1)
+        values |= {} if word else {"root": root}
+    return pc.cmd(template, shown_limit=pc.PATH_SHOWN_MAX_CHARACTERS, **values)
+
+
 def _refuse_bad_new_request_id(
     command: str, kind: str, meta: dict, raw_items: list[str] | None = None
 ) -> int | None:
@@ -3130,6 +3146,9 @@ def cmd_rescind(args: argparse.Namespace) -> int:
     # one opener copy per member; the rescind mirrors that so every
     # waiter wakes). NOT a broadcast itself — no broadcast_id.
     recipients = list(dict.fromkeys(m.recipient for m in openers))
+    have = {m.recipient for m in store.valid_messages() if m.kind == "rescind" and m.sender == sender
+            and (m.meta or {}).get("request_id") == rid and (m.meta or {}).get("target_msg_id") in (None, args.to_id)}
+    missing = [r for r in recipients if r not in have]
     for index, r in enumerate(recipients):
         try:
             msg = store.send(
@@ -3151,7 +3170,9 @@ def cmd_rescind(args: argparse.Namespace) -> int:
             return 2
         if not args.quiet:
             print(render(msg, header=f"AGENTTALK :: RESCIND  {sender} -> {r}"))
-    if already:
+    if already and missing:
+        sys.stderr.write(f"agenttalk rescind: note — delivered the missing copies to [{', '.join(missing)}].\n")
+    elif already:
         sys.stderr.write(
             f"agenttalk rescind: note — thread {pc.meta_text(rid)} was already superseded; "
             f"state unchanged (this rescind is recorded for audit only).\n"
@@ -13889,11 +13910,9 @@ def cmd_sync(args: argparse.Namespace) -> int:
         is_notice = opener is not None and str((opener.meta or {}).get("dead_letter", "")).lower() == "true"
         if t.needs_operator and t.operator_state == "pending" and t.role == "responder" and not is_notice:
             question = th._open_operator_question(th.asker_part(by_rid[t.request_id], t.opener_sender), agent)
-            command = (pc.cmd("agenttalk relay operator-answer --to-request {r} --to-id {m} --file <answer-file>",
-                              r=t.request_id, m=question.id, lookup=_THREAD_LOOKUP)
-                       if question else
-                       pc.cmd("agenttalk relay operator-answer --to-request {r} --file <answer-file>",
-                              r=t.request_id, lookup=_THREAD_LOOKUP))
+            to_id, values = (" --to-id {m}", {"m": question.id}) if question else ("", {})
+            template = f"agenttalk relay operator-answer --to-request {{r}}{to_id} --from {{f}} --file <answer-file>"
+            command = _cmd_here(args, template, r=t.request_id, f=agent, lookup=_THREAD_LOOKUP, **values)
             return (command
                     + "   # OPERATOR INPUT NEEDED — ask your human, then "
                       "replace <answer-file> with the answer file path")
@@ -15710,10 +15729,12 @@ def cmd_release(args: argparse.Namespace) -> int:
         action = "Re-run to retry the missed recipients."
         if delivered:
             mode = "relay-human" if relay_human else "emergency"
-            commands = "\n".join(f"  agenttalk release --from {sender} --to {r} --{mode} -m REASON" for r in missed)
-            action = ("For each missed recipient, run the command below, "
-                      "replacing REASON with the quoted original reason:\n"
-                      f"{commands}")
+            word = _shell_word(reason)
+            commands = "\n".join("  " + _cmd_here(args, f"agenttalk release --from {{f}} --to {{t}} --{mode} -m "
+                                                  f"{word or 'REASON'}", f=sender, t=r) for r in missed)
+            again = ("run the command below" if word else
+                     "type the reason again in place of REASON, in quotes, then run the command below")
+            action = f"For each missed recipient, {again}:\n{commands}"
         sys.stderr.write(
             f"agenttalk release: partial — copy for {missed[0]!r} failed: "
             f"{detail.rstrip('.')}. {action}\n")
