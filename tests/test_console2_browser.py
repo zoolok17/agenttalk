@@ -120,9 +120,8 @@ def run_browser_check(url: str, profile: Path, flags: list[str], *, browser: str
             attempt_profile, run, verify,
         )
         if attempt == 1 and result.returncode == NO_ANSWER_EXIT:
-            said = [line for line in result.stderr.splitlines() if line.startswith("console2 browser check: no start:")]
-            why = said[0] if said else "console2 browser check: the browser never answered a start-up step"
-            print(f"{why}; retrying once in a fresh profile (#944, #229)")
+            print("console2 browser check: the browser never answered a start-up step; "
+                  "retrying once in a fresh profile (#944)")
             if before_retry is not None:
                 before_retry()
             continue
@@ -273,9 +272,7 @@ def _run_node_check(command, profile: Path, run, verify):
                              f"folder {profile.name} stays in place, and its saved state is not read; "
                              + _what_the_check_said(result, problem, began))
     result.stdout = result.stdout.rstrip()[:-len(ENDED_LINE)]
-    if (result.returncode != NO_ANSWER_EXIT or "check: no start:" not in result.stderr  # #229: then it may have
-            or (profile / "Default" / "Preferences").exists()):  # saved nothing at all; a saved file is looked at
-        verify(profile)
+    verify(profile)
     return result
 
 
@@ -1159,18 +1156,6 @@ def test_a_browser_that_never_answered_is_retried_once_in_a_fresh_profile(tmp_pa
     out, calls = _check_with(NO_ANSWER_EXIT, [], tmp_path=tmp_path)
     assert out["problems"] == [] and len(calls) == 2 and calls[1][4].endswith("profile-retry")
     assert "never answered" in capsys.readouterr().out
-
-
-def test_a_browser_that_never_started_is_retried_and_the_output_says_why(tmp_path, capsys) -> None:  # #229
-    said = "console2 browser check: no start: the browser was killed before it was ready"
-    answers, verified = iter([(NO_ANSWER_EXIT, said), (0, "")]), []
-
-    def run(command, **kwargs):
-        code, errors = next(answers)
-        return subprocess.CompletedProcess(command, code, stdout='{"problems": []}\n' + ENDED_LINE, stderr=errors)
-
-    run_browser_check("http://x/v2", tmp_path / "profile", [], browser="browser", run=run, verify=verified.append)
-    assert said in capsys.readouterr().out and verified == [tmp_path / "profile-retry"]  # nothing saved: not read
 
 
 def test_page_text_that_contains_the_marker_does_not_earn_the_retry(tmp_path) -> None:
