@@ -779,6 +779,9 @@ def stuck_question_items(rows: list[dict]) -> list[dict]:
         asked = str(row.get("inbound_id"))
         # #1329: after a failed publishing no start clears the question; only a new one does.
         do = f"Put that right and start {ag} again, or {asker} withdraws the question."
+        if reason == "compliance breaker tripped":
+            reset = pc.cmd("agenttalk commit-gate --for {a} reset --from <lead> --reason <why>", a=ag)
+            do = f"First run {reset}; then {ag} gets the question."
         if reason.startswith("operation_infra exhaustion"):
             reset = pc.cmd("agenttalk commit-gate --for {a} reset --from <lead> --reason <why>", a=ag)
             do = (f"If {ag}'s compliance breaker is still tripped, first run {reset}. "

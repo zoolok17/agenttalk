@@ -3144,6 +3144,8 @@ def build_attention(desc: RootDescriptor,
                 "age_unknown": bool(it.get("age_unknown")),
                 "human_can_unblock_now": bool(it.get("human_can_unblock_now")),
             }
+            if src == _attention.SOURCE_STUCK_QUESTION and it.get("why_it_matters") == "compliance breaker tripped":
+                entry["detail"] = _operator_command_str(it.get("recommendation"))
             if src == _attention.SOURCE_PROCESS_TREE_HOLD and it.get("supervisor_state"):
                 # Context label only (design §1/§2) - never a reason to move,
                 # demote, or uncount this HOLD; see docs/DESIGN-attention-history.md.

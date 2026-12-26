@@ -728,7 +728,7 @@ def stuck_questions(ledger: dict, store) -> list[dict]:
             return store.cursor(agent)
         except UnicodeError:    # a damaged file is "not passed": its card shows, and no other card is lost
             return ""
-    return [{"agent": row["key"]["responder"], "request_id": row["key"]["correlation_id"],
+    rows = [{"agent": row["key"]["responder"], "request_id": row["key"]["correlation_id"],
              "requester": row["key"]["requester"],
              "reason": POSITION_UNSAVED if unsaved(row) else str(row.get("blocked_reason")),
              "inbound_id": row["key"]["inbound_id"],    # the question's own message: one per question, never changed
@@ -738,6 +738,16 @@ def stuck_questions(ledger: dict, store) -> list[dict]:
             and (unsaved(row)
                  or row.get("state") == "blocked" and not row.get("terminal_state"))
             and position(row["key"]["responder"]) < row["key"]["inbound_id"]]    # a run without the gate passes it
+    known = {(r["agent"], r["inbound_id"]) for r in rows}
+    for agent, breaker in ledger.get("breakers", {}).items():
+        if not isinstance(breaker, dict) or not breaker.get("tripped"):
+            continue
+        for msg in store.messages_for(agent, since_id=position(agent)):
+            if (msg.kind == "question" and not threads._needs_operator(msg)
+                    and (agent, msg.id) not in known):
+                rows.append({"agent": agent, "request_id": _correlation(msg.meta), "requester": msg.sender,
+                             "reason": "compliance breaker tripped", "inbound_id": msg.id})
+    return rows
 
 
 def read_stuck_questions(store) -> list[dict]:
