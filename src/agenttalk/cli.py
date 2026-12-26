@@ -11889,13 +11889,15 @@ def cmd_task(args: argparse.Namespace) -> int:
         not_started = _never_started(store, recipient)
         if not getattr(args, "force", False):
             if not_started:
-                # #1245: name both ways in full, so that following either one never meets a second refusal.
+                # #1245: name both ways in full, each with what to check before the same task is sent again.
                 sys.stderr.write(
                     f"agenttalk task: refusing — {recipient} has not started yet "
                     "(no heartbeat and no health record), so it is not known whether it runs "
                     f"agenttalk {floor} or later, which a task needs. Two ways on:\n"
-                    "  - if agenttalk runs this agent for you (agenttalk wrap): start it, wait until "
-                    "it is running, then send the same task again;\n"
+                    "  - if agenttalk runs this agent for you (agenttalk wrap): start it, then check with "
+                    f"`agenttalk status --json` that its health shows agenttalk_version {floor} or later, and send "
+                    "the same task again. No health record: look at the wrapper's log for why it could not write "
+                    "one. An older version: upgrade agenttalk there and restart the agent. Do not use --force for it;\n"
                     "  - if you start this agent by hand: check there with `agenttalk --version` that "
                     f"it shows {floor} or later, then send the same task again with --force "
                     "(it waits until the agent reads it).\n")

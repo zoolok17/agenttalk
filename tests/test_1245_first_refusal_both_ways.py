@@ -1,15 +1,17 @@
-"""#1245: a task to an agent that never ran is refused once, and that first refusal names both ways on in full.
+"""#1245: the first refusal of a task to an agent that never ran names both ways on in full, each with its check.
 
-Each test starts from an empty project and does only what the printed words say, for one of the two ways. The task
-is then delivered at once: nobody who follows the first refusal meets a second one.
+Each test starts from an empty project and does only what the printed words say, for one of the two ways, the checks
+included. The same task is sent again only once the check the words name has passed, and it is then delivered.
 """
 
+import json
 import re
 
 import pytest
 
 from agenttalk import cli
 from agenttalk.store import Store
+from agenttalk.wrapper import health as wrapper_health
 from agenttalk.wrapper.health import WrapperHealthWriter
 
 TASK = ("task", "--from", "lead", "--to", "alpha", "-m", "work", "--quiet")
@@ -41,12 +43,44 @@ def first_refusal(store, capsys):
     return wrapped, by_hand
 
 
-def test_an_agent_that_agenttalk_runs_is_started_then_the_same_task_goes_through(project, capsys):
+def advertised(store, capsys, check):
+    """Run the printed check and read alpha's version from its health record: (major, minor), or None for no record."""
+    code, out, _ = run(store, capsys, *check.split()[1:])
+    assert code == 0, out
+    agent = next(a for a in json.loads(out)["agents"] if a["name"] == "alpha")
+    version = (agent.get("health") or {}).get("agenttalk_version")
+    return tuple(int(part) for part in version.split(".")[:2]) if version else None
+
+
+def unsaved(self, agent, snapshot):
+    raise OSError("made-up full disk")
+
+
+@pytest.mark.parametrize("start", ["current", "older", "unsaved"])
+def test_an_agent_that_agenttalk_runs_is_checked_then_the_same_task_goes_through(project, capsys, monkeypatch, start):
     wrapped, _ = first_refusal(project, capsys)
-    assert wrapped.startswith("agenttalk runs this agent for you (agenttalk wrap): start it")
-    assert wrapped.endswith("then send the same task again;")
-    # Start it: what the wrapper writes when it starts running the agent.
+    assert wrapped.startswith("agenttalk runs this agent for you (agenttalk wrap): start it, then check with ")
+    (check,) = re.findall(r"`([^`]+)`", wrapped)
+    floor = tuple(int(part) for part in re.search(r"agenttalk_version (\d+)\.(\d+) or later", wrapped).groups())
+    assert "and send the same task again. No health record: look at the wrapper's log" in wrapped
+    assert wrapped.endswith(
+        "An older version: upgrade agenttalk there and restart the agent. Do not use --force for it;"
+    )
+    # Start it, as the wrapper does. An older agenttalk advertises its own version; a failed write saves no record
+    # (the wrapper's health write is best effort and does not stop the wrapper).
+    if start == "older":
+        monkeypatch.setattr(wrapper_health, "__version__", "0.87.0")
+    if start == "unsaved":
+        monkeypatch.setattr(Store, "write_health", unsaved)
     WrapperHealthWriter(project, "alpha", "claude", mode="wrapper-loop").idle()
+    seen = advertised(project, capsys, check)
+    if start != "current":
+        assert (seen is None) if start == "unsaved" else (seen < floor)
+        assert project.valid_messages() == []  # the check failed, so the words do not send the task again yet
+        monkeypatch.undo()  # upgraded, or the cause in the wrapper's log fixed; then the agent is restarted
+        WrapperHealthWriter(project, "alpha", "claude", mode="wrapper-loop").idle()
+        seen = advertised(project, capsys, check)
+    assert seen >= floor
     code, _, err = run(project, capsys, *TASK)
     assert code == 0 and "refusing" not in err, err
     assert [m.kind for m in project.valid_messages()] == ["task"]
