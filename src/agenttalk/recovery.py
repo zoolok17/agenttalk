@@ -252,6 +252,26 @@ def _unchecked(file: str | Path) -> BackupLinkRefused:
         "file. Close the programs that use it and run the backup again. Do not delete it.")
 
 
+def _unlisted(place: object) -> None:
+    """Stop the backup: ``place`` (a path, or the error of a listing) keeps a secret folder from being listed whole."""
+    raise _Vanished(str(place)) if isinstance(place, FileNotFoundError) else BackupLinkRefused(
+        f"Backup stopped; nothing was written. agenttalk cannot list {getattr(place, 'filename', place)}. Put a folder "
+        "there instead of a link, or allow reading it; then run the backup again. Do not delete any secret.")
+
+
+def _secret_names(root: Path):
+    """A left-out entry and each file in it. ``root`` itself may be a link; no folder link inside it is followed."""
+    if os.path.islink(root) or not os.path.isdir(root):
+        yield root
+    for folder, folders, files in os.walk(root, onerror=_unlisted) if os.path.isdir(root) else ():
+        for path in (Path(folder, name) for name in (*folders, *files)):
+            junction = getattr(os.lstat(path), "st_reparse_tag", 0) == _JUNCTION_TAG
+            if junction or (path.name in folders and path.is_symlink()):
+                _unlisted(path)
+            elif path.name in files:
+                yield path
+
+
 def _same_file(src: Path, name: Path, key: tuple) -> bool:
     before, other, after = _identity(name), _identity(src), _identity(name)
     if not before or not other:
@@ -401,11 +421,12 @@ def _clone_tree(store_dir: Path, staging: Path, *, use_hardlinks: bool) -> _Clon
     # when a left-out one has a second name or is a link into the store; else only those behind a link.
     # ``left``: the real path of each left-out name, so a link leading to one is left out without any file number.
     secrets, left, anywhere, inside = {}, set(), False, os.path.join(os.path.realpath(store_dir), "")
-    for path in (p for p in files if _is_codex_secret(p.relative_to(store_dir))):
-        for name in (path, *path.rglob("*")):  # a linked secret folder is listed as one entry; its files count
+    rels = [p.relative_to(store_dir) for p in files]
+    for parts in sorted({rel.parts[:3] for rel in rels if _is_codex_secret(rel)}):
+        for name in _secret_names(store_dir.joinpath(*parts)):  # the whole secret folder, also when it is a link
             left.add(os.path.realpath(name))
             if known := _identity(name):
-                behind = not links.isdisjoint((path, *path.parents))
+                behind = not links.isdisjoint((name, *name.parents))
                 if not known[0] and (known[1] != 1 or (behind and os.path.realpath(name).startswith(inside))):
                     raise _unchecked(name)
                 if known[0]:

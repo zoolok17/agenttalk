@@ -58,6 +58,10 @@ the file; do not delete it. On a drive that gives no file numbers, closing progr
 that gives them does. A **copy** is a file of its own and is not recognised. An older second name of a sign-in that was
 later replaced or removed (a hard link to the old file) is not recognised either and is copied. Every other file is
 still copied.
+A secret folder such as `.sandbox-secrets/` may itself be a link. Inside it, agenttalk follows no further link to a
+folder: the backup stops when it finds one (a Windows junction too), and when it finds a folder it may not read. It
+names the place (for a folder it may not read, sometimes only as the system's "Permission denied" line). Put the
+folder itself where the link is, or allow reading it, and run the backup again; do not delete any secret.
 **Other files can hold secrets too, so a backup stays private:** settings such as `config.toml`, the
 full conversations of agents with their own Codex folder, and copies of the `skills`, `plugins` and `rules` folders
 that are only linked there.
