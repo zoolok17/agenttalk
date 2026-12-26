@@ -33,6 +33,7 @@ from agenttalk import powershell_host as psh
 from agenttalk import printed_commands as pc
 from agenttalk import supervisor_lifecycle
 from agenttalk.store import (
+    _ID_RE,
     _SESSION_ID_RE,
     STORE_SCHEMA_CAPABILITIES,
     PublicationOrderDamage,
@@ -224,6 +225,7 @@ def run(project_root: Path | None = None) -> Report:
         if external_gate is not None:
             report.checks.append(external_gate)
         report.checks.append(_check_publication_order(store))
+        report.checks.append(_check_half_finished_sends(store))
         kn_check = _check_knowledge(store)
         if kn_check is not None:  # additive: absent unless a knowledge store exists
             report.checks.append(kn_check)
@@ -412,7 +414,8 @@ def _check_publication_order(store: Store) -> Check:
         return Check(name=name, status="warn",
                      details=f"{len(ids)} ordered message(s) not found: {', '.join(ids[:5])}{more}"
                      + ("; anchor absent" if anchor_missing else ""),
-                     fix="Check a backup; do not edit the order.",
+                     fix="Check a backup; do not edit the order. "
+                         "It may also be a send that never finished; doctor cannot tell which.",
                      data={"missing_count": len(ids), "missing_ids": ids})
     if anchor_missing:
         return Check(name=name, status="warn",
@@ -420,6 +423,50 @@ def _check_publication_order(store: Store) -> Check:
                              "(expected transiently after a crash; the next send re-anchors)",
                      fix="run any send to re-anchor, or investigate if this persists")
     return Check(name=name, status="ok", details="durable order and anchor present")
+
+
+_HALF_FINISHED_PAUSE = 1.0  # seconds between the two looks: a normal send's file lives far shorter (#1220)
+_PENDING_NAME_RE = re.compile(r"\A\.([^.]+)\.[0-9a-f]{32}\.pending\Z")  # exactly what Store.send writes
+
+
+def _half_finished_ids(folder: Path) -> dict[str, str]:
+    """The staged files in ``folder`` by name, each with its message id. Reads names only, never a payload."""
+    found = {}
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                match = _PENDING_NAME_RE.match(entry.name)
+                if match and _ID_RE.match(match.group(1)) and entry.is_file(follow_symlinks=False):
+                    found[entry.name] = match.group(1)
+    except FileNotFoundError:
+        pass  # no message folder yet: nothing is staged
+    return found
+
+
+def _check_half_finished_sends(store: Store) -> Check:
+    """#1220, #1233: staged message files seen at both of two looks. Read-only: no lock, no write, no clean-up.
+
+    Every send has such a file for a moment, so one look alone never warns. A file that stays may be a send that is
+    still running or one that stopped; doctor cannot tell which, and never says that an answer was lost."""
+    name = "half-finished sends"
+    try:
+        first = _half_finished_ids(store.messages_dir)
+        if first:
+            time.sleep(_HALF_FINISHED_PAUSE)
+            first = {n: i for n, i in _half_finished_ids(store.messages_dir).items() if n in first}
+    except OSError as exc:
+        return Check(name=name, status="warn",
+                     details=f"inspection incomplete ({type(exc).__name__}); no conclusion about half-finished sends",
+                     fix="Check that the message folder can be read, then run doctor again.", data={})
+    if not first:
+        return Check(name=name, status="ok", details="nothing half-finished")
+    ids = sorted(first.values())
+    more = f" and {len(ids) - 5} more (doctor --json lists all)" if len(ids) > 5 else ""
+    return Check(name=name, status="warn",
+                 details=f"{len(ids)} message file(s) stayed half-finished during this check: {', '.join(ids[:5])}"
+                         f"{more}; a send may still be running, or it may have stopped",
+                 fix="Before you send again, look at the message history: agenttalk threads --for <your name> --all",
+                 data={"half_finished_count": len(ids), "half_finished_ids": ids})
 
 
 @dataclass(frozen=True)
