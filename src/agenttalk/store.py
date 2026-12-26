@@ -1291,8 +1291,9 @@ CONTROL_KINDS = frozenset({"composing", "progress"})
 # imports store), so the constant lives here and threads re-exports it.
 OPENER_KINDS = frozenset({"review-request", "question", "proposal", "task"})
 
-# Kinds that never answer a question: a new request sent back leaves its asker waiting (#1165).
-NOT_ANSWER_KINDS = CONTROL_KINDS | OPENER_KINDS
+# Kinds that never answer a question: a new request sent back leaves its asker waiting (#1165),
+# and wake, release and end are lifecycle signals, not answers (#1168).
+NOT_ANSWER_KINDS = CONTROL_KINDS | OPENER_KINDS | frozenset({"wake", "release", "end"})
 
 # Reply-in-flight marker entries older than this are ignored by readers.
 # Deliberately equal to the wait loop's cumulative composing-extension cap
