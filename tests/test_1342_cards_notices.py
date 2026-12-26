@@ -315,10 +315,14 @@ def test_resolving_the_second_copy_closes_the_failing_question_before_it(tmp_pat
     assert _open_notices(store) == []
 
 
-# part 9: that closes only the "repeatedly FAILING" notice, never a config-blocked question with the same flags
+# part 9: that closes only the "repeatedly FAILING" notice, never a config-blocked question with the same flags;
+# part 11: whichever copy is resolved, while the hold exists; once it is gone, the older copy closes it as before
 
 
-def test_resolving_the_second_copy_leaves_a_config_blocked_question_open(tmp_path, capsys):
+@pytest.mark.parametrize(
+    "copy, hold, blocked", [("newer", True, "pending"), ("older", True, "pending"), ("older", False, "answered")]
+)
+def test_resolving_either_copy_leaves_a_config_blocked_question_open(tmp_path, capsys, copy, hold, blocked):
     from agenttalk import threads as th
 
     store = _team(tmp_path)
@@ -336,7 +340,10 @@ def test_resolving_the_second_copy_leaves_a_config_blocked_question_open(tmp_pat
         drive=_always(DriveOutcome(ok=False, failure_class=CLASS_POISON, summary="bad")),
         on_dead_letter=lambda info: notifier(info, disposed=True),
     )
-    (kept,) = [d["message_id"] for d in store.list_dead_letters("beta") if d["message_id"] != message.id]
+    (newer,) = [d["message_id"] for d in store.list_dead_letters("beta") if d["message_id"] != message.id]
+    kept = newer if copy == "newer" else message.id
+    if not hold:
+        store.clear_config_blocked_hold("beta")
 
     assert (
         _run(
@@ -356,7 +363,7 @@ def test_resolving_the_second_copy_leaves_a_config_blocked_question_open(tmp_pat
         for m in messages
         if m.meta.get("dead_letter") == "true" and m.meta.get("dl_disposed") == "false"
     }
-    assert states == {"dead-letter notice": "answered", "wrapper config-blocked": "pending"}, states
+    assert states == {"dead-letter notice": "answered", "wrapper config-blocked": blocked}, states
 
 
 # part 10: the refusal's command keeps the options the person gave
