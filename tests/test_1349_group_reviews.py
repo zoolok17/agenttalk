@@ -1,5 +1,7 @@
 """A group review has one live obligation per delivered reviewer."""
 
+import json
+
 import pytest
 
 from agenttalk import cli, lead_relay, threads, web
@@ -172,3 +174,23 @@ def test_needs_info_from_one_reviewer_leaves_the_sender_owing(tmp_path, capsys):
     line, row = sender_row()  # the answer hands the review back to Bob
     assert "OPEN-OUTBOUND" in line and "pending=[bob]" in line and "waiting-on-you" not in line, line
     assert (row["state"], row["next_owner"]) == ("open-outbound", ["bob"]) and "waiting_on_sender" not in row
+
+
+def test_pending_group_question_names_no_one_waiting_on_the_sender(tmp_path, capsys):
+    """An ordinary group question nobody has answered: the sender waits, no member waits on the sender."""
+    store = Store(tmp_path)
+    store.init(["alice", "bob", "carol"])
+
+    def run(*argv):
+        assert cli.main(["--root", str(tmp_path), *argv]) == 0
+        return capsys.readouterr().out
+
+    run("roster", "set-group", "crew", "bob,carol")
+    run("broadcast", "--from", "alice", "--to-group", "crew", "--kind", "question",
+        "--meta", "request_id=q-1349", "-m", "Which day?", "--quiet")
+    assert len(store.valid_messages()) == 2
+    line = next(x for x in run("threads", "--for", "alice").splitlines() if "q-1349" in x)
+    assert "OPEN-OUTBOUND" in line and "pending=[bob, carol]" in line and "waiting-on-you" not in line, line
+    (row,) = [t for t in json.loads(run("threads", "--for", "alice", "--json"))["threads"]
+              if t["request_id"] == "q-1349"]
+    assert row["state"] == "open-outbound" and row["pending"] == ["bob", "carol"] and "waiting_on_sender" not in row
