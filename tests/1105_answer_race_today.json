@@ -1,0 +1,4372 @@
+{
+ "review-result | answered_twice | after_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "review-result | answered_twice | after_own_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "review-result | answered_twice | before_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "review-result | answered_twice | before_lock": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "review-result | asked_again | after_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [
+   "agenttalk store: healed 1 orphan message(s) with no publication-order entry (cause undetermined: version skew or a writer that bypassed _reserve_message_publication_sequence) \u2014 upgrade/inspect all writers sharing this store; first=<id>"
+  ],
+  "new try": {
+   "result": "ValueError: work reference has ambiguous openers",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "review-result | asked_again | after_own_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [
+   "agenttalk store: healed 1 orphan message(s) with no publication-order entry (cause undetermined: version skew or a writer that bypassed _reserve_message_publication_sequence) \u2014 upgrade/inspect all writers sharing this store; first=<id>"
+  ],
+  "new try": {
+   "result": "ValueError: work reference has ambiguous openers",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "review-result | asked_again | before_first_read": {
+  "first": {
+   "result": "ValueError: work reference has ambiguous openers",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "ValueError: work reference has ambiguous openers",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "review-result | asked_again | before_lock": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [
+   "agenttalk store: healed 1 orphan message(s) with no publication-order entry (cause undetermined: version skew or a writer that bypassed _reserve_message_publication_sequence) \u2014 upgrade/inspect all writers sharing this store; first=<id>"
+  ],
+  "new try": {
+   "result": "ValueError: work reference has ambiguous openers",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "review-result | bystander_removed | after_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "review-result | bystander_removed | after_own_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "review-result | bystander_removed | before_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "review-result | bystander_removed | before_lock": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "review-result | lead_removed | after_first_read": {
+  "first": {
+   "result": "ValueError: recipient 'lead' not in registered bus principals ['alpha', 'beta', 'operator']",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "ValueError: recipient 'lead' not in registered bus principals ['alpha', 'beta', 'operator']",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "review-result | lead_removed | after_own_read": {
+  "first": {
+   "result": "ValueError: recipient 'lead' not in registered bus principals ['alpha', 'beta', 'operator']",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "ValueError: recipient 'lead' not in registered bus principals ['alpha', 'beta', 'operator']",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "review-result | lead_removed | before_first_read": {
+  "first": {
+   "result": "ValueError: recipient 'lead' not in registered bus principals ['alpha', 'beta', 'operator']",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "ValueError: recipient 'lead' not in registered bus principals ['alpha', 'beta', 'operator']",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "review-result | lead_removed | before_lock": {
+  "first": {
+   "result": "ValueError: recipient 'lead' not in registered bus principals ['alpha', 'beta', 'operator']",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "ValueError: recipient 'lead' not in registered bus principals ['alpha', 'beta', 'operator']",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "review-result | linked_note | after_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "review-result | linked_note | after_own_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "review-result | linked_note | before_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "review-result | linked_note | before_lock": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "review-result | listing_fails | after_first_read": {
+  "first": {
+   "result": "OSError: [Errno 5] the folder cannot be listed: '<tmp>/project/.agenttalk/messages'",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "OSError: [Errno 5] the folder cannot be listed: '<tmp>/project/.agenttalk/messages'",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "review-result | listing_fails | after_own_read": {
+  "first": {
+   "result": "OSError: [Errno 5] the folder cannot be listed: '<tmp>/project/.agenttalk/messages'",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "OSError: [Errno 5] the folder cannot be listed: '<tmp>/project/.agenttalk/messages'",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "review-result | listing_fails | before_first_read": {
+  "first": {
+   "result": "OSError: [Errno 5] the folder cannot be listed: '<tmp>/project/.agenttalk/messages'",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "OSError: [Errno 5] the folder cannot be listed: '<tmp>/project/.agenttalk/messages'",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "review-result | listing_fails | before_lock": {
+  "first": {
+   "result": "OSError: [Errno 5] the folder cannot be listed: '<tmp>/project/.agenttalk/messages'",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "OSError: [Errno 5] the folder cannot be listed: '<tmp>/project/.agenttalk/messages'",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "review-result | new_broken_file | after_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": [
+    "agenttalk: warning: answer was sent; inspect message files <id>.json. For damaged files, run agenttalk prune --invalid."
+   ]
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": [
+    "agenttalk: warning: answer was sent; inspect message files <id>.json. For damaged files, run agenttalk prune --invalid."
+   ]
+  }
+ },
+ "review-result | new_broken_file | after_own_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": [
+    "agenttalk: warning: answer was sent; inspect message files <id>.json. For damaged files, run agenttalk prune --invalid."
+   ]
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": [
+    "agenttalk: warning: answer was sent; inspect message files <id>.json. For damaged files, run agenttalk prune --invalid."
+   ]
+  }
+ },
+ "review-result | new_broken_file | before_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": [
+    "agenttalk: warning: answer was sent; inspect message files <id>.json. For damaged files, run agenttalk prune --invalid."
+   ]
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": [
+    "agenttalk: warning: answer was sent; inspect message files <id>.json. For damaged files, run agenttalk prune --invalid."
+   ]
+  }
+ },
+ "review-result | new_broken_file | before_lock": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": [
+    "agenttalk: warning: answer was sent; inspect message files <id>.json. For damaged files, run agenttalk prune --invalid."
+   ]
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": [
+    "agenttalk: warning: answer was sent; inspect message files <id>.json. For damaged files, run agenttalk prune --invalid."
+   ]
+  }
+ },
+ "review-result | new_note_unreadable | after_first_read": {
+  "first": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "review-result | new_note_unreadable | after_own_read": {
+  "first": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "review-result | new_note_unreadable | before_first_read": {
+  "first": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "review-result | new_note_unreadable | before_lock": {
+  "first": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "review-result | nothing | after_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "review-result | nothing | after_own_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "review-result | nothing | before_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "review-result | nothing | before_lock": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "review-result | old_note_unreadable | after_first_read": {
+  "first": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "review-result | old_note_unreadable | after_own_read": {
+  "first": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "review-result | old_note_unreadable | before_first_read": {
+  "first": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "review-result | old_note_unreadable | before_lock": {
+  "first": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "review-result | opener_deleted | after_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "status": "needs-info"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "review-result | opener_deleted | after_own_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "status": "needs-info"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "review-result | opener_deleted | before_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "status": "needs-info"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "status": "needs-info"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "review-result | opener_deleted | before_lock": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "status": "needs-info"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "review-result | opener_replaced_by_broken | after_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "status": "needs-info"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "review-result | opener_replaced_by_broken | after_own_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "status": "needs-info"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "review-result | opener_replaced_by_broken | before_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "status": "needs-info"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "status": "needs-info"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "review-result | opener_replaced_by_broken | before_lock": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "status": "needs-info"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "review-result | opener_unreadable | after_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "status": "needs-info"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "review-result | opener_unreadable | after_own_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "status": "needs-info"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "review-result | opener_unreadable | before_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "status": "needs-info"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "status": "needs-info"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "review-result | opener_unreadable | before_lock": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "status": "needs-info"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "review-result | sender_removed | after_first_read": {
+  "first": {
+   "result": "ValueError: sender 'alpha' not in registered bus principals ['beta', 'lead', 'operator']",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "ValueError: sender 'alpha' not in registered bus principals ['beta', 'lead', 'operator']",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "review-result | sender_removed | after_own_read": {
+  "first": {
+   "result": "ValueError: sender 'alpha' not in registered bus principals ['beta', 'lead', 'operator']",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "ValueError: sender 'alpha' not in registered bus principals ['beta', 'lead', 'operator']",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "review-result | sender_removed | before_first_read": {
+  "first": {
+   "result": "ValueError: sender 'alpha' not in registered bus principals ['beta', 'lead', 'operator']",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "ValueError: sender 'alpha' not in registered bus principals ['beta', 'lead', 'operator']",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "review-result | sender_removed | before_lock": {
+  "first": {
+   "result": "ValueError: sender 'alpha' not in registered bus principals ['beta', 'lead', 'operator']",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "ValueError: sender 'alpha' not in registered bus principals ['beta', 'lead', 'operator']",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "review-result | settings_broken | after_first_read": {
+  "first": {
+   "result": "JSONDecodeError: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "JSONDecodeError: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "review-result | settings_broken | after_own_read": {
+  "first": {
+   "result": "JSONDecodeError: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "JSONDecodeError: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "review-result | settings_broken | before_first_read": {
+  "first": {
+   "result": "JSONDecodeError: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "JSONDecodeError: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "review-result | settings_broken | before_lock": {
+  "first": {
+   "result": "JSONDecodeError: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "JSONDecodeError: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "review-result | signing_key_lost | after_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "review-result | signing_key_lost | after_own_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "review-result | signing_key_lost | before_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "review-result | signing_key_lost | before_lock": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "signed"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "review-result | signing_turned_on | after_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "signed"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "status": "needs-info"
+     },
+     "signed"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "review-result | signing_turned_on | after_own_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "signed"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "status": "needs-info"
+     },
+     "signed"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "review-result | signing_turned_on | before_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "status": "needs-info"
+     },
+     "signed"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "status": "needs-info"
+     },
+     "signed"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "review-result | signing_turned_on | before_lock": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "status": "needs-info"
+     },
+     "signed"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "review-result | withdrawal_unreadable | after_first_read": {
+  "first": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "review-result | withdrawal_unreadable | after_own_read": {
+  "first": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "review-result | withdrawal_unreadable | before_first_read": {
+  "first": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "review-result | withdrawal_unreadable | before_lock": {
+  "first": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "review-result | withdrawn | after_first_read": {
+  "first": {
+   "result": "RescindedResponseRefused: request rq-1 was rescinded by lead at \"<time>\"; nothing was published",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "RescindedResponseRefused: request rq-1 was rescinded by lead at \"<time>\"; nothing was published",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "review-result | withdrawn | after_own_read": {
+  "first": {
+   "result": "RescindedResponseRefused: request rq-1 was rescinded by lead at \"<time>\"; nothing was published",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "RescindedResponseRefused: request rq-1 was rescinded by lead at \"<time>\"; nothing was published",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "review-result | withdrawn | before_first_read": {
+  "first": {
+   "result": "RescindedResponseRefused: request rq-1 was rescinded by lead at \"<time>\"; nothing was published",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "RescindedResponseRefused: request rq-1 was rescinded by lead at \"<time>\"; nothing was published",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "review-result | withdrawn | before_lock": {
+  "first": {
+   "result": "RescindedResponseRefused: request rq-1 was rescinded by lead at \"<time>\"; nothing was published",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "RescindedResponseRefused: request rq-1 was rescinded by lead at \"<time>\"; nothing was published",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "review-result | work_tags_changed | after_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-b"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "review-result | work_tags_changed | after_own_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-b"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "review-result | work_tags_changed | before_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-b"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-b"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "review-result | work_tags_changed | before_lock": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "review-result",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "read",
+      "status": "needs-info",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-b"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "task-response | answered_twice | after_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "task-response | answered_twice | after_own_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "task-response | answered_twice | before_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "task-response | answered_twice | before_lock": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "task-response | asked_again | after_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [
+   "agenttalk store: healed 1 orphan message(s) with no publication-order entry (cause undetermined: version skew or a writer that bypassed _reserve_message_publication_sequence) \u2014 upgrade/inspect all writers sharing this store; first=<id>"
+  ],
+  "new try": {
+   "result": "ValueError: ambiguous tagged re-ask; send a new task with a fresh request id for the same work item",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "task-response | asked_again | after_own_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [
+   "agenttalk store: healed 1 orphan message(s) with no publication-order entry (cause undetermined: version skew or a writer that bypassed _reserve_message_publication_sequence) \u2014 upgrade/inspect all writers sharing this store; first=<id>"
+  ],
+  "new try": {
+   "result": "ValueError: ambiguous tagged re-ask; send a new task with a fresh request id for the same work item",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "task-response | asked_again | before_first_read": {
+  "first": {
+   "result": "ValueError: work reference has ambiguous openers",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "ValueError: work reference has ambiguous openers",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "task-response | asked_again | before_lock": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [
+   "agenttalk store: healed 1 orphan message(s) with no publication-order entry (cause undetermined: version skew or a writer that bypassed _reserve_message_publication_sequence) \u2014 upgrade/inspect all writers sharing this store; first=<id>"
+  ],
+  "new try": {
+   "result": "ValueError: ambiguous tagged re-ask; send a new task with a fresh request id for the same work item",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "task-response | bystander_removed | after_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "task-response | bystander_removed | after_own_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "task-response | bystander_removed | before_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "task-response | bystander_removed | before_lock": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "task-response | lead_removed | after_first_read": {
+  "first": {
+   "result": "ValueError: recipient 'lead' not in registered bus principals ['alpha', 'beta', 'operator']",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "ValueError: recipient 'lead' not in registered bus principals ['alpha', 'beta', 'operator']",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "task-response | lead_removed | after_own_read": {
+  "first": {
+   "result": "ValueError: recipient 'lead' not in registered bus principals ['alpha', 'beta', 'operator']",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "ValueError: recipient 'lead' not in registered bus principals ['alpha', 'beta', 'operator']",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "task-response | lead_removed | before_first_read": {
+  "first": {
+   "result": "ValueError: recipient 'lead' not in registered bus principals ['alpha', 'beta', 'operator']",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "ValueError: recipient 'lead' not in registered bus principals ['alpha', 'beta', 'operator']",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "task-response | lead_removed | before_lock": {
+  "first": {
+   "result": "ValueError: recipient 'lead' not in registered bus principals ['alpha', 'beta', 'operator']",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "ValueError: recipient 'lead' not in registered bus principals ['alpha', 'beta', 'operator']",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "task-response | linked_note | after_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "task-response | linked_note | after_own_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "task-response | linked_note | before_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "task-response | linked_note | before_lock": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "task-response | listing_fails | after_first_read": {
+  "first": {
+   "result": "OSError: [Errno 5] the folder cannot be listed: '<tmp>/project/.agenttalk/messages'",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "OSError: [Errno 5] the folder cannot be listed: '<tmp>/project/.agenttalk/messages'",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "task-response | listing_fails | after_own_read": {
+  "first": {
+   "result": "OSError: [Errno 5] the folder cannot be listed: '<tmp>/project/.agenttalk/messages'",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "OSError: [Errno 5] the folder cannot be listed: '<tmp>/project/.agenttalk/messages'",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "task-response | listing_fails | before_first_read": {
+  "first": {
+   "result": "OSError: [Errno 5] the folder cannot be listed: '<tmp>/project/.agenttalk/messages'",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "OSError: [Errno 5] the folder cannot be listed: '<tmp>/project/.agenttalk/messages'",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "task-response | listing_fails | before_lock": {
+  "first": {
+   "result": "OSError: [Errno 5] the folder cannot be listed: '<tmp>/project/.agenttalk/messages'",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "OSError: [Errno 5] the folder cannot be listed: '<tmp>/project/.agenttalk/messages'",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "task-response | new_broken_file | after_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": [
+    "agenttalk: warning: answer was sent; inspect message files <id>.json. For damaged files, run agenttalk prune --invalid."
+   ]
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": [
+    "agenttalk: warning: answer was sent; inspect message files <id>.json. For damaged files, run agenttalk prune --invalid."
+   ]
+  }
+ },
+ "task-response | new_broken_file | after_own_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": [
+    "agenttalk: warning: answer was sent; inspect message files <id>.json. For damaged files, run agenttalk prune --invalid."
+   ]
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": [
+    "agenttalk: warning: answer was sent; inspect message files <id>.json. For damaged files, run agenttalk prune --invalid."
+   ]
+  }
+ },
+ "task-response | new_broken_file | before_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": [
+    "agenttalk: warning: answer was sent; inspect message files <id>.json. For damaged files, run agenttalk prune --invalid."
+   ]
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": [
+    "agenttalk: warning: answer was sent; inspect message files <id>.json. For damaged files, run agenttalk prune --invalid."
+   ]
+  }
+ },
+ "task-response | new_broken_file | before_lock": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": [
+    "agenttalk: warning: answer was sent; inspect message files <id>.json. For damaged files, run agenttalk prune --invalid."
+   ]
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": [
+    "agenttalk: warning: answer was sent; inspect message files <id>.json. For damaged files, run agenttalk prune --invalid."
+   ]
+  }
+ },
+ "task-response | new_note_unreadable | after_first_read": {
+  "first": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "task-response | new_note_unreadable | after_own_read": {
+  "first": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "task-response | new_note_unreadable | before_first_read": {
+  "first": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "task-response | new_note_unreadable | before_lock": {
+  "first": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "task-response | nothing | after_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "task-response | nothing | after_own_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "task-response | nothing | before_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "task-response | nothing | before_lock": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "task-response | old_note_unreadable | after_first_read": {
+  "first": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "task-response | old_note_unreadable | after_own_read": {
+  "first": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "task-response | old_note_unreadable | before_first_read": {
+  "first": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "task-response | old_note_unreadable | before_lock": {
+  "first": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "task-response | opener_deleted | after_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "status": "done"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "task-response | opener_deleted | after_own_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "status": "done"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "task-response | opener_deleted | before_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "status": "done"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "status": "done"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "task-response | opener_deleted | before_lock": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "status": "done"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "task-response | opener_replaced_by_broken | after_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "status": "done"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "task-response | opener_replaced_by_broken | after_own_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "status": "done"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "task-response | opener_replaced_by_broken | before_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "status": "done"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "status": "done"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "task-response | opener_replaced_by_broken | before_lock": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "status": "done"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "task-response | opener_unreadable | after_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "status": "done"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "task-response | opener_unreadable | after_own_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "status": "done"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "task-response | opener_unreadable | before_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "status": "done"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "status": "done"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "task-response | opener_unreadable | before_lock": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "status": "done"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "task-response | sender_removed | after_first_read": {
+  "first": {
+   "result": "ValueError: sender 'alpha' not in registered bus principals ['beta', 'lead', 'operator']",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "ValueError: sender 'alpha' not in registered bus principals ['beta', 'lead', 'operator']",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "task-response | sender_removed | after_own_read": {
+  "first": {
+   "result": "ValueError: sender 'alpha' not in registered bus principals ['beta', 'lead', 'operator']",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "ValueError: sender 'alpha' not in registered bus principals ['beta', 'lead', 'operator']",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "task-response | sender_removed | before_first_read": {
+  "first": {
+   "result": "ValueError: sender 'alpha' not in registered bus principals ['beta', 'lead', 'operator']",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "ValueError: sender 'alpha' not in registered bus principals ['beta', 'lead', 'operator']",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "task-response | sender_removed | before_lock": {
+  "first": {
+   "result": "ValueError: sender 'alpha' not in registered bus principals ['beta', 'lead', 'operator']",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "ValueError: sender 'alpha' not in registered bus principals ['beta', 'lead', 'operator']",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "task-response | settings_broken | after_first_read": {
+  "first": {
+   "result": "JSONDecodeError: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "JSONDecodeError: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "task-response | settings_broken | after_own_read": {
+  "first": {
+   "result": "JSONDecodeError: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "JSONDecodeError: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "task-response | settings_broken | before_first_read": {
+  "first": {
+   "result": "JSONDecodeError: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "JSONDecodeError: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "task-response | settings_broken | before_lock": {
+  "first": {
+   "result": "JSONDecodeError: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "JSONDecodeError: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "task-response | signing_key_lost | after_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "task-response | signing_key_lost | after_own_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "task-response | signing_key_lost | before_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "task-response | signing_key_lost | before_lock": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "signed"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "task-response | signing_turned_on | after_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "signed"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "status": "done"
+     },
+     "signed"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "task-response | signing_turned_on | after_own_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "signed"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "status": "done"
+     },
+     "signed"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "task-response | signing_turned_on | before_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "status": "done"
+     },
+     "signed"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "status": "done"
+     },
+     "signed"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "task-response | signing_turned_on | before_lock": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "status": "done"
+     },
+     "signed"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "task-response | withdrawal_unreadable | after_first_read": {
+  "first": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "task-response | withdrawal_unreadable | after_own_read": {
+  "first": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "task-response | withdrawal_unreadable | before_first_read": {
+  "first": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "task-response | withdrawal_unreadable | before_lock": {
+  "first": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "PreparedMessageRefused: Cannot check cancellation history because these files in .agenttalk/messages could not be read: <id>.json; nothing was published. Make them readable again (close the program that holds them, or correct their permissions), then try again: once they can be read, the same command works, unless the request was cancelled. Only if you are sure a file is not a real message, move it out of the messages folder and try again; if you are not sure, ask the sender whether the request was cancelled.",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "task-response | withdrawn | after_first_read": {
+  "first": {
+   "result": "RescindedResponseRefused: request rq-1 was rescinded by lead at \"<time>\"; nothing was published",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "RescindedResponseRefused: request rq-1 was rescinded by lead at \"<time>\"; nothing was published",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "task-response | withdrawn | after_own_read": {
+  "first": {
+   "result": "RescindedResponseRefused: request rq-1 was rescinded by lead at \"<time>\"; nothing was published",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "RescindedResponseRefused: request rq-1 was rescinded by lead at \"<time>\"; nothing was published",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "task-response | withdrawn | before_first_read": {
+  "first": {
+   "result": "RescindedResponseRefused: request rq-1 was rescinded by lead at \"<time>\"; nothing was published",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "RescindedResponseRefused: request rq-1 was rescinded by lead at \"<time>\"; nothing was published",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "task-response | withdrawn | before_lock": {
+  "first": {
+   "result": "RescindedResponseRefused: request rq-1 was rescinded by lead at \"<time>\"; nothing was published",
+   "stored": [],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "RescindedResponseRefused: request rq-1 was rescinded by lead at \"<time>\"; nothing was published",
+   "stored": [],
+   "warnings": []
+  }
+ },
+ "task-response | work_tags_changed | after_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-b"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "task-response | work_tags_changed | after_own_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-b"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "task-response | work_tags_changed | before_first_read": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-b"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-b"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ },
+ "task-response | work_tags_changed | before_lock": {
+  "first": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-a"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  },
+  "log": [],
+  "new try": {
+   "result": "sent",
+   "stored": [
+    [
+     "task-response",
+     "answer",
+     {
+      "request_id": "rq-1",
+      "stage": "build",
+      "status": "done",
+      "verdict_issue": "verdict missing",
+      "work_item": "item-b"
+     },
+     "unsigned"
+    ]
+   ],
+   "warnings": []
+  }
+ }
+}
