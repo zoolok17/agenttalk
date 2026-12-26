@@ -2973,7 +2973,7 @@ def _pip_audit_findings(data: dict[str, Any]) -> list[dict[str, Any]]:
                         f"{name} {version} has {vid}",
                     )
                 )
-    for vuln in data.get("vulnerabilities", []):
+    for vuln in data.get("vulnerabilities") or []:
         if isinstance(vuln, dict):
             vid = str(vuln.get("id") or vuln.get("vulnerability_id") or "vulnerability")
             out.append(_finding("pip-audit", vid, "deps", "high", None, None, f"known vulnerability {vid}"))

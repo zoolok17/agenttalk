@@ -111,18 +111,22 @@ def test_pip_audit_old_list_names_skipped_packages(monkeypatch, tmp_path):
     assert record["status"].startswith("error-") and "lib" in record["report_reason"] and SECRET not in raw
 
 
-def test_bad_pip_audit_does_not_hide_later_tool_findings(monkeypatch, tmp_path):
+@pytest.mark.parametrize(("pip_report", "status"), [
+    ({"dependencies": [{"name": "lib", "vulns": None}]}, "error-"),
+    ({"dependencies": [{"name": "lib", "vulns": [{"id": "PY-1"}]}], "vulnerabilities": None}, "fail-blocking"),
+])
+def test_bad_pip_audit_does_not_hide_later_tool_findings(monkeypatch, tmp_path, pip_report, status):
     manifest = a.load_manifest(tmp_path)
     plan = a.build_plan(tmp_path, "change", manifest, a.detect_project(tmp_path, manifest),
                         a.load_baseline(tmp_path), {})
     plan.tools = [{"tool_id": "pip-audit", "dimension": "deps", "command": ["pip-audit"]},
                   {"tool_id": "gitleaks", "dimension": "secrets", "command": ["gitleaks"]}]
-    reports = {"pip-audit": {"dependencies": [{"name": "lib", "vulns": None}]},
+    reports = {"pip-audit": pip_report,
                "gitleaks": [{"RuleID": "leak", "File": "app.py", "StartLine": 1}]}
     monkeypatch.setattr(a.subprocess, "run", lambda command, **kwargs: subprocess.CompletedProcess(
         command, 1, stdout=json.dumps(reports[command[0]]), stderr=""))
     result = a.run_plan(plan)
-    assert any(run["tool_id"] == "pip-audit" and run["status"].startswith("error-") for run in result.tools_run)
+    assert any(run["tool_id"] == "pip-audit" and run["status"].startswith(status) for run in result.tools_run)
     assert any(finding["tool_id"] == "gitleaks" for finding in result.findings)
 
 
