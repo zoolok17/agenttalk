@@ -9643,7 +9643,9 @@ class Store:
                 except OSError as e:
                     if not invalid:
                         why = ("may be in use by another program" if getattr(e, "winerror", None) in (32, 33)
-                               else f"could not be read: {pc.line(str(e))}")
+                               else "could not be read (access denied: another program may hold it open, "
+                                    "or agenttalk may not have the right to read it)" if isinstance(e, PermissionError)
+                               else f"could not be read: {pc.line(e.strerror or type(e).__name__)}")
                         sys.stderr.write(f"agenttalk supervise: request file {pc.line(str(p))} {why}; "
                                          "agenttalk will try again on its next pass.\n")
                         unreadable.append(p.name)

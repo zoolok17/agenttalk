@@ -59,7 +59,9 @@ def test_real_handle_during_intent_scan(tmp_path, capsys, mode, share):
     moved = [p for p in sink.glob("*.json") if not p.name.endswith(".meta.json")]
     assert result["quarantined"] == 0 and exists_while_held and not moved
     if mode != "read":
-        assert str(path) in error and ("Permission denied" in error or "may be in use" in error)
+        assert error == (f"agenttalk supervise: request file {path} could not be read (access denied: "
+                         "another program may hold it open, or agenttalk may not have the right to read it); "
+                         "agenttalk will try again on its next pass.\n")
         assert "damaged" not in error and "delete" not in error
         assert str(path) in error
     else:
@@ -137,7 +139,9 @@ def test_read_shared_claim_is_skipped_while_other_work_continues(tmp_path, capsy
         result = intents.drain_intents(store, pid=123)
         error = capsys.readouterr().err
         assert result["examined"] == 2 and result["skipped"] == 1 and result["applied"] == 1
-        assert str(path) in error and ("Permission denied" in error or "may be in use" in error)
+        assert error == (f"agenttalk supervise: request file {path} could not be accessed (access denied: "
+                         "another program may hold it open, or agenttalk may not have the right to access it); "
+                         "agenttalk will try again on its next pass.\n")
         assert store.read_intent(first["intent_id"])["state"] == "queued"
         assert [m.body for m in store.messages_for("worker")] == ["second"]
         assert not list((store.control_audit_dir / "intents-invalid").glob("*.json"))
