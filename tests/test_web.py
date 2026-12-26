@@ -10733,6 +10733,8 @@ assert(String(findByClass(topbar, 'tc-health-pill').className).includes('is-idle
 hooks.setAttention({ root: 'project-demo-id', count: 1, items: [], _receivedAt: mono });
 hooks.renderChrome();
 assert(String(findByClass(topbar, 'tc-health-pill').className).includes('is-danger'), 'human attention stays urgent');
+assert(findByClass(topbar, 'tc-health-pill').attributes.title.includes('last known status'),
+  'urgent young data should say last known status');
 hooks.setAttention({ root: 'project-demo-id', count: 0, items: [], _receivedAt: mono });
 
 // Any error keeps the data, whatever it says; the error text is shown, not interpreted.
@@ -10748,7 +10750,12 @@ banner = findByClass(freshbar, 'tc-fresh-banner');
 assert(r.page.includes('doing what'), `old kept data must stay on screen: ${r.page}`);
 assert(String(banner.className).includes('is-warn') && /out of date/.test(collectText(banner)),
   `old kept data must warn: ${collectText(banner)}`);
+assert(/out of date, showing data from 14:52:11 UTC/.test(collectText(banner)), 'old data needs a pause');
 assert(!r.bar.includes('Healthy'), `old kept data looks all-clear: ${r.bar}`);
+hooks.setAttention({ root: 'project-demo-id', count: 1, items: [], _receivedAt: mono });
+hooks.renderChrome();
+assert(findByClass(topbar, 'tc-health-pill').attributes.title.includes('status unavailable'),
+  'urgent old data should say status unavailable');
 
 // A good answer again clears the banner.
 mono += 1000;
@@ -10877,6 +10884,7 @@ for (const [view, editing] of [['lead-chat', false], ['overview', true]]) {
   mono += 45000;   // the state feed ages out (the verdict is re-drawn) but the kept data is not yet a minute old
   hooks.clockTick();
   assert(!String(findByClass(freshbar, 'tc-fresh-banner').className).includes('is-warn'), `${where}: warned too early`);
+  assert(collectText(topbar).includes('Reconnecting'), `${where}: stale feed should say reconnecting`);
   assert(!collectText(topbar).includes('Status unavailable'), `${where}: label warned too early`);
   mono += 16000;   // now only the clock can notice: no chrome re-draw is due
   hooks.clockTick();
