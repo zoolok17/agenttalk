@@ -4755,7 +4755,27 @@ class Store:
             meta["roster_revision"] = roster_revision
             meta["authorized_liaisons"] = sorted(authorized)
         from agenttalk import work_tags
-        meta = work_tags.normalize(self, sender, recipient, kind, meta)
+
+        def read_before_lock():  # the file dates first, then the read: the lock rechecks against these
+            prelock_names = (
+                {path.stem for path in self.messages_dir.iterdir() if path.suffix == ".json"}
+                if self.messages_dir.exists() else set()
+            )
+            prelock_fingerprints = self._message_file_fingerprints()
+            try:
+                prelock = self.valid_messages()
+                if _on_history is not None:
+                    _on_history(prelock)
+            except Exception:
+                if _on_history is None:
+                    raise
+                prelock = self.valid_messages()  # a failed read costs the caller its advice, not yet the send
+            prelock_names.intersection_update(getattr(prelock, "read_names", prelock_names))
+            return prelock_names, prelock_fingerprints, prelock
+
+        # #1105: an answer reads once, before the work-tag check; a new request still reads after its epoch stamp
+        early = read_before_lock() if kind in work_tags.REPLIES and not _validate_only else None
+        meta = work_tags.normalize(self, sender, recipient, kind, meta, history=early[2] if early else None)
         if kind in work_tags.OPENERS:
             if _dispatch_vendors is None:
                 vendors = work_tags.vendor_snapshot(cfg, [recipient])
@@ -4783,20 +4803,7 @@ class Store:
         if kind in OPENER_KINDS and "epoch_at_send" not in meta:
             meta["epoch_at_send"] = self.current_epoch()
         if not _validate_only:
-            prelock_names = (
-                {path.stem for path in self.messages_dir.iterdir() if path.suffix == ".json"}
-                if self.messages_dir.exists() else set()
-            )
-            prelock_fingerprints = self._message_file_fingerprints()
-            try:
-                prelock = self.valid_messages()
-                if _on_history is not None:
-                    _on_history(prelock)
-            except Exception:
-                if _on_history is None:
-                    raise
-                prelock = self.valid_messages()  # a failed read costs the caller its advice, not yet the send
-            prelock_names.intersection_update(getattr(prelock, "read_names", prelock_names))
+            prelock_names, prelock_fingerprints, prelock = early or read_before_lock()
         def published() -> set[str]:
             found = os.listdir(self.messages_dir) if kind in OPENER_KINDS and self.messages_dir.exists() else ()
             return {name for name in found if name.endswith(".json")}

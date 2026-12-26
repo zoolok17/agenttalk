@@ -200,7 +200,7 @@ def test_two_prepared_copies_cannot_publish_to_same_recipient(dispatch, monkeypa
     normalize = work_tags.normalize
     fired = False
 
-    def race(bus, sender, recipient, kind, meta):
+    def race(bus, sender, recipient, kind, meta, **_):
         nonlocal fired
         prepared = normalize(bus, sender, recipient, kind, meta)
         if recipient == "beta" and not fired:
@@ -239,7 +239,7 @@ def test_competing_replacement_cannot_win_after_preparation(dispatch, monkeypatc
     normalize = work_tags.normalize
     fired = False
 
-    def race(bus, sender, recipient, kind, candidate):
+    def race(bus, sender, recipient, kind, candidate, **_):
         nonlocal fired
         prepared = normalize(bus, sender, recipient, kind, candidate)
         if candidate.get("request_id") == "loser" and not fired:

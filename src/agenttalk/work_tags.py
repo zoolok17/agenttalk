@@ -371,7 +371,7 @@ def verdict_hint(stage, raw):
     )
 
 
-def normalize(store, sender, recipient, kind, meta):
+def normalize(store, sender, recipient, kind, meta, *, history=None):
     reject_vendor_override(meta)
     result = validate_field_formats(meta, kind=kind)
     if "supersedes" in result and kind != "rescind":
@@ -386,7 +386,7 @@ def normalize(store, sender, recipient, kind, meta):
         _external_opener(store, sender, kind, result)
     if kind not in REPLIES:
         return result
-    messages = store.valid_messages()
+    messages = store.valid_messages() if history is None else history
     anchor = next((m for m in messages if m.id == result.get("in_reply_to")), None)
     rid = answer_request(result, anchor)
     candidates = [m for m in messages if m.kind in OPENERS and m.meta.get("request_id") == rid]

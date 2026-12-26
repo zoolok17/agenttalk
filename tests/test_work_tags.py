@@ -239,7 +239,7 @@ def test_competing_replacement_rechecked_at_publication(bus, monkeypatch):
     from agenttalk import work_tags
     task(bus)
     normalize = work_tags.normalize
-    def race(store, sender, recipient, kind, meta):
+    def race(store, sender, recipient, kind, meta, **_):
         result = normalize(store, sender, recipient, kind, meta)
         if meta.get("request_id") == "tk-loser":
             task(bus, request_id="tk-winner", supersedes="tk-original")
