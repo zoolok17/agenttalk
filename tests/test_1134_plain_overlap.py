@@ -108,7 +108,9 @@ def test_registration_failure_refuses_before_child_or_draft(tmp_path, monkeypatc
     assert not journey.live.exists()
     turns = journey.proof.with_suffix(".turns")
     assert len(list(turns.glob("*.json"))) == (1 if failure.startswith("flag") else 0)
-    assert "access" in capsys.readouterr().err.lower()
+    err = capsys.readouterr().err
+    assert "access" in err.lower()
+    assert str(turns) in err  # the folder it could not write
 
 
 def test_plain_wrap_does_not_prove_its_draft(tmp_path, monkeypatch):

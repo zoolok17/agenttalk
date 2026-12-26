@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import stat
 from pathlib import Path
 
@@ -257,6 +258,30 @@ def test_doctor_names_the_file_it_checked(tmp_path, monkeypatch, capsys, kind) -
     if kind != "default":
         assert ".claude/settings.json" not in check["details"].replace("\\", "/")
         assert "--settings-file" in check["fix"]
+
+
+@pytest.mark.parametrize(
+    "named",
+    [LOCAL, Path("my settings") / "seat one.json", Path("o'brien") / "seat.json"],
+    ids=["folder", "space", "apostrophe"],
+)
+def test_the_fix_doctor_prints_for_a_named_file_can_be_pasted(tmp_path, monkeypatch, capsys, named) -> None:
+    # On Windows str(named) holds backslashes, which the fix used to show as a placeholder.
+    root = tmp_path / "project"
+    _stale_liaison(root)
+    monkeypatch.chdir(root)
+
+    fix = _doctor_hook_check(root, capsys, "--settings-file", str(named))["fix"]
+
+    if "'" in str(named):  # cannot be quoted for both PowerShell and bash
+        assert "--settings-file <p>  (not a ready command: <p> is " in fix
+        return
+    assert "not a ready command" not in fix, fix
+    command = fix.split("`")[1]
+    words = shlex.split(command)  # reads the single-quoted word as bash and PowerShell do
+    assert words[:2] == ["agenttalk", "supervise"] and words[-1] == str(named), command
+    assert cli.main(["--root", str(root), *words[1:]]) == 0
+    assert (root / named).exists()
 
 
 @pytest.mark.parametrize("kind", ["local", "named"])

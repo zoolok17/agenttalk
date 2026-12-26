@@ -2122,7 +2122,10 @@ def _interactive_hook_warning(
     def install_command(token: str) -> str:
         template = "agenttalk supervise --install-activity-hook --interactive-for {" + token + "}"
         if custom_settings:
-            return pc.cmd(template + " --settings-file {p}", **{token: target, "p": str(settings_file)},
+            from agenttalk.cli import _shell_word  # the one rule for a quoted word; cli imports this module
+            word = _shell_word(str(settings_file))
+            values = {token: target} | ({} if word else {"p": str(settings_file)})
+            return pc.cmd(template + f" --settings-file {word or '{p}'}", **values,
                           shown_limit=pc.PATH_SHOWN_MAX_CHARACTERS,
                           source="is in the selected settings path or the roster")
         return pc.cmd(template, **{token: target})

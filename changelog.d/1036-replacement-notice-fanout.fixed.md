@@ -6,6 +6,7 @@
   reminder. The sentence now gives the whole command to cancel the old request, `agenttalk --root '<project folder>'
   rescind --from <requester> --to-request <old>`. It names the project folder and the seat that sent the old request,
   the only seat that may cancel it, also when the lead sent the replacement. Copied as printed into bash or PowerShell,
-  it runs from any folder. A project folder whose name holds characters that cannot be quoted safely is shown as
-  `<root>` with a note, and you fill it in yourself. In `threads`, a reminder can now appear for a seat that has no
+  it runs from any folder. A project folder name with an apostrophe, parentheses, `&`
+  or `$` is shown as `<root>` with a note. The name in that note is encoded (`\u005c` stands for `\`), so type your
+  own folder path. In `threads`, a reminder can now appear for a seat that has no
   line of its own for the old request. Exit codes, JSON output and stored messages do not change.
