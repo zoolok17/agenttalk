@@ -6613,7 +6613,7 @@ def _lane_unknown(detail: str) -> str:
 def _lane_kept_text(reason: str) -> str:
     """A cleanup reason as printed to the person: always says that the worktree was not removed."""
     reason = reason.strip().rstrip(".")
-    return reason if "was not removed" in reason else f"{reason}; the worktree was not removed"
+    return reason if "was not removed" in reason else f"{reason}. The worktree was not removed"
 
 
 def _lane_path_present(path: Path) -> bool:
@@ -7092,8 +7092,9 @@ def _lane_branch_delete_safe(root, lane_id: str, target: str) -> tuple[bool, str
 def _lane_publication_hold(lane: dict) -> str | None:
     if not lane_mod.publication_pending(lane):
         return None
-    return ("the lane's delivery is unfinished or its publication marker is damaged; inspect `lane status --json`; "
-            "after recovery, deliver or abandon the active lane before cleanup")
+    return ("the lane's delivery is unfinished or its publication marker is damaged; Run `lane status`, then "
+            "`lane recover --id <lane> --reason <why>`, then `lane deliver` or `lane abandon`. "
+            "If `recover` refuses, run `lane deliver`.")
 
 
 def _lane_branch_gc_allowed(lane: dict | None) -> tuple[bool, str]:

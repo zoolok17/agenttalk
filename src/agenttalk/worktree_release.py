@@ -704,7 +704,8 @@ def _activity(cfg: janitor.JanitorConfig, target: Path) -> dict | None:
             if _names_checkout(row, target, cfg.repo, lane_id=lane_id, source=source, lane=True):
                 reason = ("a lane with unfinished or damaged delivery" if lanes.publication_pending(row)
                           else "an active lane")
-                raise Refused(f"{reason} names this checkout ({source})")
+                advice = "; run `lane status`" if lanes.publication_pending(row) else ""
+                raise Refused(f"{reason} names this checkout ({source}){advice}")
     # Retained launch records are conservative blockers even if their process
     # appears stopped: a configured supervisor may restart it at the next tick.
     if _names_checkout(_read_record(cfg, state / "supervisor-state.json"), target, cfg.repo, lane_id=None,
