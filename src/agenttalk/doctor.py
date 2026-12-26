@@ -187,7 +187,7 @@ def run(project_root: Path | None = None, *, settings_file: Path | None = None) 
     # overlap, #19), so running these would just re-raise the same
     # ValueError and crash `doctor` instead of returning a report. The init
     # error IS the registry-hygiene finding for that case.
-    if store.initialized() and init_check.status != "error":
+    if init_check.status != "error" and store.initialized():
         report.checks.append(_check_operator_facing(store, settings_file=settings_file))
         esc_target = _check_escalation_target(store)
         if esc_target is not None:  # additive: absent for solo/healthy rosters
@@ -2524,7 +2524,11 @@ def _check_deadman_config_source(store: Store) -> Check | None:
 
 
 def _check_init(store: Store) -> Check:
-    if not store.initialized():
+    try:
+        initialized = store._init_config_exists()
+    except OSError as exc:
+        return Check(name="store.initialized", status="error", details=str(exc), fix="check rights first")
+    if not initialized:
         # `agenttalk init` refuses to start a team folder inside another one (two teams at different depths talk
         # past each other), so the init advice below would be refused there: name the folder above instead.
         above = find_stores_upward(store.root.parent)
@@ -2557,12 +2561,7 @@ def _check_init(store: Store) -> Check:
             state = "bare"  # a .agenttalk folder with no config.json
             try:
                 parent = Store(above[0])
-                try:
-                    parent.config_path.stat()
-                except (FileNotFoundError, NotADirectoryError):
-                    has_config = False
-                else:
-                    has_config = True
+                has_config = parent._init_config_exists()
             except OSError:  # the reason is not repeated: it is the system's wording, and may carry a path
                 state = "not examined"
             else:
@@ -2628,7 +2627,9 @@ def _check_init(store: Store) -> Check:
         )
     try:
         cfg = store.load_config()
-    except (ValueError, OSError) as e:
+    except OSError as e:
+        return Check(name="store.initialized", status="error", details=str(e), fix="check rights first")
+    except ValueError as e:
         return Check(
             name="store.initialized",
             status="error",
