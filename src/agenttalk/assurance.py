@@ -3303,6 +3303,14 @@ def _derive_attestation(result: ScanResult) -> dict[str, Any]:
         {"security", "deps", "secrets", "supply_chain"},
         ("security", "deps", "secrets"),
     )
+    incomplete = [run for run in result.tools_run if run["tool_id"] in SECURITY_TOOLS
+                  and run["status"] not in EXECUTED_STATUSES]
+    if incomplete:
+        secure = "unknown"
+        reasons.extend(f"SECURE: {run['tool_id']} did not check everything" for run in incomplete)
+        if (has_blocking({"security", "deps", "secrets", "supply_chain"})
+                and "SECURE: blocking finding present" not in reasons):
+            reasons.append("SECURE: blocking finding present")
     if "rust" in _stack_ids(result.detection) and secure == "good":
         secure = "unknown"
         reasons.append("SECURE: Rust detected; clippy/basic checks alone are not Rust SAST evidence")
@@ -3320,6 +3328,9 @@ def _scan_notes(artifact: dict[str, Any]) -> list[str]:
     missed = [r if (t := i["tool_id"]) in (r := str(i.get("reason"))) else f"{t} ({r})" for i in tools["skipped"]]
     for run in tools.get("run", []):
         if not run["status"].startswith(("error-", "timeout-", "skipped-")):
+            continue
+        if run["tool_id"] == "js_ts-basic" and run["status"] == "skipped-not-applicable":
+            missed.append("agenttalk has no JavaScript or TypeScript check of its own yet")
             continue
         if run.get("report_reason"):
             detail = " " + run["report_reason"]

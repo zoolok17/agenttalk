@@ -9,6 +9,63 @@ from agenttalk import assurance as a
 
 
 SECRET = "invented-password-for-test-1356"
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [("pass", "good"), ("fail-advisory", "good"), ("fail-blocking", "unknown"),
+     ("error-optional-tool", "unknown"), ("error-required-tool", "unknown"),
+     ("timeout-optional", "unknown"), ("timeout-required", "unknown")],
+)
+def test_secure_requires_each_started_security_tool_to_finish(tmp_path, status, expected):
+    runs = [{"tool_id": tool, "dimension": dim, "status": "pass", "required": False}
+            for tool, dim in [("bandit", "security"), ("gitleaks", "secrets"), ("osv-scanner", "deps")]]
+    runs.append({"tool_id": "pip-audit", "dimension": "deps", "status": status,
+                 "required": status in {"error-required-tool", "timeout-required"}})
+    findings = ([{"tool_id": "pip-audit", "dimension": "deps", "blocking": True}]
+                if status == "fail-blocking" else [])
+    result = a.ScanResult(root=tmp_path, profile="quick", manifest={}, baseline={}, detection={}, provenance={},
+                          tools_considered=[], tools_run=runs, tools_skipped=[], required_missing=[],
+                          findings=findings, residual_risk=[], runner_errors=[], run_id="test")
+    attestation = a._derive_attestation(result)
+    assert attestation["SECURE"] == expected
+    if status.startswith(("error-", "timeout-")):
+        assert any("SECURE: pip-audit did not check everything" in r for r in attestation["reasons"])
+    if findings:
+        assert "SECURE: blocking finding present" in attestation["reasons"]
+
+
+def test_secure_keeps_both_blocking_and_incomplete_reasons(tmp_path):
+    result = a.ScanResult(root=tmp_path, profile="quick", manifest={}, baseline={}, detection={}, provenance={},
+                          tools_considered=[], tools_run=[{"tool_id": "pip-audit", "dimension": "deps",
+                          "status": "error-optional-tool", "required": False}], tools_skipped=[],
+                          required_missing=[], findings=[{"tool_id": "pip-audit", "dimension": "deps",
+                          "blocking": True}], residual_risk=[], runner_errors=[], run_id="test")
+    attestation = a._derive_attestation(result)
+    assert attestation["SECURE"] == "unknown"
+    assert "SECURE: blocking finding present" in attestation["reasons"]
+    assert "SECURE: pip-audit did not check everything" in attestation["reasons"]
+
+
+def test_javascript_placeholder_is_not_reported_as_error():
+    artifact = {"findings": [], "tools": {"run": [{"tool_id": "js_ts-basic", "status": "skipped-not-applicable"}],
+                                          "skipped": []}}
+    notes = " ".join(a._scan_notes(artifact))
+    assert "agenttalk has no JavaScript or TypeScript check of its own yet" in notes
+    assert "js_ts-basic ended with an error" not in notes
+
+
+def test_missing_tool_and_javascript_placeholder_do_not_make_secure_unknown(tmp_path):
+    runs = [{"tool_id": tool, "dimension": dim, "status": "pass", "required": False}
+            for tool, dim in [("bandit", "security"), ("gitleaks", "secrets"), ("osv-scanner", "deps")]]
+    runs.append({"tool_id": "js_ts-basic", "dimension": "quality", "status": "skipped-not-applicable"})
+    result = a.ScanResult(root=tmp_path, profile="quick", manifest={}, baseline={}, detection={}, provenance={},
+                          tools_considered=[], tools_run=runs, tools_skipped=[{"tool_id": "pip-audit",
+                          "status": "skipped-not-installed", "required": False}], required_missing=[],
+                          findings=[], residual_risk=[], runner_errors=[], run_id="test")
+    assert a._derive_attestation(result)["SECURE"] == "good"
+
+
 CASES = {
     "gitleaks": ([], [{"RuleID": "leak", "File": "app.py", "StartLine": 1, "Secret": SECRET}]),
     "bandit": ({"results": [], "errors": []}, {"results": [{"test_id": "B105", "filename": "app.py",
@@ -55,6 +112,21 @@ def test_finding_with_report_errors_is_incomplete(monkeypatch, tmp_path, tool):
     found = dict(CASES[tool][1], errors=[{"message": SECRET}])
     record, findings, _, _ = run(monkeypatch, tmp_path, tool, found, 1)
     assert findings and record["status"].startswith("error-")
+
+
+def test_incomplete_report_keeps_finding_and_incomplete_reason_after_baseline(monkeypatch, tmp_path):
+    report = dict(CASES["semgrep"][1], errors=[{"message": SECRET}])
+    record, findings, _, _ = run(monkeypatch, tmp_path, "semgrep", report, 1)
+    result = a.ScanResult(root=tmp_path, profile="change", manifest=a._default_manifest(),
+                          baseline=a._default_baseline(), detection={}, provenance={}, tools_considered=[],
+                          tools_run=[record], tools_skipped=[], required_missing=[], findings=findings,
+                          residual_risk=[], runner_errors=[], run_id="test")
+    a.apply_baseline(result, result.baseline, result.manifest)
+    assert any(finding["blocking"] for finding in result.findings)
+    attestation = a._derive_attestation(result)
+    assert attestation["SECURE"] == "unknown"
+    assert "SECURE: blocking finding present" in attestation["reasons"]
+    assert "SECURE: semgrep did not check everything" in attestation["reasons"]
 
 
 @pytest.mark.parametrize("tool", CASES)
