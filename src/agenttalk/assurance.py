@@ -1469,7 +1469,7 @@ def _run_external(
     # is evidence text, not a generic assurance finding.
     is_coverage_command = spec.get("tool_id") == "coverage"
     capture_bytes = is_coverage_command
-    holds_passwords = spec.get("tool_id") in {"gitleaks", "bandit"}  # their report quotes them: never saved
+    private = spec.get("tool_id") in SECURITY_TOOLS  # what these print can quote a password: none of it is saved
     raw = ""
     try:
         completed = subprocess.run(  # nosec B603 - argv list, shell disabled by default
@@ -1496,7 +1496,7 @@ def _run_external(
         status = "timeout-required" if spec.get("required") else "timeout-optional"
         stdout = _process_output_text(exc.stdout)
         stderr = _process_output_text(exc.stderr)
-        raw = stderr if holds_passwords else stdout + stderr
+        raw = _unsaved(f"{spec['tool_id']} did not finish in time", stderr, command) if private else stdout + stderr
         run = _run_record(
             spec,
             status,
@@ -1535,20 +1535,22 @@ def _run_external(
         raw_stdout = stdout
 
     raw = raw_stdout + ("\n" if raw_stdout and stderr else "") + stderr
-    log = "" if holds_passwords else stderr  # a scanner's complaint is never read as a finding
+    log = "" if private else stderr  # a scanner's complaint is never read as a finding
     findings = [] if is_coverage_command else _parse_tool_findings(spec, stdout, log)
-    if holds_passwords:  # save what was found and what the scanner complained about, not its report
-        raw = "".join(f"{f['rule_id']} {f['path']} line {f['line']}: {f['message']}\n" for f in findings) + stderr
     if findings:
         status = _pre_baseline_status(
             findings,
             required=bool(spec.get("required")),
             floor={spec["dimension"]: "medium"},
         )
-    elif completed.returncode == 0:
+    elif completed.returncode == 0 and _readable_report(spec["tool_id"], stdout):
         status = "pass"
     else:
         status = "error-required-tool" if spec.get("required") else "error-optional-tool"
+    if private:
+        raw = "".join(f"{f['rule_id']} {f['path']} line {f['line']}: {f['message']}\n" for f in findings)
+        if status.startswith("error-"):
+            raw += _unsaved(f"{spec['tool_id']} ended with exit code {completed.returncode}", stderr, command)
     run = _run_record(
         spec,
         status,
@@ -1558,6 +1560,21 @@ def _run_external(
         raw_log_pending=bool(raw),
     )
     return run, findings, raw, stdout
+
+
+def _unsaved(how: str, stderr: str, command: list[str]) -> str:
+    return (f"{how}; {len(stderr.splitlines())} lines of error output, not saved. "
+            f"To see them, run by hand: {subprocess.list2cmdline(command)}\n")
+
+
+def _readable_report(tool_id: str, stdout: str) -> bool:
+    """Whether the output is a report in the scanner's own shape; only then can "nothing found" be said."""
+    try:
+        rows = json.loads(stdout) if tool_id == "gitleaks" else json.loads(stdout)["results"]
+    except (ValueError, TypeError, KeyError):
+        rows = None
+    readable = isinstance(rows, list) and all(isinstance(row, dict) for row in rows)
+    return readable or tool_id not in {"gitleaks", "bandit", "semgrep"}
 
 
 def _process_output_text(output: str | bytes | None) -> str:
@@ -2830,14 +2847,21 @@ def _finding_from_generic(tool_id: str, dimension: str, raw: dict[str, Any]) -> 
         or "finding"
     )
     path = raw.get("path") or raw.get("filename") or raw.get("File") or raw.get("file")
-    line = raw.get("line") or raw.get("line_number") or raw.get("StartLine")
+    start = raw.get("start")  # semgrep
+    line = _int_or_none(raw.get("line") or raw.get("line_number") or raw.get("StartLine")
+                        or (start.get("line") if isinstance(start, dict) else None))
     message = str(
         raw.get("message") or raw.get("issue_text") or raw.get("Description") or raw.get("summary") or rule_id
     )
     severity = _severity(str(raw.get("severity") or raw.get("issue_severity") or raw.get("Severity") or "medium"))
-    if tool_id == "bandit" and rule_id in PASSWORD_RULES:
-        severity, message = "high", f"Possible hardcoded password at line {line} (value not shown)"
-    return _finding(tool_id, rule_id, dimension, severity, path, _int_or_none(line), message)
+    identity = None  # the message is part of a finding's identity, unless this says otherwise
+    if tool_id == "gitleaks" or (tool_id == "bandit" and rule_id in PASSWORD_RULES):
+        severity = "high" if tool_id == "bandit" else severity
+        message = f"Possible hardcoded password or key at line {line} (value not shown)"
+    elif tool_id in SECURITY_TOOLS:
+        identity = rule_id  # without the line, as semgrep finds were identified before
+        message = f"{tool_id} rule {rule_id} matched (the scanner's own text is not saved)"
+    return _finding(tool_id, rule_id, dimension, severity, path, line, message, identity)
 
 
 def _osv_findings(data: dict[str, Any]) -> list[dict[str, Any]]:
@@ -2856,7 +2880,7 @@ def _osv_findings(data: dict[str, Any]) -> list[dict[str, Any]]:
                 if not isinstance(vuln, dict):
                     continue
                 advisory = str(vuln.get("id") or vuln.get("database_specific", {}).get("cwe_ids", ["vulnerability"])[0])
-                msg = str(vuln.get("summary") or f"{ecosystem} package {name} {version} has {advisory}")
+                msg = f"{ecosystem} package {name} {version} has {advisory}"
                 out.append(_finding("osv-scanner", advisory, "deps", _osv_severity(vuln), None, None, msg))
     return out
 
@@ -2915,13 +2939,13 @@ def _pip_audit_findings(data: dict[str, Any]) -> list[dict[str, Any]]:
                         "high",
                         None,
                         None,
-                        f"{name} {version}: {vuln.get('description') or vid}",
+                        f"{name} {version} has {vid}",
                     )
                 )
     for vuln in data.get("vulnerabilities", []):
         if isinstance(vuln, dict):
             vid = str(vuln.get("id") or vuln.get("vulnerability_id") or "vulnerability")
-            out.append(_finding("pip-audit", vid, "deps", "high", None, None, str(vuln.get("description") or vid)))
+            out.append(_finding("pip-audit", vid, "deps", "high", None, None, f"known vulnerability {vid}"))
     return out
 
 
@@ -2933,12 +2957,13 @@ def _finding(
     path: Any,
     line: int | None,
     message: str,
+    identity: str | None = None,
 ) -> dict[str, Any]:
     severity = _severity(severity)
     path_value = str(path) if path is not None else None
     message_value = str(message).strip() or rule_id
     return {
-        "fingerprint": finding_fingerprint(tool_id, rule_id, path_value, message_value),
+        "fingerprint": finding_fingerprint(tool_id, rule_id, path_value, identity or message_value),
         "status": "new",
         "dimension": str(dimension),
         "severity": severity,
