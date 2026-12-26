@@ -14420,7 +14420,7 @@ def cmd_backup(args: argparse.Namespace) -> int:
             "hardlink_used": result.hardlink_used,
             "sequence_at_snapshot": result.sequence_at_snapshot,
             "fence_seconds": result.fence_seconds,
-            "sign_in_files_left_out": result.sign_ins_left_out,
+            "secret_files_left_out": result.secrets_left_out,
         }, ensure_ascii=False))
         return 0
     print(f"agenttalk: backup written to {result.destination}")
@@ -14428,7 +14428,7 @@ def cmd_backup(args: argparse.Namespace) -> int:
     print(f"  hash:       {result.manifest_hash}")
     print(f"  files:      {result.file_count} ({result.total_bytes} bytes)")
     print(f"  mode:       {recovery_mod.mode_summary(result)}")
-    print(f"  left out:   {result.sign_ins_left_out} Codex sign-in file(s)")
+    print(f"  left out:   {result.secrets_left_out} Codex sign-in and secret file(s)")
     print(f"  sequence:   {result.sequence_at_snapshot}")
     print(f"  fence:      {result.fence_seconds:.3f}s")
     return 0

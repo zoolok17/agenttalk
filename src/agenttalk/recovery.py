@@ -168,7 +168,7 @@ class BackupResult:
     files_copied: int = 0  # eligible for a link but copied without trying: the probe found no hard-link support
     files_link_failed: int = 0  # a link was tried and failed (a store can span mounts); copied instead
     files_copied_on_purpose: int = 0  # every file that is not a message: see store.is_copy_only_backup_path
-    sign_ins_left_out: int = 0
+    secrets_left_out: int = 0
 
 
 def mode_summary(result: BackupResult) -> str:
@@ -220,11 +220,14 @@ def _unfollowable_link(rel: Path, exc: OSError) -> str:
     )
 
 
-def _is_codex_sign_in(rel: Path) -> bool:
-    """An agent's own Codex sign-in, ``codex-home/<agent>/auth.json``: never put in a backup (#1347). Any spelling of
-    the name counts, because a disk that ignores case gives Codex that file."""
+def _is_codex_secret(rel: Path) -> bool:
+    """What is secret in an agent's own Codex folder, ``codex-home/<agent>/``, and is never put in a backup (#1347):
+    the sign-in ``auth.json``, the tool-server sign-ins ``.credentials.json`` and all of ``.sandbox-secrets``. Any
+    spelling of a name counts, because a disk that ignores case gives Codex that file."""
     parts = [part.casefold() for part in rel.parts]
-    return len(parts) == 3 and parts[0] == "codex-home" and parts[2] == "auth.json"
+    if len(parts) < 3 or parts[0] != "codex-home":
+        return False
+    return parts[2] == ".sandbox-secrets" or (len(parts) == 3 and parts[2] in ("auth.json", ".credentials.json"))
 
 
 class _Vanished(Exception):
@@ -253,8 +256,8 @@ def _iter_files(root: Path):
                         continue
                     path = Path(entry.path)
                     try:
-                        # A sign-in is listed even when its link leads nowhere: it is left out, not refused.
-                        if _is_codex_sign_in(path.relative_to(root)) or entry.is_file():
+                        # A secret is listed even when its link leads nowhere: it is left out, not refused.
+                        if _is_codex_secret(path.relative_to(root)) or entry.is_file():
                             yield path
                             continue
                         is_dir = entry.is_dir()
@@ -280,6 +283,9 @@ def _iter_files(root: Path):
                         try:
                             os.stat(path)
                         except OSError as exc:
+                            if _is_codex_secret(path.relative_to(root)):
+                                yield path  # it is left out, so it does not matter that its target is gone
+                                continue
                             raise BackupLinkRefused(_unfollowable_link(path.relative_to(root), exc)) from exc
                     pending.append(path)
                 elif entry.is_file():
@@ -357,7 +363,7 @@ def _clone_tree(store_dir: Path, staging: Path, *, use_hardlinks: bool) -> _Clon
         if _is_lock_artifact(src.name):
             continue
         rel = src.relative_to(store_dir)
-        if _is_codex_sign_in(rel):
+        if _is_codex_secret(rel):
             clone.left_out += 1
             continue
         posix = rel.as_posix()
@@ -563,5 +569,5 @@ def create_backup(store, *, dest_root: Path | None = None,
         files_copied=clone.copied,
         files_link_failed=clone.link_failed,
         files_copied_on_purpose=clone.on_purpose,
-        sign_ins_left_out=clone.left_out,
+        secrets_left_out=clone.left_out,
     )

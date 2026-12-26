@@ -27,8 +27,8 @@ agenttalk backup [--json]
 Prints the destination directory, the manifest path, and the manifest
 hash. `--json` emits a machine-readable equivalent (`project_id`,
 `destination`, `manifest_path`, `manifest_hash`, `file_count`,
-`total_bytes`, `hardlink_used`, `sequence_at_snapshot`, `fence_seconds`, `sign_in_files_left_out`).
-The `left out:` line, and `sign_in_files_left_out`, say how many Codex sign-in files were not copied.
+`total_bytes`, `hardlink_used`, `sequence_at_snapshot`, `fence_seconds`, `secret_files_left_out`).
+The `left out:` line, and `secret_files_left_out`, say how many Codex sign-in and secret files were not copied.
 
 The `mode:` line says how the files were made. Only the messages are linked; every other
 file is always copied (see below), so a usual store shows something like
@@ -39,23 +39,36 @@ line says `copy (every link failed: ...)`, not "no hardlink support"). In `--jso
 only when every file in the snapshot was linked; copying the other files on purpose makes it
 false, so in practice it is false.
 
-## Codex sign-ins are left out
+## Codex sign-ins and secrets are left out
 
-An agent can have its own Codex settings folder, `.agenttalk/codex-home/<agent>/`. Its sign-in file, `auth.json`,
-is never put in a backup: not copied, not linked and not in the manifest. This also holds when the file is a link,
-even a broken one. Every other file is still copied. That includes the rest of each Codex folder, such as its
-settings and session records, so keep a backup private.
+An agent can have its own Codex settings folder, `.agenttalk/codex-home/<agent>/`. These are never put in a backup,
+not copied, not linked and not in the manifest:
 
-A backup made by an older agenttalk can contain a sign-in. Protect it like a password, or delete it.
+| Left out | What it holds |
+|---|---|
+| `auth.json` | the Codex sign-in |
+| `.credentials.json` | sign-ins to connected tool servers (MCP servers) |
+| `.sandbox-secrets/`, with everything in it | the secrets of the Windows sandbox |
 
-After a restore the agent has no sign-in file:
+This also holds when one of them is a link, even a broken one. Every other file is still copied. **So a backup stays
+private:** it holds the full conversations of agents with their own Codex folder, and copies of the `skills`,
+`plugins` and `rules` folders that are only linked there.
 
-- **With the supervisor:** you do nothing if you are signed in to Codex on this machine. At the agent's next start
-  the supervisor makes the file again, as a link or a copy of the `auth.json` in its own Codex folder (`CODEX_HOME`,
-  or `%USERPROFILE%\.codex` when that is not set). If there is no file there, the supervisor does not start the
-  agent and warns that the folder is missing auth: run `codex login`, and it tries again.
-- **If the agent used another account than yours,** or you start it without the supervisor: before it starts, set
-  `CODEX_HOME` to the agent's folder and run `codex login`.
+A backup made by an older agenttalk can contain all three. Protect it like a password, or delete it.
+
+After a restore:
+
+- **Codex sign-in, with the supervisor:** you do nothing if you are signed in to Codex on this machine. At the
+  agent's next start the supervisor makes `auth.json` again, as a link or a copy of the one in its own Codex folder
+  (`CODEX_HOME`, or `%USERPROFILE%\.codex` when that is not set). If there is no file there, the supervisor does not
+  start the agent and warns that the folder is missing auth: run `codex login`, and it tries again.
+- **Codex sign-in, if the agent used another account than yours,** or you start it without the supervisor: before it
+  starts, set `CODEX_HOME` to the agent's folder and run `codex login`.
+- **Connected tool servers:** nothing makes `.credentials.json` again. Set `CODEX_HOME` to the agent's folder and run
+  `codex mcp login <server name>` for each server that needs a sign-in.
+- **Windows sandbox:** agenttalk never makes or copies `.sandbox-secrets`; that is left to Codex. With the usual
+  setting (`windows_sandbox` is `unelevated`) there is nothing to do. With `elevated`, expect to do the sandbox's
+  administrator setup again for that agent.
 
 ## Where backups live
 
