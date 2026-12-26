@@ -59,8 +59,7 @@ def test_real_handle_during_intent_scan(tmp_path, capsys, mode, share):
     moved = [p for p in sink.glob("*.json") if not p.name.endswith(".meta.json")]
     assert result["quarantined"] == 0 and exists_while_held and not moved
     if mode != "read":
-        assert error == (f"agenttalk supervise: request file {path} may be in use by another program; "
-                         "agenttalk will try again on its next pass.\n")
+        assert str(path) in error and ("Permission denied" in error or "may be in use" in error)
         assert "damaged" not in error and "delete" not in error
         assert str(path) in error
     else:
@@ -94,6 +93,31 @@ def test_disappearing_intent_is_silent_and_not_moved(tmp_path, capsys, monkeypat
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows sharing semantics required")
+def test_held_finished_request_is_named_until_it_can_be_rotated(tmp_path):
+    store = Store(tmp_path / "store")
+    store.init(["lead", "worker"])
+    rec = store.write_intent("send", {"target": "worker", "body": "finished"})
+    store.mark_intent_terminal(rec["intent_id"], state=Store.INTENT_APPLIED)
+    store.update_intent(rec["intent_id"], lambda item: item.update(terminal_at="2020-01-01T00:00:00Z"))
+    path = store._intent_path(rec["intent_id"])
+    original = path.read_bytes()
+    child_env = {"SystemRoot": os.environ["SystemRoot"], "WINDIR": os.environ["SystemRoot"],
+                 "TEMP": str(tmp_path), "TMP": str(tmp_path), "PROBE_SECRET": "made-up-secret"}
+    child = subprocess.Popen([sys.executable, "-I", "-c", HOLDER, str(path), "1"],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True, env=child_env, creationflags=subprocess.BELOW_NORMAL_PRIORITY_CLASS)
+    try:
+        assert child.stdout.readline().strip() == "READY"
+        rotation = intents.drain_intents(store, pid=123, now_epoch=1_700_000_000)["rotation"]
+        assert rotation["failed_count"] == 1 and rotation["failed_files"] == [path.name]
+        assert path.read_bytes() == original
+    finally:
+        child.communicate(input="release\n", timeout=10)
+    assert child.returncode == 0
+    assert intents.drain_intents(store, pid=123, now_epoch=1_700_000_000)["rotation"]["rotated"] == 1
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows sharing semantics required")
 def test_read_shared_claim_is_skipped_while_other_work_continues(tmp_path, capsys):
     store = Store(tmp_path / "store")
     store.init(["lead", "worker"])
@@ -113,8 +137,7 @@ def test_read_shared_claim_is_skipped_while_other_work_continues(tmp_path, capsy
         result = intents.drain_intents(store, pid=123)
         error = capsys.readouterr().err
         assert result["examined"] == 2 and result["skipped"] == 1 and result["applied"] == 1
-        assert error == (f"agenttalk supervise: request file {path} may be in use by another program; "
-                         "agenttalk will try again on its next pass.\n")
+        assert str(path) in error and ("Permission denied" in error or "may be in use" in error)
         assert store.read_intent(first["intent_id"])["state"] == "queued"
         assert [m.body for m in store.messages_for("worker")] == ["second"]
         assert not list((store.control_audit_dir / "intents-invalid").glob("*.json"))

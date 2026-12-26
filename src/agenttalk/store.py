@@ -9640,10 +9640,12 @@ class Store:
                             parse_error = "intent_id does not match active filename"
                 except FileNotFoundError:
                     continue
-                except OSError:
+                except OSError as e:
                     if not invalid:
-                        sys.stderr.write(f"agenttalk supervise: request file {pc.line(str(p))} may be in use "
-                                         "by another program; agenttalk will try again on its next pass.\n")
+                        why = ("may be in use by another program" if getattr(e, "winerror", None) in (32, 33)
+                               else f"could not be read: {pc.line(str(e))}")
+                        sys.stderr.write(f"agenttalk supervise: request file {pc.line(str(p))} {why}; "
+                                         "agenttalk will try again on its next pass.\n")
                         unreadable.append(p.name)
                         continue
                 if invalid:
@@ -9757,6 +9759,7 @@ class Store:
         from agenttalk.health import parse_iso as _parse_iso_dt
         now = now_epoch if now_epoch is not None else time.time()
         moved = dropped = quarantined_invalid = 0
+        failed = []
         quarantined_at = datetime.fromtimestamp(
             now, timezone.utc).isoformat(
                 timespec="microseconds").replace("+00:00", "Z")
@@ -9787,6 +9790,7 @@ class Store:
                         p.unlink()
                         moved += 1
                     except OSError:
+                        failed.append(p.name)
                         continue
         # Retention on the audit sink (outside the config lock: audit-only).
         audit = self.control_audit_dir / "intents"
@@ -9812,8 +9816,8 @@ class Store:
                         total -= size
                     except OSError:
                         pass
-        return {"rotated": moved, "audit_dropped": dropped,
-                "quarantined_invalid": quarantined_invalid}
+        return {"rotated": moved, "audit_dropped": dropped, "quarantined_invalid": quarantined_invalid,
+                **({"failed_count": len(failed), "failed_files": failed} if failed else {})}
 
     # ---------------------------------- supervisor kill-switch + instance lock
 
