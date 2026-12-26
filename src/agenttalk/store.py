@@ -5565,6 +5565,9 @@ class Store:
             except json.JSONDecodeError as e:
                 invalid.append((p, p.stem, f"invalid JSON: {e}"))
                 continue
+            except ValueError:
+                invalid.append((p, p.stem, "invalid JSON: number cannot be read"))
+                continue
             except RecursionError:
                 # Nested past what the parser can read (#874): invalid like any other unreadable file. The wording
                 # is fixed because the parser's own differs between Python versions.
