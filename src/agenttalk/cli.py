@@ -16349,6 +16349,16 @@ def _dead_letter_notifier(store, agent: str):
                     + (f"Reason: {pc.line(reason)}  " if reason else ""))
             if disposed:
                 body += "Inspect: " + pc.cmd("agenttalk dead-letter show --agent {a} --id {i}", a=ag, i=mid)
+            try:  # never advise a requeue that would be refused, e.g. of a withdrawn request (#1354)
+                problem = _retry_problem(store, str(ag), str(mid)) if disposed else None
+            except Exception:  # a failed check costs the advice, never the notice
+                problem = None
+            if problem:
+                body += (f"  It cannot be sent again as it is ({pc.line(problem)}). If it is no longer needed, "
+                         "close it: "
+                         + pc.cmd("agenttalk dead-letter resolve --agent {a} --id {i} --reason TEXT", a=ag, i=mid)
+                         + ". Work that is still wanted goes out as new work under a new request id.")
+            elif disposed:
                 body += ("  If it still makes sense to send it again (the requeue command refuses, and says why, "
                          "when the message cannot be retried), requeue it once: "
                          + pc.cmd("agenttalk dead-letter requeue --agent {a} --id {i}", a=ag, i=mid)
@@ -18752,7 +18762,7 @@ def cmd_dead_letter(args: argparse.Namespace) -> int:
             sys.stderr.write(f"agenttalk dead-letter requeue: {pc.line(str(e))} {advice}\n")
             return 2
         except store_mod.RescindedResponseRefused as e:
-            sys.stderr.write(f"agenttalk dead-letter requeue: {pc.line(str(e))}\n")
+            sys.stderr.write(f"agenttalk dead-letter requeue: {pc.line(str(e))}. {_requeue_route(args, orig)}\n")
             return 3
         except (ValueError, FileNotFoundError) as e:
             sys.stderr.write(f"agenttalk dead-letter requeue: {pc.line(str(e))}\n")
@@ -18840,7 +18850,7 @@ def _retry_problem(store: Store, agent: str, copy_id: str) -> str | None:
     if not shape_ok:
         return "its vendor stamp or frozen audience has an unsupported shape"
     try:  # the real checks (roster, kind, vendor map against the audience, work metadata), without publishing
-        store.send(**sendargs, _validate_only=True)
+        store.send(**sendargs, _validate_only=True, _requeue_source=(agent, copy_id))
     except (ValueError, FileNotFoundError) as e:
         return str(e)
     return None

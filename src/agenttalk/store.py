@@ -4567,15 +4567,20 @@ class Store:
     @staticmethod
     def _refuse_rescinded_task(
         history: list[Message], task: Message, before: set[str], broadcast_copy: bool = False,
+        requeued_from: str | None = None,
     ) -> None:
         """#1104: refuse a direct request of any kind when the recipient's `check` calls the sender's earlier request
         cancelled, and any request that was prepared before the rescind. Later broadcast copies keep their rules.
         A direct ``task`` is also refused when the reply check would refuse its answer. The check runs on the history
         with ``task`` already in it, so a rescind that also covers a member's first task counts too. ``before`` holds
         the file names that existed when ``task`` was prepared. A rescind that is not among them came later, whatever
-        its id: the clock can be wrong, and a later id for the task (#1114) must not bring cancelled work back."""
+        its id: the clock can be wrong, and a later id for the task (#1114) must not bring cancelled work back.
+        ``requeued_from`` is the dead letter a requeue sends again: it left the store, so it stands in for itself and a
+        rescind sent after it cancels the copy too (#1354)."""
         from agenttalk import threads as _threads
 
+        if requeued_from:
+            history = sorted([*history, replace(task, id=requeued_from)], key=lambda m: m.id)
         rid = task.meta.get("request_id")
         direct_task = task.kind == "task" and not broadcast_copy
         later = history if direct_task else [m for m in history if m.id > task.id]
@@ -4842,6 +4847,14 @@ class Store:
             meta=meta or {},
         )
         if _validate_only:  # every check so far is static: what a requeue would be refused for before it publishes
+            if _requeue_source is not None and kind in work_tags.OPENERS:  # ...and the checks of its history (#706)
+                from agenttalk import tagged_reask
+
+                history = self.valid_messages()
+                if kind == "task":
+                    tagged_reask.refuse(self, cfg, sender, {recipient}, meta, history=history)
+                self._refuse_rescinded_task(history, msg, {f"{m.id}.json" for m in history},
+                                            requeued_from=_requeue_source[1])
             return msg
         # Resolve signing policy: explicit kwarg > "key file exists"
         # rule. Default (sign=None + no key file) = no signature.
@@ -5078,7 +5091,8 @@ class Store:
                             tagged_reask.refuse(self, cfg, sender, audience, meta, history=opener_history)
                         # #1102: a broadcast's first copy answers for its whole audience
                         work_tags.refuse_ambiguous(opener_history, [replace(msg, recipient=r) for r in audience])
-                        self._refuse_rescinded_task(opener_history, msg, before, _broadcast_copy)
+                        self._refuse_rescinded_task(opener_history, msg, before, _broadcast_copy,
+                                                    requeued_from=_requeue_source and _requeue_source[1])
                     except (
                         tagged_reask.TaggedReaskRefused, work_tags.AmbiguousOpenersRefused, RescindedResponseRefused,
                     ) as refusal:
