@@ -148,6 +148,13 @@ def test_windows_keeps_the_resolved_path(tmp_path: Path) -> None:
     assert interpreter_path.launch_path(exe, windows=True) == str(exe.resolve())
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows path handling probe")
+@pytest.mark.parametrize("name", ["python.exe", r"bin\..\python.exe", r"bin/./python.exe",
+                                  r"C:\\missing\\..\\python.exe"])
+def test_windows_path_forms_keep_path_resolve(name) -> None:
+    assert interpreter_path.launch_path(name, windows=True) == str(Path(name).resolve())
+
+
 def test_the_wrapper_uses_the_shared_helper(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(interpreter_path, "launch_path", lambda *a, **k: "SENTINEL")
     monkeypatch.setattr(wrapper_run, "launch_path", interpreter_path.launch_path)
@@ -185,7 +192,7 @@ def test_dotdot_after_link_pins_and_runs_the_checked_file(tmp_path: Path, monkey
     from agenttalk.wrapper.obligations import DetectionCommitGate
 
     handed = DetectionCommitGate._pinned_executable()
-    assert handed == named and os.path.samefile(handed, real)
+    assert handed == str(real) and os.path.samefile(handed, real)
     assert subprocess.run([handed], capture_output=True, text=True, timeout=30, check=True).stdout.strip() == "right"
 
 
@@ -193,7 +200,7 @@ def test_relative_dotdot_after_link_survives_a_cwd_change(tmp_path: Path, monkey
     real, shortened = _dotdot_through_a_link(tmp_path)
     monkeypatch.chdir(shortened.parent)
     handed = interpreter_path.launch_path("bin/../python", windows=False)
-    assert handed == os.path.join(os.getcwd(), "bin/../python")
+    assert handed == str(real)
     assert os.path.isabs(handed) and os.path.samefile(handed, real)
     monkeypatch.chdir(tmp_path)
     assert subprocess.run([handed], capture_output=True, text=True, timeout=30, check=True).stdout.strip() == "right"
@@ -206,7 +213,7 @@ def test_absolute_dotdot_path_does_not_need_cwd(monkeypatch) -> None:
     with monkeypatch.context() as m:
         m.setattr(interpreter_path.os, "path", posixpath)
         m.setattr(interpreter_path.os, "getcwd", missing)
-        assert interpreter_path.launch_path("/opt/current/bin/../python", windows=False) == "/opt/current/bin/../python"
+        assert interpreter_path.launch_path("/opt/current/bin/../python", windows=False) == "/opt/current/python"
 
 
 def test_relative_dotdot_path_needs_cwd(monkeypatch) -> None:
@@ -220,11 +227,34 @@ def test_relative_dotdot_path_needs_cwd(monkeypatch) -> None:
             interpreter_path.launch_path("bin/../python", windows=False)
 
 
-def test_relative_dotdot_path_is_absolute_without_normalizing(monkeypatch) -> None:
+def test_relative_dotdot_path_resolves_parent(monkeypatch) -> None:
     with monkeypatch.context() as m:
         m.setattr(interpreter_path.os, "path", posixpath)
         m.setattr(interpreter_path.os, "getcwd", lambda: "/work/probe")
-        assert interpreter_path.launch_path("bin/../python", windows=False) == "/work/probe/bin/../python"
+        assert interpreter_path.launch_path("bin/../python", windows=False) == "/work/probe/python"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="real virtual environment regression requires Linux")
+def test_linked_parent_dotdot_keeps_both_python_generations_in_the_right_venv(tmp_path) -> None:
+    import json
+
+    real = tmp_path / "elsewhere" / "real"
+    other = tmp_path / "opt" / "current"
+    for home in (real, other):
+        try:
+            subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(home)],
+                           check=True, capture_output=True, text=True, timeout=120)
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            pytest.skip(f"cannot create real virtual environments: {exc}")
+    (real / "bin" / "sub").mkdir()
+    _make_directory_link(other / "sub", real / "bin" / "sub")
+    named = str(other / "sub") + "/../python"
+    handed = interpreter_path.launch_path(named, windows=False)
+    code = ("import json, subprocess, sys; "
+            "child = subprocess.check_output([sys.executable, '-c', 'import sys; print(sys.prefix)'], text=True); "
+            "print(json.dumps([sys.prefix, child.strip()]))")
+    result = subprocess.run([handed, "-c", code], check=True, capture_output=True, text=True, timeout=30)
+    assert json.loads(result.stdout) == [str(real), str(real)]
 
 
 @pytest.mark.parametrize("name", ["", "python", "bin/./python", "bin//python/", "..hidden/python", "//opt//python"])
