@@ -68,9 +68,55 @@ def test_another_hold_says_to_repair_it_and_start_the_agent_again(tmp_path, caps
 
     found = re.search(r"agenttalk (request-restart --for beta --from <lead>)", rec)
     assert found and "commit-gate" not in rec and "Repair what it names" in rec, rec
+    assert "--force-protected" not in rec and "needs a running supervisor" in " ".join(rec.split())
     command = found[1]
     assert _run(tmp_path, *command.replace("<lead>", "lead").split()) == 0
     assert store.read_config_blocked_hold("beta")  # restarting is what clears it; nothing is deleted here
+
+
+# part 6: a lead or the operator-facing agent is protected: its restart needs --force-protected (P1)
+
+
+def _protected_team(tmp_path) -> Store:
+    store = Store(tmp_path)
+    store.init(["lead", "beta", "chief"])
+    store.set_operator_facing("lead")
+    store.set_role("chief", "lead")
+    return store
+
+
+@pytest.mark.parametrize("held", ["lead", "chief"], ids=["operator-facing", "role-lead"])
+def test_a_protected_agent_held_back_gets_a_restart_that_the_supervisor_accepts(tmp_path, capsys, held):
+    store = _protected_team(tmp_path)
+    store.write_config_blocked_hold(held, summary="python not found")
+
+    capsys.readouterr()
+    assert _run(tmp_path, "attention", "--for", "lead") == 0
+    out = " ".join(capsys.readouterr().out.split())
+    found = re.search(rf"agenttalk (request-restart --for {held} --from <lead> --force-protected)", out)
+    assert found and "needs a running supervisor" in out, out
+    assert _run(tmp_path, *found[1].replace("<lead>", "lead").split()) == 0
+    marker = store.read_restart_request(held)
+    assert marker["force_protected_authorized"] is True and marker["force_protected_authorized_by"] == "lead"
+
+
+@pytest.mark.parametrize("target", ["lead", "chief"], ids=["operator-facing", "role-lead"])
+def test_a_restart_of_a_protected_agent_without_the_flag_is_refused_at_once(tmp_path, capsys, target):
+    """The supervisor can only refuse such a request, so nothing is stored; the refusal gives the whole command."""
+    store = _protected_team(tmp_path)
+    capsys.readouterr()
+    assert _run(tmp_path, "request-restart", "--for", target, "--from", "lead") == 2
+    err = " ".join(capsys.readouterr().err.split())
+    assert f"agenttalk request-restart --for {target} --from lead --force-protected" in err and "nothing" in err, err
+    assert store.read_restart_request(target) is None
+    # re-arming only the restart budget kills nothing, so it needs no flag
+    assert _run(tmp_path, "request-restart", "--for", target, "--from", "lead", "--clear-restart-budget") == 0
+
+
+def test_a_restart_of_a_plain_agent_is_queued_as_before(tmp_path, capsys):
+    store = _protected_team(tmp_path)
+    assert _run(tmp_path, "request-restart", "--for", "beta", "--from", "lead") == 0
+    assert store.read_restart_request("beta")["force_protected"] is False
 
 
 # part 3: with two copies in the dead letters, the notice points at the one it just set aside

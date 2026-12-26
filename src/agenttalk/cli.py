@@ -10966,7 +10966,7 @@ def _collect_attention_items(store: Store, *, for_agent: str | None, roster: lis
     # config_blocked holds (per roster agent)
     try:
         holds = [h for a in roster if (h := store.read_config_blocked_hold(a))]
-        items += A.config_blocked_items(holds)
+        items += A.config_blocked_items(holds, store.protected_agents())
     except Exception as e:  # noqa: BLE001
         items.append(A.source_error_item("config_blocked", str(e)))
     # questions an agent is stopped at (#1314)
@@ -15998,6 +15998,13 @@ def cmd_request_restart(args: argparse.Namespace) -> int:
     if authority.get("authority_result") != "authorized":
         sys.stderr.write("agenttalk request-restart: requester is not authorized "
                          f"({authority.get('authority_reason')}).\n")
+        return 2
+    if agent in store.protected_agents() and not args.force_protected and not clear_budget:
+        # #1342: the supervisor refuses such a request on every poll, so it is never stored
+        again = pc.cmd("agenttalk request-restart --for {a} --from {f} --force-protected", a=agent, f=requested_by)
+        sys.stderr.write(f"agenttalk request-restart: {pc.line(agent)} is protected (a lead or the operator-facing "
+                         f"agent), and the supervisor restarts it only with --force-protected; nothing was queued. "
+                         f"Run: {again}\n")
         return 2
     rid = "rr-" + uuid.uuid4().hex[:12]
     marker = {

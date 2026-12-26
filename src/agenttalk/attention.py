@@ -752,9 +752,10 @@ def needs_operator_items(pending: list[dict]) -> list[dict]:
     return out
 
 
-def config_blocked_items(holds: list[dict]) -> list[dict]:
+def config_blocked_items(holds: list[dict], protected: set[str] | frozenset[str] = frozenset()) -> list[dict]:
     """Each hold: {agent, summary, at}. Content-bound on the summary, so a DIFFERENT
-    config fault for the same agent resurfaces despite a prior disposition (gate 1)."""
+    config fault for the same agent resurfaces despite a prior disposition (gate 1). ``protected`` agents (a lead
+    or the operator-facing agent) are restarted only with --force-protected."""
     out = []
     for h in holds:
         ag = h.get("agent", "")
@@ -763,8 +764,10 @@ def config_blocked_items(holds: list[dict]) -> list[dict]:
             do = (f"{ag}'s compliance breaker is tripped. When its cause is repaired, run "
                   + pc.cmd("agenttalk commit-gate --for {a} reset --from <lead> --reason <why>", a=ag) + ".")
         else:
+            flag = " --force-protected" if ag in protected else ""
             do = ("Repair what it names, then run "
-                  + pc.cmd("agenttalk request-restart --for {a} --from <lead>", a=ag) + ".")
+                  + pc.cmd("agenttalk request-restart --for {a} --from <lead>" + flag, a=ag)
+                  + " (a restart request needs a running supervisor).")
         it = _mk_item(SOURCE_CONFIG_BLOCKED, item_id(SOURCE_CONFIG_BLOCKED, ag),
                       title=f"config-blocked hold: {ag}",
                       ident_content={"agent": ag, "summary": h.get("summary")},
