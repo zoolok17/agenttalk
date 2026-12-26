@@ -9267,17 +9267,18 @@ def test_landed_response_uses_protocol_terminal_transition(
         ("message", True, True),
         ("message", False, True),
         ("question", True, True),
-        ("question", False, False),
+        # the asker moves next after a question back, so running the turn again would only ask twice
+        ("question", False, True),
     ],
 )
-def test_a_question_sent_back_finishes_a_clean_turn_but_not_a_failed_one(
+def test_a_question_sent_back_finishes_the_turn_even_when_it_failed_after_sending(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     sent: str,
     clean: bool,
     finished: bool,
 ) -> None:
-    """#1165: only an answer proves that a failed turn did its work, so after a question back it is tried again."""
+    """#1165: an answer proves that a failed turn did its work, and so does a question back: the asker moves next."""
     store = _store(tmp_path)
     monkeypatch.delenv("AGENTTALK_COMMIT_GATE_POLICY", raising=False)
     gate = DetectionCommitGate.from_environment(store, "beta", fence="wrapper-1")

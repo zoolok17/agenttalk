@@ -125,8 +125,16 @@ def _classify_event(opener_kind: str, m: Message, requester: str, responder: str
         # it, except a new request sent back (#1165). (0.12.0 — fixes the
         # production case where a `review-result` was the real answer to a
         # broadcast question but a strict message/note check left it owed.)
-        if answers_question(m.kind, meta.get("status")) and m.sender == responder and m.recipient == requester:
+        answers = answers_question(m.kind, meta.get("status"))
+        if answers and m.sender == responder and m.recipient == requester:
             return ("terminal", None)
+        # A question sent back hands the move to the asker, as a review's needs-info does; the asker's reply, also a
+        # new question, hands it back (#1165).
+        if m.kind == "question" and ball and m.sender == responder and m.recipient == requester:
+            return ("ball", requester)
+        replies = answers or m.kind == "question"
+        if replies and ball == requester and m.sender == requester and m.recipient == responder:
+            return ("ball", responder)
         return None
     return None
 
@@ -854,7 +862,9 @@ def _replay_step(opener: Message, m: Message, requester: str, responder: str, ba
     the responder's again and the earlier terminal response no longer stands. The one place this rule lives,
     for ``derive_threads`` and ``terminal_responses`` alike."""
     ev = _classify_event(opener.kind, m, requester, responder, ball)
-    if ev is not None:
+    # A group's question keeps every member's own move; its reviews, tasks and proposals hand over as before.
+    grouped = opener.kind == "question" and (opener.meta or {}).get("broadcast_id")
+    if ev is not None and not (ev[0] == "ball" and grouped):
         kind_, who = ev
         return (True, None, True) if kind_ == "terminal" else (True, who, False)
     if terminal and m.kind == opener.kind and m.sender == requester and m.recipient == responder:
