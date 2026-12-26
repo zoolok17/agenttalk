@@ -7573,7 +7573,16 @@ def _lane_checkpoint_publication(store, lane_id: str, pending: dict, artifact: P
 
 
 def _lane_checkpoint_cleanup(store, lane_id: str, pending: dict, *,
-                             success: bool, error: str | None = None) -> None:
+                             success: bool, error: str | None = None, folder: str | None = None, branch=None) -> bool:
+    """Save how the cleanup ended; returns True while it is still pending."""
+    if folder is not None:  # #787: done only when the folder is gone and Git no longer lists it
+        listed = _worktree_records(store.root)
+        if listed is None or os.path.lexists(folder) or any(
+                _same_folder(r.get("worktree", ""), folder) or r.get("branch", "") == branch for r in listed):
+            success, error = False, (f"could not confirm that the checkout {pc.line(folder)} is gone and unlisted; see "
+                                     "`git worktree list` and `git worktree prune`, then deliver again")
+            sys.stderr.write("agenttalk lane deliver: the lane is delivered, but its worktree cleanup is pending: "
+                             f"{error}.\n")
     with store._config_lock():
         data = lane_mod.load_lanes(store)
         lane = (data.get("lanes") or {}).get(lane_id)
@@ -7589,6 +7598,7 @@ def _lane_checkpoint_cleanup(store, lane_id: str, pending: dict, *,
         else:
             lane.pop("worktree_cleanup_error", None)
         lane_mod.save_lanes(store, data)
+    return not success
 
 
 def _lane_remove_prepared(store, pending: dict) -> None:
@@ -8262,6 +8272,12 @@ def _lane_deliver_cleanup(store, lane_id: str, pending: dict, cleanup_lane: dict
     if not isinstance(wt_raw, str) or not wt_raw:
         _lane_checkpoint_cleanup(store, lane_id, pending, success=True)
         return artifact, False, delivered_head
+    unsure_branch = None  # #787: the lane's branch, when no full path is saved
+    if not lane_mod.path_is_absolute(wt_raw):  # never read from the folder the command was typed in
+        full = _lane_absolute_canonical(store, cleanup_lane)
+        unsure_branch = None if full else lane_mod.lane_ref(lane_id)
+        wt_raw = full or (wt_raw if Path(wt_raw).anchor else str(store.root.absolute() / wt_raw))
+    read_lane = {**cleanup_lane, "worktree_path": wt_raw}
     try:
         # One absolute folder for the look, the verification and the removal below: the original spelling is never
         # read again against another folder.
@@ -8281,15 +8297,15 @@ def _lane_deliver_cleanup(store, lane_id: str, pending: dict, cleanup_lane: dict
             "removed.\n")
         return artifact, True, delivered_head
     if not wt_there:
-        _lane_checkpoint_cleanup(store, lane_id, pending, success=True)
-        return artifact, False, delivered_head
-    in_use = _lane_worktree_launch_use(store, cleanup_lane)
+        left = _lane_checkpoint_cleanup(store, lane_id, pending, success=True, folder=wt_raw, branch=unsure_branch)
+        return artifact, left, delivered_head
+    in_use = _lane_worktree_launch_use(store, read_lane)
     if in_use is not None:
         sys.stderr.write(
             f"agenttalk lane deliver: the lane is delivered, but its worktree cleanup is pending: {in_use}.\n")
         return artifact, True, delivered_head
     try:
-        provenance = _verify_lane_worktree(store, cleanup_lane, lane_id=lane_id, store_owned=True, for_removal=True)
+        provenance = _verify_lane_worktree(store, read_lane, lane_id=lane_id, store_owned=True, for_removal=True)
         if provenance.get("head") != pending.get("head_sha"):
             raise lane_mod.LaneError("worktree HEAD changed before teardown")
         with store._config_lock():  # every lane writer takes this lock: none gets in between the look and the removal
@@ -8309,8 +8325,8 @@ def _lane_deliver_cleanup(store, lane_id: str, pending: dict, cleanup_lane: dict
     except (lane_mod.LaneError, GitWriteError) as exc:
         _lane_checkpoint_cleanup(store, lane_id, pending, success=False, error=str(exc))
         return artifact, True, delivered_head
-    _lane_checkpoint_cleanup(store, lane_id, pending, success=True)
-    return artifact, False, delivered_head
+    left = _lane_checkpoint_cleanup(store, lane_id, pending, success=True, folder=wt_raw, branch=unsure_branch)
+    return artifact, left, delivered_head
 
 
 def _store_repository_refusal(command: str, root) -> int | None:
