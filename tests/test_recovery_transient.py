@@ -102,8 +102,8 @@ def _after_first_listing(monkeypatch: pytest.MonkeyPatch, s: Store, change) -> l
     """Run `change()` once, right after the first listing of the store: the window a mover can use."""
     real, seen = recovery._list_files, []
 
-    def listing(root: Path):
-        files = real(root)
+    def listing(root: Path, *links):
+        files = real(root, *links)
         if root == s.dir:
             seen.append(1)
             if len(seen) == 1:
@@ -253,13 +253,13 @@ def test_the_snapshot_is_checked_against_what_the_store_listing_gave(
     _put(s, "extra/a.txt")
     real = recovery._list_files
 
-    def listing(root: Path):
+    def listing(root: Path, *links):
         if root.name.startswith(".tmp-"):
             if what == "missing":
                 (root / "extra" / "a.txt").unlink()
             else:
                 (root / "extra" / "stray.txt").write_text("x", encoding="utf-8")
-        return real(root)
+        return real(root, *links)
 
     monkeypatch.setattr(recovery, "_list_files", listing)
 
@@ -925,6 +925,7 @@ def test_json_output_keeps_exactly_its_keys(
         "hardlink_used",
         "sequence_at_snapshot",
         "fence_seconds",
+        "secret_files_left_out",  # #1347
     }
 
 

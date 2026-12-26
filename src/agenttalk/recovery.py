@@ -168,6 +168,7 @@ class BackupResult:
     files_copied: int = 0  # eligible for a link but copied without trying: the probe found no hard-link support
     files_link_failed: int = 0  # a link was tried and failed (a store can span mounts); copied instead
     files_copied_on_purpose: int = 0  # every file that is not a message: see store.is_copy_only_backup_path
+    secrets_left_out: int = 0
 
 
 def mode_summary(result: BackupResult) -> str:
@@ -219,6 +220,70 @@ def _unfollowable_link(rel: Path, exc: OSError) -> str:
     )
 
 
+def _is_codex_secret(rel: Path) -> bool:
+    """What is secret in an agent's own Codex folder, ``codex-home/<agent>/``, and is never put in a backup (#1347):
+    the sign-in ``auth.json``, the tool-server sign-ins ``.credentials.json`` and all of ``.sandbox-secrets``. Any
+    spelling of a name counts, because a disk that ignores case gives Codex that file."""
+    parts = [part.casefold() for part in rel.parts]
+    if len(parts) < 3 or parts[0] != "codex-home":
+        return False
+    return parts[2] == ".sandbox-secrets" or (len(parts) == 3 and parts[2] in ("auth.json", ".credentials.json"))
+
+
+def _identity(path: str | Path) -> tuple[tuple[int, int] | None, int | None, int | None, int | None] | None:
+    """The file number, name count, size and date; unknown details stay unknown."""
+    try:
+        found = os.stat(path)
+    except FileNotFoundError:
+        if os.path.lexists(path):
+            return None
+        raise _Vanished(str(path)) from None
+    except OSError:
+        return (None, None, None, None)
+    if stat.S_ISREG(found.st_mode):
+        return ((found.st_dev, found.st_ino) if found.st_ino else None,
+                found.st_nlink if found.st_nlink and found.st_nlink > 0 else None, found.st_size, found.st_mtime_ns)
+
+
+def _unchecked(file: str | Path) -> BackupLinkRefused:
+    """The refusal for a file that could not be compared with a sign-in. It must never ask anyone to delete a file."""
+    return BackupLinkRefused(
+        f"Backup stopped; nothing was written. agenttalk could not check whether {file} is another name of a sign-in "
+        "file. Close the programs that use it and run the backup again. Do not delete it.")
+
+
+def _unlisted(place: object) -> None:
+    """Stop the backup: ``place`` (a path, or the error of a listing) keeps a secret folder from being listed whole."""
+    raise _Vanished(str(place)) if isinstance(place, FileNotFoundError) else BackupLinkRefused(
+        f"Backup stopped; nothing was written. agenttalk cannot list {getattr(place, 'filename', place)}. Put a folder "
+        "there instead of a link, or allow reading it; then run the backup again. Do not delete any secret.")
+
+
+def _secret_names(root: Path):
+    """A left-out entry and each file in it. ``root`` itself may be a link; no folder link inside it is followed."""
+    if os.path.islink(root) or not os.path.isdir(root):
+        yield root
+    for folder, folders, files in os.walk(root, onerror=_unlisted) if os.path.isdir(root) else ():
+        for path in (Path(folder, name) for name in (*folders, *files)):
+            junction = getattr(os.lstat(path), "st_reparse_tag", 0) == _JUNCTION_TAG
+            if junction or (path.name in folders and path.is_symlink()):
+                _unlisted(path)
+            elif path.name in files:
+                yield path
+
+
+def _same_file(src: Path, name: Path, key: tuple) -> bool:
+    before, other, after = _identity(name), _identity(src), _identity(name)
+    if not before or not other:
+        raise _Vanished(str(name))
+    if not before[0] or not other[0]:
+        raise _unchecked(name)
+    if before != after or before[0] != key:
+        raise _Vanished(str(name))
+    return (before[0] == other[0] and before[2:] == other[2:]
+            and (not before[1] or not other[1] or before[1] == other[1]))
+
+
 class _Vanished(Exception):
     """A folder or file listed for this pass was gone when it was reached: the pass is thrown away."""
 
@@ -232,10 +297,11 @@ _PASS_BUDGET_SECONDS = 3.0
 _monotonic = time.monotonic
 
 
-def _iter_files(root: Path):
+def _iter_files(root: Path, links: set[Path] | None = None):
     """Every file under ``root``. Unlike ``Path.rglob`` with ``is_file`` (which read a folder or file it cannot open as
     "nothing there" and return a shorter list), a failure raises: FileNotFoundError or NotADirectoryError when it
-    vanished, any other OSError when it cannot be read."""
+    vanished, any other OSError when it cannot be read. ``links`` receives each link and junction met."""
+    links = set() if links is None else links
     pending = [root]
     while pending:
         with os.scandir(pending.pop()) as entries:
@@ -244,8 +310,10 @@ def _iter_files(root: Path):
                     if _is_lock_artifact(entry.name):
                         continue
                     path = Path(entry.path)
+                    links.add(path)
                     try:
-                        if entry.is_file():
+                        # A secret is listed even when its link leads nowhere: it is left out, not refused.
+                        if _is_codex_secret(path.relative_to(root)) or entry.is_file():
                             yield path
                             continue
                         is_dir = entry.is_dir()
@@ -268,17 +336,24 @@ def _iter_files(root: Path):
                     # #1286: a Windows junction is followed; one whose target is gone (a disk not plugged in) or
                     # that loops is named, instead of looking like a store that kept changing.
                     if getattr(os.lstat(path), "st_reparse_tag", 0) == _JUNCTION_TAG:
+                        rel = path.relative_to(root)
+                        if len(rel.parts) > 3 and _is_codex_secret(rel):
+                            _unlisted(path)  # before any walk into it: two that point back would never end
+                        links.add(path)
                         try:
                             os.stat(path)
                         except OSError as exc:
+                            if _is_codex_secret(path.relative_to(root)):
+                                yield path  # it is left out, so it does not matter that its target is gone
+                                continue
                             raise BackupLinkRefused(_unfollowable_link(path.relative_to(root), exc)) from exc
                     pending.append(path)
                 elif entry.is_file():
                     yield Path(entry.path)
 
 
-def _list_files(root: Path) -> list[Path]:
-    return sorted(_iter_files(root))
+def _list_files(root: Path, links: set[Path] | None = None) -> list[Path]:
+    return sorted(_iter_files(root, links))
 
 
 def _probe_hardlink_support(store_dir: Path, staging: Path) -> bool:
@@ -323,6 +398,7 @@ class _Clone:
     copied: int = 0
     link_failed: int = 0
     on_purpose: int = 0
+    left_out: int = 0
 
 
 def _clone_tree(store_dir: Path, staging: Path, *, use_hardlinks: bool) -> _Clone:
@@ -335,18 +411,46 @@ def _clone_tree(store_dir: Path, staging: Path, *, use_hardlinks: bool) -> _Clon
     """
     clone = _Clone()
     messages_folder = _store_mod.backup_messages_folder_name(store_dir)
+    links: set[Path] = set()
     try:
-        files = _list_files(store_dir)
+        files = _list_files(store_dir, links)
     except (FileNotFoundError, NotADirectoryError) as exc:
         raise _Vanished(str(exc)) from exc
     for folder in ("messages", "archived"):
         source = store_dir / folder
         if os.path.islink(source) and source.is_dir():
             (staging / folder).mkdir(exist_ok=True)
+    # A left-out file is also left out under another name. Asking who a file is costs a call, so all are asked only
+    # when a left-out one has a second name or is a link into the store; else only those behind a link.
+    # ``left``: the real path of each left-out name, so a link leading to one is left out without any file number.
+    secrets, left, anywhere, inside = {}, set(), False, os.path.join(os.path.realpath(store_dir), "")
+    rels = [p.relative_to(store_dir) for p in files]
+    for parts in sorted({rel.parts[:3] for rel in rels if _is_codex_secret(rel)}):
+        for name in _secret_names(store_dir.joinpath(*parts)):  # the whole secret folder, also when it is a link
+            left.add(os.path.realpath(name))
+            if known := _identity(name):
+                behind = not links.isdisjoint((name, *name.parents))
+                if not known[0] and (known[1] != 1 or (behind and os.path.realpath(name).startswith(inside))):
+                    raise _unchecked(name)
+                if known[0]:
+                    secrets.setdefault(known[0], []).append(name)
+                anywhere |= known[1] != 1 or (behind and os.path.realpath(name).startswith(inside))
     for src in files:
         if _is_lock_artifact(src.name) or src.parent == store_dir and _store_mod.is_link_probe(src):
             continue
         rel = src.relative_to(store_dir)
+        behind = not links.isdisjoint((src, *src.parents))
+        out = _is_codex_secret(rel) or (os.path.realpath(src) if behind else os.path.join(inside, rel)) in left
+        ask = secrets and not out and (anywhere or behind)
+        if ask and not (known := _identity(src)):
+            raise _Vanished(rel.as_posix())  # a link whose target just went away
+        if ask and not known[0]:
+            raise _unchecked(rel)
+        if out or (ask and known[0] in secrets and any(
+            _same_file(src, name, known[0]) for name in secrets[known[0]]
+        )):
+            clone.left_out += 1
+            continue
         posix = rel.as_posix()
         dst = staging / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -550,4 +654,5 @@ def create_backup(store, *, dest_root: Path | None = None,
         files_copied=clone.copied,
         files_link_failed=clone.link_failed,
         files_copied_on_purpose=clone.on_purpose,
+        secrets_left_out=clone.left_out,
     )
