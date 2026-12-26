@@ -1606,7 +1606,7 @@ yourself with `crontab -e`; they can hold secrets, so do not paste them anywhere
 After `NO LIST` go on only if the message says that you have no crontab. Any other message, also that the `crontab`
 command was not found, means that a job may be hidden, and a job that stays on can start the team on the old computer
 again. Stop there, and have whoever manages the computer look for this team's jobs and switch them off first. Do the
-same if another account may start the team: the commands show only your own jobs.
+same if another account may start the team: these checks may not show every account's jobs.
 
 A job belongs to this team if its action names this project's folder (`ThisProject`, the files `grep` names, the cron
 lines with that path). Leave other teams' jobs alone.
