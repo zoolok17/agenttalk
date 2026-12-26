@@ -74,7 +74,8 @@ toward passing.
 
 A password or key that gitleaks or bandit finds is a finding with file and line. Of what a security
 scanner (gitleaks, bandit, semgrep, osv-scanner, pip-audit) prints, the artifact folder keeps only names and places as
-the scanner gave them (rule, file and line; package, version and advisory number) and a sentence of its own. The
+the scanner gave them (rule, file and line; package, version and advisory number) and a sentence of its own. Such a
+name can itself hold sensitive text (for example a file named after a password), so keep the folder private. The
 scanner's descriptions and error text are not saved; for a scanner that broke, the folder says how it ended and gives
 the command to run by hand. A report file that a scanner writes itself, because of a command set in the manifest, is
 neither checked nor removed: keep it private. Read the
