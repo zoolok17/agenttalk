@@ -32,6 +32,7 @@ def test_janitor_keeps_unfinished_or_damaged_delivery(estate, capsys, marker, ac
     assert checkout.exists() is not finished, (code, output)
     if not finished:
         assert "lane" in output.lower(), output
+        assert "`lane status`" in output
 
 
 def test_gc_does_not_offer_invalid_delivery_commands(tmp_path, capsys):
@@ -49,5 +50,5 @@ def test_gc_does_not_offer_invalid_delivery_commands(tmp_path, capsys):
     output = capsys.readouterr()
     assert "lane deliver --id" not in output.err
     assert "then run `lane gc` again" not in output.err
-    assert "`lane status --json`" in output.err
-    assert _run_raw(["lane", "status", "--json"], repo) == 0
+    assert "`lane status`" in output.err
+    assert _run_raw(["lane", "status"], repo) == 0

@@ -4811,6 +4811,11 @@ class Store:
             prelock_names.intersection_update(getattr(prelock, "read_names", prelock_names))
             return prelock_names, prelock_fingerprints, prelock
 
+        if kind in work_tags.REPLIES:
+            work_tags.reject_vendor_override(meta)
+            work_tags.validate_field_formats(meta, kind=kind)
+            if "supersedes" in meta:
+                raise ValueError("supersedes belongs on a replacement dispatch")
         # #1105: an answer reads once, before the work-tag check; a new request still reads after its epoch stamp
         early = read_before_lock(first=True) if kind in work_tags.REPLIES and not _validate_only else None
         meta = work_tags.normalize(self, sender, recipient, kind, meta, history=early[2] if early else None)

@@ -3183,9 +3183,10 @@ def cmd_progress(args: argparse.Namespace) -> int:
 def _failed_request_hint(store: Store, args: argparse.Namespace, sender: str) -> str:
     """#1360: how to close a request `rescind` cannot find because it failed; "" unless that is certain."""
     closer, commands = store.operator_facing() or store.sole_lead(), []
-    wanted = (sender, args.to_request)
-    live = {(m.sender, (m.meta or {}).get("request_id")) for m in store.valid_messages() if m.kind in OPENER_KINDS}
-    for entry in store.list_dead_letters() if closer and wanted not in live else []:
+    wanted, messages = (sender, args.to_request), store.valid_messages()
+    live = {(m.sender, (m.meta or {}).get("request_id")) for m in messages if m.kind in OPENER_KINDS}
+    # A message file that could not be read may hold a live copy: then nothing is said.
+    for entry in store.list_dead_letters() if closer and wanted not in live and not messages.raw_scan[1] else []:
         with contextlib.suppress(Exception):  # one unreadable dead letter must not turn the refusal into an error
             agent, kept = entry["agent"], entry["message_id"]
             orig, problem = _requeue_payload(store, store.read_dead_letter_payload(agent, kept) or b"")
@@ -3196,8 +3197,11 @@ def _failed_request_hint(store: Store, args: argparse.Namespace, sender: str) ->
                 commands.append("\n  " + _cmd_here(args, "agenttalk dead-letter resolve --agent {a} --id {i} "
                                                     "--reason withdrawn --from {f}", a=agent, i=kept, f=closer))
     who = "Close it with" if closer == sender else f"Only {closer} can close it; ask {closer} to run"
-    return ("\nThis request lies among the failed messages (the dead letters) and nobody works on it now. "
-            f"{who}:{''.join(commands)}") if commands else ""
+    if "not a ready command" in "".join(commands):  # an odd path gives a pattern, not a command to run as it is
+        who = ("To close it" if closer == sender else f"Only {closer} can close it; ask {closer} to") + (
+            " use this pattern; replace the placeholders safely")
+    return ("\nThis request lies among the failed messages (the dead letters), and agenttalk found no other copy of "
+            f"it from you. {who}:{''.join(commands)}") if commands else ""
 
 
 def cmd_rescind(args: argparse.Namespace) -> int:
@@ -6787,8 +6791,9 @@ def _lane_unknown(detail: str) -> str:
 
 def _lane_kept_text(reason: str) -> str:
     """A cleanup reason as printed to the person: always says that the worktree was not removed."""
+    dot = reason.strip().endswith(".")
     reason = reason.strip().rstrip(".")
-    return reason if "was not removed" in reason else f"{reason}; the worktree was not removed"
+    return reason if "was not removed" in reason else f"{reason}{'. The' if dot else '; the'} worktree was not removed"
 
 
 def _lane_path_present(path: Path) -> bool:
@@ -7267,8 +7272,9 @@ def _lane_branch_delete_safe(root, lane_id: str, target: str) -> tuple[bool, str
 def _lane_publication_hold(lane: dict) -> str | None:
     if not lane_mod.publication_pending(lane):
         return None
-    return ("the lane's delivery is unfinished or its publication marker is damaged; inspect `lane status --json`; "
-            "after recovery, deliver or abandon the active lane before cleanup")
+    return ("the lane's delivery is unfinished or its publication marker is damaged. Run `lane status`, then "
+            "`lane recover --id <lane> --reason <why>`, then `lane deliver` or `lane abandon`. "
+            "If `recover` refuses, run `lane deliver`.")
 
 
 def _lane_branch_gc_allowed(lane: dict | None) -> tuple[bool, str]:

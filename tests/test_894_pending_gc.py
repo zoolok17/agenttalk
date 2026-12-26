@@ -31,8 +31,8 @@ def test_interrupted_delivery_checkout_survives_gc(tmp_path, monkeypatch, capsys
         row = lanes.load_lanes(store)["lanes"]["pending-894"]
         print(f"recover_exit={recover_code}; status={row['status']}; checkout_exists={worktree.exists()}")
     assert code == 0 and present, "gc removed a checkout while its delivery was unfinished"
-    assert "lane status --json" in output.err
-    assert "deliver or abandon" in output.err
+    assert ("Run `lane status`, then `lane recover --id <lane> --reason <why>`, then `lane deliver` or "
+            "`lane abandon`. If `recover` refuses, run `lane deliver`.") in output.err
     assert _git_rc(root, "show-ref", "--verify", "refs/heads/lane/pending-894").returncode == 0
 
 
@@ -82,7 +82,7 @@ def test_pending_or_damaged_marker_keeps_checkout_and_branch(tmp_path, capsys, m
     else:
         reason = output.err
         assert "worktree kept" in reason
-    assert "lane status --json" in reason
+    assert "`lane status`" in reason
     assert "unfinished" in reason and "damaged" in reason
 
 
@@ -92,7 +92,7 @@ def test_branch_gate_independently_holds_all_unfinished_markers(marker):
         {"lane_id": "gate894", "status": lanes.STATUS_DELIVERED, "publish_pending": marker}
     )
     assert not allowed
-    assert "lane status --json" in reason
+    assert "`lane status`" in reason
 
 
 def test_active_lane_keeps_its_existing_reason():
@@ -101,6 +101,16 @@ def test_active_lane_keeps_its_existing_reason():
     )
     assert not allowed
     assert "still active" in reason
+
+
+def test_kept_reason_preserves_other_wording_and_completed_sentences():
+    assert cli._lane_kept_text("an active lane names this worktree") == (
+        "an active lane names this worktree; the worktree was not removed"
+    )
+    assert cli._lane_kept_text("Delivery needs attention.") == "Delivery needs attention. The worktree was not removed"
+    assert cli._lane_kept_text("The worktree was not removed.") == "The worktree was not removed"
+    reason = cli._lane_publication_hold({"publish_pending": {}})
+    assert "damaged. Run `lane status`" in reason
 
 
 def test_gc_removes_finished_lane_but_keeps_pending_lane(tmp_path):
@@ -132,7 +142,7 @@ def test_printed_pending_delivery_command_works(tmp_path, monkeypatch, capsys):
     capsys.readouterr()
     assert _run_raw(["lane", "gc", "--delete"], root) == 0
     reason = capsys.readouterr().err
-    match = re.search(r"`(lane status --json)`", reason)
+    match = re.search(r"`(lane status)`", reason)
     assert match is not None
     command = shlex.split(match.group(1))
     assert _run_raw(command, root) == 0
@@ -169,7 +179,7 @@ def test_janitor_and_gc_keep_a_real_interrupted_delivery(tmp_path, monkeypatch, 
     assert checkout.exists() and "lane" in release_output.lower()
     assert _run_raw(["lane", "gc", "--delete"], root) == 0
     reason = capsys.readouterr().err
-    assert "lane recover --id" not in reason and "lane deliver --id" not in reason
+    assert "lane deliver --id" not in reason
     assert "then run `lane gc` again" not in reason
-    assert "`lane status --json`" in reason
-    assert _run_raw(shlex.split("lane status --json"), root) == 0
+    assert "`lane status`" in reason
+    assert _run_raw(shlex.split("lane status"), root) == 0

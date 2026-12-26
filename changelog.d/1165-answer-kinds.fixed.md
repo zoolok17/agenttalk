@@ -1,7 +1,8 @@
 - **A question stays open when the asked agent only sends a question or a proposal back (#1165).** When you ask an agent
   something and it replies with a question of its own ("Which month?"), a proposal, a task or a review request, your
-  question has not been answered yet. Before, anything that agent sent back under the same request ID counted as the
-  answer: reminders stopped, and a lead was told that a result was ready to pass on. Now only a real answer closes the
+  question has not been answered yet. Before, a question sent back closed yours, and in a question to a group anything
+  sent back under the same request ID could count as the answer: reminders stopped, and a lead was told that a result
+  was ready to pass on. Now only a real answer closes the
   question: a message, a note, or a review result, proposal response or task response with a final status. A task
   response that only accepts the task, a review result that asks for more information, and any of these three with no
   status do not. This holds for a question to one agent or to a group, for several agents asking under one request ID,

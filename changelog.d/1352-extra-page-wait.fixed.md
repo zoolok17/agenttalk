@@ -1,1 +1,0 @@
-- **A browser test of the new dashboard no longer fails on a slow machine (#1352).** It waits until the extra page it opened has an address, at most 10 seconds, instead of half a second. Nothing changes for users. Technical details: `tests/console2_browser_check.mjs` (`waitForExtraPage`).
