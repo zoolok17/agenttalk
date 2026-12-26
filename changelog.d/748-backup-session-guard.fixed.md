@@ -1,4 +1,6 @@
-- **Backups stop when the store session changes during copying (#748).** If the session ID changes, the backup
-  publishes nothing and asks you to run it again. A damaged or sessionless config can still be backed up if its bytes
-  stay unchanged; a config that cannot be opened stops the backup and is named. A reset run by an older agenttalk that
-  has deleted files but not yet written the new session number can still go unnoticed.
+- **A backup stops when somebody runs `agenttalk reset` while it is being made (#748).** The backup publishes nothing
+  and asks you to run it again. It notices by the session number in the settings file, which a reset changes; other
+  changes to the settings do not stop it. A settings file that is damaged or has no session number can still be backed
+  up if nobody changes it meanwhile; if somebody does, or it cannot be opened (the message then names it), the backup
+  stops. A reset run by an older agenttalk that has deleted files but not yet written the new session number can still
+  go unnoticed.

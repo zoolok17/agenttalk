@@ -686,7 +686,7 @@
     ]
    ],
    "warnings": [
-    "agenttalk: warning: answer was sent; inspect message files <id>.json. For damaged files, run agenttalk prune --invalid."
+    "agenttalk: warning: answer was sent; inspect message files <id>.json. Each damaged file may be a withdrawal (rescind), of this request or of another one: agenttalk prune --invalid --dry-run lists them; look into each, or ask the senders. Only when none is, set them aside with agenttalk prune --invalid."
    ]
   },
   "log": [],
@@ -707,7 +707,7 @@
     ]
    ],
    "warnings": [
-    "agenttalk: warning: answer was sent; inspect message files <id>.json. For damaged files, run agenttalk prune --invalid."
+    "agenttalk: warning: answer was sent; inspect message files <id>.json. Each damaged file may be a withdrawal (rescind), of this request or of another one: agenttalk prune --invalid --dry-run lists them; look into each, or ask the senders. Only when none is, set them aside with agenttalk prune --invalid."
    ]
   }
  },
@@ -729,7 +729,7 @@
     ]
    ],
    "warnings": [
-    "agenttalk: warning: answer was sent; inspect message files <id>.json. For damaged files, run agenttalk prune --invalid."
+    "agenttalk: warning: answer was sent; inspect message files <id>.json. Each damaged file may be a withdrawal (rescind), of this request or of another one: agenttalk prune --invalid --dry-run lists them; look into each, or ask the senders. Only when none is, set them aside with agenttalk prune --invalid."
    ]
   },
   "log": [],
@@ -750,7 +750,7 @@
     ]
    ],
    "warnings": [
-    "agenttalk: warning: answer was sent; inspect message files <id>.json. For damaged files, run agenttalk prune --invalid."
+    "agenttalk: warning: answer was sent; inspect message files <id>.json. Each damaged file may be a withdrawal (rescind), of this request or of another one: agenttalk prune --invalid --dry-run lists them; look into each, or ask the senders. Only when none is, set them aside with agenttalk prune --invalid."
    ]
   }
  },
@@ -772,7 +772,7 @@
     ]
    ],
    "warnings": [
-    "agenttalk: warning: answer was sent; inspect message files <id>.json. For damaged files, run agenttalk prune --invalid."
+    "agenttalk: warning: answer was sent; inspect message files <id>.json. Each damaged file may be a withdrawal (rescind), of this request or of another one: agenttalk prune --invalid --dry-run lists them; look into each, or ask the senders. Only when none is, set them aside with agenttalk prune --invalid."
    ]
   },
   "log": [],
@@ -793,7 +793,7 @@
     ]
    ],
    "warnings": [
-    "agenttalk: warning: answer was sent; inspect message files <id>.json. For damaged files, run agenttalk prune --invalid."
+    "agenttalk: warning: answer was sent; inspect message files <id>.json. Each damaged file may be a withdrawal (rescind), of this request or of another one: agenttalk prune --invalid --dry-run lists them; look into each, or ask the senders. Only when none is, set them aside with agenttalk prune --invalid."
    ]
   }
  },
@@ -815,7 +815,7 @@
     ]
    ],
    "warnings": [
-    "agenttalk: warning: answer was sent; inspect message files <id>.json. For damaged files, run agenttalk prune --invalid."
+    "agenttalk: warning: answer was sent; inspect message files <id>.json. Each damaged file may be a withdrawal (rescind), of this request or of another one: agenttalk prune --invalid --dry-run lists them; look into each, or ask the senders. Only when none is, set them aside with agenttalk prune --invalid."
    ]
   },
   "log": [],
@@ -836,7 +836,7 @@
     ]
    ],
    "warnings": [
-    "agenttalk: warning: answer was sent; inspect message files <id>.json. For damaged files, run agenttalk prune --invalid."
+    "agenttalk: warning: answer was sent; inspect message files <id>.json. Each damaged file may be a withdrawal (rescind), of this request or of another one: agenttalk prune --invalid --dry-run lists them; look into each, or ask the senders. Only when none is, set them aside with agenttalk prune --invalid."
    ]
   }
  },
@@ -2871,7 +2871,7 @@
     ]
    ],
    "warnings": [
-    "agenttalk: warning: answer was sent; inspect message files <id>.json. For damaged files, run agenttalk prune --invalid."
+    "agenttalk: warning: answer was sent; inspect message files <id>.json. Each damaged file may be a withdrawal (rescind), of this request or of another one: agenttalk prune --invalid --dry-run lists them; look into each, or ask the senders. Only when none is, set them aside with agenttalk prune --invalid."
    ]
   },
   "log": [],
@@ -2892,7 +2892,7 @@
     ]
    ],
    "warnings": [
-    "agenttalk: warning: answer was sent; inspect message files <id>.json. For damaged files, run agenttalk prune --invalid."
+    "agenttalk: warning: answer was sent; inspect message files <id>.json. Each damaged file may be a withdrawal (rescind), of this request or of another one: agenttalk prune --invalid --dry-run lists them; look into each, or ask the senders. Only when none is, set them aside with agenttalk prune --invalid."
    ]
   }
  },
@@ -2914,7 +2914,7 @@
     ]
    ],
    "warnings": [
-    "agenttalk: warning: answer was sent; inspect message files <id>.json. For damaged files, run agenttalk prune --invalid."
+    "agenttalk: warning: answer was sent; inspect message files <id>.json. Each damaged file may be a withdrawal (rescind), of this request or of another one: agenttalk prune --invalid --dry-run lists them; look into each, or ask the senders. Only when none is, set them aside with agenttalk prune --invalid."
    ]
   },
   "log": [],
@@ -2935,7 +2935,7 @@
     ]
    ],
    "warnings": [
-    "agenttalk: warning: answer was sent; inspect message files <id>.json. For damaged files, run agenttalk prune --invalid."
+    "agenttalk: warning: answer was sent; inspect message files <id>.json. Each damaged file may be a withdrawal (rescind), of this request or of another one: agenttalk prune --invalid --dry-run lists them; look into each, or ask the senders. Only when none is, set them aside with agenttalk prune --invalid."
    ]
   }
  },
@@ -2957,7 +2957,7 @@
     ]
    ],
    "warnings": [
-    "agenttalk: warning: answer was sent; inspect message files <id>.json. For damaged files, run agenttalk prune --invalid."
+    "agenttalk: warning: answer was sent; inspect message files <id>.json. Each damaged file may be a withdrawal (rescind), of this request or of another one: agenttalk prune --invalid --dry-run lists them; look into each, or ask the senders. Only when none is, set them aside with agenttalk prune --invalid."
    ]
   },
   "log": [],
@@ -2978,7 +2978,7 @@
     ]
    ],
    "warnings": [
-    "agenttalk: warning: answer was sent; inspect message files <id>.json. For damaged files, run agenttalk prune --invalid."
+    "agenttalk: warning: answer was sent; inspect message files <id>.json. Each damaged file may be a withdrawal (rescind), of this request or of another one: agenttalk prune --invalid --dry-run lists them; look into each, or ask the senders. Only when none is, set them aside with agenttalk prune --invalid."
    ]
   }
  },
@@ -3000,7 +3000,7 @@
     ]
    ],
    "warnings": [
-    "agenttalk: warning: answer was sent; inspect message files <id>.json. For damaged files, run agenttalk prune --invalid."
+    "agenttalk: warning: answer was sent; inspect message files <id>.json. Each damaged file may be a withdrawal (rescind), of this request or of another one: agenttalk prune --invalid --dry-run lists them; look into each, or ask the senders. Only when none is, set them aside with agenttalk prune --invalid."
    ]
   },
   "log": [],
@@ -3021,7 +3021,7 @@
     ]
    ],
    "warnings": [
-    "agenttalk: warning: answer was sent; inspect message files <id>.json. For damaged files, run agenttalk prune --invalid."
+    "agenttalk: warning: answer was sent; inspect message files <id>.json. Each damaged file may be a withdrawal (rescind), of this request or of another one: agenttalk prune --invalid --dry-run lists them; look into each, or ask the senders. Only when none is, set them aside with agenttalk prune --invalid."
    ]
   }
  },
