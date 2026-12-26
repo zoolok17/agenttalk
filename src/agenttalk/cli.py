@@ -12335,6 +12335,8 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
             meta["audience_role"] = target
         meta["audience_resolved"] = ",".join(recipients)
         meta["batch_total"] = str(len(recipients))
+        if args.kind == "review-request":
+            meta["owed_by"] = "each"
         if args.kind == "question":
             meta["broadcast_policy_version"] = 1
             meta["membership_snapshot"] = list(recipients)
@@ -21825,7 +21827,7 @@ def build_parser() -> argparse.ArgumentParser:
     pbc.add_argument("--kind", default="message",
                      choices=["message", "note", "question", "task", "review-request"],
                      help="Broadcast kind (default: message). Use `question` "
-                          "when you want everyone to respond.")
+                          "when you want everyone to respond; review requests are owed by each recipient.")
     pbc.add_argument("--subject", help="One-line summary.")
     pbc.add_argument(
         "--response-policy",

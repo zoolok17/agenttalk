@@ -1,0 +1,1 @@
+- **Group review requests** sent with `agenttalk broadcast` now wait for every reviewer. Upgrade all agents together, or continue sending one request per reviewer until then. A group review assembled by hand with several `send` commands, without the new marker, keeps the previous behavior: only the first member owes it; use `agenttalk broadcast` to ask every member.

@@ -630,17 +630,19 @@ def _broadcast_responses(group: list[Message], openers: list[Message]) -> tuple[
 
 
 def _task_copies(group: list[Message]) -> list[Message]:
-    """The delivered copies of a task broadcast, one per member, oldest first (#1037); empty for any other request.
+    """Delivered copies of a task or marked review broadcast, one per member, oldest first.
 
-    The request is a task broadcast when its first opener is a task carrying a ``broadcast_id``; its copies are the
-    tasks from that sender with that ``broadcast_id``. A note, or a task from another seat, is never a copy."""
+    The first opener must carry a ``broadcast_id`` and be a task or a review marked ``owed_by=each``. Copies have
+    the same kind, sender and broadcast id; other messages are never copies."""
     first = next((m for m in group if m.kind in OPENER_KINDS), None)
-    bid = (first.meta or {}).get("broadcast_id") if first is not None and first.kind == "task" else None
+    eligible = first is not None and (first.kind == "task" or
+        (first.kind == "review-request" and (first.meta or {}).get("owed_by") == "each"))
+    bid = (first.meta or {}).get("broadcast_id") if eligible else None
     if not bid:
         return []
     copies: dict[str, Message] = {}
     for m in group:
-        if m.kind == "task" and m.sender == first.sender and (m.meta or {}).get("broadcast_id") == bid:
+        if m.kind == first.kind and m.sender == first.sender and (m.meta or {}).get("broadcast_id") == bid:
             copies.setdefault(m.recipient, m)
     return sorted(copies.values(), key=lambda m: m.id)
 
