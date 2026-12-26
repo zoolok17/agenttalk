@@ -739,7 +739,6 @@ def is_lock_or_guard_artifact(name: str) -> bool:
         name.endswith(LOCK_ARTIFACT_SUFFIXES)
         or name in _LEGACY_BARE_LOCK_ARTIFACT_NAMES
         or _LOCK_HELPER_NAME.fullmatch(name) is not None
-        or _LINK_PROBE_NAME.fullmatch(name) is not None
     )
 
 
@@ -1067,15 +1066,20 @@ def _link_new_name(source: Path, path: Path) -> None:
         raise
 
 
+def is_link_probe(path: Path) -> bool:
+    """True for a file of `hard_link_refusal`. It lies directly in the store folder, so ask only about files there."""
+    with contextlib.suppress(OSError):
+        return _LINK_PROBE_NAME.fullmatch(path.name) is not None and stat.S_ISREG(path.lstat().st_mode)
+    return False
+
+
 def hard_link_refusal(folder: Path) -> NoHardLinks | None:
     """Try a second name for a throwaway file in ``folder``. Any other failure says nothing about hard links."""
     probe = folder / f".{uuid.uuid4().hex}.link-probe"
     second = probe.with_suffix(".link-probe2")
     for old in folder.glob(".*.link-probe*"):   # what a stopped check left; the hour keeps a running one safe
         with contextlib.suppress(OSError):
-            info = old.lstat()
-            ours = _LINK_PROBE_NAME.fullmatch(old.name) and stat.S_ISREG(info.st_mode)
-            if ours and time.time() - info.st_mtime > 3600:
+            if is_link_probe(old) and time.time() - old.lstat().st_mtime > 3600:
                 old.unlink()
     try:
         probe.touch(exist_ok=False)

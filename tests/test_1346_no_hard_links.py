@@ -206,7 +206,12 @@ def test_a_backup_leaves_a_stopped_checks_files_out(tmp_path, monkeypatch, capsy
     monkeypatch.setenv("AGENTTALK_RECOVERY_DIR", str(tmp_path / "recovery"))
     store = make_store(tmp_path / "project")
     stop_a_check(store.dir, "after the link")
+    assert len(probes(store.dir)) == 2
+    not_ours = store.dir / "state" / ".0123456789abcdef0123456789abcdef.link-probe2"   # one folder down: not a probe
+    not_ours.write_text("keep me", encoding="utf-8")
     rc, out, err = run(capsys, "--root", str(tmp_path / "project"), "backup", "--json")
     assert rc == 0, err
     copied = Path(json.loads(out)["destination"])
-    assert not [p.name for p in copied.rglob("*") if "link-probe" in p.name]
+    kept = [p for p in copied.rglob("*") if "link-probe" in p.name]
+    assert [(p.parent.name, p.name) for p in kept] == [("state", not_ours.name)]
+    assert kept[0].read_text(encoding="utf-8") == "keep me"

@@ -344,7 +344,7 @@ def _clone_tree(store_dir: Path, staging: Path, *, use_hardlinks: bool) -> _Clon
         if os.path.islink(source) and source.is_dir():
             (staging / folder).mkdir(exist_ok=True)
     for src in files:
-        if _is_lock_artifact(src.name):
+        if _is_lock_artifact(src.name) or src.parent == store_dir and _store_mod.is_link_probe(src):
             continue
         rel = src.relative_to(store_dir)
         posix = rel.as_posix()
