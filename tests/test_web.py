@@ -108,24 +108,6 @@ def _raw_abort(base: str, request: bytes) -> None:
         sock.close()
 
 
-def _read_stderr_until(
-    capfd: pytest.CaptureFixture[str],
-    needles: tuple[str, ...],
-    *,
-    timeout: float = 5.0,
-    interval: float = 0.05,
-) -> str:
-    deadline = time.monotonic() + timeout
-    buf = ""
-    while True:
-        buf += capfd.readouterr().err
-        if all(needle in buf for needle in needles):
-            return buf
-        if time.monotonic() >= deadline:
-            return buf
-        time.sleep(interval)
-
-
 def _server_error_logged_event(
     srv, monkeypatch: pytest.MonkeyPatch,
 ) -> threading.Event:
@@ -252,16 +234,17 @@ def test_api_messages_scan_failure_is_not_swallowed_into_empty_list(
     _inject_scan_failure(s, monkeypatch)
 
     srv, _t, base = _serve(s)
+    logged = _server_error_logged_event(srv, monkeypatch)
     try:
         with pytest.raises(urllib.error.HTTPError) as exc:
             _get(f"{base}/api/messages")
         assert exc.value.code == 500
+        assert logged.wait(timeout=15.0), "the server's error handler never finished"
     finally:
         srv.shutdown()
         srv.server_close()
 
-    err = _read_stderr_until(capfd, ("UnicodeDecodeError",))
-    assert "UnicodeDecodeError" in err
+    assert "UnicodeDecodeError" in capfd.readouterr().err
 
 
 def test_message_detail_routes_scan_failure_is_not_swallowed_into_404(
@@ -279,19 +262,18 @@ def test_message_detail_routes_scan_failure_is_not_swallowed_into_404(
     _inject_scan_failure(s, monkeypatch)
 
     srv, _t, base = _serve(s)
+    logged = _server_error_logged_event(srv, monkeypatch)
     try:
-        with pytest.raises(urllib.error.HTTPError) as exc:
-            _get(f"{base}/messages/{m.id}")
-        assert exc.value.code == 500
-        with pytest.raises(urllib.error.HTTPError) as exc2:
-            _get(f"{base}/api/messages/{m.id}")
-        assert exc2.value.code == 500
+        for path in (f"/messages/{m.id}", f"/api/messages/{m.id}"):
+            logged.clear()
+            with pytest.raises(urllib.error.HTTPError) as exc:
+                _get(base + path)
+            assert exc.value.code == 500
+            assert logged.wait(timeout=15.0), "the server's error handler never finished"
+            assert "UnicodeDecodeError" in capfd.readouterr().err
     finally:
         srv.shutdown()
         srv.server_close()
-
-    err = _read_stderr_until(capfd, ("UnicodeDecodeError",))
-    assert "UnicodeDecodeError" in err
 
 
 def test_lead_chat_get_decode_failure_behavior_is_unchanged_by_246(
