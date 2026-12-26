@@ -6,6 +6,7 @@ refused.
 """
 
 import shlex
+from pathlib import Path
 
 import pytest
 
@@ -121,3 +122,36 @@ def test_a_failed_check_keeps_todays_refusal(store, capsys, monkeypatch, name):
 
     monkeypatch.setattr(type(store), name, broken)
     assert HINT not in _rescind(store, capsys)
+
+
+@pytest.mark.parametrize("why", ["cannot-be-opened", "damaged"])
+def test_a_message_file_that_cannot_be_read_adds_nothing(store, capsys, monkeypatch, why):
+    _failed(store, "question")
+    live = store.send(sender="lead", recipient="gamma", kind="question", body="again", meta={"request_id": RID})
+    path = store.messages_dir / f"{live.id}.json"
+    if why == "damaged":
+        path.write_bytes(b"{cut")
+    else:
+        real = Path.read_text
+
+        def refused(self, *args, **kwargs):
+            if self.name == path.name:
+                raise PermissionError("injected: access is denied")
+            return real(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", refused)
+    err = _rescind(store, capsys)
+    assert HINT not in err and "dead-letter" not in err, err
+
+
+@pytest.mark.parametrize("sender", ["lead", "gamma"])
+def test_an_odd_project_path_gives_a_pattern_and_says_so(tmp_path, monkeypatch, capsys, sender):
+    monkeypatch.delenv("AGENTTALK_SELF", raising=False)
+    odd = tmp_path / "it's here"
+    odd.mkdir()
+    store = _requeue_store(odd, monkeypatch, False)
+    _failed(store, "question", sender=sender)
+    err = _rescind(store, capsys, sender)
+    assert "use this pattern; replace the placeholders safely:" in err and "Close it with" not in err, err
+    assert "not a ready command: <root> is" in err and "agenttalk --root <root> dead-letter resolve" in err, err
+    assert ("ask lead to use this pattern" in err) == (sender == "gamma"), err
