@@ -2861,7 +2861,8 @@ def _collect_web_attention_items(store: Store, roster: list[str],
             items.append(A.source_error_item("needs_operator", str(e)))
     try:
         holds = [h for a in roster if (h := store.read_config_blocked_hold(a))]
-        items += A.config_blocked_items(holds, store.protected_agents())
+        items += A.config_blocked_items(holds, store.protected_agents(),
+                                        store.operator_facing() or store.sole_lead())
     except Exception as e:  # noqa: BLE001
         items.append(A.source_error_item("config_blocked", str(e)))
     try:

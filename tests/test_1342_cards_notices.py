@@ -66,11 +66,11 @@ def test_another_hold_says_to_repair_it_and_start_the_agent_again(tmp_path, caps
 
     rec = _rec_line(tmp_path, capsys)
 
-    found = re.search(r"agenttalk (request-restart --for beta --from <lead>)", rec)
+    found = re.search(r"agenttalk (request-restart --for beta --from lead)", rec)
     assert found and "commit-gate" not in rec and "Repair what it names" in rec, rec
     assert "--force-protected" not in rec and "needs a running supervisor" in " ".join(rec.split())
     command = found[1]
-    assert _run(tmp_path, *command.replace("<lead>", "lead").split()) == 0
+    assert _run(tmp_path, *command.split()) == 0
     assert store.read_config_blocked_hold("beta")  # restarting is what clears it; nothing is deleted here
 
 
@@ -93,9 +93,9 @@ def test_a_protected_agent_held_back_gets_a_restart_that_the_supervisor_accepts(
     capsys.readouterr()
     assert _run(tmp_path, "attention", "--for", "lead") == 0
     out = " ".join(capsys.readouterr().out.split())
-    found = re.search(rf"agenttalk (request-restart --for {held} --from <lead> --force-protected)", out)
+    found = re.search(rf"agenttalk (request-restart --for {held} --from lead --force-protected)", out)
     assert found and "needs a running supervisor" in out, out
-    assert _run(tmp_path, *found[1].replace("<lead>", "lead").split()) == 0
+    assert _run(tmp_path, *found[1].split()) == 0
     marker = store.read_restart_request(held)
     assert marker["force_protected_authorized"] is True and marker["force_protected_authorized_by"] == "lead"
 
@@ -117,6 +117,57 @@ def test_a_restart_of_a_plain_agent_is_queued_as_before(tmp_path, capsys):
     store = _protected_team(tmp_path)
     assert _run(tmp_path, "request-restart", "--for", "beta", "--from", "lead") == 0
     assert store.read_restart_request("beta")["force_protected"] is False
+
+
+# part 8: the card names the agent that may ask for the restart: the liaison, else the only lead
+
+
+@pytest.mark.parametrize(
+    "liaison, held",
+    [("desk", "lead"), ("desk", "beta"), (None, "lead"), (None, "beta")],
+    ids=["liaison-lead-held", "liaison-plain-held", "sole-lead-held", "sole-lead-plain-held"],
+)
+def test_the_card_names_who_may_ask_for_the_restart(tmp_path, capsys, liaison, held):
+    from agenttalk import web
+
+    store = Store(tmp_path)
+    store.init(["lead", "beta", "desk"])
+    store.set_role("lead", "lead")
+    if liaison:
+        store.set_operator_facing(liaison)
+    requester = liaison or "lead"
+    store.write_config_blocked_hold(held, summary="python not found")
+    flag = " --force-protected" if held == "lead" else ""
+    wanted = rf"agenttalk (request-restart --for {held} --from {requester}{flag})(?! --force)"
+
+    capsys.readouterr()
+    assert _run(tmp_path, "attention", "--for", requester) == 0
+    command = re.search(wanted, " ".join(capsys.readouterr().out.split()))
+    items = web._collect_web_attention_items(store, ["lead", "beta", "desk"], requester)  # noqa: SLF001
+    [card] = [item for item in items if item.get("title") == f"config-blocked hold: {held}"]
+    assert command and re.search(wanted, json.dumps(card)), json.dumps(card)
+
+    assert _run(tmp_path, *command[1].split()) == 0
+    [stored] = list(store.state_dir.glob("*.restart-request"))
+    marker = store.read_restart_request(held)
+    assert stored.name == f"{held}.restart-request" and marker["authority_result"] == "authorized"
+    assert marker["requested_by"] == requester and marker["force_protected_authorized"] is bool(flag)
+
+
+def test_with_no_liaison_and_no_lead_the_card_says_to_name_a_liaison_first(tmp_path, capsys):
+    """Nobody may ask for a restart then (set_role keeps at most one lead, so this is the case without a requester)."""
+    store = Store(tmp_path)
+    store.init(["lead", "beta", "desk"])
+    store.write_config_blocked_hold("beta", summary="python not found")
+    capsys.readouterr()
+    assert _run(tmp_path, "attention", "--for", "desk") == 0
+    out = " ".join(capsys.readouterr().out.split())
+    first = re.search(r"agenttalk (roster set-operator-facing <agent>)", out)
+    then = re.search(r"agenttalk (request-restart --for beta --from <agent>)(?! --force)", out)
+    assert first and then, out
+    assert _run(tmp_path, *first[1].replace("<agent>", "desk").split()) == 0
+    assert _run(tmp_path, *then[1].replace("<agent>", "desk").split()) == 0
+    assert store.read_restart_request("beta")["requested_by"] == "desk"
 
 
 # part 3: with two copies in the dead letters, the notice points at the one it just set aside
