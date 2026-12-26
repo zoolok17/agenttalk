@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from agenttalk import cli
+from agenttalk import cli, threads
 from agenttalk.store import Store
 from test_1107_cancellation_compact import RID, seed
 
@@ -242,3 +242,23 @@ def test_a_hand_off_line_says_what_to_do_without_a_result(team, capsys):
     notes(team, 1)
     read_all(team, "lead", "builder")
     assert "record it as unresolved" in compact(team, capsys)
+
+
+def test_reused_request_number_names_the_older_withdrawn_message(tmp_path, capsys):
+    team = Store(tmp_path)
+    team.init(["lead", "builder", "other"])
+    old = team.send(sender="lead", recipient="builder", kind="question", body="old",
+                    meta={"request_id": "reuse"})
+    team.send(sender="lead", recipient="builder", kind="rescind", body="withdrawn", meta={"request_id": "reuse"})
+    team.send(sender="other", recipient="builder", kind="question", body="live", meta={"request_id": "reuse"})
+    notes(team, 1)
+    read_all(team, "lead", "builder", "other")
+    row = held(team, capsys)[0]
+    states = threads.derive_threads(team.valid_messages(), agent="builder", cursor=team.cursor("builder"))
+    assert any(thread.request_id == "reuse" and thread.opener_sender == "other" and thread.state == "owed-inbound"
+               for thread in states), [
+        (thread.opener_sender, thread.state) for thread in states
+    ]
+    assert "kept because an older request under the same number was withdrawn" in row["text"]
+    assert old.id in row["text"]
+    assert row["text"] in compact(team, capsys)
