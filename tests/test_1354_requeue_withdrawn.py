@@ -127,6 +127,27 @@ def test_repeat_refusal_does_not_advise_retrying_a_copy_that_was_withdrawn(tmp_p
     assert _files(store) == before
 
 
+def test_a_damaged_withdrawal_is_named_before_the_command_that_would_set_it_aside(tmp_path, monkeypatch, capsys):
+    """Setting the damaged withdrawal aside brings the withdrawn work back, so the refusal says so first."""
+    store = _requeue_store(tmp_path, monkeypatch, False)
+    task, rescind = _withdrawn_dead_letter(store)
+    (store.messages_dir / f"{rescind.id}.json").write_text("{bad", encoding="utf-8")
+    before = _files(store)
+    capsys.readouterr()
+    assert _requeue(store, task) == 2
+    err = capsys.readouterr().err
+    assert _files(store) == before and f"{rescind.id}.json" in err, err
+    steps = [
+        "may be the withdrawal (rescind) of this very request",
+        "look into it, or ask the sender whether the request was withdrawn",
+        "Only when it was not",
+        "agenttalk prune --invalid",
+        "Then send it again",
+    ]
+    places = [err.find(step) for step in steps]
+    assert -1 not in places and places == sorted(places), err
+
+
 def _notice(store, task, failure_class="poison"):
     info = {
         "agent": "beta",

@@ -87,7 +87,7 @@ def test_mixed_history_distinguishes_valid_rescind_from_damage(tmp_path):
         _send(store)
     text = str(refusal.value)
     assert f'{valid.name} (valid rescind)' in text
-    assert f'{damaged.id}.json' in text and 'For damaged files, run agenttalk prune --invalid.' in text
+    assert f'{damaged.id}.json' in text and 'set damaged files aside with agenttalk prune --invalid.' in text
     assert 'new request id' in text
 
 
