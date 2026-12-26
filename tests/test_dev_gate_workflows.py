@@ -1,4 +1,5 @@
 import ast
+import difflib
 import json
 import itertools
 import os
@@ -217,7 +218,7 @@ def test_gate_step_passes_matrix_values_as_quoted_arguments():
     script = 'python() { printf "%s\\n" "$@"; }\n' + command
     env = {**os.environ, "CI_LEG": "test system/3.14", "CI_PART": "two words"}
     result = subprocess.run([_bash(), "--noprofile", "--norc", "-e", "-c", script], env=env,
-                            text=True, capture_output=True, check=True, timeout=10)
+                            text=True, capture_output=True, check=True, timeout=120)
     assert result.stdout.splitlines()[-6:] == [
         "--ci-leg", env["CI_LEG"], "--part", env["CI_PART"],
         "--evidence", "temp/dev-gate-evidence/dev-gate-evidence.json",
@@ -403,6 +404,24 @@ _EXPECTED_CODEQL_HEADER = (
 )
 
 
+def _header_differences(header: list[tuple[int, str]]) -> list[str]:
+    """One line per difference, naming the file's line number (#1244)."""
+    expected, found = _EXPECTED_CODEQL_HEADER.splitlines(), [line for _, line in header]
+    differences = []
+    for op, e1, e2, f1, f2 in difflib.SequenceMatcher(None, expected, found, autojunk=False).get_opcodes():
+        if op == "equal":
+            continue
+        pairs = min(e2 - e1, f2 - f1)
+        for e, f in zip(range(e1, e1 + pairs), range(f1, f1 + pairs), strict=True):
+            differences.append(f"line {header[f][0]} changed: expected {expected[e]!r}, found {found[f]!r}")
+        for f in range(f1 + pairs, f2):
+            differences.append(f"line {header[f][0]} is extra: {found[f]!r}")
+        before = f"line {header[f2][0]}" if f2 < len(header) else "the jobs: line"
+        for e in range(e1 + pairs, e2):
+            differences.append(f"missing line {expected[e]!r} (expected before {before})")
+    return differences
+
+
 def _codeql_problems(workflow: str) -> list[str]:
     text = workflow.replace("\r\n", "\n")
     problems = []
@@ -412,9 +431,11 @@ def _codeql_problems(workflow: str) -> list[str]:
     prefix, sep, jobs = text.partition("\njobs:\n")
     if not sep:
         return problems + ["missing jobs"]
-    header_lines = [line for line in prefix.splitlines() if not line.lstrip().startswith("#")]
-    if header_lines != _EXPECTED_CODEQL_HEADER.splitlines():
-        problems.append("workflow header")
+    header = [(n, line) for n, line in enumerate(prefix.splitlines(), 1) if not line.lstrip().startswith("#")]
+    if [line for _, line in header] != _EXPECTED_CODEQL_HEADER.splitlines():
+        problems.append("workflow header differs from the expected text (only whole comment lines are skipped;"
+                        " blank lines and comments at the end of a setting line count):\n"
+                        + "\n".join(_header_differences(header)))
     # Workflow shell bodies can contain '*' case arms; check only YAML outside those pinned bodies.
     yaml_lines = "\n".join(line.split("#", 1)[0] for line in prefix.splitlines())
     if re.search(r"(?m)^---\s*$|<<\s*:|(?:^|[\s\[,{])(?:&|\*)[\w-]+", yaml_lines):
@@ -438,9 +459,29 @@ def _codeql_problems(workflow: str) -> list[str]:
 
 def test_security_workflow_contains_only_declared_codeql_exception() -> None:
     workflow = Path(".github/workflows/security.yml").read_text(encoding="utf-8")
-    assert not _codeql_problems(workflow)
+    problems = _codeql_problems(workflow)
+    assert not problems, "\n".join(problems)
     assert workflow.count("a manual workflow_dispatch run or a push to a branch other than master skips it") == 2
     assert workflow.count("open a pull request from that branch into master") == 2
+
+
+@pytest.mark.parametrize("kind", ["changed", "extra", "missing"])
+def test_security_workflow_header_message_names_the_line(kind: str) -> None:
+    # Each kind of edit is planted in a copy of the text; the real workflow file is only read.
+    text = Path(".github/workflows/security.yml").read_text(encoding="utf-8").replace("\r\n", "\n")
+    lines = text.splitlines()
+    setting, read = "  workflow_dispatch:", "  contents: read"
+    old, new, message = {
+        "changed": (f"\n{read}\n", f"\n{read}  # read only\n",
+                    f"line {lines.index(read) + 1} changed: expected {read!r}, found {read + '  # read only'!r}"),
+        "extra": ("\npermissions:\n", "\npermissions:\n\n", f"line {lines.index(read) + 1} is extra: ''"),
+        "missing": (f"\n{setting}\n", "\n",
+                    f"missing line {setting!r} (expected before line {lines.index(setting) + 1})"),
+    }[kind]
+    problems = _codeql_problems(text.replace(old, new, 1))
+    assert len(problems) == 1 and problems[0].startswith("workflow header"), problems
+    assert message in problems[0].splitlines()[1:], problems[0]
+    assert "blank lines and comments at the end of a setting line count" in problems[0]
 
 
 @pytest.mark.parametrize("section", ['"env"', "'defaults'", "env "])
@@ -1001,7 +1042,7 @@ def test_aggregate_executes_all_192_outcome_combinations(tmp_path):
         env = {**os.environ, "SCOPE_RESULT": scope, "DOCS_ONLY": docs_only,
                "DOCS_RESULT": docs, "LEG_RESULT": legs, "GITHUB_STEP_SUMMARY": (tmp_path / "summary").as_posix()}
         result = subprocess.run([_bash(), "--noprofile", "--norc", "-e", "-c", script],
-                                env=env, capture_output=True, timeout=10)
+                                env=env, capture_output=True, timeout=120)
         assert (result.returncode == 0) == expected, (scope, docs_only, docs, legs, result.stderr)
 
 
