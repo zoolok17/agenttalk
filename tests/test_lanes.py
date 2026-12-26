@@ -8616,10 +8616,11 @@ def test_782_pending_delivery_cleanup_keeps_its_earlier_barrier(tmp_path, monkey
     assert lanes.load_lanes(Store(root))["lanes"][lane_id]["cleanup_pending"] is True
     _782_damage(root, wt, damage)
     attempted = _782_no_removal(monkeypatch)
-    if damage == "absent":
+    if damage == "absent":  # #787: the folder is gone but Git still lists it, so the cleanup is not done
         artifact, pending, head = real_cleanup(*captured[0])
-        assert (artifact, head) == (captured[0][4], captured[0][5]) and pending is False
-        assert lanes.load_lanes(Store(root))["lanes"][lane_id]["cleanup_pending"] is False
+        assert (artifact, head) == (captured[0][4], captured[0][5]) and pending is True
+        saved = lanes.load_lanes(Store(root))["lanes"][lane_id]
+        assert saved["cleanup_pending"] is True and "git worktree prune" in saved["worktree_cleanup_error"]
     else:
         artifact, pending, head = real_cleanup(*captured[0])
         assert (artifact, head) == (captured[0][4], captured[0][5]) and pending is True
