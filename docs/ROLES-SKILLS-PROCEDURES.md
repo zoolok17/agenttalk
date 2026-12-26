@@ -191,7 +191,7 @@ The coordinator: splits the work, hands it out, tracks it and reports back.
   A seat on the paid gateway cannot be the lead.
 - **Hands work on:**
   - with `agenttalk task`, `agenttalk broadcast` and `agenttalk escalate`;
-  - before any reset, with a saved snapshot and a handover note. `agenttalk checkpoint save --for <lead>` saves a snapshot of what agenttalk can see: open threads, the capacity signal and the git state. It does not hold the lead's reasoning, so the lead also writes a few lines on what is running, what waits on whom and what comes next.
+  - before any reset, with a saved snapshot and a handover note. `agenttalk checkpoint save --for <lead>` saves a snapshot of what agenttalk can see: open threads, the capacity signal (how full the conversation is) and the git state. Set `AGENTTALK_SELF` to the lead's own name first: without it, or when you save for another agent, the snapshot shows the capacity as unknown. It does not hold the lead's reasoning, so the lead also writes a few lines on what is running, what waits on whom and what comes next.
 
 **A managed lead loop.** A team can also run the lead's mailbox as a supervised, headless loop:
 - **How it runs:** `agenttalk wrap --loop --lead-loop --for <agent>`, after `agenttalk managed-lead-loop set <agent>`. It holds the mailbox through a renewable lease, so only one copy runs at a time.

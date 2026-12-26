@@ -679,7 +679,7 @@ REFUSED_WRITE_REASONS = {
     "unknown_recipient": "that agent is not in the project roster",
     "empty_body": "the answer was empty",
     "malformed_meta": "a --meta value was not key=value",
-    "operator_question_unnamed": ("two or more operator questions are open under that request number: answer this "
+    "operator_question_unnamed": ("two or more questions are open under that request number: answer this "
                                   "one with reply --to-id and its message id, in place of --to-request"),
     "several_waiting": ("more than one agent waits for your answer under that request number: use reply --to-id "
                         "and the message id, in place of --to-request"),
@@ -737,6 +737,40 @@ def stuck_questions(ledger: dict, store) -> list[dict]:
 def read_stuck_questions(store) -> list[dict]:
     """Every agent's stuck questions, from the ledger. Needs no policy and writes nothing."""
     return stuck_questions(DetectionCommitGate(store, "", None, fence="read-only")._load(), store)
+
+
+def refuse_second_answer(store, sender: str, kind: str, meta: dict, messages: list[Message]) -> None:
+    """#1295: the first answer closes the question, so an answer under another turn's number is then refused.
+
+    Only an answer that was found refuses. A record that is damaged in any way refuses nothing: this may be the only
+    answer."""
+    first = None
+    with contextlib.suppress(Exception):
+        first = _first_answer(store, sender, kind, meta, messages)
+    if first is not None:
+        raise ValueError(f"this question was already answered at {first.ts} by message {first.id}; "
+                         "nothing more to send")
+
+
+def _first_answer(store, sender: str, kind: str, meta: dict, messages: list[Message]) -> Message | None:
+    """The answer that another turn of ``sender`` already gave to the question that owns this turn's number."""
+    for row in DetectionCommitGate(store, sender, None, fence="read-only")._load()["obligations"].values():
+        turns = {number for number, turn in row.get("reservations", {}).items() if isinstance(turn, dict)}
+        escalation = row["obligation_class"] == "human_escalation"
+        field, inbound = "origin_inbound_id" if escalation else "in_reply_to", row["key"]["inbound_id"]
+        rid, asker = row["key"]["correlation_id"], row["key"]["requester"]
+        mine = meta["operation_nonce"] in turns and (kind == "question") is escalation and meta.get(field) == inbound
+        for m in messages if mine else ():    # a turn's number is one question's, so at most one row reads them
+            if (m.sender == sender and (m.meta or {}).get("operation_nonce") in turns and m.meta.get(field) == inbound
+                    and (m.kind == "question") is escalation    # a question asked back is not the answer
+                    # the rest as _resolve_replay counts an answer; repeated, as sharing it would move 40 lines
+                    and _message_operation_valid(m, operation="terminal", nonce=m.meta["operation_nonce"])
+                    and (m.meta.get("origin_request_id") == rid and isinstance(m.meta.get("roster_revision"), str)
+                         and m.recipient in (m.meta.get("authorized_liaisons") or []) if escalation
+                         else _correlation(m.meta) == rid
+                         and threads._classify_event("question", m, asker, sender, sender))):
+                return m
+    return None
 
 
 class DetectionCommitGate:

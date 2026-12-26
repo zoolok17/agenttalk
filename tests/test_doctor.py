@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -2739,6 +2740,77 @@ def test_check_scratch_hygiene_warns_and_names_access_errors(tmp_path: Path, mon
     assert result is not None
     assert result.status == "warn"
     assert "could not be listed" in result.details
+
+
+def _scratch_project(tmp_path: Path) -> tuple[Path, Path, Path]:
+    """A repository with an empty temp root and a scratch root holding one long-stale task folder."""
+    proj, scratch, tmp_root = tmp_path / "proj", tmp_path / "scratch", tmp_path / "fake-tmp"
+    task = scratch / "a" / "task"
+    for folder in (proj / ".agenttalk", tmp_root, task / "deep" / "deeper"):
+        folder.mkdir(parents=True)
+    (proj / ".agenttalk" / "config.json").write_text(
+        json.dumps({"agents": ["a"], "scratch": {"root": str(scratch), "tmp_root": str(tmp_root)}}),
+        encoding="utf-8",
+    )
+    for args in (["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q",
+                                  "--allow-empty", "-m", "c"]):
+        subprocess.run(["git", "-C", str(proj), *args], check=True, capture_output=True)
+    old = time.time() - 30 * 86400
+    for folder in (task / "deep" / "deeper", task / "deep", task, scratch / "a"):
+        os.utime(folder, (old, old))
+    return proj, scratch, task
+
+
+def test_check_scratch_hygiene_opens_a_task_folder_once_and_never_walks_it(tmp_path: Path, monkeypatch) -> None:
+    proj, _, task = _scratch_project(tmp_path)
+    opened: list[Path] = []
+    real = Path.iterdir
+
+    def _record(self):
+        opened.append(self)
+        return real(self)
+
+    monkeypatch.setattr(Path, "iterdir", _record)
+    assert doctor._check_scratch_hygiene(proj) is None
+    assert opened.count(task) == 1
+    assert [p for p in opened if task in p.parents] == []
+
+
+def test_check_scratch_hygiene_still_counts_a_checkout_outside_the_scratch_root(tmp_path: Path) -> None:
+    proj, _, _ = _scratch_project(tmp_path)
+    subprocess.run(["git", "-C", str(proj), "worktree", "add", "-q", "--detach", str(tmp_path / "outside-wt")],
+                   check=True, capture_output=True)
+    result = doctor._check_scratch_hygiene(proj)
+    assert result is not None and result.data["outside_worktrees"] == 1
+
+
+def test_check_scratch_hygiene_still_counts_a_leftover_folder_outside(tmp_path: Path) -> None:
+    proj, _, _ = _scratch_project(tmp_path)
+    (proj / ".review-abc").mkdir()
+    result = doctor._check_scratch_hygiene(proj)
+    assert result is not None and result.data["outside_candidates"] == 1
+
+
+@pytest.mark.parametrize("depth", [0, 1, 2], ids=["scratch-root", "agent-folder", "task-folder"])
+@pytest.mark.parametrize("recent", [False, True], ids=["old", "recent"])
+def test_check_scratch_hygiene_still_names_a_folder_that_cannot_be_opened(
+    tmp_path: Path, monkeypatch, depth: int, recent: bool,
+) -> None:
+    proj, scratch, task = _scratch_project(tmp_path)
+    closed = [scratch, scratch / "a", task][depth]
+    if recent:
+        os.utime(closed)
+    real = Path.iterdir
+
+    def _refuse(self):
+        if self == closed:
+            raise PermissionError("simulated access denied")
+        return real(self)
+
+    monkeypatch.setattr(Path, "iterdir", _refuse)
+    result = doctor._check_scratch_hygiene(proj)
+    assert result is not None and result.status == "warn"
+    assert "1 location(s) could not be listed or trusted" in result.details and str(closed) in result.details
 
 
 # ---------------------------------------------------------------- #716 item 3b: no supervisor footprint, no host error

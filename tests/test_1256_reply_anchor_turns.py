@@ -295,8 +295,9 @@ def test_the_wrapper_knows_every_refusal_of_a_reply_by_number() -> None:
     def text(node: ast.expr) -> str:
         if isinstance(node, ast.Constant):
             return str(node.value)
-        if isinstance(node, ast.JoinedStr):
-            return "".join(text(part) if isinstance(part, ast.Constant) else "2" for part in node.values)
+        if isinstance(node, ast.JoinedStr):  # a choice of words reads as its first choice (#1319)
+            return "".join(text(part) if isinstance(part, ast.Constant) else text(part.value.body)
+                           if isinstance(part.value, ast.IfExp) else "2" for part in node.values)
         if isinstance(node, ast.BinOp):
             return text(node.left) + text(node.right)
         return "2"
@@ -304,6 +305,9 @@ def test_the_wrapper_knows_every_refusal_of_a_reply_by_number() -> None:
     function = ast.parse(inspect.getsource(cli._resolve_reply_anchor))
     reasons = [text(node.value.elts[1]) for node in ast.walk(function)
                if isinstance(node, ast.Return) and isinstance(node.value, ast.Tuple)]
+    shared = ast.parse(inspect.getsource(cli._unnamed_question))  # reply's check, shared with the relay (#1319)
+    reasons += [text(node.value) for node in ast.walk(shared)
+                if isinstance(node, ast.Return) and not isinstance(node.value, ast.Constant)]
     refusals = [r for r in reasons if r.startswith("--to-request")]
     assert len(refusals) >= 5  # the walk still finds them
     unknown = [r for r in refusals

@@ -870,11 +870,20 @@ def _unlink_if_same_file(path: Path, expected: os.stat_result) -> bool:
         raise OSError(f"could not move {path} aside, so it was not removed: {exc}") from exc
     moved = os.lstat(quarantine)
     if _same_file(moved, expected):
-        try:
-            os.unlink(quarantine)
-        except PermissionError as exc:
-            exc._renamed_copy = quarantine
-            raise
+        # #1334: moved aside is gone, so a copy that stays is no error. A copy that is still a second name of a file
+        # in use (a lock being taken) is tried again for about 0.2 s: readers refuse a lock file that has two names. Not
+        # longer, because others wait for the same lock meanwhile and their time runs.
+        for more in range(10 if moved.st_nlink > 1 else 0, -1, -1):
+            try:
+                os.unlink(quarantine)
+                break
+            except FileNotFoundError:
+                break
+            except OSError as exc:
+                if more:
+                    time.sleep(0.02)
+                else:
+                    logger.warning("Could not delete %s, a moved-aside copy of %s: %s", quarantine, path, exc)
         return True
 
     if stat.S_ISLNK(moved.st_mode) or _is_reparse_point(moved):
@@ -2457,13 +2466,8 @@ class Store:
                                 # ourselves forever.
                                 try:
                                     _unlink_if_same_file(lock, existing)
-                                except PermissionError as exc:
-                                    if copy := getattr(exc, "_renamed_copy", None):
-                                        logger.warning("Could not delete renamed copy %s of lock %s; "
-                                                       "this lock is released", copy, lock)
-                                        _forget_stranded_marker(lock, stranded)
-                                    else:
-                                        denied = "moved or removed"
+                                except PermissionError:
+                                    denied = "moved or removed"
                                 else:
                                     _forget_stranded_marker(lock, stranded)
                                     continue
@@ -2517,12 +2521,9 @@ class Store:
                                 try:
                                     if not _unlink_if_same_file(lock, existing):
                                         continue
-                                except PermissionError as exc:
+                                except PermissionError:
                                     if not owner_dead:
                                         raise
-                                    if copy := getattr(exc, "_renamed_copy", None):
-                                        logger.warning("Could not delete renamed copy %s of lock %s; "
-                                                       "this lock is released", copy, lock)
                     else:
                         identity = os.lstat(lock)
                         owned_generation = generation
@@ -2628,9 +2629,6 @@ class Store:
                     last_error = exc
                     break
                 except PermissionError as exc:
-                    if copy := getattr(exc, "_renamed_copy", None):
-                        logger.warning("Could not delete renamed copy %s of lock %s; this lock is released",
-                                       copy, lock)
                     last_error = exc
                     if time.monotonic() >= deadline:
                         break
@@ -5349,7 +5347,7 @@ class Store:
             # an exact rerun resolves to the existing publication BEFORE the prechecks: they validate state that only
             # a NEW send depends on (for a relay, the result may have been compacted away since)
             match = None
-            for existing in self.valid_messages():
+            for existing in (messages := self.valid_messages()):
                 existing_meta = existing.meta or {}
                 if (
                     existing.sender != sender
@@ -5360,6 +5358,9 @@ class Store:
                     match = existing
                     break
                 raise ValueError("operation nonce was already used with a different payload")
+            if match is None:
+                from agenttalk.wrapper.obligations import refuse_second_answer    # here: that module imports this one
+                refuse_second_answer(self, sender, kind, supplied, messages)    # #1295
             if match is None and precheck is not None:
                 precheck()
             intent_path, intent = self._record_operation_intent_locked(
@@ -7861,7 +7862,7 @@ class Store:
         p = self.usage_limit_park_path(agent)
         try:
             data = json.loads(p.read_text(encoding="utf-8").strip() or "null")
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return None
         if not isinstance(data, dict) or data.get("agent") != expected \
                 or data.get("state") != "usage_limit_parked":
@@ -8767,7 +8768,7 @@ class Store:
             return None
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, ValueError, OSError):
+        except (json.JSONDecodeError, ValueError, OSError, RecursionError):
             return None
         return data if isinstance(data, dict) and data else None
 
@@ -9103,7 +9104,7 @@ class Store:
             return None
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, ValueError, OSError):
+        except (json.JSONDecodeError, ValueError, OSError, RecursionError):
             return None
         if not isinstance(data, dict) or data.get("request_id") != request_id:
             return None
@@ -9235,7 +9236,7 @@ class Store:
                     existing = json.loads(
                         archive_path.read_text(encoding="utf-8-sig")
                     )
-                except (OSError, ValueError) as exc:
+                except (OSError, ValueError, RecursionError) as exc:
                     raise ValueError(
                         f"launch request archive {request_id!r} is unreadable"
                     ) from exc
@@ -9387,7 +9388,7 @@ class Store:
             return None
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
-        except (ValueError, OSError):
+        except (ValueError, OSError, RecursionError):
             return None
         if not isinstance(data, dict) or data.get("intent_id") != intent_id:
             return None
@@ -9467,7 +9468,7 @@ class Store:
                     raw = p.read_bytes()
                     try:
                         data = json.loads(raw.decode("utf-8"))
-                    except (UnicodeDecodeError, ValueError) as e:
+                    except (UnicodeDecodeError, ValueError, RecursionError) as e:
                         invalid = True
                         parse_error = f"{type(e).__name__}: {e}"
                     else:
@@ -9677,7 +9678,7 @@ class Store:
             return "invalid", None, f"unreadable marker: {exc}"
         try:
             data = json.loads(raw)
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, RecursionError) as exc:
             return "invalid", None, f"malformed marker JSON: {exc}"
         if not isinstance(data, dict):
             return "invalid", None, "marker is not a JSON object"

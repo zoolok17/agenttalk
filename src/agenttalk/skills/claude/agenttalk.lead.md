@@ -683,6 +683,9 @@ inventing one.
    agenttalk checkpoint save --for $SELF
    agenttalk checkpoint resume --for $SELF
    ```
+   Run it with `AGENTTALK_SELF` set to your own name: without it, or when you
+   save for another seat, the checkpoint records the conversation fill as
+   unknown.
 2. Write a separate handover note with what the checkpoint cannot see, in a
    few lines in your own notes (your memory, if you have one):
    - what is running: each seat, its task id, and its branch and commit;

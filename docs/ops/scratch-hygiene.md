@@ -426,6 +426,14 @@ allow-listed name family.
 candidates exist outside the scratch root, so this doesn't need to be
 checked by hand.
 
+Doctor does not look through the files inside the task folders of the scratch
+root (`<scratch root>/<agent>/<task>`); on a large team folder that took many
+minutes. It opens each task folder once, and says so if the scratch root, an
+agent folder or a task folder cannot be opened. A problem inside an old task
+folder (a subfolder that cannot be listed, or a `.git` entry of another clone,
+also one directly in the task folder) is reported only by `agenttalk janitor`.
+Neither command reports it for a task folder that was used recently.
+
 **A list of checkouts that Git could not give is unknown, never zero (#901).**
 The report, the sweep and doctor read one list of the registered checkouts,
 `git worktree list --porcelain -z`, which needs Git 2.36 or newer. If it
@@ -461,7 +469,8 @@ checkout in the middle of a sweep.
 **Cost.** The ownership check (the `.git`-in-tree walk above) runs for
 every directory candidate, including every registered worktree under
 `.worktrees/` - a full checkout, not just its metadata - on every
-`agenttalk janitor` run and therefore every `agenttalk doctor` run too.
+`agenttalk janitor` run and every `agenttalk doctor` run. Stale task folders
+under the scratch root are walked by the janitor only.
 Measured at roughly 1.8x the walk time of a build without it, on a
 20,000-file stale task in one synthetic benchmark. Fine for ordinary
 task/scratch sizes; worth revisiting (e.g. one shared walk instead of a

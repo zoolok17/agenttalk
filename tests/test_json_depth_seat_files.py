@@ -110,6 +110,23 @@ def _outcome(call, *args):
         return ("refused",)
 
 
+@pytest.mark.parametrize("reader", ["usage", "compact", "launch"])
+def test_extra_reader_treats_nested_file_like_malformed(tmp_path, too_deep, reader):
+    store = _store(tmp_path)
+    paths_and_readers = {
+        "usage": (store.usage_limit_park_path("alpha"), lambda: store._read_usage_limit_park("alpha", 1000.0)),
+        "compact": (store.state_dir / "compact.json", store.read_compact_stamp),
+        "launch": (store._launch_request_path("r1"), lambda: store.read_launch_request("r1")),
+    }
+    path, read = paths_and_readers[reader]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(MALFORMED, encoding="utf-8")
+    damaged = read()
+    assert damaged is None
+    path.write_text(too_deep, encoding="utf-8")
+    assert read() == damaged
+
+
 # Every reader: (file, how to read it). The damaged-file value is whatever the malformed text gives.
 READERS = {
     "read_waiting": ("waiting", lambda s: s.read_waiting("alpha")),

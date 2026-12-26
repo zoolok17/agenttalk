@@ -260,6 +260,57 @@ def _row(store) -> dict:
     return next(a for a in cli._gather_status(store)["agents"] if a["name"] == "beta")
 
 
+@needs_identity
+def test_352_unusable_absolute_reaches_status_and_doctor(tmp_path, monkeypatch, capsys):
+    blocked = tmp_path / "regular-file"
+    blocked.write_text("not a directory")
+    monkeypatch.setenv(te.ENV_TURN_EVENTS_DIR, str(blocked))
+    store = _store(tmp_path)
+    _wrapper_state(store)
+    runtime = _real_runtime()
+    writer = WrapperHealthWriter(store, "beta", "claude", mode="wrapper-loop", min_interval=0.0)
+    writer.standing_warnings = (te.start_failure_warning("start_failed", ME, runtime["wrapper_start"]),)
+    writer.idle()
+    assert _row(store)["turn_events"] == "off (start_failed)"
+    assert cli.cmd_status(argparse.Namespace(root=str(store.root), json=False)) == 0
+    assert "off (start_failed)" in capsys.readouterr().out
+    assert cli.cmd_status(argparse.Namespace(root=str(store.root), json=True)) == 0
+    assert "off (start_failed)" in capsys.readouterr().out
+    check = doctor._check_turn_journal(store)
+    assert check.status == "warn" and "off (start_failed)" in check.details
+
+
+@needs_identity
+def test_352_old_wrapper_warning_not_reused(tmp_path):
+    store = _store(tmp_path)
+    _wrapper_state(store)
+    writer = WrapperHealthWriter(store, "beta", "claude", mode="wrapper-loop", min_interval=0.0)
+    writer.standing_warnings = (te.start_failure_warning("start_failed", ME, "old-token"),)
+    writer.idle()
+    assert cli._turn_journal_label(store, "beta", None) != "off (start_failed)"
+    check = doctor._check_turn_journal(store)
+    assert check is None or "start_failed" not in check.details
+
+
+def test_352_status_warns(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv(te.ENV_TURN_EVENTS_DIR, "secret-relative")
+    store = _store(tmp_path)
+    payload = cli._gather_status(store)
+    assert any(te.ENV_TURN_EVENTS_DIR in warning for warning in payload["warnings"])
+    assert "secret-relative" not in json.dumps(payload["warnings"])
+    for as_json in (False, True):
+        assert cli.cmd_status(argparse.Namespace(root=str(store.root), json=as_json)) == 0
+        out = capsys.readouterr().out
+        assert te.ENV_TURN_EVENTS_DIR in out and "secret-relative" not in out
+
+
+def test_352_doctor_warns(tmp_path, monkeypatch):
+    monkeypatch.setenv(te.ENV_TURN_EVENTS_DIR, "secret-relative")
+    check = doctor._check_turn_journal(_store(tmp_path))
+    assert check.status == "warn" and te.ENV_TURN_EVENTS_DIR in check.details
+    assert "secret-relative" not in check.details
+
+
 def test_status_reads_exactly_as_before_when_the_journal_was_never_used(tmp_path):
     store = _store(tmp_path)
     _wrapper_state(store)

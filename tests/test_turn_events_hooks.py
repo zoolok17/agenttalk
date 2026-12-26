@@ -22,6 +22,7 @@ from typing import Any
 import pytest
 
 from agenttalk import cli
+from agenttalk import store as store_module
 from agenttalk import turn_events as te
 from agenttalk import wrapper_runtime as wr_module
 from agenttalk.store import Store
@@ -545,6 +546,80 @@ def test_the_wired_wrapper_journals_a_turn_end_to_end(tmp_path, monkeypatch):
     assert records[0]["unmanaged"] == []
     assert records[-1]["last_seq"] == 3 and records[-1]["dropped_total"] == 0
     assert "on_message_disposed" in seen["keys"]
+
+
+def test_352_wrapper_keeps_running_and_writes_nothing(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv(te.ENV_TURN_EVENTS_DIR, "private-relative")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg"))
+    fallback = te.default_turn_events_root(
+        tmp_path, environ={"LOCALAPPDATA": str(tmp_path / "local"), "XDG_STATE_HOME": str(tmp_path / "xdg")}
+    )
+    seen = {}
+
+    def spawn(argv, stdin):
+        seen["store"].send(sender="beta", recipient="alpha", kind="message", body="done")
+        return _claude_turn()
+
+    def fake_run_loop(store, agent, drive, **kw):
+        seen["store"] = store
+        kw["on_runtime_idle"]()
+        kw["on_health_idle"]()
+        seen["warnings"] = store.read_health_raw(agent)["warnings"]
+        assert drive(_record()).ok is True
+        return 1
+
+    store, rc = _wrap(tmp_path, monkeypatch, turn_events=True, fake_spawn=spawn, run_loop=fake_run_loop)
+    err = capsys.readouterr().err
+    assert rc == 0 and any(m.body == "done" and m.recipient == "alpha" for m in store.all_messages())
+    assert len([line for line in err.splitlines() if te.ENV_TURN_EVENTS_DIR in line]) == 1
+    assert "private-relative" not in err
+    assert any(w.startswith("turn_journal_start_failed:") for w in seen["warnings"])
+    assert not fallback.exists()
+    assert not (tmp_path / "local" / "agenttalk").exists()
+    assert not (tmp_path / "home" / ".local").exists()
+    assert not (tmp_path / "xdg" / "agenttalk").exists()
+
+
+def test_352_invalid_setting_unused_is_silent(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv(te.ENV_TURN_EVENTS_DIR, "private-relative")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg"))
+    store, rc = _wrap(tmp_path, monkeypatch, turn_events=False, run_loop=lambda *a, **kw: 0)
+    assert rc == 0 and te.ENV_TURN_EVENTS_DIR not in capsys.readouterr().err
+    assert not (tmp_path / "local" / "agenttalk").exists()
+    assert not (tmp_path / "xdg" / "agenttalk").exists()
+
+
+@pytest.mark.parametrize(("token", "label"), [("start-1", "off (start_failed)"), (None, None)])
+def test_352_unusable_absolute_wrapper_remains_live(tmp_path, monkeypatch, token, label):
+    from agenttalk import doctor
+
+    # None = no process start token, as on macOS today: which wrapper's start failed cannot be proven,
+    # so nothing is shown (a stated limit, see README). Both cases run on every platform.
+    monkeypatch.setattr(store_module, "_process_start_token", lambda pid: token)
+    blocked = tmp_path / "regular-file"
+    blocked.write_text("not a directory")
+    monkeypatch.setenv(te.ENV_TURN_EVENTS_DIR, str(blocked))
+    seen = {}
+
+    def fake_run_loop(store, agent, drive, **kw):
+        kw["on_runtime_idle"]()
+        kw["on_health_idle"]()
+        seen["label"] = cli._turn_journal_label(store, agent, None)
+        seen["doctor"] = doctor._check_turn_journal(store)
+        seen["ok"] = drive(_record()).ok
+        return 1
+
+    _, rc = _wrap(tmp_path, monkeypatch, turn_events=True, fake_spawn=lambda a, s: _claude_turn(),
+                  run_loop=fake_run_loop)
+    assert rc == 0 and seen["ok"]
+    assert seen["label"] == label
+    if label is None:
+        assert seen["doctor"] is None
+    else:
+        assert seen["doctor"].status == "warn" and label in seen["doctor"].details
 
 
 def test_a_lead_loop_stream_says_cadence_turns_are_unmanaged(tmp_path, monkeypatch):

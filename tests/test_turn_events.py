@@ -1368,8 +1368,51 @@ def test_the_override_replaces_the_folder_but_only_when_it_is_absolute(tmp_path)
     env = {te.ENV_TURN_EVENTS_DIR: str(target), "XDG_STATE_HOME": str(tmp_path / "state")}
     assert te.default_turn_events_root(tmp_path, platform="posix", environ=env) == target
     relative = dict(env, **{te.ENV_TURN_EVENTS_DIR: "relative/dir"})
-    assert te.default_turn_events_root(tmp_path, platform="posix", environ=relative).parent.name == "turn-events"
+    with pytest.raises(ValueError, match="AGENTTALK_TURN_EVENTS_DIR"):
+        te.default_turn_events_root(tmp_path, platform="posix", environ=relative)
     assert te.ENV_TURN_EVENTS_DIR == "AGENTTALK_TURN_EVENTS_DIR"
+
+
+def test_352_relative_dir_is_reported(tmp_path):
+    with pytest.raises(ValueError, match="AGENTTALK_TURN_EVENTS_DIR"):
+        te.default_turn_events_root(tmp_path, environ={te.ENV_TURN_EVENTS_DIR: "private-relative"})
+
+
+@pytest.mark.parametrize("value", ["", "   "])
+def test_352_empty_and_blank_are_reported(tmp_path, value):
+    with pytest.raises(ValueError, match="AGENTTALK_TURN_EVENTS_DIR"):
+        te.default_turn_events_root(tmp_path, environ={te.ENV_TURN_EVENTS_DIR: value})
+
+
+def test_352_nul_is_reported(tmp_path):
+    with pytest.raises(ValueError, match="AGENTTALK_TURN_EVENTS_DIR"):
+        te.default_turn_events_root(tmp_path, environ={te.ENV_TURN_EVENTS_DIR: str(tmp_path) + "\0hidden"})
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows path forms are interpreted on Windows")
+def test_352_windows_relative_forms_are_reported(tmp_path):
+    for value in ("C:foo", "\\foo"):
+        with pytest.raises(ValueError, match="AGENTTALK_TURN_EVENTS_DIR"):
+            te.default_turn_events_root(tmp_path, environ={te.ENV_TURN_EVENTS_DIR: value})
+    assert te.default_turn_events_root(tmp_path, environ={te.ENV_TURN_EVENTS_DIR: r"\\server\share"}).is_absolute()
+
+
+def test_352_unset_and_absolute_unchanged(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "state"))
+    env = {"HOME": str(tmp_path / "home"), "LOCALAPPDATA": str(tmp_path / "state")}
+    assert str(te.default_turn_events_root(tmp_path / "project", environ=env)).startswith(str(tmp_path))
+    assert te.default_turn_events_root(tmp_path, environ={te.ENV_TURN_EVENTS_DIR: str(tmp_path)}) == tmp_path
+    assert te.default_turn_events_root(tmp_path, environ={te.ENV_TURN_EVENTS_DIR: "~/journal"}).is_absolute()
+
+
+def test_352_unexpandable_home_is_reported(tmp_path, monkeypatch):
+    if os.name == "nt":
+        for name in ("USERPROFILE", "HOMEPATH", "USERNAME", "HOME"):
+            monkeypatch.delenv(name, raising=False)
+    with pytest.raises(ValueError, match="AGENTTALK_TURN_EVENTS_DIR"):
+        te.default_turn_events_root(tmp_path, environ={te.ENV_TURN_EVENTS_DIR: "~nonexistent-user/journal"})
 
 
 def test_the_published_constants_have_the_agreed_defaults():

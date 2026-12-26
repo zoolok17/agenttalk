@@ -1844,7 +1844,9 @@ the journal, and the journal adds no file reading and no logging to a turn.
 or by setting `AGENTTALK_TURN_EVENTS=1`. It applies to `--loop` and `--lead-loop`
 wrappers; there is no configuration-file setting. The files are kept in a
 per-user folder beside the wrapper logs (see "Where agenttalk keeps files"),
-one subfolder per agent; `AGENTTALK_TURN_EVENTS_DIR` moves the whole folder.
+one subfolder per agent; `AGENTTALK_TURN_EVENTS_DIR` moves the whole folder when
+set to an absolute folder. Any other value is reported and the journal is off;
+unset it to use the default again.
 
 **What is recorded.** One JSON line per record, in files that only grow:
 
@@ -1922,13 +1924,13 @@ Old files are removed oldest first once the folder passes its size cap.
   caller ever waits for it. After close times out, no new startup status write
   begins; a status write already started may finish on the writer's own thread.
 - `status` and `doctor` add journal labels only once the project has a journal
-  folder. A first-ever start failure that creates no folder is therefore not shown
-  there, even though the wrapper's health record carries the warning.
+  folder, or when the journal of a running wrapper failed to start.
 - On macOS, where agenttalk cannot read a process's identity (its start token),
   `status` and `doctor` say the journal's state is unknown:
   `unknown (no process identity on this platform)`. There they cannot tell you
-  that the writer stopped, stopped responding or failed to start. A record that
-  carries no start token is shown the same way on any system.
+  that the writer stopped, stopped responding or failed to start, and without a
+  journal folder they say nothing. A record that carries no start token is shown
+  the same way on any system.
 - The "journal off behaves as before" proof compares the loop with golden files made
   from the code before the journal existed (`tests/golden/`). It covers the
   legacy-loop scenarios listed in `tests/golden_off_scenarios.py` (no commit gate):
@@ -1992,7 +1994,8 @@ outside it, in per-user folders. By default they are:
   only when it is switched on: `%LOCALAPPDATA%\agenttalk\turn-events\` on
   Windows, `$XDG_STATE_HOME/agenttalk/turn-events/` (default
   `~/.local/state`) elsewhere, one folder per project and one subfolder per
-  agent, unless `AGENTTALK_TURN_EVENTS_DIR` points elsewhere;
+  agent, unless `AGENTTALK_TURN_EVENTS_DIR` names another absolute folder (see
+  the turn-journal setting above);
 - **the managed gateway's secrets** (its API key and tokens), **its
   `install.json` and its spend ledger**, if you use the gateway:
   `agenttalk-ovh\` and `agenttalk-ovh-spend\` under `LOCALAPPDATA` when that
@@ -2002,7 +2005,8 @@ outside it, in per-user folders. By default they are:
 
 To move them: `AGENTTALK_HMAC_KEY_FILE` sets the signing key file,
 `AGENTTALK_RECOVERY_DIR` sets the backup folder,
-`AGENTTALK_TURN_EVENTS_DIR` sets the turn journal folder, and
+`AGENTTALK_TURN_EVENTS_DIR` sets an absolute turn journal folder (see the
+turn-journal setting above), and
 `agenttalk codex-config --config-path` uses a different Codex settings
 file.
 
@@ -2033,12 +2037,9 @@ not remove the per-user items above.
 - Inline `-m "..."` bodies are fragile for multi-line text,
   apostrophes, backslashes, and Windows paths. Write the body to a UTF-8
   file and pass `--file <path>` for `send`, `reply`, `propose`, and
-  `broadcast` bodies. Do not pipe text that has non-ASCII characters
-  (accented letters, an em dash, Japanese text) into `--file -` on
-  Windows: when standard input uses the Windows code page (the usual case)
-  it is read in that code page instead of UTF-8 and is stored garbled, with
-  no warning. A UTF-8 standard input is exact; a file given by path is read
-  as UTF-8 on every setup.
+  `broadcast` bodies. Do not pipe non-UTF-8 text into `--file -`: piped input is read as UTF-8 and
+  invalid UTF-8 is refused. Windows PowerShell 5.1 may replace characters with "?" before agenttalk
+  sees them; a UTF-8 file passed by path is the safest choice for non-ASCII text.
 - Supervised agents launch hidden by default on Windows so an
   unattended fleet doesn't open one console per agent. Set
   `"window_style": "minimized"` or `"normal"` in `supervisor.json`

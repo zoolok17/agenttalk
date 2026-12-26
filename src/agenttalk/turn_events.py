@@ -326,6 +326,21 @@ def parse_line(raw: bytes) -> dict[str, Any]:
 # --- where the files live --------------------------------------------------
 
 
+def turn_events_dir_problem(environ: Mapping[str, str] | None = None) -> str | None:
+    """Describe an unusable override without exposing its value or checking the disk."""
+    env = os.environ if environ is None else environ
+    value = env.get(ENV_TURN_EVENTS_DIR)
+    if value is None:
+        return None
+    try:
+        valid = bool(value.strip()) and "\0" not in value and Path(value).expanduser().is_absolute()
+    except (ValueError, RuntimeError, OSError):
+        valid = False
+    if not valid:
+        return f"{ENV_TURN_EVENTS_DIR} must name an absolute folder; unset it to use the default"
+    return None
+
+
 def default_turn_events_root(
     project_root: str | os.PathLike[str],
     *,
@@ -341,11 +356,12 @@ def default_turn_events_root(
     from agenttalk.wrapper_logs import default_wrapper_log_root
 
     env = os.environ if environ is None else environ
+    problem = turn_events_dir_problem(env)
+    if problem:
+        raise ValueError(problem)
     override = env.get(ENV_TURN_EVENTS_DIR)
-    if override:
-        candidate = Path(override).expanduser()
-        if candidate.is_absolute():
-            return candidate
+    if override is not None:
+        return Path(override).expanduser()
     logs = default_wrapper_log_root(project_root, platform=platform, environ=environ)
     return logs.parent.parent / "turn-events" / logs.name
 
@@ -1521,7 +1537,12 @@ def status_label(
     try:
         directory = default_turn_events_root(project_root, environ=environ) / agent
     except Exception:  # noqa: BLE001
-        return LABEL_OFF
+        reason = None
+        if current_pid is not None:
+            reason = _owned_start_failure(
+                health_warnings, current_pid, runtime_record.get("wrapper_start") if runtime_record else None
+            )
+        return LABEL_OFF + (" (%s)" % reason if reason else "")
     records = status_records(directory)
     if current_pid is not None:
         # The owner first: a record from another run, whatever its timestamp, is not

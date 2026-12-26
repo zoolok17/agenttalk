@@ -495,7 +495,7 @@ def _strict_listing(repo: Path) -> tuple[list[Path] | None, str]:
 
 
 def find_candidates(
-    cfg: JanitorConfig, listing: tuple[list[Path] | None, str] | None = None
+    cfg: JanitorConfig, listing: tuple[list[Path] | None, str] | None = None, *, walk_tasks: bool = True
 ) -> tuple[list[Candidate], list[tuple[Path, str]]]:
     _, ancestor_errors = _ancestor_ids(cfg)
     if ancestor_errors:
@@ -688,6 +688,11 @@ def find_candidates(
                         add(task_dir, "scratch-stale")
                     continue
                 if not task_dir.is_dir():
+                    continue
+                if not walk_tasks:  # doctor: open each task folder once, so an unreadable one is still named (#148)
+                    _, oerr = _safe_iterdir(task_dir)
+                    if oerr:
+                        access_errors.append(oerr)
                     continue
                 # Staleness is the NEWEST mtime anywhere in the tree, not
                 # the task directory's own mtime (P3): a directory's mtime

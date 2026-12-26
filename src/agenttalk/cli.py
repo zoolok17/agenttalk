@@ -167,6 +167,18 @@ def _validate_body_sources(args: argparse.Namespace) -> None:
 
 def _read_body(args: argparse.Namespace) -> str:
     _validate_body_sources(args)
+    def not_utf8(what: str) -> ValueError:    # the same facts for a pipe and a file (#1337)
+        return ValueError(f"{what} is not UTF-8, so nothing was sent; save it as UTF-8 and pass --file <path>")
+
+    def read_stdin() -> str:
+        reconfigure = getattr(sys.stdin, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="strict")
+        try:
+            return sys.stdin.read()
+        except UnicodeDecodeError:
+            raise not_utf8("the piped text") from None
+
     # `is not None` (not truthiness): an explicit `-m ""` is a deliberate
     # empty body, so it must short-circuit here rather than fall through to
     # --file / the stdin sniff (which could hang on an open pipe). Whether an
@@ -179,10 +191,13 @@ def _read_body(args: argparse.Namespace) -> str:
         # body on Windows (a here-string piped in), where inline `-m`
         # mangles backslashes / apostrophes / control chars.
         if f == "-":
-            return sys.stdin.read()
-        return Path(f).read_text(encoding="utf-8")
+            return read_stdin()
+        try:
+            return Path(f).read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            raise not_utf8(f"the file {f}") from None
     if not sys.stdin.isatty():
-        data = sys.stdin.read()
+        data = read_stdin()
         if data:
             return data
     return ""
@@ -885,21 +900,21 @@ def _turn_journal_label(store: Store, agent: str, health: object) -> str | None:
         from . import turn_events as _te
         from . import wrapper_runtime as _wr
 
-        if not _te.journal_in_use(store.root):
-            return None
+        in_use = _te.journal_in_use(store.root)
         marker = store.read_health_raw(agent)
         mode = marker.get("mode") if isinstance(marker, dict) else None
         if not isinstance(mode, str):
             return None  # not a wrapped agent: nothing to say about its journal
         runtime = _wr.read_runtime(store.state_dir, agent)
         record = runtime.get("record") if runtime.get("status") == _wr.STATUS_VALID else None
-        return _te.status_label(
+        label = _te.status_label(
             store.root,
             agent,
             health_mode=mode,
             runtime_record=record,
             health_warnings=marker.get("warnings") if isinstance(marker.get("warnings"), list) else None,
         )
+        return label if in_use or label in ("off (start_failed)", "off (start_timeout)") else None
     except Exception:  # noqa: BLE001 - status never fails over an advisory label
         return None
 def _usage_limit_park_flag(view: object) -> str | None:
@@ -1139,6 +1154,11 @@ def _gather_status(store: Store) -> dict:
         + supervisor_warnings
         + _unreadable_capacity_warnings(unreadable_capacities)
     )
+    from .turn_events import turn_events_dir_problem
+
+    problem = turn_events_dir_problem()
+    if problem:
+        warnings.append(problem)
     for item in coordination_items:
         reason = item.get("reason") if isinstance(item, dict) else None
         if isinstance(reason, str) and reason and reason not in warnings:
@@ -11391,6 +11411,13 @@ def _relay_operator_answer(store, sender: str, roster: list, args) -> int:
         sys.stderr.write("agenttalk relay operator-answer: empty body (use -m TEXT, "
                          "--file PATH, or pipe stdin) - relay the operator's answer.\n")
         return 2
+    history = th.read_for_operator_answer(store)  # reply's check: one asker's two open questions need a message id
+    askers = {m.sender for m in history if (m.meta or {}).get("request_id") == rid and m.recipient == sender
+              and m.kind in OPENER_KINDS and th._needs_operator(m)}
+    if args.to_id is None and len(askers) == 1 and (refusal := _unnamed_question(
+            history, sender, rid, *askers, None, "agenttalk relay operator-answer --to-request {r} --to-id {m}")):
+        sys.stderr.write(f"agenttalk relay operator-answer: {refusal}\n")
+        return 2
     meta = _parse_meta(args.meta)
     for k in _RELAY_RESERVED_META:
         meta.pop(k, None)                            # SCRUB: handler-authoritative audit meta
@@ -11418,8 +11445,10 @@ def _relay_operator_answer(store, sender: str, roster: list, args) -> int:
         elif code == "not_owed":
             sys.stderr.write(f"agenttalk relay operator-answer: {result.detail} - only the "
                              "addressed liaison relays its answer.\n")
-        elif code in ("self_answer", "several_askers", "unknown_message", "unreadable_history"):
+        elif code in ("self_answer", "unknown_message", "unreadable_history"):
             sys.stderr.write(f"agenttalk relay operator-answer: {result.detail}.\n")
+        elif code in ("several_askers", "operator_question_changed"):  # each ends in a command: no full stop to copy
+            sys.stderr.write(f"agenttalk relay operator-answer: {result.detail}\n")
         elif code == "operator_answer_lock_unavailable":
             sys.stderr.write("agenttalk relay operator-answer: could not acquire the operator "
                              "answer lock; no answer was sent.\n")
@@ -11429,8 +11458,6 @@ def _relay_operator_answer(store, sender: str, roster: list, args) -> int:
         elif code == "operator_answer_send_rejected":
             sys.stderr.write(f"agenttalk relay operator-answer: send rejected ({result.detail}); "
                              "no answer was sent.\n")
-        elif code == "operator_question_changed":
-            sys.stderr.write(f"agenttalk relay operator-answer: {result.detail}.\n")
         else:
             sys.stderr.write(f"agenttalk relay operator-answer: escalation {rid!r} is not pending "
                              f"({result.detail}) - nothing pending to answer.\n")
@@ -14899,6 +14926,24 @@ def cmd_codex_config(args: argparse.Namespace) -> int:
     return 0
 
 
+def _unnamed_question(history: list[Message], sender: str, rid: str, asker: str, anchor, command: str) -> str | None:
+    """Refuse a bare ``rid`` while ``asker`` has 2+ operator questions open (``anchor`` among them), or for a reply
+    (an ``anchor``) 2+ direct ordinary questions, equal subject and text counting as one (#1319); else None."""
+    part = th.asker_part([m for m in history if (m.meta or {}).get("request_id") == rid], asker)
+    owed = [q.id for q in th._open_operator_questions(part, sender)]
+    answered = {(m.meta or {}).get("in_reply_to") for m in part if m.sender == sender and m.kind != "question"}
+    done = {(e.subject, e.body) for e in part if e.id in answered}  # one copy answered answers every equal copy
+    asked = owed or anchor and list({(q.subject, q.body): q.id for q in th._open_operator_questions(
+        part, sender, marked=False) if q.kind == "question" and not (q.meta or {}).get("broadcast_id")
+        and (q.subject, q.body) not in done and not (q.meta or {}).get("in_reply_to")}.values()) or []  # a question
+    # that replies belongs to the question it answers, so it is not counted beside it (#1335)
+    if len(asked) < 2 or owed and anchor not in (None, *owed):
+        return None
+    return (f"--to-request {pc.meta_text(rid)}: {len(asked)} {'operator questions' if owed else 'questions'} are open "
+            "under this number, so name the one you answer, in place of the number alone:" + "".join(
+                f"\n  {pc.cmd(command, m=q, **({'r': rid} if '{r}' in command else {}))}" for q in asked))
+
+
 def _resolve_reply_anchor(
     inbox: list[Message], sender: str, args: argparse.Namespace,
     messages: list[Message] | None = None, closed_rids: dict[str, str | None] | None = None,
@@ -14932,6 +14977,8 @@ def _resolve_reply_anchor(
             f"is addressed to {sender}."
         )
     if to_request:
+        nonce = getattr(args, "operation_nonce", None)  # a copied command keeps the attempt number too (#1335)
+        command = "agenttalk reply --to-id {m}" + (f" --operation-nonce {nonce}" if pc.is_plain(nonce) else "")
         history = messages if messages is not None else inbox
         waiting = th.waiting_answers(history, sender, to_request, closed_rids)
         anchor = th.reply_anchor(history, sender, to_request, kind=args.kind, latest_asker=False)
@@ -14944,7 +14991,7 @@ def _resolve_reply_anchor(
                            for q in th._open_operator_questions(th.asker_part(group, who), sender)]
                 choice_ids = {m.id for _, m in choices}
                 choices.extend((who, m) for who, m in waiting.items() if m.id not in choice_ids)
-                lines = "".join(f"\n  {pc.cmd('agenttalk reply --to-id {m}', m=m.id)}   # {pc.line(who)}"
+                lines = "".join(f"\n  from {pc.line(who)}:\n  {pc.cmd(command, m=m.id)}"
                                 for who, m in choices)
                 return None, (
                     f"--to-request {pc.meta_text(to_request)}: {len(operator_askers)} agents asked the operator "
@@ -14955,30 +15002,23 @@ def _resolve_reply_anchor(
                 return None, (
                     f"--to-request {pc.meta_text(to_request)}: {len(waiting)} agents wait for your answer under that "
                     "request_id, so nothing was sent; answer the one you mean:" + "".join(
-                        f"\n  {pc.cmd('agenttalk reply --to-id {m}', m=m.id)}   # {pc.line(who)}"
+                        f"\n  from {pc.line(who)}:\n  {pc.cmd(command, m=m.id)}"
                         for who, m in waiting.items()))
             if waiting:
                 anchor = next(iter(waiting.values()))
         if anchor:
-            if args.kind not in th.RESPONSE_TO_OPENER:
-                group = [m for m in history if (m.meta or {}).get("request_id") == to_request]
-                owed = [q.id for q in th._open_operator_questions(th.asker_part(group, anchor.sender), sender)]
-                if len(owed) > 1 and anchor.id in owed:
-                    return None, (
-                        f"--to-request {pc.meta_text(to_request)}: {len(owed)} operator questions are open under "
-                        "this number, so name the one this reply answers, in place of --to-request: "
-                        + " or ".join(f"--to-id {pc.meta_text(q)}" for q in owed) + "."
-                    )
-            return anchor, None
+            refusal = None if args.kind in th.RESPONSE_TO_OPENER else _unnamed_question(
+                history, sender, to_request, anchor.sender, anchor.id, command)
+            return (None, refusal) if refusal else (anchor, None)
         if (work := th.RESPONSE_TO_OPENER.get(args.kind)) is not None:
             # a typed answer goes only to the sender of that kind of work (#1145); name the answer that fits other work
             kinds = [m.kind for m in inbox if (m.meta or {}).get("request_id") == to_request]
             sent = next((k for k in reversed(kinds) if k in th.RESPONSE_TO_OPENER.values()), None)
             fits = next((r for r, o in th.RESPONSE_TO_OPENER.items() if o == sent), None)
             hint = _review_request_hint() if sent == "review-request" else f"This {sent} needs --kind {fits}."
-            asked = " ".join(f"To answer {pc.line(who)}, leave out --kind: "
-                             f"{pc.cmd('agenttalk reply --to-id {m}', m=m.id)}." for who, m in waiting.items())
-            asked = asked or "To answer a question, leave out --kind."
+            asked = "".join(f"\n  from {pc.line(who)}:\n  {pc.cmd(command, m=m.id)}"
+                            for who, m in waiting.items())
+            asked = "To answer a question, leave out --kind" + (":" + asked if asked else ".")
             tail = " ".join(filter(None, [hint if fits else "", asked]))
             if not any(k in OPENER_KINDS for k in kinds):  # e.g. its opener was archived by hand: no advice
                 tail = "No matching work in the live history; ask for a new request."
@@ -15744,6 +15784,22 @@ def _resolve_checkpoint_agent(args: argparse.Namespace, *, roster: list[str]) ->
     return name
 
 
+def _checkpoint_caller(args: argparse.Namespace) -> str | None:
+    """Who is saving, when that is proven (#408); None means unproven. The target (--for) names
+    the checkpoint, not the caller. A valid AGENTTALK_SELF names the caller; a malformed one is
+    unproven, never an error. A hook's --fallback-for names it only when there is no explicit
+    target and no environment name."""
+    raw = os.environ.get("AGENTTALK_SELF")
+    if raw:
+        try:
+            return validate_agent_name(raw)
+        except ValueError:
+            return None
+    if getattr(args, "hook", False) and not getattr(args, "agent", None):
+        return getattr(args, "fallback_for", None) or None
+    return None
+
+
 def _checkpoint_fallback_requires_hook(args: argparse.Namespace) -> int | None:
     if getattr(args, "fallback_for", None) and not getattr(args, "hook", False):
         sys.stderr.write(
@@ -15770,6 +15826,7 @@ def _do_checkpoint_save(args: argparse.Namespace) -> Path:
         trigger=args.trigger,
         capacity_source="claude" if args.hook else "auto",
         session_scoped_context=args.hook,
+        caller=_checkpoint_caller(args),
     )
     return checkpoint_mod.save_checkpoint(store, agent, payload)
 
@@ -16856,6 +16913,15 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
     # The optional turn journal: built here (no I/O), started just before the loop.
     journal = None
     if turn_events and one_shot_request_id is None:
+        from .turn_events import turn_events_dir_problem
+
+        problem = turn_events_dir_problem()
+        if problem:
+            try:
+                sys.stderr.write(f"agenttalk wrap: {problem}; turn journal is off\n")
+                sys.stderr.flush()
+            except (OSError, ValueError):
+                pass
         journal = _build_turn_journal(store, agent, lead_loop=lead_loop)
     try:
         drive = wrapper_run.make_drive(
@@ -20478,7 +20544,8 @@ def build_parser() -> argparse.ArgumentParser:
     pse.add_argument("--subject", help="One-line summary")
     pse.add_argument("--meta", action="append", help="key=value (repeatable)")
     pse.add_argument("-m", "--message", help="Body text (else --file or stdin)")
-    pse.add_argument("--file", help="Read body from this file path ('-' = stdin)")
+    pse.add_argument("--file", help="Read body from this file path ('-' = stdin)."
+                     " Piped input must be UTF-8; invalid UTF-8 is refused.")
     pse.add_argument("--allow-empty", action="store_true")
     pse.add_argument(
         "--await-reply",
@@ -20553,7 +20620,8 @@ def build_parser() -> argparse.ArgumentParser:
     pprog.add_argument("--meta", action="append",
                        help="key=value (repeatable)")
     pprog.add_argument("-m", "--message", help="Body text")
-    pprog.add_argument("--file", help="Read body from PATH ('-' for stdin)")
+    pprog.add_argument("--file", help="Read body from PATH ('-' for stdin)."
+                     " Piped input must be UTF-8; invalid UTF-8 is refused.")
     pprog.add_argument("--allow-empty", action="store_true",
                        help="Permit an empty body")
     pprog.add_argument("--quiet", action="store_true")
@@ -20580,7 +20648,8 @@ def build_parser() -> argparse.ArgumentParser:
     presc.add_argument("--subject", help="One-line summary (default: 'rescind: <id>')")
     presc.add_argument("-m", "--message",
                        help="Optional reason (else --file or stdin; empty is allowed)")
-    presc.add_argument("--file", help="Read the reason from this file path ('-' = stdin)")
+    presc.add_argument("--file", help="Read the reason from this file path ('-' = stdin)."
+                     " Piped input must be UTF-8; invalid UTF-8 is refused.")
     presc.add_argument("--quiet", action="store_true")
     presc.set_defaults(func=cmd_rescind)
 
@@ -21170,7 +21239,8 @@ def build_parser() -> argparse.ArgumentParser:
                           "agenttalk sync --for <liaison> shows the message id.")
     roa.add_argument("--subject")
     roa.add_argument("-m", "--message", dest="message", help="The operator's answer text.")
-    roa.add_argument("--file", help="Read the answer body from a file (`-` = stdin).")
+    roa.add_argument("--file", help="Read the answer body from a file (`-` = stdin)."
+                     " Piped input must be UTF-8; invalid UTF-8 is refused.")
     roa.add_argument("--meta", action="append", help="Extra meta key=value (repeatable).")
     roa.add_argument("--quiet", action="store_true")
     roa.set_defaults(func=cmd_relay)
@@ -21187,7 +21257,8 @@ def build_parser() -> argparse.ArgumentParser:
                      help="Message kind (default question; a question mints a request_id).")
     roc.add_argument("--subject")
     roc.add_argument("-m", "--message", dest="message", help="The operator's command text.")
-    roc.add_argument("--file", help="Read the command body from a file (`-` = stdin).")
+    roc.add_argument("--file", help="Read the command body from a file (`-` = stdin)."
+                     " Piped input must be UTF-8; invalid UTF-8 is refused.")
     roc.add_argument("--meta", action="append", help="Extra meta key=value (repeatable).")
     roc.add_argument("--override", action="store_true",
                      help="Audited exception: relay even if you are not the configured "
@@ -21206,7 +21277,8 @@ def build_parser() -> argparse.ArgumentParser:
                      help="Id of the finished result message (the owed-relay block names it).")
     rrs.add_argument("--request-id", dest="request_id", help="With --unresolved: the request id the seat declared.")
     rrs.add_argument("-m", "--message", dest="message", help="The decision text.")
-    rrs.add_argument("--file", help="Read the decision text from a file (`-` = stdin).")
+    rrs.add_argument("--file", help="Read the decision text from a file (`-` = stdin)."
+                     " Piped input must be UTF-8; invalid UTF-8 is refused.")
     rrs.add_argument("--none-needed", dest="none_needed", action="store_true",
                      help="Close this seat's obligation without a decision (needs --reason).")
     rrs.add_argument("--unresolved", action="store_true",
@@ -21582,7 +21654,8 @@ def build_parser() -> argparse.ArgumentParser:
                       help=argparse.SUPPRESS)
     pesc.add_argument("-m", "--message",
                       help="The operator question (else --file or stdin). Required.")
-    pesc.add_argument("--file", help="Read body from this file path ('-' = stdin)")
+    pesc.add_argument("--file", help="Read body from this file path ('-' = stdin)."
+                     " Piped input must be UTF-8; invalid UTF-8 is refused.")
     pesc.add_argument("--quiet", action="store_true",
                       help="Print only the request_id line.")
     # Typed attention fields (0.56.0) -> nested meta.attention, for the ranked attention
@@ -21675,7 +21748,8 @@ def build_parser() -> argparse.ArgumentParser:
     ppro.add_argument("--subject", help="One-line summary")
     ppro.add_argument("--meta", action="append", help="key=value (repeatable)")
     ppro.add_argument("-m", "--message", help="Body text (else --file or stdin)")
-    ppro.add_argument("--file", help="Read body from this file path ('-' = stdin)")
+    ppro.add_argument("--file", help="Read body from this file path ('-' = stdin)."
+                     " Piped input must be UTF-8; invalid UTF-8 is refused.")
     ppro.add_argument("--in-reply-to", dest="in_reply_to",
                       help="request_id of a prior proposal this one counters "
                            "(sets meta.in_reply_to; the prior proposal should "
@@ -21709,7 +21783,8 @@ def build_parser() -> argparse.ArgumentParser:
     for flag in ("work-item", "stage", "work-cycle", "work-round", "work-head", "supersedes"):
         ptask.add_argument("--" + flag, help="Validated work-item dispatch metadata")
     ptask.add_argument("-m", "--message", help="Body text (else --file or stdin)")
-    ptask.add_argument("--file", help="Read body from this file path ('-' = stdin)")
+    ptask.add_argument("--file", help="Read body from this file path ('-' = stdin)."
+                     " Piped input must be UTF-8; invalid UTF-8 is refused.")
     ptask.add_argument("--force", action="store_true",
                        help="Send despite old or unknown recipient support; "
                             "after sending, report what the version check found.")
@@ -21764,7 +21839,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     pbc.add_argument("--meta", action="append", help="key=value (repeatable).")
     pbc.add_argument("-m", "--message", help="Body text (else --file or stdin).")
-    pbc.add_argument("--file", help="Read body from this file path ('-' = stdin).")
+    pbc.add_argument("--file", help="Read body from this file path ('-' = stdin)."
+                     " Piped input must be UTF-8; invalid UTF-8 is refused.")
     pbc.add_argument("--allow-empty", action="store_true")
     pbc.add_argument("--print-id", action="store_true",
                      help="Print the broadcast_id on its own line.")
@@ -21949,7 +22025,8 @@ def build_parser() -> argparse.ArgumentParser:
     prel.add_argument("-m", "--message", "--reason", dest="message",
                       help="REQUIRED stand-down reason (the human's decision, or why an "
                            "emergency could not wait).")
-    prel.add_argument("--file", dest="file", help="Read the reason from this file ('-' = stdin).")
+    prel.add_argument("--file", dest="file", help="Read the reason from this file ('-' = stdin)."
+                     " Piped input must be UTF-8; invalid UTF-8 is refused.")
     prel.add_argument("--quiet", action="store_true")
     prel.set_defaults(func=cmd_release)
 
@@ -22126,7 +22203,8 @@ def build_parser() -> argparse.ArgumentParser:
     prl.add_argument("--group", action="append",
                      help="Requested temporary group (repeatable; must be allowed).")
     prl.add_argument("-m", "--message", help="Review prompt (else --file or stdin).")
-    prl.add_argument("--file", help="Read review prompt from this file path ('-' = stdin).")
+    prl.add_argument("--file", help="Read review prompt from this file path ('-' = stdin)."
+                     " Piped input must be UTF-8; invalid UTF-8 is refused.")
     prl.set_defaults(func=cmd_request_launch)
 
     pwrap = sub.add_parser(
@@ -22538,7 +22616,8 @@ def build_parser() -> argparse.ArgumentParser:
     prpl.add_argument("--meta", action="append",
                       help="key=value (repeatable); request_id is auto-echoed if not set")
     prpl.add_argument("-m", "--message", help="Body text (else --file or stdin)")
-    prpl.add_argument("--file", help="Read body from this file path ('-' = stdin)")
+    prpl.add_argument("--file", help="Read body from this file path ('-' = stdin)."
+                     " Piped input must be UTF-8; invalid UTF-8 is refused.")
     prpl.add_argument("--operation-nonce", dest="operation_nonce",
                       help=argparse.SUPPRESS)
     prpl.add_argument("--allow-empty", action="store_true")

@@ -266,7 +266,7 @@ def test_unnumbered_refusal_points_to_current_question(bus, capsys):
     assert _relay_answer(bus, RID, "liaison") == 2
     error = capsys.readouterr().err
     command = f"agenttalk relay operator-answer --to-request {RID} --to-id {second.id}"
-    assert f"answer it by its message id: {command}." in error  # the complete command (#1122 with #1256)
+    assert error.endswith(f"answer it by its message id: {command}\n")  # complete, and no full stop (#1319)
     assert "nothing pending" not in error
 
 

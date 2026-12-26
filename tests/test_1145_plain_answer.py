@@ -9,7 +9,6 @@ from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import random
-import re
 import shlex
 import shutil
 
@@ -71,8 +70,8 @@ def test_review_details_are_refused_when_another_recipient_also_wrote_back(tmp_p
     bob = next(m for m in bus.valid_messages() if m.sender == "bob" and m.recipient == "carol")
     code, sent, said = plain_answer(bus, capsys)
     assert (code, sent) == (2, [])
-    assert f"agenttalk reply --to-id {details.id}   # alice" in said
-    assert f"agenttalk reply --to-id {bob.id}   # bob" in said
+    assert f"  from alice:\n  agenttalk reply --to-id {details.id}\n" in said
+    assert f"  from bob:\n  agenttalk reply --to-id {bob.id}" in said
     assert run(bus, "reply", "--from", "carol", "--to-id", details.id, "-m", "answer", "--quiet") == 0
     assert bus.valid_messages()[-1].recipient == "alice"
 
@@ -92,8 +91,8 @@ def test_a_plain_answer_is_refused_when_the_reviewer_and_an_asker_both_wait(tmp_
     code, sent, said = plain_answer(bus, capsys)
     assert (code, sent) == (2, [])
     assert "2 agents wait for your answer" in said
-    assert f"agenttalk reply --to-id {question.id}   # alice" in said
-    assert f"agenttalk reply --to-id {details.id}   # dave" in said
+    assert f"  from alice:\n  agenttalk reply --to-id {question.id}" in said
+    assert f"  from dave:\n  agenttalk reply --to-id {details.id}" in said
     for command, who in [(f"--to-id {question.id}", "alice"), (f"--to-id {details.id}", "dave")]:
         assert run(bus, "reply", "--from", "carol", *command.split(), "-m", "answer", "--quiet") == 0
         assert bus.valid_messages()[-1].recipient == who
@@ -113,8 +112,8 @@ def test_a_plain_answer_is_refused_when_an_asker_waits_and_the_worker_of_a_task_
     code, sent, said = plain_answer(bus, capsys)
     assert (code, sent) == (2, []) and "2 agents wait for your answer" in said
     for message, who in [(question, "alice"), (which, "dave")]:
-        command = f"agenttalk reply --to-id {message.id}   # {who}"
-        assert command in said
+        command = f"agenttalk reply --to-id {message.id}"
+        assert f"  from {who}:\n  {command}" in said  # the name above its command (#1319 follow-up)
         program, *args = shlex.split(command, comments=True)
         assert run(bus, *args, "--from", "carol", "-m", "answer", "--quiet") == 0
         assert (bus.valid_messages()[-1].recipient, bus.valid_messages()[-1].meta["in_reply_to"]) == (who, message.id)
@@ -187,8 +186,9 @@ def test_the_typed_answer_refusal_names_the_question_to_answer(tmp_path, capsys)
     code, sent, said = plain_answer(bus, capsys, "--kind", "task-response", "--meta", "status=done",
                                     "--meta", "verdict=done")
     assert (code, sent) == (2, [])
-    assert f"To answer alice, leave out --kind: agenttalk reply --to-id {question.id}." in said
-    program, *args = shlex.split(re.search(r"leave out --kind: (agenttalk reply --to-id \S+)\.", said).group(1))
+    printed = f"\n  from alice:\n  agenttalk reply --to-id {question.id}\n"
+    assert said.endswith(f"To answer a question, leave out --kind:{printed}")
+    program, *args = shlex.split(said.splitlines()[-1], comments=True)  # copied as it stands (#1319)
     assert program == "agenttalk" and run(bus, *args, "--from", "carol", "-m", "answer", "--quiet") == 0
     assert (bus.valid_messages()[-1].recipient, bus.valid_messages()[-1].meta["in_reply_to"]) == ("alice", question.id)
 

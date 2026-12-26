@@ -446,16 +446,15 @@ def resolve_operator_answer_target(store, actor: str, request_id: str, *, to_id:
                 f"message {to_id!r} is not from an asker of request id {request_id!r}"))
     results = [(t, _operator_answer_for_row(store, actor, messages, t, legacy=legacy)) for t in rows]
     pending = {t.opener_sender: r for t, r in results if r.ok}
-    # each asker's earliest open question, the one its hint names: --to-id may name any open one (#1256)
-    earliest_open = {t.opener_sender: r.question_id for t, r in results if r.ok}
-    command = "agenttalk relay operator-answer --to-request {r} --to-id "
-    askers = {m.sender for m in messages if (m.meta or {}).get("request_id") == request_id
-              and m.recipient == actor and m.kind in OPENER_KINDS and _needs_operator(m)}
-    if pending and len(askers) > 1 and to_id is None and asker is None:
-        named = ", ".join(f"{sender!r} ({earliest_open.get(sender, 'nothing pending')})" for sender in sorted(askers))
+    command = "agenttalk relay operator-answer --to-request {r} --to-id {m}"
+    group = [m for m in messages if (m.meta or {}).get("request_id") == request_id]
+    askers = {m.sender for m in group if m.recipient == actor and m.kind in OPENER_KINDS and _needs_operator(m)}
+    if pending and len(askers) > 1 and to_id is None and asker is None:  # a ready command per open question (#1319)
+        lines = "".join(f"\n  from {pc.line(who)}:\n  {pc.cmd(command, r=request_id, m=q.id)}" for who in sorted(askers)
+                        for q in _open_operator_questions(asker_part(group, who), actor))
         return OperatorAnswerResolution(False, denial_code="several_askers", detail=(
-            f"{len(askers)} agents asked the operator under request id {request_id!r}: {named}; answer one with: "
-            f"{pc.cmd(command + '<message id>', r=request_id)}"))
+            f"{len(askers)} agents asked the operator under request id {request_id!r}, so nothing was sent; answer one "
+            f"with:{lines}"))
     if pending:
         return pending.get(asker) or next(iter(pending.values()))
     return next((r for _, r in results if r.denial_code not in ("not_found", "not_operator")), results[0][1])
@@ -520,20 +519,21 @@ def _open_operator_question(group: list[Message], actor: str) -> Message | None:
     return next(_open_operator_questions(group, actor), None)
 
 
-def _open_operator_questions(group: list[Message], actor: str) -> Iterator[Message]:
+def _open_operator_questions(group: list[Message], actor: str, marked: bool = True) -> Iterator[Message]:
     """All still-owed questions in the same order used by the relay.
 
     The opener counts whatever its kind, as on master: a proposal or review request marked needs_operator by hand is
-    an operator question too, answered by its own message id. Later messages count only as marked questions."""
+    an operator question too, answered by its own message id. Later ones count only as marked questions (with
+    ``marked`` False, #1319: the asker's open questions, marked or not)."""
     group = sorted(group, key=lambda m: m.id)
     opener = next((m for m in group if m.kind in OPENER_KINDS), None)
-    if (opener is None or (opener.meta or {}).get("broadcast_id") or not _needs_operator(opener)
+    if (opener is None or (opener.meta or {}).get("broadcast_id") or (marked and not _needs_operator(opener))
             or opener.recipient != actor or opener.sender == actor
             or _find_superseding_rescind(group, opener.sender, opener.id) is not None):
         return
     for question in group:
         if question is not opener and (
-                question.kind != "question" or not _needs_operator(question)
+                question.kind != "question" or (marked and not _needs_operator(question))
                 or question.sender != opener.sender or question.recipient != actor):
             continue
         if not _operator_question_answered(group, question, opener.sender, actor):

@@ -105,8 +105,8 @@ def test_shared_number_never_changes_the_released_receiver(work, reply, state, o
     if alice_waits and state != "closed":
         assert receiver is None
         if path == "command":
-            assert f"agenttalk reply --to-id {bob.id}" in error and "# bob" in error
-            assert "# alice" in error
+            assert f"  from bob:\n  agenttalk reply --to-id {bob.id}" in error
+            assert "  from alice:\n  agenttalk reply --to-id " in error
 
 
 def test_real_reply_and_dashboard_row_refuse_the_wrong_receiver(tmp_path, capsys):
@@ -127,7 +127,7 @@ def test_real_reply_and_dashboard_row_refuse_the_wrong_receiver(tmp_path, capsys
                 code = cli.main(["--root", str(store.root), "reply", "--from", "carol", "--to-request", RID,
                                  "-m", "answer", "--quiet"])
                 error = capsys.readouterr().err
-                assert code == 2 and f"--to-id {bob_message.id}" in error and "# bob" in error
+                assert code == 2 and f"from bob:\n  agenttalk reply --to-id {bob_message.id}" in error
             else:
                 rows = web._derive_root_thread_sets(store, store.valid_messages(), ["alice", "bob", "carol"], None)
                 bob_rows = [row for row in [*rows.active, *rows.terminal]

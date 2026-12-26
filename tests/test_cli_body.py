@@ -1,10 +1,108 @@
 """Body-source selection through the public CLI, using isolated stores."""
 
 import io
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
 
 from agenttalk import cli
 from agenttalk.store import Store
+
+
+NOT_UTF8 = "is not UTF-8, so nothing was sent; save it as UTF-8 and pass --file <path>"
+
+
+def _as_piped(text):
+    """What Python makes of piped line ends: Windows turns each into \\n, other systems keep them."""
+    return text.replace("\r\n", "\n").replace("\r", "\n") if os.name == "nt" else text
+
+
+def _pipe_command(store, command, data, options=()):
+    src = str(Path(__file__).resolve().parents[1] / "src")
+    code = ("import sys; sys.path.insert(0, sys.argv.pop(1)); "
+            "sys.stdin.reconfigure(encoding='cp1252', errors='strict'); "
+            "from agenttalk.cli import main; sys.exit(main(sys.argv[1:]))")
+    env = {key: os.environ[key] for key in (
+        "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "PATH", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA"
+    ) if key in os.environ}
+    return subprocess.run(
+        [sys.executable, "-I", "-c", code, src, "--root", str(store.root), *command, *options],
+        input=data, capture_output=True, env=env, timeout=60,
+    )
+
+
+@pytest.mark.parametrize("options", [["--file", "-"], []], ids=["file-dash", "implicit"])
+@pytest.mark.parametrize("command", [["send", "--from", "alpha", "--to", "beta"],
+                                      ["propose", "--from", "alpha", "--to", "beta"]],
+                         ids=["send", "propose"])
+def test_piped_utf8_preserves_text(store, options, command):
+    text = "Grüße € Ж\r\nsecond\rthird\n"
+    result = _pipe_command(store, command, text.encode("utf-8"), options)
+    assert result.returncode == 0, result.stderr
+    assert store.messages_for("beta")[-1].body == _as_piped(text)
+
+
+@pytest.mark.parametrize("options", [["--file", "-"], []], ids=["file-dash", "implicit"])
+def test_piped_ascii_newlines_keep_existing_translation(store, options):
+    result = _pipe_command(store, ["send", "--from", "alpha", "--to", "beta"], b"a\r\nb\rc\n", options)
+    assert result.returncode == 0, result.stderr
+    assert store.messages_for("beta")[-1].body == _as_piped("a\r\nb\rc\n")
+
+
+@pytest.mark.parametrize("options", [["--file", "-"], []], ids=["file-dash", "implicit"])
+def test_invalid_utf8_pipe_refuses_without_sending(store, options):
+    result = _pipe_command(store, ["send", "--from", "alpha", "--to", "beta"], b"secret-body\xff", options)
+    assert result.returncode == 2
+    assert result.stderr.decode("utf-8").strip() == (
+        f"agenttalk: the piped text {NOT_UTF8}"
+    )
+    assert b"secret-body" not in result.stdout + result.stderr
+    assert store.messages_for("beta") == []
+
+
+@pytest.mark.parametrize("encoding", ["cp1252", "utf-16"])
+@pytest.mark.parametrize("command", [["send", "--to", "beta"],
+                                     ["reply", "--to-request", "incoming"],
+                                     ["task", "--to", "beta", "--force"]],
+                         ids=["send", "reply", "task"])
+def test_non_utf8_file_is_named_and_nothing_is_sent(command, encoding, body_store, tmp_path, monkeypatch, capsys):
+    path = tmp_path / "body.txt"
+    path.write_bytes("secret-body Grüße €".encode(encoding))
+    monkeypatch.setattr("sys.stdin", None)
+    before = list(body_store.valid_messages())
+
+    rc = cli.main(["--root", str(body_store.root), *command, "--from", "alpha", "--file", str(path)])
+
+    captured = capsys.readouterr()
+    assert rc == 2
+    assert captured.err.strip() == f"agenttalk: the file {path} {NOT_UTF8}"
+    assert "secret-body" not in captured.out + captured.err
+    assert list(body_store.valid_messages()) == before
+
+
+@pytest.mark.parametrize("source", ["pipe", "file"])
+def test_utf8_bom_is_kept_in_pipe_and_file(store, tmp_path, source):
+    data = b"\xef\xbb\xbfhello\r\n"
+    path = tmp_path / "body.txt"
+    path.write_bytes(data)
+    options = ["--file", "-" if source == "pipe" else str(path)]
+    result = _pipe_command(store, ["send", "--from", "alpha", "--to", "beta"], data, options)
+    assert result.returncode == 0, result.stderr
+    expected = _as_piped("\ufeffhello\r\n") if source == "pipe" else "\ufeffhello\n"
+    assert store.messages_for("beta")[-1].body == expected
+
+
+@pytest.mark.parametrize("options", [["--file", "-"], []], ids=["file-dash", "implicit"])
+@pytest.mark.parametrize("allow_empty", [False, True])
+def test_empty_piped_body_keeps_existing_rules(store, options, allow_empty):
+    if allow_empty:
+        options = [*options, "--allow-empty"]
+    result = _pipe_command(store, ["send", "--from", "alpha", "--to", "beta"], b"", options)
+    assert result.returncode == (0 if allow_empty else 2)
+    assert [m.body for m in store.messages_for("beta")] == ([""] if allow_empty else [])
 
 
 @pytest.fixture
