@@ -1236,7 +1236,7 @@
     var when = '';
     var warn = false;
     if (typeof at === 'number' && isFinite(at)) {
-      try { when = ' showing data from ' + new Date(at).toISOString().slice(11, 19) + ' UTC'; }
+      try { when = ' from ' + new Date(at).toISOString().slice(11, 19) + ' UTC'; }
       catch (e) { when = ''; }
       var now = serverNow();
       warn = typeof now === 'number' && isFinite(now) && (now - at) > KEPT_WARN_MS;
@@ -1248,14 +1248,15 @@
     if (!fresh) {   // the server could not build the root: whether a refresh runs is unknown, so
       // say only what is known - the last data, its age and the failure (#372)
       return warn
-        ? { warn: true, text: 'The data is out of date' + when + detail }
+        ? { warn: true, text: 'The data is out of date' + (when ? ', showing data' + when : '') + detail }
         : { warn: false, text: 'Showing last known data' + when + detail };
     }
     if (warn) {
-      return { warn: true, text: 'The data is out of date' + when + detail +
+      return { warn: true, text: 'The data is out of date' + (when ? ', showing data' + when : '') + detail +
         (fresh.rebuilding === true ? ' A refresh is running.' : (fresh.rebuilding === false ? ' No refresh is running.' : '')) };
     }
-    return { warn: false, text: (fresh.rebuilding === true ? 'Updating…' : 'Showing old data') + when + detail };
+    return { warn: false, text: (fresh.rebuilding === true ? 'Updating…' + (when ? ' showing data' + when : '')
+      : 'Showing old data' + when) + detail };
   }
   // The banner lives in its own slot (#freshbar, between the top bar and the page body), not in
   // the view, so it follows the data whatever the view does: the lead chat skips state redraws and
@@ -1330,14 +1331,21 @@
     // A degraded root (server couldn't scan state) must not let a green pill sit
     // beside the "Degraded" main view (codex P1b). Same predicate renderActiveView uses.
     var degraded = !!(root && ((root.errors && root.errors.length) || root._keptErrors));
-    return teamHealthVerdictFrom(agentsOf(root).length, stateFresh(), attnKnown,
-      attnKnown ? humanQueueCount() : null, c.attn, c.unknown, degraded);
+    var note = keptRootNote(root);
+    var verdict = teamHealthVerdictFrom(agentsOf(root).length, stateFresh(), attnKnown,
+      attnKnown ? humanQueueCount() : null, c.attn, c.unknown, degraded, !!note && !note.warn);
+    if (note && verdict.tone !== 'danger' && (note.warn || stateFresh())) {
+      return note.warn
+        ? { text: 'The dashboard can’t read the team’s status right now', pill: 'Status unavailable', tone: 'warn' }
+        : { text: 'Showing the last known team status', pill: 'Last known', tone: 'idle' };
+    }
+    return verdict;
   }
   // PURE verdict (testable). Green "nothing needs you" requires BOTH freshness buckets:
   // stateKnown (agent health) AND attnKnown (the human queue). Either being unknown
   // (loading / failed / stale) must never render as a confirmed all-clear — an outage
   // would otherwise leave a false green on screen (C0 trust contract).
-  function teamHealthVerdictFrom(n, stateKnown, attnKnown, q, attnCount, unknownCount, rootDegraded) {
+  function teamHealthVerdictFrom(n, stateKnown, attnKnown, q, attnCount, unknownCount, rootDegraded, keptCalm) {
     // A KNOWN, non-empty human queue is CONFIRMED urgent work from a SEPARATE feed
     // (/api/attention). It must NEVER be masked by a stale agent-state feed or a
     // degraded root — surface it as danger FIRST and append a status caveat so BOTH
@@ -1350,7 +1358,7 @@
         if (attnCount > 0) hparts.push(attnCount + (attnCount === 1 ? ' needs' : ' need') + ' attention');
         if (unknownCount > 0) hparts.push(unknownCount + ' offline');
       } else {
-        hparts.push(!stateKnown ? 'agent status stale' : 'status unavailable');
+        hparts.push(!stateKnown ? 'agent status stale' : (keptCalm ? 'last known status' : 'status unavailable'));
       }
       return { text: hparts.join(' · '), pill: humanPill, tone: 'danger' };
     }

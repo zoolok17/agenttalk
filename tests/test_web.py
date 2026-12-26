@@ -10932,10 +10932,18 @@ r = await poll([brokenRoot(['snapshot stale'])], 11);
 assert(r.page.includes('doing what') && !r.page.includes('Degraded'), `error must keep the view: ${r.page}`);
 let banner = findByClass(freshbar, 'tc-fresh-banner');
 assert(banner && !String(banner.className).includes('is-warn'), 'recent kept data must stay calm');
-assert(/Showing last known data showing data from 14:52:11 UTC.*snapshot stale/.test(collectText(banner))
+assert(/Showing last known data from 14:52:11 UTC.*snapshot stale/.test(collectText(banner))
   && !/Updating|refresh/.test(collectText(banner)),
   `banner text: ${collectText(banner)}`);
 assert(!r.bar.includes('Healthy') && !/nothing needs you/.test(r.bar), `kept root looks all-clear: ${r.bar}`);
+assert(!r.bar.includes('Status unavailable'), `young kept data should have a neutral label: ${r.bar}`);
+assert(String(findByClass(topbar, 'tc-health-pill').className).includes('is-idle'), 'young label is neutral');
+hooks.setAttention({ root: 'project-demo-id', count: 1, items: [], _receivedAt: mono });
+hooks.renderChrome();
+assert(String(findByClass(topbar, 'tc-health-pill').className).includes('is-danger'), 'human attention stays urgent');
+assert(findByClass(topbar, 'tc-health-pill').attributes.title.includes('last known status'),
+  'urgent young data should say last known status');
+hooks.setAttention({ root: 'project-demo-id', count: 0, items: [], _receivedAt: mono });
 
 // Any error keeps the data, whatever it says; the error text is shown, not interpreted.
 mono += 10000;
@@ -10950,7 +10958,12 @@ banner = findByClass(freshbar, 'tc-fresh-banner');
 assert(r.page.includes('doing what'), `old kept data must stay on screen: ${r.page}`);
 assert(String(banner.className).includes('is-warn') && /out of date/.test(collectText(banner)),
   `old kept data must warn: ${collectText(banner)}`);
+assert(/out of date, showing data from 14:52:11 UTC/.test(collectText(banner)), 'old data needs a pause');
 assert(!r.bar.includes('Healthy'), `old kept data looks all-clear: ${r.bar}`);
+hooks.setAttention({ root: 'project-demo-id', count: 1, items: [], _receivedAt: mono });
+hooks.renderChrome();
+assert(findByClass(topbar, 'tc-health-pill').attributes.title.includes('status unavailable'),
+  'urgent old data should say status unavailable');
 
 // A good answer again clears the banner.
 mono += 1000;
@@ -10970,11 +10983,24 @@ assert(banner && /Updating.*showing data from 14:53:03 UTC/.test(collectText(ban
   && !/not refreshing/.test(collectText(banner)),
   `rebuilding + young-old data: ${banner && collectText(banner)}`);
 assert(!r.bar.includes('Healthy'), `old data must not look all-clear: ${r.bar}`);
+assert(!r.bar.includes('Status unavailable'), `updating should have a neutral label: ${r.bar}`);
 mono += 1000;
 r = await poll([fresh(20, false)], 74);
 let text = collectText(findByClass(freshbar, 'tc-fresh-banner'));
 assert(/Showing old data/.test(text) && !/rebuilding|Updating/.test(text),
   `idle old data must not claim work: ${text}`);
+assert((text.match(/showing/gi) || []).length === 1, `showing should appear once: ${text}`);
+assert(!r.bar.includes('Status unavailable'), `idle young data should have a neutral label: ${r.bar}`);
+r = await poll([fresh(60, false, 'scan failed')], 74);
+banner = findByClass(freshbar, 'tc-fresh-banner');
+assert(!String(banner.className).includes('is-warn') && !r.bar.includes('Status unavailable'),
+  `at 60 seconds both should remain calm: ${r.bar} | ${collectText(banner)}`);
+assert(/the last scan failed/.test(collectText(banner)), 'the recent scan failure is still named');
+r = await poll([fresh(61, false, 'scan failed')], 74);
+banner = findByClass(freshbar, 'tc-fresh-banner');
+assert(String(banner.className).includes('is-warn') && r.bar.includes('Status unavailable'),
+  `after 60 seconds both should warn: ${r.bar} | ${collectText(banner)}`);
+assert(String(findByClass(topbar, 'tc-health-pill').className).includes('is-warn'), 'old label warns');
 mono += 1000;
 r = await poll([fresh(600, true)], 75);
 banner = findByClass(freshbar, 'tc-fresh-banner');
@@ -10989,6 +11015,8 @@ mono += 1000;
 r = await poll([fresh(5, false, 'scan failed')], 77);
 text = collectText(findByClass(freshbar, 'tc-fresh-banner'));
 assert(/the last scan failed: scan failed/.test(text), `failure words come from scan_error: ${text}`);
+assert(!String(findByClass(freshbar, 'tc-fresh-banner').className).includes('is-warn')
+  && !r.bar.includes('Status unavailable'), 'a recent scan failure stays calm');
 // A failure that has no message (MemoryError, TimeoutError) is still a failure: the banner shows it.
 mono += 1000;
 r = await poll([fresh(5, false, 'MemoryError')], 77);
@@ -11064,12 +11092,15 @@ for (const [view, editing] of [['lead-chat', false], ['overview', true]]) {
   mono += 45000;   // the state feed ages out (the verdict is re-drawn) but the kept data is not yet a minute old
   hooks.clockTick();
   assert(!String(findByClass(freshbar, 'tc-fresh-banner').className).includes('is-warn'), `${where}: warned too early`);
+  assert(collectText(topbar).includes('Reconnecting'), `${where}: stale feed should say reconnecting`);
+  assert(!collectText(topbar).includes('Status unavailable'), `${where}: label warned too early`);
   mono += 16000;   // now only the clock can notice: no chrome re-draw is due
   hooks.clockTick();
   banner = findByClass(freshbar, 'tc-fresh-banner');
   assert(banner === sameNode, `${where}: the banner node was replaced`);
   assert(String(banner.className).includes('is-warn') && banner.getAttribute('role') === 'alert'
     && /out of date/.test(collectText(banner)), `${where}: clock escalation: ${collectText(freshbar)}`);
+  assert(collectText(topbar).includes('Status unavailable'), `${where}: label did not warn`);
   assert(kept(), `${where}: clock tick touched #main`);
 
   // Recovery: the banner goes away although the view is still not redrawn.
@@ -11233,5 +11264,5 @@ holdPaths.length = 0;
 hooks.state.sessionRid = null;
 })().catch((error) => { console.error(error); process.exitCode = 1; });
 """, encoding="utf-8")
-    subprocess.run(["node", str(runner), str(instrumented)], check=True,
-                   capture_output=True, text=True)
+    result = subprocess.run(["node", str(runner), str(instrumented)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
