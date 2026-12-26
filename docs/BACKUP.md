@@ -122,6 +122,9 @@ will be able to pick a specific one or default to the latest.
   written under their own locks or none, so while the clone runs one of
   them can change, and the snapshot can hold files from slightly different
   moments within that short time.
+  If the session ID changes during copying, the backup publishes nothing and asks you to run it again.
+  A damaged or sessionless config is backed up if its bytes stay unchanged; if it changes or cannot be opened,
+  the backup stops. An older reset that has deleted files but not yet written the new session number can go unnoticed.
 - **After the backup, only a message changed in place, by a person or a tool,
   can change it.** The one place that decides is
   `store.is_copy_only_backup_path` (#1243). A message (a file directly in
