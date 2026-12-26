@@ -1,0 +1,1 @@
+- **Lane cleanup instructions now check the actual branch (#800).** They explain how to protect an unreferenced base and handle a refused deletion.

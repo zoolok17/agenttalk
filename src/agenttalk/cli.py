@@ -5817,17 +5817,32 @@ def _cleanup_failed_provision(
         if not created_path.is_absolute():
             created_path = Path(store.root).absolute() / created_path
     branch_steps = [
-        "git -C {repo} rev-parse --verify {branch}",
+        "git -C {repo} rev-parse --verify refs/heads/{branch}",
         "git -C {repo} branch -D -- {branch}",
         "git -C {repo} branch -d -- {branch}",
     ]
 
-    def branch_advice(commands):
+    def branch_advice(commands, *, timeout=False):
         tip, force_delete, delete = commands[-3:]
+        (contains,), _ = pc.cmds(
+            ["git -C {repo} branch --contains {base}"], repo=str(store.root), base=base_sha,
+            shown_limit=pc.PATH_SHOWN_MAX_CHARACTERS, source="comes from this failed lane setup",
+        )
+        base_note = (
+            f"; <base> is {pc.shown(base_sha, pc.PATH_SHOWN_MAX_CHARACTERS)}"
+            if "<base>" in contains else ""
+        )
         return (
             f"run `{tip}`; only if it succeeds and prints exactly {pc.line(base_sha)}, "
             + f"run `{force_delete}`; otherwise use `{delete}`; "
-            + f"the base commit {pc.line(base_sha)} remains reachable by its id"
+            + ("if branch -d refuses, keep or merge the branch, or assign a new lane id; " if timeout else "")
+            + f"the base commit {pc.line(base_sha)} stays available by its id until Git's clean-up; "
+            + f"after deleting the lane branch, run `{contains}`; only a successful check can confirm holders; "
+            + "a listed branch name holds the commit, but a detached HEAD line does not; "
+            + "tags and remote-tracking branches can also hold it; if the check succeeds and no branch name is listed, "
+            + "create a branch or tag at the commit to keep it; "
+            + "for <branch>, put in the whole short name, with the prefix only once"
+            + base_note
         )
 
     if add_timed_out:
@@ -5878,7 +5893,7 @@ def _cleanup_failed_provision(
             + f"no record may contain {pc.line('branch ' + lane_mod.lane_ref(lane_id))}; "
             + "only a successful listing can confirm this; "
             + f"if `{listing}` no longer lists this checkout and no checkout uses the lane branch, "
-            + branch_advice(commands)
+            + branch_advice(commands, timeout=True)
             + (f"; {command_note}" if command_note else "")
         )
     notes: list[str] = []
