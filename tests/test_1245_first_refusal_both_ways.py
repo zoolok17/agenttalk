@@ -56,32 +56,43 @@ def unsaved(self, agent, snapshot):
     raise OSError("made-up full disk")
 
 
-@pytest.mark.parametrize("start", ["current", "older", "unsaved"])
+@pytest.mark.parametrize("start", ["current", "older", "unsaved-once", "never-saved"])
 def test_an_agent_that_agenttalk_runs_is_checked_then_the_same_task_goes_through(project, capsys, monkeypatch, start):
     wrapped, _ = first_refusal(project, capsys)
     assert wrapped.startswith("agenttalk runs this agent for you (agenttalk wrap): start it, then check with ")
-    (check,) = re.findall(r"`([^`]+)`", wrapped)
+    check, version_check = re.findall(r"`([^`]+)`", wrapped)
     floor = tuple(int(part) for part in re.search(r"agenttalk_version (\d+)\.(\d+) or later", wrapped).groups())
-    assert "and send the same task again. No health record: look at the wrapper's log" in wrapped
-    assert wrapped.endswith(
-        "An older version: upgrade agenttalk there and restart the agent. Do not use --force for it;"
-    )
-    # Start it, as the wrapper does. An older agenttalk advertises its own version; a failed write saves no record
-    # (the wrapper's health write is best effort and does not stop the wrapper).
+    assert "and send the same task again. An older version: upgrade agenttalk there and restart the agent. " in wrapped
+    assert "Do not use --force for it. No health record: restart the agent, so that its wrapper writes" in wrapped
+    assert "log" not in wrapped  # the wrapper's health write fails silently, so no log can say why (round 3)
+    assert wrapped.endswith("or later, then send the same task again with --force;")
+
+    def restart():  # start (or restart) it, as the wrapper does
+        WrapperHealthWriter(project, "alpha", "claude", mode="wrapper-loop").idle()
+
+    # An older agenttalk advertises its own version; a failed write saves no record (best effort, and silent).
     if start == "older":
         monkeypatch.setattr(wrapper_health, "__version__", "0.87.0")
-    if start == "unsaved":
+    if start in ("unsaved-once", "never-saved"):
         monkeypatch.setattr(Store, "write_health", unsaved)
-    WrapperHealthWriter(project, "alpha", "claude", mode="wrapper-loop").idle()
+    restart()
     seen = advertised(project, capsys, check)
+    force = ()
     if start != "current":
-        assert (seen is None) if start == "unsaved" else (seen < floor)
+        assert (seen < floor) if start == "older" else (seen is None)
         assert project.valid_messages() == []  # the check failed, so the words do not send the task again yet
-        monkeypatch.undo()  # upgraded, or the cause in the wrapper's log fixed; then the agent is restarted
-        WrapperHealthWriter(project, "alpha", "claude", mode="wrapper-loop").idle()
+        if start != "never-saved":
+            monkeypatch.undo()  # upgraded; or this time the wrapper's write goes through
+        restart()
         seen = advertised(project, capsys, check)
+    if start == "never-saved":  # still none: the version check the words name, then --force
+        assert seen is None and project.valid_messages() == []
+        code, out, _ = run(project, capsys, *version_check.split()[1:])  # "where the wrapper runs": this installation
+        shown = re.fullmatch(r"agenttalk (\d+)\.(\d+)\S*\n", out)
+        assert code == 0 and shown, out
+        seen, force = tuple(map(int, shown.groups())), ("--force",)
     assert seen >= floor
-    code, _, err = run(project, capsys, *TASK)
+    code, _, err = run(project, capsys, *TASK, *force)
     assert code == 0 and "refusing" not in err, err
     assert [m.kind for m in project.valid_messages()] == ["task"]
 

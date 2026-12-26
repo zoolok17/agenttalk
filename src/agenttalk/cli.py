@@ -11896,8 +11896,10 @@ def cmd_task(args: argparse.Namespace) -> int:
                     f"agenttalk {floor} or later, which a task needs. Two ways on:\n"
                     "  - if agenttalk runs this agent for you (agenttalk wrap): start it, then check with "
                     f"`agenttalk status --json` that its health shows agenttalk_version {floor} or later, and send "
-                    "the same task again. No health record: look at the wrapper's log for why it could not write "
-                    "one. An older version: upgrade agenttalk there and restart the agent. Do not use --force for it;\n"
+                    "the same task again. An older version: upgrade agenttalk there and restart the agent. Do not use "
+                    "--force for it. No health record: restart the agent, so that its wrapper writes a fresh one, and "
+                    "check again; still none (the wrapper does not say why): check with `agenttalk --version`, where "
+                    f"the wrapper runs, that it shows {floor} or later, then send the same task again with --force;\n"
                     "  - if you start this agent by hand: check there with `agenttalk --version` that "
                     f"it shows {floor} or later, then send the same task again with --force "
                     "(it waits until the agent reads it).\n")
