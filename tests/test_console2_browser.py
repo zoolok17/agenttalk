@@ -1009,8 +1009,8 @@ def test_the_phone_case_waits_for_a_late_first_draw(slow_first_draw_page) -> Non
 
 
 def test_check_catches_a_page_that_is_not_ours(page) -> None:
-    """Negative control for the check above: with one more page opened on purpose (the browser is asked to open an
-    address of a reserved name that never resolves), the run must end with the "isolation" exit code and say
+    """Negative control for the check above: with one more page opened on purpose (the browser is asked to open a
+    small data: page, which loads at once without any network), the run must end with the "isolation" exit code and say
     "foreign page" naming exactly that one page by kind. Without this the check could pass because it looks at
     nothing."""
     url, profile = page
@@ -1018,7 +1018,7 @@ def test_check_catches_a_page_that_is_not_ours(page) -> None:
     assert result.returncode == ISOLATION_EXIT, result.stderr
     # exactly one foreign page: the check's one plain line names that page and no other (an exact line, not a substring)
     foreign = [line for line in result.stderr.splitlines() if "foreign page" in line or "could not read" in line]
-    assert foreign == ["foreign page (afterLoad): page http"], result.stderr
+    assert foreign == ["foreign page (afterLoad): page data"], result.stderr
 
 
 def test_browser_chooses_own_port_while_legacy_port_is_held(page) -> None:
