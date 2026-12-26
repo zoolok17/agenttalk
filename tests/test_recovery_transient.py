@@ -554,6 +554,62 @@ def _cli_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Store:
     return s
 
 
+def test_backup_cli_refuses_reset_between_passes(tmp_path, monkeypatch, capsys, _cli_store):
+    s = _cli_store
+    _copies(monkeypatch)
+    dest = tmp_path / "recovery"
+    assert cli.console_main(["backup"]) == 0
+    before = len(list(dest.rglob("manifest.json")))
+    old = _put(s, "extra/a.txt", "one")
+
+    def reset():
+        old.rename(old.with_name("b.txt"))
+        config = json.loads(s.config_path.read_text(encoding="utf-8"))
+        config["session_id"] = store_mod._new_session_id()
+        store_mod._atomic_write_text(s.config_path, json.dumps(config))
+
+    seen = _after_first_listing(monkeypatch, s, reset)
+    capsys.readouterr()
+    assert cli.console_main(["backup"]) == 2
+    out, err = capsys.readouterr()
+    assert len(seen) == 2 and "Run agenttalk backup again" in err and not out.strip()
+    assert len(list(dest.rglob("manifest.json"))) == before == 1
+    assert not list(dest.rglob(".tmp-*"))
+
+
+def test_backup_cli_refuses_config_unreadable_after_copy(tmp_path, monkeypatch, capsys, _cli_store):
+    s = _cli_store
+    _copies(monkeypatch)
+    dest = tmp_path / "recovery"
+    assert cli.console_main(["backup"]) == 0
+    before = len(list(dest.rglob("manifest.json")))
+    real = recovery._clone_with_retries
+
+    def corrupt(*args, **kwargs):
+        result = real(*args, **kwargs)
+        s.config_path.write_text("{broken", encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(recovery, "_clone_with_retries", corrupt)
+    capsys.readouterr()
+    assert cli.console_main(["backup"]) == 2
+    out, err = capsys.readouterr()
+    assert "Run agenttalk backup again" in err and not out.strip()
+    assert len(list(dest.rglob("manifest.json"))) == before == 1
+    assert not list(dest.rglob(".tmp-*"))
+
+
+@pytest.mark.parametrize("config", ["{broken", "{}", '{"agents": ["alpha", "beta"], "session_id": null}'])
+def test_backup_refuses_unreadable_or_missing_session_before_copy(tmp_path, monkeypatch, config):
+    s = _store(tmp_path / "project")
+    _copies(monkeypatch)
+    s.config_path.write_text(config, encoding="utf-8")
+    dest = tmp_path / "recovery"
+    with pytest.raises(recovery.BackupStoreChanged, match="Run agenttalk backup again"):
+        recovery.create_backup(s, dest_root=dest)
+    _no_snapshot(dest)
+
+
 @pytest.mark.parametrize(
     ("error", "words"),
     [

@@ -1,0 +1,1 @@
+- **Backups stop when the store session changes during copying (#748).** If a reset changes the session ID, or the ID cannot be read before or after the copy, the backup publishes nothing and asks you to run it again. An older reset that has begun deleting files but has not yet changed the session ID can still go undetected.

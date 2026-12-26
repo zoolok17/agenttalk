@@ -501,6 +501,18 @@ def _clone_with_retries(store_dir: Path, staging: Path, *, use_hardlinks: bool) 
     )
 
 
+def _backup_session_id(store) -> str:
+    try:
+        session = json.loads(store.config_path.read_text(encoding="utf-8"))["session_id"]
+        if not isinstance(session, str) or not session:
+            raise ValueError("missing session id")
+        return session
+    except (OSError, ValueError, TypeError, KeyError, RecursionError) as exc:
+        raise BackupStoreChanged(
+            "the store session could not be read; nothing was published. Run agenttalk backup again."
+        ) from exc
+
+
 def _hash_file(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as f:
@@ -586,7 +598,12 @@ def create_backup(store, *, dest_root: Path | None = None,
         sequence_at_snapshot: int | None = None
         fence_start = time.monotonic()
         with store._message_publication_lock():
+            session_before = _backup_session_id(store)
             clone = _clone_with_retries(store.dir, staging, use_hardlinks=use_hardlinks)
+            if _backup_session_id(store) != session_before:
+                raise BackupStoreChanged(
+                    "the store session changed during backup; nothing was published. Run agenttalk backup again."
+                )
             order = store._read_message_publication_order()
             sequence_at_snapshot = order["append_sequence"] if order else None
         fence_seconds = time.monotonic() - fence_start
