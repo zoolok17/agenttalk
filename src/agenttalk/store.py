@@ -5059,8 +5059,13 @@ class Store:
                     refreshed = self._hook_snapshot(prelock, prelock_fingerprints, None, strict=True)
                     reply_history = (refreshed[0] if refreshed is not None
                                      else self._live_history(prelock, prelock_names, cfg))
-                    anchor = next((m for m in reply_history if m.id == meta.get("in_reply_to")
-                                   and m.kind in OPENER_KINDS), None)
+                    anchor = next((m for m in reply_history if m.id == meta.get("in_reply_to")), None)
+                    if anchor is not None and anchor.kind not in OPENER_KINDS:
+                        # After asking back (#1165) the reply names a plain answer: use the request it was sent back on.
+                        both = [m for m in reply_history if m.kind in OPENER_KINDS and {m.sender, m.recipient}
+                                == {sender, recipient} and m.meta.get("request_id") == anchor.meta.get("request_id")]
+                        asked = {m.sender for m in both} == {sender, recipient}
+                        anchor = next((m for m in both if m.sender == recipient), None) if asked else None
                     if anchor is not None:
                         damaged, idless = _damaged_after_opener(
                             reply_history, anchor.meta.get("request_id"), anchor.sender)
