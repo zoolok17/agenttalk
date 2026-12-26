@@ -162,6 +162,8 @@ class Thread:
     # from `pending`/`next_owner` (a tombstone can never reply, so it is not an
     # owed obligation). Surfaced additively for observability.
     audience_retired: list[str] = field(default_factory=list)
+    # #1349: on a group review's sender row, the reviewers who asked for more information and wait for the sender.
+    waiting_on_sender: list[str] = field(default_factory=list)
     # Supersession (0.14.0, #12) — populated only when state is
     # closed-superseded: who rescinded, with what message, when, and why.
     rescind_msg_id: str | None = None
@@ -220,6 +222,8 @@ class Thread:
             # retired — keeps clean-broadcast output byte-identical.
             if self.audience_retired:
                 d["audience_retired"] = self.audience_retired
+            if self.waiting_on_sender:  # additive, as above (#1349)
+                d["waiting_on_sender"] = self.waiting_on_sender
         # Additive: superseded threads carry the rescind provenance.
         if self.state == "closed-superseded":
             d["rescind"] = {
@@ -642,34 +646,38 @@ def _broadcast_responses(group: list[Message], openers: list[Message]) -> tuple[
 
 
 def _task_copies(group: list[Message]) -> list[Message]:
-    """The delivered copies of a task broadcast, one per member, oldest first (#1037); empty for any other request.
+    """Delivered copies of a task or marked review broadcast, one per member, oldest first.
 
-    The request is a task broadcast when its first opener is a task carrying a ``broadcast_id``; its copies are the
-    tasks from that sender with that ``broadcast_id``. A note, or a task from another seat, is never a copy."""
+    The first opener must carry a ``broadcast_id`` and be a task or a review marked ``owed_by=each``. Copies have
+    the same kind, sender and broadcast id; other messages are never copies."""
     first = next((m for m in group if m.kind in OPENER_KINDS), None)
-    bid = (first.meta or {}).get("broadcast_id") if first is not None and first.kind == "task" else None
+    eligible = first is not None and (first.kind == "task" or
+        (first.kind == "review-request" and (first.meta or {}).get("owed_by") == "each"))
+    bid = (first.meta or {}).get("broadcast_id") if eligible else None
     if not bid:
         return []
     copies: dict[str, Message] = {}
     for m in group:
-        if m.kind == "task" and m.sender == first.sender and (m.meta or {}).get("broadcast_id") == bid:
+        if m.kind == first.kind and m.sender == first.sender and (m.meta or {}).get("broadcast_id") == bid:
             copies.setdefault(m.recipient, m)
     return sorted(copies.values(), key=lambda m: m.id)
 
 
 def _task_broadcast_replay(group: list[Message], copies: list[Message]):
-    """Each member's own task replay over its own copy (#1037): ``(finished, last_na, events, timeline, handed)``.
+    """Each member's own replay over its own copy (#1037): ``(finished, last_na, events, timeline, handed, waiting)``.
 
     ``finished``: the members whose replay has ended (done, declined, a verdict without a status; never accepted or
     chatter). ``events``: the members' replay events to the sender (what may wake it). ``timeline``: every replay
     event with the finished set right after it, for the lead's result. ``handed``: per member, the newest message
-    that handed it the task, its copy or a later re-ask (#1042), for the sender row's age."""
+    that handed it the task, its copy or a later re-ask (#1042), for the sender row's age. ``waiting``: per member
+    whose review now waits for the sender (a needs-info, #1349), the message that handed the step back."""
     sender = copies[0].sender
     by_member = {c.recipient: c for c in copies}
     handed = dict(by_member)
     ball = {member: member for member in by_member}
     ended = dict.fromkeys(by_member, False)
     last_na: dict[str, bool] = {}
+    handed_back: dict[str, Message] = {}
     events: list[Message] = []
     timeline: list[tuple[Message, frozenset[str]]] = []
     for m in group:
@@ -683,11 +691,13 @@ def _task_broadcast_replay(group: list[Message], copies: list[Message]):
                 last_na[member] = _is_na(m)
             if m.recipient == sender:
                 events.append(m)
+                handed_back[member] = m  # a review's needs-info hands the next step to the sender
             else:
                 handed[member] = m  # a re-ask hands the task over again
             timeline.append((m, frozenset(who for who, done in ended.items() if done)))
     finished = {who for who, done in ended.items() if done}
-    return finished, {who: na for who, na in last_na.items() if who in finished}, events, timeline, handed
+    waiting = {who: handed_back[who] for who in by_member if ball[who] == sender and not ended[who]}
+    return finished, {who: na for who, na in last_na.items() if who in finished}, events, timeline, handed, waiting
 
 
 def _derive_broadcast(
@@ -727,7 +737,9 @@ def _derive_broadcast(
     # obligation — exclude it from `pending`/`next_owner`. The frozen
     # `audience` (history) still lists it; `audience_retired` surfaces it.
     audience_retired = [a for a in audience if a in retired]
-    pending = [a for a in audience if a not in responded and a not in retired]
+    # A reviewer who asked for more information waits for the sender: the sender owes it the next step (#1349)
+    waiting = {who: m for who, m in (task_replay[5] if task_replay else {}).items() if who not in retired}
+    pending = [a for a in audience if a not in responded and a not in retired and a not in waiting]
 
     # Frozen fan-out facts (0.15.0, #16) — display/warning passthrough
     # only; obligations above derive from the COPIES, never this meta.
@@ -752,6 +764,9 @@ def _derive_broadcast(
         if unconsumed:
             state = "reply-waiting"
             last = group[-1]
+        elif waiting:  # the others' answers do not clear it
+            state = "owed-inbound"
+            last = min(waiting.values(), key=lambda m: m.id)
         elif pending:
             state = "open-outbound"
             # Age from the BROADCAST itself (oldest opener), not the latest
@@ -766,8 +781,8 @@ def _derive_broadcast(
                 # A question asked again ages from its newest round (#1122): the latest copy of everyone who had not
                 # answered yet when the oldest waiting copy was sent. So an answer does not change the round's id.
                 latest = {m.recipient: m for m in openers}
-                waiting = min(latest[who].id for who in pending)
-                before = {m.sender for m in responses if m.id < waiting}
+                round_id = min(latest[who].id for who in pending)
+                before = {m.sender for m in responses if m.id < round_id}
                 last = min((m for who, m in latest.items() if who in pending or who in responded - before),
                            key=lambda m: m.id)
         else:
@@ -823,6 +838,7 @@ def _derive_broadcast(
         responded=sorted(responded),
         pending=pending,
         audience_retired=audience_retired,
+        waiting_on_sender=sorted(waiting) if agent == sender and not state.startswith("closed") else [],
         rescind_msg_id=superseding.id if superseding else None,
         rescinded_by=superseding.sender if superseding else None,
         rescind_at=superseding.ts if superseding else None,
@@ -967,7 +983,9 @@ def waiting_answers(messages: list[Message], agent: str, request_id: str,
         return [t for t in derive_threads(history, agent=agent, cursor="\uffff", closed_rids=closed_rids)
                 if t.request_id == request_id]  # everything read
 
-    shown = {t.peer for t in rows(messages) if t.state == "owed-inbound"}
+    whole = rows(messages)
+    shown = {t.peer for t in whole if t.state == "owed-inbound"}
+    finished = {who for t in whole if t.waiting_on_sender for who in t.responded}  # their verdict asks nothing (#1349)
     found, wrote = {}, {}
     for other in sorted({m.sender for m in messages if m.recipient == agent and m.sender != agent
                          and (m.meta or {}).get("request_id") == request_id}):
@@ -980,7 +998,8 @@ def waiting_answers(messages: list[Message], agent: str, request_id: str,
             said = [m for m in pair if (m.meta or {}).get("request_id") == request_id
                     and m.kind not in CONTROL_KINDS and m.kind != "rescind"
                     and (request_id not in (closed_rids or {}) or (isinstance(boundary, str) and m.id > boundary))]
-            if said and said[-1].sender == other and any(m.sender == agent for m in said):
+            if (said and said[-1].sender == other and any(m.sender == agent for m in said)
+                    and not (other in finished and said[-1].kind == "review-result")):
                 wrote[other] = said[-1]
     return {**found, **wrote} if found else found
 
@@ -1143,7 +1162,7 @@ def terminal_responses(messages: list[Message], requester: str, *,
         if copies:  # a task broadcast (#1037): a result only when every delivered member's own task has ended
             if copies[0].sender != requester or _find_superseding_rescind(group, requester, copies[0].id):
                 continue
-            finished, _, _, timeline, _ = _task_broadcast_replay(group, copies)
+            finished, _, _, timeline, *_ = _task_broadcast_replay(group, copies)
             # as for a question, retirement stands in only for a member without a standing answer: one whose task has
             # ended keeps its answer, so the completing answer cannot move; one re-asked after finishing has none
             # (#1042), so retirement excuses it like a member that never answered

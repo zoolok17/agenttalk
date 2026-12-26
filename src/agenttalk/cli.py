@@ -2208,6 +2208,8 @@ def cmd_threads(args: argparse.Namespace) -> int:
             bcast = f"  responded={len(t.responded)}/{len(t.audience)}"
             if t.pending:
                 bcast += f" pending=[{pc.line(', '.join(t.pending))}]"
+            if t.waiting_on_sender:
+                bcast += f" waiting-on-you=[{pc.line(', '.join(t.waiting_on_sender))}]"
         extra = ""
         if t.state == "closed-superseded":
             extra = f"  rescinded-by={pc.line(str(t.rescinded_by))}"
@@ -2984,6 +2986,9 @@ def cmd_composing(args: argparse.Namespace) -> int:
                 f"in-flight reply, not the peer's.\n")
             return 2
         derived = row.peer
+        if row.waiting_on_sender:  # a group review: a reviewer who waits, by default the longest (#1349)
+            derived = next((who for who in row.waiting_on_sender if who == args.recipient),
+                           next(m.sender for m in store.valid_messages() if m.id == row.last_msg_id))
         if args.recipient and args.recipient != derived:
             sys.stderr.write(
                 f"agenttalk composing: --to {args.recipient!r} disagrees "
@@ -12408,6 +12413,8 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
             meta["audience_role"] = target
         meta["audience_resolved"] = ",".join(recipients)
         meta["batch_total"] = str(len(recipients))
+        if args.kind == "review-request":
+            meta["owed_by"] = "each"
         if args.kind == "question":
             meta["broadcast_policy_version"] = 1
             meta["membership_snapshot"] = list(recipients)
@@ -13912,6 +13919,8 @@ def cmd_sync(args: argparse.Namespace) -> int:
         other = t.opener_sender
         if other == agent and not t.is_broadcast:
             other = t.peer
+        elif t.waiting_on_sender:  # the row's message is that of the reviewer who has waited longest (#1349)
+            other = next(m.sender for m in group if m.id == t.last_msg_id)
         elif other == agent:
             asked = {m.recipient for m in group if m.sender == agent and m.kind in OPENER_KINDS}
             other = next((m.sender for m in reversed(group) if m.recipient == agent and m.sender in asked), None)
@@ -22008,7 +22017,7 @@ def build_parser() -> argparse.ArgumentParser:
     pbc.add_argument("--kind", default="message",
                      choices=["message", "note", "question", "task", "review-request"],
                      help="Broadcast kind (default: message). Use `question` "
-                          "when you want everyone to respond.")
+                          "when you want everyone to respond; review requests are owed by each recipient.")
     pbc.add_argument("--subject", help="One-line summary.")
     pbc.add_argument(
         "--response-policy",
