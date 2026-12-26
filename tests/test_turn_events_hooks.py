@@ -656,9 +656,11 @@ def test_d3d_a_failed_start_runs_the_first_message_on_time_and_says_start_failed
 
     monkeypatch.setattr(te.JournalFiles, "append_line", fail)
     order, acks, ready, real_start = [], [], threading.Event(), te.TurnEventSink.start
+    at = {}  # when start() was entered and when the first message got its turn
     ready.set()
     def start(sink):
         acks.append(start_bound_counted_from(sink, ready))
+        at["start"] = time.monotonic()
         started = real_start(sink)
         order.append("start returned")
         return started
@@ -669,6 +671,7 @@ def test_d3d_a_failed_start_runs_the_first_message_on_time_and_says_start_failed
 
     def fake_run_loop(store, agent, drive, **kw):
         order.append("first message")
+        at["first message"] = time.monotonic()
         assert drive(_record()).ok is True
         return 1
 
@@ -682,6 +685,8 @@ def test_d3d_a_failed_start_runs_the_first_message_on_time_and_says_start_failed
     )
     assert rc == 0 and order == ["start returned", "first message"]
     assert [ack.timeouts for ack in acks] == [[te.TURN_EVENTS_START_SECONDS]]  # one start, one bounded wait
+    # From entering start() to the first message: 5 s above the 2 s promise, so that a loaded runner passes.
+    assert at["first message"] - at["start"] < te.TURN_EVENTS_START_SECONDS + 5
     assert te.list_segments(_journal_dir(store)) == []
     status = next(Path(_journal_dir(store)).glob("status-*.json"))
     data = json.loads(status.read_text(encoding="ascii"))

@@ -12,6 +12,7 @@ the journal starts, so the test builds AND starts it)."""
 from __future__ import annotations
 
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -200,7 +201,9 @@ def test_optional_journal_build_cannot_block_before_start_deadline(tmp_path, mon
             sink = cli._build_turn_journal(SimpleNamespace(root=tmp_path / "project"), "beta", lead_loop=False)
             outcome["built_without_resolving"] = not entered.is_set()
             outcome["ack"] = start_bound_counted_from(sink, entered)
+            began = time.monotonic()
             outcome["started"] = sink.start()
+            outcome["took"] = time.monotonic() - began
             outcome["returned_while_held"] = not release.is_set()
             outcome["sink"] = sink
             outcome["ident"] = threading.get_ident()
@@ -215,6 +218,8 @@ def test_optional_journal_build_cannot_block_before_start_deadline(tmp_path, mon
         release.set()
         caller.join(5)
     assert outcome["ack"].timeouts == [te.TURN_EVENTS_START_SECONDS] and outcome["returned_while_held"]
+    # The whole start, not only the wait it asks for. 5 s above the 2 s promise, so that a loaded runner passes;
+    assert outcome["took"] < te.TURN_EVENTS_START_SECONDS + 5  # an 8 s delay anywhere in start() does not
     assert outcome["built_without_resolving"] is True
     assert outcome["started"] is False
     assert outcome["sink"].off_reason == te.OFF_START_TIMEOUT
