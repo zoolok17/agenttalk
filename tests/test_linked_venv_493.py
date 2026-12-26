@@ -8,7 +8,9 @@ through its own link (a `.pth` file inside it) and run the wrapper's own code fr
 """
 from __future__ import annotations
 
+import errno
 import os
+import posixpath
 import subprocess
 import sys
 import venv
@@ -150,3 +152,113 @@ def test_the_wrapper_uses_the_shared_helper(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(interpreter_path, "launch_path", lambda *a, **k: "SENTINEL")
     monkeypatch.setattr(wrapper_run, "launch_path", interpreter_path.launch_path)
     assert wrapper_run._agenttalk_py() == "SENTINEL"
+
+
+def _make_directory_link(link: Path, target: Path) -> None:
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError as exc:
+        if exc.errno in {errno.EPERM, errno.EACCES, errno.ENOSYS, errno.EOPNOTSUPP} or getattr(exc, "winerror", None) == 1314:
+            pytest.skip(f"directory symlinks unavailable: {exc}")
+        raise
+
+
+def _dotdot_through_a_link(tmp_path: Path) -> tuple[Path, Path]:
+    if not POSIX:
+        pytest.skip("Windows uses its unchanged resolved-path branch")
+    real = tmp_path / "elsewhere" / "real" / "python"
+    shortened = tmp_path / "opt" / "current" / "python"
+    (real.parent / "bin").mkdir(parents=True)
+    shortened.parent.mkdir(parents=True)
+    for path, words in ((real, "right"), (shortened, "wrong")):
+        path.write_text(f"#!/bin/sh\necho {words}\n", encoding="utf-8")
+        path.chmod(0o755)
+    _make_directory_link(shortened.parent / "bin", real.parent / "bin")
+    return real, shortened
+
+
+def test_dotdot_after_link_pins_and_runs_the_checked_file(tmp_path: Path, monkeypatch) -> None:
+    real, shortened = _dotdot_through_a_link(tmp_path)
+    named = f"{shortened.parent}/bin/../python"
+    monkeypatch.setenv("AGENTTALK_PY", named)
+    from agenttalk.wrapper.obligations import DetectionCommitGate
+
+    handed = DetectionCommitGate._pinned_executable()
+    assert handed == named and os.path.samefile(handed, real)
+    assert subprocess.run([handed], capture_output=True, text=True, timeout=30, check=True).stdout.strip() == "right"
+
+
+def test_relative_dotdot_after_link_survives_a_cwd_change(tmp_path: Path, monkeypatch) -> None:
+    real, shortened = _dotdot_through_a_link(tmp_path)
+    monkeypatch.chdir(shortened.parent)
+    handed = interpreter_path.launch_path("bin/../python", windows=False)
+    assert handed == os.path.join(os.getcwd(), "bin/../python")
+    assert os.path.isabs(handed) and os.path.samefile(handed, real)
+    monkeypatch.chdir(tmp_path)
+    assert subprocess.run([handed], capture_output=True, text=True, timeout=30, check=True).stdout.strip() == "right"
+
+
+def test_absolute_dotdot_path_does_not_need_cwd(monkeypatch) -> None:
+    def missing():
+        raise FileNotFoundError("working folder is gone")
+
+    with monkeypatch.context() as m:
+        m.setattr(interpreter_path.os, "path", posixpath)
+        m.setattr(interpreter_path.os, "getcwd", missing)
+        assert interpreter_path.launch_path("/opt/current/bin/../python", windows=False) == "/opt/current/bin/../python"
+
+
+def test_relative_dotdot_path_needs_cwd(monkeypatch) -> None:
+    def missing():
+        raise FileNotFoundError("working folder is gone")
+
+    with monkeypatch.context() as m:
+        m.setattr(interpreter_path.os, "path", posixpath)
+        m.setattr(interpreter_path.os, "getcwd", missing)
+        with pytest.raises(FileNotFoundError):
+            interpreter_path.launch_path("bin/../python", windows=False)
+
+
+def test_relative_dotdot_path_is_absolute_without_normalizing(monkeypatch) -> None:
+    with monkeypatch.context() as m:
+        m.setattr(interpreter_path.os, "path", posixpath)
+        m.setattr(interpreter_path.os, "getcwd", lambda: "/tmp/probe")
+        assert interpreter_path.launch_path("bin/../python", windows=False) == "/tmp/probe/bin/../python"
+
+
+@pytest.mark.parametrize("name", ["", "python", "bin/./python", "bin//python/", "..hidden/python", "//opt//python"])
+def test_paths_without_dotdot_keep_original_abspath_behavior(monkeypatch, name) -> None:
+    with monkeypatch.context() as m:
+        m.setattr(interpreter_path.os, "path", posixpath)
+        m.setattr(interpreter_path.os, "getcwd", lambda: "/tmp/probe")
+        assert interpreter_path.launch_path(name, windows=False) == posixpath.abspath(name)
+
+
+@pytest.mark.parametrize("error", [errno.EPERM, errno.EACCES, errno.EOPNOTSUPP])
+def test_link_helper_skips_known_capability_errors(tmp_path, monkeypatch, error) -> None:
+    def denied(*args, **kwargs):
+        raise OSError(error, "link capability unavailable")
+
+    monkeypatch.setattr(Path, "symlink_to", denied)
+    with pytest.raises(pytest.skip.Exception, match="directory symlinks unavailable"):
+        _make_directory_link(tmp_path / "link", tmp_path / "target")
+
+
+def test_link_helper_does_not_hide_other_errors(tmp_path, monkeypatch) -> None:
+    def broken(*args, **kwargs):
+        raise FileNotFoundError(errno.ENOENT, "target setup error")
+
+    monkeypatch.setattr(Path, "symlink_to", broken)
+    with pytest.raises(FileNotFoundError, match="target setup error"):
+        _make_directory_link(tmp_path / "link", tmp_path / "target")
+
+
+def test_link_helper_skips_windows_missing_symlink_privilege(tmp_path, monkeypatch) -> None:
+    def denied(*args, **kwargs):
+        error = OSError(errno.EINVAL, "privilege not held")
+        error.winerror = 1314
+        raise error
+
+    monkeypatch.setattr(Path, "symlink_to", denied)
+    with pytest.raises(pytest.skip.Exception, match="privilege not held"):
+        _make_directory_link(tmp_path / "link", tmp_path / "target")

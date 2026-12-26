@@ -21,4 +21,7 @@ def launch_path(executable: str | os.PathLike[str] | None = None, *, windows: bo
     exe = os.fspath(executable if executable is not None else sys.executable)
     if (os.name == "nt") if windows is None else windows:
         return str(Path(exe).resolve())
-    return os.path.abspath(exe)
+    if ".." not in Path(exe).parts:
+        return os.path.abspath(exe)
+    # Let the OS resolve '..' after a link; text normalization can name a different file (#500).
+    return exe if os.path.isabs(exe) else os.path.join(os.getcwd(), exe)

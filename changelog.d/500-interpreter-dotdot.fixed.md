@@ -1,0 +1,1 @@
+- **Interpreter paths** containing `..` after a linked folder now keep the path you gave on Linux and macOS, so the wrapper runs the Python it checked.
