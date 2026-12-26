@@ -3928,6 +3928,10 @@ def _allowed_git_write(argv: list[str]) -> bool:
     return False
 
 
+class _GuardRefusal(str):
+    """A removal refused because of what stands in the folder: no caller adds advice that would remove it (#790)."""
+
+
 def _git_write(root, argv: list[str], *, timeout: float = 30.0) -> tuple[int, str, str]:
     """Run a narrowly allowlisted mutating git command.
 
@@ -3958,7 +3962,7 @@ def _git_write(root, argv: list[str], *, timeout: float = 30.0) -> tuple[int, st
             if present:
                 entry = _removal_target_entry(target)  # #790: the entry itself, never what it points to
                 if _entry_names_another_place(entry):
-                    return 1, "", (
+                    return 1, "", _GuardRefusal(
                         f"the worktree folder {pc.line(str(target))} is a link or junction, so it was not followed and "
                         "nothing was removed; look at where it points, remove the link itself (not what it points "
                         "to), then run the cleanup again")
@@ -3989,9 +3993,10 @@ def _git_write(root, argv: list[str], *, timeout: float = 30.0) -> tuple[int, st
             try:
                 hazard = _lane_checkout_hazard(str(target))
             except OSError:
-                return 1, "", "could not look inside the worktree for a store or a link; the worktree was not removed"
+                return 1, "", _GuardRefusal(
+                    "could not look inside the worktree for a store or a link; the worktree was not removed")
             if hazard is not None:
-                return 1, "", _lane_checkout_hazard_text(hazard)
+                return 1, "", _GuardRefusal(_lane_checkout_hazard_text(hazard))
             # #790: the checks above take time; just before Git runs, the folder must still be the one they read.
             try:
                 again = _removal_target_entry(target)
@@ -3999,7 +4004,7 @@ def _git_write(root, argv: list[str], *, timeout: float = 30.0) -> tuple[int, st
                 again = None
             if (again is None or _entry_names_another_place(again)
                     or (again.st_dev, again.st_ino) != (entry.st_dev, entry.st_ino)):
-                return 1, "", (
+                return 1, "", _GuardRefusal(
                     f"the worktree folder {pc.line(str(target))} changed while it was being checked (it was replaced, "
                     "or it is now a link or junction); nothing was removed; run the cleanup again")
         # Git gets its own final untracked-file check; callers still submit only the narrow allowed shape.
@@ -5907,6 +5912,7 @@ def _cleanup_failed_provision(
     worktree_removed = created_path is None
     removal_succeeded = False
     checkout_locked = False
+    guard_refused = False
     ownership_uncertain = False
     branch_elsewhere: list[str] = []
     if created_path is not None:
@@ -5943,6 +5949,7 @@ def _cleanup_failed_provision(
                 worktree_removed = removal_succeeded
                 if rc != 0:
                     removal_error = err.strip() or str(rc)
+                    guard_refused = isinstance(err, _GuardRefusal)
                     not_a_worktree = not out.strip() and err.strip() in {
                         f"fatal: '{created_path}' is not a working tree",
                         f"fatal: '{created_path.as_posix()}' is not a working tree",
@@ -6008,6 +6015,8 @@ def _cleanup_failed_provision(
             + branch_advice(commands)
             + (f"; {command_note}" if command_note else "")
         )
+    elif cleanup_branch and guard_refused:
+        notes.append("branch kept: the worktree was not removed")  # the reason above is the only advice (#790)
     elif cleanup_branch and not worktree_removed:
         steps = [
             "git -C {repo} -c status.showUntrackedFiles=all worktree remove -- {folder}",
@@ -8324,6 +8333,8 @@ def _lane_deliver_cleanup(store, lane_id: str, pending: dict, cleanup_lane: dict
             return artifact, True, delivered_head
     except (lane_mod.LaneError, GitWriteError) as exc:
         _lane_checkpoint_cleanup(store, lane_id, pending, success=False, error=str(exc))
+        sys.stderr.write("agenttalk lane deliver: the lane is delivered, but its worktree cleanup is pending: "
+                         f"{str(exc).rstrip('.')}.\n")
         return artifact, True, delivered_head
     left = _lane_checkpoint_cleanup(store, lane_id, pending, success=True, folder=wt_raw, branch=unsure_branch)
     return artifact, left, delivered_head
@@ -9474,6 +9485,8 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                         item["worktree_removed"] = rc1 == 0
                         if rc1 != 0:
                             item["remove_error"] = err1.strip()
+                            if isinstance(err1, _GuardRefusal):  # #790: the guard's words, no advice to remove by hand
+                                kept_reason = f"the worktree was not removed: {item['remove_error']}"
                     except GitWriteError as e:
                         item["worktree_removed"] = False
                         item["remove_error"] = str(e)
