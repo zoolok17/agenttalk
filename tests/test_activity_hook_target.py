@@ -225,7 +225,8 @@ def _write_post_tool_hook(path: Path, command: str) -> None:
 
 def _doctor_hook_check(root: Path, capsys, *extra: str) -> dict:
     capsys.readouterr()
-    assert cli.main(["--root", str(root), "doctor", "--json", *extra]) == 0
+    # The overall result also depends on this machine's other checks (installed skills, git), as in test_doctor.py.
+    assert cli.main(["--root", str(root), "doctor", "--json", *extra]) in (0, 2)
     report = json.loads(capsys.readouterr().out)
     (check,) = [check for check in report["checks"] if check["name"] == "operator_facing"]
     return check
