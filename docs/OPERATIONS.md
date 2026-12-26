@@ -1230,12 +1230,12 @@ ToolPy='<runtime-root>/v0.108.0/bin/python'
    `runtime.json` there. Use `gateway stop` with the runtime that owns its task.
    Inhibit the automatic restarts of all of them. For the supervisor that means its
    kill switch and also disabling its scheduled task
-   (`Disable-ScheduledTask -TaskName $SupervisorTask`): the swap in step 3 removes the
-   kill switch until you put it back, and the task would still start at your next
-   logon. If the project has a gateway, disable its task too
+   (`Disable-ScheduledTask -TaskName $SupervisorTask`): in the middle of the swap in
+   step 3 no kill switch is in place for a moment, and the task would still start at
+   your next logon. If the project has a gateway, disable its task too
    (`Disable-ScheduledTask -TaskName $GatewayTask`), for the same reason: its logon
-   trigger could start the gateway on the restored state while the swap has removed
-   `gateway.kill`, before step 3 has checked that state. On a Linux gateway host the
+   trigger could start the gateway in that moment, before anybody has checked the
+   restored state. On a Linux gateway host the
    unit starts with your user session instead; disable it with
    `systemctl --user disable <task_name>`. Preserve the damaged installation and any
    newer records in a separate directory.
@@ -1316,51 +1316,83 @@ ToolPy='<runtime-root>/v0.108.0/bin/python'
    Continue only on `OK`. Any other output means the snapshot is not trustworthy: stop
    and ask a maintainer. Do not trust a timestamp alone or restore from a `.tmp-*`
    staging directory.
-3. Copy the verified snapshot's store files into a new staging directory, excluding
-   the backup's own manifest. Use actual copies, not links to the backup. Check
-   permissions and hashes again before replacing the stopped `.agenttalk` folder.
-   Keep the displaced folder. Do not overlay half a snapshot onto a live store. The
-   swap also replaces the kill switches you put in place at step 1, and a snapshot
-   taken in normal operation carries neither. So before anything restarts, check that
-   `.agenttalk/supervisor.kill` exists and, if the project has a gateway,
-   `.agenttalk/gateway/gateway.kill` too; create any that is missing. Keep
-   `supervisor.kill` until you resume at step 6, and `gateway.kill` until you have
-   checked the gateway's restored state (`gateway start` removes it).
+3. Put a checked copy of the snapshot in place of the store. One block per shell does all of it: it checks that
+   `.agenttalk-restore` and `.agenttalk-displaced` do not exist yet, copies the snapshot, checks the copy, makes the
+   stop files inside the copy, and only then swaps the folders. The stop files are `supervisor.kill` and, for a project
+   with a gateway, `gateway/gateway.kill`. The displaced folder is your old store: keep it.
 
-   Set `$Project` first. First make the new copy and check it. `.agenttalk-restore` and `.agenttalk-displaced`
-   must not exist yet:
+   Set `$Project` first. Then fill in the first two lines and run the whole block. It is one command: nothing runs
+   until you have entered its last line.
 
    ```powershell
    $Snapshot = '<verified-snapshot-directory>'
-   if (Test-Path "$Project\.agenttalk-restore") { throw '.agenttalk-restore already exists' }
-   Copy-Item $Snapshot "$Project\.agenttalk-restore" -Recurse
-   & $ToolPy -I verify-backup.py "$Project\.agenttalk-restore" '<saved-manifest_hash>'
+   $SavedHash = '<saved-manifest_hash>'
+   & {
+     $ErrorActionPreference = 'Stop'
+     $Live = "$Project\.agenttalk"; $Copy = "$Project\.agenttalk-restore"; $Old = "$Project\.agenttalk-displaced"
+     if (-not $Project -or -not (Test-Path $Project)) { throw 'Nothing restored: set $Project first.' }
+     if ((Test-Path $Copy) -or (Test-Path $Old)) { throw "Nothing restored: $Copy or $Old already exists." }
+     Copy-Item $Snapshot $Copy -Recurse
+     & $ToolPy -I verify-backup.py $Copy $SavedHash
+     if ($LASTEXITCODE -ne 0) { throw 'Nothing restored: the copy did not pass the check.' }
+     Remove-Item "$Copy\manifest.json"
+     $Stops = @("$Copy\supervisor.kill")
+     if ((Test-Path "$Copy\gateway") -or (Test-Path "$Live\gateway")) { $Stops += "$Copy\gateway\gateway.kill" }
+     foreach ($Stop in $Stops) {
+       if (-not (Test-Path $Stop)) { New-Item -ItemType File -Force $Stop | Out-Null }
+       if (-not (Test-Path $Stop -PathType Leaf)) { throw "Nothing restored: could not make the stop file $Stop" }
+     }
+     $HadStore = Test-Path "$Live\config.json"
+     if (Test-Path $Live) { Rename-Item $Live '.agenttalk-displaced' }
+     try { Rename-Item $Copy '.agenttalk' } catch {
+       $Why = "$_"; $Lost = "NO STORE IN PLACE. Start nothing. Move any new .agenttalk away, then: Rename-Item"
+       if (-not $HadStore) { throw "$Lost '$Copy' .agenttalk" }
+       try { Rename-Item $Old '.agenttalk' } catch {}
+       if ((Test-Path $Old) -or -not (Test-Path "$Live\config.json")) { throw "$Lost '$Old' .agenttalk" }
+       throw "Nothing restored, the old store is back: $Why"
+     }
+     'Restored. The stop files are in place. Go on with step 4.'
+   }
    ```
 
    ```bash
    Snapshot='<verified-snapshot-directory>'
-   mkdir "$Project/.agenttalk-restore" && cp -Rp "$Snapshot/." "$Project/.agenttalk-restore/"
-   "$ToolPy" -I verify-backup.py "$Project/.agenttalk-restore" '<saved-manifest_hash>'
+   SavedHash='<saved-manifest_hash>'
+   (
+     Live="$Project/.agenttalk" Copy="$Project/.agenttalk-restore" Old="$Project/.agenttalk-displaced"
+     fail() { echo "Nothing restored: $1"; exit 1; }
+     test -n "$Project" && test -d "$Project" || fail 'set Project first.'
+     test ! -e "$Copy" && test ! -e "$Old" || fail "$Copy or $Old already exists."
+     mkdir "$Copy" && cp -Rp "$Snapshot/." "$Copy/" || fail 'the copy failed.'
+     "$ToolPy" -I verify-backup.py "$Copy" "$SavedHash" || fail 'the copy did not pass the check.'
+     rm "$Copy/manifest.json" && touch "$Copy/supervisor.kill" && test -f "$Copy/supervisor.kill" ||
+       fail 'could not make the stop file.'
+     if test -e "$Copy/gateway" || test -e "$Live/gateway"; then
+       mkdir -p "$Copy/gateway" && touch "$Copy/gateway/gateway.kill" && test -f "$Copy/gateway/gateway.kill" ||
+         fail 'could not make the gateway stop file.'
+     fi
+     HadStore=no; test -f "$Live/config.json" && HadStore=yes
+     lost() { echo "NO STORE IN PLACE. Start nothing. Move any new .agenttalk away, then: mv '$1' '$Live'"; exit 1; }
+     if test -e "$Live" || test -L "$Live"; then mv "$Live" "$Old" || fail 'the old store could not be moved aside.'; fi
+     if ! { test ! -e "$Live" && mv "$Copy" "$Live"; }; then
+       test $HadStore = yes || lost "$Copy"
+       test ! -e "$Live" && mv "$Old" "$Live" && test -f "$Live/config.json" || lost "$Old"
+       fail 'the copy could not be put in place; the old store is back.'
+     fi
+     echo 'Restored. The stop files are in place. Go on with step 4.'
+   )
    ```
 
-   Only on `OK`, swap the folders. The last line puts the supervisor's kill switch in place; add the gateway's
-   the same way if the project has a gateway:
+   Go on only when the last line says `Restored`.
 
-   ```powershell
-   if (Test-Path "$Project\.agenttalk-displaced") { throw '.agenttalk-displaced already exists' }
-   Remove-Item "$Project\.agenttalk-restore\manifest.json" -ErrorAction Stop
-   Rename-Item "$Project\.agenttalk" '.agenttalk-displaced' -ErrorAction Stop
-   Rename-Item "$Project\.agenttalk-restore" '.agenttalk' -ErrorAction Stop
-   New-Item -ItemType File "$Project\.agenttalk\supervisor.kill" -ErrorAction SilentlyContinue
-   ```
+   - `NO STORE IN PLACE`: there is no store now. Start nothing. Keep `.agenttalk-restore` and `.agenttalk-displaced`,
+     and do the rename that the message gives. Then check that `.agenttalk/supervisor.kill` exists and, for a project
+     with a gateway, `.agenttalk/gateway/gateway.kill`.
+   - Any other ending: the block replaced nothing. You have what you had before, so a store that was already lost is
+     still lost. To try again, first delete the leftover `.agenttalk-restore` folder.
 
-   ```bash
-   test ! -e "$Project/.agenttalk-displaced" &&
-     rm "$Project/.agenttalk-restore/manifest.json" &&
-     mv "$Project/.agenttalk" "$Project/.agenttalk-displaced" &&
-     mv "$Project/.agenttalk-restore" "$Project/.agenttalk" &&
-     touch "$Project/.agenttalk/supervisor.kill"
-   ```
+   Never delete `.agenttalk-displaced`. Keep `supervisor.kill` until you resume at step 6, and `gateway.kill` until you
+   have checked the gateway's restored state (`gateway start` removes it).
 4. Restore into the original absolute project path. With message signing on this is a
    must ([#1249](https://github.com/zoolok17/agenttalk/issues/1249)). In another folder, with the key at its usual place, signing is off
    without a warning, and the messages stay visible until you switch it on again, which
