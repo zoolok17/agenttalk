@@ -1680,11 +1680,11 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         if rec is None:
             store.reconcile_crash_in_progress(agent, head_id, at=now_iso())
             rec = store.attempt_record(agent, head_id) or {}
-        if rec.get("park_state") in usage_park.PARK_STATES and not usage_limit_park:
-            # Stopping retries is switched off but this head carries a park: drive it as
-            # before. The park closes, its time is kept out of every disposal decision.
+        if not usage_limit_park:
+            # Stopping retries is switched off: drive the head as before. A park it carries closes
+            # (its time is kept out of every disposal decision) and no retry stays set aside for later.
             store.close_usage_park(agent, head_id, at=now_iso())
-        elif usage_limit_park and usage_park.is_parked(rec):
+        elif usage_park.is_parked(rec):
             now_e = _now_epoch()
             cooling = usage_park.is_cooldown(rec)
             if cooling:
