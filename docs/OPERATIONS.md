@@ -1450,7 +1450,7 @@ computer as it is until the owner says otherwise.
   name for one file), and agenttalk up to 0.109.0 cannot keep a team folder there: `init` and every send fail
   ([#1346](https://github.com/zoolok17/agenttalk/issues/1346)). exFAT also keeps no journal, so a power cut can
   damage files.
-- A team with signed messages can move **only to the same path** ([step 5](#5-same-path-or-another-path)).
+- **Signed messages can rule out a move.** Settle that [before step 1](#before-step-1-can-this-team-move).
 
 Tried on a throwaway project: the PowerShell commands on Windows and the bash commands on Linux. **Not tried:**
 macOS, zsh, a real external drive, a real gateway, scheduled tasks, and resuming a Claude or Codex conversation
@@ -1471,24 +1471,47 @@ Move='<drive>/team-move'
 ToolPy='<runtime-root>/v<version>/bin/python'
 ```
 
+### Before step 1: can this team move?
+
+Signing works after a move only at **the same path**. Run `doctor` on the old computer:
+
+```powershell
+& $ToolPy -I -m agenttalk --root $Project doctor
+```
+
+```bash
+"$ToolPy" -I -m agenttalk --root "$Project" doctor
+```
+
+If its `hmac` line says `enabled` and the new computer cannot use the same path, stop. A person, the owner,
+decides ([#1291](https://github.com/zoolok17/agenttalk/issues/1291)):
+
+- the team stays on the old computer; or
+- it moves and goes on **unsigned**: the old messages stay readable but nothing proves them, and new ones are not
+  signed. Do not take the key along and do not set `AGENTTALK_HMAC_KEY_FILE`. On the new computer `doctor` warns
+  that messages are signed for another folder, and `status` has no signing line.
+
 ### 1. Write down what belongs to the team
 
 Ask the lead agent, **while it still runs**, to write `HANDOVER.md` in the project folder: where the work stands,
 everything it uses outside that folder (programs, work copies, test data, temporary files), its timed reminders,
-and what only fits this computer. Ask each other agent the same. Then check for yourself and tick:
+and what only fits this computer. Ask each other agent the same. If no agent runs, read every file in the lead's
+memory folder (not only `MEMORY.md`), note what looks unfinished, and write `HANDOVER.md` yourself. Then check
+for yourself and tick:
 
 | Tick | What | Where to look |
 | --- | --- | --- |
 | ☐ | Project folder, with the store `.agenttalk` | `$Project` |
 | ☐ | Unsaved work, stashes, local branches, worktrees | Git commands below, in the project and in every other clone |
 | ☐ | Each agent's own clones and worktrees | `launch` entries in `.agenttalk/supervisor.json`; `.worktrees` in the project; `git worktree list` |
-| ☐ | Scratch folders | `scratch` in `.agenttalk/config.json`; without it, `atk-scratch` beside the project folder |
+| ☐ | Scratch folders | `scratch` in `.agenttalk/config.json`, or `AGENTTALK_SCRATCH` in a launch file; without either, `atk-scratch` beside the project folder |
 | ☐ | Claude conversations and notes | `.claude/projects` in your user folder (`CLAUDE_CONFIG_DIR` moves it): one folder for each path an agent worked in, and one for each repository's main folder (notes are kept there). The name is the path with every character that is not a letter or digit written as `-` |
 | ☐ | Codex conversations | `.codex/sessions` in your user folder (`CODEX_HOME` moves it); for agents with their own Codex home, `.agenttalk/codex-home/<agent>/sessions`. The shared folder holds every project's conversations; each file names the folder it belongs to |
-| ☐ | Your own skills, commands and settings | `.claude`: `skills`, `commands`, `agents`, `CLAUDE.md`, `settings.json`. `.codex`: `skills`, `rules`, `AGENTS.md`, `config.toml` |
+| ☐ | Your own skills, commands and settings | `.claude`: `skills`, `commands`, `agents`, `CLAUDE.md`, `settings.json`. `.codex`: `skills`, `rules`, `AGENTS.md`, `config.toml`. `.gitconfig` in your user folder |
 | ☐ | Launch files and variables | your shortcuts, scripts and shell profile; variables that start with `AGENTTALK_` |
 | ☐ | Scheduled jobs, the supervisor | command below |
 | ☐ | Paid gateway | `.agenttalk/gateway` exists, and `gateway status` |
+| ☐ | The agenttalk wheel file | `direct_url.json` in `agenttalk-*.dist-info`, under the runtime's `site-packages`, names it |
 | ☐ | Programs and files in temporary folders | your temporary folder, and every path the handover notes name |
 
 The team does not need these to work, and the list leaves them out: the supervisor's wrapper logs, the turn journal
@@ -1519,17 +1542,21 @@ and stash commands in every worktree it shows.
 Scheduled jobs and variables:
 
 ```powershell
-Get-ScheduledTask | Where-Object { ($_.Actions | Out-String) -match 'agenttalk' -or ($_.Actions | Out-String).Contains($Project) } | Select-Object TaskName, State
-Get-ChildItem env:AGENTTALK_*
+Get-ScheduledTask | ForEach-Object { $a = ($_.Actions | ForEach-Object { "$($_.Execute) $($_.Arguments) $($_.WorkingDirectory)" }) -join ' '; if ($a -match 'agenttalk' -or $a.Contains($Project)) { [pscustomobject]@{ TaskName = $_.TaskName; State = $_.State; ThisProject = $a -match ([regex]::Escape($Project) + '([\\/"'' ]|$)') } } }
+Get-ChildItem env:AGENTTALK_* | ForEach-Object Name
 Get-ChildItem $env:TEMP | Sort-Object LastWriteTime -Descending | Select-Object -First 30
 ```
 
 ```bash
 crontab -l
-ls ~/.config/systemd/user ~/Library/LaunchAgents 2>/dev/null
-env | grep '^AGENTTALK_'
+grep -rlF -- "$Project" ~/.config/systemd/user ~/Library/LaunchAgents 2>/dev/null
+env | grep -o '^AGENTTALK_[A-Za-z0-9_]*'
 ls -lt "${TMPDIR:-/tmp}" | head -30
 ```
+
+Run these in a new shell of your own, not inside an agent. They show variable names only; read a value in the
+launch file. A job belongs to this team if its action names this project's folder (`ThisProject`, the files
+`grep` names, the `crontab` lines with that path). Leave other teams' jobs alone.
 
 ### 2. Stop everything
 
@@ -1544,20 +1571,22 @@ ls -lt "${TMPDIR:-/tmp}" | head -30
    touch "$Project/.agenttalk/supervisor.kill"
    ```
 
-3. Stop the gateway if there is one (`gateway stop`). Disable every scheduled job you found in step 1.
+3. Stop the gateway if there is one (`gateway stop`). Disable this project's scheduled jobs from step 1, and no others.
 4. Look for what still runs. No line may belong to the team:
 
    ```powershell
-   Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'agenttalk|claude|codex' -or "$($_.CommandLine)".Contains($Project) } | Select-Object ProcessId, CommandLine
+   Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'agenttalk|claude|codex' -or "$($_.CommandLine)".Contains($Project) } | Select-Object ProcessId, Name
    ```
 
    ```bash
-   ps -eo pid,args | grep -E -e 'agenttalk|claude|codex' | grep -v grep
-   ps -eo pid,args | grep -F -e "$Project" | grep -v grep
+   ps -eo pid,args | grep -E -e 'agenttalk|claude|codex' | grep -v grep | awk '{print $1, $2}'
+   ps -eo pid,args | grep -F -e "$Project" | grep -v grep | awk '{print $1, $2}'
    ```
 
    The list can show your own shell and other projects. A program started inside the project folder may not show
-   the path, so close windows yourself. Command lines can hold secrets: do not paste this output anywhere.
+   the path, so close windows yourself. To identify one process, read its command line on screen
+   (`(Get-CimInstance Win32_Process -Filter 'ProcessId=<n>').CommandLine`, or `ps -o args= -p <n>`). It can hold
+   secrets: do not paste it anywhere.
 5. Keep a record to compare later, and take a store backup:
 
    ```powershell
@@ -1577,7 +1606,9 @@ ls -lt "${TMPDIR:-/tmp}" | head -30
    ```
 
    `agenttalk backup` holds only `.agenttalk`: no source code, Git data, conversations, skills or signing keys. It
-   is your safety net, not the move. It can contain a Codex sign-in from `.agenttalk/codex-home`; protect it.
+   is your safety net, not the move. It is written to agenttalk's recovery folder on the **old** computer, not to
+   `$Move`; the command prints where. It can contain the agents' Codex sign-ins from `.agenttalk/codex-home`
+   ([#1347](https://github.com/zoolok17/agenttalk/issues/1347)): protect it.
 
 ### 3. What you never copy
 
@@ -1607,7 +1638,8 @@ Also read your `settings.json` and `config.toml` before copying them: they can h
 
 **Two different files can have one name.** The new computer may already have its own `id_ed25519` or
 `debug.keystore`, used by other work. Never copy over a file that exists. Store yours beside it under another name
-and point the project at that name. A wrong key often shows only much later.
+and point the project at that name. A wrong key often shows only much later. A file that is read by its name,
+such as `.claude/settings.json`: put yours beside it and merge the rules you need by hand.
 
 ### 4. Copy and compare
 
@@ -1665,7 +1697,7 @@ conversation folder. Use a new, empty target folder for each piece.
    ```
 
 2. On the **old** computer, list and copy. On Windows, `/XJ` skips junctions and `robocopy` ends with a code below
-   8 when it worked:
+   8 when it worked (1 means that it copied files):
 
    ```powershell
    & $ToolPy -I list-files.py $Project "$Move\project.old.txt"
@@ -1697,7 +1729,10 @@ conversation folder. Use a new, empty target folder for each piece.
 4. **Explain every line that differs.** `<=` or `<` is only on the old side, `=>` or `>` only on the new side.
    Expected: the files you left out; junctions that `/XJ` did not copy (they point outside the folder; find their
    target and decide). Anything else: copy that file again and list again. Do not go on with an unexplained line.
-   `UNREADABLE` means the file was **not** compared.
+   `UNREADABLE` means the file was **not** compared. A `.pending` file in `.agenttalk/messages` is a send that was
+   cut off; nothing reads it as a message. Keep it as it is and name it in step 7.
+
+For a single file, run `Get-FileHash <file>` (`sha256sum <file>`; macOS `shasum -a 256 <file>`) on both computers.
 
 Equal lists say that the listed files are the same. They say nothing about a folder you did not list, or about
 permissions and file dates.
@@ -1708,10 +1743,10 @@ Choose the same path if you can. On Windows "same" includes the drive letter and
 
 | Depends on the full path | At another path |
 | --- | --- |
-| Message signing: the key and every signature | **Does not work today** ([#1291](https://github.com/zoolok17/agenttalk/issues/1291)). See below |
+| Message signing: the key and every signature | **Does not work.** See [before step 1](#before-step-1-can-this-team-move) |
 | Claude conversation and notes | Put the old folder under the name made from the new path. Resuming it there was not tried |
 | Git worktrees | Run `git -C <new-project> worktree repair <path> <path>` and name **every** worktree's new path, also those inside the project. Its `repair:` lines say what it mended; check with `worktree list`. Never run `git worktree prune` first: it forgets worktrees it cannot find |
-| `supervisor.json`, `powershell-host.json`, launch files | Edit every old path. For the host, run `supervise --select-pwsh` |
+| `supervisor.json`, `powershell-host.json`, launch files | Edit every old path in them (not in generated scripts). The host is chosen in step 6.7 |
 | Scheduled jobs | Create them again in any case |
 | `~/.codex/config.toml` | Run `agenttalk codex-config --enable` again |
 
@@ -1722,13 +1757,12 @@ Choose the same path if you can. On Windows "same" includes the drive letter and
   one on the old computer. If `AGENTTALK_HMAC_KEY_FILE` is set, the key is in that file instead: carry it and set
   the variable again.
 - **Do not run `hmac-init` on the new computer.** A new key cannot check the old messages.
-- **Another path does not work.** Without the key file signing is off, and `doctor` warns that the messages are
-  signed for another folder. With a new key the old messages disappear from view. They are still on disk. Go back
-  to the old path.
+- **At another path** a new key hides the old messages; they are still on disk.
 
 ### 6. Start on the new computer, one thing at a time
 
-1. Install the same agenttalk version ([Install a fixed runtime](#install-a-fixed-runtime)), Git, Claude Code and
+1. Install the same agenttalk version ([Install a fixed runtime](#install-a-fixed-runtime)) from the wheel you
+   took along, or build it again from the release tag. Never copy the runtime folder. Install Git, Claude Code and
    Codex. Sign in to each. Run `agenttalk install-skills`. It does not replace a skill file that differs.
 2. Copy your own skills, commands and settings, never over an existing file.
 3. Git may refuse a copied repository ("dubious ownership", for example on an exFAT drive). Allow that one folder:
@@ -1753,17 +1787,32 @@ Choose the same path if you can. On Windows "same" includes the drive letter and
 
    The agents, message count and unread counts must match. Ages and paths may differ. Read every new warning in
    `doctor`. Pick one old message in `transcript-old.md` and find it in `transcript-new.md`.
-   For a signed team the `hmac` line of `doctor-new.txt` must say `enabled`; the transcript also lists messages that
-   fail the check, so it does not prove this.
+   For a signed team at the same path the `hmac` line of `doctor-new.txt` must say `enabled`; the transcript also lists
+   messages that fail the check, so it does not prove this.
 6. Start **one** agent. Send it a message that asks for a reply, and wait for the answer. Then the next agent.
-7. When every agent has answered, remove `supervisor.kill`, install the scheduled jobs, set up the gateway, and
-   set the lead agent's timed reminders again.
+7. When every agent has answered, remove `supervisor.kill`. If the team uses the supervisor, then write its
+   scripts again for this computer and, on Windows, choose its PowerShell; both refuse while the file exists. Do not edit the
+   generated scripts.
+
+   ```powershell
+   Remove-Item "$Project\.agenttalk\supervisor.kill"
+   & $ToolPy -I -m agenttalk --root $Project supervise --refresh-scripts
+   & $ToolPy -I -m agenttalk --root $Project supervise --select-pwsh
+   ```
+
+   ```bash
+   rm "$Project/.agenttalk/supervisor.kill"
+   "$ToolPy" -I -m agenttalk --root "$Project" supervise --refresh-scripts
+   ```
+
+   Then install the scheduled jobs, set up the gateway, and set the lead agent's timed reminders again.
 
 ### 7. The old computer
 
 Keep its files, kill switches and disabled jobs until the team has done real work on the new computer. Then give
 the owner three lists: what was compared and equal, what was carried over without comparison (keys, sign-ins done
-again), and what was left behind or not looked at. The owner decides what is deleted, one named piece at a time.
+again), and what was left behind or not looked at (with the backup from step 2).
+The owner decides what is deleted, one named piece at a time.
 
 ## Find logs and scheduled tasks
 
