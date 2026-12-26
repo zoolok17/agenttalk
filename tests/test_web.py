@@ -3672,6 +3672,7 @@ def test_console_ages_and_staleness_use_server_time_anchor(tmp_path: Path) -> No
         "    liveAge: liveAge,\n"
         "    serverClockText: serverClockText,\n"
         "    pollingStatus: pollingStatus,\n"
+        "    keepLastGoodRoots: keepLastGoodRoots,\n"
         "    resetText: resetText\n"
         "  };\n\n" + marker,
         1,
@@ -3725,6 +3726,18 @@ monotonic = 60000;   // 59 s after receipt: past 4 * POLL_MS (40 s) with the 10 
 if (hooks.pollingStatus().label !== 'Stale') {
   throw new Error(`aged server snapshot was not labelled stale: ${hooks.pollingStatus().label}`);
 }
+// #1365: a fresh answer that carries old data is not "Current"; the header follows the banner.
+const answer = (at, root) => hooks.acceptState(hooks.keepLastGoodRoots({ generated_at: at, roots: [root] }));
+const header = () => `${hooks.pollingStatus().label}/${hooks.pollingStatus().tone}`;
+const broken = { project_id: 'p', errors: ['config.json cannot be read'] };
+answer('2026-08-25T20:01:00Z', { project_id: 'p', agents: [] });
+if (header() !== 'Current/current') throw new Error(`healthy root: ${header()}`);
+answer('2026-08-25T20:01:10Z', broken);
+if (header() !== 'Last known/waiting') throw new Error(`recent kept data: ${header()}`);
+answer('2026-08-25T20:02:10Z', broken);
+if (header() !== 'Stale/stale') throw new Error(`old kept data: ${header()}`);
+answer('2026-08-25T20:02:20Z', { project_id: 'p', agents: [] });
+if (header() !== 'Current/current') throw new Error(`repaired root: ${header()}`);
 """, encoding="utf-8")
     subprocess.run(["node", str(runner), str(instrumented)], check=True,
                    capture_output=True, text=True)
