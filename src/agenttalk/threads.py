@@ -916,12 +916,16 @@ def reply_anchor(messages: list[Message], agent: str, request_id: str, *, kind: 
     requester, responder = opener.sender, opener.recipient
     anchor = opener if responder == agent else None
     ball, terminal = responder, False
+    asked_back = {m.id for m in group if m.sender == agent and m.kind == "question"}
     for m in group:
         if m.id <= opener.id or m.kind in CONTROL_KINDS or m.kind == "rescind":
             continue
         old_ball, old_terminal = ball, terminal
         moved, ball, terminal = _replay_step(opener, m, requester, responder, ball, terminal)
         if moved and m.recipient == agent and ball == agent and (old_terminal or old_ball != agent):
+            anchor = m
+        # a question that answers this seat's question takes the place of the one before it, as in 0.109.0 (#1165)
+        elif m.kind == "question" and m.recipient == agent and (m.meta or {}).get("in_reply_to") in asked_back:
             anchor = m
     return anchor or fallback
 
