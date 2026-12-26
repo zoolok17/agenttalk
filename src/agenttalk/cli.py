@@ -3109,8 +3109,7 @@ def _failed_request_hint(store: Store, args: argparse.Namespace, sender: str) ->
     closer, commands = store.operator_facing() or store.sole_lead(), []
     wanted, messages = (sender, args.to_request), store.valid_messages()
     live = {(m.sender, (m.meta or {}).get("request_id")) for m in messages if m.kind in OPENER_KINDS}
-    # A message file that could not be read may hold a live copy: then nothing is said.
-    for entry in store.list_dead_letters() if closer and wanted not in live and not messages.raw_scan[1] else []:
+    for entry in store.list_dead_letters() if closer and wanted not in live else []:
         with contextlib.suppress(Exception):  # one unreadable dead letter must not turn the refusal into an error
             agent, kept = entry["agent"], entry["message_id"]
             orig, problem = _requeue_payload(store, store.read_dead_letter_payload(agent, kept) or b"")
@@ -3124,8 +3123,10 @@ def _failed_request_hint(store: Store, args: argparse.Namespace, sender: str) ->
     if "not a ready command" in "".join(commands):  # an odd path gives a pattern, not a command to run as it is
         who = ("To close it" if closer == sender else f"Only {closer} can close it; ask {closer} to") + (
             " use this pattern; replace the placeholders safely")
-    return ("\nThis request lies among the failed messages (the dead letters), and agenttalk found no other copy of "
-            f"it from you. {who}:{''.join(commands)}") if commands else ""
+    return (f"\nThis request, or a copy of it, lies among the failed messages (the dead letters). {who}:"
+            f"{''.join(commands)}\nSuch a command closes only the failed copy it names. If another copy of the request "
+            f"is still open, it stays open: {_cmd_here(args, 'agenttalk threads --for {a}', a=sender)}"
+            " shows it.") if commands else ""
 
 
 def cmd_rescind(args: argparse.Namespace) -> int:
