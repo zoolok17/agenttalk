@@ -5050,8 +5050,7 @@ class Store:
 
                         if tagged_reask.ambiguous(tagged_reask.grouped_history(history).get(response_rid, [])):
                             raise tagged_reask.TaggedReaskRefused(tagged_reask.WARNING)
-                    opener_kind = {"task-response": "task", "review-result": "review-request",
-                                   "proposal-response": "proposal"}[kind]
+                    opener_kind = _threads.RESPONSE_TO_OPENER[kind]
 
                     def refuse_cancelled(messages: list[Message]) -> None:
                         cancelled = _threads.cancelled_request(messages, opener_kind, recipient, sender, response_rid)
