@@ -1,3 +1,5 @@
 - **Sending an answer to a task or a review reads the message history once less (#1105).** In a made-up store of
-  13,000 messages on one Windows machine, such an answer took 13.4 s instead of 15.8 s in one series and 9.8 s instead
-  of 12.7 s in another (medians of three runs). What is refused, warned and stored is the same as before.
+  13,000 messages on one Windows machine, such an answer took 2.4 to 4.1 s less (12.8 s instead of 16.9 s in the last
+  series; medians of three runs). This helps projects with many messages; do not expect a difference in a small one.
+  Refusals and warnings are the same as before. A one-time read error that would have hit the removed read can no
+  longer stop an answer, because that read is not made.
