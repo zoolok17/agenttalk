@@ -13822,8 +13822,9 @@ def cmd_ack(args: argparse.Namespace) -> int:
             where = f"agenttalk ack: could not record the close of thread[{agent}:{pc.meta_text(rid)}]"
             if isinstance(e, LedgerUnreadable) and not isinstance(e, LedgerContended):  # #1165: again never helps
                 sys.stderr.write(f"{where}: {pc.line(damaged_records(store, e))} ({pc.line(str(e))}); nothing was "
-                                 "closed. Running the command again does not help until that is repaired; "
-                                 "`agenttalk doctor` names the file.\n")
+                                 "closed, on purpose: a close is recorded only in whole record files. Running the "
+                                 "command again does not help until a good copy is back, for example from a backup "
+                                 "made with `agenttalk backup`; `agenttalk doctor` names the file.\n")
             else:
                 sys.stderr.write(f"{where} ({pc.line(str(e))}); nothing was closed. Run the same command again.\n")
             return 2

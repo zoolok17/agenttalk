@@ -157,6 +157,9 @@ class LedgerUnreadable(GateError):
         self.files = files
 
 
+_BUSY_READ = "the record file is busy: the system refused the read"  # #1351
+
+
 class LedgerContended(LedgerUnreadable):
     """#154: replay indexing timed out on store lock contention, not unreadability.
 
@@ -1762,6 +1765,8 @@ class DetectionCommitGate:
             return _new_ledger()
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except PermissionError as exc:  # #1351: another program holds it for a moment: busy, not damaged
+            raise LedgerContended(_BUSY_READ, files=ledger_file) from exc
         except (OSError, ValueError, json.JSONDecodeError) as exc:
             raise LedgerUnreadable(f"obligation ledger unreadable: {type(exc).__name__}", files=ledger_file) from exc
         try:
@@ -1774,7 +1779,10 @@ class DetectionCommitGate:
                 if not isinstance(anchor, dict):
                     raise ValueError("not an object")
                 anchored = int(anchor.get("append_sequence", -1)), int(anchor.get("revision", -1))
-            except (OSError, ValueError, TypeError) as exc:  # #1165: a value that is no number damages it too
+            except PermissionError as exc:
+                raise LedgerContended(_BUSY_READ, files=anchor_file) from exc
+            # #1165, #1351: a value that is no number, or one far too big (1e999, Infinity), damages it too
+            except (OSError, ValueError, TypeError, OverflowError) as exc:
                 raise LedgerUnreadable("obligation epoch anchor unreadable", files=anchor_file) from exc
             if anchor.get("store_epoch") != ledger["store_epoch"]:
                 raise LedgerUnreadable("obligation store epoch mismatch", files=both)
@@ -9115,6 +9123,7 @@ class DetectionCommitGate:
                 result["reason"] = str(exc)
             result["ledger_error"] = str(exc)
             result["ledger_files"] = [_shown_path(self.store, path) for path in exc.files]
+            result["ledger_busy"] = isinstance(exc, LedgerContended)
             return result
         result["store_epoch"] = ledger["store_epoch"]
         result["append_sequence"] = ledger["append_sequence"]
