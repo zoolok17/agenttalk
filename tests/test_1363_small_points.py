@@ -64,3 +64,20 @@ def test_the_run_by_hand_line_runs_in_powershell(tmp_path, folder):
     line = assurance._unsaved("ended", "", [str(tool), "detect"]).split("run by hand: ")[1].strip()
     done = subprocess.run(["powershell", "-NoProfile", "-Command", line], capture_output=True, text=True, timeout=120)
     assert done.stdout.strip() == "ran detect", done.stderr
+
+
+@pytest.mark.parametrize("count", [3, 100])
+def test_doctor_names_three_waiting_questions_and_counts_the_rest(tmp_path, capsys, monkeypatch, count):
+    from agenttalk.wrapper.obligations import DetectionCommitGate
+
+    Store(tmp_path).init(["beta"])
+    waiting = [{"request_id": f"q-{n}", "requester": "alpha", "reason": "not proven"} for n in range(count)]
+    real = DetectionCommitGate.status
+    monkeypatch.setattr(DetectionCommitGate, "status",
+                        lambda gate: {**real(gate), "status": "BLOCKED", "stuck_questions": waiting})
+    capsys.readouterr()
+    cli.main(["--root", str(tmp_path), "doctor", "--json"])
+    (check,) = [c for c in json.loads(capsys.readouterr().out)["checks"] if c["name"] == "wrapped_commit_gate"]
+    assert check["details"].count("stopped at question") == 3
+    assert (f"and {count - 3} more waiting questions: agenttalk doctor --json" in check["details"]) is (count > 3)
+    assert len(check["data"]["agents"][0]["stuck_questions"]) == count
