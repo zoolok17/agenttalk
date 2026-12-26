@@ -1341,11 +1341,13 @@ ToolPy='<runtime-root>/v0.108.0/bin/python'
        if (-not (Test-Path $Stop)) { New-Item -ItemType File -Force $Stop | Out-Null }
        if (-not (Test-Path $Stop -PathType Leaf)) { throw "Nothing restored: could not make the stop file $Stop" }
      }
+     $HadStore = Test-Path "$Live\config.json"
      if (Test-Path $Live) { Rename-Item $Live '.agenttalk-displaced' }
      try { Rename-Item $Copy '.agenttalk' } catch {
-       $Why = "$_"
-       try { if (Test-Path $Old) { Rename-Item $Old '.agenttalk' } }
-       catch { throw "NO STORE IN PLACE. Start nothing. Move any new .agenttalk away, then rename $Old to .agenttalk" }
+       $Why = "$_"; $Lost = "NO STORE IN PLACE. Start nothing. Move any new .agenttalk away, then: Rename-Item"
+       if (-not $HadStore) { throw "$Lost '$Copy' .agenttalk" }
+       try { Rename-Item $Old '.agenttalk' } catch {}
+       if ((Test-Path $Old) -or -not (Test-Path "$Live\config.json")) { throw "$Lost '$Old' .agenttalk" }
        throw "Nothing restored, the old store is back: $Why"
      }
      'Restored. The stop files are in place. Go on with step 4.'
@@ -1368,21 +1370,28 @@ ToolPy='<runtime-root>/v0.108.0/bin/python'
        mkdir -p "$Copy/gateway" && touch "$Copy/gateway/gateway.kill" && test -f "$Copy/gateway/gateway.kill" ||
          fail 'could not make the gateway stop file.'
      fi
-     if test -e "$Live"; then mv "$Live" "$Old" || fail 'the old store could not be moved aside.'; fi
+     HadStore=no; test -f "$Live/config.json" && HadStore=yes
+     lost() { echo "NO STORE IN PLACE. Start nothing. Move any new .agenttalk away, then: mv '$1' '$Live'"; exit 1; }
+     if test -e "$Live" || test -L "$Live"; then mv "$Live" "$Old" || fail 'the old store could not be moved aside.'; fi
      if ! { test ! -e "$Live" && mv "$Copy" "$Live"; }; then
-       test ! -e "$Old" || { test ! -e "$Live" && mv "$Old" "$Live"; } ||
-         { echo "NO STORE IN PLACE. Start nothing. Move any new .agenttalk away, then: mv '$Old' '$Live'"; exit 1; }
+       test $HadStore = yes || lost "$Copy"
+       test ! -e "$Live" && mv "$Old" "$Live" && test -f "$Live/config.json" || lost "$Old"
        fail 'the copy could not be put in place; the old store is back.'
      fi
      echo 'Restored. The stop files are in place. Go on with step 4.'
    )
    ```
 
-   Go on only when the last line says `Restored`. After any other ending the store was not replaced, unless the
-   message says `NO STORE IN PLACE`; then do what it says before anything is started. To try again after a failure,
-   first delete the leftover `.agenttalk-restore` folder. Never delete `.agenttalk-displaced`. Keep `supervisor.kill`
-   until you resume at step 6, and `gateway.kill` until you have checked the gateway's restored state
-   (`gateway start` removes it).
+   Go on only when the last line says `Restored`.
+
+   - `NO STORE IN PLACE`: there is no store now. Start nothing. Keep `.agenttalk-restore` and `.agenttalk-displaced`,
+     and do the rename that the message gives. Then check that `.agenttalk/supervisor.kill` exists and, for a project
+     with a gateway, `.agenttalk/gateway/gateway.kill`.
+   - Any other ending: the block replaced nothing. You have what you had before, so a store that was already lost is
+     still lost. To try again, first delete the leftover `.agenttalk-restore` folder.
+
+   Never delete `.agenttalk-displaced`. Keep `supervisor.kill` until you resume at step 6, and `gateway.kill` until you
+   have checked the gateway's restored state (`gateway start` removes it).
 4. Restore into the original absolute project path. With message signing on this is a
    must ([#1249](https://github.com/zoolok17/agenttalk/issues/1249)). In another folder, with the key at its usual place, signing is off
    without a warning, and the messages stay visible until you switch it on again, which
