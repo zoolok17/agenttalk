@@ -489,11 +489,11 @@ supervisor, the values named in "Switch the team's tool runtime".
    ```powershell
    $Newer = '<folder of the newer copy>'
    $Number = '^\d{8}-\d{6}-\d{6}-\w{4}(?=\.)'
-   $Had = @{}
+   $Had = [System.Collections.Generic.HashSet[string]]::new()
    Get-ChildItem -LiteralPath "$Project/.agenttalk" -Recurse -File -Force |
-       ForEach-Object { if ($_.Name -match $Number) { $Had[$Matches[0]] = 1 } }
+       ForEach-Object { if ($_.Name -match $Number) { [void]$Had.Add($Matches[0]) } }
    Get-ChildItem -LiteralPath $Newer -Recurse -File -Force |
-       Where-Object { $_.Name -match $Number -and -not $Had[$Matches[0]] } |
+       Where-Object { $_.Name -match $Number -and -not $Had.Contains($Matches[0]) } |
        ForEach-Object FullName
    ```
 
@@ -504,6 +504,7 @@ supervisor, the values named in "Switch the team's tool runtime".
        while read -r n; do find "$Newer" -type f -name "$n.*"; done
    ```
 
+   Some listed files are only notes beside a message. A file with a damaged name is not found.
    Read the listed files and note what to do, but **do it only after step 6**, with the old
    version and before anything starts. Cancel again anything cancelled since then. Work finished
    since then can show as open again; its sender withdraws it:
