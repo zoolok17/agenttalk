@@ -707,10 +707,9 @@ def _check_detection_commit_gate(store: Store) -> Check:
     has_warn = has_warn or has_legacy_broadcast
     # The record file is one for all agents; when it cannot be read, a close by hand closes nothing (#1165).
     broken = next((row for row in rows if row.get("ledger_error")), None)
-    busy = bool(broken and broken.get("ledger_busy"))  # #1351: another program holds it for a moment
-    what = f"the record file {(broken.get('ledger_files') or ['?'])[0]} is busy" if busy else (
-        broken and damaged_records_text(store, broken.get("ledger_files")))
-    damaged = broken and f"{what} ({broken['ledger_error']}); "
+    busy = bool(broken and broken.get("ledger_busy"))  # #1351: the system refused the read; free again soon
+    what = broken and damaged_records_text(store, broken.get("ledger_files"), busy=busy)
+    damaged = broken and (f"{what}; " if busy else f"{what} ({broken['ledger_error']}); ")
     has_warn = has_warn or bool(damaged)
     details = (damaged or "") + "; ".join(
         f"{row['agent']}={row['status']}"

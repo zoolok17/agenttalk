@@ -157,7 +157,11 @@ class LedgerUnreadable(GateError):
         self.files = files
 
 
-_BUSY_READ = "the record file is busy: the system refused the read"  # #1351
+# #1351: the system refused a read of a record file (another program may hold it for a moment). Only ack and doctor
+# tell it apart ("busy, run it again"); elsewhere it is the LedgerUnreadable, with the words, it was in 0.109.0, so the
+# wrapper never waits for it as for a busy lock.
+class LedgerBusy(LedgerUnreadable):
+    """A read of a record file that the system refused (#1351)."""
 
 
 class LedgerContended(LedgerUnreadable):
@@ -1766,8 +1770,8 @@ class DetectionCommitGate:
             return _new_ledger()
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
-        except PermissionError as exc:  # #1351: another program holds it for a moment: busy, not damaged
-            raise LedgerContended(_BUSY_READ, files=ledger_file) from exc
+        except PermissionError as exc:  # #1351: busy, not damaged (ack and doctor only)
+            raise LedgerBusy(f"obligation ledger unreadable: {type(exc).__name__}", files=ledger_file) from exc
         except (OSError, ValueError, json.JSONDecodeError) as exc:
             raise LedgerUnreadable(f"obligation ledger unreadable: {type(exc).__name__}", files=ledger_file) from exc
         try:
@@ -1783,7 +1787,7 @@ class DetectionCommitGate:
                 if min(anchored) < 0:  # #1351: written only from the ledger's own counters, which are never negative
                     raise ValueError("negative counter")
             except PermissionError as exc:
-                raise LedgerContended(_BUSY_READ, files=anchor_file) from exc
+                raise LedgerBusy("obligation epoch anchor unreadable", files=anchor_file) from exc
             # #1165, #1351: a value that is no number, or one far too big (1e999, Infinity), damages it too
             except (OSError, ValueError, TypeError, OverflowError) as exc:
                 raise LedgerUnreadable("obligation epoch anchor unreadable", files=anchor_file) from exc
@@ -9126,7 +9130,7 @@ class DetectionCommitGate:
                 result["reason"] = str(exc)
             result["ledger_error"] = str(exc)
             result["ledger_files"] = [_shown_path(self.store, path) for path in exc.files]
-            result["ledger_busy"] = isinstance(exc, LedgerContended)
+            result["ledger_busy"] = isinstance(exc, LedgerBusy)
             return result
         result["store_epoch"] = ledger["store_epoch"]
         result["append_sequence"] = ledger["append_sequence"]
@@ -9183,18 +9187,20 @@ def _shown_path(store, path: Path) -> str:
         return str(path)
 
 
-def damaged_records_text(store, files: list[str] | None) -> str:
+def damaged_records_text(store, files: list[str] | None, *, busy: bool = False) -> str:
     """Which of the gate's record files a ``LedgerUnreadable`` is about, relative to the project folder, for messages
     (#1165): one damaged file, or the ledger and its epoch anchor when both are whole but do not agree."""
     files = files or [_shown_path(store, store.state_dir / "owed-action" / "ledger.json")]
+    if busy:  # #1351: one file whose read the system refused
+        return f"the record file {files[0]} is busy: the system refused to read it (another program may hold it)"
     if len(files) == 1:
         return f"the record file {files[0]} is damaged"
     return f"the record files {files[0]} and {files[1]} do not agree"
 
 
-def damaged_records(store, exc: LedgerUnreadable) -> str:
+def damaged_records(store, exc: LedgerUnreadable, *, busy: bool = False) -> str:
     """``damaged_records_text`` for the files ``exc`` names."""
-    return damaged_records_text(store, [_shown_path(store, path) for path in getattr(exc, "files", ())])
+    return damaged_records_text(store, [_shown_path(store, path) for path in getattr(exc, "files", ())], busy=busy)
 
 
 def note_manual_close(

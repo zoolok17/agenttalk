@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from agenttalk import cli
+from agenttalk.store import Store
 from test_1165_answer_kinds import ANCHOR_FILE, LEDGER_FILE, RID, send, setup_bus
 
 
@@ -184,3 +185,94 @@ def test_an_append_sequence_beyond_the_transitions_counts_as_a_damaged_ledger(tm
     damaged = _set_counter(ledger, "append_sequence", count + extra)
     _closes_nothing_and_names(tmp_path, monkeypatch, capsys, store, LEDGER_FILE)
     assert ledger.read_bytes() == damaged
+
+
+# ------------------------------------------------------------------ review round 3: the wrapper as in 0.109.0
+# Only ack and doctor say "busy". A wrapped turn treats a refused read as the unreadable record it was in 0.109.0:
+# it does not wait for it as for a busy lock, so a refusal that lasts (wrong rights) stops with a reason instead.
+
+
+class _WaitedOnARefusedRead(BaseException):
+    """Raised by the test when the wrapper keeps retrying a read that stays refused."""
+
+
+def _wrapped_start_with_a_lasting_refusal(tmp_path, monkeypatch, after: int) -> dict:
+    """One wrapped start with a question to answer; from the ledger read after ``after`` good ones on, every read is
+    refused and stays refused."""
+    from test_1258_held_file_table import SEAT, Model, _paid, _start
+    from test_usage_park_loop import T0, Clock
+
+    monkeypatch.setattr("agenttalk.wrapper.obligations._process_liveness", lambda _pid: "dead")
+    store = Store(tmp_path)
+    store.init(["alpha", SEAT, "lead"])
+    store.set_operator_facing("lead")
+    store.send(sender="alpha", recipient=SEAT, kind="question", body="19 * 21?", meta={"request_id": "q-1"})
+    model, clock = Model(tmp_path, "claude", ["nothing", "answer"]), Clock(T0)
+    assert _start(store, model, clock, "setup", polls=1) is None  # a whole ledger, one turn counted
+    turns, paid, stored = model.turns, _paid(store), len(store.valid_messages())
+    ledger, real, reads, refused = store.state_dir / "owed-action" / "ledger.json", Path.read_text, [], []
+
+    def read_text(self, *args, **kwargs):
+        if self == ledger and len(reads) < after:
+            reads.append(1)
+        elif self == ledger:
+            refused.append(1)
+            if len(refused) > 200:
+                raise _WaitedOnARefusedRead
+            raise PermissionError(13, "Access is denied")
+        return real(self, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_text", read_text)
+        try:
+            died = _start(store, model, clock, "run", polls=5)
+        except _WaitedOnARefusedRead:
+            died = "kept waiting"
+    return {
+        "died": died,
+        "turns": model.turns - turns,
+        "paid": _paid(store) - paid,
+        "stored": len(store.valid_messages()) - stored,
+        "refused_reads": min(len(refused), 201),
+    }
+
+
+# Measured with this very test on 052c772b (0.109.0's wrapper code, before #1351): for the refusal starting after that
+# many good ledger reads, how the start ended (None, or the error it stopped with), the turns run, the turns counted as
+# paid, the messages stored and the refused reads. No row waits.
+RESULTS_0109 = {
+    0: (None, 0, 0, 0, 10),
+    1: (None, 0, 0, 0, 5),
+    2: ("LedgerUnreadable", 0, 0, 0, 1),
+    3: ("LedgerUnreadable", 0, 0, 0, 1),
+    4: (None, 0, 0, 0, 7),
+    5: (None, 0, 0, 0, 6),
+    6: (None, 0, 0, 0, 5),
+    7: (None, 0, 0, 0, 5),
+    8: (None, 0, 1, 0, 5),
+    9: ("LedgerUnreadable", 1, 1, 1, 4),
+    10: ("LedgerUnreadable", 1, 1, 1, 3),
+    11: ("LedgerUnreadable", 1, 1, 1, 2),
+    12: ("LedgerUnreadable", 1, 1, 1, 1),
+    13: ("LedgerUnreadable", 1, 1, 1, 1),
+    14: ("LedgerUnreadable", 1, 1, 1, 1),
+    15: ("LedgerUnreadable", 1, 1, 1, 2),
+    16: ("LedgerUnreadable", 1, 1, 1, 1),
+    17: (None, 1, 1, 1, 1),
+    18: (None, 1, 1, 1, 0),
+    19: (None, 1, 1, 1, 0),
+    20: (None, 1, 1, 1, 0),
+    21: (None, 1, 1, 1, 0),
+    22: (None, 1, 1, 1, 0),
+    23: (None, 1, 1, 1, 0),
+    24: (None, 1, 1, 1, 0),
+}
+
+
+@pytest.mark.parametrize("after", sorted(RESULTS_0109))
+def test_a_lasting_refused_read_in_a_wrapped_turn_gives_the_0_109_result(tmp_path, monkeypatch, after):
+    result = _wrapped_start_with_a_lasting_refusal(tmp_path / "store", monkeypatch, after)
+    # a LedgerBusy is a LedgerUnreadable, so a start that stops with it stops as in 0.109.0
+    died = "LedgerUnreadable" if result["died"] == "LedgerBusy" else result["died"]
+    got = (died, result["turns"], result["paid"], result["stored"], result["refused_reads"])
+    assert got == RESULTS_0109[after], (after, result)
