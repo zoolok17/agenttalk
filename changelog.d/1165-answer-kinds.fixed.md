@@ -30,8 +30,9 @@
     count either. A message file it cannot read is named and does not count. When the close cannot be recorded, for
     example because another program is busy with the message history, nothing is closed; before, the thread was closed
     anyway, and a message sent before the close could count as an answer. A run that fails does not finish the member's
-    turn. When the record file `.agenttalk/state/owed-action/ledger.json` is damaged, `ack` says so and doctor names it
-    on its `wrapped_commit_gate` line; neither changes the file.
+    turn. When the record file `.agenttalk/state/owed-action/ledger.json` or the epoch anchor beside it
+    (`epoch-anchor.json`) is damaged, `ack` names the damaged file, or says that the two do not agree, and doctor names
+    it on its `wrapped_commit_gate` line; neither changes a file.
   - To tell a close from no close, the wrapper reads whether the thread is closed. If the thread-state file cannot be
     read whole at that moment, for example while another command writes it, the member's turn waits until it can be
     read. Before, such a moment counted a close that had succeeded as no close, and a message sent before it could count

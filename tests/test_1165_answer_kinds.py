@@ -462,3 +462,66 @@ def test_a_busy_record_file_still_says_to_run_the_close_again(tmp_path, monkeypa
     assert cli.main(["--root", str(tmp_path), "ack", "--for", "carol", "--to-request", RID]) == 2
     err = capsys.readouterr().err
     assert "Run the same command again" in err and "damaged" not in err
+
+
+ANCHOR_FILE = ".agenttalk/state/owed-action/epoch-anchor.json"
+
+
+def _anchor_damage(anchor: bytes, damage: str) -> bytes:
+    import json
+
+    if damage == "torn":
+        return b'{"store_epo'
+    if damage == "not-an-object":
+        return b"[]"
+    values = json.loads(anchor)
+    values["revision"] = "many" if damage == "not-a-number" else values["revision"] + 5  # "ahead": rolled back
+    return json.dumps(values).encode()
+
+
+def _good_ledger_damaged_anchor(tmp_path, capsys, damage):
+    """A whole ledger written by a first close by hand, then only its epoch anchor damaged."""
+    from agenttalk import cli
+
+    store = setup_bus(tmp_path)
+    store.send(sender="alice", recipient="carol", kind="question", body="x", meta={"request_id": "q-first"})
+    assert cli.main(["--root", str(tmp_path), "ack", "--for", "carol", "--to-request", "q-first"]) == 0
+    send(store, "alice", "carol", "question")
+    anchor = tmp_path / ANCHOR_FILE
+    ledger_before = (tmp_path / LEDGER_FILE).read_bytes()
+    anchor.write_bytes(_anchor_damage(anchor.read_bytes(), damage))
+    capsys.readouterr()
+    return store, ledger_before
+
+
+ANCHOR_CASES = ["torn", "not-an-object", "not-a-number", "ahead"]
+
+
+def _names_the_right_files(text: str, damage: str) -> bool:
+    if damage == "ahead":  # both files are whole, but they do not agree
+        return f"the record files {LEDGER_FILE} and {ANCHOR_FILE} do not agree" in text
+    return f"the record file {ANCHOR_FILE} is damaged" in text and f"{LEDGER_FILE} is damaged" not in text
+
+
+@pytest.mark.parametrize("damage", ANCHOR_CASES)
+def test_a_close_by_hand_names_a_damaged_epoch_anchor_not_the_ledger(tmp_path, capsys, damage):
+    from agenttalk import cli
+
+    store, ledger_before = _good_ledger_damaged_anchor(tmp_path, capsys, damage)
+    assert cli.main(["--root", str(tmp_path), "ack", "--for", "carol", "--to-request", RID]) == 2
+    err = " ".join(capsys.readouterr().err.split())
+    assert _names_the_right_files(err, damage), err
+    assert "nothing was closed" in err and "agenttalk doctor" in err and "Run the same command again" not in err
+    assert not store.thread_closed("carol", RID)
+    assert (tmp_path / LEDGER_FILE).read_bytes() == ledger_before
+
+
+@pytest.mark.parametrize("damage", ANCHOR_CASES)
+def test_doctor_names_a_damaged_epoch_anchor_not_the_ledger(tmp_path, monkeypatch, capsys, damage):
+    from agenttalk import cli
+
+    monkeypatch.delenv("AGENTTALK_ROOT", raising=False)
+    _good_ledger_damaged_anchor(tmp_path, capsys, damage)
+    cli.main(["--root", str(tmp_path), "doctor"])
+    [line] = [line for line in capsys.readouterr().out.splitlines() if "wrapped_commit_gate" in line]
+    assert line.lstrip().startswith("[warn]") and _names_the_right_files(line, damage), line

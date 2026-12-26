@@ -150,7 +150,11 @@ class GateError(RuntimeError):
 
 
 class LedgerUnreadable(GateError):
-    """The canonical journal cannot be read safely."""
+    """The canonical journal cannot be read safely. ``files``: the record files it is about, when known (#1165)."""
+
+    def __init__(self, *args, files: tuple[Path, ...] = ()) -> None:
+        super().__init__(*args)
+        self.files = files
 
 
 class LedgerContended(LedgerUnreadable):
@@ -1739,28 +1743,35 @@ class DetectionCommitGate:
         return Resolution(ResolverState.BLOCKED_POLICY, reason)
 
     def _load(self, *, create: bool = True) -> dict:
+        ledger_file, anchor_file, both = (self.path,), (self.epoch_anchor_path,), (self.path, self.epoch_anchor_path)
         if not self.path.exists():
             if self.epoch_anchor_path.exists():
-                raise LedgerUnreadable("obligation ledger missing while epoch anchor exists")
+                raise LedgerUnreadable("obligation ledger missing while epoch anchor exists", files=ledger_file)
             if not create:
-                raise LedgerUnreadable("obligation ledger missing")
+                raise LedgerUnreadable("obligation ledger missing", files=ledger_file)
             return _new_ledger()
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError, json.JSONDecodeError) as exc:
-            raise LedgerUnreadable(f"obligation ledger unreadable: {type(exc).__name__}") from exc
-        ledger = _validate_ledger(raw)
+            raise LedgerUnreadable(f"obligation ledger unreadable: {type(exc).__name__}", files=ledger_file) from exc
+        try:
+            ledger = _validate_ledger(raw)
+        except LedgerUnreadable as exc:
+            raise LedgerUnreadable(str(exc), files=ledger_file) from exc
         if self.epoch_anchor_path.exists():
             try:
                 anchor = json.loads(self.epoch_anchor_path.read_text(encoding="utf-8"))
-            except (OSError, ValueError, json.JSONDecodeError) as exc:
-                raise LedgerUnreadable("obligation epoch anchor unreadable") from exc
-            if not isinstance(anchor, dict) or anchor.get("store_epoch") != ledger["store_epoch"]:
-                raise LedgerUnreadable("obligation store epoch mismatch")
-            if int(anchor.get("append_sequence", -1)) > int(ledger["append_sequence"]):
-                raise LedgerUnreadable("obligation append sequence rolled back")
-            if int(anchor.get("revision", -1)) > int(ledger["revision"]):
-                raise LedgerUnreadable("obligation ledger revision rolled back")
+                if not isinstance(anchor, dict):
+                    raise ValueError("not an object")
+                anchored = int(anchor.get("append_sequence", -1)), int(anchor.get("revision", -1))
+            except (OSError, ValueError, TypeError) as exc:  # #1165: a value that is no number damages it too
+                raise LedgerUnreadable("obligation epoch anchor unreadable", files=anchor_file) from exc
+            if anchor.get("store_epoch") != ledger["store_epoch"]:
+                raise LedgerUnreadable("obligation store epoch mismatch", files=both)
+            if anchored[0] > int(ledger["append_sequence"]):
+                raise LedgerUnreadable("obligation append sequence rolled back", files=both)
+            if anchored[1] > int(ledger["revision"]):
+                raise LedgerUnreadable("obligation ledger revision rolled back", files=both)
         return ledger
 
     def _write(self, ledger: dict) -> None:
@@ -9089,6 +9100,7 @@ class DetectionCommitGate:
                 result["status"] = ResolverState.BLOCKED.value.upper()
                 result["reason"] = str(exc)
             result["ledger_error"] = str(exc)
+            result["ledger_files"] = [_shown_path(self.store, path) for path in exc.files]
             return result
         result["store_epoch"] = ledger["store_epoch"]
         result["append_sequence"] = ledger["append_sequence"]
@@ -9138,13 +9150,25 @@ def note_bus_message(store, message: Message, *, snapshot=None) -> None:
     gate._index_messages(messages, invalid_records=invalid_records)
 
 
-def ledger_shown_path(store) -> str:
-    """Where the gate's record file is kept, relative to the project folder, for messages (#1165)."""
-    path = store.state_dir / "owed-action" / "ledger.json"
+def _shown_path(store, path: Path) -> str:
     try:
         return path.relative_to(store.root).as_posix()
     except ValueError:  # a state folder outside the project folder: shown as it is
         return str(path)
+
+
+def damaged_records_text(store, files: list[str] | None) -> str:
+    """Which of the gate's record files a ``LedgerUnreadable`` is about, relative to the project folder, for messages
+    (#1165): one damaged file, or the ledger and its epoch anchor when both are whole but do not agree."""
+    files = files or [_shown_path(store, store.state_dir / "owed-action" / "ledger.json")]
+    if len(files) == 1:
+        return f"the record file {files[0]} is damaged"
+    return f"the record files {files[0]} and {files[1]} do not agree"
+
+
+def damaged_records(store, exc: LedgerUnreadable) -> str:
+    """``damaged_records_text`` for the files ``exc`` names."""
+    return damaged_records_text(store, [_shown_path(store, path) for path in getattr(exc, "files", ())])
 
 
 def note_manual_close(
