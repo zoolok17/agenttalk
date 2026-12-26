@@ -5227,8 +5227,8 @@ def _stop_live_supervisor(proc: subprocess.Popen, job: git_job.GitJob | None = N
             proc.wait(timeout=10)
             left = job.count_after_stop(git_job.Deadline())
         finally:
-            job.close()
-        assert left == 0, f"the live supervisor's job still runs {left} process(es) after its stop"
+            closed = job.close() or job.close()  # one more try: close keeps the handle when it fails
+        assert left == 0 and closed, f"the live supervisor's job after its stop: running {left}, closed {closed}"
         return
     if proc.poll() is not None:
         return
@@ -5286,19 +5286,17 @@ def _start_live_generated_supervisor(
     assert _init_checkout_supervisor(tmp_path) == 0
     _select_test_powershell(tmp_path, shell)
     log_path = tmp_path / "live-supervisor.log"
-    log_handle = log_path.open("w", encoding="utf-8")
     cmd = [shell, "-NoProfile", "-File", str(store.dir / "supervisor.ps1")]
-    options = {
-        "stdout": log_handle,
-        "stderr": subprocess.STDOUT,
-        "text": True,
-        "cwd": str(tmp_path),
-        "env": _checkout_runtime_env(),
-    }
-    if os.name == "nt":  # #697: in a job of its own from its first instruction, so its teardown ends the whole tree
-        proc, job = git_job.start_in_job(cmd, **options)
-    else:
-        proc, job = subprocess.Popen(cmd, **options), None
+    options = {"stderr": subprocess.STDOUT, "text": True, "cwd": str(tmp_path), "env": _checkout_runtime_env()}
+    log_handle = log_path.open("w", encoding="utf-8")
+    try:
+        if os.name == "nt":  # #697: in a job of its own from its first instruction, so its teardown ends the whole tree
+            proc, job = git_job.start_in_job(cmd, stdout=log_handle, **options)  # it ends what it started if it raises
+        else:
+            proc, job = subprocess.Popen(cmd, stdout=log_handle, **options), None
+    except BaseException:
+        log_handle.close()
+        raise
     return store, proc, job, log_handle, log_path
 
 
@@ -5317,8 +5315,8 @@ def test_generated_ps1_holds_malformed_config_poll_until_refresh_recovers(
     state_path = store.dir / "supervisor-state.json"
     warning = "supervisor.json refresh failed; holding this poll"
     config_path = store.dir / "supervisor.json"
-    valid_config = config_path.read_text(encoding="utf-8")
     try:
+        valid_config = config_path.read_text(encoding="utf-8")
         _wait_for_live_supervisor(
             proc,
             log_path,
