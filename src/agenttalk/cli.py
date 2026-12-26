@@ -2773,12 +2773,12 @@ def _validate_response_status_with_guidance(kind, meta, *, messages=None, anchor
 
 
 def _rescinded_hint(what: str, by: str, opener) -> str:
-    """Advice for a typed answer to a rescinded request (#1040): it is refused (exit 3), a plain reply is not."""
-    rid = (opener.meta or {}).get("request_id")
+    """Advice for a typed answer to a rescinded request (#1040): it is refused (exit 3), a plain reply is not. The
+    reply names the withdrawn request itself, so it reaches its sender even when others ask under the same number."""
     return (
         f"This {what} was rescinded by {pc.meta_text(by)}: a task response or review result to it is refused "
         "(exit 3), so there is no work to answer. A plain reply still goes through, for example to say you saw "
-        f"the withdrawal: `{pc.cmd('agenttalk reply --to-request {r} --file <message-file>', r=rid)}`."
+        f"the withdrawal: `{pc.cmd('agenttalk reply --to-id {m} --file <message-file>', m=opener.id)}`."
     )
 
 

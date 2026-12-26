@@ -553,12 +553,21 @@ def test_wrong_kind_to_a_rescinded_request_offers_no_kind_to_follow(task, capsys
     assert len(task.valid_messages()) == stored
 
 
+@pytest.mark.parametrize("askers", [(), ("alice",), ("alice", "bob")], ids=["alone", "one-asker", "two-askers"])
 @pytest.mark.parametrize("refused_by", ["reply-to-id", "send", "reply-wrong-kind"])
-def test_a_rescinded_request_refusal_offers_a_plain_reply_that_goes_through(task, capsys, tmp_path, refused_by):
-    # #1040 review: only a typed answer to a rescinded request is refused; the refusal says so and prints the plain
-    # reply, and following that printed command is not refused
+def test_a_rescinded_request_refusal_offers_a_plain_reply_that_goes_through(tmp_path, capsys, refused_by, askers):
+    # #1040 review: only a typed answer to a rescinded request is refused; the refusal says so and prints a plain
+    # reply to the withdrawn request itself, so it reaches the one who withdrew it even when others ask under the
+    # same number, and following that printed command is not refused
+    task = Store(tmp_path / "store")
+    task.init(["lead", "worker", "alice", "bob"])
+    task.set_role("lead", "lead")
     opener = _review_request(task, "rq-plain")
     assert cli.main(["--root", str(task.root), "rescind", "--from", "lead", "--to-request", "rq-plain", "--quiet"]) == 0
+    for asker in askers:
+        task.send(
+            sender=asker, recipient="worker", kind="question", body=f"{asker} asks", meta={"request_id": "rq-plain"}
+        )
     target = {
         "reply-to-id": ["reply", "--from", "worker", "--to-id", opener.id],
         "send": ["send", "--from", "worker", "--to", "lead", "--meta", "request_id=rq-plain"],
@@ -573,11 +582,14 @@ def test_a_rescinded_request_refusal_offers_a_plain_reply_that_goes_through(task
     assert "any answer to it is refused" not in error
     assert "a task response or review result to it is refused" in error
     printed = re.findall(r"`(agenttalk reply [^`]*)`", error)
-    assert printed == ["agenttalk reply --to-request rq-plain --file <message-file>"], error
+    assert printed == [f"agenttalk reply --to-id {opener.id} --file <message-file>"], error
+    assert len(task.valid_messages()) == stored
     body = tmp_path / "message.md"
     body.write_text("I saw that this review was withdrawn.\n", encoding="utf-8")
     command = printed[0].replace("<message-file>", str(body)).split()[1:]
-    assert cli.main(["--root", str(task.root), *command, "--from", "worker", "--quiet"]) == 0
+    assert cli.main(["--root", str(task.root), *command, "--from", "worker", "--quiet"]) == 0, capsys.readouterr().err
     assert len(task.valid_messages()) == stored + 1
     (sent,) = task.messages_for("lead")
     assert sent.sender == "worker" and sent.meta.get("request_id") == "rq-plain"
+    assert sent.meta.get("in_reply_to") == opener.id
+    assert not task.messages_for("alice") and not task.messages_for("bob")
