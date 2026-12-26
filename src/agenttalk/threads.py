@@ -934,8 +934,10 @@ def reply_anchor(messages: list[Message], agent: str, request_id: str, *, kind: 
         moved, ball, terminal = _replay_step(opener, m, requester, responder, ball, terminal)
         if moved and m.recipient == agent and ball == agent and (old_terminal or old_ball != agent):
             anchor = m
-        # a question that answers this seat's question takes the place of the one before it, as in 0.109.0 (#1165)
-        elif m.kind == "question" and m.recipient == agent and (m.meta or {}).get("in_reply_to") in asked_back:
+        # a question that answers this seat's question takes the place of the one before it, as in 0.109.0 (#1165);
+        # an answer to work stays with the sender of that work
+        elif (m.kind == "question" and m.recipient == agent and (m.meta or {}).get("in_reply_to") in asked_back
+              and (work_opener is None or m.sender == requester)):
             anchor = m
     return anchor or fallback
 
