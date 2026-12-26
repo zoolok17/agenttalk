@@ -1249,13 +1249,14 @@
       // say only what is known - the last data, its age and the failure (#372)
       return warn
         ? { warn: true, text: 'The data is out of date' + when + detail }
-        : { warn: false, text: 'Showing last known data' + when + detail };
+        : { warn: false, text: 'Showing last known data' + when.replace(' showing data', '') + detail };
     }
     if (warn) {
       return { warn: true, text: 'The data is out of date' + when + detail +
         (fresh.rebuilding === true ? ' A refresh is running.' : (fresh.rebuilding === false ? ' No refresh is running.' : '')) };
     }
-    return { warn: false, text: (fresh.rebuilding === true ? 'Updating…' : 'Showing old data') + when + detail };
+    return { warn: false, text: (fresh.rebuilding === true ? 'Updating…' + when
+      : 'Showing old data' + when.replace(' showing data', '')) + detail };
   }
   // The banner lives in its own slot (#freshbar, between the top bar and the page body), not in
   // the view, so it follows the data whatever the view does: the lead chat skips state redraws and
@@ -1327,8 +1328,15 @@
     // A degraded root (server couldn't scan state) must not let a green pill sit
     // beside the "Degraded" main view (codex P1b). Same predicate renderActiveView uses.
     var degraded = !!(root && ((root.errors && root.errors.length) || root._keptErrors));
-    return teamHealthVerdictFrom(agentsOf(root).length, stateFresh(), attnKnown,
+    var verdict = teamHealthVerdictFrom(agentsOf(root).length, stateFresh(), attnKnown,
       attnKnown ? humanQueueCount() : null, c.attn, c.unknown, degraded);
+    var note = keptRootNote(root);
+    if (note && verdict.tone !== 'danger') {
+      return note.warn
+        ? { text: 'The dashboard can’t read the team’s status right now', pill: 'Status unavailable', tone: 'warn' }
+        : { text: 'Showing the last known team status', pill: 'Last known', tone: 'idle' };
+    }
+    return verdict;
   }
   // PURE verdict (testable). Green "nothing needs you" requires BOTH freshness buckets:
   // stateKnown (agent health) AND attnKnown (the human queue). Either being unknown
