@@ -138,6 +138,7 @@ BINARY_EXTENSIONS = {
 
 NETWORK_TOOLS = {"osv-scanner", "pip-audit"}
 SECURITY_TOOLS = {"bandit", "semgrep", "gitleaks", "osv-scanner", "pip-audit"}
+PASSWORD_RULES = {"B105", "B106", "B107"}  # bandit: hardcoded password; its own message quotes the password
 MANIFEST_TOP_LEVEL_KEYS = {
     "accepted_findings",
     "custom_commands",
@@ -533,7 +534,7 @@ def build_plan(
                 }
             )
         add({"tool_id": "complexity", "dimension": "complexity", "built_in": "complexity"})
-        add({"tool_id": "bandit", "dimension": "security", "executable": "bandit", "args": ["-q", "-r", "."]})
+        add({"tool_id": "bandit", "dimension": "security", "executable": "bandit", "args": "-q -r . -f json".split()})
         if _semgrep_applicable(root_path, manifest):
             add(
                 {
@@ -549,7 +550,8 @@ def build_plan(
                 "tool_id": "gitleaks",
                 "dimension": "secrets",
                 "executable": "gitleaks",
-                "args": ["detect", "--source", ".", "--no-git", "--report-format", "json"],
+                "args": ["detect", "--source", ".", "--no-git", "--report-format", "json",
+                         "--report-path", "-", "--redact", "--no-banner"],
             }
         )
         add(
@@ -1025,6 +1027,7 @@ def main(argv: list[str] | None = None) -> int:
             f"(blocking={summary.get('blocking_findings_count', 0)}, "
             f"required_skipped={summary.get('skipped_required_count', 0)})"
         )
+        print("\n".join(_scan_notes(artifact)))
     return 0
 
 
@@ -1466,6 +1469,7 @@ def _run_external(
     # is evidence text, not a generic assurance finding.
     is_coverage_command = spec.get("tool_id") == "coverage"
     capture_bytes = is_coverage_command
+    holds_passwords = spec.get("tool_id") in {"gitleaks", "bandit"}  # their report quotes them: never saved
     raw = ""
     try:
         completed = subprocess.run(  # nosec B603 - argv list, shell disabled by default
@@ -1492,7 +1496,7 @@ def _run_external(
         status = "timeout-required" if spec.get("required") else "timeout-optional"
         stdout = _process_output_text(exc.stdout)
         stderr = _process_output_text(exc.stderr)
-        raw = stdout + stderr
+        raw = stderr if holds_passwords else stdout + stderr
         run = _run_record(
             spec,
             status,
@@ -1531,7 +1535,10 @@ def _run_external(
         raw_stdout = stdout
 
     raw = raw_stdout + ("\n" if raw_stdout and stderr else "") + stderr
-    findings = [] if is_coverage_command else _parse_tool_findings(spec, stdout, stderr)
+    log = "" if holds_passwords else stderr  # a scanner's complaint is never read as a finding
+    findings = [] if is_coverage_command else _parse_tool_findings(spec, stdout, log)
+    if holds_passwords:  # save what was found and what the scanner complained about, not its report
+        raw = "".join(f"{f['rule_id']} {f['path']} line {f['line']}: {f['message']}\n" for f in findings) + stderr
     if findings:
         status = _pre_baseline_status(
             findings,
@@ -2828,6 +2835,8 @@ def _finding_from_generic(tool_id: str, dimension: str, raw: dict[str, Any]) -> 
         raw.get("message") or raw.get("issue_text") or raw.get("Description") or raw.get("summary") or rule_id
     )
     severity = _severity(str(raw.get("severity") or raw.get("issue_severity") or raw.get("Severity") or "medium"))
+    if tool_id == "bandit" and rule_id in PASSWORD_RULES:
+        severity, message = "high", f"Possible hardcoded password at line {line} (value not shown)"
     return _finding(tool_id, rule_id, dimension, severity, path, _int_or_none(line), message)
 
 
@@ -3244,6 +3253,20 @@ def _derive_attestation(result: ScanResult) -> dict[str, Any]:
     return {"GOOD": good, "ROBUST": robust, "SECURE": secure, "reasons": reasons}
 
 
+def _scan_notes(artifact: dict[str, Any]) -> list[str]:
+    """Whether a password or key was found, and what was not checked, in words for a person."""
+    tools = artifact.get("tools", {})
+    found = [f"{f['path']} line {f['line']}" for f in artifact.get("findings", [])
+             if f.get("status") != "fixed" and (f.get("dimension") == "secrets" or f.get("rule_id") in PASSWORD_RULES)]
+    clean = any(run["tool_id"] == "gitleaks" and run["status"] == "pass" for run in tools.get("run", []))
+    notes = ["Passwords or keys found: " + ", ".join(found)] if found else [
+        "No passwords or keys found by gitleaks." if clean else "Passwords and keys were NOT checked by gitleaks."]
+    missed = [r if (t := i["tool_id"]) in (r := str(i.get("reason"))) else f"{t} ({r})" for i in tools["skipped"]]
+    missed += [run["tool_id"] + (" did not finish in time" if "timeout" in run["status"] else " ended with an error")
+               for run in tools.get("run", []) if run["status"].startswith(("error-", "timeout-", "skipped-"))]
+    return notes + (["Not checked, or result not read (see raw/): " + "; ".join(missed)] if missed else [])
+
+
 def _summary_text(artifact: dict[str, Any]) -> str:
     summary = artifact.get("verdict_summary", {})
     att = artifact.get("attestation", {})
@@ -3256,7 +3279,8 @@ def _summary_text(artifact: dict[str, Any]) -> str:
         f"- skipped_required_count: `{summary.get('skipped_required_count', 0)}`\n"
         f"- GOOD: `{att.get('GOOD')}`\n"
         f"- ROBUST: `{att.get('ROBUST')}`\n"
-        f"- SECURE: `{att.get('SECURE')}`\n"
+        f"- SECURE: `{att.get('SECURE')}`\n\n"
+        + "".join(f"{note}\n\n" for note in _scan_notes(artifact))
     )
 
 

@@ -72,6 +72,13 @@ Fractional `min_percent` values are decoded exactly and normalized only at or
 above the configured floor; policy conversion never lowers the threshold
 toward passing.
 
+A password or key that gitleaks or bandit finds is a finding with file and line. Their reports are not
+saved, so the value is not in the artifact folder. Read the lines under the summary: "No passwords or keys found by
+gitleaks" is printed only after gitleaks ran cleanly, and each scanner that did not run or ended with an error is
+named. This promise covers those two tools only: the raw output of another command (semgrep, tests, a custom tool)
+is saved as it is. The findings of ruff, ruff-format, mypy, pyright and pip-audit are not read yet: for them, look
+at the tool's status and its raw output.
+
 Missing optional tools are recorded as `skipped-not-installed` plus residual
 risk. Missing required tools are recorded as gate-visible evidence in the
 artifact. Network-dependent tools are `skipped-network-disabled` unless the
