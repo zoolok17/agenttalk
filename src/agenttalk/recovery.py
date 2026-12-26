@@ -70,7 +70,6 @@ no longer matched. So the backup copies everything except the messages.
 
 from __future__ import annotations
 
-import contextlib
 import errno
 import hashlib
 import json
@@ -250,7 +249,8 @@ def _same_file(src: Path, name: Path, key: tuple) -> bool:
         raise BackupLinkRefused(f"Cannot identify {name}: remove its second name and try again.")
     if before != after or before[0] != key:
         raise _Vanished(str(name))
-    return before[0] == other[0] and before[2:] == other[2:] and (not before[1] or not other[1] or before[1] == other[1])
+    return (before[0] == other[0] and before[2:] == other[2:]
+            and (not before[1] or not other[1] or before[1] == other[1]))
 
 
 class _Vanished(Exception):
@@ -395,7 +395,8 @@ def _clone_tree(store_dir: Path, staging: Path, *, use_hardlinks: bool) -> _Clon
                 behind = not links.isdisjoint((path, *path.parents))
                 if not known[0] and (known[1] != 1 or (behind and os.path.realpath(name).startswith(inside))):
                     raise BackupLinkRefused(f"Cannot identify {name}: remove its second name and try again.")
-                if known[0]: secrets.setdefault(known[0], []).append(name)
+                if known[0]:
+                    secrets.setdefault(known[0], []).append(name)
                 anywhere |= known[1] != 1 or (behind and os.path.realpath(name).startswith(inside))
     for src in files:
         if _is_lock_artifact(src.name):
