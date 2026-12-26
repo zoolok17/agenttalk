@@ -1581,9 +1581,16 @@ def _run_external(
     return run, findings, raw, stdout
 
 
+def _by_hand(command: list[str]) -> str:
+    """``command`` as a line to run by hand (#1363): PowerShell, the usual shell on Windows, runs a quoted program name
+    only after ``&``; a Linux or macOS shell refuses a line that starts with it."""
+    text = subprocess.list2cmdline(command)
+    return f"& {text}" if os.name == "nt" and text.startswith('"') else text
+
+
 def _unsaved(how: str, stderr: str, command: list[str]) -> str:
     return (f"{how}; {len(stderr.splitlines())} line(s) of error output, not saved. "
-            f"To see them, run by hand: {subprocess.list2cmdline(command)}\n")
+            f"To see them, run by hand: {_by_hand(command)}\n")
 
 
 def _readable_report(tool_id: str, stdout: str) -> bool:
@@ -3325,7 +3332,7 @@ def _scan_notes(artifact: dict[str, Any]) -> list[str]:
             detail = " " + run["report_reason"]
         elif run["tool_id"] in {"ruff", "mypy", "pyright"} and run.get("exit_code"):
             detail = " reported problems; the scan does not read them; run by hand: "
-            detail += subprocess.list2cmdline(run["command"])
+            detail += _by_hand(run["command"])
         elif "timeout" in run["status"]:
             detail = " did not finish in time"
         else:

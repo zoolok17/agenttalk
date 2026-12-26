@@ -177,7 +177,7 @@ def test_site_thread_hint_for_work_names_the_work(tmp_path: Path, capsys: pytest
     """#1145: every printed answer command names one message, also for work and with one asker."""
     text = _hint_text(tmp_path, capsys, "tk-0be0b135c334", "review-request")
     review = Store(tmp_path).valid_messages()[0]
-    assert text == f"agenttalk reply --to-id {review.id}   # you owe a response"
+    assert text == f"agenttalk reply --to-id {review.id} --from beta --file <answer-file>   # you owe a response"
 
 
 @pytest.mark.parametrize("request_id", ["tk-0be0b135c334", *(i for i in HOSTILE_IDS if i and "\r" not in i)])
@@ -187,7 +187,7 @@ def test_site_thread_hint_for_a_question_names_the_question_and_not_the_request_
     """#1122: a question's hint names the question, so a later asker under the same id cannot take the answer."""
     text = _hint_text(tmp_path, capsys, request_id)
     question = Store(tmp_path).valid_messages()[0]
-    assert text == f"agenttalk reply --to-id {question.id}   # you owe a response"
+    assert text == f"agenttalk reply --to-id {question.id} --from beta --file <answer-file>   # you owe a response"
 
 
 @pytest.mark.parametrize("request_id", [i for i in HOSTILE_IDS if i and "\r" not in i])
@@ -197,7 +197,7 @@ def test_site_thread_hint_with_an_odd_request_id_names_the_work_and_not_the_requ
     """#1145: the hint names the message (its id is made by the code, so plain), never the odd request id."""
     text = _hint_text(tmp_path, capsys, request_id, "review-request")
     review = Store(tmp_path).valid_messages()[0]
-    assert text == f"agenttalk reply --to-id {review.id}   # you owe a response"
+    assert text == f"agenttalk reply --to-id {review.id} --from beta --file <answer-file>   # you owe a response"
     assert SENTINEL not in text and "--to-request" not in text
 
 

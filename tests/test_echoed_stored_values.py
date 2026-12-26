@@ -172,7 +172,7 @@ def test_sync_row_for_an_ordinary_thread_is_unchanged(tmp_path: Path, capsys: py
 
     assert "[owed-inbound] tk-1  question  peer=alpha  owe=you" in out and '"fix the login (urgent)"' in out
     question = Store(tmp_path).valid_messages()[0]  # a question's hint names the question (#1122)
-    assert f"agenttalk reply --to-id {question.id}   # you owe a response" in out
+    assert f"agenttalk reply --to-id {question.id} --from beta --file <answer-file>   # you owe a response" in out
 
 
 # --------------------------------------------------------------------- status thread warnings (ids with commands)

@@ -260,6 +260,11 @@ def owed_hints(bus, capsys):
     return hints
 
 
+def owed(asker, message):
+    """The hint Carol gets for one question, by asker."""
+    return {asker: f"agenttalk reply --to-id {message.id} --from carol --file <answer-file>   # you owe a response"}
+
+
 def follow(bus, hint):
     """Run the printed command as Carol, and return who got the answer."""
     program, *command = shlex.split(hint, comments=True)
@@ -314,7 +319,7 @@ def test_a_group_question_that_arrives_after_the_hint_is_shown_does_not_get_the_
 def test_the_hint_for_a_direct_question_names_the_question(tmp_path, capsys):
     bus = setup_bus(tmp_path)
     question = bus.send(sender="alice", recipient="carol", kind="question", body="question", meta={"request_id": RID})
-    assert owed_hints(bus, capsys) == {"alice": f"agenttalk reply --to-id {question.id}   # you owe a response"}
+    assert owed_hints(bus, capsys) == owed("alice", question)
 
 def test_sync_works_for_a_requester_who_owes_the_next_move(tmp_path, capsys):
     """A needs-info review gives the move back to the seat that asked: it has no row as somebody who was asked."""
@@ -323,7 +328,7 @@ def test_sync_works_for_a_requester_who_owes_the_next_move(tmp_path, capsys):
     result = bus.send(sender="bob", recipient="carol", kind="review-result", body="which one?",
                       meta={"request_id": "r-1", "status": "needs-info"})
     assert run(bus, "ack", "--for", "carol") == 0
-    assert owed_hints(bus, capsys) == {"bob": f"agenttalk reply --to-id {result.id}   # you owe a response"}
+    assert owed_hints(bus, capsys) == owed("bob", result)
 
 
 @pytest.mark.parametrize("bob_last", [True, False], ids=["bob answers last", "alice asks last"])
@@ -344,7 +349,7 @@ def test_the_details_for_a_review_go_to_its_reviewer_when_another_seat_carol_ask
     details = next(m for m in bus.valid_messages() if m.kind == "review-result")
     assert run(bus, "ack", "--for", "carol") == 0
     hints = owed_hints(bus, capsys)  # the JSON and the text output of sync
-    assert hints == {"alice": f"agenttalk reply --to-id {details.id}   # you owe a response"}
+    assert hints == owed("alice", details)
     assert follow(bus, hints["alice"]) == "alice"
     assert bus.valid_messages()[-1].meta["in_reply_to"] == details.id
 
@@ -804,7 +809,7 @@ def test_a_direct_question_that_arrives_after_the_hint_is_shown_does_not_get_the
     assert follow(bus, hints["alice"]) == "alice"
     assert bus.valid_messages()[-1].meta["in_reply_to"] == question.id
     assert list(owed_hints(bus, capsys)) == ["bob"]
-    assert hints == {"alice": f"agenttalk reply --to-id {question.id}   # you owe a response"}
+    assert hints == owed("alice", question)
 
 
 @pytest.mark.parametrize("bob_asks", ["direct", "group"])
@@ -1428,7 +1433,8 @@ def test_the_details_for_the_seats_own_work_go_to_the_seat_that_asked_for_them(
             command = owed_hints(bus, capsys)["dave"].split("   #")[0]
         else:
             command = turn_commands(bus, "dave")[0].replace(" -m 'your answer here'", "")
-        assert command.endswith(f" --to-id {details.id}"), where  # one message, also with one asker (Rule 1)
+        printed = " --from carol --file <answer-file>" if where == "sync" else ""  # the turn's line is built elsewhere
+        assert command.endswith(f" --to-id {details.id}{printed}"), where  # one message, also with one asker (Rule 1)
         assert follow(bus, command) == "dave", where
         assert bus.valid_messages()[-1].meta["in_reply_to"] == details.id, where
 
@@ -2063,7 +2069,8 @@ def test_table_3_a_printed_command_keeps_its_receiver_when_others_ask_later(tmp_
         ask(bus, "bob", "direct")
         ask(bus, "dave", "direct")
         assert follow(bus, command) == "alice", where
-        assert command.endswith(f" --to-id {work.id}"), where
+        printed = " --from carol --file <answer-file>" if where == "sync" else ""
+        assert command.endswith(f" --to-id {work.id}{printed}"), where
 
 
 @pytest.mark.parametrize("kind", ["task", "review-request"])  # the store replaces only these two (work_tags.OPENERS)
@@ -2080,7 +2087,7 @@ def test_table_4_a_command_for_replaced_work_goes_to_its_sender_when_another_sea
     ask(bus, "bob", "direct")
     command = owed_hints(bus, capsys)["alice"].split("   #")[0]
     assert follow(bus, command) == "alice"
-    assert command.endswith(f" --to-id {old.id}")
+    assert command.endswith(f" --to-id {old.id} --from carol --file <answer-file>")
     assert typed_answer(bus, kind) == (0, ["alice"])
 
 
