@@ -6340,3 +6340,71 @@ def test_the_posix_helper_closes_a_descriptor_when_the_second_open_is_refused(tm
 
     assert lanes._remove_held_posix(str(tmp_path / "lane-deliveries"), ".prepared", "x.prepared.json") == "refused"
     assert opened and sorted(closed) == sorted(opened)
+
+
+# ---- #793: a step is named only when it runs on the row as it is -----------------------------------------------------
+
+
+def _status_line(store, capsys, lane_id):
+    capsys.readouterr()
+    assert cli.main(["--root", str(store.root), "lane", "status"]) == 0
+    (line,) = [item for item in capsys.readouterr().out.splitlines() if item.startswith(f"  {lane_id}: ")]
+    return line
+
+
+@pytest.mark.parametrize("stored", ["yes", "false", 1])
+def test_a_cleanup_marker_that_deliver_reads_as_yes_is_not_called_unrepairable(tmp_path, monkeypatch, capsys, stored):
+    monkeypatch.chdir(tmp_path)
+    store, lane_id, worktree, _head, _artifact = _committed_unpublished_delivery(tmp_path, monkeypatch)
+    deliver = ["--root", str(store.root), "lane", "deliver", "--id", lane_id, "--from", "dev"]
+    real_cleanup = cli._lane_deliver_cleanup
+    monkeypatch.setattr(cli, "_lane_deliver_cleanup", lambda *a: (a[4], True, a[5]))  # publish, leave the checkout
+    assert cli.main(deliver) == 0
+    monkeypatch.setattr(cli, "_lane_deliver_cleanup", real_cleanup)
+    _update_row(store, lane_id, cleanup_pending=stored)
+
+    line = _status_line(store, capsys, lane_id)
+    assert "cleanup_marker_corrupt" in line and "no command repairs this" not in line
+    assert "run `lane deliver` to remove the checkout" in line
+    assert "first set cleanup_pending to `false`" in line and f"lanes.json lane {lane_id!r}" in line
+    assert worktree.exists()
+    assert cli.main(deliver) == 0  # the named step does what it says
+    assert not worktree.exists()
+    assert lanes.load_lanes(store)["lanes"][lane_id]["cleanup_pending"] is False
+
+
+@pytest.mark.parametrize("stored", ["broken", None, "missing"])
+def test_a_delivered_lane_without_a_publication_record_is_sent_to_recover_only(tmp_path, monkeypatch, capsys, stored):
+    monkeypatch.chdir(tmp_path)
+    store, lane_id, _worktree, _head, _artifact = _committed_unpublished_delivery(tmp_path, monkeypatch)
+    data = lanes.load_lanes(store)
+    if stored == "missing":
+        del data["lanes"][lane_id]["publish_pending"]
+    else:
+        data["lanes"][lane_id]["publish_pending"] = stored
+    lanes.save_lanes(store, data)
+
+    line = _status_line(store, capsys, lane_id)
+    assert "(run `lane recover`)" in line and "lane deliver" not in line
+    assert cli.main(["--root", str(store.root), "lane", "deliver", "--id", lane_id, "--from", "dev"]) == 2
+    assert "no recoverable publication marker" in capsys.readouterr().err
+    assert cli.main(["--root", str(store.root), "lane", "recover", "--id", lane_id, "--reason", "probe"]) == 0
+
+
+@pytest.mark.parametrize("field", ["worktree_path", "worktree_toplevel_canonical"])
+def test_deliver_names_a_saved_path_that_cannot_be_written_instead_of_a_codec_error(
+    tmp_path, monkeypatch, capsys, field
+):
+    store, lane_id, worktree, _head, _artifact = _committed_unpublished_delivery(tmp_path, monkeypatch)
+    _update_row(store, lane_id, **{field: "placeholder"})
+    path = lanes.lanes_path(store)
+    escaped = json.dumps(str(tmp_path / "gone") + "\ud800").encode("ascii")
+    path.write_bytes(path.read_bytes().replace(b'"placeholder"', escaped))
+    before = path.read_bytes()
+    capsys.readouterr()
+
+    assert cli.main(["--root", str(store.root), "lane", "deliver", "--id", lane_id, "--from", "dev"]) == 2
+    err = capsys.readouterr().err
+    assert f"checkout path {field}" in err and "unpaired surrogate" in err
+    assert "Edit this lane's record in lanes.json" in err and "codec" not in err
+    assert path.read_bytes() == before and worktree.exists()
