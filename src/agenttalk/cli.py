@@ -2156,6 +2156,8 @@ def cmd_threads(args: argparse.Namespace) -> int:
             bcast = f"  responded={len(t.responded)}/{len(t.audience)}"
             if t.pending:
                 bcast += f" pending=[{pc.line(', '.join(t.pending))}]"
+            if t.waiting_on_sender:
+                bcast += f" waiting-on-you=[{pc.line(', '.join(t.waiting_on_sender))}]"
         extra = ""
         if t.state == "closed-superseded":
             extra = f"  rescinded-by={pc.line(str(t.rescinded_by))}"

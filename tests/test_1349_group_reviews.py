@@ -124,3 +124,51 @@ def test_mark_on_other_kind_does_not_turn_it_into_a_review(tmp_path, kind):
     assert cli.main(["--root", str(tmp_path), "broadcast", "--from", "alice", "--all", "--kind", kind,
                      "--meta", "owed_by=each", "-m", "note", "--quiet"]) == 0
     assert not threads._task_copies(store.valid_messages())
+
+
+EVIDENCE = ["--meta", "risk_class=none", "--meta", "release_blocker=no", "--meta", "tests_referenced=none",
+            "--meta", "tests_executed=none", "--meta", "residual_risk=none", "--meta", "evidence=none",
+            "--meta", "na_reason=a short look"]
+
+
+def test_needs_info_from_one_reviewer_leaves_the_sender_owing(tmp_path, capsys):
+    """The maintainers' steps: a group review to three, one asks for more information, the sender reads it."""
+    store = Store(tmp_path)
+    store.init(["alice", "bob", "carol", "dave"])
+    store.set_role("alice", "lead")
+
+    def run(*argv):
+        assert cli.main(["--root", str(tmp_path), *argv]) == 0
+        return capsys.readouterr().out
+
+    def sender_row():
+        line = next(x for x in run("threads", "--for", "alice").splitlines() if "rv-1349" in x)
+        (root,) = web.build_state([web.RootDescriptor(store=store, label="root")])["roots"]
+        (row,) = [r for r in root["threads"] if r["request_id"] == "rv-1349"]
+        return line, row
+
+    run("roster", "set-group", "crew", "bob,carol,dave")
+    run("broadcast", "--from", "alice", "--to-group", "crew", "--kind", "review-request",
+        "--meta", "request_id=rv-1349", "-m", "Please review", "--quiet")
+    run("reply", "--from", "bob", "--to-request", "rv-1349", "--kind", "review-result",
+        "--meta", "status=needs-info", "-m", "Which version?")
+    run("drain", "--for", "alice")
+    assert len(store.valid_messages()) == 4
+    line, row = sender_row()
+    assert "OWED-INBOUND" in line and "waiting-on-you=[bob]" in line and "pending=[carol, dave]" in line, line
+    assert (row["state"], row["next_owner"], row["next_action"]) == ("owed-inbound", "alice", "reply")
+    assert row["waiting_on_sender"] == ["bob"] and row["pending"] == ["carol", "dave"]
+
+    for who in ("carol", "dave"):  # the others' approvals do not clear what the sender owes Bob
+        run("reply", "--from", who, "--to-request", "rv-1349", "--kind", "review-result",
+            "--meta", "status=approved", *EVIDENCE, "-m", "fine")
+    run("drain", "--for", "alice")
+    assert len(store.valid_messages()) == 6
+    line, row = sender_row()
+    assert "OWED-INBOUND" in line and "waiting-on-you=[bob]" in line and "pending=" not in line, line
+    assert (row["state"], row["next_owner"], row["waiting_on_sender"]) == ("owed-inbound", "alice", ["bob"])
+
+    store.send(sender="alice", recipient="bob", body="Version 2", meta={"request_id": "rv-1349"})
+    line, row = sender_row()  # the answer hands the review back to Bob
+    assert "OPEN-OUTBOUND" in line and "pending=[bob]" in line and "waiting-on-you" not in line, line
+    assert (row["state"], row["next_owner"]) == ("open-outbound", ["bob"]) and "waiting_on_sender" not in row
