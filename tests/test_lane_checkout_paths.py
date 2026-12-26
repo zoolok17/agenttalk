@@ -2215,12 +2215,13 @@ def _status_rows(store, capsys):
 
 
 @pytest.mark.parametrize("embedded", [OTHER, _MISSING, ""], ids=["other-lane", "missing", "empty"])
-def test_status_hint_names_the_registry_key_and_never_fills_in_the_embedded_id(keyed, capsys, embedded):
+def test_status_offers_no_step_for_a_damaged_row_under_the_wrong_name(keyed, capsys, embedded):
     store = keyed(embedded=embedded, worktree_path="\t")
     before = lanes.lanes_path(store).read_bytes()
     rows = _status_rows(store, capsys)
     shown = next(r for r in rows if r.get("assignee") == "bad-seat")
-    assert _hint(BAD) in shown["checkout_path_error"] and f"--id {OTHER}" not in shown["checkout_path_error"]
+    error = shown["checkout_path_error"]  # #793: `lane abandon` refuses this row, so it is not offered
+    assert "worktree_path" in error and "no step until" in error and ACK_HINT not in error
     assert ("lane_id" in shown) == (embedded is not _MISSING)
     assert lanes.lanes_path(store).read_bytes() == before
 
@@ -6408,3 +6409,29 @@ def test_deliver_names_a_saved_path_that_cannot_be_written_instead_of_a_codec_er
     assert f"checkout path {field}" in err and "unpaired surrogate" in err
     assert "Edit this lane's record in lanes.json" in err and "codec" not in err
     assert path.read_bytes() == before and worktree.exists()
+
+
+@pytest.mark.parametrize("shape", [
+    {"publish_pending": False, "cleanup_pending": "yes"}, {"publish_pending": False, "cleanup_pending": True},
+    {"publish_pending": False, "cleanup_pending": None}, {"publish_pending": "broken"}, {},
+    {"publish_pending": False, "worktree_path": ""},
+    {"status": "abandoned", "publish_pending": False, "worktree_state": "cleanup_pending"},
+], ids=["yes", "retry", "by-hand", "recover", "deliver-or-recover", "damaged-path-too", "abandoned"])
+def test_a_row_stored_under_the_wrong_name_gets_the_warning_and_no_step(tmp_path, monkeypatch, capsys, shape):
+    store, lane_id, _worktree, _head, _artifact = _committed_unpublished_delivery(tmp_path, monkeypatch)
+    data = lanes.load_lanes(store)
+    data["lanes"][lane_id].update(shape, lane_id="beta")
+    lanes.save_lanes(store, data)
+    before = lanes.lanes_path(store).read_bytes()
+    capsys.readouterr()
+
+    assert cli.main(["--root", str(store.root), "lane", "status"]) == 0
+    text = capsys.readouterr().out
+    assert "holds the lane id beta" in text and lane_id in text
+    assert not any(step in text for step in ("lane deliver", "lane recover", "lane abandon", "set cleanup_pending"))
+    assert cli.main(["--root", str(store.root), "lane", "status", "--json"]) == 0
+    assert "--acknowledge-missing-worktree" not in capsys.readouterr().out
+    for command in (["deliver", "--from", "dev"], ["recover", "--reason", "probe"], ["abandon"]):
+        assert cli.main(["--root", str(store.root), "lane", command[0], "--id", lane_id, *command[1:]]) == 2
+        assert "the two must match" in capsys.readouterr().err
+    assert lanes.lanes_path(store).read_bytes() == before

@@ -294,17 +294,15 @@ def test_uncertain_entry_after_failed_removal_keeps_branch(tmp_path, monkeypatch
     )
     assert writes == [["worktree", "remove", "--", str(tmp_path / "checkout")]]
     assert note.startswith("worktree cleanup failed: removal refused; branch kept: the worktree was not removed;")
-    assert str(tmp_path / "checkout") in note and "lane/retained" in note
-    assert (
-        "save or move any work" in note
-        and "git -C <repo> -c status.showUntrackedFiles=all worktree remove -- <folder>" in note
-    )
+    assert "do not remove " + str(tmp_path / "checkout") + " by hand" in note  # it cannot be looked at (#790)
+    assert "folder that could not be looked into" in note and "worktree remove" not in note
 
 
 def test_kept_branch_recovery_commands_do_not_embed_shell_metacharacters(tmp_path, monkeypatch):
     target = tmp_path / "kept folder; ' & $(x)\nnext"
     monkeypatch.setattr(cli, "_git_write", lambda *args: (1, "", "refused"))
     monkeypatch.setattr(cli, "_lane_entry_present", lambda path: True)
+    monkeypatch.setattr(cli, "_lane_by_hand", lambda folder, advice: advice)  # no such folder exists to look into
     monkeypatch.setattr(cli, "_git", _no_registration)
     monkeypatch.setattr(cli, "_git", _after_owned_checkout(tmp_path, target, "recover-me", cli._git))
     note = cli._cleanup_failed_provision(
@@ -536,7 +534,10 @@ def test_checkout_lock_detection_and_deregistration_requirements(tmp_path, monke
     else:
         assert writes == [["worktree", "remove", "--", str(target)]]
         assert "branch kept:" in note
-    if case.startswith("locked"):
+    if case.startswith("locked") and entry == "unknown":  # a folder nobody can look at gets no command (#790)
+        assert "Git still has a locked record" in note
+        assert "do not remove" in note and "worktree remove" not in note and "worktree unlock" not in note
+    elif case.startswith("locked"):
         assert "Git still has a locked record" in note
         assert "git -C <repo> worktree unlock -- <folder>" in note
         assert note.index("worktree unlock") < note.index("worktree remove -- <folder>")
