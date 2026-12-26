@@ -2541,3 +2541,34 @@ def test_janitor_apply_refuses_a_git_repository_override(tmp_path, monkeypatch, 
     err = capsys.readouterr().err
     assert code == 2 and "agenttalk janitor: GIT_DIR is set" in err and "nothing was read or changed" in err, err
     assert (other / ".git" / "worktrees" / "gone").is_dir()
+
+
+def test_418_a_linked_system_temp_folder_is_scanned_at_its_real_place(tmp_path, monkeypatch):
+    """macOS names its temp folder under `/var`, which is a link. That one name is resolved first; links inside the
+    folder are still never followed."""
+    real = tmp_path / "real"
+    t = _stale_scratch_task(real)
+    temp = real / "tmp"
+    stale = temp / "surefire-old"
+    stale.mkdir()
+    (stale / "old.txt").write_text("old", encoding="utf-8")
+    entry_link = temp / "surefire-link"
+    _directory_link(entry_link, t["outside"])
+    inner_link = stale / "inner"
+    _directory_link(inner_link, t["outside"])
+    alias = tmp_path / "alias"
+    _directory_link(alias, real)
+    config = t["cfg"].repo / ".agenttalk" / "config.json"
+    config.parent.mkdir()
+    config.write_text(json.dumps({"scratch": {"root": str(t["cfg"].scratch_root), "tmp_keep_days": 0}}), "utf-8")
+    monkeypatch.setattr(janitor.tempfile, "gettempdir", lambda: str(alias / "tmp"))
+
+    cfg = janitor.JanitorConfig.load(t["cfg"].repo)
+    report = janitor.build_report(cfg)
+    text = janitor.apply(cfg, report)
+
+    assert cfg.tmp_root == temp.resolve()
+    assert stale in [c.path.resolve() for c in report.candidates], text
+    assert "ancestor" not in text
+    assert not (stale / "old.txt").exists(), text
+    assert (t["outside"] / "task" / "sentinel.bin").read_bytes() == t["data"]

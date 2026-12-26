@@ -8857,6 +8857,7 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                 with store._exclusive_lock(
                         _lane_transaction_lock_path(store, args.id),
                         what=f"lane {args.id} delivery transaction lock"):
+                    lane_mod.require_writable_checkout(lane_snapshot, lane_id=args.id)  # every save below would fail
                     if lane_mod.checkout_issue(lane_snapshot, root=store.root):
                         pending = lane_snapshot.get("publish_pending")
                         if (not isinstance(pending, dict)
@@ -9805,16 +9806,21 @@ def _cmd_lane(args: argparse.Namespace) -> int:
             print(f"recovery lanes ({len(recovery)}):")
             for lane, key in zip(recovery, recovery_keys, strict=True):
                 # `lane recover` refuses a lane whose publication is complete (only its cleanup is pending), so the
-                # step named there is `lane deliver` alone. If the cleanup marker is not an explicit true or false
-                # (null, missing, 0, ""), `lane deliver` reads it as "nothing pending", exits 0 and leaves it as it
-                # is, and no other command changes it: the only step that works is to set the field in the lane's
-                # record, so that is what is printed.
+                # step named there is `lane deliver` alone. `lane deliver` reads a cleanup marker that is no explicit
+                # true or false as yes or no. Read as no (null, missing, 0, ""), it exits 0 and leaves the marker as it
+                # is, and no other command changes it: the only step that works is to set the field by hand.
                 if recovery_found.get(key):
                     # `lane deliver` refuses on a damaged row: its damage message carries the step. A committed final
                     # that cannot be completed has no step at all: its recovery detail is the report.
                     step = None
                 elif lane_mod.delivery_recovery_required(lane):
-                    step = "run `lane deliver` or `lane recover`"
+                    # A delivered lane with no saved publication record cannot be delivered again, only recovered.
+                    lost = (lane.get("status") == lane_mod.STATUS_DELIVERED
+                            and not isinstance(lane.get("publish_pending"), dict))
+                    step = "run `lane recover`" if lost else "run `lane deliver` or `lane recover`"
+                elif not isinstance(lane.get("cleanup_pending"), bool) and lane.get("cleanup_pending"):
+                    step = (f"run `lane deliver` to remove the checkout; to keep it, first set cleanup_pending to "
+                            f"`false` in lanes.json lane {key!r} (`lane deliver` reads this value as yes)")
                 elif lane.get("cleanup_pending") is not True and lane.get("cleanup_pending") is not False:
                     step = (
                         f"no command repairs this: edit lanes.json lane {key!r} and set cleanup_pending to `true` if "
