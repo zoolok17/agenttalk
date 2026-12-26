@@ -1,8 +1,8 @@
 """#1360, the small step: `rescind` of a request that failed and was set aside says how to close it.
 
 The request is among the dead letters, so there is no thread to withdraw. `rescind` still refuses and stores nothing,
-and adds the `dead-letter resolve` command. It adds nothing when it cannot be certain, or when the command would be
-refused.
+and adds the `dead-letter resolve` command, and says that this closes the failed copy only. It adds nothing when it
+finds a copy that is still open, or when the command would be refused.
 """
 
 import shlex
@@ -16,6 +16,7 @@ from test_1069_tagged_reask import RID
 from test_dead_letter import _requeue, _requeue_store
 
 HINT = "lies among the failed messages"
+STAYS = "If another copy of the request is still open, it stays open: "
 AT = "2026-12-26T00:00:00Z"
 
 
@@ -125,7 +126,7 @@ def test_a_failed_check_keeps_todays_refusal(store, capsys, monkeypatch, name):
 
 
 @pytest.mark.parametrize("why", ["cannot-be-opened", "damaged"])
-def test_a_message_file_that_cannot_be_read_adds_nothing(store, capsys, monkeypatch, why):
+def test_a_message_file_that_cannot_be_read_hides_a_copy_and_the_hint_stays_true(store, capsys, monkeypatch, why):
     _failed(store, "question")
     live = store.send(sender="lead", recipient="gamma", kind="question", body="again", meta={"request_id": RID})
     path = store.messages_dir / f"{live.id}.json"
@@ -140,8 +141,40 @@ def test_a_message_file_that_cannot_be_read_adds_nothing(store, capsys, monkeypa
             return real(self, *args, **kwargs)
 
         monkeypatch.setattr(Path, "read_text", refused)
-    err = _rescind(store, capsys)
-    assert HINT not in err and "dead-letter" not in err, err
+    _says_only_what_is_certain(store, _rescind(store, capsys))
+
+
+def _says_only_what_is_certain(store, err):
+    assert HINT in err and "no other copy" not in err, err
+    assert STAYS in err and f"{store.root} threads --for lead" in err.replace("'", "").replace('"', ""), err
+
+
+def test_settings_that_cannot_be_read_while_the_hint_looks(store, capsys, monkeypatch):
+    msg = _failed(store, "question")
+    store.send(sender="lead", recipient="gamma", kind="question", body="again", meta={"request_id": RID})
+    kind, hint, found = type(store), cli._failed_request_hint, []
+    real = kind.valid_messages
+
+    def refused(self):
+        raise PermissionError("injected: access is denied")
+
+    def unread_settings(self, *args, **kwargs):
+        with monkeypatch.context() as patch:
+            patch.setattr(kind, "load_config", refused)
+            found.append(real(self, *args, **kwargs))
+        return found[-1]
+
+    def looking(*args):
+        with monkeypatch.context() as patch:
+            patch.setattr(kind, "valid_messages", unread_settings)
+            return hint(*args)
+
+    monkeypatch.setattr(cli, "_failed_request_hint", looking)
+    capsys.readouterr()
+    given = ["rescind", "--from", "lead", "--to-request", RID, "--to-id", msg.id]  # the failed one, by its number
+    assert cli.main(["--root", str(store.root), *given]) == 2
+    _says_only_what_is_certain(store, capsys.readouterr().err)
+    assert found == [[]]  # the reported case: the search saw nothing, though a copy is open
 
 
 @pytest.mark.parametrize("sender", ["lead", "gamma"])
