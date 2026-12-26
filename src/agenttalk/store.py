@@ -9451,7 +9451,7 @@ class Store:
 
     def quarantine_invalid_intents(self, *, now_epoch: float | None = None,
                                    reason: str = "invalid_active_intent") -> dict:
-        """Move unreadable/corrupt active intent JSON into reset-preserved audit.
+        """Move corrupt active intent JSON into reset-preserved audit.
 
         The scan is intentionally limited to ``state/intents/active/*.json`` and
         runs only under the executor path, never from dashboard GET/POST routes.
@@ -9491,9 +9491,12 @@ class Store:
                         elif not invalid and data.get("intent_id") != p.stem:
                             invalid = True
                             parse_error = "intent_id does not match active filename"
-                except OSError as e:
-                    invalid = True
-                    parse_error = f"{type(e).__name__}: {e}"
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    sys.stderr.write(f"agenttalk supervise: request file {pc.line(str(p))} may be in use "
+                                     "by another program; agenttalk will try again on its next pass.\n")
+                    continue
                 if invalid and self._quarantine_active_intent_locked(
                     p, reason=reason, quarantined_at=quarantined_at,
                     parse_error=parse_error,
