@@ -187,14 +187,16 @@ def run(project_root: Path | None = None) -> Report:
         if esc_target is not None:  # additive: absent for solo/healthy rosters
             report.checks.append(esc_target)
         report.checks.append(_check_identity_registry(store))
-        report.checks.append(_check_store_hygiene(store))
+        history = _read_history(store)
+        report.checks.append(_check_store_hygiene(store, history))
         deadman_config = _check_deadman_config_source(store)
         if deadman_config is not None:
             report.checks.append(deadman_config)
         report.checks.extend(_check_skills())
         report.checks.append(_check_devkit())
         report.checks.append(_check_codex_config(root))
-        report.checks.append(_check_hmac(store, root))
+        report.checks.append(_check_hmac(store, root, history))
+        history = None  # free it: later checks read the messages again
         report.checks.extend(_check_heartbeats(store))
         waiters = _check_active_waiters(store)
         if waiters is not None:  # additive: absent unless a live waiter exists
@@ -2293,8 +2295,24 @@ def signed_elsewhere(reasons) -> int:
     return sum(1 for reason in reasons if reason.startswith(_signing.KEY_ID_MISMATCH))
 
 
+def _read_history(store: Store):
+    """One read of all messages for store_hygiene and hmac: ``(valid, raw scan)``, or None when it fails."""
+    try:
+        valid, _, _, rows, failures = store._validated_message_snapshot(collect_problems=True)
+    except (OSError, ValueError, RecursionError):
+        return None  # each check then reads for itself and handles the failure its own way
+    if any(reason.startswith("cannot read file: ") for _, _, reason in failures):
+        valid = None  # a file was busy: keep this scan for the invalid report, read again for everything else
+    return valid, (rows, failures)
+
+
 def signed_elsewhere_unchecked(store: Store) -> int:
-    """With signing off here: how many readable messages carry a signature for another project id (#1249).
+    """With signing off here: how many readable messages carry a signature for another project id (#1249)."""
+    return _signed_elsewhere(store, store.valid_messages)
+
+
+def _signed_elsewhere(store: Store, read) -> int:
+    """The count over what ``read`` returns; a read that fails counts none.
 
     Only a message with every field signing adds counts: key_id alone is an ordinary metadata field."""
     project_id = store.project_id()
@@ -2306,12 +2324,12 @@ def signed_elsewhere_unchecked(store: Store) -> int:
                 and isinstance(meta.get("key_id"), str) and meta["key_id"] and meta["key_id"] != project_id)
 
     try:
-        return sum(1 for m in store.valid_messages() if signed_elsewhere_meta(m.meta or {}))
+        return sum(1 for m in read() if signed_elsewhere_meta(m.meta or {}))
     except (OSError, ValueError, RecursionError):
         return 0  # The optional warning must not prevent normal commands from running.
 
 
-def _check_store_hygiene(store: Store) -> Check:
+def _check_store_hygiene(store: Store, history=None) -> Check:
     """Store debris visibility (0.15.0, #17): invalid + quarantined counts.
 
     Counts come from the SAME store methods every other surface uses
@@ -2320,10 +2338,11 @@ def _check_store_hygiene(store: Store) -> Check:
     live invalid files draw a warn, with the inspect-first remediation
     (--dry-run before the move - the install-skills --force lesson).
     """
-    invalid_files = store._invalid_file_entries()
+    valid, raw_scan = history or (None, None)
+    invalid_files = store._invalid_file_entries(scan_result=raw_scan)
     invalid = len(invalid_files)
     quarantined = store.quarantined_count()
-    idless = [f"{message.id}.json" for message in store.valid_messages()
+    idless = [f"{message.id}.json" for message in (store.valid_messages() if valid is None else valid)
               if message.kind == "rescind" and not message.meta.get("request_id")]
     data = {"invalid": invalid, "quarantined": quarantined, "idless_rescinds": idless}
     idless_details = (f"{len(idless)} rescind(s) without a request id: "
@@ -2727,7 +2746,7 @@ def _check_codex_config(project_root: Path) -> Check:
     )
 
 
-def _check_hmac(store: Store, project_root: Path) -> Check:
+def _check_hmac(store: Store, project_root: Path, history=None) -> Check:
     """Verify HMAC signing setup.
 
     Both the project_id (path-derived) and the enforcement signal
@@ -2740,7 +2759,8 @@ def _check_hmac(store: Store, project_root: Path) -> Check:
     project_id = store.project_id()  # always returns (path-derived)
     health = _signing.inspect_key(project_id, project_root)
     if not health.exists:
-        moved = signed_elsewhere_unchecked(store)
+        moved = (signed_elsewhere_unchecked(store) if history is None or history[0] is None
+                 else _signed_elsewhere(store, lambda: history[0]))
         if moved:
             return Check(
                 name="hmac", status="warn",
