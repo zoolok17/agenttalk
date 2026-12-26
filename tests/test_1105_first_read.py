@@ -70,3 +70,30 @@ def test_the_second_read_before_the_lock_is_not_made_any_more(tmp_path, monkeypa
     published, error, reads = _send(tmp_path, monkeypatch, kind, callback)
     assert (published, error) == (1, None)
     assert reads == ["for the work-tag check", "under the lock"]
+
+
+@CALLBACK
+@TYPED
+@pytest.mark.parametrize(("invalid", "reason"), [
+    ({"assignee_model_vendors": {"alpha": "openai"}}, "publisher-owned"),
+    ({"assignee_model_vendor": "openai"}, "publisher-owned"),
+    ({"work_cycle": "invalid"}, "work_cycle must be a positive decimal integer"),
+    ({"supersedes": "other"}, "supersedes belongs on a replacement dispatch"),
+])
+def test_invalid_metadata_is_refused_before_a_failing_history_read(
+    tmp_path, monkeypatch, kind, callback, invalid, reason,
+):
+    store = Store(tmp_path)
+    store.init(["lead", "alpha"])
+    reads = []
+
+    def fail_read():
+        reads.append(True)
+        raise OSError("injected history read failure")
+
+    monkeypatch.setattr(store, "valid_messages", fail_read)
+    with pytest.raises(ValueError, match=reason):
+        store.send(sender="alpha", recipient="lead", kind=kind, body="answer", meta=invalid,
+                   **({"_on_history": lambda history: None} if callback else {}))
+    assert not reads
+    assert not list(store.messages_dir.glob("*.json"))
