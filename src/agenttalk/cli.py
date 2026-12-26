@@ -18192,6 +18192,9 @@ def _pending_dead_letter_notices(
     retired = set(store.retired_agents())
     rows_by_recipient = {}
     notices = {}
+    # #1342: a copy set aside a second time has a dated name; a notice sent before it was set aside names the original
+    original = next((d.get("original_message_id") for d in store.list_dead_letters(agent)
+                     if d.get("message_id") == msg_id), None)
     for m in msgs:
         meta = m.meta or {}
         rid = meta.get("request_id")
@@ -18203,7 +18206,8 @@ def _pending_dead_letter_notices(
             continue
         if str(meta.get("dead_letter", "")).lower() != "true":
             continue
-        if str(meta.get("dl_msg_id") or "") != msg_id:
+        named = str(meta.get("dl_msg_id") or "")
+        if named != msg_id and not (original and named == original and meta.get("dl_disposed") == "false"):
             continue
         if m.recipient not in rows_by_recipient:
             rows_by_recipient[m.recipient] = {

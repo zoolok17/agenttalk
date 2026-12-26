@@ -209,3 +209,55 @@ def test_after_the_read_position_moved_the_file_still_holds_this_message(tmp_pat
     assert "the one after" in capsys.readouterr().out
 
     assert "the work to do" in _named_file(tmp_path, body, message)
+
+
+# part 7: resolving the copy set aside a second time also closes the "repeatedly FAILING" question before it
+
+
+def _open_notices(store) -> list[str]:
+    from agenttalk import threads as th
+
+    messages = store.valid_messages()
+    rows = th.derive_threads(
+        messages, agent="lead", cursor=messages[-1].id, closed_rids=cli._closed_rids(store, "lead")
+    )
+    notices = {m.meta["request_id"]: m for m in messages if m.subject == "dead-letter notice"}
+    return sorted(
+        notices[t.request_id].meta["dl_disposed"]
+        for t in rows
+        if t.request_id in notices and t.operator_state == "pending"
+    )
+
+
+def test_resolving_the_second_copy_closes_the_failing_question_before_it(tmp_path, capsys):
+    store = _team(tmp_path)
+    message = store.send(sender="lead", recipient="beta", body="the newer copy")
+    older = store.dead_letter_dir / "beta" / f"{message.id}.json"  # set aside once before, then sent again
+    older.parent.mkdir(parents=True)
+    older.write_text(json.dumps({**message.to_dict(), "body": "the older copy"}), encoding="utf-8")
+    notifier = cli._dead_letter_notifier(store, "beta")
+    info = {
+        "msg_id": message.id,
+        "agent": "beta",
+        "from": "lead",
+        "kind": "message",
+        "attempts": 20,
+        "failure_class": "known_global_infra",
+        "summary": "the service did not answer",
+    }
+    assert notifier(info, disposed=False)  # "repeatedly FAILING", not set aside yet
+    _runloop(
+        store,
+        drive=_always(DriveOutcome(ok=False, failure_class=CLASS_POISON, summary="bad")),
+        on_dead_letter=lambda info: notifier(info, disposed=True),
+    )
+    assert _open_notices(store) == ["false", "true"]
+    (kept,) = [d["message_id"] for d in store.list_dead_letters("beta") if d["message_id"] != message.id]
+
+    assert (
+        _run(
+            tmp_path, "dead-letter", "resolve", "--agent", "beta", "--id", kept, "--from", "lead", "--reason", "handled"
+        )
+        == 0
+    )
+    assert _open_notices(store) == []
