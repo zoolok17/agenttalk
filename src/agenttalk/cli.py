@@ -3110,7 +3110,7 @@ def _failed_request_hint(store: Store, args: argparse.Namespace, sender: str) ->
     wanted = (sender, args.to_request)
     live = {(m.sender, (m.meta or {}).get("request_id")) for m in store.valid_messages() if m.kind in OPENER_KINDS}
     for entry in store.list_dead_letters() if closer and wanted not in live else []:
-        try:  # one unreadable dead letter must not turn the refusal into an error
+        with contextlib.suppress(Exception):  # one unreadable dead letter must not turn the refusal into an error
             agent, kept = entry["agent"], entry["message_id"]
             orig, problem = _requeue_payload(store, store.read_dead_letter_payload(agent, kept) or b"")
             if (not problem and (orig["from"], orig["meta"].get("request_id")) == wanted
@@ -3119,8 +3119,6 @@ def _failed_request_hint(store: Store, args: argparse.Namespace, sender: str) ->
                     and _recorded_dead_letter_resolution(store, agent=agent, msg_id=kept) is None):  # not closed
                 commands.append("\n  " + _cmd_here(args, "agenttalk dead-letter resolve --agent {a} --id {i} "
                                                     "--reason withdrawn --from {f}", a=agent, i=kept, f=closer))
-        except Exception:  # noqa: BLE001
-            continue
     who = "Close it with" if closer == sender else f"Only {closer} can close it; ask {closer} to run"
     return ("\nThis request lies among the failed messages (the dead letters) and nobody works on it now. "
             f"{who}:{''.join(commands)}") if commands else ""
