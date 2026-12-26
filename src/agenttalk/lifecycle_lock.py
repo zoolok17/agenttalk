@@ -119,15 +119,26 @@ class LifecycleLockUnknown(LifecycleLockError):
         self.path = path
         self.detail = detail
         advice = (
-            f"confirm no lifecycle operation is running, then remove the lock file {path} and retry"
+            f"if no lifecycle operation is running, remove the lock file {path} and retry"
             if recovery else "wait for any lifecycle operation to finish, then retry"
         )
         super().__init__(f"{self.reason_code}: {detail}; {advice}")
 
 
+# A fixed phrase per operating-system error class keeps a hint without the error's own text (#986).
+_OS_ERROR_HINTS = (
+    (PermissionError, "access was refused"),
+    (FileNotFoundError, "a file or folder was not found"),
+    (OSError, "the operating system reported an error"),
+)
+
+
 def _safe_exception_detail(exc: Exception) -> str:
     detail = str(exc)
-    return detail if detail in _SAFE_UNKNOWN_DETAILS else "the lifecycle lock could not be checked"
+    if detail in _SAFE_UNKNOWN_DETAILS:
+        return detail
+    hint = next((phrase for kind, phrase in _OS_ERROR_HINTS if isinstance(exc, kind)), None)
+    return f"the lifecycle lock could not be checked ({hint})" if hint else "the lifecycle lock could not be checked"
 
 
 def _utc_now() -> str:

@@ -672,7 +672,7 @@ def test_lifecycle_lock_refuses_corrupt_artifact_as_unknown(
     assert exc_info.value.reason_code == "lifecycle_lock_unknown"
     message = str(exc_info.value).casefold()
     assert "corrupt" in message
-    assert "confirm no lifecycle operation is running" in message
+    assert "if no lifecycle operation is running, remove the lock file" in message
     assert str(lock_path).casefold() in message
     assert "remove" in message
     assert lock_path.read_bytes() == corrupt
@@ -1008,7 +1008,7 @@ def test_986_unobservable_holder_has_recovery_advice(tmp_path, monkeypatch, clas
     message = str(exc_info.value)
     assert "holder" in message and "remove" in message
     assert "takeover may be under way" in message
-    assert "confirm no lifecycle operation is running" in message
+    assert "if no lifecycle operation is running, remove the lock file" in message
     assert str(path) in message
 
 
@@ -1032,6 +1032,31 @@ def test_986_unavailable_parent_keeps_reason_not_exception(tmp_path, monkeypatch
     assert "private-marker-parent" not in message and str(path) not in message
 
 
+@pytest.mark.parametrize("error, hint", [
+    (PermissionError, "access was refused"),
+    (FileNotFoundError, "a file or folder was not found"),
+    (OSError, "the operating system reported an error"),
+])
+def test_986_operating_system_cause_keeps_a_fixed_hint(tmp_path, monkeypatch, error, hint):
+    from agenttalk import lifecycle_lock as module
+
+    path = tmp_path / "private-folder" / "lock"
+
+    def fail_parent(_parent):
+        raise error(f"private-marker-986: {path}")
+
+    monkeypatch.setattr(module, "_validate_parent", fail_parent)
+    with pytest.raises(module.LifecycleLockUnknown) as exc_info:
+        with module.CrossProcessLifecycleLock(path, authority=_AUTHORITY, timeout_seconds=0).hold("waiter"):
+            pytest.fail("unreadable lock must not be entered")
+    message = str(exc_info.value)
+    assert f"the lifecycle lock could not be checked ({hint})" in message, message
+    assert "private-marker-986" not in message and str(path) not in message
+
+
 def test_986_changelog_mentions_narrower_error_text():
-    text = (Path(__file__).resolve().parents[1] / "CHANGELOG.md").read_text(encoding="utf-8")
+    # The entry is a changelog.d note until a release gathers it into CHANGELOG.md.
+    root = Path(__file__).resolve().parents[1]
+    files = [root / "CHANGELOG.md", root / "changelog.d/986-lifecycle-lock-transition.fixed.md"]
+    text = "".join(f.read_text(encoding="utf-8") for f in files if f.exists())
     assert "exception details and private paths" in text
