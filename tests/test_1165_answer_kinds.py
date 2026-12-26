@@ -71,9 +71,11 @@ def asked(request, tmp_path):
 def test_what_is_sent_back_does_not_close_the_question(asked, kind, status, how):
     bus, two = asked(how)
     send(bus, "carol", "alice", kind, **({"status": status} if status else {}))
-    assert states(bus, "alice") == ["owed-inbound", "open-outbound"]
+    # one agent asked back by one other: the move is now the asker's, so that the two do not wait for each other
+    handed = kind == "question" and how == "direct"
+    assert states(bus, "alice") == (["open-outbound", "owed-inbound"] if handed else ["owed-inbound", "open-outbound"])
     assert threads.terminal_responses(bus.valid_messages(), "alice") == {}
-    send(bus, "alice", "carol", "message")  # what alice says to it changes nothing either
+    send(bus, "alice", "carol", "message")  # what alice says to it changes nothing, or answers the question asked back
     assert states(bus, "alice") == ["owed-inbound", "open-outbound"]
     answer = send(bus, "carol", "alice", "message")
     if how == "group":
@@ -102,7 +104,9 @@ def test_the_asker_reads_what_was_sent_back_before_it_waits_again(asked, kind, s
     read = bus.valid_messages()[-1].id
     back = send(bus, "carol", "alice", kind, **({"status": status} if status else {}))
     assert seen_by(bus, "alice", read) == ["reply-waiting"]
-    assert seen_by(bus, "alice", back.id) == ["open-outbound"]
+    # a two-agent question back is for the asker to answer; anything else leaves the asker waiting
+    handed = kind == "question" and how == "direct"
+    assert seen_by(bus, "alice", back.id) == ["owed-inbound" if handed else "open-outbound"]
 
 
 @pytest.mark.parametrize("how", ["direct", "group"])

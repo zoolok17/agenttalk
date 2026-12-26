@@ -1,4 +1,5 @@
-"""#1289: after a restart, a question or proposal sent back is not the finished answer; the agent gets its turn."""
+"""#1289: after a restart, a proposal sent back is not the finished answer; the agent gets its turn. A question sent
+back hands the move to the asker (#1165), so the turn that asked it is not run again: it would ask twice."""
 
 import json
 
@@ -7,7 +8,8 @@ from test_owed_action_detection import DetectionCommitGate, _question, _record, 
 
 from agenttalk.wrapper import loop
 
-KINDS = [("question", False), ("proposal", False), ("message", True)]
+KINDS = [("question", True),  # the asker moves next; its answer brings the agent its next turn
+          ("proposal", False), ("message", True)]
 POLICIES = pytest.mark.parametrize("policy", [False, True], ids=["no-policy", "checked-project-agent-not-listed"])
 
 
