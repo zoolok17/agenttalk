@@ -1,1 +1,15 @@
-- **Sending a failed message again no longer brings back work that was called off (#1354, part of #706).** When a lead withdraws a request (`agenttalk rescind`) and the agent's turn then fails, `agenttalk dead-letter requeue` now refuses to send it again and stores nothing. This holds for every kind of request: a task, a review request, a question, a proposal, and a copy of a request sent to a group. It says who withdrew the request and when, and shows how to send the work as new work under a new request id. Before, the withdrawn request became valid again and the agent worked on it. A requeue is now checked exactly like an ordinary new send of the same request: when the file with a withdrawal cannot be read (another program holds it) or is damaged, the requeue is refused as well and names the file. When another program holds the file, run the same requeue again once it can be read. A damaged file may itself be the withdrawal: look into it or ask the sender, and only when the request was not withdrawn, set it aside with `agenttalk prune --invalid` and requeue again. A request sent to one agent that is already in the dead letters cannot be withdrawn yet: `agenttalk rescind` does not find it. For a withdrawn request, the notice about the failed message now suggests `agenttalk dead-letter resolve` instead of `requeue`, with `--from` already filled in, and says why; when the withdrawal cannot be read, the notice says that it could not check, instead of suggesting a requeue. A refusal of a repeated requeue no longer tells you to retry an earlier copy that would itself be refused, for example because it was already answered as done or was withdrawn; it shows the way to send new work instead.
+- **Sending a failed message again no longer brings back work that was called off (#1354, part of #706).** When a lead
+  withdraws a request (`agenttalk rescind`) and the agent's turn then fails, `agenttalk dead-letter requeue` now refuses to
+  send it again and stores nothing. Before, the withdrawn request became valid again and the agent worked on it.
+  - This holds for every kind of request: a task, a review request, a question, a proposal, and a copy of a request sent
+    to a group. The refusal says who withdrew the request and when, and shows how to send the work as new work under a new
+    request id.
+  - The command also refuses when it cannot check, and names the file. When another program holds the file, run the same
+    command again once the file can be read. A damaged file may itself be the withdrawal: look into it, or ask the sender.
+    Only when the request was not withdrawn, set the file aside with `agenttalk prune --invalid` and run the command again.
+  - The notice about a failed message suggests `agenttalk dead-letter resolve` for a withdrawn request, with `--from`
+    already filled in, and says why. When the withdrawal cannot be read, it says that it could not check.
+  - A refusal of a repeated requeue no longer tells you to try an earlier copy that would be refused too. It shows the way
+    to send new work instead.
+  - One limit stays (#1360): a request to one agent that is already among the failed messages (the dead letters) cannot be
+    withdrawn. `agenttalk rescind` does not find it.

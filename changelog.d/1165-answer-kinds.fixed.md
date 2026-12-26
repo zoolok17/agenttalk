@@ -20,8 +20,9 @@
 
   Technical details:
 
-  - A wrapped turn that asks back and ends normally is finished as before; one that fails after asking back is tried
-    again, because the question is not answered.
+  - A turn that the wrapper runs, that asks back and ends normally, is finished as before. If it fails after its
+    question back was stored, it is not run again when only two agents are involved, as before. In a question to a
+    group it is tried again, because the question is not answered.
   - A member whose turn an earlier version already finished on such a reply is not counted while the group is open. A
     real answer it sends later counts, but does not close the group on the answer of another member that is still
     working; the group closes when that member finishes. A member that was already excused stays excused.
