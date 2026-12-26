@@ -4115,6 +4115,7 @@ const ctx = {
   localStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
   performance: { now() { return 0; } },
   setTimeout(fn, delay) { timers.push({ fn, delay }); },
+  clearTimeout() {},
   setInterval() { throw new Error('data polling must not use setInterval'); },
   clearInterval() {},
   fetch() { throw new Error('fetch should not run'); },
@@ -4157,6 +4158,148 @@ async function flush() {
 """, encoding="utf-8")
     subprocess.run(["node", str(runner), str(instrumented)], check=True,
                    capture_output=True, text=True)
+
+
+_REFRESH_CLICK_JS = r"""
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+let timers = [];
+let nextTimer = 0;
+const open = [];          // requests still waiting for an answer
+const asked = [];         // every address asked for
+const ctx = {
+  console,
+  document: { readyState: 'loading', addEventListener() {}, getElementById() { return null; },
+              querySelector() { return null; }, querySelectorAll() { return []; } },
+  localStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
+  performance: { now() { return 0; } },
+  setTimeout(fn, delay) { nextTimer += 1; timers.push({ id: nextTimer, fn, delay }); return nextTimer; },
+  clearTimeout(id) { timers = timers.filter((t) => t.id !== id); },
+  setInterval() {}, clearInterval() {},
+  fetch(url) {
+    asked.push(String(url));
+    return new Promise((resolve, reject) => open.push({ url: String(url), resolve, reject }));
+  },
+  __agenttalkConsoleTestHooks: null,
+};
+ctx.globalThis = ctx;
+ctx.window = ctx;
+vm.createContext(ctx);
+vm.runInContext(fs.readFileSync(process.argv[2], 'utf8'), ctx);
+const hooks = ctx.__agenttalkConsoleTestHooks;
+
+async function flush() { for (let i = 0; i < 12; i += 1) await Promise.resolve(); }
+function assert(cond, what) {
+  if (!cond) throw new Error(`${what}; asked=${JSON.stringify(asked)} timers=${JSON.stringify(timers)}`);
+}
+const count = (prefix) => asked.filter((u) => u.startsWith(prefix)).length;
+async function answer(prefix, body) {
+  const i = open.findIndex((r) => r.url.startsWith(prefix));
+  assert(i >= 0, `no open request for ${prefix}`);
+  open.splice(i, 1)[0].resolve({ ok: !!body, json: () => Promise.resolve(body) });
+  await flush();
+}
+async function fail(prefix) {
+  const i = open.findIndex((r) => r.url.startsWith(prefix));
+  assert(i >= 0, `no open request for ${prefix}`);
+  open.splice(i, 1)[0].reject(new Error('gone'));
+  await flush();
+}
+const state = (n) => ({ generated_at: `2026-01-01T00:00:0${n}Z`, roots: [] });
+const onlyWait = () => timers.length === 1 && timers[0].delay === 10000;
+
+const scenarios = {
+  async 'clicks during a request give one more'() {
+    hooks.startEndpointPoll(hooks.fetchState);
+    hooks.refreshNow(); hooks.refreshNow(); hooks.refreshNow();
+    assert(count('/api/state') === 1, 'a second request beside the running one');
+    await answer('/api/state', state(1));
+    assert(count('/api/state') === 2 && timers.length === 0, 'the follow-up did not start at once');
+    await answer('/api/state', state(2));
+    assert(count('/api/state') === 2 && onlyWait(), 'not exactly one follow-up and then the full wait');
+    assert(hooks.lastState().generated_at.endsWith('02Z'), 'the newer answer is not the one shown');
+  },
+  async 'a click during the follow-up gives a further one'() {
+    hooks.startEndpointPoll(hooks.fetchState);
+    hooks.refreshNow();
+    await answer('/api/state', state(1));
+    hooks.refreshNow();
+    await answer('/api/state', state(2));
+    assert(count('/api/state') === 3, 'the click during the follow-up was lost');
+    await answer('/api/state', state(3));
+    assert(count('/api/state') === 3 && onlyWait(), 'more than one further request');
+  },
+  async 'a click while waiting starts now and restarts the wait'() {
+    hooks.startEndpointPoll(hooks.fetchState);
+    await answer('/api/state', state(1));
+    const old = timers[0].id;
+    hooks.refreshNow();
+    assert(count('/api/state') === 2 && timers.length === 0, 'the old wait was not cancelled');
+    await answer('/api/state', state(2));
+    assert(onlyWait() && timers[0].id !== old, 'the next wait is not a full new one');
+    timers.shift().fn();
+    assert(count('/api/state') === 3, 'the regular update stopped');
+  },
+  async 'a failed request still gives one follow-up and no retry'() {
+    hooks.startEndpointPoll(hooks.fetchState);
+    hooks.refreshNow();
+    await fail('/api/state');
+    assert(count('/api/state') === 2, 'no follow-up after a failure');
+    await fail('/api/state');
+    assert(count('/api/state') === 2 && onlyWait(), 'a failed request was retried at once');
+  },
+  async 'the open view has its own follow-up'() {
+    hooks.state.view = 'gates';
+    hooks.startEndpointPoll(hooks.fetchGates);
+    hooks.refreshNow(); hooks.refreshNow();
+    await answer('/api/gates', null);
+    assert(count('/api/gates') === 2, 'the view on screen got no follow-up');
+    await answer('/api/gates', null);
+    assert(count('/api/gates') === 2, 'more than one follow-up for the view');
+  },
+  async 'a project switch during a slow request does not stop updates'() {
+    hooks.state.selectedRootId = 'old';
+    hooks.startEndpointPoll(hooks.fetchAttention);
+    hooks.state.selectedRootId = 'new';
+    hooks.refreshNow();
+    await answer('/api/attention?root=old', null);
+    await answer('/api/attention?root=new', null);
+    if (timers.length) { timers.shift().fn(); }
+    assert(asked[asked.length - 1].includes('root=new') && count('/api/attention?root=old') === 1,
+      'the new project is not asked for');
+  },
+};
+scenarios[process.argv[3]]().catch((error) => { console.error(error); process.exitCode = 1; });
+"""
+
+
+@pytest.mark.parametrize("scenario", [
+    "clicks during a request give one more",
+    "a click during the follow-up gives a further one",
+    "a click while waiting starts now and restarts the wait",
+    "a failed request still gives one follow-up and no retry",
+    "the open view has its own follow-up",
+    "a project switch during a slow request does not stop updates",
+])
+def test_console_refresh_click_is_not_lost(tmp_path: Path, scenario: str) -> None:
+    """#370: a click on "Refresh live data" while a request runs gives exactly one more request when it ends; a click
+    while the page waits starts one at once. The wait between updates starts when the last request ends."""
+    if shutil.which("node") is None:
+        pytest.skip("node is required for console refresh test")
+
+    src = Path(web.__file__).with_name("web_static").joinpath("console.js").read_text(encoding="utf-8")
+    marker = "  // ------------------------------------------------------------ boot\n"
+    assert marker in src
+    hooks = ("startEndpointPoll: startEndpointPoll, refreshNow: refreshNow, state: state, fetchState: fetchState, "
+             "fetchGates: fetchGates, fetchAttention: fetchAttention, lastState: function () { return lastState; }")
+    instrumented = tmp_path / "console-refresh.instrumented.js"
+    exposed = f"  globalThis.__agenttalkConsoleTestHooks = {{ {hooks} }};\n\n{marker}"
+    instrumented.write_text(src.replace(marker, exposed, 1), encoding="utf-8")
+    runner = tmp_path / "console-refresh.js"
+    runner.write_text(_REFRESH_CLICK_JS, encoding="utf-8")
+    done = subprocess.run(["node", str(runner), str(instrumented), scenario], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
 
 
 def test_console_narrow_layout_collapses_secondary_panels(tmp_path: Path) -> None:

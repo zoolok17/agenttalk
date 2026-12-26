@@ -1287,19 +1287,23 @@
     banner.textContent = note.text;
   }
   // "Refresh live data": the same read-only GETs the poll makes, on demand, plus the live feeds of
-  // the view on screen (each fetcher has its own in-flight guard, so a click during a poll is a no-op).
+  // the view on screen. A feed that has a polling loop is asked through it, so a click during a request is not lost.
+  function refreshEndpoint(fetcher) {
+    if (fetcher.refreshLoop) fetcher.refreshLoop();
+    else fetcher();   // Ownership, Learning and Onboarding have no loop: a click during their request does nothing
+  }
   function refreshNow() {
-    fetchState();
-    fetchAttention();
+    refreshEndpoint(fetchState);
+    refreshEndpoint(fetchAttention);
     // Each view lists the live feeds it draws from; the button asks for all of them. Overview,
     // flow and agent are fed by /api/state alone. Sessions also shows the open transcript
     // (refreshed by every state answer, one request at a time). The Sessions archive is not live
     // data: it loads when it is opened and is left alone here.
     switch (state.view) {
-      case 'lead-chat': fetchLeadChat(); fetchIntents(); break;
-      case 'sessions': fetchIntents(); break;
-      case 'gates': fetchGates(); break;
-      case 'risk-register': fetchRiskRegister(); break;
+      case 'lead-chat': refreshEndpoint(fetchLeadChat); refreshEndpoint(fetchIntents); break;
+      case 'sessions': refreshEndpoint(fetchIntents); break;
+      case 'gates': refreshEndpoint(fetchGates); break;
+      case 'risk-register': refreshEndpoint(fetchRiskRegister); break;
       case 'ownership': fetchOwnership(); break;
       case 'learning': fetchLearning(); break;
       case 'onboarding': fetchOnboarding(); break;
@@ -5183,13 +5187,28 @@
     // One independent completion-driven loop per endpoint. A 9-second scan
     // therefore produces one request, then waits POLL_MS before the next; it
     // never queues four interval ticks behind the slow request (#207).
-    function scheduleNext() { setTimeout(run, POLL_MS); }
+    // #370: a click during a request sets ``again`` (any number of clicks gives one follow-up); a click while the loop
+    // waits ends the wait. The full wait always starts when the last request ends.
+    var timer = null;
+    var running = false;
+    var again = false;
+    function done() {
+      running = false;
+      if (again) { again = false; run(); return; }
+      timer = setTimeout(run, POLL_MS);
+    }
     function run() {
+      running = true;
       var request;
       try { request = fetcher(); }
-      catch (e) { scheduleNext(); return; }
-      Promise.resolve(request).then(scheduleNext, scheduleNext);
+      catch (e) { done(); return; }
+      Promise.resolve(request).then(done, done);
     }
+    fetcher.refreshLoop = function () {
+      if (running) { again = true; return; }
+      clearTimeout(timer);
+      run();
+    };
     run();
   }
 
