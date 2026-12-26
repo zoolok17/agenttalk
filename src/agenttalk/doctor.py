@@ -429,10 +429,19 @@ _HALF_FINISHED_PAUSE = 1.0  # seconds between the two looks: a normal send's fil
 _PENDING_NAME_RE = re.compile(r"\A\.([^.]+)\.[0-9a-f]{32}\.pending\Z")  # exactly what Store.send writes
 
 
-def _half_finished_ids(folder: Path) -> dict[str, str]:
-    """The staged files in ``folder`` by name, each with its message id. Reads names only, never a payload."""
+def _half_finished_ids(folder: Path, *, absent_is_empty: bool = False) -> dict[str, str]:
+    """The staged files in ``folder`` by name, each with its message id. Reads names only, never a payload.
+
+    Only a folder that cannot be opened because it is absent can count as empty, and only when asked; any failure
+    after opening (while listing or checking an entry) is raised."""
     found = {}
-    with os.scandir(folder) as entries:
+    try:
+        listing = os.scandir(folder)
+    except FileNotFoundError:
+        if absent_is_empty:
+            return found
+        raise
+    with listing as entries:
         for entry in entries:
             match = _PENDING_NAME_RE.match(entry.name)
             if match and _ID_RE.match(match.group(1)) and entry.is_file(follow_symlinks=False):
@@ -447,10 +456,7 @@ def _check_half_finished_sends(store: Store) -> Check:
     still running or one that stopped; doctor cannot tell which, and never says that an answer was lost."""
     name = "half-finished sends"
     try:
-        try:
-            first = _half_finished_ids(store.messages_dir)
-        except FileNotFoundError:
-            first = {}  # no message folder at the first look: nothing is staged. At the second look it is a failure.
+        first = _half_finished_ids(store.messages_dir, absent_is_empty=True)  # no folder yet: nothing is staged
         if first:
             time.sleep(_HALF_FINISHED_PAUSE)
             first = {n: i for n, i in _half_finished_ids(store.messages_dir).items() if n in first}

@@ -2,6 +2,7 @@
 
 import json
 import os
+import types
 import uuid
 
 import pytest
@@ -96,28 +97,72 @@ def test_a_listing_failure_is_incomplete(tmp_path, monkeypatch):
     def refuse(path):
         raise PermissionError(13, "denied")
 
-    monkeypatch.setattr(doctor.os, "scandir", refuse)
+    only_doctor_lists_with(monkeypatch, refuse)
     check = doctor._check_half_finished_sends(store)
     assert check.status == "warn"
     assert check.details == "inspection incomplete (PermissionError); no conclusion about half-finished sends"
     assert check.fix == "Check that the message folder can be read, then run doctor again."
 
 
+def only_doctor_lists_with(monkeypatch, scandir):
+    """The fault reaches doctor's own listing only, never the global os the rest of the suite uses."""
+    monkeypatch.setattr(doctor, "os", types.SimpleNamespace(scandir=scandir))
+
+
+class Listing:
+    """An opened folder listing that yields the given entries, or raises an error given in their place."""
+
+    def __init__(self, items):
+        self.items = iter(items)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        item = next(self.items)
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+
+class EntryThatCannotBeInspected:
+    name = f".{fresh_id(1)}.{'0' * 32}.pending"
+
+    def is_file(self, follow_symlinks=True):
+        raise PermissionError(13, "denied")
+
+
+@pytest.mark.parametrize("look", ["first", "second"])
+@pytest.mark.parametrize("failure", ["opening", "iteration", "entry"])
 @pytest.mark.parametrize("error", [FileNotFoundError, PermissionError])
-def test_a_failure_at_the_second_look_is_incomplete(tmp_path, monkeypatch, error):
+def test_a_failure_in_either_look_is_incomplete(tmp_path, monkeypatch, look, failure, error):
     store = team(tmp_path)
-    stage(store, fresh_id(1))
+    stage(store, fresh_id(2))
     real, looks = os.scandir, []
 
-    def second_fails(path):
+    def failing(path):
         looks.append(path)
-        if len(looks) == 2:
+        if len(looks) != (1 if look == "first" else 2):
+            return real(path)
+        if failure == "opening":
             raise error(2, "gone")
-        return real(path)
+        if failure == "iteration":
+            return Listing([error(2, "gone")])
+        return Listing([EntryThatCannotBeInspected()])
 
-    monkeypatch.setattr(doctor.os, "scandir", second_fails)
+    if failure == "entry" and error is FileNotFoundError:
+        pytest.skip("an entry check never raises FileNotFoundError: a vanished entry is simply not a file")
+    if look == "first" and failure == "opening" and error is FileNotFoundError:
+        pytest.skip("an absent folder at the first look is the one case that means nothing is staged")
+    only_doctor_lists_with(monkeypatch, failing)
     check = doctor._check_half_finished_sends(store)
-    assert len(looks) == 2 and check.status == "warn"
+    assert len(looks) == (1 if look == "first" else 2) and check.status == "warn"
     assert check.details.startswith("inspection incomplete")
 
 
