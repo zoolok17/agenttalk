@@ -599,15 +599,83 @@ def test_backup_cli_refuses_config_unreadable_after_copy(tmp_path, monkeypatch, 
     assert not list(dest.rglob(".tmp-*"))
 
 
-@pytest.mark.parametrize("config", ["{broken", "{}", '{"agents": ["alpha", "beta"], "session_id": null}'])
-def test_backup_refuses_unreadable_or_missing_session_before_copy(tmp_path, monkeypatch, config):
+@pytest.mark.parametrize("config", [b'{"agents": [', b'', b'\xef\xbb\xbf{}', b'[1]',
+                                    b'{"agents": ["alpha", "beta"]}',
+                                    b'{"agents": ["alpha", "beta"], "session_id": ""}'])
+def test_backup_saves_unchanged_damaged_or_sessionless_config(tmp_path, monkeypatch, config):
     s = _store(tmp_path / "project")
     _copies(monkeypatch)
-    s.config_path.write_text(config, encoding="utf-8")
     dest = tmp_path / "recovery"
+    recovery.create_backup(s, dest_root=dest)
+    before = len(list(dest.rglob("manifest.json")))
+    s.config_path.write_bytes(config)
+    result = recovery.create_backup(s, dest_root=dest)
+    assert (result.destination / "config.json").read_bytes() == config
+    assert len(list(dest.rglob("manifest.json"))) == before + 1 == 2
+
+
+@pytest.mark.parametrize("after", [b'{"broken": ', b'{"session_id": "new"}', b''])
+def test_backup_refuses_changed_unreadable_session_bytes(tmp_path, monkeypatch, after):
+    s = _store(tmp_path / "project")
+    _copies(monkeypatch)
+    dest = tmp_path / "recovery"
+    recovery.create_backup(s, dest_root=dest)
+    s.config_path.write_bytes(b'{"broken":')
+    clone = recovery._clone_with_retries
+
+    def change(*args, **kwargs):
+        result = clone(*args, **kwargs)
+        s.config_path.write_bytes(after)
+        return result
+
+    monkeypatch.setattr(recovery, "_clone_with_retries", change)
     with pytest.raises(recovery.BackupStoreChanged, match="Run agenttalk backup again"):
         recovery.create_backup(s, dest_root=dest)
-    _no_snapshot(dest)
+    assert len(list(dest.rglob("manifest.json"))) == 1 and not list(dest.rglob(".tmp-*"))
+
+
+def test_backup_accepts_same_session_when_other_settings_change(tmp_path, monkeypatch):
+    s = _store(tmp_path / "project")
+    _copies(monkeypatch)
+    dest = tmp_path / "recovery"
+    recovery.create_backup(s, dest_root=dest)
+    clone = recovery._clone_with_retries
+
+    def change(*args, **kwargs):
+        result = clone(*args, **kwargs)
+        config = json.loads(s.config_path.read_text(encoding="utf-8"))
+        config["new_setting"] = "changed"
+        s.config_path.write_text(json.dumps(config), encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(recovery, "_clone_with_retries", change)
+    recovery.create_backup(s, dest_root=dest)
+    assert len(list(dest.rglob("manifest.json"))) == 2
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_backup_refuses_held_settings_file_with_its_name(tmp_path, monkeypatch, when):
+    s = _store(tmp_path / "project")
+    _copies(monkeypatch)
+    dest = tmp_path / "recovery"
+    recovery.create_backup(s, dest_root=dest)
+    clone, original_open, copied = recovery._clone_with_retries, Path.open, []
+
+    def mark(*args, **kwargs):
+        result = clone(*args, **kwargs)
+        copied.append(True)
+        return result
+
+    def held(path, *args, **kwargs):
+        if path == s.config_path and (when == "before" or copied):
+            raise PermissionError("settings file held by another program")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(recovery, "_clone_with_retries", mark)
+    monkeypatch.setattr(Path, "open", held)
+    with pytest.raises((recovery.BackupStoreChanged, OSError), match="config.json"):
+        recovery.create_backup(s, dest_root=dest)
+    assert len(list(dest.rglob("manifest.json"))) == 1 and not list(dest.rglob(".tmp-*"))
 
 
 @pytest.mark.parametrize(

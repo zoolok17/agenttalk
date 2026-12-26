@@ -501,16 +501,20 @@ def _clone_with_retries(store_dir: Path, staging: Path, *, use_hardlinks: bool) 
     )
 
 
-def _backup_session_id(store) -> str:
+def _backup_session_id(store) -> tuple[str, str | bytes]:
     try:
-        session = json.loads(store.config_path.read_text(encoding="utf-8"))["session_id"]
-        if not isinstance(session, str) or not session:
-            raise ValueError("missing session id")
-        return session
-    except (OSError, ValueError, TypeError, KeyError, RecursionError) as exc:
+        raw = store.config_path.read_bytes()
+    except OSError as exc:
         raise BackupStoreChanged(
-            "the store session could not be read; nothing was published. Run agenttalk backup again."
+            f"could not read {store.config_path}; nothing was published. Run agenttalk backup again."
         ) from exc
+    try:
+        session = json.loads(raw.decode("utf-8")).get("session_id")
+        if isinstance(session, str) and session:
+            return "session", session
+    except (ValueError, AttributeError, RecursionError):
+        pass
+    return "bytes", raw
 
 
 def _hash_file(path: Path) -> str:
