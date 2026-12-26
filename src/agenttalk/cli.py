@@ -11142,6 +11142,9 @@ def cmd_escalate(args: argparse.Namespace) -> int:
                 meta=meta,
             )
             published = True
+    except store_mod.AnsweredGroupQuestionRefused as exc:
+        sys.stderr.write(f"agenttalk escalate: {exc}.\n")
+        return 3
     except ValueError as exc:
         sys.stderr.write(f"agenttalk escalate: {exc}.\n")
         return 2

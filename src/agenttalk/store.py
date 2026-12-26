@@ -1405,6 +1405,10 @@ class RescindedTaskRefused(RescindedResponseRefused):
     """A direct task under a rescinded request id, or any request prepared before the rescind (#1104)."""
 
 
+class AnsweredGroupQuestionRefused(RescindedResponseRefused):
+    """A direct question hidden behind an already answered group question."""
+
+
 class RequeueRefused(ValueError):
     """A requeue refused because the dead letter was already requeued. ``retry`` is a failed copy that may be
     retried instead, or None; the caller adds the advice, after the lock is released."""
@@ -4628,6 +4632,15 @@ class Store:
                 view, agent=task.recipient, cursor="", closed_rids=set())]
             at = next((row.rescind_at for row in rows if row.rescind_at), None)
         if at is None:
+            if task.kind == "question" and not broadcast_copy and rid and rid not in _fresh_request_ids:
+                group = [m for m in history if m.meta.get("request_id") == rid]
+                if any(m.kind == "question" and m.sender == task.sender and m.recipient == task.recipient
+                       and m.meta.get("broadcast_id") for m in group):
+                    rows = _threads.derive_threads([*group, task], agent=task.recipient, cursor="", closed_rids={})
+                    if not any(row.opener_sender == task.sender and row.state != "closed" for row in rows):
+                        raise AnsweredGroupQuestionRefused(
+                            f"request {pc.meta_text(rid)} was already answered by {pc.meta_text(task.recipient)}; "
+                            "nothing was published. Send the question with a new request id")
             return
         raise (CancelledBroadcastRefused if broadcast_copy else RescindedTaskRefused)(
             f"request {pc.meta_text(rid)} was rescinded by {pc.meta_text(task.sender)} at "
