@@ -10,6 +10,7 @@ from agenttalk import cli, doctor
 from agenttalk.store import Store
 
 SECRET = "invented-secret-0000"
+HISTORY_FIX = "Before you send again, look at every stored message: agenttalk tail --from-start --timeout 1"
 
 
 def team(tmp_path):
@@ -59,9 +60,7 @@ def test_a_file_present_at_both_looks_is_counted_with_one_step(tmp_path):
     assert check.status == "warn"
     assert check.details.startswith("1 message file(s) stayed half-finished during this check")
     assert fresh_id(1) in check.details
-    assert check.fix == (
-        "Before you send again, look at the message history: agenttalk threads --for <your name> --all"
-    )
+    assert check.fix == HISTORY_FIX
     assert check.data == {"half_finished_count": 1, "half_finished_ids": [fresh_id(1)]}
     assert "lost" not in (check.details + check.fix).lower()
 
@@ -102,6 +101,49 @@ def test_a_listing_failure_is_incomplete(tmp_path, monkeypatch):
     assert check.status == "warn"
     assert check.details == "inspection incomplete (PermissionError); no conclusion about half-finished sends"
     assert check.fix == "Check that the message folder can be read, then run doctor again."
+
+
+@pytest.mark.parametrize("error", [FileNotFoundError, PermissionError])
+def test_a_failure_at_the_second_look_is_incomplete(tmp_path, monkeypatch, error):
+    store = team(tmp_path)
+    stage(store, fresh_id(1))
+    real, looks = os.scandir, []
+
+    def second_fails(path):
+        looks.append(path)
+        if len(looks) == 2:
+            raise error(2, "gone")
+        return real(path)
+
+    monkeypatch.setattr(doctor.os, "scandir", second_fails)
+    check = doctor._check_half_finished_sends(store)
+    assert len(looks) == 2 and check.status == "warn"
+    assert check.details.startswith("inspection incomplete")
+
+
+def test_a_message_folder_absent_at_the_first_look_has_nothing_half_finished(tmp_path):
+    store = Store(tmp_path)  # never initialized: no message folder at all
+    assert not store.messages_dir.exists()
+    check = doctor._check_half_finished_sends(store)
+    assert (check.status, check.details) == ("ok", "nothing half-finished")
+
+
+def test_the_named_command_shows_untracked_and_tracked_stored_messages(tmp_path, capsys):
+    store = team(tmp_path)  # one untracked message: alpha to beta
+    store.send(sender="alpha", recipient="beta", kind="question", body="tracked?", meta={"request_id": "q1"})
+    assert cli.main(["--root", str(tmp_path), "reply", "--from", "beta", "--to-request", "q1", "-m", "yes"]) == 0
+    stage(store, fresh_id(1))
+    check = doctor._check_half_finished_sends(store)
+    assert check.fix == HISTORY_FIX
+    capsys.readouterr()
+    command = check.fix.split(": ", 1)[1].split()
+    assert command[0] == "agenttalk"
+    assert cli.main(["--root", str(tmp_path), *command[1:]]) == 0
+    shown = capsys.readouterr().out
+    stored = store.valid_messages()
+    assert len(stored) == 3  # the untracked message, the question and its answer; the staged file is none of them
+    assert all(m.id in shown for m in stored)
+    assert "example" in shown  # the untracked message's body is listed too
 
 
 def test_json_and_text_say_the_same_and_show_no_payload(tmp_path, capsys):

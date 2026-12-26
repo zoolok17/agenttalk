@@ -432,14 +432,11 @@ _PENDING_NAME_RE = re.compile(r"\A\.([^.]+)\.[0-9a-f]{32}\.pending\Z")  # exactl
 def _half_finished_ids(folder: Path) -> dict[str, str]:
     """The staged files in ``folder`` by name, each with its message id. Reads names only, never a payload."""
     found = {}
-    try:
-        with os.scandir(folder) as entries:
-            for entry in entries:
-                match = _PENDING_NAME_RE.match(entry.name)
-                if match and _ID_RE.match(match.group(1)) and entry.is_file(follow_symlinks=False):
-                    found[entry.name] = match.group(1)
-    except FileNotFoundError:
-        pass  # no message folder yet: nothing is staged
+    with os.scandir(folder) as entries:
+        for entry in entries:
+            match = _PENDING_NAME_RE.match(entry.name)
+            if match and _ID_RE.match(match.group(1)) and entry.is_file(follow_symlinks=False):
+                found[entry.name] = match.group(1)
     return found
 
 
@@ -450,7 +447,10 @@ def _check_half_finished_sends(store: Store) -> Check:
     still running or one that stopped; doctor cannot tell which, and never says that an answer was lost."""
     name = "half-finished sends"
     try:
-        first = _half_finished_ids(store.messages_dir)
+        try:
+            first = _half_finished_ids(store.messages_dir)
+        except FileNotFoundError:
+            first = {}  # no message folder at the first look: nothing is staged. At the second look it is a failure.
         if first:
             time.sleep(_HALF_FINISHED_PAUSE)
             first = {n: i for n, i in _half_finished_ids(store.messages_dir).items() if n in first}
@@ -465,7 +465,7 @@ def _check_half_finished_sends(store: Store) -> Check:
     return Check(name=name, status="warn",
                  details=f"{len(ids)} message file(s) stayed half-finished during this check: {', '.join(ids[:5])}"
                          f"{more}; a send may still be running, or it may have stopped",
-                 fix="Before you send again, look at the message history: agenttalk threads --for <your name> --all",
+                 fix="Before you send again, look at every stored message: agenttalk tail --from-start --timeout 1",
                  data={"half_finished_count": len(ids), "half_finished_ids": ids})
 
 
