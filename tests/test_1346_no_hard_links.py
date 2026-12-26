@@ -6,12 +6,18 @@ The missing hard link is simulated: `os.link` fails with what the system says on
 from __future__ import annotations
 
 import errno
+import json
 import os
+import subprocess
+import sys
+import time
+from pathlib import Path
 
 import pytest
 
+import agenttalk
 from agenttalk import cli, doctor
-from agenttalk.store import Store
+from agenttalk.store import Store, hard_link_refusal
 from agenttalk.wrapper import session
 
 PLAIN = "has no hard links"
@@ -122,3 +128,85 @@ def test_the_session_backup_says_the_same(tmp_path, monkeypatch):
     with pytest.raises(OSError, match=PLAIN):
         session._backup_session_record(store, "dev", "fr-aaaaaaaaaaaa")
     assert not list(store.state_dir.glob("*before-fresh*"))
+
+
+# What `os.link` does in a child process that then ends hard, as on a power cut: no `finally` runs.
+STOPPED = {
+    "before the link": "lambda *a, **k: os._exit(7)",
+    "after the link": "lambda *a, **k: (real(*a, **k), os._exit(7))",
+}
+
+
+def stop_a_check(folder, when):
+    code = ("import os, sys; from pathlib import Path; from agenttalk.store import hard_link_refusal; real = os.link; "
+            f"os.link = {STOPPED[when]}; hard_link_refusal(Path(sys.argv[1]))")
+    env = {**os.environ, "PYTHONPATH": str(Path(agenttalk.__file__).parents[1])}
+    child = subprocess.run([sys.executable, "-c", code, str(folder)], env=env, capture_output=True, timeout=60)
+    assert child.returncode == 7, child.stderr
+
+
+def make_old(*paths):
+    two_hours_ago = time.time() - 7200
+    for path in paths:
+        os.utime(path, (two_hours_ago, two_hours_ago))
+
+
+def probes(folder):
+    return sorted(p.name for p in folder.iterdir() if "link-probe" in p.name)
+
+
+@pytest.mark.parametrize("when, left", [("before the link", 1), ("after the link", 2)])
+def test_the_next_check_removes_what_a_stopped_check_left(tmp_path, when, left):
+    folder = make_store(tmp_path).dir
+    stop_a_check(folder, when)
+    stale = probes(folder)
+    assert len(stale) == left
+    make_old(*(folder / name for name in stale))
+    doctor.run(tmp_path)
+    assert probes(folder) == []
+
+
+def test_a_young_file_and_a_file_that_is_not_ours_stay(tmp_path):
+    folder = make_store(tmp_path).dir
+    token = "0123456789abcdef0123456789abcdef"
+    young = folder / f".{token}.link-probe"   # another check that is running now
+    young.touch()
+    not_ours = [folder / name for name in (
+        f"{token}.link-probe", f".{token}.link-probe3", f".{token}.link-probe.bak", ".notes.link-probe",
+        f".{token[:-1]}.link-probe")]
+    for path in not_ours:
+        path.touch()
+    a_folder = folder / f".{token}.link-probe2"
+    a_folder.mkdir()
+    elsewhere = folder / "state" / f".{token}.link-probe"
+    elsewhere.touch()
+    make_old(*not_ours, a_folder, elsewhere)
+    assert hard_link_refusal(folder) is None
+    assert all(path.exists() for path in [young, a_folder, elsewhere, *not_ours])
+
+
+def test_a_leftover_that_cannot_be_removed_is_no_error(tmp_path, monkeypatch):
+    folder = make_store(tmp_path).dir
+    stale = folder / ".0123456789abcdef0123456789abcdef.link-probe"
+    stale.touch()
+    make_old(stale)
+    real = Path.unlink
+
+    def held(path, *args, **kwargs):
+        if path.name == stale.name:
+            raise PermissionError("in use")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", held)
+    assert hard_link_refusal(folder) is None
+    assert stale.exists()
+
+
+def test_a_backup_leaves_a_stopped_checks_files_out(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("AGENTTALK_RECOVERY_DIR", str(tmp_path / "recovery"))
+    store = make_store(tmp_path / "project")
+    stop_a_check(store.dir, "after the link")
+    rc, out, err = run(capsys, "--root", str(tmp_path / "project"), "backup", "--json")
+    assert rc == 0, err
+    copied = Path(json.loads(out)["destination"])
+    assert not [p.name for p in copied.rglob("*") if "link-probe" in p.name]

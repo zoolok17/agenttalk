@@ -728,6 +728,7 @@ _LEGACY_BARE_LOCK_ARTIFACT_NAMES = frozenset({"retirement", "message-publication
 # name without the leading dot are not helpers. A displaced copy kept under an unlink name (see
 # `_unlink_if_same_file`) has the same form and is left out too; nothing deletes it here.
 _LOCK_HELPER_NAME = re.compile(r"\.(?:.+\.)?[0-9a-f]{32}\.(?:prepare|unlink)")
+_LINK_PROBE_NAME = re.compile(r"\.[0-9a-f]{32}\.link-probe2?")   # the two files of `hard_link_refusal` (#1346)
 
 
 def is_lock_or_guard_artifact(name: str) -> bool:
@@ -738,6 +739,7 @@ def is_lock_or_guard_artifact(name: str) -> bool:
         name.endswith(LOCK_ARTIFACT_SUFFIXES)
         or name in _LEGACY_BARE_LOCK_ARTIFACT_NAMES
         or _LOCK_HELPER_NAME.fullmatch(name) is not None
+        or _LINK_PROBE_NAME.fullmatch(name) is not None
     )
 
 
@@ -1069,6 +1071,12 @@ def hard_link_refusal(folder: Path) -> NoHardLinks | None:
     """Try a second name for a throwaway file in ``folder``. Any other failure says nothing about hard links."""
     probe = folder / f".{uuid.uuid4().hex}.link-probe"
     second = probe.with_suffix(".link-probe2")
+    for old in folder.glob(".*.link-probe*"):   # what a stopped check left; the hour keeps a running one safe
+        with contextlib.suppress(OSError):
+            info = old.lstat()
+            ours = _LINK_PROBE_NAME.fullmatch(old.name) and stat.S_ISREG(info.st_mode)
+            if ours and time.time() - info.st_mtime > 3600:
+                old.unlink()
     try:
         probe.touch(exist_ok=False)
         _link_new_name(probe, second)
