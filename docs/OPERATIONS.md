@@ -1475,8 +1475,22 @@ ToolPy='<runtime-root>/v0.109.0/bin/python'
    ls -d .agenttalk/codex-home/*/auth.json .agenttalk/codex-home/*/.credentials.json .agenttalk/codex-home/*/.sandbox-secrets 2>/dev/null
    ```
 
-   Delete what it lists. An old backup can also hold a sign-in under another name that these commands do not find, so
-   sign the agent out and in again if the old backup may have been seen by others, and keep the backup private.
+   Delete what it lists. These commands know only the usual names: a sign-in saved under another name, such as
+   `auth-copy.json`, is not listed. So also search the Codex folders by what is in the files. The search prints only
+   the names of the files, never what is in them (the first command works in Windows PowerShell 5.1 and in `pwsh`):
+
+   ```powershell
+   Get-ChildItem .agenttalk\codex-home -Recurse -File -Force | Select-String -Pattern '(access|refresh|id)_?token|api_?key' -List | ForEach-Object Path
+   ```
+
+   ```bash
+   grep -rliE '(access|refresh|id)_?token|api_?key' .agenttalk/codex-home
+   ```
+
+   Look at each file it names. Delete a sign-in, for example a copy of `auth.json`; a conversation that only mentions
+   these words can stay. The search cannot look inside packed or encrypted files, and it misses a sign-in that uses
+   other words, so an empty list is no proof that none is left. If the old backup may have been seen by others, sign
+   the agent out and in again, and keep the backup private.
 
    **After restoring a new backup** those files are not there. The supervisor makes `auth.json` again at the
    agent's next start, from its own Codex folder (`CODEX_HOME`, or `%USERPROFILE%\.codex`):
