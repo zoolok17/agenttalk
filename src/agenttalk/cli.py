@@ -2886,6 +2886,17 @@ def _rescinded_hint(what: str, by: str, opener) -> str:
     )
 
 
+def _validate_review_evidence(store, kind, meta, sender, recipient):
+    if kind == "review-result":
+        from agenttalk import work_tags
+        history = store.valid_messages()
+        rid = work_tags.answer_request(meta, next((m for m in history if m.id == meta.get("in_reply_to")), None))
+        cancelled = th.cancelled_request(history, "review-request", recipient, sender, rid)
+        if cancelled:
+            raise store_mod.RescindedResponseRefused(f"request {pc.meta_text(rid)} was rescinded")
+    gate_mod.validate_review_result_evidence(kind, meta)
+
+
 def _review_request_hint() -> str:
     from agenttalk import work_tags
 
@@ -2966,7 +2977,7 @@ def cmd_send(args: argparse.Namespace) -> int:
     )
     _warn_missing_request_id(args.kind, meta)
     _validate_response_status_with_guidance(args.kind, meta, store=store, recipient=recipient, sender=sender)
-    gate_mod.validate_review_result_evidence(args.kind, meta)
+    _validate_review_evidence(store, args.kind, meta, sender, recipient)
     owed_notices: list[str | None] = []
     msg = store.send(
         sender=sender,
@@ -15486,7 +15497,7 @@ def cmd_reply(args: argparse.Namespace) -> int:
         print(f"(dry-run) reply {sender} -> {anchor.sender}  thread={rid}  kind={kind}; nothing sent.")
         return 0
     _validate_response_status_with_guidance(kind, meta, messages=messages, anchor=anchor, sender=sender)
-    gate_mod.validate_review_result_evidence(kind, meta)
+    _validate_review_evidence(store, kind, meta, sender, anchor.sender)
     try:
         if operation_nonce is not None:
             msg, published = store.send_operation(
