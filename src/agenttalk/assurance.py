@@ -1563,7 +1563,7 @@ def _run_external(
 
 
 def _unsaved(how: str, stderr: str, command: list[str]) -> str:
-    return (f"{how}; {len(stderr.splitlines())} lines of error output, not saved. "
+    return (f"{how}; {len(stderr.splitlines())} line(s) of error output, not saved. "
             f"To see them, run by hand: {subprocess.list2cmdline(command)}\n")
 
 

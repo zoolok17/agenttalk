@@ -144,7 +144,7 @@ def test_nothing_a_security_scanner_prints_is_saved_or_shown(tmp_path, capsys, n
     else:
         how = "ended with exit code 2" if ending == "failed" else "did not finish in time"
         assert not found(artifact, tool) and status(artifact, tool)[0].startswith(("error-", "timeout-"))
-        assert f"{tool} {how}; 2 lines of error output, not saved. To see them, run by hand: " in raw
+        assert f"{tool} {how}; 2 line(s) of error output, not saved. To see them, run by hand: " in raw
         assert f"stand_in_{tool}.py" in raw
 
 
