@@ -3325,6 +3325,14 @@ def test_a_slow_but_successful_start_does_not_make_the_service_give_up(tmp_path,
     startup lock longer than the call can last, so it gets the lock once `gateway start` lets go."""
     monkeypatch.setattr(service, "GATEWAY_LIFECYCLE_LOCK_TIMEOUT_SECONDS", 0.2)
     monkeypatch.setattr(service, "GATEWAY_START_HOLD_ALLOWANCE_SECONDS", 5.0, raising=False)
+    observed_timeouts = []
+    real_lock = service.CrossProcessLifecycleLock
+
+    def observe_lock(*args, **kwargs):
+        observed_timeouts.append(kwargs["timeout_seconds"])
+        return real_lock(*args, **kwargs)
+
+    monkeypatch.setattr(service, "CrossProcessLifecycleLock", observe_lock)
     outcome: list[object] = []
 
     def service_startup() -> None:
@@ -3348,6 +3356,7 @@ def test_a_slow_but_successful_start_does_not_make_the_service_give_up(tmp_path,
         start_task(root, commands=commands, ledger=ledger, readiness_timeout_seconds=0)
     commands.thread.join(timeout=10)
 
+    assert 5.2 in observed_timeouts
     assert outcome == ["got the lock"]
     assert commands.started
 

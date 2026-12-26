@@ -3,10 +3,12 @@ from __future__ import annotations
 import ctypes
 from ctypes import wintypes
 import json
+import multiprocessing
 import os
 from pathlib import Path
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
@@ -670,7 +672,7 @@ def test_lifecycle_lock_refuses_corrupt_artifact_as_unknown(
     assert exc_info.value.reason_code == "lifecycle_lock_unknown"
     message = str(exc_info.value).casefold()
     assert "corrupt" in message
-    assert "confirm no lifecycle operation is running" in message
+    assert "if no lifecycle operation is running, remove the lock file" in message
     assert str(lock_path).casefold() in message
     assert "remove" in message
     assert lock_path.read_bytes() == corrupt
@@ -730,3 +732,331 @@ def test_gateway_lifecycle_lock_never_contends_with_store_config_lock(tmp_path) 
             reverse_release.write_text("release\n", encoding="ascii")
             stdout, stderr = _wait_clean(reverse)
     assert reverse.returncode == 0, (stdout, stderr)
+
+
+def _transition_holder(path, phase, ready, resume):
+    from agenttalk import lifecycle_lock as module
+
+    lock = module.CrossProcessLifecycleLock(Path(path), authority=_AUTHORITY, timeout_seconds=3)
+    original_write = lock._write_record_fd
+    original_unlock = module._unlock_os
+
+    def paused_write(fd, opened, value):
+        if phase in ("acquire", "partial") and value["state"] == "held":
+            if phase == "partial":
+                os.lseek(fd, 0, os.SEEK_SET)
+                os.write(fd, b'{"partial-secret-986":')
+                os.fsync(fd)
+            ready.set()
+            if not resume.wait(15):
+                raise AssertionError("holder was not released")
+        original_write(fd, opened, value)
+
+    def paused_unlock(fd):
+        if phase == "release":
+            ready.set()
+            if not resume.wait(15):
+                raise AssertionError("holder was not released")
+        original_unlock(fd)
+
+    lock._write_record_fd = paused_write
+    module._unlock_os = paused_unlock
+    with lock.hold("transition-holder"):
+        pass
+
+
+def _assert_safe_wait(error, path):
+    message = str(error).lower()
+    assert error.reason_code == "lifecycle_lock_unknown"
+    assert "wait" in message and "retry" in message
+    assert "remove" not in message
+    assert str(path).lower() not in message
+    assert "partial-secret-986" not in message
+
+
+def test_986_local_release_window_reports_wait_not_removal(tmp_path, monkeypatch):
+    from agenttalk import lifecycle_lock as module
+
+    path = tmp_path / "secret-folder" / "lock"
+    lock = module.CrossProcessLifecycleLock(path, authority=_AUTHORITY, timeout_seconds=0.15, poll_seconds=0.01)
+    ready, resume = threading.Event(), threading.Event()
+    original = module._unlock_os
+    errors = []
+
+    def pause_unlock(fd):
+        ready.set()
+        if not resume.wait(10):
+            raise AssertionError("holder was not released")
+        original(fd)
+
+    def holder():
+        try:
+            with lock.hold("holder"):
+                pass
+        except BaseException as exc:
+            errors.append(exc)
+
+    monkeypatch.setattr(module, "_unlock_os", pause_unlock)
+    thread = threading.Thread(target=holder)
+    thread.start()
+    try:
+        assert ready.wait(10)
+        with pytest.raises(module.LifecycleLockUnknown) as exc_info:
+            with lock.hold("waiter"):
+                pytest.fail("waiter entered before the holder unlocked")
+        _assert_safe_wait(exc_info.value, path)
+        assert thread.is_alive()
+    finally:
+        resume.set()
+        thread.join(10)
+    assert not thread.is_alive() and not errors
+
+
+@pytest.mark.subprocess
+@pytest.mark.parametrize("phase", ["acquire", "release", "partial"])
+def test_986_occupied_transition_deadline_reports_wait(tmp_path, phase):
+    from agenttalk import lifecycle_lock as module
+
+    path = tmp_path / "secret-folder" / "lock"
+    _write_record(path, {"authority": _AUTHORITY, "schema_version": 1, "state": "released"})
+    ctx = multiprocessing.get_context("spawn")
+    ready, resume = ctx.Event(), ctx.Event()
+    holder = ctx.Process(target=_transition_holder, args=(str(path), phase, ready, resume))
+    holder.start()
+    try:
+        assert ready.wait(10), "holder did not reach its transition"
+        with pytest.raises(module.LifecycleLockUnknown) as exc_info:
+            with module.CrossProcessLifecycleLock(
+                path, authority=_AUTHORITY, timeout_seconds=0.15, poll_seconds=0.01
+            ).hold("waiter"):
+                pytest.fail("waiter entered while the OS lock was held")
+        _assert_safe_wait(exc_info.value, path)
+        assert holder.is_alive() and path.exists()
+    finally:
+        resume.set()
+        holder.join(10)
+        if holder.is_alive():
+            holder.terminate()
+            holder.join(5)
+    assert holder.exitcode == 0
+
+
+@pytest.mark.subprocess
+@pytest.mark.parametrize("phase", ["acquire", "release"])
+def test_986_transition_release_before_deadline_allows_waiter(tmp_path, monkeypatch, phase):
+    from agenttalk import lifecycle_lock as module
+
+    path = tmp_path / "folder" / "lock"
+    _write_record(path, {"authority": _AUTHORITY, "schema_version": 1, "state": "released"})
+    ctx = multiprocessing.get_context("spawn")
+    ready, resume = ctx.Event(), ctx.Event()
+    holder = ctx.Process(target=_transition_holder, args=(str(path), phase, ready, resume))
+    holder.start()
+    attempted = threading.Event()
+    original = module._try_os_lock
+    errors, entered = [], threading.Event()
+
+    def observe_attempt(fd):
+        result = original(fd)
+        if not result:
+            attempted.set()
+        return result
+
+    def waiter():
+        try:
+            with module.CrossProcessLifecycleLock(
+                path, authority=_AUTHORITY, timeout_seconds=5, poll_seconds=0.01
+            ).hold("waiter"):
+                entered.set()
+        except BaseException as exc:
+            errors.append(exc)
+
+    monkeypatch.setattr(module, "_try_os_lock", observe_attempt)
+    thread = None
+    try:
+        assert ready.wait(10)
+        thread = threading.Thread(target=waiter)
+        thread.start()
+        assert attempted.wait(10)
+        assert not entered.is_set()
+        resume.set()
+        thread.join(10)
+        assert not thread.is_alive() and not errors and entered.is_set()
+    finally:
+        resume.set()
+        holder.join(10)
+        if holder.is_alive():
+            holder.terminate()
+            holder.join(5)
+        if thread is not None:
+            thread.join(10)
+    assert holder.exitcode == 0
+
+
+@pytest.mark.parametrize("phase", ["before-acquire", "after-unlock"])
+def test_986_local_serialization_reports_wait_without_claiming_os_lock(tmp_path, monkeypatch, phase):
+    from agenttalk import lifecycle_lock as module
+
+    path = tmp_path / "private-folder" / "lock"
+    lock = module.CrossProcessLifecycleLock(path, authority=_AUTHORITY, timeout_seconds=0.15)
+    ready, resume = threading.Event(), threading.Event()
+    original_open, original_unlock = lock._open_artifact, module._unlock_os
+    errors = []
+
+    def pause_open():
+        if phase == "before-acquire":
+            ready.set()
+            assert resume.wait(10)
+        return original_open()
+
+    def pause_after_unlock(fd):
+        original_unlock(fd)
+        if phase == "after-unlock":
+            ready.set()
+            assert resume.wait(10)
+
+    def holder():
+        try:
+            with lock.hold("holder"):
+                pass
+        except BaseException as exc:
+            errors.append(exc)
+
+    monkeypatch.setattr(lock, "_open_artifact", pause_open)
+    monkeypatch.setattr(module, "_unlock_os", pause_after_unlock)
+    thread = threading.Thread(target=holder)
+    thread.start()
+    try:
+        assert ready.wait(10)
+        with pytest.raises(module.LifecycleLockUnknown) as exc_info:
+            with lock.hold("waiter"):
+                pytest.fail("waiter bypassed local serialization")
+        _assert_safe_wait(exc_info.value, path)
+        assert "os lock is held" not in str(exc_info.value).lower()
+    finally:
+        resume.set()
+        thread.join(10)
+    assert not thread.is_alive() and not errors
+
+
+def test_986_final_kernel_attempt_acquires_after_release(tmp_path, monkeypatch):
+    from agenttalk import lifecycle_lock as module
+
+    path = tmp_path / "folder" / "lock"
+    _write_record(path, {"authority": _AUTHORITY, "schema_version": 1, "state": "released"})
+    original = module._try_os_lock
+    attempts = []
+
+    def occupied_then_free(fd):
+        attempts.append(True)
+        return False if len(attempts) == 1 else original(fd)
+
+    monkeypatch.setattr(module, "_try_os_lock", occupied_then_free)
+    with module.CrossProcessLifecycleLock(path, authority=_AUTHORITY, timeout_seconds=0).hold("waiter"):
+        assert len(attempts) == 2
+        assert _read_record(path)["state"] == "held"
+    assert _read_record(path)["state"] == "released"
+
+
+def test_986_unknown_io_failure_does_not_print_paths_or_details(tmp_path, monkeypatch):
+    from agenttalk import lifecycle_lock as module
+
+    path = tmp_path / "private-folder" / "lock"
+
+    def fail_parent(_parent):
+        raise OSError(f"private-marker-986: {path}")
+
+    monkeypatch.setattr(module, "_validate_parent", fail_parent)
+    with pytest.raises(module.LifecycleLockUnknown) as exc_info:
+        with module.CrossProcessLifecycleLock(path, authority=_AUTHORITY, timeout_seconds=0).hold("waiter"):
+            pytest.fail("unreadable lock must not be entered")
+    message = str(exc_info.value).lower()
+    assert "private-marker-986" not in message and str(path).lower() not in message
+    assert "remove" not in message
+
+
+def test_986_unreadable_metadata_keeps_reason_not_exception(tmp_path, monkeypatch):
+    from agenttalk import lifecycle_lock as module
+
+    path = tmp_path / "private-lock"
+    lock = module.CrossProcessLifecycleLock(path, authority=_AUTHORITY, timeout_seconds=0)
+
+    calls = []
+
+    def fail_lstat(*args, **kwargs):
+        calls.append(args[0])
+        raise OSError(f"private-marker-986: {path}")
+
+    monkeypatch.setattr(module.os, "lstat", fail_lstat)
+    with pytest.raises(module.LifecycleLockUnknown) as exc_info:
+        lock._read_record_path()
+    assert calls == [path]
+    message = str(exc_info.value)
+    assert "lock metadata is corrupt or unreadable" in message
+    assert "private-marker-986" not in message and str(path) not in message
+
+
+@pytest.mark.parametrize("classification", ["gone", "reused", "unknown"])
+def test_986_unobservable_holder_has_recovery_advice(tmp_path, monkeypatch, classification):
+    from agenttalk import lifecycle_lock as module
+
+    path = tmp_path / "lock"
+    lock = module.CrossProcessLifecycleLock(path, authority=_AUTHORITY, timeout_seconds=0)
+    monkeypatch.setattr(lock, "_classify_recorded_owner", lambda record: classification)
+    with pytest.raises(module.LifecycleLockUnknown) as exc_info:
+        lock._raise_wait_outcome({"state": "held"}, None)
+    message = str(exc_info.value)
+    assert "holder" in message and "remove" in message
+    assert "takeover may be under way" in message
+    assert "if no lifecycle operation is running, remove the lock file" in message
+    assert str(path) in message
+
+
+def test_986_unavailable_parent_keeps_reason_not_exception(tmp_path, monkeypatch):
+    from agenttalk import lifecycle_lock as module
+
+    path = tmp_path / "private-parent" / "lock"
+    lock = module.CrossProcessLifecycleLock(path, authority=_AUTHORITY, timeout_seconds=0)
+    calls = []
+
+    def fail_lstat(*args, **kwargs):
+        calls.append(args[0])
+        raise OSError(f"private-marker-parent: {path}")
+
+    monkeypatch.setattr(module.os, "lstat", fail_lstat)
+    with pytest.raises(module.LifecycleLockUnknown) as exc_info:
+        lock._open_artifact()
+    assert calls == [path.parent]
+    message = str(exc_info.value)
+    assert "lock parent is unavailable" in message
+    assert "private-marker-parent" not in message and str(path) not in message
+
+
+@pytest.mark.parametrize("error, hint", [
+    (PermissionError, "access was refused"),
+    (FileNotFoundError, "not found"),
+    (OSError, "system error"),
+])
+def test_986_operating_system_cause_keeps_a_fixed_hint(tmp_path, monkeypatch, error, hint):
+    from agenttalk import lifecycle_lock as module
+
+    path = tmp_path / "private-folder" / "lock"
+
+    def fail_parent(_parent):
+        raise error(f"private-marker-986: {path}")
+
+    monkeypatch.setattr(module, "_validate_parent", fail_parent)
+    with pytest.raises(module.LifecycleLockUnknown) as exc_info:
+        with module.CrossProcessLifecycleLock(path, authority=_AUTHORITY, timeout_seconds=0).hold("waiter"):
+            pytest.fail("unreadable lock must not be entered")
+    message = str(exc_info.value)
+    assert f"the lifecycle lock could not be checked ({hint})" in message, message
+    assert "private-marker-986" not in message and str(path) not in message
+
+
+def test_986_changelog_mentions_narrower_error_text():
+    # The entry is a changelog.d note until a release gathers it into CHANGELOG.md.
+    root = Path(__file__).resolve().parents[1]
+    files = [root / "CHANGELOG.md", root / "changelog.d/986-lifecycle-lock-transition.fixed.md"]
+    text = "".join(f.read_text(encoding="utf-8") for f in files if f.exists())
+    assert "exception details and private paths" in text
