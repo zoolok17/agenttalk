@@ -140,3 +140,47 @@ def test_a_damaged_file_names_it_says_nothing_closed_on_purpose_and_where_a_good
     [gate] = [c for c in json.loads(capsys.readouterr().out)["checks"] if c["name"] == "wrapped_commit_gate"]
     assert LEDGER_FILE in gate["details"] and "on purpose" in gate["fix"], gate
     assert "a backup made with `agenttalk backup`" in gate["fix"], gate
+
+
+# ------------------------------------------------------------------ review round 2: counters that no real file can hold
+
+HUGE = 1000000000000000000000000000000
+
+
+def _set_counter(path: Path, field: str, value: int) -> bytes:
+    values = json.loads(path.read_text(encoding="utf-8"))
+    values[field] = value
+    damaged = json.dumps(values).encode()
+    path.write_bytes(damaged)
+    return damaged
+
+
+def _closes_nothing_and_names(tmp_path, monkeypatch, capsys, store, where: str) -> None:
+    stored = len(store.valid_messages())
+    capsys.readouterr()
+    assert _ack(tmp_path) == 2
+    err = " ".join(capsys.readouterr().err.split())
+    assert f"the record file {where} is damaged" in err and "Traceback" not in err, err
+    assert not store.thread_closed("carol", RID) and len(store.valid_messages()) == stored
+    line = _doctor_gate_line(tmp_path, monkeypatch, capsys)
+    assert line.lstrip().startswith("[warn]") and f"{where} is damaged" in line, line
+
+
+@pytest.mark.parametrize("value", [-HUGE, -5, -1], ids=["huge", "small", "minus-one"])
+@pytest.mark.parametrize("field", ["revision", "append_sequence"])
+def test_a_negative_anchor_counter_counts_as_a_damaged_anchor(tmp_path, monkeypatch, capsys, field, value):
+    store = _whole_records(tmp_path)
+    anchor = tmp_path / ANCHOR_FILE
+    damaged = _set_counter(anchor, field, value)
+    _closes_nothing_and_names(tmp_path, monkeypatch, capsys, store, ANCHOR_FILE)
+    assert anchor.read_bytes() == damaged
+
+
+@pytest.mark.parametrize("extra", [HUGE, 1], ids=["huge", "one-more"])
+def test_an_append_sequence_beyond_the_transitions_counts_as_a_damaged_ledger(tmp_path, monkeypatch, capsys, extra):
+    store = _whole_records(tmp_path)
+    ledger = tmp_path / LEDGER_FILE
+    count = len(json.loads(ledger.read_text(encoding="utf-8"))["transitions"])
+    damaged = _set_counter(ledger, "append_sequence", count + extra)
+    _closes_nothing_and_names(tmp_path, monkeypatch, capsys, store, LEDGER_FILE)
+    assert ledger.read_bytes() == damaged

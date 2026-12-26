@@ -667,7 +667,8 @@ def _validate_ledger(raw: object) -> dict:
         row.get("sequence") if isinstance(row, dict) else None
         for row in raw["transitions"]
     ]
-    if transition_sequences != list(range(1, sequence + 1)):
+    # #1351: compare with the transitions themselves, never a list as long as the (untrusted) counter
+    if len(transition_sequences) != sequence or any(n != i for i, n in enumerate(transition_sequences, 1)):
         raise LedgerUnreadable("obligation append sequence is non-contiguous")
     if any(
         not isinstance(row, dict)
@@ -1778,7 +1779,9 @@ class DetectionCommitGate:
                 anchor = json.loads(self.epoch_anchor_path.read_text(encoding="utf-8"))
                 if not isinstance(anchor, dict):
                     raise ValueError("not an object")
-                anchored = int(anchor.get("append_sequence", -1)), int(anchor.get("revision", -1))
+                anchored = int(anchor.get("append_sequence", 0)), int(anchor.get("revision", 0))
+                if min(anchored) < 0:  # #1351: written only from the ledger's own counters, which are never negative
+                    raise ValueError("negative counter")
             except PermissionError as exc:
                 raise LedgerContended(_BUSY_READ, files=anchor_file) from exc
             # #1165, #1351: a value that is no number, or one far too big (1e999, Infinity), damages it too
