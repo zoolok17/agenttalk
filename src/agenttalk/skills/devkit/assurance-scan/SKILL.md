@@ -81,8 +81,9 @@ the command to run by hand. A report file that a scanner writes itself, because 
 neither checked nor removed: keep it private. Read the
 lines under the summary: "No passwords or keys found by gitleaks" is printed only after gitleaks ran cleanly and its
 report could be read, and each scanner that did not run or ended with an error is named. The output of other commands
-(tests, ruff, mypy, a custom tool) is saved as it is. The findings of ruff, ruff-format, mypy and pyright are not read:
-when these tools report a problem, run them by hand. A pip-audit report that skips packages is incomplete; the summary
+(tests, ruff, mypy, a custom tool) is saved as it is. The default output of ruff, ruff-format, mypy and pyright is not
+read: when these tools report a problem, run them by hand. Custom commands can emit JSON findings that the scan reads.
+A pip-audit report that skips packages is incomplete; the summary
 names them without saving the skip reasons. An osv-scanner exit saying nothing was checked is not a clean result.
 A bandit or semgrep report that lists errors is incomplete, and its findings remain visible.
 

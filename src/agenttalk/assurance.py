@@ -1528,14 +1528,12 @@ def _run_external(
 
     raw = raw_stdout + ("\n" if raw_stdout and stderr else "") + stderr
     log = "" if private else stderr  # a scanner's complaint is never read as a finding
-    if is_coverage_command or spec["tool_id"] in {"ruff", "mypy", "pyright"}:
-        findings = []
-    else:
-        findings = _parse_tool_findings(spec, stdout, log)
+    findings = [] if is_coverage_command else _parse_tool_findings(spec, stdout, log)
     unread = private and not _readable_report(spec["tool_id"], stdout)
     unexpected = private and completed.returncode not in (0, 1)
     try:
         report = json.loads(stdout) if spec["tool_id"] in {"bandit", "semgrep", "pip-audit"} else {}
+        report = {"dependencies": report} if spec["tool_id"] == "pip-audit" and isinstance(report, list) else report
         report_errors = spec["tool_id"] in {"bandit", "semgrep"} and bool(report.get("errors"))
         skipped = []
         if spec["tool_id"] == "pip-audit":
@@ -1596,11 +1594,12 @@ def _readable_report(tool_id: str, stdout: str) -> bool:
             return True
         if tool_id in {"bandit", "semgrep"} and isinstance(data, dict) and data.get("errors"):
             return False
-        rows = data if tool_id == "gitleaks" else data["dependencies" if tool_id == "pip-audit" else "results"]
+        rows = (data if tool_id == "gitleaks" or tool_id == "pip-audit" and isinstance(data, list)
+                else data["dependencies" if tool_id == "pip-audit" else "results"])
     except (ValueError, TypeError, KeyError):
         rows = None
     readable = isinstance(rows, list) and all(
-        isinstance(row, dict) and (tool_id != "pip-audit" or "vulns" in row) for row in rows
+        isinstance(row, dict) and (tool_id != "pip-audit" or isinstance(row.get("vulns"), list)) for row in rows
     )
     return readable or tool_id not in SECURITY_TOOLS
 
@@ -2821,6 +2820,8 @@ def _parse_tool_findings(spec: dict[str, Any], stdout: str, stderr: str) -> list
     tool_id = spec["tool_id"]
     dimension = spec["dimension"]
     findings: list[dict[str, Any]] = []
+    if tool_id == "pip-audit" and isinstance(data, list):
+        data = {"dependencies": data}
     if tool_id == "pip-audit" and isinstance(data, dict) and isinstance(data.get("dependencies"), list):
         findings.extend(_pip_audit_findings(data))
     elif isinstance(data, dict) and isinstance(data.get("findings"), list):
@@ -2958,7 +2959,7 @@ def _pip_audit_findings(data: dict[str, Any]) -> list[dict[str, Any]]:
             continue
         name = dep.get("name") or "unknown"
         version = dep.get("version") or "unknown"
-        for vuln in dep.get("vulns", []):
+        for vuln in dep.get("vulns", []) if isinstance(dep.get("vulns", []), list) else []:
             if isinstance(vuln, dict):
                 vid = str(vuln.get("id") or "vulnerability")
                 out.append(

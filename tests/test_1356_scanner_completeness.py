@@ -91,10 +91,68 @@ def test_osv_128_means_nothing_to_check(monkeypatch, tmp_path):
     assert record["status"].startswith("error-") and "nothing to check" in notes
 
 
-@pytest.mark.parametrize("report", [[], [{"name": "lib", "version": "1", "vulns": []}]])
-def test_pip_audit_bare_list_is_not_a_report(monkeypatch, tmp_path, report):
+def test_pip_audit_older_list_finding_remains_visible(monkeypatch, tmp_path):
+    report = [{"name": "lib", "version": "1", "vulns": [{"id": "PY-1"}]}]
+    record, findings, _, _ = run(monkeypatch, tmp_path, "pip-audit", report, 1)
+    assert record["status"] == "fail-blocking" and [f["rule_id"] for f in findings] == ["PY-1"]
+
+
+@pytest.mark.parametrize("vulns", [None, 7])
+def test_pip_audit_invalid_vulns_are_unreadable_without_crashing(monkeypatch, tmp_path, vulns):
+    report = {"dependencies": [{"name": "lib", "vulns": vulns},
+                               {"name": "good", "vulns": [{"id": "PY-1"}]}]}
     record, findings, _, _ = run(monkeypatch, tmp_path, "pip-audit", report, 0)
-    assert record["status"].startswith("error-") and not findings
+    assert record["status"].startswith("error-") and "could not be read" in record["report_reason"]
+    assert [f["rule_id"] for f in findings] == ["PY-1"]
+
+
+def test_pip_audit_old_list_names_skipped_packages(monkeypatch, tmp_path):
+    record, _, raw, _ = run(monkeypatch, tmp_path, "pip-audit", [{"name": "lib", "skip_reason": SECRET}], 0)
+    assert record["status"].startswith("error-") and "lib" in record["report_reason"] and SECRET not in raw
+
+
+def test_bad_pip_audit_does_not_hide_later_tool_findings(monkeypatch, tmp_path):
+    manifest = a.load_manifest(tmp_path)
+    plan = a.build_plan(tmp_path, "change", manifest, a.detect_project(tmp_path, manifest),
+                        a.load_baseline(tmp_path), {})
+    plan.tools = [{"tool_id": "pip-audit", "dimension": "deps", "command": ["pip-audit"]},
+                  {"tool_id": "gitleaks", "dimension": "secrets", "command": ["gitleaks"]}]
+    reports = {"pip-audit": {"dependencies": [{"name": "lib", "vulns": None}]},
+               "gitleaks": [{"RuleID": "leak", "File": "app.py", "StartLine": 1}]}
+    monkeypatch.setattr(a.subprocess, "run", lambda command, **kwargs: subprocess.CompletedProcess(
+        command, 1, stdout=json.dumps(reports[command[0]]), stderr=""))
+    result = a.run_plan(plan)
+    assert any(run["tool_id"] == "pip-audit" and run["status"].startswith("error-") for run in result.tools_run)
+    assert any(finding["tool_id"] == "gitleaks" for finding in result.findings)
+
+
+@pytest.mark.parametrize("tool", ["ruff", "mypy", "pyright"])
+@pytest.mark.parametrize("report", [[{"rule_id": "X1", "severity": "high"}],
+                                   {"findings": [{"rule_id": "X1", "severity": "high"}]}])
+def test_custom_checker_json_finding_blocks(monkeypatch, tmp_path, tool, report):
+    record, findings, _, _ = run(monkeypatch, tmp_path, tool, report, 0)
+    assert record["status"] == "fail-blocking" and [f["rule_id"] for f in findings] == ["X1"]
+
+
+@pytest.mark.parametrize("tool", ["ruff", "mypy", "pyright"])
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_configured_checker_json_finding_blocks_scan(tmp_path, monkeypatch, tool, wrapped):
+    (tmp_path / "app.py").write_text("x = 1", encoding="utf-8")
+    report = [{"rule_id": "X1", "severity": "high"}]
+    if wrapped:
+        report = {"findings": report}
+    script = tmp_path / "report.py.txt"
+    script.write_text("print(" + repr(json.dumps(report)) + ")", encoding="utf-8")
+    config = tmp_path / ".agenttalk" / "assurance.json"
+    config.parent.mkdir()
+    config.write_text(json.dumps({"schema_version": 1, "tools": {tool: {"command": [sys.executable, str(script)]}}}),
+                      encoding="utf-8")
+    manifest = a.load_manifest(tmp_path)
+    monkeypatch.setattr(a.shutil, "which", lambda _: None)
+    plan = a.build_plan(tmp_path, "change", manifest, a.detect_project(tmp_path, manifest),
+                        a.load_baseline(tmp_path), {})
+    result = a.apply_baseline(a.run_plan(plan), plan.baseline, manifest, [])
+    assert any(f["tool_id"] == tool and f["blocking"] for f in result.findings)
 
 
 @pytest.mark.parametrize("tool", ["ruff", "mypy", "pyright"])
