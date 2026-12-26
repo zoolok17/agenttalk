@@ -1,5 +1,8 @@
 """#1324: --to names one receiver. Given twice, the command is refused before anything is sent."""
 
+import re
+import shlex
+
 import pytest
 
 from agenttalk import cli
@@ -88,8 +91,8 @@ def test_forward_says_to_choose_one_receiver(capsys):
 @pytest.mark.parametrize(
     ("argv", "says", "group"),
     [
-        (["send"], "use a group (agenttalk broadcast --to-group NAME) or run one command for each receiver", True),
-        (["task"], "use a group (agenttalk broadcast --to-group NAME) or run one command for each receiver", True),
+        (["send"], "with the same --kind", True),
+        (["task"], "agenttalk broadcast --to-group NAME --kind task", True),
         (["release"], "use a group (--to-group NAME) or run one command for each receiver", True),
         (["propose"], "A proposal goes to one agent: run one command for each receiver.", False),
         (["composing"], "Composing is shown to the one agent you are answering: name that agent.", False),
@@ -103,3 +106,40 @@ def test_each_command_names_the_way_that_works_for_it(argv, says, group, capsys)
     err = _advice(argv, capsys)
     assert says in err
     assert ("group" in err) is group  # broadcast has no proposal kind, and the others go to one place
+
+
+@pytest.mark.parametrize("command,kind", [("task", "task"), ("send", "question")])
+def test_follow_group_advice_preserves_kind_and_obligations(tmp_path, capsys, command, kind):
+    store = _team(tmp_path)
+    store.set_role("alice", "lead")
+    store.set_group("crew", ["bob", "carol"])
+    for seat in ("bob", "carol"):
+        store.write_health(seat, {"state": "running", "agenttalk_version": "0.88.0"})
+    extra = ["--kind", kind] if command == "send" else []
+    err = _refused(tmp_path, capsys, command, "--from", "alice", *extra,
+                   "--to", "bob", "--to", "carol", "-m", "work")
+    assert "with the same --kind" in err if command == "send" else "--kind task" in err
+    match = re.search(r"agenttalk broadcast --to-group NAME(?: --kind task)?", err)
+    assert match
+    advice = shlex.split(match.group().replace("NAME", "crew"))[1:]
+    if command == "send":
+        advice += ["--kind", kind]
+    assert cli.main(["--root", str(tmp_path), *advice, "--from", "alice", "-m", "work"]) == 0
+    messages = store.valid_messages()
+    assert sorted((m.recipient, m.kind) for m in messages) == [("bob", kind), ("carol", kind)]
+    from agenttalk import threads
+    for seat in ("bob", "carol"):
+        rows = threads.derive_threads(messages, agent=seat, cursor="", retired=set())
+        assert any(row.state == "owed-inbound" for row in rows)
+
+
+@pytest.mark.parametrize("kind", ["proposal", "review-result", "task-response", "wake", "end"])
+@pytest.mark.parametrize("position", ["before", "after"])
+def test_non_broadcast_kinds_are_directed_to_individual_sends(kind, position, capsys):
+    args = ["send", "--kind", kind] if position == "before" else ["send"]
+    suffix = [] if position == "before" else ["--kind", kind]
+    with pytest.raises(SystemExit):
+        cli.build_parser().parse_args([*args, "--to", "bob", "--to", "carol", *suffix])
+    err = " ".join(capsys.readouterr().err.split())
+    assert "one command for each receiver" in err
+    assert "message, note, question, task or review-request" in err

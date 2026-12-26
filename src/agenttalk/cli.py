@@ -20247,6 +20247,10 @@ def cmd_dev_gate(args: argparse.Namespace) -> int:
 # --------------------------------------------------------------------- parser
 
 _TO_ADVICE = {  # #1324: the commands for which a group or one command for each receiver is not the way
+    "send": "For message, note, question, task or review-request, use a group "
+            "(agenttalk broadcast --to-group NAME) with the same --kind; otherwise run one command for each receiver.",
+    "task": "To reach several agents, use a group (agenttalk broadcast --to-group NAME --kind task) "
+            "or run one command for each receiver.",
     "forward": "A request can be forwarded only once: choose one receiver.",
     "composing": "Composing is shown to the one agent you are answering: name that agent.",
     "operator-command": "To relay the operator's words to several agents, run one command for each receiver.",
@@ -20560,7 +20564,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     pse = sub.add_parser("send", help="Send a message from one agent to another.")
     pse.add_argument("--from", dest="sender", help="Sender agent name (default: $AGENTTALK_SELF)")
-    pse.add_argument("--to", action=_OneReceiver, dest="recipient",
+    pse.add_argument("--to", action=_OneReceiver, advice=_TO_ADVICE["send"], dest="recipient",
                      help="Recipient agent name "
                           "(default: $AGENTTALK_PEER, or the single other agent in the roster)")
     pse.add_argument("--kind", default="message",
@@ -21807,7 +21811,7 @@ def build_parser() -> argparse.ArgumentParser:
     ptask.add_argument("--from", dest="sender",
                        help="Sender agent name (default: $AGENTTALK_SELF) — "
                             "must resolve to the lead or liaison.")
-    ptask.add_argument("--to", action=_OneReceiver, dest="recipient",
+    ptask.add_argument("--to", action=_OneReceiver, advice=_TO_ADVICE["task"], dest="recipient",
                        help="Recipient agent name (default: $AGENTTALK_PEER, "
                             "or the single other agent in the roster)")
     ptask.add_argument("--subject", help="One-line summary")
