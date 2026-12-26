@@ -69,7 +69,7 @@ def test_a_password_that_bandit_finds_blocks_and_is_not_written_down(tmp_path, c
     assert found(artifact, "bandit") == [("./app.py", 3, True), ("./app.py", 9, True)]
     assert len({f["fingerprint"] for f in artifact["findings"] if f["tool_id"] == "bandit"}) == 2
     for text in (screen, summary):
-        assert "Passwords or keys found: ./app.py line 3, ./app.py line 9" in text
+        assert "Passwords or keys found: app.py line 3, app.py line 9\n" in text
 
 
 def test_only_a_clean_run_says_that_nothing_was_found(tmp_path, capsys, no_scanners):
@@ -104,3 +104,12 @@ def test_the_scanners_are_asked_for_a_report_that_can_be_read(tmp_path):
     args = {spec["tool_id"]: spec.get("args", []) for spec in plan.tools}
     assert args["gitleaks"][-4:] == ["--report-path", "-", "--redact", "--no-banner"]
     assert args["bandit"] == ["-q", "-r", ".", "-f", "json"]
+
+
+@pytest.mark.parametrize("name", ["./app.py", ".\\app.py"])
+def test_a_password_that_both_scanners_find_is_named_once(tmp_path, capsys, no_scanners, name):
+    report = {"errors": [], "results": [dict(BANDIT["results"][0], filename=name)]}
+    leaks, hits = (json.dumps(GITLEAKS), "", 1), (json.dumps(report), "", 1)
+    screen, summary, _ = scan(tmp_path, capsys, gitleaks=leaks, bandit=hits)
+    for text in (screen, summary):
+        assert "Passwords or keys found: app.py line 3\n" in text

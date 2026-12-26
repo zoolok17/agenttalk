@@ -3256,10 +3256,10 @@ def _derive_attestation(result: ScanResult) -> dict[str, Any]:
 def _scan_notes(artifact: dict[str, Any]) -> list[str]:
     """Whether a password or key was found, and what was not checked, in words for a person."""
     tools = artifact.get("tools", {})
-    found = [f"{f['path']} line {f['line']}" for f in artifact.get("findings", [])
+    found = [f"{str(f['path']).replace(chr(92), '/').removeprefix('./')} line {f['line']}" for f in artifact["findings"]
              if f.get("status") != "fixed" and (f.get("dimension") == "secrets" or f.get("rule_id") in PASSWORD_RULES)]
     clean = any(run["tool_id"] == "gitleaks" and run["status"] == "pass" for run in tools.get("run", []))
-    notes = ["Passwords or keys found: " + ", ".join(found)] if found else [
+    notes = ["Passwords or keys found: " + ", ".join(dict.fromkeys(found))] if found else [
         "No passwords or keys found by gitleaks." if clean else "Passwords and keys were NOT checked by gitleaks."]
     missed = [r if (t := i["tool_id"]) in (r := str(i.get("reason"))) else f"{t} ({r})" for i in tools["skipped"]]
     missed += [run["tool_id"] + (" did not finish in time" if "timeout" in run["status"] else " ended with an error")
